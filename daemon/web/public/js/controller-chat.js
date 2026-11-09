@@ -42,6 +42,7 @@ export function createChatController(ctx) {
     stoppedBefore = null;
     model.historyGeneration++;
     model.active = "";
+    model.newChat = null;
     model.chatOpen = false;
     model.messages = [];
     model.unreadMarkCount = 0;

@@ -94,10 +94,18 @@ export async function mentions(h) {
       ),
     "first message to the new chat",
   );
+  // The daemon's refresh after that send brings the real row into this chat.
+  const state = await h.state();
+  tap.socket.send(JSON.stringify({
+    chat: { mid: newPeer, name: "STUB 媽媽", lastTime: Date.now() },
+    chatsRevision: state.chatsRevision + 1,
+    boot: state.bootId,
+  }));
+  await page.locator("#active-name").getByText("STUB 媽媽").waitFor();
+  assert.equal(await page.locator("#chat-options").isVisible(), true);
   newPeer = "";
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   await page.locator("#active-name").getByText("STUB 家庭群組").waitFor();
-  assert.equal(await page.locator("#chat-options").isVisible(), true);
   const text = "@STUB Alice @STUB User 看一下";
   await h.request({
     id: 90,
