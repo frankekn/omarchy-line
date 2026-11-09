@@ -180,12 +180,12 @@
 ### 7.1 建置
 
 - 程式放在 repo 的 `android/`，單一模組 `app`，Kotlin。
-- `applicationId` 是 `io.github.frankekn.enil`。`targetSdk`／`compileSdk` 36，這樣才符合 Samsung「targeting Android 14」的條件。`minSdk` 等你的 One UI 版本確定再定，預設 29。
+- `applicationId` 是 `io.github.frankekn.enil`。`targetSdk` 36，這樣才符合 Samsung「targeting Android 14」的條件。`compileSdk` 37，因為 androidx.core 1.19 要求；它只決定能用哪些 API，不改變執行期行為。`minSdk` 等你的 One UI 版本確定再定，預設 29。
 - 依賴只用 `androidx.core`（NotificationCompat）、`androidx.activity`（返回鍵）和 Kotlin 標準函式庫。SSE 用 `HttpURLConnection` 自己解析，大約 60 行，不引入 OkHttp。
 - 釘住版本：
   - Gradle wrapper 加 `distributionSha256Sum`。
   - 依賴用 `gradle/libs.versions.toml`，加上 `gradle/verification-metadata.xml` 驗證雜湊。
-  - 這台機器沒有 Android SDK，所以建置在 Docker 裡跑：`android/Dockerfile` 以 digest 固定 `eclipse-temurin:17-jdk`，下載 cmdline-tools 時驗 sha256，再安裝 `platforms;android-36` 和 `build-tools;36.0.0`。
+  - 這台機器沒有 Android SDK，所以建置在 Docker 裡跑：`android/Dockerfile` 以 digest 固定 `eclipse-temurin:17-jdk`，下載 cmdline-tools 時驗 sha256，再安裝 `platforms;android-37.0`、`platform-tools` 和 `build-tools;36.0.0`。
   - 本機和 CI 用同一個 `tools/android/build.sh`。
 - CI 加一個 `android` job，跑單元測試、`lint` 和 `assembleRelease`（未簽名），APK 當作 artifact。
 - 簽名：
