@@ -53,6 +53,7 @@ import { errorLine, UNSENT_TEXT } from "./text.ts";
 import {
   applyReaction,
   asMessageId,
+  callOpLine,
   chatMidOf,
   readRangeToMap,
   summariseReactions,
@@ -392,6 +393,8 @@ function onTalkOp(op: RawOperationFields): void {
     // The server says our view is inconsistent. Only the full round's
     // box.unreadCount can settle what it saw -- the same answer an
     // own-device read gets below.
+    const call = callOpLine(op);
+    if (call) console.log(call);
     if (talkOpNeedsFullSync(op)) {
       setForceFullRefresh(true);
       scheduleRefresh();

@@ -451,6 +451,27 @@ function talkOpNeedsFullSync(op: RawOperationFields): boolean {
 }
 
 /**
+ * Ops 50 and 51, a call ringing and being cancelled, as one journal line --
+ * the evidence for whether this login hears calls at all. Only the op type
+ * and param3's call kind (`k`, e.g. CA) and group flag (`g`) are kept: the
+ * mids, tokens and route that op 50 carries stay out of the journal.
+ */
+function callOpLine(op: RawOperationFields): string | null {
+  const type = String(op.type ?? "");
+  if (type !== "NOTIFIED_RECEIVED_CALL" && type !== "CANCEL_CALL") return null;
+  let detail: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(op.param3 ?? ""));
+    if (parsed && typeof parsed === "object") detail = parsed;
+  } catch {
+    // CANCEL_CALL's param3 is a reason, not JSON.
+  }
+  const kind = /^[A-Z]{1,8}$/.test(String(detail.k)) ? String(detail.k) : "-";
+  const group = detail.g ? "group" : "-";
+  return `[call] ${type} ${kind} ${group} ${Date.now()}`;
+}
+
+/**
  * Which box the panel files a message under. `toType` is USER only in a 1:1,
  * where `to` is whoever received it -- so our own message points at the peer
  * and theirs points at us, and the box is keyed by the peer either way.
@@ -611,6 +632,7 @@ export {
   applyReaction,
   asMessageId,
   buildMentionMeta,
+  callOpLine,
   chatMidOf,
   historyDelta,
   indexedEntries,
