@@ -28,10 +28,11 @@ export function createMessagesView(ctx) {
   let touchPaging = false;
   let trimAfterTouch = false, followAfterTouch = false;
   const command = (...args) => ctx.command(...args);
-  // Like LINE: a mention opens the 1:1 chat with that person when there is one.
-  function openMention(mid) {
-    if (model.chats.some((row) => String(row.mid) === mid)) ctx.openChat(mid);
-    else ctx.toast(t("mentionNoChat"));
+  // Like LINE: a mention opens the 1:1 chat with that person. Without a chat
+  // row yet, the header shows the mentioned name until the first send adds one.
+  function openMention(mid, name) {
+    model.newChat = { mid, name };
+    ctx.openChat(mid);
   }
   const displayError = (error) => ctx.displayError(error);
   const pendingFor = (...args) => ctx.pendingFor(...args);

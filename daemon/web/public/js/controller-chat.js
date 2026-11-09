@@ -42,6 +42,7 @@ export function createChatController(ctx) {
     stoppedBefore = null;
     model.historyGeneration++;
     model.active = "";
+    model.newChat = null;
     model.chatOpen = false;
     model.messages = [];
     model.unreadMarkCount = 0;
@@ -58,6 +59,7 @@ export function createChatController(ctx) {
   function openChat(chat) {
     const generation = ++membersGeneration, account = model.account;
     stoppedBefore = null;
+    if (model.newChat?.mid !== chat) model.newChat = null;
     if (model.active) ctx.saveComposer();
     model.historyGeneration++;
     model.active = chat;
@@ -129,6 +131,16 @@ export function createChatController(ctx) {
     }
   }
   async function loadHistory(chat, markRead, replaceLoading = false) {
+    // A mention opened a person with no chat yet: the daemon has no history
+    // cursor for them and answers with an error.
+    if (
+      model.newChat?.mid === chat &&
+      !model.chats.some((row) => String(row.mid) === chat)
+    ) {
+      model.noOlder = true;
+      ctx.renderMessages("bottom");
+      return;
+    }
     const sameChat = model.active === chat;
     const continuing = sameChat && (model.loading || model.loadingOlder);
     if (sameChat && model.loading && !replaceLoading) return;

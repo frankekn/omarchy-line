@@ -17,6 +17,8 @@ export function createModel() {
     seq: 0,
     eventsSeen: false,
     active: "",
+    // { mid, name } of a person opened from a mention, until a chat row exists.
+    newChat: null,
     chatOpen: false,
     selectedChat: "",
     messages: [],
