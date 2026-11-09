@@ -207,7 +207,13 @@
   - **另存**：`DownloadListener` 交給 `DownloadManager`。不設的話，WebView 會默默忽略 `/api/file` 的下載。
   - **外部連結**：其他網域的連結交給瀏覽器開，不在殼裡開。
   - **深連結**：intent 帶 `chat` 時載入 `<origin>/?chat=<id>`，已經開著時用 `onNewIntent` 處理。
-- 鍵盤：`windowSoftInputMode="adjustResize"`。網頁的 ResizeObserver（#29）應該不用改，要實測。
+- 鍵盤：targetSdk 36 強制 edge-to-edge，`adjustResize` 不會再縮小視窗。所以 WebView 外層依 system bar、瀏海和鍵盤的 insets 加 padding，網頁的可視區就像在瀏覽器裡一樣縮小。網頁的 ResizeObserver（#29）應該不用改，要實測。
+- 實作上的補充（第 2 步）：
+  - 選檔器：網頁的 `<input multiple>` 會一次選多個，`FileChooserParams.parseResult` 只讀一個，所以自己讀 `ClipData`。
+  - 另存的檔名從 `Content-Disposition` 的 `filename*` 解出來。daemon 在 `filename=` 裡把中文換成底線，舊版的 `URLUtil.guessFileName` 只看那一個。
+  - `launchMode="singleTask"`：通知點開時走 `onNewIntent`，不會疊出第二個頁面。旋轉、接鍵盤等設定變更不重載頁面；深淺色切換會重載。
+  - 外部連結只交出 `http`／`https`，訊息裡的 `intent://` 不會啟動別的 App。
+  - Renderer 當掉就重建 Activity。
 
 ### 7.3 通知服務（第 5 步）
 

@@ -11,6 +11,39 @@ val origin = providers.gradleProperty("enil.origin")
 require(Regex("^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$").matches(origin)) {
     "enil.origin must look like http://100.64.0.1:3440 (no path, no slash), got: $origin"
 }
+val originHost = origin.substringAfter("://").substringBefore(":")
+
+// Signed with the one key every install must share (§7.1) when
+// tools/android/build.sh finds it; CI has none and builds unsigned.
+val keystore = providers.gradleProperty("enil.keystore").orNull
+
+/**
+ * res/xml/network_security_config.xml: cleartext to the origin's host and
+ * nowhere else. Tailscale's WireGuard is what encrypts the link.
+ */
+abstract class NetworkSecurityConfig : DefaultTask() {
+    @get:Input
+    abstract val host: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val xml = outputDir.get().dir("xml").asFile
+        xml.mkdirs()
+        xml.resolve("network_security_config.xml").writeText(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <network-security-config>
+                <domain-config cleartextTrafficPermitted="true">
+                    <domain includeSubdomains="false">${host.get()}</domain>
+                </domain-config>
+            </network-security-config>
+            """.trimIndent() + "\n",
+        )
+    }
+}
 
 android {
     namespace = "io.github.frankekn.enil"
@@ -27,8 +60,20 @@ android {
         buildConfigField("String", "ORIGIN", "\"$origin\"")
     }
 
+    signingConfigs {
+        if (keystore != null) {
+            create("enil") {
+                storeFile = file(keystore)
+                storePassword = file("$keystore.pass").readText().trim()
+                keyAlias = "enil"
+                keyPassword = storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (keystore != null) signingConfig = signingConfigs.getByName("enil")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
@@ -58,6 +103,15 @@ android {
             // The page's icon has no one-colour glyph to theme yet.
             "MonochromeLauncherIcon",
         )
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val task = tasks.register<NetworkSecurityConfig>("${variant.name}NetworkSecurityConfig") {
+            host.set(originHost)
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(task, NetworkSecurityConfig::outputDir)
     }
 }
 
