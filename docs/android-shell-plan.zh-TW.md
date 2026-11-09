@@ -1,6 +1,6 @@
 # Android 薄殼 APK：修訂計畫
 
-狀態：計畫，待確認。第 ① 步（daemon 通知串流）先實作；APK 等計畫通過再動手。
+狀態：第 ① 步（daemon 通知串流）已合併並部署（#36）。APK 的實作計畫見第 7 節，待確認。
 範圍和原計畫相同：WebView 薄殼加一個收通知的前景服務，不加新功能。
 
 ## 1. 驗收數字
@@ -78,8 +78,9 @@
 
 ### 未驗證（要用手機實測或要你提供資料）
 
-1. **你的手機型號、Android 版本、廠商系統（One UI、HyperOS 等）。** 目前 `adb devices` 沒有裝置，請用 USB 或無線偵錯接上，或直接告訴我。這是最大的風險：
-   - Samsung、Xiaomi 等廠商有自己的省電機制，會在 AOSP 規則之外殺掉前景服務。
+1. **手機是 Samsung，One UI 版本待確認。** Samsung 會在 AOSP 規則之外殺背景程式，但：
+   - Samsung 表示「Since One UI 6.0, foreground services of apps targeting Android 14 will be guaranteed to work as intended」，條件是照 Android 14 的前景服務 API 規則寫（宣告類型）。社群還沒驗證。來源：[dontkillmyapp.com/samsung](https://dontkillmyapp.com/samsung)。
+   - 這個承諾不涵蓋 Samsung 自己的名單和外掛：「睡眠中／深度睡眠應用程式」、「將未使用的應用程式設為睡眠」、Good Guardians 的 Battery Guardian。這些靠設定解決（第 7 節的手機設定清單），本 App 和 Tailscale 都要設。
    - 確認的方法是第 5 節的過夜測試，加上看 `dumpsys activity services` 裡服務有沒有被重啟過。
 2. **Tailscale Android 在省電模式下會不會讓隧道停擺。**
    - 原始碼證實它的 VPN 服務用 `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`，而且 manifest 沒有申請 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。來源：[tailscale-android AndroidManifest.xml](https://github.com/tailscale/tailscale-android/blob/main/android/src/main/AndroidManifest.xml)。
@@ -166,8 +167,103 @@
 
 1. daemon：拆開判斷、`/api/notices`、`clear`、web 的 `?chat=` 深連結。**現在就做。**
 2. web 返回手勢（PWA 問題 1）。
-3. 驗證第 2 節未驗證的第 1–3 項：你的手機和 Tailscale。**這一步不需要 APK**：用一個 30 行的 adb 加 curl 腳本，在手機上透過 Termux 或在電腦上透過 adb 反向連線去收 SSE，就能先量省電模式下的網路。
+3. ~~驗證第 2 節未驗證的第 1–3 項~~ 改為：直接用 APK 的通知服務實測（你決定 Samsung 的問題靠設定解決，先做 APK）。原本的做法是不需要 APK，用一個 30 行的 adb 加 curl 腳本，在手機上透過 Termux 或在電腦上透過 adb 反向連線去收 SSE，就能先量省電模式下的網路。
    - 若第 3 步失敗（廠商殺服務，或 Tailscale 在省電模式下停擺），就改走第 4 節的 Web Push 退路，不硬做 APK。
 4. APK：WebView、檔案選擇、返回鍵。
 5. 通知服務，跑完第 5 節全部驗證。
 6. 分享目標。
+
+## 7. APK 實作計畫
+
+範圍是第 6 節的第 4、5 步：WebView 薄殼加通知服務。分享目標（第 6 步）之後再說。
+
+### 7.1 建置
+
+- 程式放在 repo 的 `android/`，單一模組 `app`，Kotlin。
+- `applicationId` 是 `io.github.frankekn.enil`。`targetSdk`／`compileSdk` 36，這樣才符合 Samsung「targeting Android 14」的條件。`minSdk` 等你的 One UI 版本確定再定，預設 29。
+- 依賴只用 `androidx.core`（NotificationCompat）、`androidx.activity`（返回鍵）和 Kotlin 標準函式庫。SSE 用 `HttpURLConnection` 自己解析，大約 60 行，不引入 OkHttp。
+- 釘住版本：
+  - Gradle wrapper 加 `distributionSha256Sum`。
+  - 依賴用 `gradle/libs.versions.toml`，加上 `gradle/verification-metadata.xml` 驗證雜湊。
+  - 這台機器沒有 Android SDK，所以建置在 Docker 裡跑：`android/Dockerfile` 以 digest 固定 `eclipse-temurin:17-jdk`，下載 cmdline-tools 時驗 sha256，再安裝 `platforms;android-36` 和 `build-tools;36.0.0`。
+  - 本機和 CI 用同一個 `tools/android/build.sh`。
+- CI 加一個 `android` job，跑單元測試、`lint` 和 `assembleRelease`（未簽名），APK 當作 artifact。
+- 簽名：
+  - 正式安裝的 APK 在本機用固定的 keystore 簽，放在 `~/.config/enil/android.keystore`，不進 repo。
+  - CI 每次的 debug key 都不同，簽出來的 APK 不能覆蓋安裝，所以 CI 只負責驗證建置。
+- 安裝：`adb install -r`。
+
+### 7.2 WebView 薄殼（第 4 步）
+
+- `MainActivity` 開一個 WebView，載入設定好的 origin。
+- 第一次開啟時輸入 origin，預設是正式環境的 `http://100.113.231.96:3440`，存在 SharedPreferences。
+- 網路安全設定：
+  - 只允許對這個 origin 的明文 HTTP。連線本身由 Tailscale 的 WireGuard 加密。
+  - 這是 IP，不是網域，要實測 `network_security_config` 的 `domain` 吃不吃 IP。不行的話改成全域允許明文，由程式保證只連這個 origin。
+- 登入：WebView 從 tailnet IP 連線，daemon 用 Tailscale whois 就放行，和現在手機瀏覽器一樣。
+- 要處理的 WebView 行為：
+  - **檔案選擇**：`onShowFileChooser` 接系統選檔器，傳圖片和檔案用。
+  - **返回鍵**：`OnBackPressedCallback`，WebView 能後退就後退，否則交給系統。
+  - **另存**：`DownloadListener` 交給 `DownloadManager`。不設的話，WebView 會默默忽略 `/api/file` 的下載。
+  - **外部連結**：其他網域的連結交給瀏覽器開，不在殼裡開。
+  - **深連結**：intent 帶 `chat` 時載入 `<origin>/?chat=<id>`，已經開著時用 `onNewIntent` 處理。
+- 鍵盤：`windowSoftInputMode="adjustResize"`。網頁的 ResizeObserver（#29）應該不用改，要實測。
+
+### 7.3 通知服務（第 5 步）
+
+- `NoticeService`：`foregroundServiceType="remoteMessaging"`，`START_STICKY`。
+  - 常駐通知放在低重要性的頻道「連線中」，使用者可以在系統設定把它摺疊起來。
+- 誰啟動它：
+  - App 打開時。
+  - `BootReceiver`：收到 `BOOT_COMPLETED` 和 `MY_PACKAGE_REPLACED`。
+  - 被系統殺掉後由 `START_STICKY` 重新拉起。這從背景啟動，需要電池最佳化豁免，所以第一次開 App 時用 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 請你允許。
+- 連線：
+  - `GET <origin>/api/notices?hb=<hb>`，帶 `Last-Event-ID`，不帶 cookie，由 Tailscale whois 驗證。
+  - 讀取逾時是 2.5 × hb。斷線時重連，延遲 1 s 起、加倍到 60 s，加隨機抖動。`ConnectivityManager.NetworkCallback` 偵測到網路變化時立刻重連。
+  - 收到 401 時停止重連，發一則「請打開 App 重新登入」。
+- 狀態存在 SharedPreferences：
+  - 最後的事件 id 和 bootId
+  - 最近 1,000 個 message id
+  - 每個聊天室最新的 `upTo`
+- 事件處理（依第 3 節）：
+  - `notice`：
+    - message id 看過，或 ≤ 該聊天室的 `upTo`：丟掉。
+    - 否則用聊天室 id 當通知 tag 發出或更新，每個聊天室一則，`MessagingStyle` 累積內容，`setOnlyAlertOnce`。
+    - 點擊用 `PendingIntent` 打開 `MainActivity`，帶 `chat`。
+  - `clear`：記下 `upTo`，取消該聊天室的通知。
+  - `reset`，或第一筆事件的 bootId 和上次不同：發一則「通知可能有漏，點開查看」。
+- 系統上限（第 2 節第 7 項）：
+  - 發送速率每秒最多 4 次，排隊的同一聊天室只發最新一次。
+  - 同時存在的通知超過 40 則時合併成一則摘要。
+- 鎖定畫面：`VISIBILITY_PRIVATE` 加上 `publicVersion`「LINE · 新訊息」。
+- 對帳用的 log：每則發出的通知在 logcat 印 `posted <id> <msg> <at>`，不含內容和聊天室 id。
+- 網頁開著時：仍然發通知，手機殼不知道你正在看哪個聊天室。正在看的聊天室，網頁會立刻 markRead，接著 `clear` 會把通知取消，所以只會閃一下。如果實測覺得吵再處理。
+
+### 7.4 測試
+
+- JVM 單元測試，不用 Robolectric，只測純 Kotlin：
+  - SSE 解析：多行 data、註解行、`retry:`、沒有 id 的 `reset`
+  - 去重、`upTo` 規則、bootId 改變
+  - 速率限制和 40 則上限
+  - origin 和深連結網址的組法，含不合法的 chat id
+- Android lint 必須乾淨。
+- 實機：手動或 UiAutomator 跑三件事：通知出現、點了打開對的聊天室、在別處讀過後消失。
+- 第 5 節的實測腳本：`tools/android/doze-check.sh`、`tools/android/reconcile.ts`。
+
+### 7.5 手機設定清單（Samsung）
+
+本 App 和 Tailscale 都要設：
+- 電池：不要最佳化，背景使用設成「不受限制」。
+- 「永不睡眠的應用程式」加入兩者；確認沒有在「睡眠中／深度睡眠」名單裡。
+- 關閉「將未使用的應用程式設為睡眠」。
+- 如果有裝 Good Guardians，在 Battery Guardian 排除兩者。
+
+### 7.6 順序
+
+1. 骨架加 Docker 建置加 CI：空的 Activity 能建出 APK，lint 和測試能跑。
+2. WebView 薄殼。你裝上試用：登入、傳檔、另存、返回鍵、鍵盤。
+3. 通知服務加單元測試。
+4. 實機驗證：第 5 節第 1–5 項加 hb 候選值的過夜測試，決定預設 hb，然後跑耗電和原生 LINE 對照。結果寫回第 1 節的表格。
+5. 驗收沒過的項目照第 2 節的退路處理：Samsung 實測仍會殺服務，就改走 Web Push，不硬撐。
+
+每一步各開一個 PR，照現在的流程：CI、老審、合併。APK 不經 Mac mini 部署，需要裝到手機時用 adb，請你接上。
