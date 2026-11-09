@@ -19,6 +19,8 @@ export function createModel() {
     active: "",
     // { mid, name } of a person opened from a mention, until a chat row exists.
     newChat: null,
+    // The chat a link (/?chat=<mid>) asked for, opened once the account is in.
+    linkChat: "",
     chatOpen: false,
     selectedChat: "",
     messages: [],

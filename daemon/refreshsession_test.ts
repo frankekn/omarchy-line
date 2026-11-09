@@ -1133,6 +1133,7 @@ const pushed: PluginEvent[] = [];
 function pushEvent(ev: PluginEvent): void {
   pushed.push(ev);
 }
+function publishNotice(_notice: Json): void {}
 `;
   const [readrange, readop] = await Promise.all([
     sliceBlock("readrange"),

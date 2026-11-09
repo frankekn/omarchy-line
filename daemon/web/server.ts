@@ -15,6 +15,7 @@
  *   POST /api/signin       {"key": "…"} → 204 + cookie, 401, 429
  *   POST /api/signout      204, cookie cleared
  *   GET  /api/ws           the live channel (bridge.ts)
+ *   GET  /api/notices      the phone app's notification stream (notices.ts)
  *   GET  /api/file         media cache and login QR (files.ts)
  *   POST /api/upload       a file for sendFile (files.ts)
  * Everything under /api except session and signin needs the cookie, and any
@@ -26,13 +27,14 @@
  * Runs inside the daemon (daemon.ts calls startWeb) or alone against a
  * running daemon or stub.py: `deno run -A web/server.ts`.
  *
- * Dependency direction: imports ./auth.ts, ./bridge.ts, ./files.ts and
- * ./http.ts; nothing from the daemon, so it runs alone.
+ * Dependency direction: imports ./auth.ts, ./bridge.ts, ./files.ts,
+ * ./http.ts and ./notices.ts; nothing from the daemon, so it runs alone.
  */
 import { originAllowed, usableKey, WebAuth } from "./auth.ts";
 import { bridge, StateFeed } from "./bridge.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
+import { type NoticeFeed, noticesResponse } from "./notices.ts";
 import { TailscaleAuth } from "./tailscale.ts";
 
 const BIND_RETRY_MS = 10_000;
@@ -56,6 +58,8 @@ export interface WebOptions {
   log?: (line: string) => void;
   /** Override the body deadline in tests. */
   signinTimeoutMs?: number;
+  /** The daemon's notification ring; without it /api/notices is 404. */
+  notices?: NoticeFeed;
 }
 
 export interface WebHandler {
@@ -405,6 +409,15 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       }
       if (connections.size >= MAX_BRIDGES) return status(503);
       return bridge(req, bridgeDeps);
+    }
+    if (get && path === "/api/notices") {
+      // The cookie is SameSite=Strict, but a Tailscale owner needs none, so
+      // another page's request is refused here as it is for the socket.
+      if (!opts.notices || !originAllowed(req)) {
+        return status(opts.notices ? 403 : 404);
+      }
+      if (connections.size >= MAX_BRIDGES) return status(503);
+      return noticesResponse(req, opts.notices, connections);
     }
     // Media paths do not change content, so files.ts lets the browser keep
     // them privately for a day instead of fetching them again on a phone.

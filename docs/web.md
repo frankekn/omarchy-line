@@ -337,6 +337,22 @@ Maps** link to `https://www.google.com/maps?q=<lat>,<lng>`. The link opens in
 a new tab without a referrer. The page does not embed a map or load map
 images.
 
+## Notification stream for an app
+
+`GET /api/notices` is a server-sent event stream for a notification app on
+the phone (docs/android-shell-plan.zh-TW.md). It takes the same sign-in as the
+page. It sends a `notice` event, with the LINE message ID, for every message
+that would be considered for a desktop notification, including ones the
+desktop skips because the panel is open or the 2-second window is still
+running. It sends a `clear` event when you read a chat on any device. Event IDs
+are `<bootId>.<seq>`. A reconnect with `Last-Event-ID` gets what it missed
+since the daemon started; after a restart it gets nothing old. `?hb=` sets
+the heartbeat to 15-600 seconds, and the default is 120. The journal gets one
+`[notices]` line per event, with message IDs and no chat IDs.
+
+Opening the page with `?chat=<chat ID>` opens that chat after sign-in. The
+notification app uses this to open a chat from a tap.
+
 ## Known limitations
 
 - The page reaches the daemon only through the exact address in

@@ -253,6 +253,18 @@ daemon 沒有寫的欄位就不顯示。`state.json` 沒有 daemon 版本或 com
 `https://www.google.com/maps?q=<lat>,<lng>`，在新分頁開啟且不帶 referrer。網頁
 不嵌入地圖，也不載入地圖圖片。
 
+## 給 App 的通知串流
+
+`GET /api/notices` 是給手機通知 App 用的 server-sent events 串流（見
+docs/android-shell-plan.zh-TW.md），登入方式和網頁相同。每則會被考慮發桌面通知的
+訊息都送一個帶 LINE 訊息 ID 的 `notice`，包括桌面因面板開著或 2 秒視窗而略過的；
+在任何裝置讀過聊天室時送 `clear`。事件 ID 是 `<bootId>.<seq>`，帶 `Last-Event-ID`
+重連可以補到這次 daemon 啟動後漏掉的事件，重啟後不會補舊的。`?hb=` 可設 15-600
+秒的心跳，預設 120 秒。每個事件在 journal 留一行 `[notices]`，只有訊息 ID，沒有
+聊天室 ID。
+
+用 `?chat=<聊天室 ID>` 開網頁，登入後會直接打開那個聊天室；通知 App 點擊時用這個。
+
 ## 已知限制
 
 - 網頁只能透過 `ENIL_WEB_ADDR` 設定的位址連到 daemon。請用該 IP 開啟，不要用

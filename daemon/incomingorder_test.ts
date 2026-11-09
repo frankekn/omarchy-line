@@ -207,7 +207,7 @@ Deno.test("marking a chat read rechecks session ownership around both awaits", a
   const historyEnd = source.indexOf("\n  if (cmd === ", history + 1);
   const historyBody = source.slice(history, historyEnd);
   const range = historyBody.indexOf(
-    "await readRangeLoad;\n        await markChatRead(",
+    "await readRangeLoad;\n        if (await markChatRead(",
   );
   const reply = historyBody.indexOf(
     'if (!sessionIsCurrent(owner, generation)) {\n      return { ok: false, error: "尚未登入" };',

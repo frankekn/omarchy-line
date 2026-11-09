@@ -32,6 +32,22 @@ const english = isEnglish(language),
 const { assembling, provide, finish } = makeRegistry();
 let ctx = assembling;
 provide("app", { model, t, english });
+// The phone app's notification taps land here. Read once and dropped from the
+// address, so a reload or a shared link does not reopen it.
+const link = new URL(location.href), linkChat = link.searchParams.get("chat");
+if (linkChat !== null) {
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(linkChat)) model.linkChat = linkChat;
+  link.searchParams.delete("chat");
+  try {
+    history.replaceState(
+      history.state,
+      "",
+      link.pathname + link.search + link.hash,
+    );
+  } catch {
+    /* The chat still opens; only the address keeps the parameter. */
+  }
+}
 document.documentElement.lang = english ? "en" : "zh-Hant";
 for (const node of document.querySelectorAll("[data-i18n]")) {
   node.textContent = t(node.dataset.i18n);

@@ -52,6 +52,11 @@ import {
 } from "./modules/watchdog.ts";
 import { scheduleResumeRetry, tryResume } from "./modules/login.ts";
 import { claimInstance } from "./modules/instance.ts";
+import {
+  enableNotices,
+  noticesSince,
+  subscribeNotices,
+} from "./modules/notices.ts";
 import { startWeb } from "./web/server.ts";
 import { notifyStateWritten } from "./web/bridge.ts";
 
@@ -113,11 +118,13 @@ async function main() {
   const webAddr = Deno.env.get("ENIL_WEB_ADDR");
   if (webAddr) {
     setStateSink(() => notifyStateWritten(STATE_PATH));
+    enableNotices();
     void startWeb({
       addr: webAddr,
       key: Deno.env.get("ENIL_WEB_KEY"),
       tailscaleLogin: Deno.env.get("ENIL_WEB_TAILSCALE_LOGIN"),
       stateDir: STATE_DIR,
+      notices: { since: noticesSince, subscribe: subscribeNotices },
     }).catch((e) => console.error(`[web] failed: ${errorLine(e)}`));
   }
 

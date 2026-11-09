@@ -8,9 +8,9 @@
  *
  * Dependency direction: socket.ts sits on top -- it imports everything below
  * it (login for startLogin/logout/syncNow, refresh, messages, media-send,
- * stickers, push, names, caches, state, session, notify, env, text, protocol,
- * panelserver) and nothing imports from it, so the dependency graph closes
- * one-way into main().
+ * stickers, push, names, caches, state, session, notify, notices, env, text,
+ * protocol, panelserver) and nothing imports from it, so the dependency
+ * graph closes one-way into main().
  */
 import { pooledMap } from "../pool.ts";
 import {
@@ -109,6 +109,7 @@ import type {
   TalkMsg,
 } from "./types.ts";
 import { resolveName, warmNames } from "./names.ts";
+import { publishNotice } from "./notices.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
 import {
@@ -535,7 +536,9 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
       const newest = out[out.length - 1];
       void (async () => {
         await readRangeLoad;
-        await markChatRead(owner, generation, chatMid, newest.id);
+        if (await markChatRead(owner, generation, chatMid, newest.id)) {
+          publishNotice({ kind: "clear", chat: chatMid, upTo: newest.id });
+        }
       })().catch((e) => console.error("[read]", errorLine(e)));
     }
     if (!sessionIsCurrent(owner, generation)) {
@@ -556,6 +559,11 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     if ("error" in args) return { ok: false, error: args.error };
     const marked = await markChatRead(owner, generation, args.chat, args.upTo);
     if (marked === null) return { ok: false, error: "尚未登入" };
+    // Not waiting for LINE's op 40 echo (push.ts): the phone should drop the
+    // notification the moment the chat is read here.
+    if (marked) {
+      publishNotice({ kind: "clear", chat: args.chat, upTo: args.upTo });
+    }
     return { ok: true, data: { marked } };
   }
 
