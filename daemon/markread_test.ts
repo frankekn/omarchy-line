@@ -50,6 +50,7 @@ interface MarkReadModule {
   seedSummaryId(chat: string, id: string): void;
   failSend(): void;
   retireDuringSend(): void;
+  echoDuringSend(): void;
 }
 
 const PRELUDE = `
@@ -71,6 +72,7 @@ function publishNotice(n: { kind: "clear"; chat: string; upTo: string }) {
 }
 let sendFails = false;
 let retire = false;
+let echo = false;
 let current = 1;
 export const owner = {
   base: {
@@ -81,6 +83,7 @@ export const owner = {
       ) => {
         calls.sent.push(args);
         if (retire) current++;
+        if (echo) seedOwnCursor(args.chatMid, BigInt(args.lastMessageId));
         if (sendFails) throw new Error("boom");
       },
     },
@@ -132,6 +135,7 @@ export function pendingDebt(chat: string) {
 }
 export function failSend() { sendFails = true; }
 export function retireDuringSend() { retire = true; }
+export function echoDuringSend() { echo = true; }
 export { markChatRead, markReadArgs };
 `;
 
@@ -260,6 +264,15 @@ Deno.test("a send never moves the own cursor backwards", async () => {
   m.seedOwnCursor(PEER, 18000000000012n);
   assertEquals(await pending, true);
   assertEquals(m.ownCursor(PEER), 18000000000012n);
+});
+
+Deno.test("an op 40 echo that beat the send leaves the clear to itself", async () => {
+  const m = await load();
+  m.seedRow(PEER, 2);
+  m.echoDuringSend();
+  assertEquals(await m.markChatRead(m.owner, 1, PEER, "18000000000010"), true);
+  assertEquals(m.ownCursor(PEER), 18000000000010n);
+  assertEquals(m.calls.cleared, []);
 });
 
 Deno.test("a refused send is logged and records nothing", async () => {

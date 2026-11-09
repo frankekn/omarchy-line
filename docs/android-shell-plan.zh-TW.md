@@ -103,6 +103,7 @@
      - 同一個 boot：只補 `seq` 更大的。
      - 不同 boot（daemon 重開過）或無法解析的 id：補整個環，也就是 LINE 交給重開後 daemon 的訊息。重複的部分由 App 以 message id 去掉。
      - 沒有 id（第一次連線）：不補。
+     - App 收到的第一筆 id 的 bootId 和上次不同時，也當成 reset 提示（見下方已知缺口：跨 boot 時沒有 reset 不代表沒漏）。
      - 落後超過環的容量時，先送一個 `event: reset`（不帶 id），App 顯示一則「通知可能有漏，點開查看」。
    - 另外每筆都帶 LINE message id。App 保存最近 1,000 個 id，**以 message id 去重**，處理 daemon 重開後 LINE 重送舊訊息的情況。
    - daemon 在記憶體保留最近 500 筆。網頁開著某個聊天室時，每則訊息會有 notice 加一個 clear，以實測尖峰（171 則／10 分鐘）約 340 筆，可以容納約 10 分鐘的斷線。

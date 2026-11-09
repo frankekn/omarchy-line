@@ -294,11 +294,13 @@ async function markChatRead(
     let ranges = readRanges.get(chat);
     if (!ranges) readRanges.set(chat, ranges = new Map());
     const prev = ranges.get(myMid);
-    if (prev === undefined || prev < id) ranges.set(myMid, id);
+    if (prev === undefined || prev < id) {
+      ranges.set(myMid, id);
+      // Read here clears the phone. Whichever of this and the op 40 echo
+      // moves the cursor first sends the one clear (push.ts).
+      publishNotice({ kind: "clear", chat, upTo });
+    }
   }
-  // Read here clears the phone; the op 40 echo finds the cursor already
-  // here and leaves it to this one (push.ts).
-  if (id !== null) publishNotice({ kind: "clear", chat, upTo });
   const at = chats.findIndex((c) => c.mid === chat);
   if (at < 0) {
     setForceFullRefresh(true);
