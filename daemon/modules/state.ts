@@ -11,7 +11,7 @@
  * (errorLine); nothing above it reads daemon state. Every other module reads
  * these bindings and calls these functions. The reassignment accessors
  * (setMe, setLink, setChats, bumpChatsRevision, setChatListHealth, clearEvents,
- * clearWanted, setLoginState) exist because an imported ESM binding cannot be
+ * clearWanted, setRinging, setLoginState) exist because an imported ESM binding cannot be
  * assigned from outside its module; each wraps exactly the assignment it
  * replaced, in the caller's order, so values and timing are unchanged.
  */
@@ -154,6 +154,16 @@ function setWanted(chat: string, at: number = Date.now()): PluginWanted {
   return wanted;
 }
 // enil:wanted-end
+
+/**
+ * The 1:1 call ringing right now, keyed by the caller's chat: the page shows
+ * it until the call's record lands in that chat (notify.ts).
+ */
+let ringing: { chat: string; at: number } | null = null;
+
+function setRinging(next: typeof ringing): void {
+  ringing = next;
+}
 
 // The block between the enil:hidden markers is sliced out verbatim by
 // daemon/hidden_test.ts, so it must stay self-contained: HIDDEN_PATH and
@@ -459,6 +469,7 @@ function writeState(): Promise<void> {
     ...(link ? { link } : {}),
     ...(refreshHealthValue() ? { refresh: refreshHealthValue() } : {}),
     ...(wanted ? { wanted } : {}),
+    ...(ringing ? { call: ringing } : {}),
   };
   // Every path to disk goes through here, so this is where the rate limiter
   // below learns that a write just happened -- including the ones it did not
@@ -779,9 +790,10 @@ export function clearEvents(): void {
   scheduleEventsWrite();
 }
 
-/** A hand-off into a retired session must not survive logout. */
+/** A hand-off or a ringing call from a retired session must not survive logout. */
 export function clearWanted(): void {
   wanted = null;
+  ringing = null;
 }
 
 export {
@@ -815,6 +827,7 @@ export {
   refreshHealthState,
   refreshHealthValue,
   releaseStateWrites,
+  ringing,
   saveHidden,
   scheduleStateWrite,
   setChatSink,
@@ -822,6 +835,7 @@ export {
   setHidden,
   setLogin,
   setOnRefreshRecovered,
+  setRinging,
   setStateSink,
   setWanted,
   stateWriteOwed,

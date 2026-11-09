@@ -143,6 +143,21 @@ export async function edge(h) {
   assert.equal(filePaths.length, 2);
   assert.notEqual(filePaths[0], filePaths[1]);
   h.step("upload-retry-fresh-copy");
+  // A ringing call shows over the list, opens its chat, and goes with `call`.
+  tap.socket.send(JSON.stringify({
+    web: "state",
+    state: { ...state, call: { chat: "ustub-alice", at: Date.now() } },
+  }));
+  const ringing = page.getByRole("button", { name: "STUB Alice is calling" });
+  await ringing.click();
+  await until(
+    async () =>
+      (await page.locator("#active-name").textContent()) === "STUB Alice",
+    "the caller's chat open",
+  );
+  tap.socket.send(JSON.stringify({ web: "state", state }));
+  await ringing.waitFor({ state: "detached" });
+  h.step("incoming-call-notice");
   tap.socket.send(JSON.stringify({
     web: "state",
     state: {

@@ -89,15 +89,17 @@ Both sides live in `~/.local/state/enil/` (or `$XDG_STATE_HOME/enil`):
                // reason only exists when failures > 0
                "reason": "network" },
   // optional, see below
-  "wanted": { "chat": "u…", "at": 1735000000000, "seq": 1 }
+  "wanted": { "chat": "u…", "at": 1735000000000, "seq": 1 },
+  // optional, see below
+  "call": { "chat": "u…", "at": 1735000000000 }
 }
 ```
 
 `lastText` is a one-line preview: the daemon cuts it to 200 code points and
 adds `…`. The whole text stays in `history`.
 
-`login.reason`, `login.attempt`, `login.settled`, `link`, `refresh` and
-`wanted` are all optional: older daemons don't write them and the panel must
+`login.reason`, `login.attempt`, `login.settled`, `link`, `refresh`,
+`wanted` and `call` are all optional: older daemons don't write them and the panel must
 still render without them (`link.push` is `"up"` or `"down"`; `since` is the
 ms timestamp this state began). While the daemon has stopped automatic
 traffic because LINE refused the account, `link` is
@@ -195,6 +197,29 @@ already watches.
   just drop the panel on an empty conversation.
 - The field never disappears on its own, so "exists?" isn't enough. The
   panel must compare `seq`.
+
+## `call`: a call ringing now
+
+LINE's op 50 (`NOTIFIED_RECEIVED_CALL`) puts a 1:1 call here. `chat` is the
+caller's chat mid, and `at` is when the daemon heard the op. The web page
+shows the caller as ringing until the field goes. LINE sends no cancel op
+when the caller hangs up, so the field is dropped when that chat's call
+record arrives (a `CALL` message), when 60 s pass, or on logout. A group call
+never sets it.
+
+The phone stream gets one `notice` for the same call, with `msg:
+"call-<op createdTime>"`. That value is not a message id, so the read cursor
+never drops it. The call record that follows is an ordinary notice for the
+same chat.
+
+A call record's wire text is `Call History : 0 millisecs, Result: 77` in 1:1
+and empty in a group. `history`, `lastText` and notices therefore draw it
+from its metadata instead:
+
+- 未接來電 / 未接視訊來電: someone else called and nobody answered.
+- 語音通話 3:25 / 視訊通話 3:25: the call was answered.
+- 語音通話已取消 / 對方未接聽: our own call that nobody answered.
+- 群組語音通話開始 / 群組語音通話結束 12:34: a group call.
 
 ## `events.json`: live events
 

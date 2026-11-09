@@ -131,6 +131,9 @@ async function toPluginMessage(
     out.decryptFailed = true;
   }
 
+  if (contentType === "CALL" && !out.unsent) {
+    out.text = callText(meta, isMe(out.from));
+  }
   applyPostNotification(out, meta);
   if (
     contentType === "CHATEVENT" && !out.unsent && !out.decryptFailed &&
@@ -752,23 +755,62 @@ function clipPreview(text: string): string {
   return chars.slice(0, PREVIEW_MAX_CHARS).join("") + "…";
 }
 
+/** "3:25", or "1:02:03" past an hour. */
+function callClock(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const mm = String(Math.floor(s / 60) % 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return s >= 3600
+    ? `${Math.floor(s / 3600)}:${mm.padStart(2, "0")}:${ss}`
+    : `${mm}:${ss}`;
+}
+
+/**
+ * A call record in words. Its wire text is "Call History : 0 millisecs,
+ * Result: 77" in 1:1 and empty in a group; what it was lives in the metadata:
+ * TYPE A(udio)/V(ideo)/G(roup), RESULT NORMAL when someone answered, DURATION
+ * in ms, and for a group GC_EVT_TYPE S(tart)/E(nd). A 1:1 record comes from
+ * whoever placed the call.
+ */
+function callText(meta: Json, fromMe: boolean): string {
+  // A shape not seen yet says only that it was a call.
+  if (typeof meta.RESULT !== "string") return PREVIEW_LABEL.CALL;
+  const video = meta.TYPE === "V" || meta.GC_MEDIA_TYPE === "VIDEO";
+  const what = video ? "視訊通話" : "語音通話";
+  const ms = Number(meta.DURATION);
+  const clock = Number.isFinite(ms) && ms > 0 ? ` ${callClock(ms)}` : "";
+  if (meta.TYPE === "G") {
+    return meta.GC_EVT_TYPE === "S"
+      ? `群組${what}開始`
+      : `群組${what}結束${clock}`;
+  }
+  if (meta.RESULT === "NORMAL") return `${what}${clock}`;
+  if (!fromMe) return video ? "未接視訊來電" : "未接來電";
+  return meta.RESULT === "NO_RESPONSE" ? "對方未接聽" : `${what}已取消`;
+}
+
 function previewText(
   text: string,
   raw: RawPreviewFields,
   decrypted?: Json | null,
+  fromMe = false,
 ): string {
-  return clipPreview(previewLine(text, raw, decrypted));
+  return clipPreview(previewLine(text, raw, decrypted, fromMe));
 }
 
 function previewLine(
   text: string,
   raw: RawPreviewFields,
-  decrypted?: Json | null,
+  decrypted: Json | null | undefined,
+  fromMe: boolean,
 ): string {
   const contentType = String(raw.contentType ?? "");
   // A recall leaves the contentType and the file name in place, so every
   // branch below would go on printing an attachment that is no longer there.
   if (unsentOf(raw.contentMetadata ?? {})) return UNSENT_TEXT;
+  if (contentType === "CALL") {
+    return callText(raw.contentMetadata ?? {}, fromMe);
+  }
   // System events take the label first; only real prose from LINE is printed.
   if (isSystemEventName(text, contentType)) {
     if (contentType === "POSTNOTIFICATION") {
@@ -802,13 +844,14 @@ function pushedPreviewText(
     chatEvent?: { kind: string };
   },
   raw: RawPreviewFields,
+  fromMe = false,
 ): string {
   if (message.unsent) return UNSENT_TEXT;
   // Refresh derives previews from the wire text, before actor resolution.
   // Keep push previews identical rather than flipping labels on refresh.
   if (message.chatEvent) return previewText("", raw);
   return clipPreview(message.fileName || message.altText || "") ||
-    previewText(message.text, raw);
+    previewText(message.text, raw, undefined, fromMe);
 }
 // enil:preview-end
 
@@ -890,6 +933,7 @@ function locationOf(value: unknown): PluginLocation | null {
 export {
   audioLengthOf,
   cacheMedia,
+  callText,
   collectFlexImages,
   downloadErrorText,
   downloadMedia,

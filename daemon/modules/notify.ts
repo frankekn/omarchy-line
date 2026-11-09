@@ -6,17 +6,26 @@
  *
  * Dependency direction: imports from below -- avatars (avatarSoon), names
  * (resolveName), state (isHidden, isMuted, setWanted, writeState), caches
- * (isMe), notices (the phone's stream, fed from the same decision), session. socket.ts reports panel opens/closes through the accessors here.
+ * (isMe), messages (callText), notices (the phone's stream, fed from the same decision), session. socket.ts reports panel opens/closes through the accessors here.
  */
 import { avatarNow, avatarTokens, resolveAvatar } from "./avatars.ts";
 import { isMe } from "./caches.ts";
+import { callText } from "./messages.ts";
 import { resolveName } from "./names.ts";
 import { noticesEnabled, publishNotice } from "./notices.ts";
-import { isHidden, isMuted, setWanted, writeState } from "./state.ts";
+import {
+  isHidden,
+  isMuted,
+  ringing,
+  setRinging,
+  setWanted,
+  writeState,
+} from "./state.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { errorLine } from "./text.ts";
 import type { Client } from "@evex/linejs";
-import type { TalkMsg } from "./types.ts";
+import type { RawOperationFields } from "./protocol.ts";
+import type { Json, TalkMsg } from "./types.ts";
 
 // The block between the enil:notifyargs markers is sliced out verbatim by
 // daemon/notify_test.ts, so it must stay self-contained: the two constants
@@ -129,12 +138,82 @@ function openChat(chatMid: string): void {
   }
 }
 
+// The block between the enil:callring markers is sliced out verbatim by
+// daemon/callring_test.ts.
+// enil:callring-begin
+/**
+ * How long a call stays ringing on the page with no record of it. Its record
+ * landed ~20 s after the caller hung up in the one call measured
+ * (2026-11-09), and LINE gives up on an unanswered call within a minute.
+ */
+const RING_MS = 60_000;
+let ringTimer: ReturnType<typeof setTimeout> | undefined;
+
+function stopRinging(): void {
+  clearTimeout(ringTimer);
+  if (!ringing) return;
+  setRinging(null);
+  void writeState();
+}
+
+/** The record of a call that rang here: it is over, answered or not. */
+function callRecordLanded(
+  raw: { contentType?: unknown; from?: unknown },
+): void {
+  if (
+    String(raw.contentType ?? "") === "CALL" &&
+    ringing?.chat === String(raw.from ?? "")
+  ) stopRinging();
+}
+
+/**
+ * An incoming call (op 50): the page shows it ringing, and the phone stream
+ * gets a notice for the caller's chat that the call's record then replaces.
+ * No CANCEL_CALL arrived when the caller hung up, so the record is the end.
+ * A group call has no 1:1 chat to ring in; its start record is its notice.
+ */
+async function notifyCall(
+  op: RawOperationFields,
+  owner: Client,
+  generation: number,
+): Promise<void> {
+  try {
+    if (String(op.type ?? "") !== "NOTIFIED_RECEIVED_CALL") return;
+    const caller = String(op.param1 ?? "");
+    if (!/^u[0-9a-f]{32}$/.test(caller) || isMe(caller) || isHidden(caller)) {
+      return;
+    }
+    try {
+      if (JSON.parse(String(op.param3 ?? "")).g) return;
+    } catch { /* no detail to say it was a group call */ }
+    setRinging({ chat: caller, at: Date.now() });
+    void writeState();
+    clearTimeout(ringTimer);
+    ringTimer = setTimeout(stopRinging, RING_MS);
+    const title = await resolveName(caller, owner, generation);
+    if (!sessionIsCurrent(owner, generation)) return;
+    publishNotice({
+      kind: "notice",
+      chat: caller,
+      // Not a message id: the phone dedups on it, and a bare number would be
+      // compared with the chat's read cursor and dropped as already read.
+      msg: `call-${String(op.createdTime ?? Date.now())}`,
+      title,
+      body: "來電",
+    });
+  } catch (e) {
+    console.error("[notify] call:", errorLine(e));
+  }
+}
+// enil:callring-end
+
 async function notify(
   msg: TalkMsg,
   owner: Client,
   generation: number,
 ): Promise<void> {
   try {
+    callRecordLanded(msg?.raw ?? {});
     // logout() nulls `client` before the pusher is fully torn down, so the old
     // pusher can still emit a message here; resolveName() assumes a client.
     if (!sessionIsCurrent(owner, generation)) return;
@@ -176,10 +255,13 @@ async function notify(
     const contentType = String(raw.contentType ?? "NONE");
     // An undecrypted E2EE payload is just an empty text, so the placeholder
     // below covers it as well as the non-text content types.
-    let body = String(msg.text ?? "") ||
-      (Object.hasOwn(NOTIFY_PLACEHOLDER, contentType)
-        ? NOTIFY_PLACEHOLDER[contentType]
-        : "[新訊息]");
+    // A call record's own text is "Call History : 0 millisecs, Result: 77".
+    let body = contentType === "CALL"
+      ? callText((raw.contentMetadata ?? {}) as Json, false)
+      : String(msg.text ?? "") ||
+        (Object.hasOwn(NOTIFY_PLACEHOLDER, contentType)
+          ? NOTIFY_PLACEHOLDER[contentType]
+          : "[新訊息]");
 
     const summary = await resolveName(chatMid, owner, generation);
     if (!sessionIsCurrent(owner, generation)) return;
@@ -259,6 +341,7 @@ export {
   lastNotified,
   notify,
   notifyArgs,
+  notifyCall,
   openChat,
   panelConnections,
   setWanted,
