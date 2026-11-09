@@ -7,7 +7,7 @@
  *
  * Dependency direction: imports from below -- messages (conversion, preview),
  * refresh (rounds, dirty set), caches, names, state, session, text, protocol,
- * chatsummary. Nothing in this module is imported from above it.
+ * chatsummary, notices. Nothing in this module is imported from above it.
  */
 import { summaryMessageIsCurrent } from "../chatsummary.ts";
 import {
@@ -36,6 +36,7 @@ import {
 } from "./messages.ts";
 import { messageStore } from "./env.ts";
 import { invalidateName, onNameChanged } from "./names.ts";
+import { publishNotice } from "./notices.ts";
 import {
   bumpChatsRevision,
   chats,
@@ -431,6 +432,15 @@ function onTalkOp(op: RawOperationFields): void {
       ) {
         setForceFullRefresh(true);
         scheduleRefresh();
+      }
+      // A read on another device clears the phone. Same rule as above: the
+      // echo of our own markRead has already cleared it (markChatRead), and
+      // a replayed old op has nothing newer to clear.
+      if (
+        ev.by === myMid && upTo !== null &&
+        (prevMine === undefined || prevMine < upTo)
+      ) {
+        publishNotice({ kind: "clear", chat: ev.chat, upTo: ev.messageId });
       }
       if (push) pushEvent(push);
       return;

@@ -6,11 +6,12 @@
  *
  * Dependency direction: imports from below -- avatars (avatarSoon), names
  * (resolveName), state (isHidden, isMuted, setWanted, writeState), caches
- * (isMe), session. socket.ts reports panel opens/closes through the accessors here.
+ * (isMe), notices (the phone's stream, fed from the same decision), session. socket.ts reports panel opens/closes through the accessors here.
  */
 import { avatarNow, avatarTokens, resolveAvatar } from "./avatars.ts";
 import { isMe } from "./caches.ts";
 import { resolveName } from "./names.ts";
+import { noticesEnabled, publishNotice } from "./notices.ts";
 import { isHidden, isMuted, setWanted, writeState } from "./state.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { errorLine } from "./text.ts";
@@ -137,7 +138,10 @@ async function notify(
     // logout() nulls `client` before the pusher is fully torn down, so the old
     // pusher can still emit a message here; resolveName() assumes a client.
     if (!sessionIsCurrent(owner, generation)) return;
-    if (panelConnections > 0 || notifySendMissing) return;
+    // The desktop's own gates; the phone stream (notices.ts) is not one of
+    // its panels and has no notify-send, so only the toast is held back.
+    let toast = panelConnections === 0 && !notifySendMissing;
+    if (!toast && !noticesEnabled()) return;
     const raw = msg?.raw ?? {};
     const from = String(raw.from ?? "");
     // isMyMessage reads client.base.profile.mid -- a second source for the
@@ -159,11 +163,15 @@ async function notify(
     // asked it not to call for attention: no toast.
     if (isMuted(chatMid)) return;
 
-    const now = Date.now();
-    const prev = lastNotified.get(chatMid) ?? 0;
-    if (now - prev < NOTIFY_WINDOW_MS) return;
-    if (!sessionIsCurrent(owner, generation)) return;
-    lastNotified.set(chatMid, now);
+    if (toast) {
+      const now = Date.now();
+      const prev = lastNotified.get(chatMid) ?? 0;
+      if (now - prev < NOTIFY_WINDOW_MS) toast = false;
+      else lastNotified.set(chatMid, now);
+    }
+    // The phone gets every message, not one per window: its notification is
+    // one per chat that each message updates, so nothing here is a toast.
+    if (!toast && !noticesEnabled()) return;
 
     const contentType = String(raw.contentType ?? "NONE");
     // An undecrypted E2EE payload is just an empty text, so the placeholder
@@ -181,6 +189,17 @@ async function notify(
       body = `${await resolveName(from, owner, generation)}: ${body}`;
       if (!sessionIsCurrent(owner, generation)) return;
     }
+    const msgId = String(raw.id ?? "");
+    if (msgId) {
+      publishNotice({
+        kind: "notice",
+        chat: chatMid,
+        msg: msgId,
+        title: summary,
+        body,
+      });
+    }
+    if (!toast) return;
     // resolveName() above is what put the picture token in reach, so this is
     // the first moment the icon can be asked for at all.
     const icon = await avatarSoon(

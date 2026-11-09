@@ -49,6 +49,11 @@ export function createStateController(ctx) {
     }
     ctx.renderLogin(state);
     ctx.renderAccount(state.me, account);
+    if (model.account && model.linkChat) {
+      const chat = model.linkChat;
+      model.linkChat = "";
+      ctx.openChat(chat);
+    }
     ctx.renderNotices();
     ctx.renderChats();
     if (model.active) ctx.renderActiveHeader();

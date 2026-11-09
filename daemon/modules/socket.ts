@@ -8,9 +8,9 @@
  *
  * Dependency direction: socket.ts sits on top -- it imports everything below
  * it (login for startLogin/logout/syncNow, refresh, messages, media-send,
- * stickers, push, names, caches, state, session, notify, env, text, protocol,
- * panelserver) and nothing imports from it, so the dependency graph closes
- * one-way into main().
+ * stickers, push, names, caches, state, session, notify, notices, env, text,
+ * protocol, panelserver) and nothing imports from it, so the dependency
+ * graph closes one-way into main().
  */
 import { pooledMap } from "../pool.ts";
 import {
@@ -109,6 +109,7 @@ import type {
   TalkMsg,
 } from "./types.ts";
 import { resolveName, warmNames } from "./names.ts";
+import { publishNotice } from "./notices.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
 import {
@@ -293,7 +294,12 @@ async function markChatRead(
     let ranges = readRanges.get(chat);
     if (!ranges) readRanges.set(chat, ranges = new Map());
     const prev = ranges.get(myMid);
-    if (prev === undefined || prev < id) ranges.set(myMid, id);
+    if (prev === undefined || prev < id) {
+      ranges.set(myMid, id);
+      // Read here clears the phone. Whichever of this and the op 40 echo
+      // moves the cursor first sends the one clear (push.ts).
+      publishNotice({ kind: "clear", chat, upTo });
+    }
   }
   const at = chats.findIndex((c) => c.mid === chat);
   if (at < 0) {

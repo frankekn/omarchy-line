@@ -38,6 +38,7 @@ interface MarkReadModule {
     revisions: Array<{ mid: string; unread: number } | undefined>;
     stateWrites: number;
     errors: string[];
+    cleared: Array<{ chat: string; upTo: string }>;
   };
   forceFull(): boolean;
   ownCursor(chat: string): bigint | undefined;
@@ -49,6 +50,7 @@ interface MarkReadModule {
   seedSummaryId(chat: string, id: string): void;
   failSend(): void;
   retireDuringSend(): void;
+  echoDuringSend(): void;
 }
 
 const PRELUDE = `
@@ -63,9 +65,14 @@ export const calls = {
   revisions: [] as Array<{ mid: string; unread: number } | undefined>,
   stateWrites: 0,
   errors: [] as string[],
+  cleared: [] as Array<{ chat: string; upTo: string }>,
 };
+function publishNotice(n: { kind: "clear"; chat: string; upTo: string }) {
+  calls.cleared.push({ chat: n.chat, upTo: n.upTo });
+}
 let sendFails = false;
 let retire = false;
+let echo = false;
 let current = 1;
 export const owner = {
   base: {
@@ -76,6 +83,7 @@ export const owner = {
       ) => {
         calls.sent.push(args);
         if (retire) current++;
+        if (echo) seedOwnCursor(args.chatMid, BigInt(args.lastMessageId));
         if (sendFails) throw new Error("boom");
       },
     },
@@ -127,6 +135,7 @@ export function pendingDebt(chat: string) {
 }
 export function failSend() { sendFails = true; }
 export function retireDuringSend() { retire = true; }
+export function echoDuringSend() { echo = true; }
 export { markChatRead, markReadArgs };
 `;
 
@@ -144,6 +153,8 @@ Deno.test("an own cursor already at or past upTo skips the network", async () =>
   assertEquals(m.calls.sent, []);
   assertEquals(m.calls.scheduled, 0);
   assertEquals(m.forceFull(), false);
+  // That cursor's own read already cleared the phone.
+  assertEquals(m.calls.cleared, []);
 });
 
 Deno.test("a row with no unread and no booked debt skips the network", async () => {
@@ -192,10 +203,13 @@ Deno.test("a send records the cursor and settles the row without a round", async
   assertEquals(m.forceFull(), false);
   assertEquals(m.calls.scheduled, 0);
   assertEquals(m.calls.immediate, 0);
+  // The phone drops its notification for this chat now, not on the echo.
+  assertEquals(m.calls.cleared, [{ chat: PEER, upTo: "18000000000010" }]);
   // The recorded cursor and the settled row both stop the next ask.
   assertEquals(await m.markChatRead(m.owner, 1, PEER, "18000000000010"), false);
   assertEquals(m.calls.sent.length, 1);
   assertEquals(m.calls.scheduled, 0);
+  assertEquals(m.calls.cleared.length, 1);
 });
 
 Deno.test("debt on messages at or before upTo is settled with the row", async () => {
@@ -252,6 +266,15 @@ Deno.test("a send never moves the own cursor backwards", async () => {
   assertEquals(m.ownCursor(PEER), 18000000000012n);
 });
 
+Deno.test("an op 40 echo that beat the send leaves the clear to itself", async () => {
+  const m = await load();
+  m.seedRow(PEER, 2);
+  m.echoDuringSend();
+  assertEquals(await m.markChatRead(m.owner, 1, PEER, "18000000000010"), true);
+  assertEquals(m.ownCursor(PEER), 18000000000010n);
+  assertEquals(m.calls.cleared, []);
+});
+
 Deno.test("a refused send is logged and records nothing", async () => {
   const m = await load();
   m.seedRow(PEER, 2);
@@ -260,6 +283,7 @@ Deno.test("a refused send is logged and records nothing", async () => {
   assertEquals(m.calls.sent.length, 1);
   assertEquals(m.calls.errors, ["[read] boom"]);
   assertEquals(m.ownCursor(PEER), undefined);
+  assertEquals(m.calls.cleared, []);
   assertEquals(m.forceFull(), false);
   assertEquals(m.calls.scheduled, 0);
 });
@@ -272,6 +296,7 @@ Deno.test("a retired session answers null and records nothing", async () => {
   m.retireDuringSend();
   assertEquals(await m.markChatRead(m.owner, 1, PEER, "18000000000010"), null);
   assertEquals(m.ownCursor(PEER), undefined);
+  assertEquals(m.calls.cleared, []);
   assertEquals(m.calls.scheduled, 0);
 });
 

@@ -159,4 +159,20 @@ export async function navigation(h) {
   await page.waitForTimeout(10000);
   assert.equal(await page.evaluate(() => globalThis.__rafCount), 0);
   h.step("idle-no-raf");
+
+  // A notification tap opens the page at ?chat=: that chat opens and the
+  // parameter leaves the address bar, so a reload stays where you are. A
+  // malformed one is dropped the same way and opens nothing.
+  await page.goto(`${h.base}/?chat=ustub-alice#x`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.locator("#active-name", { hasText: "STUB Alice" }).waitFor();
+  assert.equal(new URL(page.url()).search, "");
+  assert.equal(new URL(page.url()).hash, "#x");
+  await page.goto(`${h.base}/?chat=bad%20id`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.locator("#connection.connected").waitFor();
+  assert.equal(new URL(page.url()).search, "");
+  h.step("chat-deep-link");
 }
