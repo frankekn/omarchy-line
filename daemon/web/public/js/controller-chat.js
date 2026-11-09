@@ -6,6 +6,24 @@ export function createChatController(ctx) {
   const model = ctx.model;
   let membersGeneration = 0;
   let stoppedBefore = null;
+  // An open chat is one history entry, so a phone's back gesture (and the
+  // app's back key) returns to the list instead of leaving the page. Our own
+  // backToList() drops that entry with history.back(); its popstate then
+  // finds the chat already closed, or reopened meanwhile and owed an entry.
+  let droppingEntry = false;
+  function pushChatEntry() {
+    try {
+      history.pushState({ ...history.state, chat: true }, "");
+    } catch {
+      /* Back then leaves the page, as it did before. */
+    }
+  }
+  globalThis.addEventListener("popstate", () => {
+    if (droppingEntry) {
+      droppingEntry = false;
+      if (model.chatOpen && !history.state?.chat) pushChatEntry();
+    } else if (model.chatOpen && !history.state?.chat) showList();
+  });
   function firstConfirmed() {
     return model.messages.find((m) => !m.pending && m.id);
   }
@@ -58,6 +76,7 @@ export function createChatController(ctx) {
   }
   function openChat(chat) {
     const generation = ++membersGeneration, account = model.account;
+    if (!model.chatOpen && !history.state?.chat) pushChatEntry();
     stoppedBefore = null;
     if (model.newChat?.mid !== chat) model.newChat = null;
     if (model.active) ctx.saveComposer();
@@ -109,6 +128,13 @@ export function createChatController(ctx) {
     ctx.focusComposer();
   }
   function backToList() {
+    showList();
+    if (history.state?.chat) {
+      droppingEntry = true;
+      history.back();
+    }
+  }
+  function showList() {
     ctx.saveComposer();
     model.chatOpen = false;
     if (globalThis.innerWidth <= 700) {

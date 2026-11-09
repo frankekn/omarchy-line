@@ -36,6 +36,17 @@ import { createSendController } from "./public/js/controller-send.js";
 import { createComposerController } from "./public/js/controller-composer.js";
 import { putPreview } from "./public/js/preview-cache.js";
 
+// Opening a chat pushes one history entry (controller-chat.js); Deno has no
+// history, so these tests get just enough of one.
+const fakeHistory = {
+  state: null as unknown,
+  pushState(state: unknown) {
+    this.state = state;
+  },
+  back() {},
+};
+(globalThis as { history?: typeof fakeHistory }).history ??= fakeHistory;
+
 Deno.test("history trimming keeps a continuous suffix and pending sends", () => {
   const rows = [
     { id: "1" },

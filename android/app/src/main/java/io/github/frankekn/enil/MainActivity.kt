@@ -42,10 +42,23 @@ class MainActivity : ComponentActivity() {
             pendingFiles = null
         }
 
-    // Enabled only while the page has somewhere to go back to, so the system
-    // keeps its own back (and predictive back) on the first page.
-    private val back = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() = web.goBack()
+    // Chrome hands back to an open modal <dialog> first (CloseWatcher); a
+    // WebView leaves back to the app, so the app asks the page the same.
+    // Then the page's history (an open chat is one entry), then the system.
+    private val back = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            web.evaluateJavascript(CLOSE_DIALOG) { closed ->
+                when {
+                    closed == "true" -> Unit
+                    web.canGoBack() -> web.goBack()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        }
     }
 
     // The page is the app; JavaScript is the point.
@@ -151,10 +164,6 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
-        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-            back.isEnabled = view.canGoBack()
-        }
-
         // A dead renderer takes this WebView with it; start over with a new one,
         // unless it crashed again within a minute: a page that crashes as it
         // loads would loop, so stop and say so.
@@ -196,6 +205,17 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** The chat a notification opens; checked by chatUrl(). */
         const val EXTRA_CHAT = "chat"
+
+        /**
+         * Closes the topmost open dialog the way Esc would: its cancel
+         * handler runs, and unless it took over, the dialog closes.
+         */
+        private const val CLOSE_DIALOG = """(() => {
+            const dialog = [...document.querySelectorAll("dialog[open]")].pop();
+            if (!dialog) return false;
+            if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+            return true;
+        })()"""
 
         /** elapsedRealtime of the last renderer crash in this process. */
         private var lastCrash = 0L
