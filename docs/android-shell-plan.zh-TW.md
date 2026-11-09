@@ -118,7 +118,7 @@
 4. **心跳：** 由 SSE 送註解行 `:hb`。間隔可以用 `?hb=` 指定，限制在 15–600 秒，方便實驗時不用重新部署；預設值等第 2 節第 4 項量完再定。App 端的讀取逾時是心跳的 2.5 倍，另外在 `ConnectivityManager.NetworkCallback` 偵測到網路變化時主動重連。
 5. **憑證的安全邊界。**
    - 正式環境用 Tailscale 身分驗證：通知服務**不帶 cookie**，靠 tailnet IP whois。cookie 不會離開 WebView 的儲存區。
-   - 沒有設定 Tailscale 身分的部署才退回用 `CookieManager.getCookie`。cookie 只送往使用者設定的那個 origin，不寫 log、不另外儲存。
+   - 沒有設定 Tailscale 身分的部署才退回用 `CookieManager.getCookie`。cookie 只送往建置時設定的 origin，不寫 log、不另外儲存。
    - `/api/notices` 是唯讀 GET。
    - 鎖定畫面上的通知用 `VISIBILITY_PRIVATE` 加上 `publicVersion`：只顯示「LINE · 新訊息」，不顯示內容。
 
@@ -224,23 +224,24 @@
   - App 打開時。
   - `BootReceiver`：收到 `BOOT_COMPLETED` 和 `MY_PACKAGE_REPLACED`。
   - 被系統殺掉後由 `START_STICKY` 重新拉起。這從背景啟動，需要電池最佳化豁免，所以第一次開 App 時用 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 請你允許。
-  - 這個豁免另外也放寬了省電模式中的鬧鐘限制，下方的看門狗需要它。
+  - 這個豁免對省電模式中鬧鐘頻率的影響還沒驗證，由第 5 節第 1 項第 7 點量測。
 - 連線：
   - `GET <origin>/api/notices?hb=<hb>`，帶 `Last-Event-ID`，不帶 cookie，由 Tailscale whois 驗證。
   - 斷線時重連，延遲 1 s 起、加倍到 60 s，加隨機抖動。`ConnectivityManager.NetworkCallback` 偵測到網路變化時立刻重連。
-  - 收到 401 時不停止：正式環境靠 Tailscale whois，沒有「重新登入」可做，多半是 Mac mini 的 tailscaled 在重啟。改用較長的退避，最長 15 分鐘，持續重試。連續失敗 30 分鐘後，在「狀態」頻道發一則「無法連上 daemon」，連回來時自動取消。
+  - 收到 401 時不停止：正式環境靠 Tailscale whois，沒有「重新登入」可做，多半是 Mac mini 的 tailscaled 在重啟。改用較長的退避，最長 3 分鐘，持續重試。連續失敗 30 分鐘後，在「狀態」頻道發一則「無法連上 daemon」，連回來時自動取消。
 - 省電模式下的計時器：
   - `setReadTimeout`、`Handler` 和 `Thread.sleep` 都用 uptime 時鐘，CPU 深睡時不會走。靠它們偵測斷線，連線無聲死掉時（daemon 當機、Tailscale 停擺）可能要等到維護窗口才發現。
   - 已連線時不持有 wakelock。等待中的 socket read 會因為收到封包而喚醒，這正是第 5 節第 1 項要驗證的。
   - 看門狗：每收到任何一行（含 `:hb`）就把鬧鐘往後排到 2.5 × hb。鬧鐘用 `AlarmManager.setAndAllowWhileIdle`，屬於不精確的鬧鐘，不需要 `SCHEDULE_EXACT_ALARM` 權限。鬧鐘響了代表連線已經死掉：關閉 socket，然後重連。
-  - 省電模式中，系統對這類鬧鐘的頻率有限制，所以斷線最久可能要約 9 分鐘才被發現。連回來後靠 `Last-Event-ID` 補齊，不會漏，但這段期間的訊息會晚到。
+  - 省電模式中，系統對這類鬧鐘的頻率有限制（targetSdk 31 起是配額制，官方文件說間隔「可能明顯更長，例如 15 分鐘」），所以斷線可能要十幾分鐘才被發現。實際值由第 5 節第 1 項第 7 點量測並記錄在那裡，不先寫死。
+  - 連回來後靠 `Last-Event-ID` 補齊，在環的容量內不會漏，但這段期間的訊息會晚到。超過環的容量時會收到 `reset`，顯示「通知可能有漏」，不會沉默漏掉。如果量出來的發現時間貼近環在尖峰時能撐的 10 分鐘，就把 daemon 的環加大。
   - 重連期間持有 partial wakelock，每次最多 30 秒，退避等待 ≤ 30 秒也在這段期間內完成。更長的退避改用同一種鬧鐘。
   - 「連線在 force-idle 中死掉多久才被發現」加進第 5 節第 1 項一起量。
 - 狀態存在 SharedPreferences：
   - 最後的事件 id 和 bootId
   - 最近 1,000 個 message id
   - 每個聊天室最新的 `upTo`，最多 300 個聊天室，超過時丟掉最久沒更新的。
-- message id 的大小比較：LINE 的 message id 是十進位數字字串，位數可能不同，直接比字串會出錯。只接受不帶前導零的十進位，先比長度再比字串。
+- message id 的大小比較：LINE 的 message id 是十進位數字字串，位數可能不同，直接比字串會出錯。只接受不帶前導零的十進位，先比長度再比字串。不合格的 id 不參與 `upTo` 比較，只用 id 集合去重，仍然照發通知。
 - 事件處理（依第 3 節）：
   - `notice`：
     - message id 看過，或 ≤ 該聊天室的 `upTo`：丟掉。
