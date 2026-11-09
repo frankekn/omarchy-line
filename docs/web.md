@@ -340,7 +340,7 @@ images.
 ## Notification stream for an app
 
 `GET /api/notices` is a server-sent event stream for a notification app on
-the phone (docs/android-shell-plan.zh-TW.md). It takes the same sign-in as the
+the phone (frankekn/omarchy-line-android, a private repo). It takes the same sign-in as the
 page. It sends a `notice` event, with the LINE message ID, for every message
 that would be considered for a desktop notification, including ones the
 desktop skips because the panel is open or the 2-second window is still

@@ -256,7 +256,7 @@ daemon 沒有寫的欄位就不顯示。`state.json` 沒有 daemon 版本或 com
 ## 給 App 的通知串流
 
 `GET /api/notices` 是給手機通知 App 用的 server-sent events 串流（見
-docs/android-shell-plan.zh-TW.md），登入方式和網頁相同。每則會被考慮發桌面通知的
+frankekn/omarchy-line-android，private repo），登入方式和網頁相同。每則會被考慮發桌面通知的
 訊息都送一個帶 LINE 訊息 ID 的 `notice`，包括桌面因面板開著或 2 秒視窗而略過的；
 在任何裝置讀過聊天室時送 `clear`，已被 clear 涵蓋的訊息不再送 notice。事件 ID 是
 `<bootId>.<seq>`，帶 `Last-Event-ID` 重連會補到漏掉的事件；daemon 重開前的 ID 會

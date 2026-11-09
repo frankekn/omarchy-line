@@ -4,7 +4,3 @@
 node_modules/
 /daemon/enil
 /daemon/enil.rev
-/android/.gradle/
-/android/build/
-/android/app/build/
-/android/local.properties
