@@ -353,6 +353,7 @@ export interface RawOperationFields {
   param1?: unknown;
   param2?: unknown;
   param3?: unknown;
+  createdTime?: unknown;
 }
 
 /**
@@ -448,6 +449,31 @@ function talkOpEvent(op: RawOperationFields, selfMid: string): TalkOp | null {
  */
 function talkOpNeedsFullSync(op: RawOperationFields): boolean {
   return String(op.type ?? "") === "NOTIFIED_FORCE_SYNC";
+}
+
+/**
+ * Ops 50 and 51, a call ringing and being cancelled, as one journal line --
+ * the evidence for whether this login hears calls at all. Only the op type,
+ * param3's call kind (`k`, e.g. CA) and group flag (`g`), and the server's
+ * and our clock are kept, so the gap between them is the delivery delay: the
+ * mids, tokens and route that op 50 carries stay out of the journal.
+ */
+function callOpLine(op: RawOperationFields): string | null {
+  const type = String(op.type ?? "");
+  if (type !== "NOTIFIED_RECEIVED_CALL" && type !== "CANCEL_CALL") return null;
+  let detail: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(op.param3 ?? ""));
+    if (parsed && typeof parsed === "object") detail = parsed;
+  } catch {
+    // CANCEL_CALL's param3 is a reason, not JSON.
+  }
+  const kind = /^[A-Z]{1,8}$/.test(String(detail.k)) ? String(detail.k) : "-";
+  const group = detail.g ? "group" : "-";
+  const sent = /^\d{1,16}$/.test(String(op.createdTime))
+    ? String(op.createdTime)
+    : "-";
+  return `[call] ${type} ${kind} ${group} ${sent} ${Date.now()}`;
 }
 
 /**
@@ -611,6 +637,7 @@ export {
   applyReaction,
   asMessageId,
   buildMentionMeta,
+  callOpLine,
   chatMidOf,
   historyDelta,
   indexedEntries,
