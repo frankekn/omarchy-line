@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LINE</string>
+    <string name="page_crashed">頁面一直當掉，先關閉。請再開一次。</string>
 </resources>

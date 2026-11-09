@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
@@ -16,6 +17,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -83,6 +85,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // A recreate() reads getIntent(): it must reopen this chat, not the first.
+        setIntent(intent)
         val chat = intent.getStringExtra(EXTRA_CHAT) ?: return
         web.loadUrl(chatUrl(BuildConfig.ORIGIN, chat))
     }
@@ -94,6 +98,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         web.onPause()
+        // Cookies reach the disk on a timer; a key typed just now must survive
+        // the app being swiped away.
+        CookieManager.getInstance().flush()
         super.onPause()
     }
 
@@ -148,9 +155,18 @@ class MainActivity : ComponentActivity() {
             back.isEnabled = view.canGoBack()
         }
 
-        // A dead renderer takes this WebView with it; start over with a new one.
+        // A dead renderer takes this WebView with it; start over with a new one,
+        // unless it crashed again within a minute: a page that crashes as it
+        // loads would loop, so stop and say so.
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            recreate()
+            val now = SystemClock.elapsedRealtime()
+            if (detail.didCrash() && lastCrash != 0L && now - lastCrash < 60_000) {
+                Toast.makeText(this@MainActivity, R.string.page_crashed, Toast.LENGTH_LONG).show()
+                finish()
+            } else {
+                recreate()
+            }
+            if (detail.didCrash()) lastCrash = now
             return true
         }
     }
@@ -180,5 +196,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** The chat a notification opens; checked by chatUrl(). */
         const val EXTRA_CHAT = "chat"
+
+        /** elapsedRealtime of the last renderer crash in this process. */
+        private var lastCrash = 0L
     }
 }
