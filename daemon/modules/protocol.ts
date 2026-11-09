@@ -353,6 +353,7 @@ export interface RawOperationFields {
   param1?: unknown;
   param2?: unknown;
   param3?: unknown;
+  createdTime?: unknown;
 }
 
 /**
@@ -452,8 +453,9 @@ function talkOpNeedsFullSync(op: RawOperationFields): boolean {
 
 /**
  * Ops 50 and 51, a call ringing and being cancelled, as one journal line --
- * the evidence for whether this login hears calls at all. Only the op type
- * and param3's call kind (`k`, e.g. CA) and group flag (`g`) are kept: the
+ * the evidence for whether this login hears calls at all. Only the op type,
+ * param3's call kind (`k`, e.g. CA) and group flag (`g`), and the server's
+ * and our clock are kept, so the gap between them is the delivery delay: the
  * mids, tokens and route that op 50 carries stay out of the journal.
  */
 function callOpLine(op: RawOperationFields): string | null {
@@ -468,7 +470,10 @@ function callOpLine(op: RawOperationFields): string | null {
   }
   const kind = /^[A-Z]{1,8}$/.test(String(detail.k)) ? String(detail.k) : "-";
   const group = detail.g ? "group" : "-";
-  return `[call] ${type} ${kind} ${group} ${Date.now()}`;
+  const sent = /^\d{1,16}$/.test(String(op.createdTime))
+    ? String(op.createdTime)
+    : "-";
+  return `[call] ${type} ${kind} ${group} ${sent} ${Date.now()}`;
 }
 
 /**

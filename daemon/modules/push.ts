@@ -390,11 +390,11 @@ function onTalkOp(op: RawOperationFields): void {
       setForceFullRefresh(true);
       scheduleRefresh();
     }
+    const call = callOpLine(op);
+    if (call) console.log(call);
     // The server says our view is inconsistent. Only the full round's
     // box.unreadCount can settle what it saw -- the same answer an
     // own-device read gets below.
-    const call = callOpLine(op);
-    if (call) console.log(call);
     if (talkOpNeedsFullSync(op)) {
       setForceFullRefresh(true);
       scheduleRefresh();
