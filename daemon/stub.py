@@ -823,9 +823,12 @@ def fixture_default():
         msg("cstub-work", 1, "ustub-bot", "STUB CI", "", 90, contentType="FLEX",
             altText="STUB deploy #4821 succeeded",
             flexImages=[FLEX_IMAGE_URL, FLEX_IMAGE_URL + "?2"]),
+        # Everyone in the group has read it, and LINE still says 已讀 3: the
+        # plain 已讀 belongs to a 1:1 only.
         msg("cstub-work", 2, ME, "我", "看到了，謝謝", 88,
             replyTo={"id": "cstub-work-m1", "fromName": "STUB CI",
-                     "text": "STUB deploy #4821 succeeded"}),
+                     "text": "STUB deploy #4821 succeeded"},
+            readBy={"count": 3, "all": True}),
         msg("cstub-work", 3, "ustub-bot", "STUB CI", "", 60, contentType="FILE",
             hasMedia=True, fileName="stub-build-log.txt", fileSize=48210),
         # E2EE video: the daemon deliberately ships no mediaPath, so the panel

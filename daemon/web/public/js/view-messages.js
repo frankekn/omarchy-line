@@ -345,7 +345,7 @@ export function createMessagesView(ctx) {
         el(
           "span",
           "",
-          message.readBy.all
+          message.readBy.all && chat.startsWith("u")
             ? t("read")
             : `${t("read")} ${message.readBy.count}`,
         ),
