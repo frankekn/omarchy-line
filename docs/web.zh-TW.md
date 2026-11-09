@@ -256,8 +256,8 @@ daemon 沒有寫的欄位就不顯示。`state.json` 沒有 daemon 版本或 com
 ## 給 App 的通知串流
 
 `GET /api/notices` 是給手機通知 App 用的 server-sent events 串流（見
-frankekn/omarchy-line-android，private repo），登入方式和網頁相同。每則會被考慮發桌面通知的
-訊息都送一個帶 LINE 訊息 ID 的 `notice`，包括桌面因面板開著或 2 秒視窗而略過的；
+frankekn/omarchy-line-android，private repo），登入方式和網頁相同。每則會被考慮
+發桌面通知的訊息都送一個帶 LINE 訊息 ID 的 `notice`，包括桌面因面板開著或 2 秒視窗而略過的；
 在任何裝置讀過聊天室時送 `clear`，已被 clear 涵蓋的訊息不再送 notice。事件 ID 是
 `<bootId>.<seq>`，帶 `Last-Event-ID` 重連會補到漏掉的事件；daemon 重開前的 ID 會
 拿到重開後的全部事件，所以用戶端要以訊息 ID 去重。落後超過最近 500 筆時，會先收到
@@ -266,6 +266,18 @@ frankekn/omarchy-line-android，private repo），登入方式和網頁相同。
 聊天室 ID。
 
 用 `?chat=<聊天室 ID>` 開網頁，登入後會直接打開那個聊天室；通知 App 點擊時用這個。
+
+App 在另一個 repo，CI 也是分開的，這裡改了以下任何一項都不會有測試失敗。要改的話，
+App 那邊要一起改：
+
+- `/api/notices` 的事件格式：事件名稱、data 欄位、ID 形式、`reset` 事件和
+  `Last-Event-ID`。
+- `?hb=` 和它的 15-600 秒範圍。
+- `?chat=` 的聊天室 ID 規則 `^[A-Za-z0-9_-]{1,128}$`（`web/public/js/app.js`）。
+  App 的 `Links.kt` 組網址前會檢查同一條規則。
+- `[notices]` 的 journal 格式，App 的對帳腳本會讀它。
+- `/api/file?download=1` 的 `Content-Disposition`。App 存檔時用 `filename*=` 的檔名。
+- 沒有 `Origin` 標頭時靠 Tailscale 登入（App 自己發的請求）。
 
 ## 已知限制
 
