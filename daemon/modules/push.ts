@@ -174,7 +174,7 @@ async function onIncomingMessage(
     // Leave unread untouched; the following full refresh remains the server
     // authority for counts and reconciles anything the operation omitted.
     const at = chats.findIndex((row) => row.mid === chat);
-    const lastText = pushedPreviewText(message, raw);
+    const lastText = pushedPreviewText(message, raw, isMe(message.from));
     const lastTime = message.time;
     const lastFrom = isMe(message.from) ? "我" : message.fromName;
     let publishedSummary = false;
@@ -305,7 +305,7 @@ async function onEditedMessage(
       (chatSummaryStore.chatSummaryMessageIds.get(chat) === message.id ||
         chats[at].lastTime === message.time)
     ) {
-      const lastText = pushedPreviewText(message, raw);
+      const lastText = pushedPreviewText(message, raw, isMe(message.from));
       if (chats[at].lastText !== lastText) {
         const rows = chats.slice();
         rows[at] = { ...rows[at], lastText };

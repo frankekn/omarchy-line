@@ -8,6 +8,7 @@ export async function edge(h) {
   let observedBoot = "";
   let failFile = true;
   const filePaths = [];
+  let ringingCall = null;
   const tap = await tapSocket(page, {
     client(frame, channel) {
       if (frame.cmd === "sendFile") {
@@ -26,6 +27,8 @@ export async function edge(h) {
       if (frame.web === "state") {
         observedBoot = String(frame.state.bootId || "");
       }
+      // The stub keeps writing state; a ringing call must ride every frame.
+      if (ringingCall && frame.state) frame.state.call = ringingCall;
       return true;
     },
   });
@@ -143,6 +146,23 @@ export async function edge(h) {
   assert.equal(filePaths.length, 2);
   assert.notEqual(filePaths[0], filePaths[1]);
   h.step("upload-retry-fresh-copy");
+  // A ringing call shows over the list, opens its chat, and goes with `call`.
+  ringingCall = { chat: "ustub-alice", at: Date.now() };
+  tap.socket.send(JSON.stringify({
+    web: "state",
+    state: { ...state, call: ringingCall },
+  }));
+  const ringing = page.getByRole("button", { name: "STUB Alice is calling" });
+  await ringing.click();
+  await until(
+    async () =>
+      (await page.locator("#active-name").textContent()) === "STUB Alice",
+    "the caller's chat open",
+  );
+  ringingCall = null;
+  tap.socket.send(JSON.stringify({ web: "state", state }));
+  await ringing.waitFor({ state: "detached" });
+  h.step("incoming-call-notice");
   tap.socket.send(JSON.stringify({
     web: "state",
     state: {

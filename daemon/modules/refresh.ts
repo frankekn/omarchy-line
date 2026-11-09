@@ -255,6 +255,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
               tm.text ?? "",
               last,
               await e2eeFilePayload(last, c, generation),
+              isMe(String(last.from ?? "")),
             );
           } catch {
             decryptFailed = true;
@@ -632,6 +633,7 @@ async function runIncrementalRefresh(
               tm.text ?? "",
               last,
               await e2eeFilePayload(last, c, generation),
+              isMe(String(last.from ?? "")),
             );
           } catch {
             decryptFailed = true;

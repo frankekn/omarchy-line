@@ -40,6 +40,16 @@ export function createLoginView(ctx) {
     const restricted = state?.link?.reason === "restricted";
     const pushDown = !restricted && state?.link?.push === "down";
     const stale = Number(state?.refresh?.failures || 0) >= 2;
+    // The daemon drops `call` after a minute at most. The age check only
+    // guards a page that stopped hearing it, loosely, since this clock is
+    // not the daemon's.
+    const call = state?.call && Date.now() - Number(state.call.at) < 300000
+      ? String(state.call.chat)
+      : "";
+    const caller = call &&
+      String(
+        model.chats.find((row) => String(row.mid) === call)?.name || "LINE",
+      );
     const signature = webSessionExpired ? "expired" : JSON.stringify([
       offline,
       restricted,
@@ -47,6 +57,8 @@ export function createLoginView(ctx) {
       pushDown,
       stale,
       model.syncing,
+      call,
+      caller,
     ]);
     if (signature === noticeSignature) return;
     noticeSignature = signature;
@@ -68,6 +80,16 @@ export function createLoginView(ctx) {
       $("notices").replaceChildren(notice);
       $("notices").hidden = false;
       return;
+    }
+    if (call) {
+      const button = el(
+        "button",
+        "notice notice-action",
+        `${caller} ${t("incomingCall")}`,
+      );
+      button.type = "button";
+      button.addEventListener("click", () => ctx.openChat(call));
+      notices.push(button);
     }
     if (offline) notices.push(t("daemonOffline"));
     if (restricted) {

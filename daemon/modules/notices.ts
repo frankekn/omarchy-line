@@ -11,6 +11,10 @@
  * Ids are `<bootId>.<seq>`. Each notice also carries the LINE message id,
  * which is what the phone dedups on: a reconnect from another boot gets the
  * whole ring (what LINE handed the restarted daemon), duplicates included.
+ * A ringing call has no message, so its notice carries `call-<ms>` instead
+ * (notify.ts notifyCall): never compared with a clear's upTo, and since the
+ * phone keeps one notification per chat, the chat's next notice replaces it
+ * and its next clear cancels it.
  * A client further behind than the ring is told so (`gap`), since the
  * stream is the phone's only source.
  *

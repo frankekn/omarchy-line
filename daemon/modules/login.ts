@@ -72,7 +72,7 @@ import {
   scheduleRefresh,
   setForceFullRefresh,
 } from "./refresh.ts";
-import { lastNotified, notify } from "./notify.ts";
+import { lastNotified, notify, notifyCall } from "./notify.ts";
 import {
   onEditedMessage,
   onIncomingMessage,
@@ -322,6 +322,7 @@ async function onLoggedIn(c: Client): Promise<void> {
   c.on("event", (op) => {
     if (!sessionIsCurrent(c, generation)) return;
     markPushAlive();
+    void notifyCall(op, c, generation);
     onTalkOp(op);
   });
   // Start independent decryption/name resolution immediately, then serialize

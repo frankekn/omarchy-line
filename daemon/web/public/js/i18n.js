@@ -43,6 +43,7 @@ const strings = {
   syncing: ["同步中…", "Syncing…"],
   synced: ["同步完成", "Synced"],
   stale: ["聊天清單可能已過時。", "The chat list may be stale."],
+  incomingCall: ["來電中", "is calling"],
   incomplete: [
     "清單不完整；搜尋只包含已載入的聊天。",
     "The list is incomplete; search only covers loaded chats.",

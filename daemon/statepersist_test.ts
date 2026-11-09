@@ -36,6 +36,7 @@ let link: Json | null = null;
 let refreshHealth: Json | null = null;
 function refreshHealthValue() { return refreshHealth; }
 let wanted: Json | null = null;
+let ringing: Json | null = null;
 let now = 100;
 const Date = { now: () => now };
 const hidden = new Set<string>();

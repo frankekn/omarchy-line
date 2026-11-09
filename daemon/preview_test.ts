@@ -14,17 +14,23 @@ interface FileClient {
 const PRELUDE = `
 type Json = Record<string, unknown>;
 type PluginPostEvent = { kind: "album"; album: string; count: number; url?: string } | { kind: "note"; text: string; url?: string };
-export { applyPostNotification, fileNameOf, PREVIEW_LABEL, isSystemEventName, postNotificationText, postOpenUrl, previewText, pushedPreviewText };
+export { applyPostNotification, callText, fileNameOf, PREVIEW_LABEL, isSystemEventName, postNotificationText, postOpenUrl, previewText, pushedPreviewText };
 `;
 
 interface PreviewModule {
   PREVIEW_LABEL: Record<string, string>;
+  callText(meta: Json, fromMe: boolean): string;
   fileNameOf(meta: Json, decrypted?: Json | null): string;
   isSystemEventName(text: string, contentType: string): boolean;
   postNotificationText(meta: Json): string;
   applyPostNotification(out: Json, meta: Json): void;
   postOpenUrl(value: unknown): string | undefined;
-  previewText(text: string, raw: Json, decrypted?: Json | null): string;
+  previewText(
+    text: string,
+    raw: Json,
+    decrypted?: Json | null,
+    fromMe?: boolean,
+  ): string;
   pushedPreviewText(
     message: {
       unsent: boolean;
@@ -34,6 +40,7 @@ interface PreviewModule {
       chatEvent?: { kind: string };
     },
     raw: Json,
+    fromMe?: boolean,
   ): string;
 }
 Deno.test("announcement previews agree between push and refresh", async () => {
@@ -539,4 +546,71 @@ Deno.test("the post event carries the link next to what it says", async () => {
     postEndUrl: "https://evil.example/",
   });
   assertEquals(unsafe.postEvent, { kind: "note", text: "" });
+});
+
+Deno.test("a call record reads as LINE words, not its wire text", async () => {
+  const m = await mod();
+  const wire = "Call History : 0 millisecs, Result: 77";
+  const call = (meta: Json, fromMe = false) =>
+    m.previewText(
+      wire,
+      { contentType: "CALL", contentMetadata: meta },
+      null,
+      fromMe,
+    );
+  // The shapes seen in production's 112 records (2026-11-09).
+  assertEquals(
+    call({ TYPE: "A", RESULT: "CANCELED", DURATION: "0" }),
+    "未接來電",
+  );
+  assertEquals(
+    call({ TYPE: "V", RESULT: "CANCELED", DURATION: "0" }),
+    "未接視訊來電",
+  );
+  assertEquals(call({ TYPE: "A", RESULT: "FAIL", DURATION: "0" }), "未接來電");
+  assertEquals(
+    call({ TYPE: "A", RESULT: "CANCELED", DURATION: "0" }, true),
+    "語音通話已取消",
+  );
+  assertEquals(
+    call({ TYPE: "A", RESULT: "NO_RESPONSE", DURATION: "0" }, true),
+    "對方未接聽",
+  );
+  assertEquals(
+    call({ TYPE: "A", RESULT: "NORMAL", DURATION: "205000" }),
+    "語音通話 3:25",
+  );
+  assertEquals(
+    call({ TYPE: "V", RESULT: "NORMAL", DURATION: "3723000" }, true),
+    "視訊通話 1:02:03",
+  );
+  const group = { TYPE: "G", RESULT: "INFO", GC_MEDIA_TYPE: "AUDIO" };
+  assertEquals(
+    m.previewText("", {
+      contentType: "CALL",
+      contentMetadata: { ...group, GC_EVT_TYPE: "S", DURATION: "0" },
+    }),
+    "群組語音通話開始",
+  );
+  assertEquals(
+    call({ ...group, GC_EVT_TYPE: "E", DURATION: "1161000" }),
+    "群組語音通話結束 19:21",
+  );
+  assertEquals(call({}), "[通話]");
+  // A result not seen in production gets no reason in either direction.
+  assertEquals(call({ TYPE: "A", RESULT: "BUSY", DURATION: "0" }), "語音通話");
+  assertEquals(
+    call({ TYPE: "V", RESULT: "FAIL", DURATION: "0" }, true),
+    "視訊通話",
+  );
+  // Push hands over the converted text; it must land on the same line.
+  const meta = { TYPE: "A", RESULT: "CANCELED", DURATION: "0" };
+  assertEquals(
+    m.pushedPreviewText(
+      { unsent: false, text: m.callText(meta, true) },
+      { contentType: "CALL", contentMetadata: meta },
+      true,
+    ),
+    "語音通話已取消",
+  );
 });

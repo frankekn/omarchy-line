@@ -78,14 +78,15 @@
   "refresh": { "at": 1735000000000, "failures": 0,   // 選用，聊天室清單的新鮮度
                // reason 只在 failures > 0 才有
                "reason": "network" },
-  "wanted": { "chat": "u…", "at": 1735000000000, "seq": 1 }  // 選用，見下
+  "wanted": { "chat": "u…", "at": 1735000000000, "seq": 1 },  // 選用，見下
+  "call": { "chat": "u…", "at": 1735000000000 }  // 選用，見下
 }
 ```
 
 `lastText` 是單行預覽：daemon 把它截到 200 個 code point，並加上 `…`。完整的文字
 仍在 `history` 裡。
 
-`login.reason`、`login.attempt`、`login.settled`、`link`、`refresh` 和 `wanted` 都是選用的：舊的 daemon 不會寫，面板
+`login.reason`、`login.attempt`、`login.settled`、`link`、`refresh`、`wanted` 和 `call` 都是選用的：舊的 daemon 不會寫，面板
 缺了它們也要照樣畫得出來（`link.push` 是 `"up"` 或 `"down"`，`since` 是這個狀態
 從哪一刻開始的毫秒時間戳）。daemon 因為 LINE 拒絕帳號而停掉自動流量的期間，`link` 是
 `{ "push": "down", "since": <暫停的時間>, "reason": "restricted", "code": "BANNED" }`。
@@ -156,6 +157,28 @@ IPC 只會 open／close／toggle，沒辦法帶參數，所以「要開哪一間
   `bootId` 換了就代表計數從頭開始。
 - 登出會把整個欄位拿掉：指向一間已經開不起來的聊天室，只會讓面板跳到空的對話。
 - 欄位不會自己消失，所以面板不能只看「有沒有」，要看 `seq`。
+
+## `call`：正在響的來電
+
+LINE 的 op 50（`NOTIFIED_RECEIVED_CALL`）會把 1:1 來電寫進這裡，op 超過 60 秒的除外
+（daemon 重開時可能拿到漏掉的 op）。`chat` 是來電者的
+聊天室 mid，`at` 是 daemon 收到 op 的時間。網頁版在欄位還在的時候顯示「某某 來電中」。
+對方掛斷時 LINE 不會送取消的 op，所以欄位會在三種情況下拿掉：那間聊天室的通話紀錄
+（`CALL` 訊息）到了、過了 60 秒、或登出。群組通話不會寫這個欄位。
+
+手機的通知串流會收到同一通電話的一筆 `notice`，`msg` 是
+`"call-<op 的 createdTime>"`。這不是 message id，已讀游標不會把它丟掉。手機每個聊天室
+只留一則通知：接著來的通話紀錄（同一間的一般 notice）會取代它，那間的 `clear` 會取消它。
+見 `docs/web.zh-TW.md`。
+
+通話紀錄的原始文字在 1:1 是 `Call History : 0 millisecs, Result: 77`，在群組是空的。
+所以 `history`、`lastText` 和通知都改從它的 metadata 產生文字：
+
+- 未接來電／未接視訊來電：別人打來，沒人接。
+- 語音通話 3:25／視訊通話 3:25：有接通。
+- 語音通話已取消／對方未接聽：自己打出去，沒人接。
+- 語音通話／視訊通話：其他結果，不說原因。
+- 群組語音通話開始／群組語音通話結束 12:34：群組通話。
 
 ## `events.json`：即時事件
 
