@@ -110,7 +110,10 @@ export function richText(text, mentions, openMention, plain = []) {
       const button = el("button", "mention");
       button.type = "button";
       button.append(part);
-      button.addEventListener("click", () => openMention(segment.mid));
+      button.addEventListener(
+        "click",
+        () => openMention(segment.mid, segment.text.replace(/^@/, "")),
+      );
       part = button;
     } else if (segment.mention) {
       const strong = el("strong", "mention");

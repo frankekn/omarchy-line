@@ -258,8 +258,12 @@ export function createChatsView(ctx) {
     list.focus({ preventScroll: true });
   }
   function renderActiveHeader() {
-    const chat = model.chats.find((row) => String(row.mid) === model.active);
+    const row = model.chats.find((item) => String(item.mid) === model.active);
+    const chat = row ??
+      (model.newChat?.mid === model.active ? model.newChat : null);
     if (!chat) return;
+    // Hide, pin and mute act on a chat row.
+    $("chat-options").hidden = !row;
     const name = String(chat.name || chat.mid);
     const subtitle =
       model.active.startsWith("c") || model.active.startsWith("r")

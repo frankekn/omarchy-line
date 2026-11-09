@@ -1,10 +1,18 @@
 // Mentions, hidden chats, and the stub's LINE login flow.
-import { assert, tapSocket } from "./harness.js";
+import { assert, tapSocket, until } from "./harness.js";
 
 export async function mentions(h) {
   const context = await h.context({ locale: "zh-TW", colorScheme: "dark" });
   const page = await context.newPage();
-  const tap = await tapSocket(page);
+  // A person with no chat row yet: the stub has no such chat, so answer here.
+  let newPeer = "";
+  const tap = await tapSocket(page, {
+    client(frame, { socket }) {
+      if (!newPeer || frame.chat !== newPeer) return true;
+      socket.send(JSON.stringify({ id: frame.id, ok: true }));
+      return false;
+    },
+  });
   await h.signIn(page);
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   await page.getByRole("log").getByText("晚上回來吃飯嗎？").waitFor();
@@ -66,9 +74,30 @@ export async function mentions(h) {
     await fixture.locator("strong.mention").textContent(),
     "@All",
   );
+  newPeer = request.mentions[0].mid;
   await fixture.getByRole("button", { name: "@STUB 媽" }).click();
-  await page.getByRole("alert").getByText("還沒有和這個人的聊天室。")
+  await page.locator("#active-name").getByText("STUB 媽", { exact: true })
     .waitFor();
+  assert.equal(await page.locator("#active-subtitle").textContent(), "聊天室");
+  assert.equal(await page.locator("#chat-options").isVisible(), false);
+  // The real daemon refuses history for a chat it has no cursor for.
+  assert.equal(
+    tap.sent.some((m) => m.cmd === "history" && m.chat === newPeer),
+    false,
+  );
+  await input.fill("第一則");
+  await page.getByRole("button", { name: "送出", exact: true }).click();
+  await until(
+    () =>
+      tap.sent.some((m) =>
+        m.cmd === "send" && m.chat === newPeer && m.text === "第一則"
+      ),
+    "first message to the new chat",
+  );
+  newPeer = "";
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await page.locator("#active-name").getByText("STUB 家庭群組").waitFor();
+  assert.equal(await page.locator("#chat-options").isVisible(), true);
   const text = "@STUB Alice @STUB User 看一下";
   await h.request({
     id: 90,
