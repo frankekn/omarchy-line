@@ -33,7 +33,8 @@ const { assembling, provide, finish } = makeRegistry();
 let ctx = assembling;
 provide("app", { model, t, english });
 // The phone app's notification taps land here. Read once and dropped from the
-// address, so a reload or a shared link does not reopen it.
+// address, so a reload or a shared link does not reopen it. The id rule is
+// also in frankekn/omarchy-line-android's Links.kt (docs/web.md).
 const link = new URL(location.href), linkChat = link.searchParams.get("chat");
 if (linkChat !== null) {
   if (/^[A-Za-z0-9_-]{1,128}$/.test(linkChat)) model.linkChat = linkChat;

@@ -73,8 +73,8 @@ function publishNotice(input: NoticeInput): void {
   }
   const notice = { ...input, id: `${BOOT_ID}.${++seq}`, at: Date.now() };
   // The line the reconciliation script matches against the phone's log
-  // (docs/android-shell-plan.zh-TW.md §5). Message ids only: a mid never
-  // reaches the journal (logmask_test.ts).
+  // (frankekn/omarchy-line-android, docs/plan.zh-TW.md §5). Message ids only:
+  // a mid never reaches the journal (logmask_test.ts).
   console.log(
     `[notices] ${notice.id} ${notice.kind} ${
       notice.kind === "notice" ? notice.msg : notice.upTo

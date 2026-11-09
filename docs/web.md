@@ -340,8 +340,8 @@ images.
 ## Notification stream for an app
 
 `GET /api/notices` is a server-sent event stream for a notification app on
-the phone (docs/android-shell-plan.zh-TW.md). It takes the same sign-in as the
-page. It sends a `notice` event, with the LINE message ID, for every message
+the phone (frankekn/omarchy-line-android, a private repo). It takes the same
+sign-in as the page. It sends a `notice` event, with the LINE message ID, for every message
 that would be considered for a desktop notification, including ones the
 desktop skips because the panel is open or the 2-second window is still
 running. It sends a `clear` event when you read a chat on any device, and
@@ -355,6 +355,19 @@ the heartbeat to 15-600 seconds, and the default is 120. The journal gets one
 
 Opening the page with `?chat=<chat ID>` opens that chat after sign-in. The
 notification app uses this to open a chat from a tap.
+
+The app lives in another repo with its own CI, so nothing here fails when one
+of these changes. Change them together with the app:
+
+- The `/api/notices` frames: event names, the data fields, the id shape, the
+  `reset` event and `Last-Event-ID`.
+- `?hb=` and its 15-600 second range.
+- The `?chat=` id rule, `^[A-Za-z0-9_-]{1,128}$` (`web/public/js/app.js`).
+  The app's `Links.kt` checks the same rule before it builds the address.
+- The `[notices]` journal line, which the app's reconciliation script reads.
+- `Content-Disposition` on `/api/file?download=1`. The app saves under the
+  `filename*=` name.
+- Signing in by Tailscale with no `Origin` header (the app's own requests).
 
 ## Known limitations
 

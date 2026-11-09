@@ -15,7 +15,7 @@
  *
  * `?hb=` picks the heartbeat (15-600 s) so the interval can be measured on a
  * phone without a redeploy; the default is a placeholder until it is
- * (docs/android-shell-plan.zh-TW.md §2, item 4).
+ * (frankekn/omarchy-line-android, docs/plan.zh-TW.md §2, item 4).
  *
  * Dependency direction: imports ./http.ts; nothing from the daemon.
  */
