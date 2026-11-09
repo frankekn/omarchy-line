@@ -165,7 +165,7 @@
 ## 6. 順序（範圍不變）
 
 1. daemon：拆開判斷、`/api/notices`、`clear`、web 的 `?chat=` 深連結。**現在就做。**
-2. web 返回手勢（PWA 問題 1）。
+2. web 返回手勢（PWA 問題 1）：開聊天室時推一筆 history，返回時回到列表，不會離開頁面。和第 7.6 節第 2 步一起做。
 3. ~~驗證第 2 節未驗證的第 1–3 項~~ 改為：直接用 APK 的通知服務實測（你決定 Samsung 的問題靠設定解決，先做 APK）。原本的做法是不需要 APK，用一個 30 行的 adb 加 curl 腳本，在手機上透過 Termux 或在電腦上透過 adb 反向連線去收 SSE，就能先量省電模式下的網路。
    - 退路的判斷點因此移到第 7.6 節第 4 步：實測發現廠商殺服務，或 Tailscale 在省電模式下停擺，就改走第 4 節的 Web Push 退路，不硬撐。
    - 代價：原本 30 行腳本就能知道的事，現在要做完第 7.6 節第 1–3 步才知道，晚三個 PR。
@@ -203,11 +203,17 @@
 - 登入：WebView 從 tailnet IP 連線，daemon 用 Tailscale whois 就放行，和現在手機瀏覽器一樣。
 - 要處理的 WebView 行為：
   - **檔案選擇**：`onShowFileChooser` 接系統選檔器，傳圖片和檔案用。
-  - **返回鍵**：`OnBackPressedCallback`，WebView 能後退就後退，否則交給系統。
+  - **返回鍵**：`OnBackPressedCallback`。依序是：先關網頁最上層開著的 `<dialog>`（Chrome 用 CloseWatcher 做這件事，WebView 把返回鍵留給 App，所以 App 自己問網頁）；WebView 能後退就後退；否則交給系統。網頁開聊天室時會推一筆 history（第 6 節第 2 步），所以在聊天室按返回會回到列表。
   - **另存**：`DownloadListener` 交給 `DownloadManager`。不設的話，WebView 會默默忽略 `/api/file` 的下載。
   - **外部連結**：其他網域的連結交給瀏覽器開，不在殼裡開。
   - **深連結**：intent 帶 `chat` 時載入 `<origin>/?chat=<id>`，已經開著時用 `onNewIntent` 處理。
-- 鍵盤：`windowSoftInputMode="adjustResize"`。網頁的 ResizeObserver（#29）應該不用改，要實測。
+- 鍵盤：targetSdk 36 強制 edge-to-edge，`adjustResize` 不會再縮小視窗。所以 WebView 外層依 system bar、瀏海和鍵盤的 insets 加 padding，網頁的可視區就像在瀏覽器裡一樣縮小。網頁的 ResizeObserver（#29）應該不用改，要實測。
+- 實作上的補充（第 2 步）：
+  - 選檔器：網頁的 `<input multiple>` 會一次選多個，`FileChooserParams.parseResult` 只讀一個，所以自己讀 `ClipData`。
+  - 另存的檔名從 `Content-Disposition` 的 `filename*` 解出來。daemon 在 `filename=` 裡把中文換成底線，舊版的 `URLUtil.guessFileName` 只看那一個。
+  - `launchMode="singleTask"`：通知點開時走 `onNewIntent`，不會疊出第二個頁面。旋轉、接鍵盤等設定變更不重載頁面；深淺色切換會重載。
+  - 外部連結只交出 `http`／`https`，訊息裡的 `intent://` 不會啟動別的 App。
+  - Renderer 當掉就重建 Activity。
 
 ### 7.3 通知服務（第 5 步）
 

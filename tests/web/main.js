@@ -213,6 +213,33 @@ export async function main(h) {
   await phone.getByRole("button", { name: "返回" }).tap();
   assert.equal(await phone.locator("#sidebar").isVisible(), true);
   h.step("mobile-navigation");
+  // The phone's back gesture (and the Android app's back key) closes the chat
+  // instead of leaving the page; the 返回 button drops that entry itself, so
+  // going in and out does not pile up history.
+  const work = phone.getByRole("button", { name: /STUB 工作/ });
+  const listShown = () =>
+    until(
+      () =>
+        phone.evaluate(() =>
+          !history.state?.chat &&
+          document.getElementById("sidebar").checkVisibility()
+        ),
+      "back on the list",
+    );
+  await work.tap();
+  await phone.getByText("STUB deploy #4821 succeeded").first().waitFor();
+  const depth = await phone.evaluate(() => history.length);
+  await phone.goBack();
+  await listShown();
+  assert.equal(await phone.locator("#active-name").isVisible(), false);
+  for (let i = 0; i < 2; i++) {
+    await work.tap();
+    await phone.getByText("STUB deploy #4821 succeeded").first().waitFor();
+    await phone.getByRole("button", { name: "返回" }).tap();
+    await listShown();
+  }
+  assert.equal(await phone.evaluate(() => history.length), depth);
+  h.step("mobile-back-gesture");
   await phone.getByRole("button", { name: /STUB 家庭群組/ }).click();
   await phone.getByRole("log").getByText("晚上回來吃飯嗎？").waitFor();
   const composer = phone.getByLabel("訊息", { exact: true });
