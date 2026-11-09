@@ -128,6 +128,25 @@ Deno.test("a notice for a message already read is dropped", () => {
   );
 });
 
+Deno.test("a call's notice is not a message id, so no clear drops it", () => {
+  resetNotices();
+  enableNotices();
+  quiet(() => {
+    publishNotice({ kind: "clear", chat: CHAT, upTo: "639895838113399201" });
+    publishNotice({
+      kind: "notice",
+      chat: CHAT,
+      msg: "call-1794238925334",
+      title: "Alice",
+      body: "來電",
+    });
+  });
+  assertEquals(
+    noticesSince(`${BOOT_ID}.0`).entries.map((n) => n.kind),
+    ["clear", "notice"],
+  );
+});
+
 Deno.test("listeners hear each entry once; a throwing one stops no one", () => {
   resetNotices();
   enableNotices();
@@ -200,6 +219,20 @@ Deno.test("notify(): the desktop gates run first, the phone hears more", async (
   assert(publish > at("resolveName(chatMid"));
   assert(publish < at("if (!toast) return;"));
   assert(at("if (!toast) return;") < at("avatarSoon("));
+  // A call's record ends its ringing even where every gate below returns.
+  assert(at("callRecordLanded(msg?.raw") < at("if (!sessionIsCurrent"));
+});
+
+Deno.test("every talk op of a current session reaches notifyCall", async () => {
+  const login = await Deno.readTextFile(
+    new URL("./modules/login.ts", import.meta.url),
+  );
+  const listener = login.slice(login.indexOf('c.on("event", (op) => {'));
+  const call = listener.indexOf("void notifyCall(op, c, generation);");
+  assert(
+    call > listener.indexOf("if (!sessionIsCurrent(c, generation)) return;"),
+  );
+  assert(call < listener.indexOf("});"));
 });
 
 Deno.test("daemon.ts hands the ring to the web page", async () => {

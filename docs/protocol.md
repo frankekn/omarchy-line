@@ -200,7 +200,8 @@ already watches.
 
 ## `call`: a call ringing now
 
-LINE's op 50 (`NOTIFIED_RECEIVED_CALL`) puts a 1:1 call here. `chat` is the
+LINE's op 50 (`NOTIFIED_RECEIVED_CALL`) puts a 1:1 call here, unless the op
+is over 60 s old (a restarted daemon can be handed missed ops). `chat` is the
 caller's chat mid, and `at` is when the daemon heard the op. The web page
 shows the caller as ringing until the field goes. LINE sends no cancel op
 when the caller hangs up, so the field is dropped when that chat's call
@@ -209,8 +210,9 @@ never sets it.
 
 The phone stream gets one `notice` for the same call, with `msg:
 "call-<op createdTime>"`. That value is not a message id, so the read cursor
-never drops it. The call record that follows is an ordinary notice for the
-same chat.
+never drops it. The phone keeps one notification per chat: the call record
+that follows (an ordinary notice for the same chat) replaces it, and a clear
+for that chat cancels it. See `docs/web.md`.
 
 A call record's wire text is `Call History : 0 millisecs, Result: 77` in 1:1
 and empty in a group. `history`, `lastText` and notices therefore draw it
@@ -219,6 +221,7 @@ from its metadata instead:
 - 未接來電 / 未接視訊來電: someone else called and nobody answered.
 - 語音通話 3:25 / 視訊通話 3:25: the call was answered.
 - 語音通話已取消 / 對方未接聽: our own call that nobody answered.
+- 語音通話 / 視訊通話: any other result; it is not named.
 - 群組語音通話開始 / 群組語音通話結束 12:34: a group call.
 
 ## `events.json`: live events

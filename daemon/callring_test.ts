@@ -61,19 +61,20 @@ function op50(param1: string, detail: Op = { k: "CA" }): Op {
     param1,
     param2: "token",
     param3: JSON.stringify(detail),
-    createdTime: 1794238925334n,
+    createdTime: BigInt(Date.now()),
   };
 }
 
 Deno.test("a 1:1 call rings in the caller's chat and notices the phone", async () => {
   const m = await mod();
-  await m.notifyCall(op50(CALLER), null, 1);
+  const op = op50(CALLER);
+  await m.notifyCall(op, null, 1);
   assertEquals(m.ringingNow()?.chat, CALLER);
   assertEquals(m.writes(), 1);
   assertEquals(m.notices, [{
     kind: "notice",
     chat: CALLER,
-    msg: "call-1794238925334",
+    msg: `call-${op.createdTime}`,
     title: "Alice",
     body: "來電",
   }]);
@@ -111,4 +112,15 @@ Deno.test("group calls, our own, hidden chats and other ops stay quiet", async (
   await m.notifyCall({ ...op50(CALLER), param3: "x" }, null, 1);
   assertEquals(m.ringingNow()?.chat, CALLER);
   m.reset();
+});
+
+Deno.test("an op handed over late, after the call stopped, stays quiet", async () => {
+  const m = await mod();
+  await m.notifyCall(
+    { ...op50(CALLER), createdTime: BigInt(Date.now() - 61_000) },
+    null,
+    1,
+  );
+  assertEquals(m.ringingNow(), null);
+  assertEquals(m.notices, []);
 });

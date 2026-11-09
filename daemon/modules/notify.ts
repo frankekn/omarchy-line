@@ -168,9 +168,11 @@ function callRecordLanded(
 
 /**
  * An incoming call (op 50): the page shows it ringing, and the phone stream
- * gets a notice for the caller's chat that the call's record then replaces.
- * No CANCEL_CALL arrived when the caller hung up, so the record is the end.
- * A group call has no 1:1 chat to ring in; its start record is its notice.
+ * gets a notice for the caller's chat. The phone keeps one notification per
+ * chat, so the call's record (the next notice there) or a read (a clear)
+ * takes its place. No CANCEL_CALL arrived when the caller hung up, so the
+ * record is the end. A group call has no 1:1 chat to ring in; its start
+ * record is its notice.
  */
 async function notifyCall(
   op: RawOperationFields,
@@ -186,6 +188,10 @@ async function notifyCall(
     try {
       if (JSON.parse(String(op.param3 ?? "")).g) return;
     } catch { /* no detail to say it was a group call */ }
+    // A restarted daemon can be handed the ops it missed; a call that old
+    // has stopped ringing.
+    const sent = Number(op.createdTime);
+    if (Number.isFinite(sent) && Date.now() - sent > RING_MS) return;
     setRinging({ chat: caller, at: Date.now() });
     void writeState();
     clearTimeout(ringTimer);

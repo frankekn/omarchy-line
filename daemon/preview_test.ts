@@ -597,6 +597,12 @@ Deno.test("a call record reads as LINE words, not its wire text", async () => {
     "群組語音通話結束 19:21",
   );
   assertEquals(call({}), "[通話]");
+  // A result not seen in production gets no reason in either direction.
+  assertEquals(call({ TYPE: "A", RESULT: "BUSY", DURATION: "0" }), "語音通話");
+  assertEquals(
+    call({ TYPE: "V", RESULT: "FAIL", DURATION: "0" }, true),
+    "視訊通話",
+  );
   // Push hands over the converted text; it must land on the same line.
   const meta = { TYPE: "A", RESULT: "CANCELED", DURATION: "0" };
   assertEquals(

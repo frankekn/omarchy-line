@@ -40,9 +40,10 @@ export function createLoginView(ctx) {
     const restricted = state?.link?.reason === "restricted";
     const pushDown = !restricted && state?.link?.push === "down";
     const stale = Number(state?.refresh?.failures || 0) >= 2;
-    // The daemon drops `call` when the call's record lands; the age check is
-    // for a page that stopped hearing it.
-    const call = state?.call && Date.now() - Number(state.call.at) < 60000
+    // The daemon drops `call` after a minute at most. The age check only
+    // guards a page that stopped hearing it, loosely, since this clock is
+    // not the daemon's.
+    const call = state?.call && Date.now() - Number(state.call.at) < 300000
       ? String(state.call.chat)
       : "";
     const caller = call &&

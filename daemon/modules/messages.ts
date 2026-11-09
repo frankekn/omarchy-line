@@ -785,8 +785,14 @@ function callText(meta: Json, fromMe: boolean): string {
       : `群組${what}結束${clock}`;
   }
   if (meta.RESULT === "NORMAL") return `${what}${clock}`;
-  if (!fromMe) return video ? "未接視訊來電" : "未接來電";
-  return meta.RESULT === "NO_RESPONSE" ? "對方未接聽" : `${what}已取消`;
+  // Only the results seen in production get a reason; any other says what
+  // the call was and no more.
+  if (!fromMe && ["CANCELED", "NO_RESPONSE", "FAIL"].includes(meta.RESULT)) {
+    return video ? "未接視訊來電" : "未接來電";
+  }
+  if (fromMe && meta.RESULT === "CANCELED") return `${what}已取消`;
+  if (fromMe && meta.RESULT === "NO_RESPONSE") return "對方未接聽";
+  return what;
 }
 
 function previewText(

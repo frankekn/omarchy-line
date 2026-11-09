@@ -348,7 +348,10 @@ running. It sends a `clear` event when you read a chat on any device, and
 drops a notice for a message a clear already covered. Event IDs are
 `<bootId>.<seq>`. A reconnect with `Last-Event-ID` gets what it missed; an ID
 from before a daemon restart gets everything since the restart, so clients
-dedupe on the message ID. A client further behind than the last 500 events
+dedupe on the message ID. An incoming 1:1 call also sends one `notice`, with
+`call-<ms>` in place of a message ID. A client keeps one notification per
+chat, so the chat's next notice replaces it and a clear cancels it. A client
+must not compare a non-numeric ID with `upTo`. A client further behind than the last 500 events
 first gets an `event: reset`. `?hb=` sets
 the heartbeat to 15-600 seconds, and the default is 120. The journal gets one
 `[notices]` line per event, with message IDs and no chat IDs.
