@@ -86,3 +86,23 @@ jobs:
         run: |
           deno run --frozen -A tests/web/run.js main edge media mentions parity review a11y state-wire state-wire-resync preview-cache drafts message-window settings navigation pin-mute events-catchup daemon-status message-actions search chrome chat-events send-scroll lightbox-fit lightbox-dismiss
           deno run --frozen -A tests/web/boot-rtt.js
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Safe to reuse: every artifact is checked against verification-metadata.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/enil-gradle
+          key: android-gradle-${{ hashFiles('android/gradle/verification-metadata.xml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: unit tests, lint and release build (pinned image)
+        run: tools/android/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: enil-android-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
