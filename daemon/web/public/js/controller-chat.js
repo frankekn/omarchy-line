@@ -59,6 +59,7 @@ export function createChatController(ctx) {
   function openChat(chat) {
     const generation = ++membersGeneration, account = model.account;
     stoppedBefore = null;
+    if (model.newChat?.mid !== chat) model.newChat = null;
     if (model.active) ctx.saveComposer();
     model.historyGeneration++;
     model.active = chat;

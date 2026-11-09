@@ -106,6 +106,7 @@ export async function mentions(h) {
   newPeer = "";
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   await page.locator("#active-name").getByText("STUB 家庭群組").waitFor();
+  assert.equal(await page.locator("#chat-options").isVisible(), true);
   const text = "@STUB Alice @STUB User 看一下";
   await h.request({
     id: 90,
