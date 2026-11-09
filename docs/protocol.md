@@ -671,7 +671,8 @@ message, so `count` sums to how many reacted.
 `readBy`'s `count` is "people other than me who read up to this message" and
 `all` is "everyone the daemon knows about has read it". Only a 1:1 uses
 `all`: there it means the other person read it (drawn "Read"). A group or
-room always draws "Read N", even once everyone has read, as LINE does. The denominator is members with a range in `getMessageReadRange`
+room always draws "Read N", even once everyone has read, as LINE does. The
+denominator is members with a range in `getMessageReadRange`
 (minus self). When nothing is known **the whole field is absent**, not
 `count: 0`. "Unknown" must never draw as "nobody read". Fetched once on
 opening a chat, then kept by `read` events.
