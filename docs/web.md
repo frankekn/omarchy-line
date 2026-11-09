@@ -344,9 +344,12 @@ the phone (docs/android-shell-plan.zh-TW.md). It takes the same sign-in as the
 page. It sends a `notice` event, with the LINE message ID, for every message
 that would be considered for a desktop notification, including ones the
 desktop skips because the panel is open or the 2-second window is still
-running. It sends a `clear` event when you read a chat on any device. Event IDs
-are `<bootId>.<seq>`. A reconnect with `Last-Event-ID` gets what it missed
-since the daemon started; after a restart it gets nothing old. `?hb=` sets
+running. It sends a `clear` event when you read a chat on any device, and
+drops a notice for a message a clear already covered. Event IDs are
+`<bootId>.<seq>`. A reconnect with `Last-Event-ID` gets what it missed; an ID
+from before a daemon restart gets everything since the restart, so clients
+dedupe on the message ID. A client further behind than the last 500 events
+first gets an `event: reset`. `?hb=` sets
 the heartbeat to 15-600 seconds, and the default is 120. The journal gets one
 `[notices]` line per event, with message IDs and no chat IDs.
 

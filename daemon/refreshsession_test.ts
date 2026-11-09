@@ -1133,7 +1133,10 @@ const pushed: PluginEvent[] = [];
 function pushEvent(ev: PluginEvent): void {
   pushed.push(ev);
 }
-function publishNotice(_notice: Json): void {}
+const cleared: Json[] = [];
+function publishNotice(notice: Json): void {
+  cleared.push(notice);
+}
 `;
   const [readrange, readop] = await Promise.all([
     sliceBlock("readrange"),
@@ -1155,6 +1158,9 @@ export function scheduledCount() {
 export function pushedList() {
   return pushed;
 }
+export function clearedList() {
+  return cleared;
+}
 export function seedOwnCursor(chat: string, upTo: bigint) {
   let ranges = readRanges.get(chat);
   if (!ranges) readRanges.set(chat, ranges = new Map());
@@ -1166,6 +1172,7 @@ export function ownCursor(chat: string) {
 export function resetSpies() {
   forceFullRefresh = false;
   scheduled = 0;
+  cleared.length = 0;
 }
 `,
   );
@@ -1312,4 +1319,21 @@ Deno.test("a picture that settles while the round runs is published with it", as
     m.state().chats.find((c: { mid: string }) => c.mid === "other")?.avatarPath,
     "/avatars/other",
   );
+});
+
+Deno.test("a read on another device clears the phone; its echo and a peer's do not", async () => {
+  const m = await loadReadBranch();
+  const read = (messageId: string, by = READ_ME) =>
+    m.onReadBranch({ kind: "read", chat: READ_PEER, messageId, by });
+  read("18000000000006");
+  assertEquals(m.clearedList(), [
+    { kind: "clear", chat: READ_PEER, upTo: "18000000000006" },
+  ]);
+  m.resetSpies();
+  // markChatRead already cleared it and moved the cursor; LINE echoes it.
+  m.seedOwnCursor(READ_PEER, 18000000000009n);
+  read("18000000000009");
+  read("18000000000007");
+  read("18000000000012", "u" + "f".repeat(32));
+  assertEquals(m.clearedList(), []);
 });

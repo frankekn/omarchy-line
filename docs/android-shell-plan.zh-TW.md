@@ -94,15 +94,19 @@
 ## 3. 補上的正確性設計
 
 1. **在別處讀過，通知要消失。**
-   - daemon 在自己的已讀游標前進時送出 `clear {chat}`，包含 op 40 和本機標記已讀兩種來源。
+   - daemon 在自己的已讀游標前進時送出 `clear {chat, upTo}`。本機標記已讀由 `markChatRead` 送出；別的裝置讀過時由 op 40 送出。自己標記已讀時 LINE 回送的 op 40，游標已經到位，不會再送一次，所以每次已讀在環裡只佔一格。
+   - notice 在 await 名稱之後才送出，clear 則立刻送出，所以 clear 可能先到。daemon 會丟掉 msg ≤ 該聊天室最新 `upTo` 的 notice，串流裡不會出現已讀過的訊息。App 收到時仍以同一條規則再檢查一次。
    - App 收到就取消那個聊天室的通知。
    - 這和 panel 用的事件環分開，避免「自己的已讀」污染 panel 的事件，`push.ts` 本來就刻意不把它放進事件環。
 2. **去重和續傳。**
    - 每筆通知的 id 是 `<bootId>.<seq>`，用在 SSE 的 `id:` 欄位。重連時帶 `Last-Event-ID`：
      - 同一個 boot：只補 `seq` 更大的。
-     - 不同 boot（daemon 重開過）：不補舊的，由 App 端重新整理。
+     - 不同 boot（daemon 重開過）或無法解析的 id：補整個環，也就是 LINE 交給重開後 daemon 的訊息。重複的部分由 App 以 message id 去掉。
+     - 沒有 id（第一次連線）：不補。
+     - 落後超過環的容量時，先送一個 `event: reset`（不帶 id），App 顯示一則「通知可能有漏，點開查看」。
    - 另外每筆都帶 LINE message id。App 保存最近 1,000 個 id，**以 message id 去重**，處理 daemon 重開後 LINE 重送舊訊息的情況。
-   - daemon 在記憶體保留最近 200 筆，以實測尖峰計算可以容納約 10 分鐘的斷線。
+   - daemon 在記憶體保留最近 500 筆。網頁開著某個聊天室時，每則訊息會有 notice 加一個 clear，以實測尖峰（171 則／10 分鐘）約 340 筆，可以容納約 10 分鐘的斷線。
+   - 已知缺口：手機斷線之後、daemon 停止之前，舊 boot 送出的通知不會補（環在記憶體裡）。發生在部署重啟時，對帳腳本會抓到；要補就得把環寫到磁碟，先不做。
 3. **桌面行為完全不變。**
    - 把判斷拆成兩層：
      - 共用判斷：自己發的、hidden、muted、名稱。
@@ -140,7 +144,7 @@
 3. **網路切換**：Wi‑Fi 和行動網路每 10 分鐘切換一次，持續 2 小時。對帳結果 0 漏、0 重複。
 4. **daemon 重開**：測試中途在 Mac mini 上 `launchctl kickstart -k` 兩次，對帳結果 0 重複。
 5. **逐筆對帳**：`tools/android/reconcile.ts`
-   - daemon 每筆通知記一行 log（`[notices] id msg chat at`）。
+   - daemon 每筆事件記一行 log（`[notices] <id> <kind> <msg 或 upTo> <at>`，不含聊天室 ID）。
    - 手機端取 `adb shell dumpsys notification --noredact`，加上 App 自己在 logcat 的 `posted id msg at`。
    - 輸出漏、重複和延遲的 p50／p95。
 6. **耗電**：

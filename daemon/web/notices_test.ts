@@ -22,8 +22,9 @@ function fakeFeed() {
   const listeners = new Set<(entry: NoticeEntry) => void>();
   const feed: NoticeFeed = {
     since(lastId) {
+      if (lastId === "gone") return { entries: ring.slice(), gap: true };
       const at = ring.findIndex((n) => n.id === lastId);
-      return at < 0 ? [] : ring.slice(at + 1);
+      return { entries: at < 0 ? [] : ring.slice(at + 1), gap: false };
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -172,6 +173,24 @@ Deno.test("catch-up first, then live entries; hanging up unsubscribes", async ()
     assertEquals(listeners.size, 1);
     await res.body!.cancel();
     assertEquals(listeners.size, 0);
+  } finally {
+    await done();
+  }
+});
+
+Deno.test("a client the ring outran hears reset before the replay", async () => {
+  const { feed, publish } = fakeFeed();
+  publish(NOTICE);
+  const { web, cookie, done } = await fixture(feed);
+  try {
+    const res = await open(web, "/api/notices", {
+      cookie,
+      "last-event-id": "gone",
+    });
+    const got = await frames(res, 3);
+    assertEquals(got[1], "event: reset\ndata: {}");
+    assert(got[2].startsWith("id: boot.1\nevent: notice\n"), got[2]);
+    await res.body!.cancel();
   } finally {
     await done();
   }

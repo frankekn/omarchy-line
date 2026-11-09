@@ -7,8 +7,11 @@
  *   id: <bootId>.<seq>
  *   event: notice | clear
  *   data: {"chat",...}          one JSON line, the ring entry minus id
+ *   event: reset                the client is further behind than the ring;
+ *   data: {}                    no id, so its Last-Event-ID stays put
  *   :hb                         every `hb` seconds, so a dead link shows
- * A reconnect sends Last-Event-ID and gets what it missed from this boot.
+ * A reconnect sends Last-Event-ID and gets what it missed; one from an
+ * earlier boot gets the whole ring, deduped by the client on message id.
  *
  * `?hb=` picks the heartbeat (15-600 s) so the interval can be measured on a
  * phone without a redeploy; the default is a placeholder until it is
@@ -26,7 +29,7 @@ export interface NoticeEntry {
 }
 
 export interface NoticeFeed {
-  since(lastId: string | null): NoticeEntry[];
+  since(lastId: string | null): { entries: NoticeEntry[]; gap: boolean };
   subscribe(listener: (entry: NoticeEntry) => void): () => void;
 }
 
@@ -84,9 +87,9 @@ export function noticesResponse(
       // The retry hint keeps a browser's EventSource from hammering a
       // restarting daemon; the app has its own backoff.
       send("retry: 5000\n\n");
-      for (const entry of feed.since(req.headers.get("last-event-id"))) {
-        send(noticeFrame(entry));
-      }
+      const missed = feed.since(req.headers.get("last-event-id"));
+      if (missed.gap) send("event: reset\ndata: {}\n\n");
+      for (const entry of missed.entries) send(noticeFrame(entry));
     },
     cancel() {
       stop();

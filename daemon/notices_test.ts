@@ -2,7 +2,8 @@
  * The phone's notification ring (modules/notices.ts) and the two promises the
  * split in notify() makes: the desktop toast keeps its gates in the same
  * order, before anything awaits, and the phone hears every message the
- * desktop would have considered, window or not.
+ * desktop would have considered, window or not. That our own reads clear the
+ * phone is markread_test.ts and refreshsession_test.ts.
  *
  *   deno test -A notices_test.ts
  */
@@ -46,34 +47,43 @@ function publish(n: number, start = 1): void {
 Deno.test("nothing is kept until the web page turns the stream on", () => {
   resetNotices();
   publish(3);
-  assertEquals(noticesSince(`${BOOT_ID}.0`), []);
+  assertEquals(noticesSince("other-boot.1"), { entries: [], gap: false });
 });
+
+const ids = (since: { entries: Notice[] }) => since.entries.map((n) => n.id);
 
 Deno.test("a reconnect gets what it missed from this boot, in order", () => {
   resetNotices();
   enableNotices();
   publish(5);
   const missed = noticesSince(`${BOOT_ID}.2`);
+  assertEquals(ids(missed), [3, 4, 5].map((s) => `${BOOT_ID}.${s}`));
   assertEquals(
-    missed.map((n) => n.id),
-    [3, 4, 5].map((s) => `${BOOT_ID}.${s}`),
-  );
-  assertEquals(
-    missed.map((n) => n.kind === "notice" ? n.msg : ""),
+    missed.entries.map((n) => n.kind === "notice" ? n.msg : ""),
     ["1003", "1004", "1005"],
   );
-  assertEquals(noticesSince(`${BOOT_ID}.5`), []);
+  assertEquals(missed.gap, false);
+  assertEquals(noticesSince(`${BOOT_ID}.5`), { entries: [], gap: false });
 });
 
-Deno.test("another boot, no id or a malformed one replays nothing", () => {
+Deno.test("a first connect replays nothing", () => {
+  resetNotices();
+  enableNotices();
+  publish(3);
+  for (const id of [null, ""]) {
+    assertEquals(noticesSince(id), { entries: [], gap: false }, String(id));
+  }
+});
+
+Deno.test("an earlier boot's id gets everything since this boot began", () => {
+  // The daemon restarted, LINE handed it what came in meanwhile, and the
+  // phone comes back with the old boot's id: all three must still reach it.
   resetNotices();
   enableNotices();
   publish(3);
   for (
     const id of [
-      null,
-      "",
-      "other-boot.1",
+      "other-boot.41",
       `${BOOT_ID}`,
       `${BOOT_ID}.`,
       `${BOOT_ID}.-1`,
@@ -81,18 +91,41 @@ Deno.test("another boot, no id or a malformed one replays nothing", () => {
       `${BOOT_ID}.x`,
     ]
   ) {
-    assertEquals(noticesSince(id), [], String(id));
+    const since = noticesSince(id);
+    assertEquals(ids(since), [1, 2, 3].map((s) => `${BOOT_ID}.${s}`), id);
+    assertEquals(since.gap, false, id);
   }
 });
 
-Deno.test("the ring keeps the newest 200", () => {
+Deno.test("the ring keeps the newest 500 and says when that is not enough", () => {
   resetNotices();
   enableNotices();
-  publish(250);
+  publish(550);
   const all = noticesSince(`${BOOT_ID}.0`);
-  assertEquals(all.length, 200);
-  assertEquals(all[0].id, `${BOOT_ID}.51`);
-  assertEquals(all.at(-1)?.id, `${BOOT_ID}.250`);
+  assertEquals(all.entries.length, 500);
+  assertEquals(all.entries[0].id, `${BOOT_ID}.51`);
+  assertEquals(all.entries.at(-1)?.id, `${BOOT_ID}.550`);
+  assertEquals(all.gap, true);
+  assertEquals(noticesSince(`${BOOT_ID}.49`).gap, true);
+  assertEquals(noticesSince(`${BOOT_ID}.50`).gap, false);
+  assertEquals(noticesSince("other-boot.9").gap, true);
+});
+
+Deno.test("a notice for a message already read is dropped", () => {
+  // notify() awaits the names before it publishes, a clear does not wait:
+  // the read can overtake the notice it covers.
+  resetNotices();
+  enableNotices();
+  quiet(() => publishNotice({ kind: "clear", chat: CHAT, upTo: "1003" }));
+  publish(4);
+  quiet(() => publishNotice({ kind: "clear", chat: CHAT, upTo: "1001" }));
+  publish(1, 5);
+  assertEquals(
+    noticesSince(`${BOOT_ID}.0`).entries.map((n) =>
+      n.kind === "notice" ? n.msg : `clear ${n.upTo}`
+    ),
+    ["clear 1003", "1004", "clear 1001", "1005"],
+  );
 });
 
 Deno.test("listeners hear each entry once; a throwing one stops no one", () => {
@@ -169,27 +202,14 @@ Deno.test("notify(): the desktop gates run first, the phone hears more", async (
   assert(at("if (!toast) return;") < at("avatarSoon("));
 });
 
-Deno.test("our own reads clear the phone, wherever they happen", async () => {
-  const read = (path: string) =>
-    Deno.readTextFile(new URL(path, import.meta.url));
-  const push = await read("./modules/push.ts");
-  const socket = await read("./modules/socket.ts");
-  const daemon = await read("./daemon.ts");
-  assert(
-    /if \(ev\.by === myMid && upTo !== null\) \{\s*publishNotice\(\{ kind: "clear"/
-      .test(push),
-    "op 40 no longer clears the phone",
-  );
-  assertEquals(
-    socket.match(/publishNotice\(\{ kind: "clear"/g)?.length,
-    2,
-    "both markRead paths must clear the phone",
+Deno.test("daemon.ts hands the ring to the web page", async () => {
+  const daemon = await Deno.readTextFile(
+    new URL("./daemon.ts", import.meta.url),
   );
   assert(
     /enableNotices\(\);\s*void startWeb\(\{/.test(daemon) &&
       daemon.includes(
         "notices: { since: noticesSince, subscribe: subscribeNotices },",
       ),
-    "daemon.ts no longer hands the ring to the web page",
   );
 });

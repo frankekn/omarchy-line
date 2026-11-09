@@ -296,6 +296,9 @@ async function markChatRead(
     const prev = ranges.get(myMid);
     if (prev === undefined || prev < id) ranges.set(myMid, id);
   }
+  // Read here clears the phone; the op 40 echo finds the cursor already
+  // here and leaves it to this one (push.ts).
+  if (id !== null) publishNotice({ kind: "clear", chat, upTo });
   const at = chats.findIndex((c) => c.mid === chat);
   if (at < 0) {
     setForceFullRefresh(true);
@@ -536,9 +539,7 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
       const newest = out[out.length - 1];
       void (async () => {
         await readRangeLoad;
-        if (await markChatRead(owner, generation, chatMid, newest.id)) {
-          publishNotice({ kind: "clear", chat: chatMid, upTo: newest.id });
-        }
+        await markChatRead(owner, generation, chatMid, newest.id);
       })().catch((e) => console.error("[read]", errorLine(e)));
     }
     if (!sessionIsCurrent(owner, generation)) {
@@ -559,11 +560,6 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     if ("error" in args) return { ok: false, error: args.error };
     const marked = await markChatRead(owner, generation, args.chat, args.upTo);
     if (marked === null) return { ok: false, error: "尚未登入" };
-    // Not waiting for LINE's op 40 echo (push.ts): the phone should drop the
-    // notification the moment the chat is read here.
-    if (marked) {
-      publishNotice({ kind: "clear", chat: args.chat, upTo: args.upTo });
-    }
     return { ok: true, data: { marked } };
   }
 

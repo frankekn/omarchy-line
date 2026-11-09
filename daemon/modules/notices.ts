@@ -8,16 +8,21 @@
  * message events off that ring about half again as fast, and our own reads
  * are withheld from it on purpose (push.ts applyReadOp).
  *
- * Ids are `<bootId>.<seq>`, so a reconnect after a daemon restart replays
- * nothing stale; each notice also carries the LINE message id, which is what
- * the phone dedups on when a restarted daemon is handed old messages again.
+ * Ids are `<bootId>.<seq>`. Each notice also carries the LINE message id,
+ * which is what the phone dedups on: a reconnect from another boot gets the
+ * whole ring (what LINE handed the restarted daemon), duplicates included.
+ * A client further behind than the ring is told so (`gap`), since the
+ * stream is the phone's only source.
  *
  * Dependency direction: a leaf; imports only env.
  */
 import { BOOT_ID } from "./env.ts";
 
-/** About ten minutes of the busiest burst seen in production (171/10 min). */
-const NOTICES_MAX = 200;
+/**
+ * The busiest ten minutes seen in production (171 messages) with the page
+ * open on that chat: a notice and the clear its markRead sends, ~340.
+ */
+const NOTICES_MAX = 500;
 
 type Notice =
   | {
@@ -38,6 +43,8 @@ type NoticeInput =
 let enabled = false;
 let seq = 0;
 let ring: Notice[] = [];
+/** Per chat, the newest message our own reads have cleared. */
+const cleared = new Map<string, bigint>();
 const listeners = new Set<(notice: Notice) => void>();
 
 /** daemon.ts turns the stream on with the web page; without it, no ring. */
@@ -49,8 +56,21 @@ function noticesEnabled(): boolean {
   return enabled;
 }
 
+function messageId(id: string): bigint | null {
+  return /^\d{1,20}$/.test(id) ? BigInt(id) : null;
+}
+
 function publishNotice(input: NoticeInput): void {
   if (!enabled) return;
+  // A notice publishes after notify() awaits the names, a clear at once: a
+  // slow name must not land a notice for a message already read behind it.
+  const id = messageId(input.kind === "notice" ? input.msg : input.upTo);
+  const seen = cleared.get(input.chat);
+  if (input.kind === "notice") {
+    if (id !== null && seen !== undefined && id <= seen) return;
+  } else if (id !== null && (seen === undefined || seen < id)) {
+    cleared.set(input.chat, id);
+  }
   const notice = { ...input, id: `${BOOT_ID}.${++seq}`, at: Date.now() };
   // The line the reconciliation script matches against the phone's log
   // (docs/android-shell-plan.zh-TW.md §5). Message ids only: a mid never
@@ -72,18 +92,27 @@ function publishNotice(input: NoticeInput): void {
 }
 
 /**
- * What a client that last saw `lastId` missed. Another boot's id, or none,
- * gets nothing: the phone refreshes on its own instead of replaying a ring
- * that no longer lines up.
+ * What a client that last saw `lastId` missed. No id is a first connect and
+ * gets nothing. This boot's id gets what came after it; any other id (an
+ * earlier boot, or one that does not parse) gets the whole ring. `gap` says
+ * entries it should have had are no longer in the ring.
  */
-function noticesSince(lastId: string | null): Notice[] {
-  if (!lastId) return [];
+function noticesSince(
+  lastId: string | null,
+): { entries: Notice[]; gap: boolean } {
+  if (!lastId) return { entries: [], gap: false };
   const prefix = `${BOOT_ID}.`;
-  if (!lastId.startsWith(prefix)) return [];
-  const tail = lastId.slice(prefix.length);
-  if (!/^\d{1,15}$/.test(tail)) return [];
+  const seqOf = (n: Notice) => Number(n.id.slice(prefix.length));
+  const oldest = ring.length ? seqOf(ring[0]) : seq + 1;
+  const tail = lastId.startsWith(prefix) ? lastId.slice(prefix.length) : "";
+  if (!/^\d{1,15}$/.test(tail)) {
+    return { entries: ring.slice(), gap: oldest > 1 };
+  }
   const after = Number(tail);
-  return ring.filter((n) => Number(n.id.slice(prefix.length)) > after);
+  return {
+    entries: ring.filter((n) => seqOf(n) > after),
+    gap: after + 1 < oldest,
+  };
 }
 
 function subscribeNotices(listener: (notice: Notice) => void): () => void {
@@ -96,6 +125,7 @@ function resetNotices(): void {
   enabled = false;
   seq = 0;
   ring = [];
+  cleared.clear();
   listeners.clear();
 }
 

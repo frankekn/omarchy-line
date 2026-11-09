@@ -433,10 +433,13 @@ function onTalkOp(op: RawOperationFields): void {
         setForceFullRefresh(true);
         scheduleRefresh();
       }
-      // Every read of ours, moved or not: the echo of our own markRead is
-      // how a chat read on this page clears the phone too, and a replayed old
-      // one clears nothing newer than its own cursor.
-      if (ev.by === myMid && upTo !== null) {
+      // A read on another device clears the phone. Same rule as above: the
+      // echo of our own markRead has already cleared it (markChatRead), and
+      // a replayed old op has nothing newer to clear.
+      if (
+        ev.by === myMid && upTo !== null &&
+        (prevMine === undefined || prevMine < upTo)
+      ) {
         publishNotice({ kind: "clear", chat: ev.chat, upTo: ev.messageId });
       }
       if (push) pushEvent(push);
