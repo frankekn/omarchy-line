@@ -6,6 +6,11 @@ plugins {
 // (docs/android-shell-plan.zh-TW.md §7.2): -Penil.origin=http://host:port
 val origin = providers.gradleProperty("enil.origin")
     .getOrElse("http://100.113.231.96:3440")
+// Scheme, host and port only: it goes into BuildConfig as a string, into
+// chatUrl() as the base and into network_security_config as the one host.
+require(Regex("^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$").matches(origin)) {
+    "enil.origin must look like http://100.64.0.1:3440 (no path, no slash), got: $origin"
+}
 
 android {
     namespace = "io.github.frankekn.enil"

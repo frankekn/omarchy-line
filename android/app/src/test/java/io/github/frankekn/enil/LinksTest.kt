@@ -10,11 +10,13 @@ class LinksTest {
     fun aChatIdBecomesTheQuery() {
         assertEquals("$origin/?chat=c0123_ab-C", chatUrl(origin, "c0123_ab-C"))
         assertEquals("$origin/?chat=u1", chatUrl("$origin/", "u1"))
+        val longest = "u".repeat(128)
+        assertEquals("$origin/?chat=$longest", chatUrl(origin, longest))
     }
 
     @Test
     fun anythingElseOpensThePlainPage() {
-        for (bad in listOf(null, "", "a b", "x&key=1", "../u1", "u".repeat(129))) {
+        for (bad in listOf(null, "", "a b", "x&key=1", "../u1", "u1\n", "u".repeat(129))) {
             assertEquals(bad.toString(), "$origin/", chatUrl(origin, bad))
         }
     }
