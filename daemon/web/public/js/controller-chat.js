@@ -76,7 +76,11 @@ export function createChatController(ctx) {
   }
   function openChat(chat) {
     const generation = ++membersGeneration, account = model.account;
-    if (!model.chatOpen && !history.state?.chat) pushChatEntry();
+    // Narrow only, like showList(): side by side, closing a chat shows
+    // nothing new, and a back that does nothing looks broken.
+    if (
+      !model.chatOpen && !history.state?.chat && globalThis.innerWidth <= 700
+    ) pushChatEntry();
     stoppedBefore = null;
     if (model.newChat?.mid !== chat) model.newChat = null;
     if (model.active) ctx.saveComposer();

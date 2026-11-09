@@ -208,7 +208,9 @@ class MainActivity : ComponentActivity() {
 
         /**
          * Closes the topmost open dialog the way Esc would: its cancel
-         * handler runs, and unless it took over, the dialog closes.
+         * handler runs, and unless it took over, the dialog closes. Every
+         * dialog in index.html is modal; a lasting non-modal one would need
+         * leaving out here.
          */
         private const val CLOSE_DIALOG = """(() => {
             const dialog = [...document.querySelectorAll("dialog[open]")].pop();
