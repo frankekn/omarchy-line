@@ -262,7 +262,8 @@ frankekn/omarchy-line-android，private repo），登入方式和網頁相同。
 `<bootId>.<seq>`，帶 `Last-Event-ID` 重連會補到漏掉的事件；daemon 重開前的 ID 會
 拿到重開後的全部事件，所以用戶端要以訊息 ID 去重。1:1 來電也會送一筆 `notice`，
 訊息 ID 的位置放的是 `call-<毫秒>`。用戶端每個聊天室只留一則通知，所以同一間的下一筆
-notice 會取代它，`clear` 會取消它。不是數字的 ID 不要拿去跟 `upTo` 比。落後超過最近 500 筆時，會先收到
+notice 會取代它，`clear` 會取消它。不是數字的 ID 不要拿去跟 `upTo` 比。
+落後超過最近 500 筆時，會先收到
 `event: reset`。`?hb=` 可設 15-600
 秒的心跳，預設 120 秒。每個事件在 journal 留一行 `[notices]`，只有訊息 ID，沒有
 聊天室 ID。

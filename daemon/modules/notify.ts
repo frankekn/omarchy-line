@@ -191,11 +191,12 @@ async function notifyCall(
     // A restarted daemon can be handed the ops it missed; a call that old
     // has stopped ringing.
     const sent = Number(op.createdTime);
-    if (Number.isFinite(sent) && Date.now() - sent > RING_MS) return;
+    const age = Number.isFinite(sent) ? Math.max(0, Date.now() - sent) : 0;
+    if (age > RING_MS) return;
     setRinging({ chat: caller, at: Date.now() });
     void writeState();
     clearTimeout(ringTimer);
-    ringTimer = setTimeout(stopRinging, RING_MS);
+    ringTimer = setTimeout(stopRinging, RING_MS - age);
     const title = await resolveName(caller, owner, generation);
     if (!sessionIsCurrent(owner, generation)) return;
     publishNotice({
