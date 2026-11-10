@@ -2210,9 +2210,12 @@ export async function messageWindow(h) {
     .evaluate((node) => node.decode());
   await atBottom();
   const selectedTail = await page.evaluate(() => {
-    const text = document.querySelector(
-      'article[data-message-id="10000499"] .message-text',
-    );
+    // The oldest of the newest 30 rows; the appends below push it out of
+    // the rows CSS keeps visible.
+    const rows = document.querySelector("#messages").children;
+    const row = rows[rows.length - 30];
+    globalThis.__windowSelectedId = row.dataset.messageId;
+    const text = row.querySelector(".message-text");
     globalThis.__windowImage = document.querySelector(
       'article[data-message-id="10000498"] img.media-image',
     );
@@ -2222,7 +2225,8 @@ export async function messageWindow(h) {
     getSelection().addRange(range);
     return getSelection().toString();
   });
-  assert.ok(selectedTail.includes("Fixture 499"));
+  const selectedId = await page.evaluate(() => globalThis.__windowSelectedId);
+  assert.ok(selectedTail.includes(`Fixture ${Number(selectedId) - 10000000}`));
   await fixtureMessage();
   await fixtureMessage();
   state = await current();
@@ -2241,7 +2245,9 @@ export async function messageWindow(h) {
     ),
     true,
   );
-  const selectedRow = page.locator('article[data-message-id="10000499"]');
+  const selectedRow = page.locator(
+    `article[data-message-id="${selectedId}"]`,
+  );
   assert.equal(
     await selectedRow.evaluate((row) =>
       getComputedStyle(row).contentVisibility
@@ -2250,7 +2256,9 @@ export async function messageWindow(h) {
   );
   await page.evaluate(() => getSelection().removeAllRanges());
   await page.waitForFunction(() => {
-    const row = document.querySelector('article[data-message-id="10000499"]');
+    const row = document.querySelector(
+      `article[data-message-id="${globalThis.__windowSelectedId}"]`,
+    );
     return getComputedStyle(row).contentVisibility === "auto";
   });
   h.step("top trimming keeps selected text and retained image nodes");

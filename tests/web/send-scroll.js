@@ -329,4 +329,40 @@ export async function sendScroll(h) {
     }
   }
   h.step("late previews keep a reader at the bottom only while following");
+
+  // A late preview can grow the last row while Chrome's scroll anchoring
+  // moves the offset down. That is not the reader leaving the bottom.
+  {
+    const context = await h.context({
+      locale: "en-US",
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      const page = await context.newPage();
+      await h.signIn(page);
+      await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+      await page.getByRole("log").getByText("After late previews").waitFor();
+      const gap = () =>
+        page.locator("#messages").evaluate((list) =>
+          Math.round(list.scrollHeight - list.scrollTop - list.clientHeight)
+        );
+      await until(async () => await gap() <= 2, "opened at the bottom");
+      await page.waitForTimeout(300);
+      await page.locator("#messages").evaluate(async (list) => {
+        const grown = document.createElement("div");
+        grown.style.height = "150px";
+        list.lastElementChild.querySelector(".bubble").append(grown);
+        const scrolled = new Promise((resolve) =>
+          list.addEventListener("scroll", resolve, { once: true })
+        );
+        list.scrollTop += 20;
+        await scrolled;
+        list.dispatchEvent(new Event("load"));
+      });
+      await until(async () => await gap() <= 2, "followed the grown row");
+    } finally {
+      await context.close();
+    }
+  }
+  h.step("an anchoring nudge down keeps following the newest message");
 }

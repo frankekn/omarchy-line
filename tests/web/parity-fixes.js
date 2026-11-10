@@ -951,6 +951,16 @@ export async function lightboxOriginal(h) {
   await fixture.page.locator('article[data-message-id="flex-image"] img')
     .first()
     .waitFor({ state: "attached" });
+  // Card images keep their own size; only previews use the fixed box.
+  assert.equal(
+    await fixture.page.locator('article[data-message-id="flex-image"] img')
+      .first()
+      .evaluate(async (img) => {
+        await img.decode();
+        return img.getBoundingClientRect().height;
+      }),
+    160,
+  );
   await fixture.page.locator('article[data-message-id="flex-before"] img')
     .click();
   await until(
