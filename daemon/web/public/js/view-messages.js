@@ -1467,7 +1467,7 @@ export function createMessagesView(ctx) {
   // Like LINE: a long press on a bubble opens its actions. Links, controls
   // and players keep the browser's own menu; a mouse keeps it everywhere.
   list.addEventListener("contextmenu", (event) => {
-    const pointer = event.pointerType || lastPointer;
+    const pointer = event.pointerType ?? lastPointer;
     if (pointer !== "touch" || !(event.target instanceof Element)) return;
     if (
       event.target.closest(
