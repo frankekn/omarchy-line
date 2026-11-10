@@ -583,7 +583,7 @@ export function createMediaView(ctx) {
         if (!url) {
           continue;
         }
-        const img = safeImage(url, "media-image", t("image"));
+        const img = safeImage(url, "media-image flex-image", t("image"));
         const occurrence = occurrences.get(url) || 0;
         occurrences.set(url, occurrence + 1);
         clickableImage(

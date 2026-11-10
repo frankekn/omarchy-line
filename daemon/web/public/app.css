@@ -981,6 +981,11 @@ button.mention:hover {
   margin: 4px 0;
   cursor: pointer;
 }
+/* Card images include icons and logos; keep their own size. */
+.media-image.flex-image {
+  height: auto;
+  max-height: 320px;
+}
 .sticker-image {
   max-width: 150px;
   max-height: 150px;

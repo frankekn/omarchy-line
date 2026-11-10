@@ -652,21 +652,25 @@ export function createMessagesView(ctx) {
       selectionVisibility.delete(row);
     }
   }
-  function keepSelectedTailVisible(list) {
+  function keepSelectedNewestVisible(list) {
     releaseSelectionVisibility();
-    const tail = list.lastElementChild;
-    if (
-      !tail?.classList.contains("message-row") ||
-      selectionVisibility.has(tail) ||
-      !selectionIncludes(tail, globalThis.getSelection())
-    ) return;
-    // WebKit can temporarily lose selected text when the old last row
-    // changes from content-visibility: visible to auto on an append.
-    selectionVisibility.set(tail, {
-      value: tail.style.getPropertyValue("content-visibility"),
-      priority: tail.style.getPropertyPriority("content-visibility"),
-    });
-    tail.style.setProperty("content-visibility", "visible");
+    const selection = globalThis.getSelection();
+    if (!selection || selection.isCollapsed) return;
+    // CSS keeps the newest 30 rows visible. WebKit can temporarily lose
+    // selected text when an append moves one of them back to auto.
+    const rows = list.children;
+    for (let i = Math.max(0, rows.length - 30); i < rows.length; i++) {
+      const row = rows[i];
+      if (
+        !row.classList.contains("message-row") ||
+        selectionVisibility.has(row) || !selectionIncludes(row, selection)
+      ) continue;
+      selectionVisibility.set(row, {
+        value: row.style.getPropertyValue("content-visibility"),
+        priority: row.style.getPropertyPriority("content-visibility"),
+      });
+      row.style.setProperty("content-visibility", "visible");
+    }
   }
   function protectedMessageIds(list) {
     const protectedIds = new Set();
@@ -948,7 +952,7 @@ export function createMessagesView(ctx) {
     pagingTimer = setTimeout(() => suppressPaging = false, delay);
   }
   function renderMessages(mode = "preserve") {
-    keepSelectedTailVisible($("messages"));
+    keepSelectedNewestVisible($("messages"));
     if (model.noOlder) ctx.refreshOlderAvailability();
     if (mode === "bottom") {
       menuWasFollowing = false;
@@ -1404,6 +1408,9 @@ export function createMessagesView(ctx) {
       // the offset down when a late preview grows the last row.
       followedTop = null;
       followAfterTouch = false;
+    } else if (followedTop !== null) {
+      // Track an anchoring nudge down so a later small move up still leaves.
+      followedTop = Math.max(followedTop, list.scrollTop);
     }
     updateNavigation();
     if (touchPhase === "settling") waitForTouchScroll();
