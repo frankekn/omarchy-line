@@ -576,4 +576,69 @@ export async function messageActions(h) {
   h.step(
     "FLEX copy uses displayed text and unsent or unreadable content stays masked",
   );
+
+  // On a phone the "…" stays out of the way; a long press on a bubble opens
+  // the menu, while links and a mouse keep the browser's own menu. Headless
+  // browsers do not turn a held touch into contextmenu, so send what a long
+  // press produces.
+  {
+    const phone = await h.context({
+      locale: "en-US",
+      viewport: { width: 412, height: 860 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      const page = await phone.newPage();
+      await h.signIn(page);
+      await h.request({
+        id: 990,
+        cmd: "poke",
+        chat: CHAT,
+        text: "Long press https://example.com/menu",
+      });
+      await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+      const row = page.locator(".message-row").filter({
+        hasText: "Long press",
+      }).last();
+      await row.waitFor();
+      assert.equal(
+        await row.locator(".message-more").evaluate((node) =>
+          getComputedStyle(node).opacity
+        ),
+        "0",
+      );
+      const press = (selector, pointerType) =>
+        row.locator(selector).first().evaluate((node, pointerType) => {
+          node.dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, pointerType }),
+          );
+          const menu = new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+          });
+          node.dispatchEvent(menu);
+          return menu.defaultPrevented;
+        }, pointerType);
+      assert.equal(await press("a[href]", "touch"), false);
+      assert.equal(await press(".message-text", "mouse"), false);
+      assert.equal(await press(".message-text", "touch"), true);
+      await page.getByRole("menuitem", { name: "Copy", exact: true })
+        .waitFor();
+      assert.equal(
+        await row.locator(".message-more").getAttribute("aria-expanded"),
+        "true",
+      );
+      await page.keyboard.press("Escape");
+      await until(
+        async () =>
+          await row.locator(".message-more").getAttribute("aria-expanded") ===
+            "false",
+        "menu closed",
+      );
+    } finally {
+      await phone.close();
+    }
+  }
+  h.step("long press on a phone opens the message menu");
 }

@@ -1456,10 +1456,29 @@ export function createMessagesView(ctx) {
     if (programmaticScroll && programmaticMoved) endProgrammaticScroll();
     finishTouchScroll();
   });
+  let lastPointer = "";
   list.addEventListener("pointerdown", (event) => {
+    lastPointer = event.pointerType;
     if (event.target === list && event.pointerType === "mouse") {
       resumePaging(false);
     }
+  });
+  // Like LINE: a long press on a bubble opens its actions. Links, controls
+  // and players keep the browser's own menu; a mouse keeps it everywhere.
+  list.addEventListener("contextmenu", (event) => {
+    if (lastPointer !== "touch" || !(event.target instanceof Element)) return;
+    if (
+      event.target.closest(
+        "a[href], button, input, textarea, audio, video, [contenteditable]",
+      )
+    ) return;
+    const more = event.target.closest(".message-row")?.querySelector(
+      ".message-more",
+    );
+    if (!more) return;
+    event.preventDefault();
+    globalThis.getSelection()?.removeAllRanges();
+    openMessageMenu(more);
   });
   document.addEventListener("keydown", (event) => {
     if (
