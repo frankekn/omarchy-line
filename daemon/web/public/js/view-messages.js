@@ -1102,7 +1102,6 @@ export function createMessagesView(ctx) {
         message: tail,
         time: tailTime,
         day: tailDay,
-        today,
       };
       item.continuation = continuesMessageRun(desired.at(-1), item);
       desired.push(item);
@@ -1154,7 +1153,7 @@ export function createMessagesView(ctx) {
           desired.push({ key: "control:unread", type: "unread" });
           unreadPlaced = true;
         }
-        const item = { key, type: "message", message, time, day, today };
+        const item = { key, type: "message", message, time, day };
         item.continuation = continuesMessageRun(desired.at(-1), item);
         desired.push(item);
       }
@@ -1177,13 +1176,12 @@ export function createMessagesView(ctx) {
           hasPreview = model.previews.has(id);
         const unchanged = prior?.message === item.message &&
           prior.preview === preview && prior.hasPreview === hasPreview &&
-          prior.today === today && prior.continuation === item.continuation;
+          prior.continuation === item.continuation;
         if (unchanged) continue;
         const signature = JSON.stringify([
           item.message,
           preview,
           hasPreview,
-          today,
         ]);
         if (prior?.signature === signature) {
           // Boundary-only changes must retain every child, including selection.
@@ -1235,7 +1233,6 @@ export function createMessagesView(ctx) {
           mediaSignature,
           preview,
           hasPreview,
-          today,
           time: item.time,
           day: item.day,
         });

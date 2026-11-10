@@ -69,6 +69,7 @@ export function setAvatar(node, path, name) {
 }
 // Building a locale formatter is the slow part of formatting a time; long
 // histories format hundreds at once, so each one is built once.
+// A formatter keeps the time zone it was built in until the page reloads.
 const formatters = new Map();
 function formatter(english, kind) {
   const key = `${english ? "en" : "zh-TW"} ${kind}`;
