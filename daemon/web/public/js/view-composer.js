@@ -82,6 +82,11 @@ export function createComposerView(ctx) {
       $("composer").requestSubmit();
     }
   });
+  // Keep focus in the composer when send is pressed: on a phone a blur
+  // closes the keyboard, and the refocus after sending opens it again.
+  $("send").addEventListener("mousedown", (event) => {
+    if (document.activeElement === $("message-input")) event.preventDefault();
+  });
   $("composer").addEventListener("submit", (event) => {
     event.preventDefault();
     ctx.submitText($("message-input").value);
