@@ -1399,9 +1399,9 @@ export function createMessagesView(ctx) {
     } else if (list.scrollHeight - list.scrollTop - list.clientHeight <= 2) {
       followedTop = list.scrollTop;
       if (touchPhase === "idle" && !followFrame) followBottom(list);
-    } else if (
-      followedTop !== null && Math.abs(list.scrollTop - followedTop) > 2
-    ) {
+    } else if (followedTop !== null && list.scrollTop < followedTop - 2) {
+      // Only a move up leaves the bottom. Chrome's scroll anchoring can push
+      // the offset down when a late preview grows the last row.
       followedTop = null;
       followAfterTouch = false;
     }

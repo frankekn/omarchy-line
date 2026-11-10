@@ -2251,7 +2251,8 @@ export async function messageWindow(h) {
   await page.evaluate(() => getSelection().removeAllRanges());
   await page.waitForFunction(() => {
     const row = document.querySelector('article[data-message-id="10000499"]');
-    return getComputedStyle(row).contentVisibility === "auto";
+    // The newest rows stay visible by CSS; check the protection is released.
+    return row.style.getPropertyValue("content-visibility") === "";
   });
   h.step("top trimming keeps selected text and retained image nodes");
 

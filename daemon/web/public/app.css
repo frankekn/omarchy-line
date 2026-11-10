@@ -661,9 +661,11 @@ textarea::placeholder {
   gap: 9px;
   align-items: end;
 }
-/* Measure incoming messages and explicit jump targets before scrolling.
-   WebKit can otherwise skip a jump to an unrendered row. */
-.message-row:last-child,
+/* Measure the newest rows and explicit jump targets before scrolling.
+   Opening a chat scrolls to the bottom; rows there must not be estimated, or
+   the scroll lands short. WebKit can otherwise skip a jump to an unrendered
+   row. */
+.message-row:nth-last-child(-n + 30),
 .message-row.quote-target {
   content-visibility: visible;
 }
@@ -968,10 +970,12 @@ button.mention:hover {
   gap: 4px;
   margin-top: 5px;
 }
+/* One fixed height before and after the picture loads, so a late thumbnail
+   never pushes the conversation. The lightbox shows the whole picture. */
 .media-image {
   display: block;
+  height: 240px;
   max-width: 100%;
-  max-height: 320px;
   border-radius: 8px;
   object-fit: contain;
   margin: 4px 0;
@@ -985,7 +989,8 @@ button.mention:hover {
 }
 .media-placeholder {
   min-width: 160px;
-  min-height: 72px;
+  height: 240px;
+  margin: 4px 0;
   display: grid;
   place-items: center;
   color: var(--muted);
