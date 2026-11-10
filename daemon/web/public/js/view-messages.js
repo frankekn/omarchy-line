@@ -1,6 +1,6 @@
 // Message list DOM, actions and scroll anchoring. Uses protocol and DOM
 // helpers.
-import { $, el, formatTime, icon, richText } from "./dom.js";
+import { $, el, formatClock, icon, richText } from "./dom.js";
 import { compareMessages, trimHistory } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 import { continuesMessageRun } from "./message-grouping.js";
@@ -373,7 +373,7 @@ export function createMessagesView(ctx) {
         meta.append(retry);
       }
     }
-    meta.append(el("time", "", formatTime(message.time, english)));
+    meta.append(el("time", "", formatClock(message.time, english)));
     if (
       !message.pending && !message.unsent &&
       !["CHATEVENT", "POSTNOTIFICATION"].includes(message.contentType)

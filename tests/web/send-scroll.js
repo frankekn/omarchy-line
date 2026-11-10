@@ -365,4 +365,35 @@ export async function sendScroll(h) {
     }
   }
   h.step("an anchoring nudge down keeps following the newest message");
+
+  // Tapping send must not take focus from the composer: a blur closes the
+  // phone keyboard and the refocus after sending opens it again.
+  {
+    const context = await h.context({
+      locale: "en-US",
+      viewport: { width: 412, height: 860 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      const page = await context.newPage();
+      await h.signIn(page);
+      await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+      const input = page.getByLabel("Message", { exact: true });
+      await input.tap();
+      await input.fill("Keeps the keyboard");
+      await input.evaluate((node) => {
+        globalThis.__blurs = 0;
+        node.addEventListener("blur", () => globalThis.__blurs++);
+      });
+      await page.locator("#send").tap();
+      await page.getByRole("log").getByText("Keeps the keyboard").waitFor();
+      assert.equal(await input.inputValue(), "");
+      assert.equal(await page.evaluate(() => globalThis.__blurs), 0);
+      assert.ok(await input.evaluate((node) => document.activeElement === node));
+    } finally {
+      await context.close();
+    }
+  }
+  h.step("tapping send keeps focus in the composer");
 }

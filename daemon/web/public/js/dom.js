@@ -67,19 +67,41 @@ export function setAvatar(node, path, name) {
     node.append(image);
   } else node.textContent = avatarInitial(name);
 }
+// Building a locale formatter is the slow part of formatting a time; long
+// histories format hundreds at once, so each one is built once.
+const formatters = new Map();
+function formatter(english, kind) {
+  const key = `${english ? "en" : "zh-TW"} ${kind}`;
+  let format = formatters.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(
+      english ? "en" : "zh-TW",
+      kind === "clock"
+        ? { hour: "2-digit", minute: "2-digit" }
+        : { month: "short", day: "numeric" },
+    );
+    formatters.set(key, format);
+  }
+  return format;
+}
+function validDate(ms) {
+  if (!Number(ms)) return null;
+  const date = new Date(Number(ms));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+// The clock for today, otherwise the day.
 export function formatTime(ms, english) {
-  if (!Number(ms)) return "";
-  const date = new Date(Number(ms)), now = new Date();
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toDateString() === now.toDateString()
-    ? date.toLocaleTimeString(english ? "en" : "zh-TW", {
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-    : date.toLocaleDateString(english ? "en" : "zh-TW", {
-      month: "short",
-      day: "numeric",
-    });
+  const date = validDate(ms);
+  if (!date) return "";
+  return formatter(
+    english,
+    date.toDateString() === new Date().toDateString() ? "clock" : "day",
+  ).format(date);
+}
+// Only the clock; message rows sit under a day divider.
+export function formatClock(ms, english) {
+  const date = validDate(ms);
+  return date ? formatter(english, "clock").format(date) : "";
 }
 export function safeImage(url, className, alt) {
   const image = el("img", className);
