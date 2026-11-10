@@ -1,6 +1,6 @@
 // Authentication, LINE login and connection notices. Uses shared model and DOM
 // helpers.
-import { $, el, fileUrl, setAvatar } from "./dom.js";
+import { $, el, fileUrl, icon, setAvatar } from "./dom.js";
 
 export function createLoginView(ctx) {
   const model = ctx.model, t = ctx.t;
@@ -82,10 +82,10 @@ export function createLoginView(ctx) {
       return;
     }
     if (call) {
-      const button = el(
-        "button",
-        "notice notice-action",
-        `${caller} ${t("incomingCall")}`,
+      const button = el("button", "notice notice-call");
+      button.append(
+        icon("call"),
+        el("span", "", `${caller} ${t("incomingCall")}`),
       );
       button.type = "button";
       button.addEventListener("click", () => ctx.openChat(call));

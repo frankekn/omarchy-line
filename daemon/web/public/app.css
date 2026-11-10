@@ -256,6 +256,51 @@ a:focus-visible {
   text-decoration: underline;
   cursor: pointer;
 }
+/* A ringing call has to be seen across the room, not read like a warning. */
+.notice-call {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 2px 0;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: calc(15rem / 14);
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.notice-call .icon {
+  width: calc(20rem / 14);
+  height: calc(20rem / 14);
+  stroke-width: 1.6;
+  animation: call-ring 1.2s ease-in-out infinite;
+}
+@keyframes call-ring {
+  0%,
+  60%,
+  100% {
+    transform: rotate(0);
+  }
+  10%,
+  30%,
+  50% {
+    transform: rotate(-14deg);
+  }
+  20%,
+  40% {
+    transform: rotate(14deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notice-call .icon {
+    animation: none;
+  }
+}
 .sync-button {
   margin-left: auto;
 }
