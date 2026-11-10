@@ -390,10 +390,71 @@ export async function sendScroll(h) {
       await page.getByRole("log").getByText("Keeps the keyboard").waitFor();
       assert.equal(await input.inputValue(), "");
       assert.equal(await page.evaluate(() => globalThis.__blurs), 0);
-      assert.ok(await input.evaluate((node) => document.activeElement === node));
+      assert.ok(
+        await input.evaluate((node) => document.activeElement === node),
+      );
     } finally {
       await context.close();
     }
   }
   h.step("tapping send keeps focus in the composer");
+
+  // A picture that cannot load keeps only a small box: nothing will fill it,
+  // and old LINE pictures expire, so long histories can hold many.
+  {
+    const context = await h.context({
+      locale: "en-US",
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      const page = await context.newPage();
+      const histories = new Set();
+      await tapSocket(page, {
+        client(frame, connection) {
+          if (frame.cmd === "history" && frame.chat === CHAT) {
+            histories.add(frame.id);
+          }
+          if (frame.cmd === "preview" && frame.messageId === "gone-picture") {
+            connection.socket.send(JSON.stringify({
+              id: frame.id,
+              ok: false,
+              error: "expired",
+            }));
+            return false;
+          }
+          return true;
+        },
+        server(frame) {
+          if (histories.delete(frame.id)) {
+            frame.data.push({
+              id: "gone-picture",
+              chat: CHAT,
+              from: "peer",
+              fromName: "Peer",
+              text: "",
+              time: Date.now(),
+              contentType: "IMAGE",
+              hasMedia: true,
+              previewable: true,
+              mediaState: "ok",
+            });
+          }
+          return true;
+        },
+      });
+      await h.signIn(page);
+      await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+      const box = page.locator(
+        'article[data-message-id="gone-picture"] .media-placeholder',
+      );
+      await box.filter({ hasText: "Could not load attachment" }).waitFor();
+      assert.equal(
+        await box.evaluate((node) => node.getBoundingClientRect().height),
+        72,
+      );
+    } finally {
+      await context.close();
+    }
+  }
+  h.step("a picture that cannot load keeps only a small box");
 }

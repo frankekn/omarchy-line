@@ -879,25 +879,19 @@ button.mention:hover {
   background: var(--hover);
   color: var(--text);
 }
-@media (hover:hover) and (pointer:fine) {
-  .message-more {
-    opacity: 0;
-    transition: opacity 120ms ease-out;
-  }
-  .message-row:hover .message-more,
-  .message-row:focus-within .message-more,
-  .message-more[aria-expanded="true"] {
-    opacity: 1;
-  }
-  .message-more:focus-visible {
-    transition: none;
-  }
+/* Shown on hover, focus or while open. On a phone a tap on a bubble shows
+   it, and a long press opens the menu directly. */
+.message-more {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
 }
-@media (any-pointer:coarse) {
-  .message-more {
-    opacity: 1;
-    transition: none;
-  }
+.message-row:hover .message-more,
+.message-row:focus-within .message-more,
+.message-more[aria-expanded="true"] {
+  opacity: 1;
+}
+.message-more:focus-visible {
+  transition: none;
 }
 @media (prefers-reduced-motion:reduce) {
   .message-more {
@@ -1000,6 +994,11 @@ button.mention:hover {
   place-items: center;
   color: var(--muted);
   font-size: calc(11rem / 14);
+}
+/* Nothing will load into a failed box; old LINE pictures expire, and a
+   long history can hold many. */
+.media-placeholder.failed {
+  height: 72px;
 }
 .post-link {
   display: inline-block;

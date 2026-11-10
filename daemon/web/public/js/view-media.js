@@ -536,15 +536,16 @@ export function createMediaView(ctx) {
         );
         bubble.append(image);
       } else {
+        const failed = model.previews.has(id);
         const placeholder = el(
           "div",
-          "media-placeholder",
-          model.previews.has(id) ? t("mediaFailed") : t("loading"),
+          failed ? "media-placeholder failed" : "media-placeholder",
+          failed ? t("mediaFailed") : t("loading"),
         );
         placeholder.dataset.messageId = id;
         placeholder.dataset.chat = chat;
         bubble.append(placeholder);
-        if (!model.previews.has(id)) previewObserver.observe(placeholder);
+        if (!failed) previewObserver.observe(placeholder);
       }
     }
     const url = lineUrl(message.postEvent.url);
@@ -625,15 +626,16 @@ export function createMediaView(ctx) {
         }
         bubble.append(image);
       } else {
+        const failed = model.previews.has(id);
         const placeholder = el(
           "div",
-          "media-placeholder",
-          model.previews.has(id) ? t("mediaFailed") : t("loading"),
+          failed ? "media-placeholder failed" : "media-placeholder",
+          failed ? t("mediaFailed") : t("loading"),
         );
         placeholder.dataset.messageId = id;
         placeholder.dataset.chat = chat;
         bubble.append(placeholder);
-        if (!model.previews.has(id)) previewObserver.observe(placeholder);
+        if (!failed) previewObserver.observe(placeholder);
       }
     }
     if (type === "FILE" || type === "VIDEO" || !message.previewable) {
