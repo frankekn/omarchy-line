@@ -610,9 +610,11 @@ export async function messageActions(h) {
       );
       const press = (selector, pointerType) =>
         row.locator(selector).first().evaluate((node, pointerType) => {
-          node.dispatchEvent(
-            new PointerEvent("pointerdown", { bubbles: true, pointerType }),
-          );
+          if (pointerType) {
+            node.dispatchEvent(
+              new PointerEvent("pointerdown", { bubbles: true, pointerType }),
+            );
+          }
           const menu = new MouseEvent("contextmenu", {
             bubbles: true,
             cancelable: true,
@@ -622,14 +624,48 @@ export async function messageActions(h) {
         }, pointerType);
       assert.equal(await press("a[href]", "touch"), false);
       assert.equal(await press(".message-text", "mouse"), false);
-      assert.equal(await press(".message-text", "touch"), true);
+      // Chromium: hold a real touch around the contextmenu and lift it, so
+      // the release cannot light-dismiss the menu it opened.
+      const cdp = h.browserName === "chromium"
+        ? await phone.newCDPSession(page)
+        : null;
+      const text = await row.locator(".message-text").boundingBox();
+      const point = { x: text.x + 8, y: text.y + text.height / 2 };
+      await cdp?.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [point],
+      });
+      // A real touch already sent its own pointerdown.
+      assert.equal(await press(".message-text", cdp ? "" : "touch"), true);
+      await cdp?.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
       await page.getByRole("menuitem", { name: "Copy", exact: true })
         .waitFor();
+      await page.waitForTimeout(100);
+      assert.equal(
+        await page.locator("#message-action-menu").evaluate((node) =>
+          node.matches(":popover-open")
+        ),
+        true,
+      );
       assert.equal(
         await row.locator(".message-more").getAttribute("aria-expanded"),
         "true",
       );
-      await page.keyboard.press("Escape");
+      if (cdp) {
+        // The capture ends with that release; a later tap outside still
+        // dismisses the menu.
+        const header = await page.locator("#active-name").boundingBox();
+        const away = { x: header.x + 4, y: header.y + header.height / 2 };
+        for (const type of ["touchStart", "touchEnd"]) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type,
+            touchPoints: type === "touchStart" ? [away] : [],
+          });
+        }
+      } else await page.keyboard.press("Escape");
       await until(
         async () =>
           await row.locator(".message-more").getAttribute("aria-expanded") ===

@@ -1456,9 +1456,10 @@ export function createMessagesView(ctx) {
     if (programmaticScroll && programmaticMoved) endProgrammaticScroll();
     finishTouchScroll();
   });
-  let lastPointer = "";
+  let lastPointer = "", lastPointerId = 0;
   list.addEventListener("pointerdown", (event) => {
     lastPointer = event.pointerType;
+    lastPointerId = event.pointerId;
     if (event.target === list && event.pointerType === "mouse") {
       resumePaging(false);
     }
@@ -1466,10 +1467,12 @@ export function createMessagesView(ctx) {
   // Like LINE: a long press on a bubble opens its actions. Links, controls
   // and players keep the browser's own menu; a mouse keeps it everywhere.
   list.addEventListener("contextmenu", (event) => {
-    if (lastPointer !== "touch" || !(event.target instanceof Element)) return;
+    const pointer = event.pointerType || lastPointer;
+    if (pointer !== "touch" || !(event.target instanceof Element)) return;
     if (
       event.target.closest(
-        "a[href], button, input, textarea, audio, video, [contenteditable]",
+        "a[href], button, input, textarea, audio, video, " +
+          '[contenteditable]:not([contenteditable="false"])',
       )
     ) return;
     const more = event.target.closest(".message-row")?.querySelector(
@@ -1479,6 +1482,13 @@ export function createMessagesView(ctx) {
     event.preventDefault();
     globalThis.getSelection()?.removeAllRanges();
     openMessageMenu(more);
+    // The finger is still down. Its release outside the menu would
+    // light-dismiss it, so let the menu receive that release.
+    try {
+      $("message-action-menu").setPointerCapture(lastPointerId);
+    } catch {
+      // The browser already cancelled the touch; nothing will be released.
+    }
   });
   document.addEventListener("keydown", (event) => {
     if (
