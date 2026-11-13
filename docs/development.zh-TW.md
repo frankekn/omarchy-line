@@ -319,9 +319,9 @@ dispatcher。另外還需要 `omarchy-shell`、`quickshell`、`grim`、`hyprctl`
 
 ## CI
 
-`.github/workflows/ci.yml` 在 GitHub 提供的 `ubuntu-24.04` runner 上跑，對象是推到
-`main` 的 commit，以及每一個 pull request（包括從 fork 來的 pull request）。它不用任何
-secret，對 repo 只有唯讀權限。它跑本機檢查，但不跑需要 Omarchy shell 的
+`.github/workflows/ci.yml` 在這個 repo 自己的 self-hosted runner 上跑（arm64 的
+Ubuntu 24.04 容器，標籤 `omarchy-ci`），對象是推到 `main` 的 commit，以及每一個
+pull request。repo 是私有的，只有擁有者能觸發。它不用任何 secret，對 repo 只有唯讀權限。它跑本機檢查，但不跑需要 Omarchy shell 的
 `omarchy plugin validate` 和 `qmllint`。它會跑 Chromium 瀏覽器測試、真 daemon
 smoke test、啟動、compiled-assets、state-notify 和描述符耗盡測試。另一個 job 會跑指定的
 WebKit 瀏覽器測試和啟動測試。另外還跑 `sh -n daemon/enil-run.sh`，以及檢查
