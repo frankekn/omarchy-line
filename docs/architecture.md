@@ -152,7 +152,7 @@ still use `-A`.
   `notify-send` (`notify.ts`), plus the Tailscale CLI (`web/tailscale.ts`) for
   optional owner authentication. On macOS the CLI is inside `Tailscale.app`.
 - `--allow-env` names the variables that `modules/env.ts` reads: `HOME`,
-  `XDG_STATE_HOME`, `ENIL_DEVICE`, `ENIL_INCREMENTAL`, `ENIL_CHAT_LIMIT`,
+  `XDG_STATE_HOME`, `ENIL_DEVICE`, `ENIL_LEGY`, `ENIL_INCREMENTAL`, `ENIL_CHAT_LIMIT`,
   `ENIL_PUSH_STALE_MS`, `ENIL_REQUEST_TIMEOUT_MS`, `ENIL_WEB_ADDR`, and
   `ENIL_WEB_KEY` and `ENIL_WEB_TAILSCALE_LOGIN`. It also names
   `Q_DEBUG` and `NODE_DEBUG`. Two npm dependencies read them through Node's

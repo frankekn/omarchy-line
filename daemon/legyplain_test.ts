@@ -13,7 +13,7 @@
 import { assert, assertEquals } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { MemoryStorage } from "@evex/linejs/storage";
-import { LEGY } from "./modules/env.ts";
+import { legyMode, linejsInit } from "./modules/env.ts";
 
 /** A token linejs's isJwt() accepts: the shape QR login returns. */
 function fakeV3Jwt(): string {
@@ -23,13 +23,17 @@ function fakeV3Jwt(): string {
   return `${part({ alg: "HS256" })}.${part({ ver: "3.1", exp: 1 })}.c2ln`;
 }
 
+/**
+ * The paths one noop hits, built from the daemon's own client options with
+ * only the fetch swapped for a recorder.
+ */
 async function pathsHitByNoop(
   legy: { encrypted: boolean | "auto" },
 ): Promise<string[]> {
   const paths: string[] = [];
   const client = new BaseClient({
+    ...linejsInit(new MemoryStorage()),
     device: "ANDROIDSECONDARY",
-    storage: new MemoryStorage(),
     legy,
     fetch: (req: Request) => {
       paths.push(new URL(req.url).pathname);
@@ -41,9 +45,8 @@ async function pathsHitByNoop(
   return paths;
 }
 
-Deno.test("the daemon's LEGY option keeps a v3 JWT off /enc", async () => {
-  assertEquals(LEGY.encrypted, false);
-  const paths = await pathsHitByNoop(LEGY);
+Deno.test("the daemon's client options keep a v3 JWT off /enc", async () => {
+  const paths = await pathsHitByNoop(linejsInit(new MemoryStorage()).legy);
   assertEquals(paths.length, 1);
   assert(!paths.includes("/enc"), `went to ${paths}`);
 });
@@ -52,12 +55,20 @@ Deno.test("control: linejs's default would have sent it to /enc", async () => {
   assertEquals(await pathsHitByNoop({ encrypted: "auto" }), ["/enc"]);
 });
 
-Deno.test("every client the daemon builds passes the LEGY option", async () => {
-  const src = await Deno.readTextFile(
-    new URL("./modules/login.ts", import.meta.url),
-  );
-  const builds = src.match(/\{ device: DEVICE[^}]*\}/g) ?? [];
-  // loginWithQR and loginWithAuthToken (resume).
-  assertEquals(builds.length, 2);
-  for (const b of builds) assert(b.includes("legy: LEGY"), b);
+Deno.test("ENIL_LEGY: unset and false are plain, auto is linejs's routing", () => {
+  assertEquals(legyMode(undefined), { encrypted: false });
+  assertEquals(legyMode("false"), { encrypted: false });
+  assertEquals(legyMode("auto"), { encrypted: "auto" });
+});
+
+Deno.test("ENIL_LEGY: anything else is ignored by name, never by value", () => {
+  const lines: string[] = [];
+  const real = console.error;
+  console.error = (...args: unknown[]) => lines.push(args.join(" "));
+  try {
+    assertEquals(legyMode("true"), { encrypted: false });
+  } finally {
+    console.error = real;
+  }
+  assertEquals(lines, ["[env] ENIL_LEGY ignored"]);
 });

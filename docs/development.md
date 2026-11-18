@@ -404,6 +404,13 @@ is `ANDROIDSECONDARY`. It is a development knob and is not supported: other
 device types change what LINE allows, and some lose features such as contact
 name lookup.
 
+`ENIL_LEGY` picks how talk calls reach LINE. The default, `false`, sends them
+to the plain endpoints, because LINE answers the LEGY-encrypted gateway
+(`legy.line-apps.com/enc`) with 404. `auto` restores linejs's own routing, for
+the case where LINE turns that gateway back on or stops accepting the plain
+path. Any other value is ignored. The connection is HTTPS and messages stay
+end-to-end encrypted either way.
+
 `ENIL_WEB_ADDR` and `ENIL_WEB_KEY` turn on the web page. See [web.md](web.md).
 
 ## Build a binary

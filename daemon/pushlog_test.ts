@@ -277,3 +277,42 @@ Deno.test("a pusher refused for the account halts instead of reconnecting", asyn
   assertEquals(m.calls.listen, 0);
   assertEquals(m.calls.close, 0);
 });
+
+for (const type of ["noop failed", "fetchMyEvents failed"]) {
+  Deno.test(`${type} is journalled, never a reconnect`, async () => {
+    const m = await loadModule();
+    m.setClient(m.makeClient());
+    const lines = await capture(async () => {
+      // Even with the loop reported dead: the keepalive is not the pusher.
+      m.onPushLog(type, {
+        error: new Error("Request internal failed: status=404"),
+      }, false);
+      await settle();
+    });
+    assertEquals(lines.length, 1);
+    assert(lines[0].startsWith(`[push] ${type}:`), lines[0]);
+    assertEquals(m.calls.listen, 0);
+    assertEquals(m.calls.close, 0);
+    assertEquals(m.calls.halt, 0);
+    assertEquals(m.state().reconnectAttempts, 0);
+  });
+
+  Deno.test(`${type} with a restricted account halts`, async () => {
+    const m = await loadModule();
+    m.setClient(m.makeClient());
+    await capture(() => {
+      m.onPushLog(type, { error: new Error("ABUSE_BLOCK") }, true);
+    });
+    assertEquals(m.calls.halt, 1);
+    assertEquals(m.calls.listen, 0);
+  });
+}
+
+Deno.test("other pusher log lines stay out of the journal", async () => {
+  const m = await loadModule();
+  m.setClient(m.makeClient());
+  const lines = await capture(() => {
+    m.onPushLog("renew push conn for new authToken...", undefined, true);
+  });
+  assertEquals(lines, []);
+});

@@ -244,7 +244,15 @@ function onPushLog(
     markPushAlive();
     return;
   }
-  if (!type.startsWith("LegyPusherError")) return;
+  const pusherError = type.startsWith("LegyPusherError");
+  // The keepalive noop (every third ping) and the square fetchMyEvents run
+  // unawaited inside the pusher (vendor base/push/connManager.ts). A failure
+  // there used to be an unhandled rejection that restarted the daemon; linejs
+  // now reports it here instead. Neither one means the pusher loop is gone,
+  // so it is journalled and checked for a restriction, never reconnected.
+  if (
+    !pusherError && type !== "noop failed" && type !== "fetchMyEvents failed"
+  ) return;
   // Type and message only -- log data carries raw frames (order 8).
   const err = data?.error as Error | undefined;
   console.error(`[push] ${type}:`, err ? errorLine(err) : "?");
@@ -253,7 +261,7 @@ function onPushLog(
     haltForRestriction(err);
     return;
   }
-  if (loopAlive) return;
+  if (!pusherError || loopAlive) return;
   lastPushAt = 0;
   watchdogTick();
 }

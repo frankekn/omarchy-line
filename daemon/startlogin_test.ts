@@ -93,6 +93,7 @@ const STORAGE_PATH = "offline-storage";
 const STATE_DIR = "offline-state";
 const DEVICE = "DESKTOPWIN";
 const LEGY = { encrypted: false };
+function linejsInit(storage) { return { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY }; }
 const guardedFetch = () => { throw new Error("unexpected network access"); };
 const QRCode = { async toFile() {} };
 class SessionStore {
