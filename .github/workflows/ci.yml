@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   checks:
-    # One-shot amd64 container per job: EYPC first, the Mac mini when EYPC is full.
+    # A one-shot amd64 container on the EYPC server; jobs queue when it is full.
+    # Exactly this one label: the supervisor matches the whole label set, so
+    # adding self-hosted would leave the job unserved.
     runs-on: omarchy-x64
     steps:
       - name: Install check dependencies
@@ -65,7 +67,9 @@ jobs:
         run: node -e 'const m = require("./manifest.json"); for (const k of ["id", "name", "version"]) if (!m[k]) throw new Error("manifest.json missing " + k)'
 
   webkit:
-    # One-shot amd64 container per job: EYPC first, the Mac mini when EYPC is full.
+    # A one-shot amd64 container on the EYPC server; jobs queue when it is full.
+    # Exactly this one label: the supervisor matches the whole label set, so
+    # adding self-hosted would leave the job unserved.
     runs-on: omarchy-x64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -377,11 +377,12 @@ config, your state, and your daemon are not touched. A capture larger than
 
 `.github/workflows/ci.yml` runs on the owner's self-hosted runners for pushes
 to `main` and for every pull request. Each job gets a fresh Ubuntu 24.04 amd64
-container (label `omarchy-x64`) that is removed when the job ends. The EYPC
-server takes the job first, and the Mac mini takes it when EYPC is full. The repository is private, so only its owner can
-start a run. It uses no secrets and has read-only access to the repository. It
-runs the local checks except `omarchy plugin validate` and `qmllint`, which
-need the Omarchy shell. It runs the Chromium browser suites, real daemon smoke,
+container (label `omarchy-x64`) on the EYPC server, removed when the job ends.
+When EYPC has no free slot the job waits; it is never sent to an arm64 host,
+where the amd64 image would run emulated. The repository is private, so only
+its owner can start a run. It uses no secrets and has read-only access to the
+repository. It runs the local checks except `omarchy plugin validate` and
+`qmllint`, which need the Omarchy shell. It runs the Chromium browser suites, real daemon smoke,
 startup, compiled-assets, state-notify and descriptor exhaustion tests. A
 separate job runs selected WebKit browser suites and the startup test. It also
 runs `sh -n daemon/enil-run.sh` and a check that `manifest.json` has `id`,
