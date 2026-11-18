@@ -375,9 +375,10 @@ config, your state, and your daemon are not touched. A capture larger than
 
 ## CI
 
-`.github/workflows/ci.yml` runs on the repository's own self-hosted runners
-(Ubuntu 24.04 containers on arm64, label `omarchy-ci`) for pushes to `main`
-and for every pull request. The repository is private, so only its owner can
+`.github/workflows/ci.yml` runs on the owner's self-hosted runners for pushes
+to `main` and for every pull request. Each job gets a fresh Ubuntu 24.04 amd64
+container (label `omarchy-x64`) that is removed when the job ends. The EYPC
+server takes the job first, and the Mac mini takes it when EYPC is full. The repository is private, so only its owner can
 start a run. It uses no secrets and has read-only access to the repository. It
 runs the local checks except `omarchy plugin validate` and `qmllint`, which
 need the Omarchy shell. It runs the Chromium browser suites, real daemon smoke,

@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   checks:
-    runs-on: [self-hosted, omarchy-ci]
+    # One-shot amd64 container per job: EYPC first, the Mac mini when EYPC is full.
+    runs-on: omarchy-x64
     steps:
       - name: Install check dependencies
         run: |
@@ -64,7 +65,8 @@ jobs:
         run: node -e 'const m = require("./manifest.json"); for (const k of ["id", "name", "version"]) if (!m[k]) throw new Error("manifest.json missing " + k)'
 
   webkit:
-    runs-on: [self-hosted, omarchy-ci]
+    # One-shot amd64 container per job: EYPC first, the Mac mini when EYPC is full.
+    runs-on: omarchy-x64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
