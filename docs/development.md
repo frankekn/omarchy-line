@@ -381,7 +381,9 @@ container (label `omarchy-x64`) on the EYPC server, removed when the job ends.
 When EYPC has no free slot the job waits; it is never sent to an arm64 host,
 where the amd64 image would run emulated. The repository is private, so only
 its owner can start a run. It uses no secrets and has read-only access to the
-repository. It runs the local checks except `omarchy plugin validate` and
+repository. The container runs `--privileged`, because it starts its own
+Docker daemon, so a job is not isolated from the EYPC host: keep the repository
+private and the workflow free of secrets. It runs the local checks except `omarchy plugin validate` and
 `qmllint`, which need the Omarchy shell. It runs the Chromium browser suites,
 real daemon smoke, startup, compiled-assets, state-notify and descriptor
 exhaustion tests. A separate job runs selected WebKit browser suites and the
