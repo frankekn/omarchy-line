@@ -10,10 +10,10 @@
  *
  *   deno test -A legyplain_test.ts
  */
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertStrictEquals } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { MemoryStorage } from "@evex/linejs/storage";
-import { LEGY } from "./modules/env.ts";
+import { guardedFetch, LEGY, legyMode, linejsInit } from "./modules/env.ts";
 
 /** A token linejs's isJwt() accepts: the shape QR login returns. */
 function fakeV3Jwt(): string {
@@ -23,6 +23,10 @@ function fakeV3Jwt(): string {
   return `${part({ alg: "HS256" })}.${part({ ver: "3.1", exp: 1 })}.c2ln`;
 }
 
+/**
+ * The paths one noop hits for a given LEGY mode, with a recorder in place of
+ * the fetch.
+ */
 async function pathsHitByNoop(
   legy: { encrypted: boolean | "auto" },
 ): Promise<string[]> {
@@ -41,23 +45,40 @@ async function pathsHitByNoop(
   return paths;
 }
 
-Deno.test("the daemon's LEGY option keeps a v3 JWT off /enc", async () => {
-  assertEquals(LEGY.encrypted, false);
-  const paths = await pathsHitByNoop(LEGY);
+// legyMode(undefined), not LEGY: LEGY follows the ENIL_LEGY of whoever runs
+// the tests, and `ENIL_LEGY=auto deno task test` must not turn this red.
+Deno.test("the default LEGY mode keeps a v3 JWT off /enc", async () => {
+  const paths = await pathsHitByNoop(legyMode(undefined));
   assertEquals(paths.length, 1);
   assert(!paths.includes("/enc"), `went to ${paths}`);
+});
+
+Deno.test("every client the daemon builds gets the LEGY mode and the guard", () => {
+  const storage = new MemoryStorage();
+  const init = linejsInit(storage);
+  assertStrictEquals(init.legy, LEGY);
+  assertStrictEquals(init.fetch, guardedFetch);
+  assertStrictEquals(init.storage, storage);
 });
 
 Deno.test("control: linejs's default would have sent it to /enc", async () => {
   assertEquals(await pathsHitByNoop({ encrypted: "auto" }), ["/enc"]);
 });
 
-Deno.test("every client the daemon builds passes the LEGY option", async () => {
-  const src = await Deno.readTextFile(
-    new URL("./modules/login.ts", import.meta.url),
-  );
-  const builds = src.match(/\{ device: DEVICE[^}]*\}/g) ?? [];
-  // loginWithQR and loginWithAuthToken (resume).
-  assertEquals(builds.length, 2);
-  for (const b of builds) assert(b.includes("legy: LEGY"), b);
+Deno.test("ENIL_LEGY: unset and false are plain, auto is linejs's routing", () => {
+  assertEquals(legyMode(undefined), { encrypted: false });
+  assertEquals(legyMode("false"), { encrypted: false });
+  assertEquals(legyMode("auto"), { encrypted: "auto" });
+});
+
+Deno.test("ENIL_LEGY: anything else is ignored by name, never by value", () => {
+  const lines: string[] = [];
+  const real = console.error;
+  console.error = (...args: unknown[]) => lines.push(args.join(" "));
+  try {
+    assertEquals(legyMode("true"), { encrypted: false });
+  } finally {
+    console.error = real;
+  }
+  assertEquals(lines, ["[env] ENIL_LEGY ignored"]);
 });

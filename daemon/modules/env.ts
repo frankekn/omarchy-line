@@ -114,7 +114,27 @@ const DEVICE = (Deno.env.get("ENIL_DEVICE") ?? "ANDROIDSECONDARY") as never;
 // authenticated call (getProfile) failed, and resume and noop failed the same
 // way. The plain endpoints still accept the same JWT and answer with real
 // thrift results, including the auth errors resume needs to classify.
-const LEGY = { encrypted: false } as const;
+//
+// ENIL_LEGY=auto puts linejs's own routing back without a rebuild, for the day
+// LINE turns /enc on again or starts refusing v3 JWTs on the plain path.
+// enil:legymode-begin
+function legyMode(raw: string | undefined): { encrypted: false | "auto" } {
+  if (raw === undefined || raw === "false") return { encrypted: false };
+  if (raw === "auto") return { encrypted: "auto" };
+  console.error("[env] ENIL_LEGY ignored");
+  return { encrypted: false };
+}
+// enil:legymode-end
+const LEGY = legyMode(Deno.env.get("ENIL_LEGY"));
+
+/**
+ * The options every linejs client the daemon builds is given: QR login and
+ * resume alike. One place, so a new client cannot forget the LEGY mode or the
+ * bounded fetch.
+ */
+function linejsInit<S>(storage: S) {
+  return { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY };
+}
 const HEARTBEAT_MS = 30_000; // plugin calls us offline after 180s
 // LINE hands back GROUP boxes before USER boxes regardless of recency, so a
 // small limit silently drops every 1:1 chat (50 → 0 of 66 users). Ask for
@@ -199,15 +219,17 @@ function headerTimeoutMs(req: Request): number {
 /**
  * Every request to LINE, bounded.
  *
- * linejs does set `signal: AbortSignal.timeout(timeout)` on the Request it
- * builds (3.3.2 base/request/mod.ts:159), but the Legy-encrypted talk
- * transport throws that Request away and builds a fresh one without the signal
- * (base/request/legy.ts:87-93), so nothing bounds what is actually sent. Deno
- * then reuses a pooled keep-alive connection that a long suspend has silently
- * killed -- no RST, so the write sits in the kernel until tcp_retries2 gives
- * up 15-30 minutes later. One getMessageBoxes hung that way held `refreshing`
- * and silenced every later refresh, while linejs's own pusher loop kept the
- * watchdog happy: link "up", chats frozen.
+ * linejs sets `signal: AbortSignal.timeout(timeout)` on the Request it builds
+ * (base/request/mod.ts), but the Legy-encrypted talk transport, still
+ * reachable with ENIL_LEGY=auto, throws that Request away and builds a fresh
+ * one without the signal (base/request/legy.ts). Turning LEGY off does not
+ * make this guard removable: it is the one bound on every request regardless
+ * of transport, and the failure it exists for is Deno reusing a pooled
+ * keep-alive connection that a long suspend has silently killed -- no RST, so
+ * the write sits in the kernel until tcp_retries2 gives up 15-30 minutes
+ * later. One getMessageBoxes hung that way held `refreshing` and silenced
+ * every later refresh, while linejs's own pusher loop kept the watchdog
+ * happy: link "up", chats frozen.
  *
  * Only the time to the response *headers* is bounded. fetch resolves as soon
  * as they arrive, so clearing the timer in `finally` is the entire point: the
@@ -255,6 +277,8 @@ export {
   imageCache,
   INCREMENTAL_REFRESH,
   LEGY,
+  legyMode,
+  linejsInit,
   LOCK_PATH,
   MEDIA_DIR,
   messageStore,

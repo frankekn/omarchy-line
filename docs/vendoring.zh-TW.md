@@ -39,8 +39,9 @@ key registration and client message handling (#226)」開始。最前面兩個 c
   解密任何媒體時也接受第二種標籤：HMAC 算的是每 128 KiB 密文各自的 SHA-256，
   而不是整段密文。實際上只有從 LINE app 傳來的影片會用到；之前這些影片一律以
   「HMAC verification failed」失敗。
-- **推播與輪詢。** push 連線失敗或 listen 迴圈失敗會回報給呼叫端，不會變成讓 process
-  掛掉的 unhandled rejection。
+- **推播與輪詢。** push 連線失敗、listen 迴圈失敗、保活用的 `noop` 失敗，或 square 的
+  `fetchMyEvents` 失敗，都會回報給呼叫端，不會變成讓 process 掛掉的 unhandled
+  rejection。
 - **其他。** 新增 Album（`moa`）服務、調整通話功能、一個有連線逾時的 Node fetch
   （`base/core/node_fetch.ts`），以及新的測試。workspace 只保留 `packages/linejs`
   與 `packages/types`。

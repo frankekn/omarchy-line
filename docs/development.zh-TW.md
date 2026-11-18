@@ -343,6 +343,11 @@ daemon 會讀下面這些環境變數。要替 systemd unit 設定，執行 `sys
 用的參數，不在支援範圍內：換成別的裝置類型會改變 LINE 允許的事，有些類型還會少掉
 功能，例如查詢聯絡人名稱。
 
+`ENIL_LEGY` 決定 talk 呼叫怎麼送到 LINE。預設 `false` 走一般端點，因為 LINE 對
+LEGY 加密閘道（`legy.line-apps.com/enc`）回 404。`auto` 會還原 linejs 自己的路由，
+用在 LINE 重新開放那個閘道、或不再接受一般端點的時候。其他值一律忽略。不論哪一種，
+連線都是 HTTPS，訊息也都維持端對端加密。
+
 `ENIL_WEB_ADDR` 和 `ENIL_WEB_KEY` 會開啟網頁版，見 [web.zh-TW.md](web.zh-TW.md)。
 
 ## 編譯執行檔

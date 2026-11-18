@@ -12,9 +12,7 @@
  * startLogin/logout/syncNow from here; nothing in this module reaches up.
  */
 import {
-  DEVICE,
-  guardedFetch,
-  LEGY,
+  linejsInit,
   retireClipboardStages,
   retirePanelMediaLane,
   STATE_DIR,
@@ -224,7 +222,7 @@ async function startLogin(): Promise<boolean> {
       onPincodeRequest(pin: string) {
         setLogin("pin", { pin });
       },
-    }, { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY });
+    }, linejsInit(storage));
     candidate = c;
     await storage.commit(c.authToken);
     committed = true;
@@ -422,7 +420,7 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
           ? refreshToken
           : undefined,
         expire: typeof expire === "number" ? expire : undefined,
-      }, { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY });
+      }, linejsInit(storage));
       candidate = c;
       if (cancelled()) {
         // Authentication completed after the user chose logout. Revoke the

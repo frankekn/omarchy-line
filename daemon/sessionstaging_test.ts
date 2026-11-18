@@ -71,6 +71,7 @@ export function revocations() { return revoked; }
 export function gateHeld() { return loginInFlight; }
 const DEVICE = "DESKTOPWIN";
 const LEGY = { encrypted: false };
+function linejsInit(storage) { return { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY }; }
 const STATE_DIR = "synthetic-unused-state";
 const guardedFetch = () => { throw new Error("unexpected network access"); };
 const QRCode = { async toFile() {} };

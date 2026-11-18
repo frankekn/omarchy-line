@@ -11,6 +11,8 @@
  */
 import { assert, assertEquals } from "@std/assert";
 import { loadBlocks } from "./slice_test.ts";
+import { BaseClient } from "@evex/linejs/base";
+import { MemoryStorage } from "@evex/linejs/storage";
 
 interface PushClient {
   base: {
@@ -276,4 +278,95 @@ Deno.test("a pusher refused for the account halts instead of reconnecting", asyn
   assertEquals(m.calls.halt, 1);
   assertEquals(m.calls.listen, 0);
   assertEquals(m.calls.close, 0);
+});
+
+for (
+  const type of ["[LEGY/PUSH] noop failed", "[LEGY/PUSH] fetchMyEvents failed"]
+) {
+  Deno.test(`${type} is journalled, never a reconnect`, async () => {
+    const m = await loadModule();
+    m.setClient(m.makeClient());
+    const lines = await capture(async () => {
+      // Even with the loop reported dead: the keepalive is not the pusher.
+      m.onPushLog(type, {
+        error: new Error("Request internal failed: status=404"),
+      }, false);
+      await settle();
+    });
+    assertEquals(lines.length, 1);
+    assert(lines[0].startsWith(`[push] ${type}:`), lines[0]);
+    assertEquals(m.calls.listen, 0);
+    assertEquals(m.calls.close, 0);
+    assertEquals(m.calls.halt, 0);
+    assertEquals(m.state().reconnectAttempts, 0);
+  });
+
+  Deno.test(`${type} is not a sign of life`, async () => {
+    const m = await loadModule();
+    m.setClient(m.makeClient());
+    const before = m.state().lastPushAt;
+    await new Promise((r) => setTimeout(r, 5));
+    await capture(() => {
+      m.onPushLog(type, { error: new Error("status=404") }, true);
+    });
+    assertEquals(m.state().lastPushAt, before);
+  });
+
+  Deno.test(`${type} with a restricted account halts`, async () => {
+    const m = await loadModule();
+    m.setClient(m.makeClient());
+    await capture(() => {
+      m.onPushLog(type, { error: new Error("ABUSE_BLOCK") }, true);
+    });
+    assertEquals(m.calls.halt, 1);
+    assertEquals(m.calls.listen, 0);
+  });
+}
+
+Deno.test("other pusher log lines stay out of the journal", async () => {
+  const m = await loadModule();
+  m.setClient(m.makeClient());
+  const lines = await capture(() => {
+    m.onPushLog("SomethingElse", undefined, true);
+  });
+  assertEquals(lines, []);
+});
+
+Deno.test("the noop failure linejs really emits reaches the journal", async () => {
+  // The log type is a contract with vendor base/push/connManager.ts. Drive the
+  // real ConnManager so a renamed type turns this red instead of silently
+  // dropping the line.
+  const line = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    storage: new MemoryStorage(),
+    legy: { encrypted: false },
+    fetch: () =>
+      Promise.resolve(new Response(new Uint8Array(), { status: 404 })),
+  });
+  line.authToken = "plain-token";
+  const emitted = new Promise<{ type: string; data: unknown }>((resolve) => {
+    line.on("log", (e: { type: string; data: unknown }) => {
+      if (e.type.endsWith(" failed")) resolve(e);
+    });
+  });
+  line.push._OnPingCallback(3); // every third ping sends the keepalive noop
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const e = await Promise.race([
+    emitted,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("linejs did not emit a noop failure log")),
+        3000,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+
+  const m = await loadModule();
+  m.setClient(m.makeClient());
+  const lines = await capture(() => {
+    m.onPushLog(e.type, e.data as Record<string, unknown>, true);
+  });
+  assertEquals(lines.length, 1, `linejs emitted "${e.type}"`);
+  assert(lines[0].startsWith("[push] [LEGY/PUSH] noop failed:"), lines[0]);
+  assertEquals(m.calls.listen, 0);
 });

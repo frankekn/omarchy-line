@@ -46,9 +46,10 @@ requests on the fork.
   as well: an HMAC over the SHA-256 of each 128 KiB ciphertext chunk instead
   of over the ciphertext. In practice only videos sent from the LINE app use
   it; before, every one of them failed with "HMAC verification failed".
-- **Push and polling.** A failed push connection or a failed listen loop is
-  reported to the caller instead of becoming an unhandled rejection that
-  kills the process.
+- **Push and polling.** A failed push connection, a failed listen loop, a
+  failed keepalive `noop`, or a failed square `fetchMyEvents` is reported to
+  the caller instead of becoming an unhandled rejection that kills the
+  process.
 - **Other.** An Album (`moa`) service, changes to the call feature, a Node
   fetch with a connect timeout (`base/core/node_fetch.ts`), and new tests. The
   workspace holds only `packages/linejs` and `packages/types`.
