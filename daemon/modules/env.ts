@@ -225,10 +225,11 @@ function headerTimeoutMs(req: Request): number {
  * one without the signal (base/request/legy.ts). Turning LEGY off does not
  * make this guard removable: it is the one bound on every request regardless
  * of transport, and the failure it exists for is Deno reusing a pooled
- * keep-alive connection that a long suspend has silently killed -- no RST, so the write sits in the kernel until tcp_retries2 gives
- * up 15-30 minutes later. One getMessageBoxes hung that way held `refreshing`
- * and silenced every later refresh, while linejs's own pusher loop kept the
- * watchdog happy: link "up", chats frozen.
+ * keep-alive connection that a long suspend has silently killed -- no RST, so
+ * the write sits in the kernel until tcp_retries2 gives up 15-30 minutes
+ * later. One getMessageBoxes hung that way held `refreshing` and silenced
+ * every later refresh, while linejs's own pusher loop kept the watchdog
+ * happy: link "up", chats frozen.
  *
  * Only the time to the response *headers* is bounded. fetch resolves as soon
  * as they arrive, so clearing the timer in `finally` is the entire point: the

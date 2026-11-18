@@ -240,19 +240,25 @@ function onPushLog(
   data: Json | undefined,
   loopAlive: boolean,
 ): void {
-  if (type.startsWith("[LEGY/PUSH]")) {
+  // The keepalive noop (every third ping) and the square fetchMyEvents run
+  // unawaited inside the pusher (vendor base/push/connManager.ts). A failure
+  // there used to be an unhandled rejection that restarted the daemon; linejs
+  // now logs it, under the same "[LEGY/PUSH] " prefix as its traffic, so it
+  // is picked out before that prefix can count it as a sign of life. Neither
+  // one means the pusher loop is gone: it is journalled and checked for a
+  // restriction, never reconnected. A talk path that stays broken (a dead
+  // token, a moved endpoint) is the refresh round's to report: it runs at
+  // least every POLL_MS, classifies the same errors, and puts the reason in
+  // front of the user (refreshErrorHint). A restart would not have fixed
+  // either one -- resume fails the same way.
+  const talkFailure = type === "[LEGY/PUSH] noop failed" ||
+    type === "[LEGY/PUSH] fetchMyEvents failed";
+  if (!talkFailure && type.startsWith("[LEGY/PUSH]")) {
     markPushAlive();
     return;
   }
   const pusherError = type.startsWith("LegyPusherError");
-  // The keepalive noop (every third ping) and the square fetchMyEvents run
-  // unawaited inside the pusher (vendor base/push/connManager.ts). A failure
-  // there used to be an unhandled rejection that restarted the daemon; linejs
-  // now reports it here instead. Neither one means the pusher loop is gone,
-  // so it is journalled and checked for a restriction, never reconnected.
-  if (
-    !pusherError && type !== "noop failed" && type !== "fetchMyEvents failed"
-  ) return;
+  if (!pusherError && !talkFailure) return;
   // Type and message only -- log data carries raw frames (order 8).
   const err = data?.error as Error | undefined;
   console.error(`[push] ${type}:`, err ? errorLine(err) : "?");
