@@ -350,7 +350,16 @@ Deno.test("the noop failure linejs really emits reaches the journal", async () =
     });
   });
   line.push._OnPingCallback(3); // every third ping sends the keepalive noop
-  const e = await emitted;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const e = await Promise.race([
+    emitted,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("linejs did not emit a noop failure log")),
+        3000,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
 
   const m = await loadModule();
   m.setClient(m.makeClient());
