@@ -107,6 +107,14 @@ function envInt(name: string, fallback: number): number {
 // The QR-login docs use ANDROIDSECONDARY; DESKTOPWIN is gated out of
 // getContactsV3, which is how display names get resolved below.
 const DEVICE = (Deno.env.get("ENIL_DEVICE") ?? "ANDROIDSECONDARY") as never;
+// Talk calls go to the plain /S4 endpoints, never to the LEGY-encrypted
+// gateway. linejs's "auto" mode routes every call that carries a v3 JWT
+// through POST legy.line-apps.com/enc, and LINE now answers that path with an
+// empty 404 on every host (2026-11-18): the QR scan succeeded, then the first
+// authenticated call (getProfile) failed, and resume and noop failed the same
+// way. The plain endpoints still accept the same JWT and answer with real
+// thrift results, including the auth errors resume needs to classify.
+const LEGY = { encrypted: false } as const;
 const HEARTBEAT_MS = 30_000; // plugin calls us offline after 180s
 // LINE hands back GROUP boxes before USER boxes regardless of recency, so a
 // small limit silently drops every 1:1 chat (50 → 0 of 66 users). Ask for
@@ -246,6 +254,7 @@ export {
   IMAGE_DIR,
   imageCache,
   INCREMENTAL_REFRESH,
+  LEGY,
   LOCK_PATH,
   MEDIA_DIR,
   messageStore,

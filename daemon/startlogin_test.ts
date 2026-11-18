@@ -92,6 +92,7 @@ const Deno = {
 const STORAGE_PATH = "offline-storage";
 const STATE_DIR = "offline-state";
 const DEVICE = "DESKTOPWIN";
+const LEGY = { encrypted: false };
 const guardedFetch = () => { throw new Error("unexpected network access"); };
 const QRCode = { async toFile() {} };
 class SessionStore {
