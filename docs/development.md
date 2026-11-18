@@ -382,11 +382,11 @@ When EYPC has no free slot the job waits; it is never sent to an arm64 host,
 where the amd64 image would run emulated. The repository is private, so only
 its owner can start a run. It uses no secrets and has read-only access to the
 repository. It runs the local checks except `omarchy plugin validate` and
-`qmllint`, which need the Omarchy shell. It runs the Chromium browser suites, real daemon smoke,
-startup, compiled-assets, state-notify and descriptor exhaustion tests. A
-separate job runs selected WebKit browser suites and the startup test. It also
-runs `sh -n daemon/enil-run.sh` and a check that `manifest.json` has `id`,
-`name`, and `version`.
+`qmllint`, which need the Omarchy shell. It runs the Chromium browser suites,
+real daemon smoke, startup, compiled-assets, state-notify and descriptor
+exhaustion tests. A separate job runs selected WebKit browser suites and the
+startup test. It also runs `sh -n daemon/enil-run.sh` and a check that
+`manifest.json` has `id`, `name`, and `version`.
 
 ## Tuning variables
 
