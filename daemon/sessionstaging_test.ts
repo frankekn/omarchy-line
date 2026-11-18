@@ -70,6 +70,7 @@ let revoked = 0;
 export function revocations() { return revoked; }
 export function gateHeld() { return loginInFlight; }
 const DEVICE = "DESKTOPWIN";
+const LEGY = { encrypted: false };
 const STATE_DIR = "synthetic-unused-state";
 const guardedFetch = () => { throw new Error("unexpected network access"); };
 const QRCode = { async toFile() {} };
