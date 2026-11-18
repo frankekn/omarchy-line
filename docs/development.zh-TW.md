@@ -319,13 +319,17 @@ dispatcher。另外還需要 `omarchy-shell`、`quickshell`、`grim`、`hyprctl`
 
 ## CI
 
-`.github/workflows/ci.yml` 在這個 repo 自己的 self-hosted runner 上跑（arm64 的
-Ubuntu 24.04 容器，標籤 `omarchy-ci`），對象是推到 `main` 的 commit，以及每一個
-pull request。repo 是私有的，只有擁有者能觸發。它不用任何 secret，對 repo 只有唯讀權限。它跑本機檢查，但不跑需要 Omarchy shell 的
-`omarchy plugin validate` 和 `qmllint`。它會跑 Chromium 瀏覽器測試、真 daemon
-smoke test、啟動、compiled-assets、state-notify 和描述符耗盡測試。另一個 job 會跑指定的
-WebKit 瀏覽器測試和啟動測試。另外還跑 `sh -n daemon/enil-run.sh`，以及檢查
-`manifest.json` 有沒有 `id`、`name` 和 `version`。
+`.github/workflows/ci.yml` 在擁有者自己的 self-hosted runner 上跑，對象是推到
+`main` 的 commit，以及每一個 pull request。每個 job 都拿到一個全新的 Ubuntu 24.04
+amd64 容器（標籤 `omarchy-x64`），跑在 EYPC 伺服器上，job 結束就刪掉。EYPC 沒有空位
+時 job 會排隊等，不會被送到 arm64 主機，因為 amd64 映像檔在那裡只能模擬執行。repo
+是私有的，只有擁有者能觸發。它不用任何 secret，對 repo 只有唯讀權限。容器以
+`--privileged` 執行（裡面要起自己的 Docker daemon），所以 job 跟 EYPC 主機之間沒有
+隔離：repo 要維持私有，workflow 也不能放 secret。它跑本機檢查，但不跑需要 Omarchy
+shell 的 `omarchy plugin validate` 和 `qmllint`。它會跑 Chromium 瀏覽器測試、真
+daemon smoke test、啟動、compiled-assets、state-notify 和描述符耗盡測試。另一個 job
+會跑指定的 WebKit 瀏覽器測試和啟動測試。另外還跑 `sh -n daemon/enil-run.sh`，以及
+檢查 `manifest.json` 有沒有 `id`、`name` 和 `version`。
 
 ## 調校用的環境變數
 
