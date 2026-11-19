@@ -457,5 +457,57 @@ async function videoThumbnail(
   return null;
 }
 
-export { thumbArgs, videoLength, videoPreviewJpeg, videoThumbnail };
+// Images below this size are cheap enough to reuse as their own E2EE preview;
+// larger phone photos (3-12 MB) get a small JPEG thumbnail so linejs does not
+// upload the entire full-resolution image twice.
+const IMAGE_THUMB_MIN_BYTES = 128 * 1024;
+const IMAGE_THUMB_MAX_WIDTH = 480;
+
+/**
+ * Downscaled JPEG preview for a large image, or null. Never throws: if ffmpeg
+ * is unavailable or fails, linejs falls back to uploading the main payload as
+ * the preview just as before.
+ */
+async function imageThumbnail(
+  path: string,
+  originalBytes: number,
+): Promise<Uint8Array | null> {
+  if (originalBytes <= IMAGE_THUMB_MIN_BYTES) return null;
+  const out = `${MEDIA_DIR}/thumb-${crypto.randomUUID()}.jpg`;
+  try {
+    await Deno.mkdir(MEDIA_DIR, { recursive: true });
+    const r = await runThumbnailer("ffmpeg", [
+      "-v",
+      "error",
+      "-y",
+      "-i",
+      path,
+      "-frames:v",
+      "1",
+      "-vf",
+      `scale='min(${IMAGE_THUMB_MAX_WIDTH},iw)':-2`,
+      "-q:v",
+      "6",
+      out,
+    ]);
+    if (r.code !== 0) return null;
+    const jpeg = await Deno.readFile(out);
+    const whole = jpeg.length > 4 && jpeg.length < originalBytes &&
+      jpeg[0] === 0xff && jpeg[1] === 0xd8 &&
+      jpeg[jpeg.length - 2] === 0xff && jpeg[jpeg.length - 1] === 0xd9;
+    return whole ? jpeg : null;
+  } catch {
+    return null;
+  } finally {
+    await Deno.remove(out).catch(() => {});
+  }
+}
+
+export {
+  imageThumbnail,
+  thumbArgs,
+  videoLength,
+  videoPreviewJpeg,
+  videoThumbnail,
+};
 export type { ToolRun };

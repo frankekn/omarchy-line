@@ -101,6 +101,7 @@ const strings = {
     "Enter to send · Shift + Enter for a new line",
   ],
   attach: ["附加檔案", "Attach files"],
+  attachPhoto: ["相簿", "Photos"],
   dropFiles: ["放開以上傳檔案", "Drop files to upload"],
   uploading: ["上傳中", "Uploading"],
   uploadFailed: ["上傳失敗", "Upload failed"],

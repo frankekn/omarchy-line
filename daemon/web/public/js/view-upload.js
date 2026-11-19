@@ -2,8 +2,19 @@
 import { $ } from "./dom.js";
 export function createUploadView(ctx) {
   const model = ctx.model, t = ctx.t;
+  function openPicker(id) {
+    const input = $(id);
+    // Reset before opening instead of right after `change`: clearing `value`
+    // synchronously on `change` can invalidate picked File handles on mobile
+    // browsers before a multi-file upload finishes reading them.
+    input.value = "";
+    input.click();
+  }
   function openFilePicker() {
-    $("file-input").click();
+    openPicker("file-input");
+  }
+  function openPhotoPicker() {
+    openPicker("photo-input");
   }
   function showUploadStatus(name, percent) {
     $("upload-status").hidden = false;
@@ -18,12 +29,14 @@ export function createUploadView(ctx) {
     $("drop-overlay").hidden = !show;
   }
   $("attach").addEventListener("click", () => ctx.selectFiles());
-  $("file-input").addEventListener("change", (event) => {
-    const files = [...event.target.files];
-    event.target.value = "";
-    ctx.filesChosen(files);
-  });
-  $("file-input").addEventListener("cancel", () => ctx.cancelFileChoice());
+  $("attach-photo").addEventListener("click", () => ctx.selectPhotos());
+  for (const id of ["file-input", "photo-input"]) {
+    $(id).addEventListener("change", (event) => {
+      const files = [...event.target.files];
+      ctx.filesChosen(files);
+    });
+    $(id).addEventListener("cancel", () => ctx.cancelFileChoice());
+  }
   $("message-input").addEventListener("paste", (event) => {
     const images = [...(event.clipboardData?.items || [])].filter((item) =>
       item.kind === "file" && item.type.startsWith("image/")
@@ -54,6 +67,7 @@ export function createUploadView(ctx) {
   });
   return {
     openFilePicker,
+    openPhotoPicker,
     showUploadStatus,
     hideUploadStatus,
     showDropOverlay,

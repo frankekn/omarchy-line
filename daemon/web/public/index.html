@@ -60,6 +60,11 @@
       <symbol id="i-plus" viewBox="0 0 16 16">
         <path d="M8 2.5v11M2.5 8h11" />
       </symbol>
+      <symbol id="i-photo" viewBox="0 0 16 16">
+        <rect x="2.2" y="3" width="11.6" height="10" rx="1.6" />
+        <circle cx="5.8" cy="6.4" r="1" />
+        <path d="m3.5 11.4 3.2-3.2 2.2 2.2 1.8-1.8 2 2.8" />
+      </symbol>
       <symbol id="i-minus" viewBox="0 0 16 16">
         <path d="M2.5 8h11" />
       </symbol>
@@ -203,7 +208,7 @@
                 <div id="sticker-content" class="sticker-content"></div>
               </div>
               <form id="composer"
-                class="composer"><div class="composer-tools"><button id="attach" class="tool-button" type="button" data-i18n-title="attach" aria-label="附加檔案"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="stickers" class="tool-button sticker-toggle" type="button" data-i18n-title="stickers" aria-label="貼圖"><svg class="icon" aria-hidden="true"><use href="#i-sticker"/></svg></button><input id="file-input" type="file" multiple hidden></div><label class="sr-only" for="message-input" data-i18n="messageLabel">訊息</label><textarea id="message-input" rows="1" data-placeholder="messagePlaceholder" placeholder="輸入訊息…"></textarea><button id="send" class="send-button" type="submit" data-i18n-title="send" aria-label="送出"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></form>
+                class="composer"><div class="composer-tools"><button id="attach-photo" class="tool-button" type="button" data-i18n-title="attachPhoto" aria-label="相簿"><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg></button><button id="attach" class="tool-button" type="button" data-i18n-title="attach" aria-label="附加檔案"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="stickers" class="tool-button sticker-toggle" type="button" data-i18n-title="stickers" aria-label="貼圖"><svg class="icon" aria-hidden="true"><use href="#i-sticker"/></svg></button><input id="photo-input" type="file" accept="image/*,video/*" multiple hidden><input id="file-input" type="file" multiple hidden></div><label class="sr-only" for="message-input" data-i18n="messageLabel">訊息</label><textarea id="message-input" rows="1" data-placeholder="messagePlaceholder" placeholder="輸入訊息…"></textarea><button id="send" class="send-button" type="submit" data-i18n-title="send" aria-label="送出"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></form>
               <div class="composer-hint"
                 data-i18n="composerHint">Enter 送出 · Shift + Enter 換行</div>
             </div>

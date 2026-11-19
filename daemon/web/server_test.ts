@@ -140,6 +140,23 @@ Deno.test("only images and mp4 are served inline", () => {
     sniffInline(new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
     "image/jpeg",
   );
+  const ftyp = (brand: string) =>
+    new Uint8Array([
+      0,
+      0,
+      0,
+      24,
+      0x66,
+      0x74,
+      0x79,
+      0x70,
+      ...new TextEncoder().encode(brand),
+    ]);
+  assertEquals(sniffInline(ftyp("isom")), "video/mp4");
+  assertEquals(sniffInline(ftyp("M4A ")), "video/mp4");
+  assertEquals(sniffInline(ftyp("avif")), "image/avif");
+  assertEquals(sniffInline(ftyp("heic")), null);
+  assertEquals(sniffInline(ftyp("mif1")), null);
   assertEquals(sniffInline(new TextEncoder().encode("<html><script>")), null);
 });
 
