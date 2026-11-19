@@ -2337,17 +2337,29 @@ button.mention:hover {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
+  overflow-x: auto;
 }
 .profile-bar[hidden] {
   display: none;
 }
-.profile-select {
+.profile-list {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.profile-pill {
   background: var(--panel2);
   color: var(--text);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.25rem 0.5rem;
+  border-radius: 999px;
+  padding: 0.2rem 0.65rem;
   font: inherit;
-  font-size: 0.875rem;
-  max-width: 16rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.profile-pill[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
 }

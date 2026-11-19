@@ -15,20 +15,26 @@ export function createProfilesView(ctx) {
 
   function render(profiles) {
     const bar = $("profile-bar");
-    const select = $("profile-select");
+    const list = $("profile-list");
     const removeBtn = $("remove-profile");
-    if (!bar || !select) return;
-    select.textContent = "";
+    if (!bar || !list) return;
+    list.textContent = "";
+    // Buttons, not a <select>: WebKit reports a style-src-attr CSP violation
+    // whenever a <select> element is created.
     for (const item of profiles) {
       const name = String(item.name || "default");
       const display = item.me?.displayName
         ? `${name} (${item.me.displayName})`
         : name;
       const badge = item.unread > 0 ? ` [${item.unread}]` : "";
-      const opt = el("option", "", `${display}${badge}`);
-      opt.value = name;
-      if (name === active) opt.selected = true;
-      select.append(opt);
+      const btn = el("button", "profile-pill", `${display}${badge}`);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(name === active));
+      btn.addEventListener("click", () => {
+        if (name !== active) location.href = profileUrl(name);
+      });
+      list.append(btn);
     }
     if (removeBtn) removeBtn.hidden = active === "default";
     bar.hidden = false;
@@ -44,11 +50,6 @@ export function createProfilesView(ctx) {
       /* Ignore transient errors; page still works on the active profile. */
     }
   }
-
-  $("profile-select")?.addEventListener("change", (event) => {
-    const next = String(event.target.value || "default");
-    if (next !== active) location.href = profileUrl(next);
-  });
 
   $("add-profile")?.addEventListener("click", async () => {
     const raw = prompt(t("profilePrompt"));

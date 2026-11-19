@@ -135,12 +135,30 @@
 
     <main id="app" class="app" hidden>
       <div id="profile-bar" class="profile-bar" hidden>
-        <label class="sr-only" for="profile-select" data-i18n="profile">帳號</label>
-        <select id="profile-select" class="profile-select"></select>
-        <button id="add-profile" class="text-button" type="button"
-          data-i18n="addProfile">＋ 新增帳號</button>
-        <button id="remove-profile" class="text-button danger" type="button"
-          data-i18n="removeProfile" hidden>刪除帳號</button>
+        <div
+          id="profile-list"
+          class="profile-list"
+          role="tablist"
+          data-i18n-aria-label="profile"
+          aria-label="帳號"
+        ></div>
+        <button
+          id="add-profile"
+          class="text-button"
+          type="button"
+          data-i18n="addProfile"
+        >
+          ＋ 新增帳號
+        </button>
+        <button
+          id="remove-profile"
+          class="text-button danger"
+          type="button"
+          data-i18n="removeProfile"
+          hidden
+        >
+          刪除帳號
+        </button>
       </div>
       <div id="notices" class="notices" aria-live="polite" hidden></div>
       <section id="line-login" class="line-login" hidden>
