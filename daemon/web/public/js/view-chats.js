@@ -286,7 +286,11 @@ export function createChatsView(ctx) {
     if ($("mute-chat").textContent !== mute) $("mute-chat").textContent = mute;
   }
   function isViewingChat() {
+    // Require window focus as well as visibility: an unfocused desktop browser
+    // window behind LINE Desktop still has document.hidden === false and would
+    // otherwise steal read receipts within ~100 ms.
     return !!model.active && !document.hidden &&
+      (typeof document.hasFocus !== "function" || document.hasFocus()) &&
       (globalThis.innerWidth > 700 || model.chatOpen);
   }
   const chatOptions = $("chat-options");
@@ -347,6 +351,7 @@ export function createChatsView(ctx) {
   }
   $("back").addEventListener("click", () => ctx.backToList());
   document.addEventListener("visibilitychange", () => ctx.markCurrentRead());
+  globalThis.addEventListener("focus", () => ctx.markCurrentRead());
   document.addEventListener("keydown", (event) => {
     if (
       event.key !== "Escape" || !model.openReactions.size ||
