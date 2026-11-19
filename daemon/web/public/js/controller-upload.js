@@ -2,6 +2,14 @@
 // actions.
 import { mediaKind, sizeRefusal } from "./media-kind.js";
 
+// Eagerly snapshot files up to the image size cap (within a per-batch budget)
+// so mobile browsers cannot invalidate later picked File handles while earlier
+// uploads or a WebSocket reconnect are still in flight.
+const SNAPSHOT_MAX_FILE_BYTES = 20 * 1024 * 1024;
+const SNAPSHOT_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+// Match the daemon's SEND_FILE_MAX_READS=2 and stay under server's UPLOAD_MAX_ACTIVE=4.
+const UPLOAD_CONCURRENCY = 2;
+
 export function createUploadController(ctx) {
   const model = ctx.model, t = ctx.t;
   function uploadFile(file, progress) {
@@ -34,12 +42,9 @@ export function createUploadController(ctx) {
       xhr.send(file);
     });
   }
-  async function sendFiles(files, retry = null) {
-    const chat = retry?.chat || model.active, account = model.account;
-    if (!chat || !model.connected) {
-      ctx.toast(t("offlineAction"));
-      return;
-    }
+  async function prepareFiles(files) {
+    const prepared = [];
+    let snapshotBytes = 0;
     for (const file of files) {
       try {
         const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
@@ -49,6 +54,49 @@ export function createUploadController(ctx) {
           ctx.toast(`${file.name}: ${t(refusal)}`);
           continue;
         }
+        let ready = file;
+        if (
+          file.size <= SNAPSHOT_MAX_FILE_BYTES &&
+          snapshotBytes + file.size <= SNAPSHOT_MAX_TOTAL_BYTES
+        ) {
+          const bytes = await file.arrayBuffer();
+          ready = new File([bytes], file.name || "image.png", {
+            type: file.type,
+            lastModified: file.lastModified,
+          });
+          snapshotBytes += bytes.byteLength;
+        }
+        prepared.push({ file: ready, kind });
+      } catch (error) {
+        ctx.displayError(error);
+      }
+    }
+    return prepared;
+  }
+  async function ensureConnected(account) {
+    if (!model.connected && !await ctx.waitConnected()) return false;
+    return model.connected && model.account === account;
+  }
+  async function sendFiles(files, retry = null) {
+    const chat = retry?.chat || model.active, account = model.account;
+    if (!chat) {
+      ctx.toast(t("offlineAction"));
+      return;
+    }
+    const prepared = await prepareFiles(files);
+    if (!prepared.length) return;
+    if (!await ensureConnected(account)) {
+      ctx.toast(t("offlineAction"));
+      return;
+    }
+    let nextIndex = 0;
+    let sendGate = Promise.resolve();
+    const uploadOne = async (index) => {
+      const { file, kind } = prepared[index];
+      const previousGate = sendGate;
+      let releaseGate;
+      sendGate = new Promise((resolve) => releaseGate = resolve);
+      try {
         model.uploadCount++;
         ctx.showUploadStatus(file.name);
         try {
@@ -56,7 +104,10 @@ export function createUploadController(ctx) {
             file,
             (percent) => ctx.showUploadStatus(file.name, percent),
           );
-          if (model.account !== account) throw new Error(t("offlineAction"));
+          await previousGate;
+          if (!await ensureConnected(account)) {
+            throw new Error(t("offlineAction"));
+          }
           const type = kind === "image" || kind === "gif"
             ? "IMAGE"
             : kind === "video"
@@ -83,13 +134,29 @@ export function createUploadController(ctx) {
           if (!model.uploadCount) ctx.hideUploadStatus();
         }
       } catch (error) {
+        await previousGate;
         ctx.displayError(error);
+      } finally {
+        releaseGate();
       }
-    }
+    };
+    const workers = Math.min(UPLOAD_CONCURRENCY, prepared.length);
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (nextIndex < prepared.length) {
+          const index = nextIndex++;
+          await uploadOne(index);
+        }
+      }),
+    );
   }
   function selectFiles() {
     model.retryFile = null;
     ctx.openFilePicker();
+  }
+  function selectPhotos() {
+    model.retryFile = null;
+    ctx.openPhotoPicker();
   }
   function filesChosen(files) {
     const retry = model.retryFile;
@@ -115,6 +182,7 @@ export function createUploadController(ctx) {
   return {
     sendFiles,
     selectFiles,
+    selectPhotos,
     filesChosen,
     cancelFileChoice,
     dragEnter,

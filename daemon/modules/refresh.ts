@@ -847,4 +847,31 @@ export function setForceFullRefresh(value: boolean): void {
   forceFullRefresh = value;
 }
 
-export { clearRefreshRetry, refreshChats, refreshDebouncer, scheduleRefresh };
+/**
+ * Schedule an incremental refresh for one chat after an outgoing send/edit,
+ * coalescing rapid bursts instead of forcing a full getMessageBoxes sweep on
+ * every message. Falls back to a full refresh when the chat has no row yet.
+ */
+function refreshChat(
+  chatMid: string,
+  reason: "message" | "unsend" = "message",
+): void {
+  if (!chatMid || !chats.some((row) => row.mid === chatMid)) {
+    void refreshChats();
+    return;
+  }
+  const prior = dirtyMids.get(chatMid);
+  dirtyMids.set(chatMid, {
+    reason,
+    pending: prior?.pending ?? 0,
+  });
+  scheduleRefresh();
+}
+
+export {
+  clearRefreshRetry,
+  refreshChat,
+  refreshChats,
+  refreshDebouncer,
+  scheduleRefresh,
+};

@@ -32,6 +32,17 @@ function inside(realDir: string, realPath: string): boolean {
   return realPath.startsWith(realDir + "/");
 }
 
+const HEIF_IMAGE_BRANDS = new Set([
+  "heic",
+  "heix",
+  "hevc",
+  "hevx",
+  "heim",
+  "heis",
+  "mif1",
+  "msf1",
+]);
+
 /** Type by content, so a cached download named .jpg cannot render as HTML. */
 export function sniffInline(b: Uint8Array): string | null {
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
@@ -44,6 +55,9 @@ export function sniffInline(b: Uint8Array): string | null {
     b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
   ) return "image/webp";
   if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (HEIF_IMAGE_BRANDS.has(brand)) return null;
     return "video/mp4";
   }
   return null;
@@ -103,6 +117,7 @@ const INLINE_EXTENSIONS: Record<string, string> = {
   "image/png": ".png",
   "image/gif": ".gif",
   "image/webp": ".webp",
+  "image/avif": ".avif",
   "video/mp4": ".mp4",
 };
 

@@ -94,7 +94,7 @@ import {
 import { loadReadRange } from "./push.ts";
 import {
   onFullRound,
-  refreshChats,
+  refreshChat,
   scheduleRefresh,
   setForceFullRefresh,
 } from "./refresh.ts";
@@ -642,7 +642,7 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
       replyTo,
       requestId,
     ));
-    if (sessionIsCurrent(owner, generation)) refreshChats();
+    if (sessionIsCurrent(owner, generation)) refreshChat(to);
     return { ok: true };
   }
 
@@ -670,7 +670,9 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
       return owner.base.talk.sendMessage(args);
     }, requestId);
     // No local event, same as `send`: LINE pushes our own sticker back down.
-    if (res.ok && sessionIsCurrent(owner, generation)) refreshChats();
+    if (res.ok && sessionIsCurrent(owner, generation)) {
+      refreshChat(String(req.chat ?? ""));
+    }
     return res;
   }
 
@@ -688,7 +690,9 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     // hardcodes reqSeq 0, which is what every linejs caller sends today.
     type Reaction = Parameters<typeof owner.base.talk.react>[0]["reaction"];
     await owner.base.talk.react({ id, reaction: type as Reaction });
-    if (sessionIsCurrent(owner, generation)) refreshChats();
+    if (sessionIsCurrent(owner, generation)) {
+      refreshChat(String(req.chat ?? ""));
+    }
     return { ok: true };
   }
 
@@ -712,7 +716,9 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     });
     // No local event: LINE echoes the recall back as DESTROY_MESSAGE, and
     // pushing one here would draw the bubble away twice.
-    if (sessionIsCurrent(owner, generation)) refreshChats();
+    if (sessionIsCurrent(owner, generation)) {
+      refreshChat(String(cursor.chat ?? ""), "unsend");
+    }
     return { ok: true };
   }
 

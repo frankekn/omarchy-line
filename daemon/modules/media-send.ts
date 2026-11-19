@@ -10,8 +10,8 @@
  * (refreshChats) and types.
  * socket.ts dispatches into sendFilePath/sendArgs; nothing reaches back up.
  */
-import { tagAt, videoLength, videoThumbnail } from "./video.ts";
-import { refreshChats } from "./refresh.ts";
+import { imageThumbnail, tagAt, videoLength, videoThumbnail } from "./video.ts";
+import { refreshChat } from "./refresh.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { limiter } from "./caches.ts";
 import { errorLine, refusal, restrictionCode } from "./text.ts";
@@ -422,10 +422,14 @@ async function readAndUpload(
   if (!sessionIsCurrent(owner, generation)) {
     return { ok: false, error: "尚未登入" };
   }
-  // Only a video needs either. On the E2EE path an image is its own preview
-  // (linejs re-uploads the payload as `__ud-preview`); a file has no length.
+  // Videos get duration + frame preview; large images get a downscaled JPEG
+  // preview so E2EE uploads do not send a multi-megabyte photo twice.
   const durationMs = kind === "video" ? await videoLength(bytes) : null;
-  const jpeg = kind === "video" ? await videoThumbnail(path, durationMs) : null;
+  const jpeg = kind === "video"
+    ? await videoThumbnail(path, durationMs)
+    : kind === "image"
+    ? await imageThumbnail(path, bytes.byteLength)
+    : null;
   if (!sessionIsCurrent(owner, generation)) {
     return { ok: false, error: "尚未登入" };
   }
@@ -446,7 +450,7 @@ async function readAndUpload(
     }
     console.error("[sendFile] preview:", errorLine(result.previewError));
   }
-  if (!restricted && sessionIsCurrent(owner, generation)) refreshChats();
+  if (!restricted && sessionIsCurrent(owner, generation)) refreshChat(to);
   return { ok: true };
 }
 

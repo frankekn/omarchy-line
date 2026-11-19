@@ -62,6 +62,10 @@ export function createConnection(
   // wait once per outage. Later attempts in the same outage use the backoff,
   // so repeated events cannot cause a reconnect storm.
   let wokeEarly = false;
+  const connectedWaiters = new Set();
+  function resolveConnectedWaiters(connected) {
+    for (const finish of [...connectedWaiters]) finish(connected);
+  }
   function wake() {
     if (!model.signedIn || model.connected || wokeEarly) return;
     if (visibility && visibility.visibilityState === "hidden") return;
@@ -71,6 +75,27 @@ export function createConnection(
     if (model.retryTimer == null) return;
     wokeEarly = true;
     connect();
+  }
+  /**
+   * Wait briefly for an open socket before giving up on a user action (such as
+   * returning from a mobile photo picker while the tab was backgrounded).
+   */
+  function waitConnected(timeoutMs = 10000) {
+    if (model.connected && model.socket?.readyState === WebSocketClass.OPEN) {
+      return Promise.resolve(true);
+    }
+    if (!model.signedIn) return Promise.resolve(false);
+    wake();
+    return new Promise((resolve) => {
+      let timer = null;
+      const finish = (connected) => {
+        if (!connectedWaiters.delete(finish)) return;
+        if (timer != null) cancel(timer);
+        resolve(connected);
+      };
+      connectedWaiters.add(finish);
+      timer = schedule(() => finish(false), timeoutMs);
+    });
   }
   function command(cmd, args = {}) {
     return new Promise((resolve, reject) => {
@@ -155,6 +180,7 @@ export function createConnection(
         model.retryDelay = 1000;
         wokeEarly = false;
         onStatus("connected");
+        resolveConnectedWaiters(true);
       }
       if (typeof frame.id === "number" && model.requests.has(frame.id)) {
         const request = model.requests.get(frame.id);
@@ -196,6 +222,7 @@ export function createConnection(
     cancelSessionCheck();
     cancel(model.retryTimer);
     model.retryTimer = null;
+    resolveConnectedWaiters(false);
     model.socket?.close();
   }
   function start() {
@@ -235,5 +262,5 @@ export function createConnection(
       if (sessionCheck === check) sessionCheck = null;
     });
   }
-  return { command, start, stop };
+  return { command, start, stop, waitConnected };
 }

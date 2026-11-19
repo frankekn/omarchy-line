@@ -33,6 +33,7 @@ import { createChatController } from "./public/js/controller-chat.js";
 import { createStateController } from "./public/js/controller-state.js";
 import { statusRows, statusTime } from "./public/js/view-status.js";
 import { createSendController } from "./public/js/controller-send.js";
+import { createUploadController } from "./public/js/controller-upload.js";
 import { createComposerController } from "./public/js/controller-composer.js";
 import { putPreview } from "./public/js/preview-cache.js";
 
@@ -1781,5 +1782,215 @@ Deno.test("status times print the clock alone for today", () => {
     assertMatch(other, /11\/1\b.*10:05/);
     assertEquals(/2026|:\d\d:/.test(other), false);
     assertMatch(statusTime(lastYear, now, locale), /2025.*9:30/);
+  }
+});
+
+Deno.test("waitConnected wakes a pending retry and resolves on first frame or stop", async () => {
+  const sockets: {
+    readyState: number;
+    emit: (type: string, event?: unknown) => void;
+    close: () => void;
+  }[] = [];
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 1;
+    listeners = new Map<string, ((event?: unknown) => void)[]>();
+    constructor() {
+      sockets.push(this);
+    }
+    addEventListener(type: string, fn: (event?: unknown) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    emit(type: string, event: unknown = {}) {
+      if (type === "close") this.readyState = 3;
+      for (const fn of this.listeners.get(type) ?? []) fn(event);
+    }
+    send() {}
+    close() {
+      this.readyState = 3;
+    }
+  }
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  const model = createModel();
+  const connection = createConnection({
+    model,
+    url: "ws://box/api/ws",
+    WebSocketClass: FakeSocket as never,
+    schedule: (fn) => {
+      const id = nextTimer++;
+      timers.set(id, fn);
+      return id;
+    },
+    cancel: (id) => {
+      timers.delete(id);
+    },
+    network: new EventTarget(),
+    visibility: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    }),
+  });
+  connection.start();
+  sockets[0].emit("message", {
+    data: JSON.stringify({ web: "state", state: { login: { status: "ok" } } }),
+  });
+  assertEquals(await connection.waitConnected(5000), true);
+
+  // Drop the socket so a retry timer is armed, then waitConnected should wake
+  // it immediately and resolve true once the replacement socket sends a frame.
+  sockets[0].emit("close");
+  assertEquals(model.connected, false);
+  const waiting = connection.waitConnected(5000);
+  assertEquals(sockets.length, 2);
+  sockets[1].emit("message", {
+    data: JSON.stringify({ web: "state", state: { login: { status: "ok" } } }),
+  });
+  assertEquals(await waiting, true);
+
+  // Stopping while waiting resolves false immediately.
+  sockets[1].emit("close");
+  const stopped = connection.waitConnected(5000);
+  connection.stop();
+  assertEquals(await stopped, false);
+});
+
+Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos eagerly", async () => {
+  const pngBytes = new Uint8Array([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    1,
+    2,
+    3,
+    4,
+  ]);
+  // Simulate mobile picker File handles that become unreadable once the first
+  // upload starts (e.g. after returning from the OS gallery).
+  let handlesRevoked = false;
+  function mobilePhoto(name: string, payload: Uint8Array) {
+    return {
+      name,
+      type: "image/png",
+      size: payload.byteLength,
+      lastModified: 1,
+      slice(start?: number, end?: number) {
+        if (handlesRevoked) throw new Error("NotReadableError");
+        return new Blob([payload.slice(start, end)]);
+      },
+      arrayBuffer() {
+        if (handlesRevoked) {
+          return Promise.reject(new Error("NotReadableError"));
+        }
+        return Promise.resolve(payload.slice().buffer);
+      },
+    };
+  }
+
+  const uploaded: { url: string; size: number }[] = [];
+  const globals = globalThis as Record<string, unknown>;
+  const originalXhr = globals.XMLHttpRequest;
+  let uploadIndex = 0;
+  let disconnectAfterFirstUpload = false;
+  const model = createModel();
+  model.account = "u-me";
+  model.active = "c-chat";
+  model.connected = false;
+
+  class FakeXHR {
+    status = 200;
+    responseText = "";
+    url = "";
+    upload = new EventTarget();
+    listeners = new Map<string, (() => void)[]>();
+    open(_method: string, url: string) {
+      this.url = url;
+    }
+    addEventListener(type: string, fn: () => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(body: Blob) {
+      handlesRevoked = true;
+      uploadIndex++;
+      uploaded.push({ url: this.url, size: body.size });
+      if (uploadIndex === 1 && disconnectAfterFirstUpload) {
+        model.connected = false;
+      }
+      this.responseText = JSON.stringify({
+        path: `/tmp/web-uploads/${uploadIndex}/${
+          new URL(this.url, "http://box").searchParams.get("name")
+        }`,
+      });
+      queueMicrotask(() => {
+        for (const fn of this.listeners.get("load") ?? []) fn();
+      });
+    }
+  }
+  (globalThis as Record<string, unknown>).XMLHttpRequest = FakeXHR;
+
+  const sent: { chat: string; path: string; type: string }[] = [];
+  const errors: string[] = [];
+  const toasts: string[] = [];
+  let waitCalls = 0;
+  const controller = createUploadController({
+    model,
+    t: (k: string) => k,
+    toast: (m: string) => toasts.push(m),
+    displayError: (e: Error) => errors.push(e.message),
+    showUploadStatus: () => {},
+    hideUploadStatus: () => {},
+    openFilePicker: () => {},
+    forgetPending: () => {},
+    waitConnected: () => {
+      waitCalls++;
+      model.connected = true;
+      return Promise.resolve(true);
+    },
+    optimistic: (
+      chat: string,
+      cmd: string,
+      payload: { path: string },
+      details: { contentType: string },
+    ) => ({
+      requestId: `req-${sent.length + 1}`,
+      chat,
+      cmd,
+      payload,
+      contentType: details.contentType,
+    }),
+    sendOptimistic: (
+      chat: string,
+      msg: { payload: { path: string }; contentType: string },
+    ) => {
+      sent.push({ chat, path: msg.payload.path, type: msg.contentType });
+    },
+  });
+
+  try {
+    disconnectAfterFirstUpload = true;
+    await controller.sendFiles([
+      mobilePhoto("photo1.png", pngBytes),
+      mobilePhoto("photo2.png", pngBytes),
+    ]);
+    assertEquals(errors, []);
+    assertEquals(toasts, []);
+    // Waited once on initial return from picker, and once after mid-upload blip.
+    assertEquals(waitCalls, 2);
+    assertEquals(uploaded.length, 2);
+    assertEquals(uploaded[0].size, pngBytes.byteLength);
+    assertEquals(uploaded[1].size, pngBytes.byteLength);
+    assertEquals(sent.map((s) => s.type), ["IMAGE", "IMAGE"]);
+    assertEquals(sent[0].path, "/tmp/web-uploads/1/photo1.png");
+    assertEquals(sent[1].path, "/tmp/web-uploads/2/photo2.png");
+  } finally {
+    (globalThis as Record<string, unknown>).XMLHttpRequest = originalXhr;
   }
 });
