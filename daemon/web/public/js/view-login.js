@@ -233,6 +233,7 @@ export function createLoginView(ctx) {
     $("app").hidden = false;
     ctx.renderTitle();
     ctx.start();
+    ctx.loadProfiles();
   }
   async function beginSession() {
     try {

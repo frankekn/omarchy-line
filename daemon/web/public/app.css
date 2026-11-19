@@ -2328,3 +2328,26 @@ button.mention:hover {
   border-color: var(--danger);
   background: var(--hover);
 }
+
+.profile-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.75rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.profile-bar[hidden] {
+  display: none;
+}
+.profile-select {
+  background: var(--panel2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.875rem;
+  max-width: 16rem;
+}

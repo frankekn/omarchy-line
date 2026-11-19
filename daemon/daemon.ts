@@ -15,11 +15,13 @@
  */
 import {
   AVATAR_DIR,
+  BASE_STATE_DIR,
   HEARTBEAT_MS,
   IMAGE_DIR,
   LOCK_PATH,
   messageStore,
   POLL_MS,
+  PROFILE,
   recoverClipboardStages,
   SOCK_PATH,
   STATE_DIR,
@@ -27,6 +29,11 @@ import {
   STORAGE_PATH,
   WATCHDOG_MS,
 } from "./modules/env.ts";
+import {
+  DEFAULT_PROFILE,
+  defaultProfileSpawner,
+  ProfileManager,
+} from "./profiles.ts";
 import { loadAvatarIndex, sweepAvatars } from "./modules/avatars.ts";
 import { errorLine } from "./modules/text.ts";
 import {
@@ -42,7 +49,7 @@ import {
 } from "./modules/state.ts";
 import { MEDIA_SWEEP_MS, sweepMedia } from "./modules/caches.ts";
 import { refreshChats } from "./modules/refresh.ts";
-import { serve } from "./modules/socket.ts";
+import { serve, setProfileManager } from "./modules/socket.ts";
 import {
   installRejectionGuard,
   reconnectAfterOutage,
@@ -114,6 +121,20 @@ async function main() {
     }
   })();
   console.log(`enil: ${STATE_PATH} + ${SOCK_PATH}`);
+  let profileManager: ProfileManager | null = null;
+  if (PROFILE === DEFAULT_PROFILE) {
+    profileManager = new ProfileManager({
+      baseStateDir: BASE_STATE_DIR,
+      spawner: defaultProfileSpawner(
+        BASE_STATE_DIR,
+        new URL("./daemon.ts", import.meta.url).pathname,
+      ),
+    });
+    setProfileManager(profileManager);
+    await profileManager.startAll().catch((e) =>
+      console.error(`[profiles] startup failed: ${errorLine(e)}`)
+    );
+  }
   // The web page bridges onto the socket above, so it starts after it.
   const webAddr = Deno.env.get("ENIL_WEB_ADDR");
   if (webAddr) {
@@ -125,6 +146,7 @@ async function main() {
       tailscaleLogin: Deno.env.get("ENIL_WEB_TAILSCALE_LOGIN"),
       stateDir: STATE_DIR,
       notices: { since: noticesSince, subscribe: subscribeNotices },
+      profiles: profileManager ?? undefined,
     }).catch((e) => console.error(`[web] failed: ${errorLine(e)}`));
   }
 
@@ -138,6 +160,7 @@ async function main() {
   }
 
   const stop = () => {
+    profileManager?.close();
     // The dbus-monitor child does not share our process group under systemd,
     // so it has to be killed explicitly or it outlives the daemon.
     try {

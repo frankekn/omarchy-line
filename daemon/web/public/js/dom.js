@@ -18,8 +18,18 @@ export function icon(name) {
   svg.append(use);
   return svg;
 }
+const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export function currentProfile() {
+  const raw = new URLSearchParams(globalThis.location?.search || "").get(
+    "profile",
+  );
+  return raw && PROFILE_NAME_RE.test(raw) ? raw : "default";
+}
+export function profileApiBase(profile = currentProfile()) {
+  return profile === "default" ? "" : `/p/${encodeURIComponent(profile)}`;
+}
 export const fileUrl = (path, download = false, name = "") =>
-  `/api/file?path=${encodeURIComponent(String(path))}${
+  `${profileApiBase()}/api/file?path=${encodeURIComponent(String(path))}${
     download ? "&download=1" : ""
   }${download && name ? `&name=${encodeURIComponent(String(name))}` : ""}`;
 /** Minutes and seconds of a clip length in milliseconds. */

@@ -24,6 +24,8 @@ import { createSwitcherView } from "./view-switcher.js";
 import { createStatusView } from "./view-status.js";
 import { createMessageActionsView } from "./view-message-actions.js";
 import { createSearchView } from "./view-search.js";
+import { createProfilesView } from "./view-profiles.js";
+import { currentProfile, profileApiBase } from "./dom.js";
 
 const language = navigator.language || "";
 const english = isEnglish(language),
@@ -66,7 +68,12 @@ for (const node of document.querySelectorAll("[data-i18n-aria-label]")) {
 provide("view-login", createLoginView(ctx));
 provide(
   "drafts",
-  createDraftStore(model, undefined, () => ctx.toast(t("storageFailed"))),
+  createDraftStore(
+    model,
+    undefined,
+    () => ctx.toast(t("storageFailed")),
+    currentProfile(),
+  ),
 );
 provide("view-chats", createChatsView(ctx));
 provide("view-messages", createMessagesView(ctx));
@@ -80,6 +87,7 @@ provide("view-switcher", createSwitcherView(ctx));
 provide("view-status", createStatusView(ctx));
 provide("view-message-actions", createMessageActionsView(ctx));
 provide("view-search", createSearchView(ctx));
+provide("view-profiles", createProfilesView(ctx));
 provide("controller-state", createStateController(ctx));
 provide("controller-chat", createChatController(ctx));
 provide("controller-send", createSendController(ctx));
@@ -91,7 +99,7 @@ provide(
   "connection",
   createConnection({
     model,
-    url: `${scheme}//${location.host}/api/ws`,
+    url: `${scheme}//${location.host}${profileApiBase()}/api/ws`,
     offlineMessage: () => t("offlineAction"),
     errorMessage: () => t("genericError"),
     onFrame: (frame) => ctx.onFrame(frame),

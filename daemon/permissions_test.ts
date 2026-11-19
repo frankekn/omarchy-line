@@ -58,6 +58,8 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
     [
       "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
       "dbus-monitor",
+      "deno",
+      "enil",
       "ffmpeg",
       "ffmpegthumbnailer",
       "notify-send",
@@ -69,7 +71,7 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   // Every variable modules/env.ts, daemon.ts and web/server.ts read is allowed, and
   // nothing is allowed that none of them nor a dependency reads.
   const env = (await Promise.all(
-    ["modules/env.ts", "daemon.ts", "web/server.ts"].map((f) =>
+    ["modules/env.ts", "daemon.ts", "profiles.ts", "web/server.ts"].map((f) =>
       Deno.readTextFile(`${DAEMON_DIR}${f}`)
     ),
   )).join("\n");

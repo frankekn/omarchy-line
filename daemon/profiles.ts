@@ -1,0 +1,472 @@
+/**
+ * Multi-profile registry and child-daemon supervisor.
+ *
+ * The default profile keeps the historical `~/.local/state/enil` directory so
+ * existing installs keep working untouched. Named profiles live under
+ * `~/.local/state/enil/profiles/<name>`, each running its own isolated daemon
+ * process with its own storage.json, state.json, events.json, sock and media.
+ *
+ * Dependency direction: leaf module (Deno std/runtime only, no daemon state).
+ */
+
+export const DEFAULT_PROFILE = "default";
+const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const MAX_PROFILES = 16;
+const RESTART_BASE_MS = 1_000;
+const RESTART_CAP_MS = 30_000;
+
+export interface ProfileRecord {
+  name: string;
+  enabled: boolean;
+  createdAt: number;
+}
+
+interface RegistryFile {
+  version: 1;
+  profiles: ProfileRecord[];
+}
+
+export interface ProfileSummary {
+  name: string;
+  isDefault: boolean;
+  enabled: boolean;
+  running: boolean;
+  stateDir: string;
+  sockPath: string;
+  statePath: string;
+  eventsPath: string;
+  loginStatus: string;
+  me: { mid: string; displayName: string } | null;
+  unread: number;
+}
+
+export interface SpawnedProcess {
+  readonly status: Promise<{ code: number; success: boolean }>;
+  kill(signal?: Deno.Signal): void;
+}
+
+export type ProfileSpawner = (
+  name: string,
+  stateDir: string,
+) => SpawnedProcess;
+
+export function isValidProfileName(name: string): boolean {
+  return PROFILE_NAME_RE.test(name);
+}
+
+/**
+ * Parse ENIL_PROFILE into a safe profile name. Unset or empty returns
+ * "default". Invalid values throw so a misconfigured launcher fails closed
+ * instead of silently writing into the default account's state directory.
+ */
+export function parseProfileName(raw: string | undefined): string {
+  if (raw === undefined || raw === "") return DEFAULT_PROFILE;
+  if (!isValidProfileName(raw)) {
+    throw new Error(
+      `Invalid ENIL_PROFILE "${raw}": must match ${PROFILE_NAME_RE.source}`,
+    );
+  }
+  return raw;
+}
+
+export function profileStateDir(baseStateDir: string, name: string): string {
+  if (name === DEFAULT_PROFILE) return baseStateDir;
+  if (!isValidProfileName(name)) {
+    throw new Error(`Invalid profile name: ${name}`);
+  }
+  return `${baseStateDir}/profiles/${name}`;
+}
+
+export function registryPath(baseStateDir: string): string {
+  return `${baseStateDir}/profiles.json`;
+}
+
+export async function readRegistry(
+  baseStateDir: string,
+): Promise<ProfileRecord[]> {
+  let raw: string;
+  try {
+    raw = await Deno.readTextFile(registryPath(baseStateDir));
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return [];
+    throw e;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object") return [];
+  const list = (parsed as { profiles?: unknown }).profiles;
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: ProfileRecord[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === "string" ? rec.name : "";
+    if (!isValidProfileName(name) || name === DEFAULT_PROFILE) continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push({
+      name,
+      enabled: rec.enabled !== false,
+      createdAt: typeof rec.createdAt === "number" &&
+          Number.isFinite(rec.createdAt)
+        ? rec.createdAt
+        : 0,
+    });
+  }
+  return out;
+}
+
+async function writeRegistry(
+  baseStateDir: string,
+  profiles: ProfileRecord[],
+): Promise<void> {
+  await Deno.mkdir(baseStateDir, { recursive: true, mode: 0o700 });
+  const target = registryPath(baseStateDir);
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  const payload: RegistryFile = { version: 1, profiles };
+  await Deno.writeTextFile(tmp, JSON.stringify(payload, null, 2) + "\n", {
+    mode: 0o600,
+  });
+  await Deno.rename(tmp, target);
+}
+
+interface StateSnapshot {
+  loginStatus: string;
+  me: { mid: string; displayName: string } | null;
+  unread: number;
+}
+
+async function readStateSnapshot(statePath: string): Promise<StateSnapshot> {
+  try {
+    const parsed = JSON.parse(await Deno.readTextFile(statePath)) as Record<
+      string,
+      unknown
+    >;
+    const login = parsed.login && typeof parsed.login === "object"
+      ? parsed.login as Record<string, unknown>
+      : null;
+    const loginStatus = typeof login?.status === "string"
+      ? login.status
+      : "unknown";
+    const rawMe = parsed.me && typeof parsed.me === "object"
+      ? parsed.me as Record<string, unknown>
+      : null;
+    const mid = typeof rawMe?.mid === "string" ? rawMe.mid : "";
+    const displayName = typeof rawMe?.displayName === "string"
+      ? rawMe.displayName
+      : "";
+    const me = mid ? { mid, displayName } : null;
+    let unread = 0;
+    if (Array.isArray(parsed.chats)) {
+      for (const row of parsed.chats) {
+        if (!row || typeof row !== "object") continue;
+        const n = Number((row as Record<string, unknown>).unread ?? 0);
+        if (Number.isFinite(n) && n > 0) unread += n;
+      }
+    }
+    return { loginStatus, me, unread };
+  } catch {
+    return { loginStatus: "offline", me: null, unread: 0 };
+  }
+}
+
+/** Default child spawner: launches `daemon.ts` scoped strictly to the profile dir. */
+export function defaultProfileSpawner(
+  baseStateDir: string,
+  daemonEntry: string,
+): ProfileSpawner {
+  return (name: string, stateDir: string): SpawnedProcess => {
+    const allowRun = [
+      "dbus-monitor",
+      "wl-paste",
+      "ffmpegthumbnailer",
+      "ffmpeg",
+      "omarchy-shell",
+      "notify-send",
+    ].join(",");
+    const allowEnv = [
+      "HOME",
+      "XDG_STATE_HOME",
+      "ENIL_PROFILE",
+      "ENIL_DEVICE",
+      "ENIL_LEGY",
+      "ENIL_INCREMENTAL",
+      "ENIL_CHAT_LIMIT",
+      "ENIL_PUSH_STALE_MS",
+      "ENIL_REQUEST_TIMEOUT_MS",
+      "ENIL_WEB_ADDR",
+      "Q_DEBUG",
+      "NODE_DEBUG",
+    ].join(",");
+    const env: Record<string, string> = {};
+    const pathEnv = Deno.env.get("PATH");
+    if (pathEnv !== undefined) env.PATH = pathEnv;
+    for (
+      const key of [
+        "HOME",
+        "XDG_STATE_HOME",
+        "ENIL_DEVICE",
+        "ENIL_LEGY",
+        "ENIL_INCREMENTAL",
+        "ENIL_CHAT_LIMIT",
+        "ENIL_PUSH_STALE_MS",
+        "ENIL_REQUEST_TIMEOUT_MS",
+        "Q_DEBUG",
+        "NODE_DEBUG",
+      ]
+    ) {
+      const value = Deno.env.get(key);
+      if (value !== undefined) env[key] = value;
+    }
+    // Never pass ENIL_WEB_ADDR to child profile daemons: the primary daemon
+    // owns the single web gateway and routes /p/<name>/api/* to each child.
+    env.ENIL_PROFILE = name;
+    if (!env.XDG_STATE_HOME) {
+      // Preserve the exact base state dir when launched under a custom XDG path.
+      const suffix = "/enil";
+      if (baseStateDir.endsWith(suffix)) {
+        env.XDG_STATE_HOME = baseStateDir.slice(0, -suffix.length);
+      }
+    }
+    const exec = Deno.execPath();
+    const args = Deno.build.standalone ? [] : [
+      "run",
+      "--frozen",
+      "--no-prompt",
+      "--allow-net",
+      "--allow-read",
+      `--allow-write=${stateDir}`,
+      `--allow-run=${allowRun}`,
+      `--allow-env=${allowEnv}`,
+      daemonEntry,
+    ];
+    const child = new Deno.Command(exec, {
+      args,
+      clearEnv: true,
+      env,
+      stdin: "null",
+      stdout: "inherit",
+      stderr: "inherit",
+    }).spawn();
+    return child;
+  };
+}
+
+interface ManagedChild {
+  proc: SpawnedProcess | null;
+  starting: Promise<void> | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  backoffMs: number;
+  stopping: boolean;
+}
+
+export interface ProfileManagerOptions {
+  baseStateDir: string;
+  spawner: ProfileSpawner;
+  onRemoved?: (name: string) => void;
+  log?: (line: string) => void;
+}
+
+export class ProfileManager {
+  readonly #baseStateDir: string;
+  readonly #spawner: ProfileSpawner;
+  readonly #onRemoved?: (name: string) => void;
+  readonly #log: (line: string) => void;
+  readonly #records = new Map<string, ProfileRecord>();
+  readonly #children = new Map<string, ManagedChild>();
+  #closed = false;
+
+  constructor(opts: ProfileManagerOptions) {
+    this.#baseStateDir = opts.baseStateDir;
+    this.#spawner = opts.spawner;
+    this.#onRemoved = opts.onRemoved;
+    this.#log = opts.log ?? ((line) => console.log(line));
+  }
+
+  async startAll(): Promise<void> {
+    const records = await readRegistry(this.#baseStateDir);
+    for (const rec of records) {
+      this.#records.set(rec.name, rec);
+      if (rec.enabled) {
+        await this.#ensureRunning(rec.name);
+      }
+    }
+  }
+
+  stateDirOf(name: string): string | null {
+    if (name === DEFAULT_PROFILE) return this.#baseStateDir;
+    if (!this.#records.has(name)) return null;
+    return profileStateDir(this.#baseStateDir, name);
+  }
+
+  async list(): Promise<ProfileSummary[]> {
+    const names = [DEFAULT_PROFILE, ...[...this.#records.keys()].sort()];
+    return await Promise.all(
+      names.map(async (name): Promise<ProfileSummary> => {
+        const isDefault = name === DEFAULT_PROFILE;
+        const rec = this.#records.get(name);
+        const dir = profileStateDir(this.#baseStateDir, name);
+        const statePath = `${dir}/state.json`;
+        const snap = await readStateSnapshot(statePath);
+        const child = this.#children.get(name);
+        return {
+          name,
+          isDefault,
+          enabled: isDefault ? true : (rec?.enabled ?? false),
+          running: isDefault ? true : Boolean(child?.proc && !child.stopping),
+          stateDir: dir,
+          sockPath: `${dir}/sock`,
+          statePath,
+          eventsPath: `${dir}/events.json`,
+          loginStatus: snap.loginStatus,
+          me: snap.me,
+          unread: snap.unread,
+        };
+      }),
+    );
+  }
+
+  async add(name: string): Promise<ProfileSummary> {
+    if (this.#closed) throw new Error("Profile manager is stopped");
+    if (!isValidProfileName(name) || name === DEFAULT_PROFILE) {
+      throw new Error(
+        "Profile 名稱只允許小寫英文、數字、- 與 _（1-32 字元，且不可為 default）",
+      );
+    }
+    if (this.#records.has(name)) {
+      throw new Error(`Profile "${name}" 已存在`);
+    }
+    if (this.#records.size >= MAX_PROFILES) {
+      throw new Error(`最多只能建立 ${MAX_PROFILES} 個額外 profile`);
+    }
+    const dir = profileStateDir(this.#baseStateDir, name);
+    await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+    const rec: ProfileRecord = { name, enabled: true, createdAt: Date.now() };
+    this.#records.set(name, rec);
+    await this.#persist();
+    await this.#ensureRunning(name);
+    const list = await this.list();
+    return list.find((p) => p.name === name)!;
+  }
+
+  async start(name: string): Promise<void> {
+    if (name === DEFAULT_PROFILE) return;
+    const rec = this.#records.get(name);
+    if (!rec) throw new Error(`找不到 profile "${name}"`);
+    rec.enabled = true;
+    await this.#persist();
+    await this.#ensureRunning(name);
+  }
+
+  async stop(name: string): Promise<void> {
+    if (name === DEFAULT_PROFILE) {
+      throw new Error("無法停止 default profile");
+    }
+    const rec = this.#records.get(name);
+    if (!rec) throw new Error(`找不到 profile "${name}"`);
+    rec.enabled = false;
+    await this.#persist();
+    this.#stopChild(name);
+  }
+
+  async remove(name: string, purge = false): Promise<void> {
+    if (name === DEFAULT_PROFILE) {
+      throw new Error("無法刪除 default profile");
+    }
+    if (!this.#records.has(name)) {
+      throw new Error(`找不到 profile "${name}"`);
+    }
+    this.#stopChild(name);
+    this.#records.delete(name);
+    await this.#persist();
+    this.#onRemoved?.(name);
+    if (purge) {
+      const dir = profileStateDir(this.#baseStateDir, name);
+      await Deno.remove(dir, { recursive: true }).catch(() => {});
+    }
+  }
+
+  close(): void {
+    this.#closed = true;
+    for (const name of [...this.#children.keys()]) {
+      this.#stopChild(name);
+    }
+  }
+
+  async #persist(): Promise<void> {
+    await writeRegistry(this.#baseStateDir, [...this.#records.values()]);
+  }
+
+  #ensureRunning(name: string): Promise<void> {
+    if (this.#closed) return Promise.resolve();
+    const existing = this.#children.get(name);
+    if (existing?.proc && !existing.stopping) return Promise.resolve();
+    if (existing?.starting && !existing.stopping) return existing.starting;
+    if (existing?.retryTimer != null) {
+      clearTimeout(existing.retryTimer);
+      existing.retryTimer = null;
+    }
+    const entry: ManagedChild = existing ?? {
+      proc: null,
+      starting: null,
+      retryTimer: null,
+      backoffMs: RESTART_BASE_MS,
+      stopping: false,
+    };
+    entry.stopping = false;
+    this.#children.set(name, entry);
+    const dir = profileStateDir(this.#baseStateDir, name);
+    const launch = (async () => {
+      await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+      if (this.#closed || entry.stopping || !this.#records.get(name)?.enabled) {
+        return;
+      }
+      if (entry.proc) return;
+      const startedAt = Date.now();
+      const proc = this.#spawner(name, dir);
+      entry.proc = proc;
+      this.#log(`[profiles] started ${name} (${dir})`);
+      void proc.status.then((status) => {
+        if (entry.proc === proc) entry.proc = null;
+        if (this.#closed || entry.stopping) return;
+        const rec = this.#records.get(name);
+        if (!rec?.enabled) return;
+        // Reset backoff after a healthy run (>30s).
+        if (Date.now() - startedAt > 30_000) entry.backoffMs = RESTART_BASE_MS;
+        const delay = entry.backoffMs;
+        entry.backoffMs = Math.min(entry.backoffMs * 2, RESTART_CAP_MS);
+        this.#log(
+          `[profiles] ${name} exited (code=${status.code}); restarting in ${delay}ms`,
+        );
+        entry.retryTimer = setTimeout(() => {
+          entry.retryTimer = null;
+          void this.#ensureRunning(name);
+        }, delay);
+      }).catch(() => {});
+    })().finally(() => {
+      if (entry.starting === launch) entry.starting = null;
+    });
+    entry.starting = launch;
+    return launch;
+  }
+
+  #stopChild(name: string): void {
+    const entry = this.#children.get(name);
+    if (!entry) return;
+    entry.stopping = true;
+    if (entry.retryTimer != null) {
+      clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+    }
+    try {
+      entry.proc?.kill("SIGTERM");
+    } catch { /* already exited */ }
+    entry.proc = null;
+    this.#children.delete(name);
+  }
+}

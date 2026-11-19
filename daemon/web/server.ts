@@ -44,6 +44,16 @@ const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const ASSET_RE =
   /^\/(?:app\.css|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+const PROFILE_API_RE =
+  /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload))$/;
+const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
+
+export interface WebProfileManager {
+  stateDirOf(name: string): string | null;
+  list(): Promise<unknown[]>;
+  add(name: string): Promise<unknown>;
+  remove(name: string, purge?: boolean): Promise<void>;
+}
 
 export interface WebOptions {
   addr: string;
@@ -60,6 +70,8 @@ export interface WebOptions {
   signinTimeoutMs?: number;
   /** The daemon's notification ring; without it /api/notices is 404. */
   notices?: NoticeFeed;
+  /** Multi-profile supervisor; when set, /api/profiles and /p/<name>/api/* are enabled. */
+  profiles?: WebProfileManager;
 }
 
 export interface WebHandler {
@@ -336,6 +348,53 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     uploads,
     connections,
   };
+  interface ProfileRuntime {
+    stateDir: string;
+    feed: StateFeed;
+    uploads: Uploads;
+    bridgeDeps: typeof bridgeDeps;
+  }
+  const profileRuntimes = new Map<string, Promise<ProfileRuntime>>();
+  const disposeProfileRuntime = (name: string) => {
+    const existing = profileRuntimes.get(name);
+    if (!existing) return;
+    profileRuntimes.delete(name);
+    void existing.then((rt) => {
+      rt.feed.close();
+      rt.uploads.close();
+    }).catch(() => {});
+  };
+  const runtimeFor = async (name: string): Promise<ProfileRuntime | null> => {
+    if (name === "default") {
+      return { stateDir: opts.stateDir, feed, uploads, bridgeDeps };
+    }
+    const dir = opts.profiles?.stateDirOf(name) ?? null;
+    if (!dir) return null;
+    let pending = profileRuntimes.get(name);
+    if (!pending) {
+      pending = (async () => {
+        const pUploads = await Uploads.open(dir);
+        const pFeed = new StateFeed(`${dir}/state.json`);
+        return {
+          stateDir: dir,
+          feed: pFeed,
+          uploads: pUploads,
+          bridgeDeps: {
+            sockPath: `${dir}/sock`,
+            eventsPath: `${dir}/events.json`,
+            feed: pFeed,
+            uploads: pUploads,
+            connections,
+          },
+        };
+      })();
+      profileRuntimes.set(name, pending);
+      pending.catch(() => {
+        if (profileRuntimes.get(name) === pending) profileRuntimes.delete(name);
+      });
+    }
+    return await pending;
+  };
 
   async function handle(
     req: Request,
@@ -394,7 +453,8 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       return result === "ok" ? withCookie(auth.signinCookie()) : status(401);
     }
 
-    if (!path.startsWith("/api/")) return status(404);
+    const profileRoute = PROFILE_API_RE.exec(path);
+    if (!path.startsWith("/api/") && !profileRoute) return status(404);
     if (!auth.signedIn(req) && !await tailscale.signedIn(req, remoteAddress)) {
       return status(401);
     }
@@ -402,13 +462,47 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (req.method === "POST" && path === "/api/signout") {
       return withCookie(auth.signoutCookie());
     }
-    if (get && path === "/api/ws") {
-      if (!originAllowed(req)) return status(403);
-      if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-        return status(400);
+    if (get && path === "/api/profiles") {
+      const profiles = opts.profiles
+        ? await opts.profiles.list()
+        : [{ name: "default", isDefault: true, enabled: true, running: true }];
+      return json({ profiles });
+    }
+    if (req.method === "POST" && path === "/api/profiles") {
+      if (!opts.profiles) return status(404);
+      const body = await signinBody(
+        req,
+        opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
+        signinReaders,
+      );
+      if (closed) return status(503);
+      if (body.error) return status(body.error);
+      const name = body.value && typeof body.value === "object" &&
+          "name" in body.value && typeof body.value.name === "string"
+        ? body.value.name.trim().toLowerCase()
+        : "";
+      try {
+        const profile = await opts.profiles.add(name);
+        return json({ profile }, 201);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "invalid profile";
+        return status(msg.includes("已存在") ? 409 : 400, msg);
       }
-      if (connections.size >= MAX_BRIDGES) return status(503);
-      return bridge(req, bridgeDeps);
+    }
+    const deleteProfile = req.method === "DELETE"
+      ? PROFILE_DELETE_RE.exec(path)
+      : null;
+    if (deleteProfile) {
+      if (!opts.profiles) return status(404);
+      const name = deleteProfile[1];
+      try {
+        await opts.profiles.remove(name, url.searchParams.get("purge") === "1");
+        disposeProfileRuntime(name);
+        return status(204);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "cannot remove profile";
+        return status(msg.includes("找不到") ? 404 : 400, msg);
+      }
     }
     if (get && path === "/api/notices") {
       // The cookie is SameSite=Strict, but a Tailscale owner needs none, so
@@ -419,11 +513,23 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       if (connections.size >= MAX_BRIDGES) return status(503);
       return noticesResponse(req, opts.notices, connections);
     }
+    const targetProfile = profileRoute ? profileRoute[1] : "default";
+    const apiPath = profileRoute ? profileRoute[2] : path;
+    const rt = await runtimeFor(targetProfile);
+    if (!rt) return status(404);
+    if (get && apiPath === "/api/ws") {
+      if (!originAllowed(req)) return status(403);
+      if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+        return status(400);
+      }
+      if (connections.size >= MAX_BRIDGES) return status(503);
+      return bridge(req, rt.bridgeDeps);
+    }
     // Media paths do not change content, so files.ts lets the browser keep
     // them privately for a day instead of fetching them again on a phone.
-    if (get && path === "/api/file") return serveFile(opts.stateDir, url);
-    if (req.method === "POST" && path === "/api/upload") {
-      return uploads.receive(req, url);
+    if (get && apiPath === "/api/file") return serveFile(rt.stateDir, url);
+    if (req.method === "POST" && apiPath === "/api/upload") {
+      return rt.uploads.receive(req, url);
     }
     return status(404);
   }
@@ -437,6 +543,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       closed = true;
       for (const close of connections) close();
       for (const reader of signinReaders) void reader.cancel().catch(() => {});
+      for (const name of [...profileRuntimes.keys()]) {
+        disposeProfileRuntime(name);
+      }
       feed.close();
       uploads.close();
       log("[web] stopped");

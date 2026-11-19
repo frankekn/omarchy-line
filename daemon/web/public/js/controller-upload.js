@@ -1,6 +1,7 @@
 // Browser file upload and retry state. Uses the shared model and injected view
 // actions.
 import { mediaKind, sizeRefusal } from "./media-kind.js";
+import { profileApiBase } from "./dom.js";
 
 // Eagerly snapshot files up to the image size cap (within a per-batch budget)
 // so mobile browsers cannot invalidate later picked File handles while earlier
@@ -17,7 +18,9 @@ export function createUploadController(ctx) {
       const xhr = new XMLHttpRequest();
       xhr.open(
         "POST",
-        `/api/upload?name=${encodeURIComponent(file.name || "image.png")}`,
+        `${profileApiBase()}/api/upload?name=${
+          encodeURIComponent(file.name || "image.png")
+        }`,
       );
       xhr.upload.addEventListener("progress", (event) => {
         if (event.lengthComputable) {

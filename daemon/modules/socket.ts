@@ -98,6 +98,7 @@ import {
   scheduleRefresh,
   setForceFullRefresh,
 } from "./refresh.ts";
+import type { ProfileManager } from "../profiles.ts";
 import { notePanelClosed, notePanelOpened } from "./notify.ts";
 import type { Client } from "@evex/linejs";
 import { TalkMessage } from "@evex/linejs";
@@ -330,6 +331,13 @@ async function markChatRead(
 }
 // enil:markread-end
 
+let profileManager: ProfileManager | null = null;
+
+/** Installed by daemon.ts on the default profile so local agents can manage child profiles over sock. */
+export function setProfileManager(manager: ProfileManager | null): void {
+  profileManager = manager;
+}
+
 async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const cmd = String(req.cmd ?? "");
@@ -337,6 +345,61 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
 
   // Local event-loop health only: never contacts LINE or requires a session.
   if (cmd === "ping") return { ok: true };
+
+  if (cmd === "profilesList") {
+    if (!profileManager) {
+      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
+    }
+    return { ok: true, data: { profiles: await profileManager.list() } };
+  }
+  if (cmd === "profilesAdd") {
+    if (!profileManager) {
+      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
+    }
+    const name = String(req.name ?? "").trim().toLowerCase();
+    try {
+      const profile = await profileManager.add(name);
+      return { ok: true, data: { profile } };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  if (cmd === "profilesRemove") {
+    if (!profileManager) {
+      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
+    }
+    const name = String(req.name ?? "").trim().toLowerCase();
+    try {
+      await profileManager.remove(name, req.purge === true);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  if (cmd === "profilesStart") {
+    if (!profileManager) {
+      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
+    }
+    const name = String(req.name ?? "").trim().toLowerCase();
+    try {
+      await profileManager.start(name);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  if (cmd === "profilesStop") {
+    if (!profileManager) {
+      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
+    }
+    const name = String(req.name ?? "").trim().toLowerCase();
+    try {
+      await profileManager.stop(name);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
 
   if (cmd === "login") {
     if (client) return { ok: true };
