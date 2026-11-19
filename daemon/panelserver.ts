@@ -18,6 +18,11 @@ export const PANEL_SESSION_INDEPENDENT_COMMANDS: ReadonlySet<string> = new Set([
   "mute",
   "unmute",
   "discardClipboardImage",
+  "profilesList",
+  "profilesAdd",
+  "profilesRemove",
+  "profilesStart",
+  "profilesStop",
 ]);
 export const PANEL_MESSAGE_COMMANDS: ReadonlySet<string> = new Set([
   "send",

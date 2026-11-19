@@ -134,6 +134,7 @@ export function createSettingsView(ctx) {
       opener = button;
       dialog.showModal();
       sizes.querySelector("input:checked")?.focus();
+      ctx.loadProfiles();
     });
   }
   $("settings-close").addEventListener("click", closeSettings);

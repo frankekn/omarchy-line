@@ -9,13 +9,18 @@ const browserStorage = {
  * @param {ReturnType<typeof import("./model.js").createModel>} model
  * @param {Pick<Storage, "getItem" | "setItem" | "removeItem">} [storage]
  * @param {() => void} [onError]
+ * @param {string} [profile]
  */
 export function createDraftStore(
   model,
   storage = browserStorage,
   onError = () => {},
+  profile = "default",
 ) {
-  const key = "enil.web.drafts.v1", lastKey = "enil.web.lastAccount";
+  const key = "enil.web.drafts.v1";
+  const lastKey = profile && profile !== "default"
+    ? `enil.web.lastAccount:${profile}`
+    : "enil.web.lastAccount";
   model.drafts = Object.create(null);
   let loaded = false;
   try {

@@ -11,14 +11,17 @@
  */
 import { createClipboardStages } from "../clipboard.ts";
 import { ImageCache } from "../imagecache.ts";
+import { parseProfileName, profileStateDir } from "../profiles.ts";
 import { LatencyTracker, SizeTracker, WorkLane } from "../runtime.ts";
 import { errorLine } from "./text.ts";
 import { createMessageStore } from "./store.ts";
 
 const HOME = Deno.env.get("HOME")!;
-const STATE_DIR = `${
+const BASE_STATE_DIR = `${
   Deno.env.get("XDG_STATE_HOME") || `${HOME}/.local/state`
 }/enil`;
+const PROFILE = parseProfileName(Deno.env.get("ENIL_PROFILE"));
+const STATE_DIR = profileStateDir(BASE_STATE_DIR, PROFILE);
 const STATE_PATH = `${STATE_DIR}/state.json`;
 const EVENTS_PATH = `${STATE_DIR}/events.json`;
 const SOCK_PATH = `${STATE_DIR}/sock`;
@@ -266,6 +269,7 @@ async function guardedFetch(
 export {
   AVATAR_DIR,
   AVATAR_INDEX_PATH,
+  BASE_STATE_DIR,
   BOOT_ID,
   CHAT_LIMIT,
   DECRYPT_WIDTH,
@@ -287,6 +291,7 @@ export {
   panelMediaLane,
   PINNED_PATH,
   POLL_MS,
+  PROFILE,
   PUSH_REINIT_GRACE_MS,
   PUSH_STALE_MS,
   RECONNECT_BASE_MS,

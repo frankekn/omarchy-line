@@ -102,6 +102,17 @@ const strings = {
   ],
   attach: ["附加檔案", "Attach files"],
   attachPhoto: ["相簿", "Photos"],
+  profile: ["帳號", "Profile"],
+  addProfile: ["＋ 新增帳號", "+ Add profile"],
+  removeProfile: ["刪除帳號", "Remove"],
+  profilePrompt: [
+    "輸入新帳號名稱（小寫英文、數字、- 或 _，例如 work）：",
+    "New profile name (lowercase letters, digits, - or _, e.g. work):",
+  ],
+  confirmRemoveProfile: [
+    "確定要停止並移除這個帳號設定？",
+    "Stop and remove this profile?",
+  ],
   dropFiles: ["放開以上傳檔案", "Drop files to upload"],
   uploading: ["上傳中", "Uploading"],
   uploadFailed: ["上傳失敗", "Upload failed"],

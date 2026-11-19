@@ -1994,3 +1994,32 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
     (globalThis as Record<string, unknown>).XMLHttpRequest = originalXhr;
   }
 });
+
+Deno.test("draft lastAccount is isolated per profile so a logged-out profile keeps default drafts", () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  const m1 = createModel();
+  m1.account = "u-default";
+  const d1 = createDraftStore(m1, storage, () => {}, "default");
+  d1.setLastAccount("u-default");
+  d1.chatDraft("u-default", "c-1", true).text = "keep me";
+  d1.saveStorage();
+
+  // Switching to a brand-new logged-out profile clears only that profile's
+  // lastAccount, never default's drafts.
+  const m2 = createModel();
+  const d2 = createDraftStore(m2, storage, () => {}, "work");
+  d2.clearLastAccount("");
+
+  const m3 = createModel();
+  const d3 = createDraftStore(m3, storage, () => {}, "default");
+  assertEquals(d3.chatDraft("u-default", "c-1")?.text, "keep me");
+});
