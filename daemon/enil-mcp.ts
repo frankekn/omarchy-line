@@ -1,0 +1,366 @@
+#!/usr/bin/env -S deno run --allow-read --allow-write --allow-net --allow-env
+/**
+ * Thin zero-dependency stdio MCP server over enil's local daemon profiles.
+ *
+ * Environment guardrails:
+ *   ENIL_PROFILE=<name>       default profile when `profile` argument is omitted
+ *   ENIL_LOCK_PROFILE=<name>  hard-lock this MCP server to one profile
+ *   ENIL_READONLY=1           hide and refuse send_message / send_file tools
+ */
+import { TextLineStream } from "@std/streams/text-line-stream";
+import {
+  assertWritable,
+  baseStateDir,
+  type ControlPolicy,
+  defaultSockPath,
+  listChatsLocal,
+  policyFromEnv,
+  profilePaths,
+  resolveProfile,
+  sendSocketCommand,
+} from "./ctl-core.ts";
+
+const PROTOCOL_VERSION = "2024-11-05";
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+interface McpTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpDeps {
+  baseDir: string;
+  policy: ControlPolicy;
+  defaultEnvProfile?: string;
+  sendCommand?: typeof sendSocketCommand;
+}
+
+function profileProp(locked: boolean): Record<string, unknown> {
+  if (locked) return {};
+  return {
+    profile: {
+      type: "string",
+      description:
+        "Profile name (e.g. 'default', 'stella'). Defaults to ENIL_PROFILE or 'default'.",
+    },
+  };
+}
+
+export function mcpTools(policy: ControlPolicy): McpTool[] {
+  const locked = policy.lockedProfile !== null;
+  const tools: McpTool[] = [];
+  if (!locked) {
+    tools.push({
+      name: "list_profiles",
+      description:
+        "List all configured LINE profiles with login status, account display name, mid, and unread count.",
+      inputSchema: { type: "object", properties: {} },
+    });
+  }
+  tools.push(
+    {
+      name: "list_chats",
+      description:
+        "Read cached chat list locally (zero network cost). Filter with unread, query, and limit to save context.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...profileProp(locked),
+          unread: { type: "boolean", description: "Only return unread chats." },
+          query: {
+            type: "string",
+            description:
+              "Filter by chat name, last message text, sender, or mid.",
+          },
+          limit: {
+            type: "integer",
+            description: "Max chats to return (default 50, 0 for all).",
+          },
+        },
+      },
+    },
+    {
+      name: "read_history",
+      description:
+        "Read recent messages for a chat without marking them as read.",
+      inputSchema: {
+        type: "object",
+        required: ["chat"],
+        properties: {
+          ...profileProp(locked),
+          chat: {
+            type: "string",
+            description: "Chat mid (e.g. u... or c...).",
+          },
+          limit: {
+            type: "integer",
+            description: "Number of messages to fetch.",
+          },
+          before: {
+            type: "string",
+            description: "Pagination cursor message id.",
+          },
+        },
+      },
+    },
+    {
+      name: "download_media",
+      description:
+        "Download and decrypt a media attachment (image/video/file/audio) to local cache and return its file path.",
+      inputSchema: {
+        type: "object",
+        required: ["chat", "messageId"],
+        properties: {
+          ...profileProp(locked),
+          chat: { type: "string", description: "Chat mid." },
+          messageId: { type: "string", description: "Message id." },
+        },
+      },
+    },
+  );
+  if (!policy.readOnly) {
+    tools.push(
+      {
+        name: "send_message",
+        description: "Send a text message or reply to a LINE chat.",
+        inputSchema: {
+          type: "object",
+          required: ["chat", "text"],
+          properties: {
+            ...profileProp(locked),
+            chat: { type: "string", description: "Target chat mid." },
+            text: { type: "string", description: "Message text." },
+            replyTo: {
+              type: "string",
+              description: "Optional message id to quote/reply to.",
+            },
+          },
+        },
+      },
+      {
+        name: "send_file",
+        description: "Send a local file/image/video to a LINE chat.",
+        inputSchema: {
+          type: "object",
+          required: ["chat", "path"],
+          properties: {
+            ...profileProp(locked),
+            chat: { type: "string", description: "Target chat mid." },
+            path: {
+              type: "string",
+              description: "Absolute local path of the file to send.",
+            },
+          },
+        },
+      },
+    );
+  }
+  return tools;
+}
+
+export function createMcpHandler(deps: McpDeps) {
+  const sendCmd = deps.sendCommand ?? sendSocketCommand;
+
+  async function callTool(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
+    const requestedProfile = typeof args.profile === "string"
+      ? args.profile
+      : undefined;
+    try {
+      let result: unknown;
+      if (name === "list_profiles") {
+        const res = await sendCmd(defaultSockPath(deps.baseDir), {
+          cmd: "profilesList",
+        });
+        if (
+          deps.policy.lockedProfile && res.ok && res.data &&
+          typeof res.data === "object"
+        ) {
+          const data = res.data as { profiles?: { name?: string }[] };
+          if (Array.isArray(data.profiles)) {
+            data.profiles = data.profiles.filter((p) =>
+              p.name === deps.policy.lockedProfile
+            );
+          }
+        }
+        result = res;
+      } else {
+        const profile = resolveProfile(
+          requestedProfile,
+          deps.policy,
+          deps.defaultEnvProfile,
+        );
+        const { sock } = profilePaths(deps.baseDir, profile);
+        if (name === "list_chats") {
+          result = await listChatsLocal(deps.baseDir, profile, {
+            unreadOnly: args.unread === true,
+            query: typeof args.query === "string" ? args.query : "",
+            limit:
+              typeof args.limit === "number" && Number.isInteger(args.limit)
+                ? args.limit
+                : 50,
+          });
+        } else if (name === "read_history") {
+          const chat = String(args.chat ?? "");
+          const payload: Record<string, unknown> = {
+            cmd: "history",
+            chat,
+            markRead: false,
+          };
+          if (typeof args.limit === "number") payload.count = args.limit;
+          if (typeof args.before === "string" && args.before) {
+            payload.before = args.before;
+          }
+          result = await sendCmd(sock, payload);
+        } else if (name === "download_media") {
+          result = await sendCmd(sock, {
+            cmd: "download",
+            chat: String(args.chat ?? ""),
+            messageId: String(args.messageId ?? ""),
+          }, 180_000);
+        } else if (name === "send_message") {
+          assertWritable(deps.policy, "send_message");
+          const replyTo = typeof args.replyTo === "string" ? args.replyTo : "";
+          const payload = replyTo
+            ? {
+              cmd: "reply",
+              chat: String(args.chat ?? ""),
+              replyTo,
+              text: String(args.text ?? ""),
+            }
+            : {
+              cmd: "send",
+              chat: String(args.chat ?? ""),
+              text: String(args.text ?? ""),
+            };
+          result = await sendCmd(sock, payload);
+        } else if (name === "send_file") {
+          assertWritable(deps.policy, "send_file");
+          result = await sendCmd(sock, {
+            cmd: "sendFile",
+            chat: String(args.chat ?? ""),
+            path: String(args.path ?? ""),
+          }, 180_000);
+        } else {
+          throw new Error(`Unknown tool: ${name}`);
+        }
+      }
+      const failed = Boolean(
+        result && typeof result === "object" &&
+          (result as { ok?: unknown }).ok === false,
+      );
+      return {
+        ...(failed ? { isError: true } : {}),
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    } catch (e) {
+      return {
+        isError: true,
+        content: [{
+          type: "text",
+          text: e instanceof Error ? e.message : String(e),
+        }],
+      };
+    }
+  }
+
+  return async function handle(
+    req: JsonRpcRequest,
+  ): Promise<Record<string, unknown> | null> {
+    const method = req.method ?? "";
+    const id = req.id;
+    // Notifications carry no id and expect no reply.
+    if (id === undefined && method.startsWith("notifications/")) return null;
+    if (method === "initialize") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: { tools: {} },
+          serverInfo: { name: "enil-mcp", version: "0.1.0" },
+        },
+      };
+    }
+    if (method === "ping") {
+      return { jsonrpc: "2.0", id, result: {} };
+    }
+    if (method === "tools/list") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { tools: mcpTools(deps.policy) },
+      };
+    }
+    if (method === "tools/call") {
+      const params = req.params ?? {};
+      const toolName = typeof params.name === "string" ? params.name : "";
+      const toolArgs =
+        params.arguments && typeof params.arguments === "object" &&
+          !Array.isArray(params.arguments)
+          ? params.arguments as Record<string, unknown>
+          : {};
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: await callTool(toolName, toolArgs),
+      };
+    }
+    return {
+      jsonrpc: "2.0",
+      id: id ?? null,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  };
+}
+
+async function main(): Promise<void> {
+  const handle = createMcpHandler({
+    baseDir: baseStateDir(),
+    policy: policyFromEnv(),
+    defaultEnvProfile: Deno.env.get("ENIL_PROFILE"),
+  });
+  const encoder = new TextEncoder();
+  const lines = Deno.stdin.readable
+    .pipeThrough(new TextDecoderStream())
+    .pipeThrough(new TextLineStream());
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      const err = JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: "Parse error" },
+      }) + "\n";
+      await Deno.stdout.write(encoder.encode(err));
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const err = JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid Request" },
+      }) + "\n";
+      await Deno.stdout.write(encoder.encode(err));
+      continue;
+    }
+    const res = await handle(parsed as JsonRpcRequest);
+    if (res !== null) {
+      await Deno.stdout.write(encoder.encode(JSON.stringify(res) + "\n"));
+    }
+  }
+}
+
+if (import.meta.main) await main();
