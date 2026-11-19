@@ -134,32 +134,6 @@
     </main>
 
     <main id="app" class="app" hidden>
-      <div id="profile-bar" class="profile-bar" hidden>
-        <div
-          id="profile-list"
-          class="profile-list"
-          role="tablist"
-          data-i18n-aria-label="profile"
-          aria-label="帳號"
-        ></div>
-        <button
-          id="add-profile"
-          class="text-button"
-          type="button"
-          data-i18n="addProfile"
-        >
-          ＋ 新增帳號
-        </button>
-        <button
-          id="remove-profile"
-          class="text-button danger"
-          type="button"
-          data-i18n="removeProfile"
-          hidden
-        >
-          刪除帳號
-        </button>
-      </div>
       <div id="notices" class="notices" aria-live="polite" hidden></div>
       <section id="line-login" class="line-login" hidden>
         <div class="login-card">
@@ -256,6 +230,35 @@
           aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="settings-body">
+        <fieldset id="profile-bar" class="profile-section" hidden>
+          <legend data-i18n="profile">帳號</legend>
+          <div class="profile-bar">
+            <div
+              id="profile-list"
+              class="profile-list"
+              role="tablist"
+              data-i18n-aria-label="profile"
+              aria-label="帳號"
+            ></div>
+            <button
+              id="add-profile"
+              class="text-button"
+              type="button"
+              data-i18n="addProfile"
+            >
+              ＋ 新增帳號
+            </button>
+            <button
+              id="remove-profile"
+              class="text-button danger"
+              type="button"
+              data-i18n="removeProfile"
+              hidden
+            >
+              刪除帳號
+            </button>
+          </div>
+        </fieldset>
         <fieldset aria-describedby="interface-text-hint">
           <legend data-i18n="textSize">介面字體</legend>
           <p id="interface-text-hint" class="settings-hint"

@@ -2329,21 +2329,18 @@ button.mention:hover {
   background: var(--hover);
 }
 
+.profile-section[hidden] {
+  display: none;
+}
 .profile-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.35rem 0.75rem;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  flex-shrink: 0;
-  overflow-x: auto;
-}
-.profile-bar[hidden] {
-  display: none;
 }
 .profile-list {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
 }
