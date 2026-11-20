@@ -90,6 +90,35 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
       `${name} is allowed but nothing reads it`,
     );
   }
+  // Child profile daemons spawned by profiles.ts must also allow every env var
+  // read unconditionally on daemon startup so non-default profiles never fail
+  // with NotCapable.
+  const profilesSrc = await Deno.readTextFile(`${DAEMON_DIR}profiles.ts`);
+  const allowEnvBlock = profilesSrc.match(
+    /const allowEnv = \[([\s\S]*?)\]\.join\(","\)/,
+  );
+  assert(allowEnvBlock, "profiles.ts defines child allowEnv list");
+  const childAllowed = new Set(
+    [...allowEnvBlock[1].matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]),
+  );
+  const startupEnv = (await Promise.all(
+    ["modules/env.ts", "daemon.ts"].map((f) =>
+      Deno.readTextFile(`${DAEMON_DIR}${f}`)
+    ),
+  )).join("\n");
+  for (
+    const [, name] of startupEnv.matchAll(
+      /(?:Deno\.env\.get|envInt)\("([A-Z_]+)"/g,
+    )
+  ) {
+    if (name === "ENIL_WEB_KEY" || name === "ENIL_WEB_TAILSCALE_LOGIN") {
+      continue;
+    }
+    assert(
+      childAllowed.has(name),
+      `${name} is read at daemon startup but missing from profiles.ts child allowEnv`,
+    );
+  }
   assertEquals(byName.has("--allow-sys"), false);
   assertEquals(byName.has("--allow-ffi"), false);
 });
