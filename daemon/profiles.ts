@@ -200,6 +200,8 @@ export function defaultProfileSpawner(
       "ENIL_PUSH_STALE_MS",
       "ENIL_REQUEST_TIMEOUT_MS",
       "ENIL_WEB_ADDR",
+      "ENIL_REMOTE_URL",
+      "ENIL_REMOTE_KEY",
       "Q_DEBUG",
       "NODE_DEBUG",
     ].join(",");
