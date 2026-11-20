@@ -610,14 +610,20 @@ Panel {
     if (!root.remoteSettingsReady) return
     var url = root.remoteUrlSetting
     var profile = root.remoteProfileSetting
-    if (url === root.lastRemoteUrlSetting && profile === root.lastRemoteProfileSetting) return
+    var urlChanged = url !== root.lastRemoteUrlSetting
+    var profileChanged = profile !== root.lastRemoteProfileSetting
+    if (!urlChanged && !profileChanged) return
     root.lastRemoteUrlSetting = url
     root.lastRemoteProfileSetting = profile
-    if (!root.validRemoteUrl(url) || !root.validRemoteProfile(profile)) {
+    var targetUrl = urlChanged ? url
+      : (DaemonSupervisor.remoteLoaded ? DaemonSupervisor.remoteUrl : url)
+    var targetProfile = profileChanged ? profile
+      : (DaemonSupervisor.remoteLoaded ? DaemonSupervisor.remoteProfile : profile)
+    if (!root.validRemoteUrl(targetUrl) || !root.validRemoteProfile(targetProfile)) {
       root.notice = tr("remote.invalid")
       return
     }
-    DaemonSupervisor.saveRemoteConfig(url, profile)
+    DaemonSupervisor.saveRemoteConfig(targetUrl, targetProfile)
   }
 
   function applyRemoteHost(rawUrl, rawProfile) {

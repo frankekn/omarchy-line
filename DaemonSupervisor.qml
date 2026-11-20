@@ -150,13 +150,14 @@ QtObject {
     root.remoteUrl = typeof parsed.url === "string" ? parsed.url.trim() : ""
     root.remoteProfile = typeof parsed.profile === "string" ? parsed.profile.trim() : ""
     root.remoteLoaded = true
+    if (root.remoteQueued) root.pumpRemoteSave()
   }
 
   function pumpRemoteSave() {
-    if (root.remoteSaveInFlight || !root.remoteQueued) return false
+    if (!root.remoteLoaded || root.remoteSaveInFlight || !root.remoteQueued) return false
     var next = root.remoteQueued
     root.remoteQueued = null
-    if (root.remoteLoaded && next.url === root.remoteUrl && next.profile === root.remoteProfile) {
+    if (next.url === root.remoteUrl && next.profile === root.remoteProfile) {
       return false
     }
     var merged = Object.assign({}, root.remoteConfigObj || {}, {
@@ -174,16 +175,16 @@ QtObject {
   function saveRemoteConfig(rawUrl, rawProfile) {
     var url = String(rawUrl || "").trim()
     var profile = String(rawProfile || "").trim().toLowerCase()
-    if (root.remoteSaveInFlight) {
+    if (root.remoteSaveInFlight || !root.remoteLoaded) {
       if (root.remoteQueued) {
         if (root.remoteQueued.url === url && root.remoteQueued.profile === profile) return false
-      } else if (url === root.remotePendingUrl && profile === root.remotePendingProfile) {
+      } else if (root.remoteSaveInFlight && url === root.remotePendingUrl && profile === root.remotePendingProfile) {
         return false
       }
       root.remoteQueued = { url: url, profile: profile }
       return true
     }
-    if (root.remoteLoaded && url === root.remoteUrl && profile === root.remoteProfile) {
+    if (url === root.remoteUrl && profile === root.remoteProfile) {
       if (root.remoteRestartPending) root.flushRemoteRestart()
       return false
     }
@@ -200,10 +201,7 @@ QtObject {
       root.remoteLoaded = true
       root.remotePendingObj = null
     }
-    if (root.remoteQueued) {
-      root.pumpRemoteSave()
-      return
-    }
+    if (root.remoteQueued && root.pumpRemoteSave()) return
     root.remoteRestartPending = true
     root.flushRemoteRestart()
   }

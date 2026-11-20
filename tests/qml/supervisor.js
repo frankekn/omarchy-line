@@ -183,10 +183,71 @@ for (const [state, pid, code] of [["active", "0", 0], ["unknown", "11", 0], ["in
   assert.equal(f.root.phase, "action");
   assert.equal(f.root.actionReason, "config-changed");
 }
-// Panel.qml must not reconcile empty settings over remote.json on startup.
+// Pre-load save waits for onRemoteConfigLoaded so hand-written `key` is never lost,
+// and an A -> B -> A queue cancel still triggers restart for A.
+{
+  const f = fixture();
+  assert.equal(f.root.saveRemoteConfig("http://100.5.5.5:3440", ""), true);
+  assert.equal(f.written.length, 0, "waits for initial load before writing");
+  f.root.onRemoteConfigLoaded(JSON.stringify({
+    url: "http://100.1.2.3:3440",
+    profile: "",
+    key: "keep-me-on-preload",
+  }));
+  assert.equal(f.written.length, 1);
+  assert.deepEqual(JSON.parse(f.written[0]), {
+    url: "http://100.5.5.5:3440",
+    profile: "",
+    key: "keep-me-on-preload",
+  });
+  // While A (100.5.5.5) is saving, queue B then revert queue back to A.
+  assert.equal(f.root.saveRemoteConfig("", ""), true);
+  assert.equal(f.root.saveRemoteConfig("http://100.5.5.5:3440", ""), true);
+  f.root.onRemoteConfigSaved();
+  assert.equal(f.written.length, 1, "no redundant write when queue collapsed back to A");
+  assert.equal(f.switching, 1, "still restarts daemon after file changed to A");
+}
+// Panel.qml behavioral checks: startup with empty settings never overwrites
+// hand-written remote.json, and editing only remoteProfile preserves disk url.
 {
   const panelSrc = fs.readFileSync(path.join(__dirname, "../../Panel.qml"), "utf8");
-  assert(!panelSrc.includes("id: remoteConfigFile"), "remote.json FileView lives in DaemonSupervisor singleton");
-  assert(panelSrc.includes("root.remoteSettingsReady = true"), "Panel.qml only reacts to post-startup setting edits");
+  const panelBody = (name) => {
+    const lines = panelSrc.split("\n");
+    const first = lines.findIndex((line) => line.startsWith("  function " + name + "("));
+    assert(first >= 0, name);
+    const last = lines.findIndex((line, i) => i > first && line === "  }");
+    return lines.slice(first + 1, last).join("\n");
+  };
+  const f = fixture();
+  f.root.onRemoteConfigLoaded(JSON.stringify({
+    url: "http://100.8.8.8:3440",
+    profile: "stella",
+    key: "secret",
+  }));
+  const panel = {
+    remoteSettingsReady: false,
+    remoteUrlSetting: "",
+    remoteProfileSetting: "",
+    lastRemoteUrlSetting: "",
+    lastRemoteProfileSetting: "",
+    notice: "",
+    validRemoteProfile: (v) => new Function("raw", panelBody("validRemoteProfile"))(v),
+    validRemoteUrl: (v) => new Function("root", "raw", panelBody("validRemoteUrl"))(panel, v),
+  };
+  const onEdited = new Function("root", "DaemonSupervisor", "tr", panelBody("onRemoteSettingEdited"));
+  // Before ready (startup), empty settings do nothing.
+  onEdited(panel, f.root, (k) => k);
+  panel.remoteSettingsReady = true;
+  onEdited(panel, f.root, (k) => k);
+  assert.equal(f.written.length, 0, "startup with empty settings never overwrites remote.json");
+  // Editing only remoteProfile preserves hand-written url and key on disk.
+  panel.remoteProfileSetting = "work";
+  onEdited(panel, f.root, (k) => k);
+  assert.equal(f.written.length, 1);
+  assert.deepEqual(JSON.parse(f.written[0]), {
+    url: "http://100.8.8.8:3440",
+    profile: "work",
+    key: "secret",
+  });
 }
 console.log("PASS shared daemon supervisor: coalescing, RPC, cooldown, status, grace, PID changes, remote config and failures");
