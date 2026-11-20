@@ -19,6 +19,7 @@ export function createLoginView(ctx) {
   }
   let noticeSignature = "";
   let webSessionExpired = false;
+  let connectionPhase = "connecting";
   let syncGeneration = 0, syncAccount = model.account;
   function toast(message, success = false) {
     $("toast").classList.toggle("success", success);
@@ -33,7 +34,7 @@ export function createLoginView(ctx) {
   }
   function renderNotices() {
     const notices = [], state = model.state;
-    const offline = !model.connected ||
+    const offline = (!model.connected && connectionPhase !== "connecting") ||
       Boolean(
         state?.updatedAt && Date.now() - Number(state.updatedAt) > 180000,
       );
@@ -167,6 +168,7 @@ export function createLoginView(ctx) {
     renderNotices();
   }
   function connectionStatus(status) {
+    connectionPhase = status;
     const text = webSessionExpired
       ? ctx.english ? "Sign-in required" : "需要重新登入"
       : t(status);

@@ -16,6 +16,10 @@ export function eventsProtocol(model) {
     : "enil-events-v1.tail";
 }
 
+const WAKE_COOLDOWN_MS = 3000;
+const STALE_SOCKET_MS = 105000;
+const STALE_STATE_MS = 120000;
+
 /**
  * @typedef {object} Socket
  * @property {number} readyState
@@ -29,6 +33,7 @@ export function eventsProtocol(model) {
  * @param {SocketFactory} [options.WebSocketClass]
  * @param {(callback: () => void, delay: number) => number} [options.schedule]
  * @param {(timer: number) => void} [options.cancel]
+ * @param {() => number} [options.now]
  * @param {(frame: object) => void} [options.onFrame]
  * @param {(status: string) => void} [options.onStatus]
  * @param {() => void} [options.onReady]
@@ -47,6 +52,7 @@ export function createConnection(
     WebSocketClass = globalThis.WebSocket,
     schedule = globalThis.setTimeout,
     cancel = globalThis.clearTimeout,
+    now = Date.now,
     onFrame = () => {},
     onStatus = () => {},
     onReady = () => {},
@@ -58,23 +64,50 @@ export function createConnection(
     visibility = globalThis.document,
   },
 ) {
-  // The network coming back or the tab becoming visible skips the backoff
-  // wait once per outage. Later attempts in the same outage use the backoff,
-  // so repeated events cannot cause a reconnect storm.
-  let wokeEarly = false;
+  // Returning to the tab or regaining network skips backoff (throttled so a
+  // burst of events opens only one socket) and replaces zombie half-open
+  // sockets left behind after mobile/laptop sleep.
+  let lastWakeAt = -Infinity;
+  let lastFrameAt = 0;
   const connectedWaiters = new Set();
   function resolveConnectedWaiters(connected) {
     for (const finish of [...connectedWaiters]) finish(connected);
   }
+  function isStaleSocket(currentNow) {
+    if (lastFrameAt > 0 && currentNow - lastFrameAt > STALE_SOCKET_MS) {
+      return true;
+    }
+    const updatedAt = Number(model.state?.updatedAt);
+    return Number.isFinite(updatedAt) && updatedAt > 0 &&
+      currentNow - updatedAt > STALE_STATE_MS;
+  }
   function wake() {
-    if (!model.signedIn || model.connected || wokeEarly) return;
+    if (!model.signedIn) return;
     if (visibility && visibility.visibilityState === "hidden") return;
+    const currentNow = now();
+    if (model.connected) {
+      if (!isStaleSocket(currentNow)) return;
+      const dead = model.socket;
+      model.socket = null;
+      model.connected = false;
+      rejectPending(true);
+      try {
+        dead?.close();
+      } catch { /* already closed */ }
+      lastWakeAt = currentNow;
+      connect(true);
+      return;
+    }
     // Only a pending retry is skipped: a socket that is still connecting is
     // left alone, so two events in a row open one socket.
     if (model.socket && model.socket.readyState < 2) return;
     if (model.retryTimer == null) return;
-    wokeEarly = true;
+    if (currentNow - lastWakeAt < WAKE_COOLDOWN_MS) return;
+    lastWakeAt = currentNow;
     connect();
+  }
+  function onPageShow(event) {
+    if (event?.persisted) wake();
   }
   /**
    * Wait briefly for an open socket before giving up on a user action (such as
@@ -152,6 +185,7 @@ export function createConnection(
         return;
       }
       if (!frame || typeof frame !== "object") return;
+      lastFrameAt = now();
       if (frame.web === "version") {
         const version = typeof frame.version === "string" ? frame.version : "";
         if (version) {
@@ -198,7 +232,7 @@ export function createConnection(
         model.connected = true;
         model.everConnected = true;
         model.retryDelay = 1000;
-        wokeEarly = false;
+        lastWakeAt = -Infinity;
         onStatus("connected");
         resolveConnectedWaiters(true);
       }
@@ -230,9 +264,11 @@ export function createConnection(
   function listen(on) {
     if (on) {
       network?.addEventListener("online", wake);
+      network?.addEventListener("pageshow", onPageShow);
       visibility?.addEventListener("visibilitychange", wake);
     } else {
       network?.removeEventListener("online", wake);
+      network?.removeEventListener("pageshow", onPageShow);
       visibility?.removeEventListener("visibilitychange", wake);
     }
   }
@@ -248,7 +284,8 @@ export function createConnection(
   function start() {
     cancelSessionCheck();
     model.signedIn = true;
-    wokeEarly = false;
+    lastWakeAt = -Infinity;
+    lastFrameAt = 0;
     listen(true);
     connect();
   }

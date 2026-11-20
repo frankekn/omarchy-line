@@ -2154,3 +2154,60 @@ Deno.test("connection reloads once when server asset version changes across reco
     } else delete (globalThis as Record<string, unknown>).sessionStorage;
   }
 });
+
+Deno.test("wake replaces stale half-open socket on resume and retries after cooldown", () => {
+  const model = createModel();
+  const sockets: FakeSocket[] = [];
+  class TrackingSocket extends FakeSocket {
+    constructor(url: string) {
+      super(url);
+      sockets.push(this);
+    }
+  }
+  let clock = 1_000_000;
+  const network = new EventTarget();
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const conn = createConnection({
+    model,
+    url: "ws://test/api/ws",
+    WebSocketClass: TrackingSocket as unknown as typeof WebSocket,
+    schedule: () => 1,
+    cancel: () => {},
+    now: () => clock,
+    network,
+    visibility,
+  });
+  conn.start();
+  assertEquals(sockets.length, 1);
+  sockets[0].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+  );
+  assertEquals(model.connected, true);
+
+  // Within 60s, visibilitychange leaves the live socket alone.
+  clock += 60_000;
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sockets.length, 1);
+
+  // After > 105s silence (mobile/laptop sleep), visibilitychange replaces the zombie socket.
+  clock += 60_000;
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sockets.length, 2);
+  assertEquals(sockets[0].readyState, 3);
+
+  // If that reconnect fails, burst events within 3s do not storm, but returning after 3s retries.
+  sockets[1].close();
+  assertEquals(model.connected, false);
+  network.dispatchEvent(new Event("online"));
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sockets.length, 2);
+
+  clock += 4_000;
+  const pageShow = Object.assign(new Event("pageshow"), { persisted: true });
+  network.dispatchEvent(pageShow);
+  assertEquals(sockets.length, 3);
+  conn.stop();
+});
