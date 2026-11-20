@@ -123,6 +123,19 @@ export function createSettingsView(ctx) {
     if (settings.sound) unlockAudio();
     save();
   });
+  const autoRead = $("auto-read-toggle");
+  autoRead.checked = settings.autoRead !== false;
+  autoRead.addEventListener("change", () => {
+    settings = {
+      ...settings,
+      autoRead: autoRead.checked ? undefined : false,
+    };
+    save();
+    if (autoRead.checked) ctx.markCurrentRead();
+  });
+  function autoReadEnabled() {
+    return settings.autoRead !== false;
+  }
 
   function closeSettings() {
     if (!dialog.open) return;
@@ -210,5 +223,5 @@ export function createSettingsView(ctx) {
     resizer.setAttribute("aria-valuenow", String(width));
   });
 
-  return { messageSound, closeSettings };
+  return { messageSound, closeSettings, autoReadEnabled };
 }

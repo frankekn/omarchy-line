@@ -19,10 +19,12 @@ function markIcon(kind) {
   svg.append(path);
   return svg;
 }
+const ACTIVE_IDLE_MS = 30_000;
 export function createChatsView(ctx) {
   const model = ctx.model, t = ctx.t, english = ctx.english;
   const records = new Map();
   let order = [], initialFocusDone = false;
+  let lastActivity = Date.now();
   const list = $("chat-list");
   let pressed = null;
   list.addEventListener("pointerdown", (event) => {
@@ -285,11 +287,19 @@ export function createChatsView(ctx) {
     const mute = chat.muted ? t("unmute") : t("mute");
     if ($("mute-chat").textContent !== mute) $("mute-chat").textContent = mute;
   }
+  function noteActivity() {
+    const now = Date.now();
+    const wasIdle = now - lastActivity >= ACTIVE_IDLE_MS;
+    lastActivity = now;
+    if (wasIdle) ctx.markCurrentRead();
+  }
   function isViewingChat() {
-    // Require window focus as well as visibility: an unfocused desktop browser
-    // window behind LINE Desktop still has document.hidden === false and would
-    // otherwise steal read receipts within ~100 ms.
+    // Require window focus, visibility, recent user activity, and the
+    // auto-read setting: an unfocused or idle desktop browser window (e.g.
+    // left open on another machine) must not steal read receipts.
     return !!model.active && !document.hidden &&
+      ctx.autoReadEnabled() &&
+      Date.now() - lastActivity < ACTIVE_IDLE_MS &&
       (typeof document.hasFocus !== "function" || document.hasFocus()) &&
       (globalThis.innerWidth > 700 || model.chatOpen);
   }
@@ -349,9 +359,30 @@ export function createChatsView(ctx) {
       }
     });
   }
+  $("mark-read-chat").addEventListener("click", () => {
+    closeChatOptions();
+    ctx.markCurrentRead(true);
+  });
   $("back").addEventListener("click", () => ctx.backToList());
-  document.addEventListener("visibilitychange", () => ctx.markCurrentRead());
-  globalThis.addEventListener("focus", () => ctx.markCurrentRead());
+  for (
+    const type of [
+      "pointerdown",
+      "pointermove",
+      "keydown",
+      "wheel",
+      "touchstart",
+    ]
+  ) {
+    document.addEventListener(type, noteActivity, { passive: true });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) lastActivity = Date.now();
+    ctx.markCurrentRead();
+  });
+  globalThis.addEventListener("focus", () => {
+    lastActivity = Date.now();
+    ctx.markCurrentRead();
+  });
   document.addEventListener("keydown", (event) => {
     if (
       event.key !== "Escape" || !model.openReactions.size ||

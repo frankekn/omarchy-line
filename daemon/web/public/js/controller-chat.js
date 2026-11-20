@@ -45,8 +45,8 @@ export function createChatController(ctx) {
       stoppedBefore = null;
     }
   }
-  function markCurrentRead() {
-    if (!ctx.isViewingChat()) return;
+  function markCurrentRead(force = false) {
+    if (force ? !model.active : !ctx.isViewingChat()) return;
     const latest = [...model.messages].reverse().find((message) =>
       !message.pending && message.from !== model.account && message.id
     );
@@ -108,7 +108,7 @@ export function createChatController(ctx) {
     ctx.renderActiveHeader();
     ctx.renderChats();
     ctx.renderMessages("bottom");
-    loadHistory(chat, true);
+    loadHistory(chat, ctx.autoReadEnabled());
     if (chat.startsWith("c") || chat.startsWith("r")) {
       ctx.command("members", { chat }).then((members) => {
         if (

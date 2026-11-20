@@ -58,6 +58,7 @@ export function createModel() {
     uploadCount: 0,
     toastTimer: null,
     dragDepth: 0,
+    assetsVersion: "",
   };
   return model;
 }
