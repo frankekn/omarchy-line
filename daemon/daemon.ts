@@ -16,6 +16,7 @@
 import {
   AVATAR_DIR,
   BASE_STATE_DIR,
+  EVENTS_PATH,
   HEARTBEAT_MS,
   IMAGE_DIR,
   LOCK_PATH,
@@ -29,6 +30,7 @@ import {
   STORAGE_PATH,
   WATCHDOG_MS,
 } from "./modules/env.ts";
+import { runRemoteProxy } from "./proxy.ts";
 import {
   DEFAULT_PROFILE,
   defaultProfileSpawner,
@@ -89,6 +91,19 @@ async function main() {
         `a second one on the same session`,
     );
     Deno.exit(1);
+  }
+  const remoteUrl = Deno.env.get("ENIL_REMOTE_URL")?.trim() ?? "";
+  if (remoteUrl) {
+    await runRemoteProxy({
+      remoteUrl,
+      remoteKey: Deno.env.get("ENIL_REMOTE_KEY")?.trim() ?? "",
+      profile: PROFILE,
+      stateDir: STATE_DIR,
+      sockPath: SOCK_PATH,
+      statePath: STATE_PATH,
+      eventsPath: EVENTS_PATH,
+    });
+    return;
   }
   await recoverClipboardStages().catch((error) =>
     console.error(`[clipboard] stage recovery failed: ${errorLine(error)}`)

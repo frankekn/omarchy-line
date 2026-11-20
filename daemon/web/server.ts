@@ -47,12 +47,16 @@ const ASSET_RE =
 const PROFILE_API_RE =
   /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
+const PROFILE_ACTION_RE =
+  /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})\/(start|stop)$/;
 
 export interface WebProfileManager {
   stateDirOf(name: string): string | null;
   list(): Promise<unknown[]>;
   add(name: string): Promise<unknown>;
   remove(name: string, purge?: boolean): Promise<void>;
+  start?(name: string): Promise<void>;
+  stop?(name: string): Promise<void>;
 }
 
 export interface WebOptions {
@@ -520,6 +524,22 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "cannot remove profile";
+        return status(msg.includes("找不到") ? 404 : 400, msg);
+      }
+    }
+    const profileAction = req.method === "POST"
+      ? PROFILE_ACTION_RE.exec(path)
+      : null;
+    if (profileAction) {
+      if (!opts.profiles) return status(404);
+      const [, name, action] = profileAction;
+      const fn = action === "start" ? opts.profiles.start : opts.profiles.stop;
+      if (!fn) return status(404);
+      try {
+        await fn.call(opts.profiles, name);
+        return status(204);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : `cannot ${action} profile`;
         return status(msg.includes("找不到") ? 404 : 400, msg);
       }
     }
