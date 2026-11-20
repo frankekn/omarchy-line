@@ -3,6 +3,8 @@ import { TextLineStream } from "@std/streams/text-line-stream";
 import {
   makeStateDecoder,
   parseRemoteTarget,
+  readRemoteConfig,
+  resolveRemoteStartup,
   startRemoteProxy,
 } from "./proxy.ts";
 import { createWeb } from "./web/server.ts";
@@ -66,6 +68,7 @@ async function unixRpc(
 Deno.test("parseRemoteTarget builds default and profile gateway endpoints", () => {
   assertEquals(parseRemoteTarget("http://100.64.0.1:3440/"), {
     origin: "http://100.64.0.1:3440",
+    profile: "default",
     wsUrl: "ws://100.64.0.1:3440/api/ws",
     fileUrl: "http://100.64.0.1:3440/api/file",
     uploadUrl: "http://100.64.0.1:3440/api/upload",
@@ -74,14 +77,108 @@ Deno.test("parseRemoteTarget builds default and profile gateway endpoints", () =
   });
   assertEquals(parseRemoteTarget("https://mac.tail.ts.net", "work"), {
     origin: "https://mac.tail.ts.net",
+    profile: "work",
     wsUrl: "wss://mac.tail.ts.net/p/work/api/ws",
     fileUrl: "https://mac.tail.ts.net/p/work/api/file",
     uploadUrl: "https://mac.tail.ts.net/p/work/api/upload",
     signinUrl: "https://mac.tail.ts.net/api/signin",
     profilesUrl: "https://mac.tail.ts.net/api/profiles",
   });
+  // Pasted Web UI URL with ?profile=<name> selects that profile automatically.
+  assertEquals(
+    parseRemoteTarget("http://100.64.0.1:3440/?profile=stella"),
+    {
+      origin: "http://100.64.0.1:3440",
+      profile: "stella",
+      wsUrl: "ws://100.64.0.1:3440/p/stella/api/ws",
+      fileUrl: "http://100.64.0.1:3440/p/stella/api/file",
+      uploadUrl: "http://100.64.0.1:3440/p/stella/api/upload",
+      signinUrl: "http://100.64.0.1:3440/api/signin",
+      profilesUrl: "http://100.64.0.1:3440/api/profiles",
+    },
+  );
+  assertThrows(() => parseRemoteTarget("http://100.64.0.1:3440/?profile=BAD!"));
   assertThrows(() => parseRemoteTarget("ftp://example.com"));
   assertThrows(() => parseRemoteTarget("not-a-url"));
+});
+
+Deno.test("readRemoteConfig and resolveRemoteStartup enforce precedence and profile scope", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-remote-cfg-" });
+  try {
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(`${dir}/remote.json`, JSON.stringify({ url: "" }));
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(`${dir}/remote.json`, "not json");
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(
+      `${dir}/remote.json`,
+      JSON.stringify({ url: "ftp://bad" }),
+    );
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(
+      `${dir}/remote.json`,
+      JSON.stringify({ url: "http://100.64.0.1:3440/?profile=BAD!" }),
+    );
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(
+      `${dir}/remote.json`,
+      JSON.stringify({
+        url: "http://100.113.231.96:3440/?profile=stella",
+        key: "file-key-12345678",
+      }),
+    );
+    assertEquals(await readRemoteConfig(dir, () => {}), {
+      url: "http://100.113.231.96:3440/?profile=stella",
+      key: "file-key-12345678",
+      profile: "stella",
+    });
+
+    // Non-default child profile never reads remote.json.
+    assertEquals(
+      await resolveRemoteStartup({
+        envUrl: "",
+        envKey: "",
+        profile: "stella",
+        stateDir: dir,
+        log: () => {},
+      }),
+      null,
+    );
+
+    // ENIL_REMOTE_KEY env overrides file key while using remote.json URL.
+    assertEquals(
+      await resolveRemoteStartup({
+        envUrl: "",
+        envKey: "env-key-12345678",
+        profile: "default",
+        stateDir: dir,
+        log: () => {},
+      }),
+      {
+        url: "http://100.113.231.96:3440/?profile=stella",
+        key: "env-key-12345678",
+        profile: "stella",
+      },
+    );
+
+    // ENIL_REMOTE_URL env takes precedence over remote.json.
+    assertEquals(
+      await resolveRemoteStartup({
+        envUrl: "http://100.1.2.3:3440",
+        envKey: "env-only-key-1234",
+        profile: "default",
+        stateDir: dir,
+        log: () => {},
+      }),
+      {
+        url: "http://100.1.2.3:3440",
+        key: "env-only-key-1234",
+        profile: "default",
+      },
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
 });
 
 Deno.test("makeStateDecoder applies state-delta patches and requests resync on gap", () => {

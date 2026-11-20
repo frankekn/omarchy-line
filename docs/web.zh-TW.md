@@ -390,25 +390,36 @@ push 連線。
 ## 純 Client 代理模式（讓 QML Panel / CLI 連遠端 Host Daemon）
 
 如果 LINE session 只想集中在單一主機（例如 Mac mini），另一台桌面機（例如
-Omarchy Linux）不需要再登入第二份 LINE daemon，只要把該機器的 `enil.service`
-設成遠端代理模式即可：
+Omarchy Linux）不需要再登入第二份 LINE daemon，也**不需要手動設定環境變數**：
+
+### 方式一：直接在 QML UI 貼上遠端 Tailscale 連結（推薦）
+1. 確認本機與遠端 Host（例如 Mac mini）都已開啟 Tailscale，且遠端 Host 已啟用
+   `ENIL_WEB_TAILSCALE_LOGIN`（免 key 登入）。
+2. 打開 QML LINE 面板：
+   - **尚未登入本機時**：直接在登入畫面下方的「遠端主機連結」欄貼上
+     `http://100.64.0.1:3440`（或 `http://100.64.0.1:3440/?profile=stella`）按「連線」。
+   - **已登入狀態或要切換**：點清單上方工具列的「遠端」按鈕貼上連結（或點「本機」切回本機 daemon），也可以在 Omarchy 外掛設定的 **Remote host URL** 欄位填寫。
+3. 面板會自動寫入 `~/.local/state/enil/remote.json` 並重啟 `enil.service` 切換成輕量代理模式。
+
+### 方式二：透過環境變數覆寫（無 UI / CLI 環境選用）
 
 | 變數 | 作用 |
 |---|---|
-| `ENIL_REMOTE_URL` | 遠端 Host Daemon 的網頁位址，例如 `http://100.64.0.1:3440`。設定後本機不會啟動 LINE 連線，改以輕量代理鏡像遠端狀態。 |
-| `ENIL_REMOTE_KEY` | 選填，遠端主機的 `ENIL_WEB_KEY`。若已啟用 `ENIL_WEB_TAILSCALE_LOGIN` 且本機屬於同一 Tailscale 擁有者，可留空免 key。 |
+| `ENIL_REMOTE_URL` | 遠端 Host Daemon 的網頁位址，例如 `http://100.64.0.1:3440`（會覆寫 `remote.json`）。 |
+| `ENIL_REMOTE_KEY` | 選填，遠端主機的 `ENIL_WEB_KEY`（搭配 `ENIL_REMOTE_URL` 或 `remote.json` 皆有效）。若已啟用 `ENIL_WEB_TAILSCALE_LOGIN` 且本機屬於同一 Tailscale 擁有者，可留空免 key。 |
 | `ENIL_PROFILE` | 選填，要鏡像的遠端帳號 profile 名稱（預設 `default`）。 |
 
-在 Linux 上用 systemd drop-in 啟用（`systemctl --user edit enil.service`）：
+在無 UI 的 Linux 環境可用 systemd drop-in 設定（`systemctl --user edit enil.service`）：
 
 ```ini
 [Service]
 Environment=ENIL_REMOTE_URL=http://100.64.0.1:3440
-# 若未使用 Tailscale 自動登入，再填這行：
+# 若未使用 Tailscale 自動登入，再補這行：
 # Environment=ENIL_REMOTE_KEY=你的web-key
 ```
 
-套用後重啟 `systemctl --user restart enil.service`。代理程式會在本機維持標準的
-`state.json`、`events.json` 與 `sock`，並自動快取遠端頭像／圖片與代傳本機檔案／
-Wayland 剪貼簿圖片；QML Panel、`DaemonSupervisor.qml`、`enil-ctl` 與
-`enil-mcp` 都無須修改即可直接使用。
+套用後執行 `systemctl --user restart enil.service`。
+
+代理程式會在本機維持標準的 `state.json`、`events.json` 與 `sock`，並自動快取遠端
+頭像／圖片與代傳本機檔案／Wayland 剪貼簿圖片；QML Panel、`DaemonSupervisor.qml`、
+`enil-ctl` 與 `enil-mcp` 都無須修改即可直接使用。

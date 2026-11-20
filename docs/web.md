@@ -497,16 +497,31 @@ stale push connection.
 
 To keep a single LINE session on one host machine (for example, a Mac mini)
 while running the QML desktop panel or `enil-ctl` / `enil-mcp` on another
-machine without starting a second LINE daemon, set `ENIL_REMOTE_URL` on the
-client machine:
+machine without starting a second LINE daemon or configuring environment
+variables:
+
+### Option 1: Configure directly in the QML UI (recommended)
+1. Make sure both machines are on Tailscale and the host daemon has
+   `ENIL_WEB_TAILSCALE_LOGIN` enabled.
+2. Open the QML LINE panel:
+   - **Before logging in locally**: paste your host URL (for example
+     `http://100.64.0.1:3440` or `http://100.64.0.1:3440/?profile=stella`) into
+     the remote host field on the login screen and press **Connect**.
+   - **While already open**: click **Remote** in the top tools strip (or set
+     **Remote host URL** in the Omarchy plugin settings) to enter a URL or
+     click **Local** to switch back to a local daemon.
+3. The panel writes `~/.local/state/enil/remote.json` and restarts
+   `enil.service` into thin-proxy mode automatically.
+
+### Option 2: Environment variable override (optional / headless)
 
 | Variable | Role |
 |---|---|
-| `ENIL_REMOTE_URL` | Base URL of the remote host daemon's web gateway, e.g. `http://100.64.0.1:3440`. When set, `enil` runs as a thin local proxy instead of opening a LINE session. |
-| `ENIL_REMOTE_KEY` | Optional `ENIL_WEB_KEY` of the remote host. Omit when Tailscale owner auto-auth (`ENIL_WEB_TAILSCALE_LOGIN`) covers the client device. |
+| `ENIL_REMOTE_URL` | Base URL of the remote host daemon's web gateway, e.g. `http://100.64.0.1:3440` (overrides `remote.json`). |
+| `ENIL_REMOTE_KEY` | Optional `ENIL_WEB_KEY` of the remote host (works alongside either `ENIL_REMOTE_URL` or `remote.json`). Omit when Tailscale owner auto-auth (`ENIL_WEB_TAILSCALE_LOGIN`) covers the client device. |
 | `ENIL_PROFILE` | Optional remote profile name to mirror (defaults to `default`). |
 
-On Linux, enable it with a systemd drop-in (`systemctl --user edit enil.service`):
+On Linux without the QML UI, configure a systemd drop-in (`systemctl --user edit enil.service`):
 
 ```ini
 [Service]
@@ -515,9 +530,10 @@ Environment=ENIL_REMOTE_URL=http://100.64.0.1:3440
 # Environment=ENIL_REMOTE_KEY=your-web-key
 ```
 
-Then run `systemctl --user restart enil.service`. The proxy exposes the exact
-local `state.json`, `events.json`, and `sock` interface, mirrors remote media
-into `media/remote/`, handles Wayland clipboard staging and external image
-previews locally, and streams local file uploads to `/api/upload`, so
-`Panel.qml`, `DaemonSupervisor.qml`, `enil-ctl`, and `enil-mcp` work without
-modification.
+Then run `systemctl --user restart enil.service`.
+
+The proxy exposes the exact local `state.json`, `events.json`, and `sock`
+interface, mirrors remote media into `media/remote/`, handles Wayland clipboard
+staging and external image previews locally, and streams local file uploads to
+`/api/upload`, so `Panel.qml`, `DaemonSupervisor.qml`, `enil-ctl`, and
+`enil-mcp` work without modification.

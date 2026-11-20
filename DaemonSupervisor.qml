@@ -10,6 +10,8 @@ QtObject {
   id: root
 
   signal finished(bool healthy)
+  signal remoteSwitching()
+  signal remoteSaveFailed(string error)
 
   readonly property string stateDir:
     (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") || "") + "/.local/state") + "/enil"
@@ -22,6 +24,32 @@ QtObject {
   property bool acted: false
   property string action: ""
   property string actionReason: ""
+
+  // Shared owner of <stateDir>/remote.json across every bar/panel instance:
+  // preserves unknown keys (such as a hand-written `key`), deduplicates
+  // multi-monitor writes, and triggers at most one service restart per change.
+  property bool remoteLoaded: false
+  property var remoteConfigObj: ({})
+  property string remoteUrl: ""
+  property string remoteProfile: ""
+  property var remotePendingObj: null
+  property string remotePendingUrl: ""
+  property string remotePendingProfile: ""
+  property var remoteQueued: null
+  property bool remoteSaveInFlight: false
+  property bool remoteRestartPending: false
+
+  property FileView remoteConfigFile: FileView {
+    path: root.stateDir + "/remote.json"
+    atomicWrites: true
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.onRemoteConfigLoaded(text())
+    onLoadFailed: root.onRemoteConfigLoaded("")
+    onSaved: root.onRemoteConfigSaved()
+    onSaveFailed: function(error) { root.onRemoteConfigSaveFailed(error) }
+  }
 
   property Loader probeLoader: Loader {
     active: root.phase === "probe"
@@ -95,6 +123,105 @@ QtObject {
     root.acted = false
     root.beginProbe()
     return true
+  }
+
+  function restart() {
+    if (root.statusProcess.running || root.actionProcess.running) return false
+    root.probeDeadline.stop()
+    root.retryTimer.stop()
+    root.lastRequestMs = Date.now()
+    root.requestMs = root.lastRequestMs
+    root.suspectPid = ""
+    root.suspectSinceMs = 0
+    root.acted = false
+    root.runAction("restart", "config-changed")
+    return true
+  }
+
+  function onRemoteConfigLoaded(text) {
+    var parsed = {}
+    if (text) {
+      try {
+        var obj = JSON.parse(text)
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) parsed = obj
+      } catch (e) { parsed = {} }
+    }
+    root.remoteConfigObj = parsed
+    root.remoteUrl = typeof parsed.url === "string" ? parsed.url.trim() : ""
+    root.remoteProfile = typeof parsed.profile === "string" ? parsed.profile.trim() : ""
+    root.remoteLoaded = true
+    if (root.remoteQueued) root.pumpRemoteSave()
+  }
+
+  function pumpRemoteSave() {
+    if (!root.remoteLoaded || root.remoteSaveInFlight || !root.remoteQueued) return false
+    var next = root.remoteQueued
+    root.remoteQueued = null
+    if (next.url === root.remoteUrl && next.profile === root.remoteProfile) {
+      return false
+    }
+    var merged = Object.assign({}, root.remoteConfigObj || {}, {
+      url: next.url,
+      profile: next.profile,
+    })
+    root.remoteSaveInFlight = true
+    root.remotePendingObj = merged
+    root.remotePendingUrl = next.url
+    root.remotePendingProfile = next.profile
+    root.remoteConfigFile.setText(JSON.stringify(merged))
+    return true
+  }
+
+  function saveRemoteConfig(rawUrl, rawProfile) {
+    var url = String(rawUrl || "").trim()
+    var profile = String(rawProfile || "").trim().toLowerCase()
+    if (root.remoteSaveInFlight || !root.remoteLoaded) {
+      if (root.remoteQueued) {
+        if (root.remoteQueued.url === url && root.remoteQueued.profile === profile) return false
+      } else if (root.remoteSaveInFlight && url === root.remotePendingUrl && profile === root.remotePendingProfile) {
+        return false
+      }
+      root.remoteQueued = { url: url, profile: profile }
+      return true
+    }
+    if (url === root.remoteUrl && profile === root.remoteProfile) {
+      if (root.remoteRestartPending) root.flushRemoteRestart()
+      return false
+    }
+    root.remoteQueued = { url: url, profile: profile }
+    return root.pumpRemoteSave()
+  }
+
+  function onRemoteConfigSaved() {
+    root.remoteSaveInFlight = false
+    if (root.remotePendingObj) {
+      root.remoteConfigObj = root.remotePendingObj
+      root.remoteUrl = root.remotePendingUrl
+      root.remoteProfile = root.remotePendingProfile
+      root.remoteLoaded = true
+      root.remotePendingObj = null
+    }
+    if (root.remoteQueued && root.pumpRemoteSave()) return
+    root.remoteRestartPending = true
+    root.flushRemoteRestart()
+  }
+
+  function onRemoteConfigSaveFailed(error) {
+    root.remoteSaveInFlight = false
+    root.remotePendingObj = null
+    root.remoteQueued = null
+    console.warn("line", "remote.json save failed", error)
+    root.remoteSaveFailed(String(error || "save failed"))
+  }
+
+  function flushRemoteRestart() {
+    if (!root.remoteRestartPending) return false
+    if (root.restart()) {
+      root.remoteRestartPending = false
+      root.remoteSwitching()
+      return true
+    }
+    return false
   }
 
   function beginProbe() {
@@ -188,6 +315,10 @@ QtObject {
     root.processDeadline.stop()
     root.retryTimer.stop()
     root.phase = "idle"
+    if (root.remoteRestartPending) {
+      root.flushRemoteRestart()
+      return
+    }
     root.finished(healthy)
   }
 }
