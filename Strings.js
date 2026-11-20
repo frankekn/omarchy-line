@@ -37,6 +37,21 @@ var STRINGS = {
   "daemon.startBtn":       { zh: "啟動 daemon", en: "start daemon" },
   "acc.daemonStart":       { zh: "啟動 LINE daemon", en: "start the LINE daemon" },
 
+  // 遠端 Host 代理設定
+  "remote.btn":            { zh: "遠端", en: "Remote" },
+  "remote.btnOn":          { zh: "遠端 ●", en: "Remote ●" },
+  "remote.placeholder":    { zh: "遠端主機連結，例如 http://100.x.y.z:3440",
+                             en: "Remote host URL, e.g. http://100.x.y.z:3440" },
+  "remote.apply":          { zh: "連線", en: "Connect" },
+  "remote.local":          { zh: "本機", en: "Local" },
+  "remote.invalid":        { zh: "請輸入 http:// 或 https:// 遠端主機網址",
+                             en: "Enter an http:// or https:// remote host URL" },
+  "remote.switching":      { zh: "正在切換連線模式…", en: "Switching daemon mode…" },
+  "remote.saveFailed":     { zh: "無法儲存遠端主機設定", en: "Failed to save remote host config" },
+  "remote.loginHint":      { zh: "或直接貼上遠端主機（Tailscale）連結，免本機登入：",
+                             en: "Or paste your remote host (Tailscale) URL to connect without logging in locally:" },
+  "acc.remote":            { zh: "設定遠端主機連結", en: "Configure remote host URL" },
+
   // 清單摘要 / 搜尋
   "summary.unread":     { zh: "%1 個聊天共 %2 則未讀", en: "%1 chats, %2 unread" },
   "summary.quiet":      { zh: "%1 個聊天，沒有待處理", en: "%1 chats, nothing waiting" },

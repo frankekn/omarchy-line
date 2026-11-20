@@ -75,12 +75,61 @@ function isChatMid(id: string): boolean {
   return /^[ucr][0-9a-f]{32}$/.test(id);
 }
 
+export const REMOTE_CONFIG_FILE = "remote.json";
+
+export interface RemoteConfig {
+  url: string;
+  key: string;
+  profile: string;
+}
+
+/**
+ * Read optional `<stateDir>/remote.json` written by the QML panel UI.
+ * Returns null when absent, empty, or invalid so local daemon startup never
+ * crash-loops on a malformed edit.
+ */
+export async function readRemoteConfig(
+  stateDir: string,
+  log: (line: string) => void = (line) => console.error(line),
+): Promise<RemoteConfig | null> {
+  const path = `${stateDir}/${REMOTE_CONFIG_FILE}`;
+  let text: string;
+  try {
+    text = await Deno.readTextFile(path);
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return null;
+    log(`[proxy] failed to read ${REMOTE_CONFIG_FILE}: ${errorLine(e)}`);
+    return null;
+  }
+  let parsed: Json | null = null;
+  try {
+    parsed = asObject(JSON.parse(text));
+  } catch (e) {
+    log(`[proxy] ignoring invalid ${REMOTE_CONFIG_FILE}: ${errorLine(e)}`);
+    return null;
+  }
+  const url = typeof parsed?.url === "string" ? parsed.url.trim() : "";
+  if (!url) return null;
+  const key = typeof parsed?.key === "string" ? parsed.key.trim() : "";
+  const rawProfile = typeof parsed?.profile === "string"
+    ? parsed.profile.trim().toLowerCase()
+    : "";
+  try {
+    const target = parseRemoteTarget(url, rawProfile || DEFAULT_PROFILE);
+    return { url, key, profile: target.profile };
+  } catch (e) {
+    log(`[proxy] ignoring unusable remote.json url: ${errorLine(e)}`);
+    return null;
+  }
+}
+
 /** Validate and normalize the remote gateway base URL. */
 export function parseRemoteTarget(
   remoteUrl: string,
   profile = DEFAULT_PROFILE,
 ): {
   origin: string;
+  profile: string;
   wsUrl: string;
   fileUrl: string;
   uploadUrl: string;
@@ -99,11 +148,18 @@ export function parseRemoteTarget(
   if (!parsed.host) {
     throw new Error("ENIL_REMOTE_URL must include a host");
   }
-  const cleanProfile = parseProfileName(profile);
+  const explicit = parseProfileName(profile);
+  const queryProfile = parsed.searchParams.get("profile")?.trim().toLowerCase();
+  const cleanProfile = explicit !== DEFAULT_PROFILE
+    ? explicit
+    : (queryProfile && PROFILE_NAME_RE.test(queryProfile)
+      ? queryProfile
+      : DEFAULT_PROFILE);
   const prefix = cleanProfile === DEFAULT_PROFILE ? "" : `/p/${cleanProfile}`;
   const wsProto = parsed.protocol === "https:" ? "wss:" : "ws:";
   return {
     origin: parsed.origin,
+    profile: cleanProfile,
     wsUrl: `${wsProto}//${parsed.host}${prefix}/api/ws`,
     fileUrl: `${parsed.origin}${prefix}/api/file`,
     uploadUrl: `${parsed.origin}${prefix}/api/upload`,
@@ -535,8 +591,8 @@ export async function startRemoteProxy(
   opts: RemoteProxyOptions,
 ): Promise<RemoteProxyHandle> {
   const log = opts.log ?? ((line: string) => console.log(line));
-  const profile = parseProfileName(opts.profile);
-  const target = parseRemoteTarget(opts.remoteUrl, profile);
+  const target = parseRemoteTarget(opts.remoteUrl, opts.profile);
+  const profile = target.profile;
   const stateDir = opts.stateDir;
   const sockPath = opts.sockPath ?? `${stateDir}/sock`;
   const statePath = opts.statePath ?? `${stateDir}/state.json`;

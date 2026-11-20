@@ -3,6 +3,7 @@ import { TextLineStream } from "@std/streams/text-line-stream";
 import {
   makeStateDecoder,
   parseRemoteTarget,
+  readRemoteConfig,
   startRemoteProxy,
 } from "./proxy.ts";
 import { createWeb } from "./web/server.ts";
@@ -66,6 +67,7 @@ async function unixRpc(
 Deno.test("parseRemoteTarget builds default and profile gateway endpoints", () => {
   assertEquals(parseRemoteTarget("http://100.64.0.1:3440/"), {
     origin: "http://100.64.0.1:3440",
+    profile: "default",
     wsUrl: "ws://100.64.0.1:3440/api/ws",
     fileUrl: "http://100.64.0.1:3440/api/file",
     uploadUrl: "http://100.64.0.1:3440/api/upload",
@@ -74,14 +76,55 @@ Deno.test("parseRemoteTarget builds default and profile gateway endpoints", () =
   });
   assertEquals(parseRemoteTarget("https://mac.tail.ts.net", "work"), {
     origin: "https://mac.tail.ts.net",
+    profile: "work",
     wsUrl: "wss://mac.tail.ts.net/p/work/api/ws",
     fileUrl: "https://mac.tail.ts.net/p/work/api/file",
     uploadUrl: "https://mac.tail.ts.net/p/work/api/upload",
     signinUrl: "https://mac.tail.ts.net/api/signin",
     profilesUrl: "https://mac.tail.ts.net/api/profiles",
   });
+  // Pasted Web UI URL with ?profile=<name> selects that profile automatically.
+  assertEquals(
+    parseRemoteTarget("http://100.64.0.1:3440/?profile=stella"),
+    {
+      origin: "http://100.64.0.1:3440",
+      profile: "stella",
+      wsUrl: "ws://100.64.0.1:3440/p/stella/api/ws",
+      fileUrl: "http://100.64.0.1:3440/p/stella/api/file",
+      uploadUrl: "http://100.64.0.1:3440/p/stella/api/upload",
+      signinUrl: "http://100.64.0.1:3440/api/signin",
+      profilesUrl: "http://100.64.0.1:3440/api/profiles",
+    },
+  );
   assertThrows(() => parseRemoteTarget("ftp://example.com"));
   assertThrows(() => parseRemoteTarget("not-a-url"));
+});
+
+Deno.test("readRemoteConfig reads remote.json safely and ignores missing/blank/invalid", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-remote-cfg-" });
+  try {
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(`${dir}/remote.json`, JSON.stringify({ url: "" }));
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(`${dir}/remote.json`, "not json");
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(
+      `${dir}/remote.json`,
+      JSON.stringify({ url: "ftp://bad" }),
+    );
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(
+      `${dir}/remote.json`,
+      JSON.stringify({ url: "http://100.113.231.96:3440/?profile=stella" }),
+    );
+    assertEquals(await readRemoteConfig(dir, () => {}), {
+      url: "http://100.113.231.96:3440/?profile=stella",
+      key: "",
+      profile: "stella",
+    });
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
 });
 
 Deno.test("makeStateDecoder applies state-delta patches and requests resync on gap", () => {

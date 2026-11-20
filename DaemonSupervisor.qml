@@ -97,6 +97,19 @@ QtObject {
     return true
   }
 
+  function restart() {
+    if (root.statusProcess.running || root.actionProcess.running) return false
+    root.probeDeadline.stop()
+    root.retryTimer.stop()
+    root.lastRequestMs = Date.now()
+    root.requestMs = root.lastRequestMs
+    root.suspectPid = ""
+    root.suspectSinceMs = 0
+    root.acted = false
+    root.runAction("restart", "config-changed")
+    return true
+  }
+
   function beginProbe() {
     root.phase = "probe"
     root.probeDeadline.restart()

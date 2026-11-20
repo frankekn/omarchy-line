@@ -30,7 +30,9 @@
       "windowWidth": 1040,
       "windowHeight": 720,
       "scrollSpeed": 100,
-      "historyPage": 60
+      "historyPage": 60,
+      "remoteUrl": "",
+      "remoteProfile": ""
     },
     "schema": [
       {
@@ -102,6 +104,20 @@
         "max": 200,
         "defaultValue": 60,
         "description": "How many messages are fetched when a chat opens and each time the conversation pages back. The button in the panel steps through 30, 60, 100 and 150. A bigger page means fewer round trips while reading back, at the cost of a slower first paint."
+      },
+      {
+        "key": "remoteUrl",
+        "type": "string",
+        "label": "Remote host URL",
+        "defaultValue": "",
+        "description": "Optional Tailscale URL of a remote enil host daemon (for example http://100.64.0.1:3440 or http://100.64.0.1:3440/?profile=stella). Leave blank to run LINE locally."
+      },
+      {
+        "key": "remoteProfile",
+        "type": "string",
+        "label": "Remote profile",
+        "defaultValue": "",
+        "description": "Optional profile name on the remote host (leave blank for default, or pass ?profile=<name> in Remote host URL)."
       }
     ]
   }

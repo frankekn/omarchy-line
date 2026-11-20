@@ -30,7 +30,7 @@ import {
   STORAGE_PATH,
   WATCHDOG_MS,
 } from "./modules/env.ts";
-import { runRemoteProxy } from "./proxy.ts";
+import { readRemoteConfig, runRemoteProxy } from "./proxy.ts";
 import {
   DEFAULT_PROFILE,
   defaultProfileSpawner,
@@ -92,12 +92,17 @@ async function main() {
     );
     Deno.exit(1);
   }
-  const remoteUrl = Deno.env.get("ENIL_REMOTE_URL")?.trim() ?? "";
+  const envRemoteUrl = Deno.env.get("ENIL_REMOTE_URL")?.trim() ?? "";
+  const envRemoteKey = Deno.env.get("ENIL_REMOTE_KEY")?.trim() ?? "";
+  const fileRemote = !envRemoteUrl && PROFILE === DEFAULT_PROFILE
+    ? await readRemoteConfig(STATE_DIR)
+    : null;
+  const remoteUrl = envRemoteUrl || fileRemote?.url || "";
   if (remoteUrl) {
     await runRemoteProxy({
       remoteUrl,
-      remoteKey: Deno.env.get("ENIL_REMOTE_KEY")?.trim() ?? "",
-      profile: PROFILE,
+      remoteKey: envRemoteKey || (fileRemote?.key ?? ""),
+      profile: envRemoteUrl ? PROFILE : (fileRemote?.profile || PROFILE),
       stateDir: STATE_DIR,
       sockPath: SOCK_PATH,
       statePath: STATE_PATH,

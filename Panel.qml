@@ -273,6 +273,23 @@ Panel {
 
   readonly property int historyPage: clampHistory(setting("historyPage", 60))
 
+  // 遠端 Host Daemon 網址（Tailscale 位址，例如 http://100.x.y.z:3440）。
+  // 留空代表在本機跑 LINE daemon；填了網址則同步寫入 remote.json 並重啟
+  // enil.service 切換成純代理模式，不需設定任何環境變數。
+  readonly property string remoteUrlSetting: String(setting("remoteUrl", "") || "").trim()
+  readonly property string remoteProfileSetting: String(setting("remoteProfile", "") || "").trim()
+  property bool remoteEditorOpen: false
+  property bool remoteConfigLoaded: false
+  property string remoteConfigDiskUrl: ""
+  property string remoteConfigDiskProfile: ""
+  property string remotePendingUrl: ""
+  property string remotePendingProfile: ""
+  property bool remoteSaveInFlight: false
+  property bool remoteRestartPending: false
+
+  onRemoteUrlSettingChanged: root.syncRemoteConfig()
+  onRemoteProfileSettingChanged: root.syncRemoteConfig()
+
   // 介面語言。setting 存的是 manifest 的 enum 字（"System" / "繁體中文" /
   // "English"），normalizeLang 換成 "zh"/"en"。所有可見字串都經過 tr() ——
   // 綁定裡用 tr(key) 代表切語言會重估（uiLang 是 property，變了就重算）。
@@ -559,6 +576,95 @@ Panel {
     onFileChanged: reload()
     onLoaded: root.parseEventsText(text())
     onLoadFailed: root.finishEventsSync()
+  }
+
+  FileView {
+    id: remoteConfigFile
+    path: root.stateDir + "/remote.json"
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      try {
+        var parsed = JSON.parse(text())
+        root.remoteConfigDiskUrl = parsed && typeof parsed.url === "string" ? parsed.url.trim() : ""
+        root.remoteConfigDiskProfile = parsed && typeof parsed.profile === "string" ? parsed.profile.trim() : ""
+      } catch (e) {
+        root.remoteConfigDiskUrl = ""
+        root.remoteConfigDiskProfile = ""
+      }
+      root.remoteConfigLoaded = true
+      root.syncRemoteConfig()
+    }
+    onLoadFailed: {
+      root.remoteConfigDiskUrl = ""
+      root.remoteConfigDiskProfile = ""
+      root.remoteConfigLoaded = true
+      root.syncRemoteConfig()
+    }
+    onSaved: {
+      root.remoteSaveInFlight = false
+      root.remoteConfigDiskUrl = root.remotePendingUrl
+      root.remoteConfigDiskProfile = root.remotePendingProfile
+      root.flushRemoteRestart()
+      root.syncRemoteConfig()
+    }
+    onSaveFailed: function(error) {
+      root.remoteSaveInFlight = false
+      root.remoteRestartPending = false
+      console.warn("line", "remote.json save failed", error)
+      root.notice = tr("remote.saveFailed")
+    }
+  }
+
+  function validRemoteUrl(raw) {
+    var s = String(raw || "").trim()
+    return s === "" || /^https?:\/\/[^/\s]+/i.test(s)
+  }
+
+  function flushRemoteRestart() {
+    if (!root.remoteRestartPending) return
+    if (DaemonSupervisor.restart()) {
+      root.remoteRestartPending = false
+      root.notice = tr("remote.switching")
+    }
+  }
+
+  function writeRemoteConfigFile(url, profile) {
+    if (root.remoteSaveInFlight) return
+    root.remoteSaveInFlight = true
+    root.remotePendingUrl = url
+    root.remotePendingProfile = profile
+    root.remoteRestartPending = true
+    remoteConfigFile.setText(JSON.stringify({ url: url, profile: profile }))
+  }
+
+  function syncRemoteConfig() {
+    if (!root.remoteConfigLoaded || root.remoteSaveInFlight) return
+    var url = root.remoteUrlSetting
+    var profile = root.remoteProfileSetting
+    if (!root.validRemoteUrl(url)) return
+    if (url === root.remoteConfigDiskUrl && profile === root.remoteConfigDiskProfile) return
+    root.writeRemoteConfigFile(url, profile)
+  }
+
+  function applyRemoteHost(rawUrl, rawProfile) {
+    var url = String(rawUrl || "").trim()
+    var profile = rawProfile === undefined ? root.remoteProfileSetting : String(rawProfile || "").trim()
+    if (!root.validRemoteUrl(url)) {
+      root.notice = tr("remote.invalid")
+      return false
+    }
+    root.notice = ""
+    if (url !== root.remoteUrlSetting) root.writeSetting("remoteUrl", url)
+    if (profile !== root.remoteProfileSetting) root.writeSetting("remoteProfile", profile)
+    if (url !== root.remoteConfigDiskUrl || profile !== root.remoteConfigDiskProfile) {
+      root.remoteConfigLoaded = true
+      root.writeRemoteConfigFile(url, profile)
+    } else if (root.remoteRestartPending) {
+      root.flushRemoteRestart()
+    }
+    root.remoteEditorOpen = false
+    return true
   }
 
   // Pushes that land while a catch-up read is in flight must not jump the
@@ -3196,7 +3302,11 @@ Panel {
   Connections {
     target: DaemonSupervisor
     function onFinished(healthy) {
-      if (root.notice === root.tr("daemon.starting"))
+      if (root.remoteRestartPending) {
+        Qt.callLater(root.flushRemoteRestart)
+        return
+      }
+      if (root.notice === root.tr("daemon.starting") || root.notice === root.tr("remote.switching"))
         root.notice = healthy ? "" : root.tr("daemon.notRunning")
     }
   }
@@ -5324,6 +5434,67 @@ Panel {
           font.pixelSize: root.fontBody
           wrapMode: Text.Wrap
         }
+
+        // 未登入本機時也可以直接填入遠端 Tailscale Host 連結，改以純代理連遠端 daemon。
+        Column {
+          width: parent.width
+          spacing: Style.space(6)
+          visible: root.loginStatus !== "qr" && root.loginStatus !== "pin"
+
+          Text {
+            width: parent.width
+            text: tr("remote.loginHint")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            wrapMode: Text.Wrap
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            TextField {
+              id: loginRemoteField
+              width: Math.max(Style.space(120), parent.width - loginRemoteBtn.width - Style.space(6))
+              text: root.remoteUrlSetting
+              placeholderText: tr("remote.placeholder")
+              foreground: root.foreground
+              accent: Color.accent
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBody
+              onAccepted: root.applyRemoteHost(text)
+              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+            }
+
+            Rectangle {
+              id: loginRemoteBtn
+              width: Math.max(Style.space(56), loginRemoteBtnLabel.implicitWidth + Style.space(16))
+              height: loginRemoteField.height
+              radius: Style.space(6)
+              color: loginRemoteHover.containsMouse
+                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.28)
+                : Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
+
+              Text {
+                id: loginRemoteBtnLabel
+                anchors.centerIn: parent
+                text: tr("remote.apply")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: root.fontBody
+              }
+
+              MouseArea {
+                id: loginRemoteHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.applyRemoteHost(loginRemoteField.text)
+              }
+            }
+          }
+        }
       }
 
       // ------------------------------------------------------- chat list
@@ -5618,6 +5789,45 @@ Panel {
             }
           }
 
+          Text {
+            id: remoteLabel
+            text: root.remoteUrlSetting ? tr("remote.btnOn") : tr("remote.btn")
+            color: (remoteHover.containsMouse || remoteLabel.activeFocus || root.remoteEditorOpen)
+              ? Color.accent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            activeFocusOnTab: true
+
+            Accessible.role: Accessible.Button
+            Accessible.name: tr("acc.remote")
+            Accessible.onPressAction: {
+              root.remoteEditorOpen = !root.remoteEditorOpen
+              if (root.remoteEditorOpen) {
+                remoteUrlField.text = root.remoteUrlSetting
+                remoteUrlField.forceActiveFocus()
+              }
+            }
+            Keys.onReturnPressed: Accessible.onPressAction()
+            Keys.onEnterPressed: Accessible.onPressAction()
+            Keys.onSpacePressed: Accessible.onPressAction()
+            Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+
+            MouseArea {
+              id: remoteHover
+              anchors.fill: parent
+              anchors.margins: -Style.space(4)
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.remoteEditorOpen = !root.remoteEditorOpen
+                if (root.remoteEditorOpen) {
+                  remoteUrlField.text = root.remoteUrlSetting
+                  remoteUrlField.forceActiveFocus()
+                }
+              }
+            }
+          }
+
           // 登出後 daemon 會把狀態切回 idle，登入欄自己會出現，這裡不用做別的。
           // 登入那顆是固定寬的 Rectangle 按鈕，塞不進這排小字連結，所以維持 Text，
           // 另外補上 Enter／空白鍵與 Accessible —— 只有 MouseArea 的話鍵盤和輔助
@@ -5701,7 +5911,8 @@ Panel {
           + (listPane.stackedTools ? scaleRow.height + Style.space(10) : 0)
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        anchors.bottom: root.remoteEditorOpen ? remoteBar.top : parent.bottom
+        anchors.bottomMargin: root.remoteEditorOpen ? Style.space(8) : 0
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         spacing: Style.space(8)
@@ -5793,6 +6004,92 @@ Panel {
               }
             }
       }
+
+        Row {
+          id: remoteBar
+          visible: root.remoteEditorOpen
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: root.remoteEditorOpen ? remoteUrlField.height : 0
+          spacing: Style.space(6)
+
+          TextField {
+            id: remoteUrlField
+            width: Math.max(
+              Style.space(100),
+              parent.width - remoteApplyBtn.width - (remoteLocalBtn.visible ? remoteLocalBtn.width + Style.space(6) : 0) - Style.space(6)
+            )
+            text: root.remoteUrlSetting
+            placeholderText: tr("remote.placeholder")
+            foreground: root.foreground
+            accent: Color.accent
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            onAccepted: root.applyRemoteHost(text)
+            Keys.onEscapePressed: {
+              root.remoteEditorOpen = false
+              keyCatcher.forceActiveFocus()
+            }
+          }
+
+          Rectangle {
+            id: remoteApplyBtn
+            width: Math.max(Style.space(48), remoteApplyText.implicitWidth + Style.space(14))
+            height: remoteUrlField.height
+            radius: Style.space(6)
+            color: remoteApplyHover.containsMouse
+              ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.28)
+              : Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
+
+            Text {
+              id: remoteApplyText
+              anchors.centerIn: parent
+              text: tr("remote.apply")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBody
+            }
+
+            MouseArea {
+              id: remoteApplyHover
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.applyRemoteHost(remoteUrlField.text)
+            }
+          }
+
+          Rectangle {
+            id: remoteLocalBtn
+            visible: root.remoteUrlSetting !== ""
+            width: Math.max(Style.space(48), remoteLocalText.implicitWidth + Style.space(14))
+            height: remoteUrlField.height
+            radius: Style.space(6)
+            color: remoteLocalHover.containsMouse
+              ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.22)
+              : "transparent"
+            border.width: 1
+            border.color: root.dim
+
+            Text {
+              id: remoteLocalText
+              anchors.centerIn: parent
+              text: tr("remote.local")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBody
+            }
+
+            MouseArea {
+              id: remoteLocalHover
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.applyRemoteHost("", "")
+            }
+          }
+        }
 
       }
 
