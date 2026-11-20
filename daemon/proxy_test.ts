@@ -4,6 +4,7 @@ import {
   makeStateDecoder,
   parseRemoteTarget,
   readRemoteConfig,
+  resolveRemoteStartup,
   startRemoteProxy,
 } from "./proxy.ts";
 import { createWeb } from "./web/server.ts";
@@ -96,11 +97,12 @@ Deno.test("parseRemoteTarget builds default and profile gateway endpoints", () =
       profilesUrl: "http://100.64.0.1:3440/api/profiles",
     },
   );
+  assertThrows(() => parseRemoteTarget("http://100.64.0.1:3440/?profile=BAD!"));
   assertThrows(() => parseRemoteTarget("ftp://example.com"));
   assertThrows(() => parseRemoteTarget("not-a-url"));
 });
 
-Deno.test("readRemoteConfig reads remote.json safely and ignores missing/blank/invalid", async () => {
+Deno.test("readRemoteConfig and resolveRemoteStartup enforce precedence and profile scope", async () => {
   const dir = await Deno.makeTempDir({ prefix: "enil-remote-cfg-" });
   try {
     assertEquals(await readRemoteConfig(dir, () => {}), null);
@@ -115,13 +117,65 @@ Deno.test("readRemoteConfig reads remote.json safely and ignores missing/blank/i
     assertEquals(await readRemoteConfig(dir, () => {}), null);
     await Deno.writeTextFile(
       `${dir}/remote.json`,
-      JSON.stringify({ url: "http://100.113.231.96:3440/?profile=stella" }),
+      JSON.stringify({ url: "http://100.64.0.1:3440/?profile=BAD!" }),
+    );
+    assertEquals(await readRemoteConfig(dir, () => {}), null);
+    await Deno.writeTextFile(
+      `${dir}/remote.json`,
+      JSON.stringify({
+        url: "http://100.113.231.96:3440/?profile=stella",
+        key: "file-key-12345678",
+      }),
     );
     assertEquals(await readRemoteConfig(dir, () => {}), {
       url: "http://100.113.231.96:3440/?profile=stella",
-      key: "",
+      key: "file-key-12345678",
       profile: "stella",
     });
+
+    // Non-default child profile never reads remote.json.
+    assertEquals(
+      await resolveRemoteStartup({
+        envUrl: "",
+        envKey: "",
+        profile: "stella",
+        stateDir: dir,
+        log: () => {},
+      }),
+      null,
+    );
+
+    // ENIL_REMOTE_KEY env overrides file key while using remote.json URL.
+    assertEquals(
+      await resolveRemoteStartup({
+        envUrl: "",
+        envKey: "env-key-12345678",
+        profile: "default",
+        stateDir: dir,
+        log: () => {},
+      }),
+      {
+        url: "http://100.113.231.96:3440/?profile=stella",
+        key: "env-key-12345678",
+        profile: "stella",
+      },
+    );
+
+    // ENIL_REMOTE_URL env takes precedence over remote.json.
+    assertEquals(
+      await resolveRemoteStartup({
+        envUrl: "http://100.1.2.3:3440",
+        envKey: "env-only-key-1234",
+        profile: "default",
+        stateDir: dir,
+        log: () => {},
+      }),
+      {
+        url: "http://100.1.2.3:3440",
+        key: "env-only-key-1234",
+        profile: "default",
+      },
+    );
   } finally {
     await Deno.remove(dir, { recursive: true }).catch(() => {});
   }

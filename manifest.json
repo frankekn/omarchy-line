@@ -117,7 +117,7 @@
         "type": "string",
         "label": "Remote profile",
         "defaultValue": "",
-        "description": "Optional profile name on the remote host (leave blank for default, or pass ?profile=<name> in Remote host URL)."
+        "description": "Optional non-default profile name on the remote host. Overrides ?profile=<name> in Remote host URL; leave blank (or \"default\") to use ?profile= from Remote host URL or default."
       }
     ]
   }

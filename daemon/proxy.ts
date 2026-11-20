@@ -123,6 +123,29 @@ export async function readRemoteConfig(
   }
 }
 
+export async function resolveRemoteStartup(opts: {
+  envUrl: string;
+  envKey: string;
+  profile: string;
+  stateDir: string;
+  log?: (line: string) => void;
+}): Promise<RemoteConfig | null> {
+  const envUrl = opts.envUrl.trim();
+  const envKey = opts.envKey.trim();
+  if (envUrl) {
+    const target = parseRemoteTarget(envUrl, opts.profile);
+    return { url: envUrl, key: envKey, profile: target.profile };
+  }
+  if (opts.profile !== DEFAULT_PROFILE) return null;
+  const fileRemote = await readRemoteConfig(opts.stateDir, opts.log);
+  if (!fileRemote) return null;
+  return {
+    url: fileRemote.url,
+    key: envKey || fileRemote.key,
+    profile: fileRemote.profile || opts.profile,
+  };
+}
+
 /** Validate and normalize the remote gateway base URL. */
 export function parseRemoteTarget(
   remoteUrl: string,
@@ -149,12 +172,18 @@ export function parseRemoteTarget(
     throw new Error("ENIL_REMOTE_URL must include a host");
   }
   const explicit = parseProfileName(profile);
-  const queryProfile = parsed.searchParams.get("profile")?.trim().toLowerCase();
+  const rawQueryProfile = parsed.searchParams.get("profile");
+  let queryProfile: string | null = null;
+  if (rawQueryProfile !== null && rawQueryProfile.trim() !== "") {
+    const cleaned = rawQueryProfile.trim().toLowerCase();
+    if (!PROFILE_NAME_RE.test(cleaned)) {
+      throw new Error(`Invalid profile in ENIL_REMOTE_URL: ${rawQueryProfile}`);
+    }
+    queryProfile = cleaned;
+  }
   const cleanProfile = explicit !== DEFAULT_PROFILE
     ? explicit
-    : (queryProfile && PROFILE_NAME_RE.test(queryProfile)
-      ? queryProfile
-      : DEFAULT_PROFILE);
+    : (queryProfile ?? DEFAULT_PROFILE);
   const prefix = cleanProfile === DEFAULT_PROFILE ? "" : `/p/${cleanProfile}`;
   const wsProto = parsed.protocol === "https:" ? "wss:" : "ws:";
   return {

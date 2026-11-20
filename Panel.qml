@@ -274,21 +274,25 @@ Panel {
   readonly property int historyPage: clampHistory(setting("historyPage", 60))
 
   // 遠端 Host Daemon 網址（Tailscale 位址，例如 http://100.x.y.z:3440）。
-  // 留空代表在本機跑 LINE daemon；填了網址則同步寫入 remote.json 並重啟
-  // enil.service 切換成純代理模式，不需設定任何環境變數。
+  // remote.json 由 DaemonSupervisor singleton 單一擁有：啟動時絕不以預設空值
+  // 覆寫手寫的 remote.json，只在設定實際變更或使用者按下連線/本機時才寫入並重啟。
   readonly property string remoteUrlSetting: String(setting("remoteUrl", "") || "").trim()
-  readonly property string remoteProfileSetting: String(setting("remoteProfile", "") || "").trim()
+  readonly property string remoteProfileSetting: String(setting("remoteProfile", "") || "").trim().toLowerCase()
+  readonly property string activeRemoteUrl: DaemonSupervisor.remoteLoaded
+    ? DaemonSupervisor.remoteUrl : root.remoteUrlSetting
   property bool remoteEditorOpen: false
-  property bool remoteConfigLoaded: false
-  property string remoteConfigDiskUrl: ""
-  property string remoteConfigDiskProfile: ""
-  property string remotePendingUrl: ""
-  property string remotePendingProfile: ""
-  property bool remoteSaveInFlight: false
-  property bool remoteRestartPending: false
+  property bool remoteSettingsReady: false
+  property string lastRemoteUrlSetting: ""
+  property string lastRemoteProfileSetting: ""
 
-  onRemoteUrlSettingChanged: root.syncRemoteConfig()
-  onRemoteProfileSettingChanged: root.syncRemoteConfig()
+  Component.onCompleted: {
+    root.lastRemoteUrlSetting = root.remoteUrlSetting
+    root.lastRemoteProfileSetting = root.remoteProfileSetting
+    root.remoteSettingsReady = true
+  }
+
+  onRemoteUrlSettingChanged: root.onRemoteSettingEdited()
+  onRemoteProfileSettingChanged: root.onRemoteSettingEdited()
 
   // 介面語言。setting 存的是 manifest 的 enum 字（"System" / "繁體中文" /
   // "English"），normalizeLang 換成 "zh"/"en"。所有可見字串都經過 tr() ——
@@ -578,93 +582,69 @@ Panel {
     onLoadFailed: root.finishEventsSync()
   }
 
-  FileView {
-    id: remoteConfigFile
-    path: root.stateDir + "/remote.json"
-    atomicWrites: true
-    printErrors: false
-    onLoaded: {
-      try {
-        var parsed = JSON.parse(text())
-        root.remoteConfigDiskUrl = parsed && typeof parsed.url === "string" ? parsed.url.trim() : ""
-        root.remoteConfigDiskProfile = parsed && typeof parsed.profile === "string" ? parsed.profile.trim() : ""
-      } catch (e) {
-        root.remoteConfigDiskUrl = ""
-        root.remoteConfigDiskProfile = ""
-      }
-      root.remoteConfigLoaded = true
-      root.syncRemoteConfig()
-    }
-    onLoadFailed: {
-      root.remoteConfigDiskUrl = ""
-      root.remoteConfigDiskProfile = ""
-      root.remoteConfigLoaded = true
-      root.syncRemoteConfig()
-    }
-    onSaved: {
-      root.remoteSaveInFlight = false
-      root.remoteConfigDiskUrl = root.remotePendingUrl
-      root.remoteConfigDiskProfile = root.remotePendingProfile
-      root.flushRemoteRestart()
-      root.syncRemoteConfig()
-    }
-    onSaveFailed: function(error) {
-      root.remoteSaveInFlight = false
-      root.remoteRestartPending = false
-      console.warn("line", "remote.json save failed", error)
-      root.notice = tr("remote.saveFailed")
-    }
+  function validRemoteProfile(raw) {
+    var s = String(raw || "").trim().toLowerCase()
+    return s === "" || /^[a-z0-9][a-z0-9_-]{0,31}$/.test(s)
   }
 
   function validRemoteUrl(raw) {
     var s = String(raw || "").trim()
-    return s === "" || /^https?:\/\/[^/\s]+/i.test(s)
-  }
-
-  function flushRemoteRestart() {
-    if (!root.remoteRestartPending) return
-    if (DaemonSupervisor.restart()) {
-      root.remoteRestartPending = false
-      root.notice = tr("remote.switching")
+    if (s === "") return true
+    if (!/^https?:\/\/[^/\s]+/i.test(s)) return false
+    var q = s.indexOf("?")
+    if (q < 0) return true
+    var tail = s.slice(q + 1).split("#")[0]
+    var parts = tail.split("&")
+    for (var i = 0; i < parts.length; i++) {
+      var eq = parts[i].indexOf("=")
+      if (eq < 0) continue
+      if (parts[i].slice(0, eq) !== "profile") continue
+      var val = ""
+      try { val = decodeURIComponent(parts[i].slice(eq + 1)) } catch (e) { return false }
+      if (!root.validRemoteProfile(val)) return false
     }
+    return true
   }
 
-  function writeRemoteConfigFile(url, profile) {
-    if (root.remoteSaveInFlight) return
-    root.remoteSaveInFlight = true
-    root.remotePendingUrl = url
-    root.remotePendingProfile = profile
-    root.remoteRestartPending = true
-    remoteConfigFile.setText(JSON.stringify({ url: url, profile: profile }))
-  }
-
-  function syncRemoteConfig() {
-    if (!root.remoteConfigLoaded || root.remoteSaveInFlight) return
+  function onRemoteSettingEdited() {
+    if (!root.remoteSettingsReady) return
     var url = root.remoteUrlSetting
     var profile = root.remoteProfileSetting
-    if (!root.validRemoteUrl(url)) return
-    if (url === root.remoteConfigDiskUrl && profile === root.remoteConfigDiskProfile) return
-    root.writeRemoteConfigFile(url, profile)
+    if (url === root.lastRemoteUrlSetting && profile === root.lastRemoteProfileSetting) return
+    root.lastRemoteUrlSetting = url
+    root.lastRemoteProfileSetting = profile
+    if (!root.validRemoteUrl(url) || !root.validRemoteProfile(profile)) {
+      root.notice = tr("remote.invalid")
+      return
+    }
+    DaemonSupervisor.saveRemoteConfig(url, profile)
   }
 
   function applyRemoteHost(rawUrl, rawProfile) {
     var url = String(rawUrl || "").trim()
-    var profile = rawProfile === undefined ? root.remoteProfileSetting : String(rawProfile || "").trim()
-    if (!root.validRemoteUrl(url)) {
+    var profile = rawProfile === undefined
+      ? (DaemonSupervisor.remoteLoaded ? DaemonSupervisor.remoteProfile : root.remoteProfileSetting)
+      : String(rawProfile || "").trim().toLowerCase()
+    if (!root.validRemoteUrl(url) || !root.validRemoteProfile(profile)) {
       root.notice = tr("remote.invalid")
       return false
     }
     root.notice = ""
+    root.lastRemoteUrlSetting = url
+    root.lastRemoteProfileSetting = profile
     if (url !== root.remoteUrlSetting) root.writeSetting("remoteUrl", url)
     if (profile !== root.remoteProfileSetting) root.writeSetting("remoteProfile", profile)
-    if (url !== root.remoteConfigDiskUrl || profile !== root.remoteConfigDiskProfile) {
-      root.remoteConfigLoaded = true
-      root.writeRemoteConfigFile(url, profile)
-    } else if (root.remoteRestartPending) {
-      root.flushRemoteRestart()
-    }
+    DaemonSupervisor.saveRemoteConfig(url, profile)
     root.remoteEditorOpen = false
     return true
+  }
+
+  function toggleRemoteEditor() {
+    root.remoteEditorOpen = !root.remoteEditorOpen
+    if (root.remoteEditorOpen) {
+      remoteUrlField.text = root.activeRemoteUrl
+      remoteUrlField.forceActiveFocus()
+    }
   }
 
   // Pushes that land while a catch-up read is in flight must not jump the
@@ -3301,11 +3281,13 @@ Panel {
 
   Connections {
     target: DaemonSupervisor
+    function onRemoteSwitching() {
+      root.notice = root.tr("remote.switching")
+    }
+    function onRemoteSaveFailed() {
+      root.notice = root.tr("remote.saveFailed")
+    }
     function onFinished(healthy) {
-      if (root.remoteRestartPending) {
-        Qt.callLater(root.flushRemoteRestart)
-        return
-      }
       if (root.notice === root.tr("daemon.starting") || root.notice === root.tr("remote.switching"))
         root.notice = healthy ? "" : root.tr("daemon.notRunning")
     }
@@ -5457,7 +5439,7 @@ Panel {
             TextField {
               id: loginRemoteField
               width: Math.max(Style.space(120), parent.width - loginRemoteBtn.width - Style.space(6))
-              text: root.remoteUrlSetting
+              text: root.activeRemoteUrl
               placeholderText: tr("remote.placeholder")
               foreground: root.foreground
               accent: Color.accent
@@ -5791,7 +5773,7 @@ Panel {
 
           Text {
             id: remoteLabel
-            text: root.remoteUrlSetting ? tr("remote.btnOn") : tr("remote.btn")
+            text: root.activeRemoteUrl ? tr("remote.btnOn") : tr("remote.btn")
             color: (remoteHover.containsMouse || remoteLabel.activeFocus || root.remoteEditorOpen)
               ? Color.accent : root.dim
             font.family: root.fontFamily
@@ -5800,16 +5782,10 @@ Panel {
 
             Accessible.role: Accessible.Button
             Accessible.name: tr("acc.remote")
-            Accessible.onPressAction: {
-              root.remoteEditorOpen = !root.remoteEditorOpen
-              if (root.remoteEditorOpen) {
-                remoteUrlField.text = root.remoteUrlSetting
-                remoteUrlField.forceActiveFocus()
-              }
-            }
-            Keys.onReturnPressed: Accessible.onPressAction()
-            Keys.onEnterPressed: Accessible.onPressAction()
-            Keys.onSpacePressed: Accessible.onPressAction()
+            Accessible.onPressAction: root.toggleRemoteEditor()
+            Keys.onReturnPressed: root.toggleRemoteEditor()
+            Keys.onEnterPressed: root.toggleRemoteEditor()
+            Keys.onSpacePressed: root.toggleRemoteEditor()
             Keys.onEscapePressed: keyCatcher.forceActiveFocus()
 
             MouseArea {
@@ -5818,13 +5794,7 @@ Panel {
               anchors.margins: -Style.space(4)
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                root.remoteEditorOpen = !root.remoteEditorOpen
-                if (root.remoteEditorOpen) {
-                  remoteUrlField.text = root.remoteUrlSetting
-                  remoteUrlField.forceActiveFocus()
-                }
-              }
+              onClicked: root.toggleRemoteEditor()
             }
           }
 
@@ -6020,7 +5990,7 @@ Panel {
               Style.space(100),
               parent.width - remoteApplyBtn.width - (remoteLocalBtn.visible ? remoteLocalBtn.width + Style.space(6) : 0) - Style.space(6)
             )
-            text: root.remoteUrlSetting
+            text: root.activeRemoteUrl
             placeholderText: tr("remote.placeholder")
             foreground: root.foreground
             accent: Color.accent
@@ -6062,7 +6032,7 @@ Panel {
 
           Rectangle {
             id: remoteLocalBtn
-            visible: root.remoteUrlSetting !== ""
+            visible: root.activeRemoteUrl !== ""
             width: Math.max(Style.space(48), remoteLocalText.implicitWidth + Style.space(14))
             height: remoteUrlField.height
             radius: Style.space(6)

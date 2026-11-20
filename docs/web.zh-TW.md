@@ -406,8 +406,19 @@ Omarchy Linux）不需要再登入第二份 LINE daemon，也**不需要手動�
 | 變數 | 作用 |
 |---|---|
 | `ENIL_REMOTE_URL` | 遠端 Host Daemon 的網頁位址，例如 `http://100.64.0.1:3440`（會覆寫 `remote.json`）。 |
-| `ENIL_REMOTE_KEY` | 選填，遠端主機的 `ENIL_WEB_KEY`。若已啟用 `ENIL_WEB_TAILSCALE_LOGIN` 且本機屬於同一 Tailscale 擁有者，可留空免 key。 |
+| `ENIL_REMOTE_KEY` | 選填，遠端主機的 `ENIL_WEB_KEY`（搭配 `ENIL_REMOTE_URL` 或 `remote.json` 皆有效）。若已啟用 `ENIL_WEB_TAILSCALE_LOGIN` 且本機屬於同一 Tailscale 擁有者，可留空免 key。 |
 | `ENIL_PROFILE` | 選填，要鏡像的遠端帳號 profile 名稱（預設 `default`）。 |
+
+在無 UI 的 Linux 環境可用 systemd drop-in 設定（`systemctl --user edit enil.service`）：
+
+```ini
+[Service]
+Environment=ENIL_REMOTE_URL=http://100.64.0.1:3440
+# 若未使用 Tailscale 自動登入，再補這行：
+# Environment=ENIL_REMOTE_KEY=你的web-key
+```
+
+套用後執行 `systemctl --user restart enil.service`。
 
 代理程式會在本機維持標準的 `state.json`、`events.json` 與 `sock`，並自動快取遠端
 頭像／圖片與代傳本機檔案／Wayland 剪貼簿圖片；QML Panel、`DaemonSupervisor.qml`、
