@@ -386,3 +386,29 @@ Linux systemd unit 設有 `LimitNOFILE=8192`。更新已安裝的 plugin 後，�
 launchd 設定沒有 macOS 原生通知或休眠整合。daemon 只在 Linux 上透過 logind
 接收休眠事件，通知則需要 `notify-send`；在 macOS 上，watchdog 仍然會重建停滯的
 push 連線。
+
+## 純 Client 代理模式（讓 QML Panel / CLI 連遠端 Host Daemon）
+
+如果 LINE session 只想集中在單一主機（例如 Mac mini），另一台桌面機（例如
+Omarchy Linux）不需要再登入第二份 LINE daemon，只要把該機器的 `enil.service`
+設成遠端代理模式即可：
+
+| 變數 | 作用 |
+|---|---|
+| `ENIL_REMOTE_URL` | 遠端 Host Daemon 的網頁位址，例如 `http://100.64.0.1:3440`。設定後本機不會啟動 LINE 連線，改以輕量代理鏡像遠端狀態。 |
+| `ENIL_REMOTE_KEY` | 選填，遠端主機的 `ENIL_WEB_KEY`。若已啟用 `ENIL_WEB_TAILSCALE_LOGIN` 且本機屬於同一 Tailscale 擁有者，可留空免 key。 |
+| `ENIL_PROFILE` | 選填，要鏡像的遠端帳號 profile 名稱（預設 `default`）。 |
+
+在 Linux 上用 systemd drop-in 啟用（`systemctl --user edit enil.service`）：
+
+```ini
+[Service]
+Environment=ENIL_REMOTE_URL=http://100.64.0.1:3440
+# 若未使用 Tailscale 自動登入，再填這行：
+# Environment=ENIL_REMOTE_KEY=你的web-key
+```
+
+套用後重啟 `systemctl --user restart enil.service`。代理程式會在本機維持標準的
+`state.json`、`events.json` 與 `sock`，並自動快取遠端頭像／圖片與代傳本機檔案／
+Wayland 剪貼簿圖片；QML Panel、`DaemonSupervisor.qml`、`enil-ctl` 與
+`enil-mcp` 都無須修改即可直接使用。
