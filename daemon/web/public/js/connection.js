@@ -152,6 +152,26 @@ export function createConnection(
         return;
       }
       if (!frame || typeof frame !== "object") return;
+      if (frame.web === "version") {
+        const version = typeof frame.version === "string" ? frame.version : "";
+        if (version) {
+          if (!model.assetsVersion) {
+            model.assetsVersion = version;
+          } else if (model.assetsVersion !== version) {
+            let reloaded = "";
+            try {
+              reloaded = sessionStorage.getItem("enil.reloadedVersion") || "";
+            } catch { /* ignore storage errors */ }
+            if (reloaded !== version) {
+              try {
+                sessionStorage.setItem("enil.reloadedVersion", version);
+              } catch { /* ignore storage errors */ }
+              globalThis.location?.reload?.();
+            }
+          }
+        }
+        return;
+      }
       const decoded = decodeState(frame);
       if (decoded.resync) {
         // One immediate, quiet reconnect recovers the missing snapshot. If

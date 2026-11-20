@@ -702,6 +702,7 @@ Deno.test("a reopened chat ignores an older members response", async () => {
     updateMentionPicker: () => {},
     reconcilePending: () => {},
     displayError: () => {},
+    autoReadEnabled: () => true,
   };
   const chat = createChatController(ctx);
   chat.openChat("c1");
@@ -736,6 +737,7 @@ Deno.test("a reopened chat ignores stale preview replies and keeps its new reque
     updateMentionPicker: () => {},
     reconcilePending: () => {},
     displayError: () => {},
+    autoReadEnabled: () => true,
   };
   const chat = createChatController(ctx);
   chat.openChat("c1");
@@ -2022,4 +2024,133 @@ Deno.test("draft lastAccount is isolated per profile so a logged-out profile kee
   const m3 = createModel();
   const d3 = createDraftStore(m3, storage, () => {}, "default");
   assertEquals(d3.chatDraft("u-default", "c-1")?.text, "keep me");
+});
+
+Deno.test("autoRead disabled skips markRead on openChat while manual markCurrentRead(true) sends it", async () => {
+  const model = createModel();
+  model.account = "me";
+  const commands: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const ctx = {
+    model,
+    command: (cmd: string, args: Record<string, unknown> = {}) => {
+      commands.push({ cmd, args });
+      if (cmd === "history") {
+        return Promise.resolve([{ id: "9001", from: "other", text: "hi" }]);
+      }
+      return Promise.resolve({});
+    },
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    showChat: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    renderMessages: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    reconcilePending: () => {},
+    displayError: () => {},
+  };
+  const chat = createChatController(ctx);
+  chat.openChat("u1");
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(commands, [{
+    cmd: "history",
+    args: { chat: "u1", count: 50, markRead: false },
+  }]);
+  // Automatic markCurrentRead respects isViewingChat() === false.
+  chat.markCurrentRead();
+  assertEquals(commands.length, 1);
+  // Explicit manual markCurrentRead(true) sends markRead.
+  chat.markCurrentRead(true);
+  assertEquals(commands[1], {
+    cmd: "markRead",
+    args: { chat: "u1", upTo: "9001" },
+  });
+});
+
+Deno.test("connection reloads once when server asset version changes across reconnect", () => {
+  const model = createModel();
+  const sockets: FakeSocket[] = [];
+  class TrackingSocket extends FakeSocket {
+    constructor(url: string) {
+      super(url);
+      sockets.push(this);
+    }
+  }
+  const origLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origSession = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "sessionStorage",
+  );
+  let reloads = 0;
+  const sessionStore = new Map<string, string>();
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { reload: () => reloads++ },
+  });
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => sessionStore.get(k) ?? null,
+      setItem: (k: string, v: string) => sessionStore.set(k, v),
+    },
+  });
+  const retries: Array<() => void> = [];
+  try {
+    const conn = createConnection({
+      model,
+      url: "ws://test/api/ws",
+      WebSocketClass: TrackingSocket as unknown as typeof WebSocket,
+      schedule: (cb: () => void) => {
+        retries.push(cb);
+        return retries.length;
+      },
+      cancel: () => {},
+      network: new EventTarget(),
+      visibility: Object.assign(new EventTarget(), {
+        visibilityState: "visible",
+      }),
+    });
+    conn.start();
+    // Initial version is recorded without reloading.
+    sockets[0].emit(
+      "message",
+      JSON.stringify({ web: "version", version: "aaa111" }),
+    );
+    assertEquals(model.assetsVersion, "aaa111");
+    assertEquals(reloads, 0);
+    // Reconnect with same version does not reload.
+    sockets[0].emit("close");
+    retries.pop()?.();
+    sockets[1].emit(
+      "message",
+      JSON.stringify({ web: "version", version: "aaa111" }),
+    );
+    assertEquals(reloads, 0);
+    // Reconnect with new version reloads once, and guards against reload loop.
+    sockets[1].emit("close");
+    retries.pop()?.();
+    sockets[2].emit(
+      "message",
+      JSON.stringify({ web: "version", version: "bbb222" }),
+    );
+    assertEquals(reloads, 1);
+    sockets[2].emit(
+      "message",
+      JSON.stringify({ web: "version", version: "bbb222" }),
+    );
+    assertEquals(reloads, 1);
+    conn.stop();
+  } finally {
+    if (origLocation) {
+      Object.defineProperty(globalThis, "location", origLocation);
+    } else delete (globalThis as Record<string, unknown>).location;
+    if (origSession) {
+      Object.defineProperty(globalThis, "sessionStorage", origSession);
+    } else delete (globalThis as Record<string, unknown>).sessionStorage;
+  }
 });

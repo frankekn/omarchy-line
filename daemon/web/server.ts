@@ -226,6 +226,20 @@ async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
   return assets;
 }
 
+async function hashAssets(assets: Map<string, Asset>): Promise<string> {
+  const summary = [...assets.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, asset]) => `${path}:${asset.etag}`)
+    .join("\n");
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(summary)),
+  );
+  return Array.from(
+    digest.slice(0, 6),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 async function serveAsset(
   assets: Map<string, Asset>,
   path: string,
@@ -331,6 +345,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const publicDir = opts.publicDir ?? new URL("./public/", import.meta.url);
   const ownHost = canonicalHost(opts.addr);
   const assets = await loadAssets(publicDir);
+  const assetsVersion = await hashAssets(assets);
   const auth = await WebAuth.create(opts.key);
   const tailscale = new TailscaleAuth(
     opts.tailscaleLogin ?? "",
@@ -347,6 +362,8 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     feed,
     uploads,
     connections,
+    assetsVersion,
+    log,
   };
   interface ProfileRuntime {
     stateDir: string;
@@ -385,6 +402,8 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
             feed: pFeed,
             uploads: pUploads,
             connections,
+            assetsVersion,
+            log,
           },
         };
       })();
@@ -523,7 +542,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(400);
       }
       if (connections.size >= MAX_BRIDGES) return status(503);
-      return bridge(req, rt.bridgeDeps);
+      return bridge(req, rt.bridgeDeps, remoteAddress);
     }
     // Media paths do not change content, so files.ts lets the browser keep
     // them privately for a day instead of fetching them again on a phone.

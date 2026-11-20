@@ -414,10 +414,16 @@ export interface BridgeDeps {
   feed: StateFeed;
   uploads: Uploads;
   connections: Set<() => void>;
+  assetsVersion?: string;
+  log?: (line: string) => void;
 }
 
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */
-export function bridge(req: Request, deps: BridgeDeps): Response {
+export function bridge(
+  req: Request,
+  deps: BridgeDeps,
+  remoteAddress?: string,
+): Response {
   const offered = req.headers.get("sec-websocket-protocol");
   const delta = (offered ?? "").split(",")
     .some((protocol) => protocol.trim() === STATE_DELTA_PROTOCOL);
@@ -514,6 +520,11 @@ export function bridge(req: Request, deps: BridgeDeps): Response {
       req.path = real;
       sentUploads.set(req.id, real);
     }
+    if (cmd === "markRead" || (cmd === "history" && req.markRead === true)) {
+      const peer = remoteAddress || "unknown";
+      const tag = cmd === "history" ? "history(markRead)" : "markRead";
+      deps.log?.(`[web] ${tag} from ${peer}`);
+    }
     pendingIds.add(req.id);
     await toDaemon(JSON.stringify(req));
   };
@@ -554,6 +565,9 @@ export function bridge(req: Request, deps: BridgeDeps): Response {
     } catch {
       shut(CLOSE_DAEMON_OFFLINE, "daemon offline");
       return;
+    }
+    if (deps.assetsVersion) {
+      send(JSON.stringify({ web: "version", version: deps.assetsVersion }));
     }
     await deps.feed.add(send, delta);
     const events = eventsFrame(

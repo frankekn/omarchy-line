@@ -36,6 +36,8 @@
       // until the user chooses different interface and message sizes.
       messageTextSize: textSize(saved.messageTextSize, interfaceSize),
       sound: saved.sound === true,
+      // Default on; undefined keeps the saved JSON free of default keys.
+      autoRead: saved.autoRead === false ? false : undefined,
       // Pixels from dragging the sidebar edge; undefined keeps the CSS
       // default and stays out of the saved JSON.
       sidebarWidth: Number.isInteger(saved.sidebarWidth) &&
