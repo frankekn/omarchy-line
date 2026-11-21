@@ -444,11 +444,17 @@ export function createMediaView(ctx) {
   }, { passive: false });
   function endTouch(event) {
     const lifted = swipe && findTouch(event.changedTouches, swipe.id);
-    if (lifted && !event.touches.length && scale <= 1) {
+    if (
+      event.type === "touchend" && lifted && !event.touches.length && scale <= 1
+    ) {
       const dx = lifted.clientX - swipe.x, dy = lifted.clientY - swipe.y;
       swipe = null;
       if (dy > 80 && Math.abs(dx) < dy / 2) {
         $("lightbox").close();
+        return;
+      }
+      if (Math.abs(dx) > 60 && Math.abs(dy) < Math.abs(dx) / 2) {
+        stepPicture(dx < 0 ? 1 : -1);
         return;
       }
     }

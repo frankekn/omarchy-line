@@ -131,7 +131,10 @@ export function createStateController(ctx) {
     if (event.kind === "history" && Array.isArray(event.messages)) {
       reconcilePending(chat, event.messages);
     }
-    if (chat !== model.active) return;
+    if (chat !== model.active) {
+      if (chat && model.account) ctx.cacheHistoryEvent(chat, event);
+      return;
+    }
     if (model.loading) {
       model.historyEvents.push({ event, applied: false });
       return;

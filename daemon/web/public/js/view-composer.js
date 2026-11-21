@@ -32,7 +32,13 @@ export function createComposerView(ctx) {
       }${model.reply.text || t("message")}`
       : "";
   }
-  function focusComposer() {
+  function focusComposer(auto = false) {
+    if (
+      auto && (
+        globalThis.innerWidth <= 700 ||
+        globalThis.matchMedia?.("(pointer: coarse)")?.matches
+      )
+    ) return;
     $("message-input").focus();
   }
   function clearComposer() {
@@ -45,7 +51,7 @@ export function createComposerView(ctx) {
     const app = $("app");
     if (
       !viewport || document.activeElement !== $("message-input") ||
-      !globalThis.matchMedia("(max-width: 700px)").matches ||
+      !globalThis.matchMedia("(max-width: 700px), (pointer: coarse)").matches ||
       viewport.scale !== 1
     ) {
       app.style.height = "";

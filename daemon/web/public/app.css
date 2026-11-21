@@ -44,6 +44,7 @@ html,
 body {
   height: 100%;
   margin: 0;
+  overscroll-behavior-y: none;
 }
 body {
   background: var(--bg);
@@ -301,8 +302,11 @@ a:focus-visible {
     animation: none;
   }
 }
-.sync-button {
+.filter-unread-button {
   margin-left: auto;
+}
+.sync-button {
+  margin-left: 0;
 }
 .sync-button:disabled {
   opacity: 1;
@@ -450,6 +454,7 @@ textarea::placeholder {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   contain: layout paint;
   padding: 0 6px;
 }
@@ -546,7 +551,7 @@ textarea::placeholder {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
 }
 .account {
   display: flex;
@@ -554,6 +559,7 @@ textarea::placeholder {
   gap: 11px;
   flex: 1;
   min-width: 0;
+  cursor: pointer;
 }
 .account > span:last-child {
   min-width: 0;
@@ -1880,6 +1886,7 @@ button.mention:hover {
 }
 .nav-actions .text-button,
 .chat-actions .text-button,
+.filter-unread-button,
 .sync-button {
   padding: 6px 7px;
   border: 1px solid var(--line);
@@ -1888,8 +1895,15 @@ button.mention:hover {
 }
 .nav-actions .text-button:hover,
 .chat-actions .text-button:hover,
+.filter-unread-button:hover,
 .sync-button:hover {
   background: var(--hover);
+}
+.filter-unread-button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 700;
 }
 @media (max-width:700px), (pointer:coarse) {
   /* The outline stays its desktop size inside the 44px touch target. The
@@ -1902,6 +1916,7 @@ button.mention:hover {
   }
   .nav-actions .text-button,
   .chat-actions .text-button,
+  .filter-unread-button,
   .sync-button {
     padding-inline: 6px;
     position: relative;
@@ -1910,11 +1925,14 @@ button.mention:hover {
   }
   .nav-actions .text-button:hover,
   .chat-actions .text-button:hover,
-  .sync-button:hover {
+  .filter-unread-button:hover,
+  .sync-button:hover,
+  .filter-unread-button[aria-pressed="true"] {
     background: transparent;
   }
   .nav-actions .text-button::before,
   .chat-actions .text-button::before,
+  .filter-unread-button::before,
   .sync-button::before {
     content: "";
     position: absolute;
@@ -1925,8 +1943,13 @@ button.mention:hover {
   }
   .nav-actions .text-button:hover::before,
   .chat-actions .text-button:hover::before,
+  .filter-unread-button:hover::before,
   .sync-button:hover::before {
     background: var(--hover);
+  }
+  .filter-unread-button[aria-pressed="true"]::before {
+    background: var(--accent);
+    border-color: var(--accent);
   }
 }
 .switcher {
@@ -2359,4 +2382,48 @@ button.mention:hover {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: var(--accent);
+}
+.profile-switcher {
+  width: min(22rem, calc(100vw - 24px));
+}
+.profile-switcher-body {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px 16px;
+}
+.quick-profile-list {
+  display: grid;
+  gap: 6px;
+}
+.quick-profile-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--text);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-profile-item:hover {
+  background: var(--hover);
+}
+.quick-profile-item.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.quick-add-profile {
+  justify-self: start;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.quick-add-profile:hover {
+  background: var(--hover);
 }

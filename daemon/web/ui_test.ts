@@ -36,6 +36,14 @@ import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
 import { createComposerController } from "./public/js/controller-composer.js";
 import { putPreview } from "./public/js/preview-cache.js";
+import { makeHistoryCache } from "./public/js/history-cache.js";
+import {
+  COMPRESS_MIN_BYTES,
+  compressPhoto,
+  jpegFileName,
+  scaledDimensions,
+  shouldCompressPhoto,
+} from "./public/js/image-compress.js";
 
 // Opening a chat pushes one history entry (controller-chat.js); Deno has no
 // history, so these tests get just enough of one.
@@ -1951,6 +1959,7 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
     hideUploadStatus: () => {},
     openFilePicker: () => {},
     forgetPending: () => {},
+    sendOriginalPhotos: () => false,
     waitConnected: () => {
       waitCalls++;
       model.connected = true;
@@ -2210,4 +2219,264 @@ Deno.test("wake replaces stale half-open socket on resume and retries after cool
   network.dispatchEvent(pageShow);
   assertEquals(sockets.length, 3);
   conn.stop();
+});
+
+Deno.test("history cache enforces LRU eviction, message cap, live events and account isolation", () => {
+  const cache = makeHistoryCache(2, 3);
+  cache.set("acc-a", "c1", [
+    { id: "1", from: "peer", time: 1, text: "old" },
+    { id: "2", from: "peer", time: 2, text: "two" },
+    { id: "3", from: "peer", time: 3, text: "three" },
+    { id: "4", from: "peer", time: 4, text: "four" },
+    { id: "p1", pending: true, text: "pending ignored" },
+  ]);
+  assertEquals(
+    cache.get("acc-a", "c1")?.map((m: { id: string }) => m.id),
+    ["2", "3", "4"],
+  );
+  // Touch c1 then add c2 and c3 -> c2 is evicted (c1 was touched more recently? No, c1 touched before c2, so c1 evicted when c3 added).
+  cache.set("acc-a", "c2", [{ id: "10", from: "peer", time: 10, text: "c2" }]);
+  assertEquals(cache.get("acc-a", "c1")?.length, 3); // c1 is now MRU
+  cache.set("acc-a", "c3", [{ id: "20", from: "peer", time: 20, text: "c3" }]);
+  assertEquals(cache.size(), 2);
+  assertEquals(cache.get("acc-a", "c2"), null);
+  assertEquals(cache.get("acc-b", "c1"), null);
+
+  cache.apply("acc-a", "c1", {
+    kind: "message",
+    message: { id: "5", from: "peer", time: 5, text: "five" },
+  });
+  assertEquals(
+    cache.get("acc-a", "c1")?.map((m: { id: string }) => m.id),
+    ["3", "4", "5"],
+  );
+  cache.clear();
+  assertEquals(cache.size(), 0);
+});
+
+Deno.test("chat controller renders cached history immediately on reopen and replaces with fresh rows", async () => {
+  type Row = { id: string; from: string; time: number; text: string };
+  const model: Omit<ReturnType<typeof createModel>, "messages"> & {
+    messages: Row[];
+  } = { ...createModel(), messages: [] };
+  model.account = "me";
+  const pendingHistory: Array<(rows: Row[]) => void> = [];
+  const focusCalls: boolean[] = [];
+  const ctx = {
+    model,
+    command: (cmd: string) => {
+      if (cmd === "history") {
+        return new Promise<Row[]>((resolve) => pendingHistory.push(resolve));
+      }
+      return Promise.resolve([]);
+    },
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    renderMessages: () => {},
+    focusComposer: (auto = false) => focusCalls.push(auto),
+    updateMentionPicker: () => {},
+    reconcilePending: () => {},
+    displayError: () => {},
+  };
+  const chat = createChatController(ctx);
+  chat.openChat("u1");
+  assertEquals(focusCalls, [true]);
+  assertEquals(model.messages, []);
+  pendingHistory.shift()!([{ id: "1", from: "peer", time: 1, text: "first" }]);
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.messages.map((m) => m.id), ["1"]);
+
+  // Switch away, receive a live background message for u1, then reopen u1.
+  chat.openChat("u2");
+  pendingHistory.shift()!([{ id: "2", from: "peer", time: 2, text: "other" }]);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  chat.cacheHistoryEvent("u1", {
+    kind: "message",
+    message: { id: "3", from: "peer", time: 3, text: "bg" },
+  });
+  chat.openChat("u1");
+  // Cached + background-updated messages are visible immediately before history resolves.
+  assertEquals(model.messages.map((m) => m.id), ["1", "3"]);
+  // Authoritative history response cleanly replaces the cache-seeded list.
+  pendingHistory.shift()!([
+    { id: "1", from: "peer", time: 1, text: "first" },
+    { id: "3", from: "peer", time: 3, text: "bg" },
+    { id: "4", from: "peer", time: 4, text: "fresh" },
+  ]);
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.messages.map((m) => m.id), ["1", "3", "4"]);
+
+  // Closing the chat (account switch / logout) clears the cache.
+  chat.closeChat();
+  chat.openChat("u1");
+  assertEquals(model.messages, []);
+  pendingHistory.shift()!([]);
+  await Promise.resolve();
+});
+
+Deno.test("visibleChats unreadOnly filter keeps only unread chats in priority order", () => {
+  const chats = [
+    { mid: "c1", name: "Pinned Read", pinned: true, unread: 0 },
+    { mid: "c2", name: "Pinned Unread", pinned: true, unread: 2 },
+    { mid: "c3", name: "Muted Unread", muted: true, unread: 4 },
+    { mid: "c4", name: "Active Unread", unread: 1 },
+    { mid: "c5", name: "Normal Read", unread: 0 },
+    { mid: "c6", name: "Hidden Unread", hidden: true, unread: 3 },
+  ];
+  assertEquals(
+    visibleChats(chats, "", true).map((c: { mid: string }) => c.mid),
+    ["c2", "c4", "c3"],
+  );
+  assertEquals(
+    visibleChats(chats, "unread", true).map((c: { mid: string }) => c.mid),
+    ["c2", "c4", "c3", "c6"],
+  );
+});
+
+Deno.test("photo compression skips small, non-image, APNG, animated AVIF/WebP and downscales large static photos", async () => {
+  const jpegHead = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+  const animWebp = new Uint8Array(24);
+  animWebp.set(new TextEncoder().encode("RIFF0000WEBPVP8X"), 0);
+  animWebp[20] = 0x02;
+
+  const enc = new TextEncoder();
+  const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const pngChunk = (type: string, len: number) => {
+    const out = new Uint8Array(12 + len);
+    out[0] = (len >>> 24) & 0xff;
+    out[1] = (len >>> 16) & 0xff;
+    out[2] = (len >>> 8) & 0xff;
+    out[3] = len & 0xff;
+    out.set(enc.encode(type), 4);
+    return out;
+  };
+  const concat = (...parts: Uint8Array[]) => {
+    const total = parts.reduce((sum, p) => sum + p.length, 0);
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) {
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  };
+  const staticPng = concat(
+    new Uint8Array(pngSig),
+    pngChunk("IHDR", 13),
+    pngChunk("IDAT", 4),
+  );
+  const apng = concat(
+    new Uint8Array(pngSig),
+    pngChunk("IHDR", 13),
+    pngChunk("acTL", 8),
+    pngChunk("IDAT", 4),
+  );
+  const animAvif = new Uint8Array(24);
+  animAvif[3] = 24;
+  animAvif.set(enc.encode("ftypavis"), 4);
+  animAvif.set(enc.encode("mif1avif"), 16);
+  const compatAnimAvif = new Uint8Array(24);
+  compatAnimAvif[3] = 24;
+  compatAnimAvif.set(enc.encode("ftypavif"), 4);
+  compatAnimAvif.set(enc.encode("mif1avis"), 16);
+  const staticAvif = new Uint8Array(24);
+  staticAvif[3] = 24;
+  staticAvif.set(enc.encode("ftypavif"), 4);
+  staticAvif.set(enc.encode("mif1miaf"), 16);
+
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES, jpegHead),
+    false,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, jpegHead),
+    true,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, staticPng),
+    true,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, apng),
+    false,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, animAvif),
+    false,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, compatAnimAvif),
+    false,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, staticAvif),
+    true,
+  );
+  assertEquals(
+    shouldCompressPhoto("gif", COMPRESS_MIN_BYTES + 1, jpegHead),
+    false,
+  );
+  assertEquals(
+    shouldCompressPhoto("video", COMPRESS_MIN_BYTES + 1, jpegHead),
+    false,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, animWebp),
+    false,
+  );
+
+  assertEquals(scaledDimensions(4000, 3000, 2048), {
+    width: 2048,
+    height: 1536,
+  });
+  assertEquals(scaledDimensions(1200, 900, 2048), { width: 1200, height: 900 });
+  assertEquals(jpegFileName("IMG_001.PNG"), "IMG_001.jpg");
+  assertEquals(jpegFileName("photo.jpeg"), "photo.jpeg");
+
+  const big = new File([new Uint8Array(4096)], "shot.png", {
+    type: "image/png",
+  });
+  let closed = false;
+  const compressed = await compressPhoto(big, jpegHead, {
+    decode: () =>
+      Promise.resolve({
+        width: 4000,
+        height: 3000,
+        close: () => {
+          closed = true;
+        },
+      }),
+    encode: (_bitmap: unknown, width: number, height: number) => {
+      assertEquals([width, height], [2048, 1536]);
+      return Promise.resolve(
+        new Blob([new Uint8Array(512)], { type: "image/jpeg" }),
+      );
+    },
+  });
+  assertEquals(closed, true);
+  assertEquals(compressed.name, "shot.jpg");
+  assertEquals(compressed.type, "image/jpeg");
+  assertEquals(compressed.size, 512);
+
+  // If the compressed output is not smaller, keep the original file.
+  const kept = await compressPhoto(big, jpegHead, {
+    decode: () =>
+      Promise.resolve({ width: 2000, height: 1500, close: () => {} }),
+    encode: () =>
+      Promise.resolve(new Blob([new Uint8Array(5000)], { type: "image/jpeg" })),
+  });
+  assertEquals(kept, big);
 });

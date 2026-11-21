@@ -38,6 +38,8 @@
       sound: saved.sound === true,
       // Default on; undefined keeps the saved JSON free of default keys.
       autoRead: saved.autoRead === false ? false : undefined,
+      // Default off (compress large photos > 2 MB); undefined stays out of JSON.
+      originalImage: saved.originalImage === true ? true : undefined,
       // Pixels from dragging the sidebar edge; undefined keeps the CSS
       // default and stays out of the saved JSON.
       sidebarWidth: Number.isInteger(saved.sidebarWidth) &&
