@@ -191,15 +191,14 @@ export function createConnection(
     const hasMeta = netInfo != null &&
       ("type" in netInfo || "effectiveType" in netInfo);
     const next = netSignature();
-    if (!hasMeta || next !== lastNetSig) {
+    if (!model.connected || !hasMeta || next !== lastNetSig) {
       lastNetSig = next;
       wake(true);
       return;
     }
     if (
       model.signedIn && visibility?.visibilityState !== "hidden" &&
-      model.connected && lastFrameAt > 0 &&
-      now() - lastFrameAt >= RESUME_PROBE_MS
+      lastFrameAt > 0 && now() - lastFrameAt >= RESUME_PROBE_MS
     ) {
       probeLiveSocket();
     }

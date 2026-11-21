@@ -2884,18 +2884,15 @@ Deno.test("wake aborts stalled CONNECTING on type change/focus, leaves OPEN slow
     probeTimeoutMs: 50,
   });
 
-  // Fresh CONNECTING (< 3s) survives focus bursts; stalled (>= 3s) is replaced.
+  // Fresh CONNECTING (< 3s) survives focus and netInfo bursts; stalled (>= 3s)
+  // is replaced even if type/effectiveType did not change (e.g. Tailscale restart).
   conn.start();
   assertEquals(sockets.length, 1);
   network.dispatchEvent(new Event("focus"));
-  assertEquals(sockets.length, 1);
-  clock += 3_500;
-  // rtt/downlink jitter with same type/effectiveType must NOT abort CONNECTING.
   netInfo.dispatchEvent(new Event("change"));
   assertEquals(sockets.length, 1);
-  // Real interface change aborts stalled CONNECTING and reconnects without resetting backoff.
+  clock += 3_500;
   model.retryDelay = 2000;
-  netInfo.type = "cellular";
   netInfo.dispatchEvent(new Event("change"));
   assertEquals(sockets.length, 2);
   assertEquals(sockets[0].readyState, 3);
@@ -2906,7 +2903,7 @@ Deno.test("wake aborts stalled CONNECTING on type change/focus, leaves OPEN slow
   sockets[1].open();
   clock += 5_000;
   network.dispatchEvent(new Event("focus"));
-  netInfo.type = "wifi";
+  netInfo.type = "cellular";
   netInfo.dispatchEvent(new Event("change"));
   assertEquals(sockets.length, 2);
   assertEquals(sockets[1].readyState, 1);
@@ -2919,6 +2916,23 @@ Deno.test("wake aborts stalled CONNECTING on type change/focus, leaves OPEN slow
   assert(timers.fireByDelay(50));
   assertEquals(sockets.length, 3);
   assertEquals(sockets[1].readyState, 3);
+
+  // Connected socket ignores same-type rtt/downlink jitter (< 5s), but probes on type change.
+  sockets[2].open();
+  sockets[2].emit(
+    "message",
+    JSON.stringify({
+      web: "state",
+      state: { bootId: "b", login: { status: "ok" }, chats: [] },
+    }),
+  );
+  assertEquals(model.connected, true);
+  clock += 1_000;
+  netInfo.dispatchEvent(new Event("change"));
+  assert(!sockets[2].sent.includes('{"web":"ping"}'));
+  netInfo.type = "wifi";
+  netInfo.dispatchEvent(new Event("change"));
+  assert(sockets[2].sent.includes('{"web":"ping"}'));
   conn.stop();
 });
 
@@ -3025,6 +3039,55 @@ Deno.test("reconnectNow aborts active or backed-off socket and resets backoff", 
   assertEquals(sockets[1].readyState, 3);
   assertEquals(sockets.length, 3);
   assertEquals(model.retryDelay, 1000);
+  conn.stop();
+});
+
+Deno.test("netInfo change with unchanged type wakes immediately when disconnected and backoff is armed", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+    }
+  }
+  const cancelled: number[] = [];
+  const timers = fakeTimers();
+  const model = createModel();
+  const netInfo = Object.assign(new EventTarget(), {
+    type: "wifi",
+    effectiveType: "4g",
+  });
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: () => 99,
+    cancel: (id: number | null) => {
+      if (id != null) cancelled.push(id);
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: () => 5000,
+    network: new EventTarget(),
+    visibility: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    }),
+    netInfo,
+    connectTimeoutMs: 40,
+    probeTimeoutMs: 50,
+  });
+
+  conn.start();
+  sockets[0].close();
+  assertEquals(model.connected, false);
+  assertEquals(model.retryTimer, 99);
+  assertEquals(model.retryDelay, 2000);
+
+  netInfo.dispatchEvent(new Event("change"));
+  assertEquals(cancelled, [99]);
+  assertEquals(model.retryTimer, null);
+  assertEquals(model.retryDelay, 2000);
+  assertEquals(sockets.length, 2);
   conn.stop();
 });
 
@@ -3142,30 +3205,15 @@ Deno.test("beginSession retry clears error on 401 and manual signin aborts in-fl
     const inflight = view.beginSession();
     const form = elements.get("signin-form") as unknown as EventTarget;
     elements.get("web-key")!.value = "secret-key";
-    form.dispatchEvent(
-      Object.assign(new Event("submit"), { preventDefault() {} }),
-    );
-    // currentTarget isn't set when dispatching directly in Deno EventTarget unless handled;
-    // verify handle is harmless or invoke submit directly with currentTarget shim below if needed.
+    const ev = new Event("submit", { cancelable: true });
+    Object.defineProperty(ev, "currentTarget", {
+      value: { querySelector: () => ({ disabled: false }) },
+    });
+    form.dispatchEvent(ev);
+    await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
     releaseHang?.();
     await inflight;
-    // Trigger submit with proper currentTarget mock if querySelector wasn't reached on EventTarget.
-    if (starts === 0) {
-      model.signedIn = false;
-      elements.get("signin-screen")!.hidden = true;
-      elements.get("app")!.hidden = true;
-      const inflight2 = view.beginSession();
-      const ev = new Event("submit", { cancelable: true });
-      Object.defineProperty(ev, "currentTarget", {
-        value: { querySelector: () => ({ disabled: false }) },
-      });
-      form.dispatchEvent(ev);
-      await new Promise((r) => setTimeout(r, 0));
-      await new Promise((r) => setTimeout(r, 0));
-      releaseHang?.();
-      await inflight2;
-    }
     assertEquals(starts, 1);
     assertEquals(elements.get("app")!.hidden, false);
     assertEquals(elements.get("signin-screen")!.hidden, true);
