@@ -38,6 +38,7 @@ import { createComposerController } from "./public/js/controller-composer.js";
 import { putPreview } from "./public/js/preview-cache.js";
 import { makeHistoryCache } from "./public/js/history-cache.js";
 import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
+import { updateAppBadge } from "./public/js/view-switcher.js";
 import {
   COMPRESS_MIN_BYTES,
   compressPhoto,
@@ -2465,6 +2466,27 @@ Deno.test("shouldAutoFocusComposer skips narrow or coarse-pointer viewports", ()
   assertEquals(shouldAutoFocusComposer(700, fine), false);
   assertEquals(shouldAutoFocusComposer(1024, coarse), false);
   assertEquals(shouldAutoFocusComposer(390, coarse), false);
+});
+
+Deno.test("updateAppBadge sets count when unread > 0 and clears at 0", () => {
+  const calls: Array<[string, number | undefined]> = [];
+  const nav = {
+    setAppBadge: (n: number) => {
+      calls.push(["set", n]);
+      return Promise.resolve();
+    },
+    clearAppBadge: () => {
+      calls.push(["clear", undefined]);
+      return Promise.resolve();
+    },
+  };
+  updateAppBadge(5, nav);
+  updateAppBadge(0, nav);
+  updateAppBadge(-1, nav);
+  assertEquals(calls, [["set", 5], ["clear", undefined], ["clear", undefined]]);
+  // Missing APIs or rejected promises never throw.
+  updateAppBadge(3, {});
+  updateAppBadge(3, { setAppBadge: () => Promise.reject(new Error("denied")) });
 });
 
 Deno.test("photo compression skips PNG, small, non-image, animated AVIF/WebP and downscales large camera photos", async () => {

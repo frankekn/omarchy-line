@@ -35,7 +35,13 @@ import { bridge, StateFeed } from "./bridge.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
-import { TailscaleAuth } from "./tailscale.ts";
+import { tailnetIp, TailscaleAuth } from "./tailscale.ts";
+import {
+  CERT_RENEW_INTERVAL_MS,
+  discoverTailscaleCertDomain,
+  ensureTailscaleCert,
+  type TailscaleRunner,
+} from "./tls.ts";
 
 const BIND_RETRY_MS = 10_000;
 const MAX_BRIDGES = 32;
@@ -43,7 +49,7 @@ const MAX_SIGNIN_BODY = 8192;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const ASSET_RE =
-  /^\/(?:app\.css|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+  /^\/(?:app\.css|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const PROFILE_API_RE =
   /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
@@ -76,10 +82,20 @@ export interface WebOptions {
   notices?: NoticeFeed;
   /** Multi-profile supervisor; when set, /api/profiles and /p/<name>/api/* are enabled. */
   profiles?: WebProfileManager;
+  /** Disable automatic companion Tailscale HTTPS listener (default: enabled on tailnet IPs). */
+  https?: boolean;
+  /** Override the companion Tailscale HTTPS port (default: HTTP port + 1). */
+  httpsPort?: number;
+  /** Custom Tailscale CLI runner for TLS tests. */
+  tlsRunner?: TailscaleRunner;
 }
 
 export interface WebHandler {
-  handle(req: Request, remoteAddress?: string): Promise<Response>;
+  handle(
+    req: Request,
+    remoteAddress?: string,
+    expectedHost?: string,
+  ): Promise<Response>;
   /** The key in force, minted when the option was missing or unusable. */
   key: string;
   close(): void;
@@ -102,10 +118,13 @@ export function parseAddr(
  * The URL parser settles case, the default port and numeric IPv4 forms; an
  * IPv4-mapped IPv6 literal is the same IPv4 listener, so it folds to IPv4.
  */
-export function canonicalHost(host: string): string | null {
+export function canonicalHost(
+  host: string,
+  scheme: "http" | "https" = "http",
+): string | null {
   let url: URL;
   try {
-    url = new URL(`http://${host}`);
+    url = new URL(`${scheme}://${host}`);
   } catch {
     return null;
   }
@@ -196,6 +215,7 @@ async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
   const paths = [
     "/index.html",
     "/app.css",
+    "/sw.js",
     "/manifest.webmanifest",
     "/icon-192.png",
     "/icon-512.png",
@@ -278,12 +298,12 @@ async function serveAsset(
   return new Response(sent.body, { status: code, headers });
 }
 
-function signedInRedirect(auth: WebAuth): Response {
+function signedInRedirect(auth: WebAuth, secure = false): Response {
   return new Response(null, {
     status: 303,
     headers: securityHeaders({
       Location: "/",
-      "Set-Cookie": auth.signinCookie(),
+      "Set-Cookie": auth.signinCookie(secure),
     }),
   });
 }
@@ -422,11 +442,17 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   async function handle(
     req: Request,
     remoteAddress?: string,
+    expectedHost?: string,
   ): Promise<Response> {
     if (closed) return status(503);
     const url = new URL(req.url);
+    const secure = url.protocol === "https:";
+    const scheme = secure ? "https" : "http";
+    const allowedHost = expectedHost
+      ? canonicalHost(expectedHost, scheme)
+      : ownHost;
     const host = req.headers.get("host") ?? url.host;
-    if (ownHost === null || canonicalHost(host) !== ownHost) {
+    if (allowedHost === null || canonicalHost(host, scheme) !== allowedHost) {
       return status(421);
     }
     const path = url.pathname;
@@ -442,7 +468,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return serveAsset(assets, "/index.html", req, 429);
       }
       return result === "ok"
-        ? signedInRedirect(auth)
+        ? signedInRedirect(auth, secure)
         : status(401, "wrong key");
     }
     if (get && ASSET_RE.test(path)) return serveAsset(assets, path, req);
@@ -473,7 +499,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         : undefined;
       const result = auth.signin(key, "form");
       if (result === "blocked") return status(429);
-      return result === "ok" ? withCookie(auth.signinCookie()) : status(401);
+      return result === "ok"
+        ? withCookie(auth.signinCookie(secure))
+        : status(401);
     }
 
     const profileRoute = PROFILE_API_RE.exec(path);
@@ -483,7 +511,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     }
     if (closed) return status(503);
     if (req.method === "POST" && path === "/api/signout") {
-      return withCookie(auth.signoutCookie());
+      return withCookie(auth.signoutCookie(secure));
     }
     if (get && path === "/api/profiles") {
       const profiles = opts.profiles
@@ -592,6 +620,127 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   };
 }
 
+function startTailscaleHttps(
+  where: { hostname: string; port: number },
+  web: WebHandler,
+  opts: WebOptions,
+  minted: boolean,
+  log: (line: string) => void,
+): () => void {
+  const httpsPort = opts.httpsPort ??
+    (where.port < 65535 ? where.port + 1 : 3441);
+  let stopped = false;
+  let activeServer: Deno.HttpServer<Deno.NetAddr> | null = null;
+  let renewTimer: ReturnType<typeof setInterval> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let wakeRetry: (() => void) | null = null;
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => {
+      wakeRetry = resolve;
+      retryTimer = setTimeout(() => {
+        wakeRetry = null;
+        resolve();
+      }, ms);
+    });
+
+  void (async () => {
+    const tlsDir = `${opts.stateDir}/tls`;
+    let domain: string | null = null;
+    let tls: Awaited<ReturnType<typeof ensureTailscaleCert>> = null;
+    let initDelayMs = 15_000;
+    let loggedSkip = false;
+    while (!stopped && !tls) {
+      domain = await discoverTailscaleCertDomain(opts.tlsRunner);
+      if (stopped) return;
+      if (domain) {
+        tls = await ensureTailscaleCert(domain, tlsDir, opts.tlsRunner);
+        if (stopped) return;
+      }
+      if (!tls) {
+        if (!loggedSkip) {
+          loggedSkip = true;
+          log(
+            domain
+              ? "[web] https waiting: tailscale cert unavailable (will retry)"
+              : "[web] https waiting: no Tailscale cert domain yet (will retry)",
+          );
+        }
+        await sleep(initDelayMs);
+        initDelayMs = Math.min(initDelayMs * 2, 60 * 60 * 1000);
+      }
+    }
+    if (stopped || !domain || !tls) return;
+    const httpsHost = httpsPort === 443
+      ? tls.domain
+      : `${tls.domain}:${httpsPort}`;
+    const httpsUrl = `https://${httpsHost}/` +
+      (minted ? `?key=${web.key}` : "");
+    let pendingTls: typeof tls | null = null;
+    renewTimer = setInterval(async () => {
+      if (stopped || !domain) return;
+      const next = await ensureTailscaleCert(domain, tlsDir, opts.tlsRunner);
+      if (
+        !stopped && next && tls &&
+        (next.cert !== tls.cert || next.key !== tls.key)
+      ) {
+        pendingTls = next;
+        log(`[web] https certificate rotated for ${next.domain}`);
+        try {
+          await activeServer?.shutdown();
+        } catch { /* server may already be restarting */ }
+      }
+    }, CERT_RENEW_INTERVAL_MS);
+
+    while (!stopped) {
+      if (pendingTls) {
+        tls = pendingTls;
+        pendingTls = null;
+      }
+      try {
+        const server = Deno.serve({
+          hostname: where.hostname,
+          port: httpsPort,
+          cert: tls.cert,
+          key: tls.key,
+          onListen: () => log(`[web] https: ${httpsUrl}`),
+          onError: (e) => {
+            console.error(
+              `[web] https: ${e instanceof Error ? e.message : String(e)}`,
+            );
+            return status(500);
+          },
+        }, (req, info) => web.handle(req, info.remoteAddr.hostname, httpsHost));
+        activeServer = server;
+        await server.finished;
+        activeServer = null;
+        if (stopped || !pendingTls) return;
+      } catch (e) {
+        activeServer = null;
+        if (stopped) return;
+        console.error(
+          `[web] cannot serve https ${where.hostname}:${httpsPort} (${
+            e instanceof Error ? e.message : String(e)
+          }); retrying in ${BIND_RETRY_MS / 1000}s`,
+        );
+        await sleep(BIND_RETRY_MS);
+      }
+    }
+  })().catch((e) => {
+    console.error(
+      `[web] https failed: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  });
+
+  return () => {
+    stopped = true;
+    clearInterval(renewTimer);
+    clearTimeout(retryTimer);
+    wakeRetry?.();
+    wakeRetry = null;
+    void activeServer?.shutdown().catch(() => {});
+  };
+}
+
 /**
  * Serve the page on `addr`, retrying the bind until it succeeds: at login the
  * Tailscale address may not exist yet, and the daemon must not die for it.
@@ -619,30 +768,39 @@ export async function startWeb(opts: WebOptions): Promise<void> {
     : where.hostname;
   const signIn = `http://${host}:${where.port}/` +
     (minted ? `?key=${web.key}` : "");
+  const stopHttps = opts.https !== false && tailnetIp(where.hostname) !== null
+    ? startTailscaleHttps(where, web, opts, minted, log)
+    : () => {};
   // A failed accept, such as EMFILE when descriptors run out, ends the
   // listener and rejects `finished`. Unhandled, that rejection would end the
   // daemon; handled without a new serve, the page would stay down.
-  for (;;) {
-    try {
-      const server = Deno.serve({
-        hostname: where.hostname,
-        port: where.port,
-        onListen: () => log(`[web] sign in: ${signIn}`),
-        onError: (e) => {
-          console.error(`[web] ${e instanceof Error ? e.message : String(e)}`);
-          return status(500);
-        },
-      }, (req, info) => web.handle(req, info.remoteAddr.hostname));
-      await server.finished;
-      return;
-    } catch (e) {
-      console.error(
-        `[web] cannot serve ${opts.addr} (${
-          e instanceof Error ? e.message : String(e)
-        }); retrying in ${BIND_RETRY_MS / 1000}s`,
-      );
-      await new Promise((r) => setTimeout(r, BIND_RETRY_MS));
+  try {
+    for (;;) {
+      try {
+        const server = Deno.serve({
+          hostname: where.hostname,
+          port: where.port,
+          onListen: () => log(`[web] sign in: ${signIn}`),
+          onError: (e) => {
+            console.error(
+              `[web] ${e instanceof Error ? e.message : String(e)}`,
+            );
+            return status(500);
+          },
+        }, (req, info) => web.handle(req, info.remoteAddr.hostname));
+        await server.finished;
+        return;
+      } catch (e) {
+        console.error(
+          `[web] cannot serve ${opts.addr} (${
+            e instanceof Error ? e.message : String(e)
+          }); retrying in ${BIND_RETRY_MS / 1000}s`,
+        );
+        await new Promise((r) => setTimeout(r, BIND_RETRY_MS));
+      }
     }
+  } finally {
+    stopHttps();
   }
 }
 

@@ -117,11 +117,15 @@ export class WebAuth {
     return "wrong";
   }
 
-  signinCookie(): string {
-    return `${COOKIE}=${this.#token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE_S}`;
+  signinCookie(secure = false): string {
+    return `${COOKIE}=${this.#token}; Path=/; HttpOnly; SameSite=Strict${
+      secure ? "; Secure" : ""
+    }; Max-Age=${COOKIE_MAX_AGE_S}`;
   }
 
-  signoutCookie(): string {
-    return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+  signoutCookie(secure = false): string {
+    return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict${
+      secure ? "; Secure" : ""
+    }; Max-Age=0`;
   }
 }

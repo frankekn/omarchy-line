@@ -1,6 +1,7 @@
 {
   "name": "Line Web",
   "short_name": "Line",
+  "description": "LINE web client",
   "id": "/",
   "start_url": "/",
   "scope": "/",

@@ -9,8 +9,8 @@
 export const PAGE_CSP =
   "default-src 'self'; img-src 'self' https: data: blob:; " +
   "media-src 'self' blob:; style-src 'self'; script-src 'self'; " +
-  "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; " +
-  "form-action 'self'";
+  "worker-src 'self'; connect-src 'self'; frame-ancestors 'none'; " +
+  "base-uri 'none'; form-action 'self'";
 
 /** For files from the media cache: never a document of this origin. */
 export const FILE_CSP = "default-src 'none'; sandbox";
