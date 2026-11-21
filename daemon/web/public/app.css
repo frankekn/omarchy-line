@@ -1844,6 +1844,39 @@ button.mention:hover {
   margin: 0;
   accent-color: var(--accent);
 }
+.push-settings {
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.push-settings[hidden],
+.push-actions[hidden],
+#push-hide-preview-row[hidden],
+#push-hint[hidden] {
+  display: none;
+}
+.push-settings h3 {
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-size: calc(12rem / 14);
+  font-weight: 400;
+}
+.push-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.push-actions .text-button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: calc(12rem / 14);
+}
+.push-actions .text-button:hover:not(:disabled) {
+  background: var(--hover);
+}
 /* Daemon status in the settings dialog. */
 .daemon-status h3 {
   margin: 0 0 8px;

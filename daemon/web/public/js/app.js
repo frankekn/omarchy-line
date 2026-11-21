@@ -117,5 +117,15 @@ if (location.protocol === "https:" && "serviceWorker" in navigator) {
   globalThis.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }, { once: true });
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const data = event.data;
+    if (
+      data?.type === "open-chat" && typeof data.chat === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(data.chat)
+    ) {
+      if (model.account) ctx.openChat(data.chat);
+      else model.linkChat = data.chat;
+    }
+  });
 }
 ctx.beginSession();

@@ -11,6 +11,7 @@ import {
   uploadName,
   Uploads,
 } from "./files.ts";
+import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
 
 const KEY = "test-key-0123456789abcdef";
@@ -2005,6 +2006,253 @@ Deno.test("PWA service worker is served publicly and HTTPS isolates Host and mar
     );
     assertEquals(signout.status, 204);
     assert((signout.headers.get("set-cookie") ?? "").includes("; Secure;"));
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("Web Push API enforces auth and origin checks and handles subscribe/status/test/unsubscribe", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-web-push-" });
+  let pushCalls = 0;
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir,
+    log: () => {},
+    pushFetch: () => {
+      pushCalls++;
+      return Promise.resolve(new Response(null, { status: 201 }));
+    },
+  });
+  const postJson = (
+    path: string,
+    body: string,
+    headers: Record<string, string> = {},
+  ) =>
+    get(path, {
+      method: "POST",
+      headers: { host: ADDR, origin: `http://${ADDR}`, ...headers },
+      body,
+    });
+  try {
+    // Unauthenticated requests are rejected with 401.
+    for (
+      const req of [
+        get("/api/push/key"),
+        postJson("/api/push/status", "{}"),
+        postJson("/api/push/subscribe", "{}"),
+        postJson("/api/push/unsubscribe", "{}"),
+        postJson("/api/push/test", "{}"),
+      ]
+    ) {
+      const res = await web.handle(req);
+      assertEquals(res.status, 401);
+      await res.body?.cancel();
+    }
+
+    const cookie = await signedInCookie(web);
+    // Cross-origin requests are refused with 403.
+    const crossKey = await web.handle(
+      get("/api/push/key", {
+        headers: { cookie, host: ADDR, origin: "https://evil.example" },
+      }),
+    );
+    assertEquals(crossKey.status, 403);
+    await crossKey.body?.cancel();
+    const crossSub = await web.handle(
+      postJson("/api/push/subscribe", "{}", {
+        cookie,
+        origin: "https://evil.example",
+      }),
+    );
+    assertEquals(crossSub.status, 403);
+    await crossSub.body?.cancel();
+
+    // Authenticated GET /api/push/key returns VAPID public key.
+    const keyRes = await web.handle(
+      get("/api/push/key", { headers: { cookie, host: ADDR } }),
+    );
+    assertEquals(keyRes.status, 200);
+    const { publicKey } = await keyRes.json();
+    assert(typeof publicKey === "string" && publicKey.length > 80);
+
+    // Invalid/SSRF endpoint is rejected with 400.
+    const pair = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"],
+    );
+    const p256dh = base64urlEncode(
+      new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
+    );
+    const auth = base64urlEncode(
+      crypto.getRandomValues(new Uint8Array(16)),
+    );
+    const badEp = await web.handle(
+      postJson(
+        "/api/push/subscribe",
+        JSON.stringify({
+          endpoint: "https://127.0.0.1/push",
+          keys: { p256dh, auth },
+          profile: "default",
+        }),
+        { cookie },
+      ),
+    );
+    assertEquals(badEp.status, 400);
+    await badEp.body?.cancel();
+
+    // Happy path: subscribe -> status -> test -> unsubscribe -> status -> 404 test.
+    const endpoint = "https://fcm.googleapis.com/fcm/send/server-test-1";
+    const subRes = await web.handle(
+      postJson(
+        "/api/push/subscribe",
+        JSON.stringify({
+          endpoint,
+          keys: { p256dh, auth },
+          profile: "default",
+          hidePreview: true,
+        }),
+        { cookie },
+      ),
+    );
+    assertEquals(subRes.status, 200);
+    assertEquals(await subRes.json(), { ok: true });
+
+    const statusOn = await web.handle(
+      postJson(
+        "/api/push/status",
+        JSON.stringify({ endpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals(statusOn.status, 200);
+    assertEquals(await statusOn.json(), {
+      subscribed: true,
+      hidePreview: true,
+      publicKey,
+    });
+
+    const testOk = await web.handle(
+      postJson(
+        "/api/push/test",
+        JSON.stringify({ endpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals(testOk.status, 200);
+    assertEquals(await testOk.json(), { ok: true });
+    assertEquals(pushCalls, 1);
+
+    const unsubRes = await web.handle(
+      postJson(
+        "/api/push/unsubscribe",
+        JSON.stringify({ endpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals(unsubRes.status, 200);
+    assertEquals(await unsubRes.json(), { ok: true });
+
+    const statusOff = await web.handle(
+      postJson(
+        "/api/push/status",
+        JSON.stringify({ endpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals(statusOff.status, 200);
+    assertEquals(await statusOff.json(), {
+      subscribed: false,
+      hidePreview: false,
+      publicKey,
+    });
+
+    const testMissing = await web.handle(
+      postJson(
+        "/api/push/test",
+        JSON.stringify({ endpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals(testMissing.status, 404);
+    await testMissing.body?.cancel();
+
+    // Sign-out revokes this browser's subscription via enil_push cookie (even with empty body)
+    // while leaving another device's subscription intact.
+    const otherEndpoint = "https://web.push.apple.com/Qother-device";
+    const subA = await web.handle(
+      postJson(
+        "/api/push/subscribe",
+        JSON.stringify({
+          endpoint,
+          keys: { p256dh, auth },
+          profile: "default",
+        }),
+        { cookie },
+      ),
+    );
+    assertEquals(subA.status, 200);
+    const pushCookie = (subA.headers.get("set-cookie") ?? "").split(";")[0];
+    assert(pushCookie.startsWith("enil_push="));
+    await subA.body?.cancel();
+
+    const subB = await web.handle(
+      postJson(
+        "/api/push/subscribe",
+        JSON.stringify({
+          endpoint: otherEndpoint,
+          keys: { p256dh, auth },
+          profile: "default",
+        }),
+        { cookie },
+      ),
+    );
+    assertEquals(subB.status, 200);
+    await subB.body?.cancel();
+
+    const signout = await web.handle(
+      postJson("/api/signout", "", { cookie: `${cookie}; ${pushCookie}` }),
+    );
+    assertEquals(signout.status, 204);
+    assert((signout.headers.get("set-cookie") ?? "").includes("enil_push=;"));
+
+    // Browser A is now unsubscribed; Device B remains subscribed.
+    const statusA = await web.handle(
+      postJson(
+        "/api/push/status",
+        JSON.stringify({ endpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals((await statusA.json()).subscribed, false);
+    const statusB = await web.handle(
+      postJson(
+        "/api/push/status",
+        JSON.stringify({ endpoint: otherEndpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals((await statusB.json()).subscribed, true);
+
+    // Sign-out with explicit { endpoint } in body also revokes Device B (e.g. Tailscale auto-login).
+    const signoutB = await web.handle(
+      postJson(
+        "/api/signout",
+        JSON.stringify({ endpoint: otherEndpoint }),
+        { cookie },
+      ),
+    );
+    assertEquals(signoutB.status, 204);
+    const statusBAfter = await web.handle(
+      postJson(
+        "/api/push/status",
+        JSON.stringify({ endpoint: otherEndpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals((await statusBAfter.json()).subscribed, false);
   } finally {
     web.close();
     await Deno.remove(stateDir, { recursive: true });

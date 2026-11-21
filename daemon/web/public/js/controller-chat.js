@@ -3,12 +3,23 @@
 import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
 import { PREVIEW_CACHE_MAX, putPreview } from "./preview-cache.js";
 import { makeHistoryCache } from "./history-cache.js";
+import { currentProfile } from "./dom.js";
 export function createChatController(ctx) {
   const model = ctx.model;
   const historyCache = makeHistoryCache();
   let membersGeneration = 0;
   let stoppedBefore = null;
   let cachedIds = new Set();
+  function clearChatNotifications(chat) {
+    if (!chat) return;
+    try {
+      navigator.serviceWorker?.controller?.postMessage({
+        type: "clear-chat",
+        profile: currentProfile(),
+        chat,
+      });
+    } catch { /* ignore when service worker is unavailable */ }
+  }
   function snapshotActiveHistory() {
     if (model.active && model.account && !model.loading) {
       historyCache.set(model.account, model.active, model.messages);
@@ -72,6 +83,7 @@ export function createChatController(ctx) {
       !message.pending && message.from !== model.account && message.id
     );
     if (latest) {
+      clearChatNotifications(model.active);
       ctx.command("markRead", { chat: model.active, upTo: String(latest.id) })
         .catch(() => console.debug("[markRead] failed"));
     }
@@ -135,6 +147,7 @@ export function createChatController(ctx) {
     model.readerCount = chat.startsWith("u") ? 1 : 0;
     ctx.closeStickerPicker();
     ctx.showChat();
+    clearChatNotifications(chat);
     ctx.restoreComposer();
     ctx.renderActiveHeader();
     ctx.renderChats();

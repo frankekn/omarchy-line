@@ -99,6 +99,26 @@ on `ENIL_WEB_ADDR`.
 - Set `ENIL_WEB_HTTPS=0` to disable the companion HTTPS listener, or set it to a
   port number to choose a different port.
 
+### Background push notifications
+
+Over HTTPS, open **Settings → Background push notifications** to enable Web Push
+for the active profile (each profile on the same device can be enabled or
+disabled independently):
+
+- On first startup the daemon generates a P-256 VAPID keypair and stores it
+  alongside browser subscriptions in `<stateDir>/web-push.json` (mode `0600`).
+- Every notification payload is end-to-end encrypted with RFC 8291
+  (`aes128gcm`) before leaving the daemon; only official browser push relays
+  (FCM, Apple APNs, Mozilla Autopush, Microsoft WNS, Samsung Push) are accepted,
+  and relays cannot read chat names, message contents, or LINE chat IDs.
+- Enable **Hide message preview** to send a generic alert text while still
+  opening the matching chat when tapped.
+- On iPhone and iPad, Safari requires adding the HTTPS page to the Home Screen
+  first and opening the installed PWA before push permissions become available.
+- Clicking **Leave web page** revokes that browser's push subscription across
+  all profiles without affecting other devices; expired subscriptions (`404`/`410`)
+  are also pruned automatically.
+
 ## What the page can and cannot do
 
 The page sends the same commands as the panel, over a WebSocket that the

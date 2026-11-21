@@ -214,6 +214,27 @@ const strings = {
   messageSound: ["新訊息提示音", "New message sound"],
   autoRead: ["自動標記已讀", "Auto mark as read"],
   originalImage: ["傳送原圖", "Send original photos"],
+  pushNotifications: ["背景推播通知", "Background push notifications"],
+  pushEnable: ["接收此帳號的推播通知", "Enable push for this profile"],
+  pushHidePreview: ["隱藏通知訊息內容", "Hide message preview"],
+  pushTest: ["傳送測試通知", "Send test notification"],
+  pushEnabled: ["已啟用推播通知", "Push notifications enabled"],
+  pushDisabled: ["已關閉推播通知", "Push notifications disabled"],
+  pushTestSent: ["已送出測試通知", "Test notification sent"],
+  pushTestFailed: ["測試通知送出失敗", "Could not send test notification"],
+  pushFailed: ["無法變更推播設定", "Could not update push notifications"],
+  pushDenied: [
+    "瀏覽器已封鎖通知權限，請到系統或瀏覽器設定中重新允許。",
+    "Notification permission is blocked. Allow notifications in your browser or OS settings.",
+  ],
+  pushInstallHint: [
+    "在 iPhone / iPad 上，請先透過 Safari 分享選單「加入主畫面」，再從主畫面開啟即可啟用背景推播。",
+    "On iPhone / iPad, add this page to your Home Screen via Safari's Share menu and open it from there to enable background push.",
+  ],
+  pushExpired: [
+    "推播訂閱已過期，請重新開啟推播通知。",
+    "Push subscription expired. Re-enable push notifications.",
+  ],
   markRead: ["標記已讀", "Mark as read"],
   resizeSidebar: ["調整聊天列表寬度", "Resize chat list"],
   settingsSaveFailed: [
