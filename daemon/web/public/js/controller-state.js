@@ -61,8 +61,11 @@ export function createStateController(ctx) {
     if (Array.isArray(state.events)) {
       consumeEvents({ bootId: boot, events: state.events });
     }
-    if (changedBoot && model.active && model.connected) {
-      ctx.loadHistory(model.active, ctx.isViewingChat());
+    if (changedBoot) {
+      ctx.clearHistoryCache();
+      if (model.active && model.connected) {
+        ctx.loadHistory(model.active, ctx.isViewingChat());
+      }
     }
   }
   function applyChatPatch(row, revision, boot) {
@@ -83,8 +86,11 @@ export function createStateController(ctx) {
       : [];
     const gap = model.eventsSeen && model.seq > 0 && events.length > 0 &&
       events[0].seq > model.seq + 1;
-    if ((changed || gap) && model.active && model.connected) {
-      ctx.loadHistory(model.active, ctx.isViewingChat());
+    if (changed || gap) {
+      ctx.clearHistoryCache();
+      if (model.active && model.connected) {
+        ctx.loadHistory(model.active, ctx.isViewingChat());
+      }
     }
     for (const event of events) consumeEvent(event, boot);
     // An incremental frame carries the ring's last seq. A first page gets
@@ -112,8 +118,11 @@ export function createStateController(ctx) {
       boot,
     );
     Object.assign(model, result.watermark);
-    if (result.changed && model.active && model.connected) {
-      ctx.loadHistory(model.active, ctx.isViewingChat());
+    if (result.changed) {
+      ctx.clearHistoryCache();
+      if (model.active && model.connected) {
+        ctx.loadHistory(model.active, ctx.isViewingChat());
+      }
     }
     if (!result.accepted) return;
     const chat = String(event.chat || "");

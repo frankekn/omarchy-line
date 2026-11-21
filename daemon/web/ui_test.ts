@@ -37,6 +37,7 @@ import { createUploadController } from "./public/js/controller-upload.js";
 import { createComposerController } from "./public/js/controller-composer.js";
 import { putPreview } from "./public/js/preview-cache.js";
 import { makeHistoryCache } from "./public/js/history-cache.js";
+import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
 import {
   COMPRESS_MIN_BYTES,
   compressPhoto,
@@ -1675,12 +1676,14 @@ Deno.test("registry rejects collisions and unknown reads and freezes context", (
 Deno.test("incremental events frames move the watermark forward only", () => {
   const model = createModel();
   const loads: string[] = [];
+  let cacheClears = 0;
   model.active = "c";
   model.connected = true;
   const state = createStateController({
     model,
     isViewingChat: () => false,
     loadHistory: (chat: string) => loads.push(chat),
+    clearHistoryCache: () => cacheClears++,
     reconcilePending: () => {},
     renderMessages: () => {},
   });
@@ -1716,6 +1719,7 @@ Deno.test("incremental events frames move the watermark forward only", () => {
     events: { bootId: "boot-b", events: [read(1), read(2)], seq: 2 },
   });
   assertEquals([model.boot, model.seq], ["boot-b", 2]);
+  assertEquals(cacheClears, 1);
   assertEquals(loads, ["c"]);
 });
 
@@ -2327,7 +2331,111 @@ Deno.test("chat controller renders cached history immediately on reopen and repl
   await Promise.resolve();
 });
 
-Deno.test("visibleChats unreadOnly filter keeps only unread chats in priority order", () => {
+Deno.test("failed cached history preserves live messages across a short reconnect resync", async () => {
+  type Row = {
+    id: string;
+    from: string;
+    time: number;
+    text: string;
+    readBy?: { count: number; all: boolean };
+  };
+  const model: Omit<ReturnType<typeof createModel>, "messages"> & {
+    messages: Row[];
+  } = { ...createModel(), messages: [] };
+  model.account = "me";
+  model.boot = "boot";
+  const pendingHistory: Array<{
+    resolve: (rows: Row[]) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  const ctx = {
+    model,
+    command: (cmd: string) => {
+      if (cmd === "history") {
+        return new Promise<Row[]>((resolve, reject) =>
+          pendingHistory.push({ resolve, reject })
+        );
+      }
+      return Promise.resolve([]);
+    },
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    messageSound: () => {},
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    renderMessages: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    reconcilePending: () => {},
+    displayError: () => {},
+    cacheHistoryEvent: (c: string, ev: object) => chat.cacheHistoryEvent(c, ev),
+    clearHistoryCache: () => chat.clearHistoryCache(),
+    applyEvent: (ev: object, render: boolean) => state.applyEvent(ev, render),
+  };
+  const state = createStateController(ctx);
+  const chat = createChatController(ctx);
+
+  // Seed cache for DM u1 (with own message so we can also test DM read receipt).
+  chat.openChat("u1");
+  pendingHistory.shift()!.resolve([
+    { id: "1", from: "me", time: 1, text: "hi" },
+  ]);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Switch away, receive a DM read receipt in background, then reopen u1.
+  chat.openChat("u2");
+  pendingHistory.shift()!.resolve([
+    { id: "2", from: "peer", time: 2, text: "u2" },
+  ]);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  state.onFrame({
+    boot: "boot",
+    event: { seq: 1, kind: "read", chat: "u1", by: "u1", upTo: "1" },
+  });
+  chat.openChat("u1");
+  assertEquals(model.messages[0]?.readBy, { count: 1, all: true });
+
+  // First history fetch rejects (offline): cached message remains, cachedIds cleared.
+  pendingHistory.shift()!.reject(new Error("offline"));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.loading, false);
+  assertEquals(model.messages.map((m) => m.id), ["1"]);
+
+  // A live message arrives while viewing u1.
+  state.onFrame({
+    boot: "boot",
+    event: {
+      seq: 2,
+      kind: "message",
+      chat: "u1",
+      message: { id: "10", from: "peer", time: 10, text: "live during outage" },
+    },
+  });
+  assertEquals(model.messages.map((m) => m.id), ["1", "10"]);
+
+  // Reconnect triggers loadHistory which returns only a short head page:
+  // the live message must NOT be dropped.
+  const resync = chat.loadHistory("u1", false);
+  pendingHistory.shift()!.resolve([
+    { id: "11", from: "peer", time: 11, text: "head" },
+  ]);
+  await resync;
+  assertEquals(model.messages.map((m) => m.id), ["1", "10", "11"]);
+});
+
+Deno.test("visibleChats unreadOnly filter keeps unread chats in priority order and retains active chat", () => {
   const chats = [
     { mid: "c1", name: "Pinned Read", pinned: true, unread: 0 },
     { mid: "c2", name: "Pinned Unread", pinned: true, unread: 2 },
@@ -2341,49 +2449,42 @@ Deno.test("visibleChats unreadOnly filter keeps only unread chats in priority or
     ["c2", "c4", "c3"],
   );
   assertEquals(
+    visibleChats(chats, "", true, "c5").map((c: { mid: string }) => c.mid),
+    ["c2", "c4", "c3", "c5"],
+  );
+  assertEquals(
     visibleChats(chats, "unread", true).map((c: { mid: string }) => c.mid),
     ["c2", "c4", "c3", "c6"],
   );
 });
 
-Deno.test("photo compression skips small, non-image, APNG, animated AVIF/WebP and downscales large static photos", async () => {
-  const jpegHead = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
-  const animWebp = new Uint8Array(24);
-  animWebp.set(new TextEncoder().encode("RIFF0000WEBPVP8X"), 0);
-  animWebp[20] = 0x02;
+Deno.test("shouldAutoFocusComposer skips narrow or coarse-pointer viewports", () => {
+  const fine = () => ({ matches: false });
+  const coarse = () => ({ matches: true });
+  assertEquals(shouldAutoFocusComposer(1280, fine), true);
+  assertEquals(shouldAutoFocusComposer(700, fine), false);
+  assertEquals(shouldAutoFocusComposer(1024, coarse), false);
+  assertEquals(shouldAutoFocusComposer(390, coarse), false);
+});
 
+Deno.test("photo compression skips PNG, small, non-image, animated AVIF/WebP and downscales large camera photos", async () => {
+  const jpegHead = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+  const pngHead = new Uint8Array([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+  ]);
+  const animWebp = new Uint8Array(24);
   const enc = new TextEncoder();
-  const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  const pngChunk = (type: string, len: number) => {
-    const out = new Uint8Array(12 + len);
-    out[0] = (len >>> 24) & 0xff;
-    out[1] = (len >>> 16) & 0xff;
-    out[2] = (len >>> 8) & 0xff;
-    out[3] = len & 0xff;
-    out.set(enc.encode(type), 4);
-    return out;
-  };
-  const concat = (...parts: Uint8Array[]) => {
-    const total = parts.reduce((sum, p) => sum + p.length, 0);
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const part of parts) {
-      out.set(part, offset);
-      offset += part.length;
-    }
-    return out;
-  };
-  const staticPng = concat(
-    new Uint8Array(pngSig),
-    pngChunk("IHDR", 13),
-    pngChunk("IDAT", 4),
-  );
-  const apng = concat(
-    new Uint8Array(pngSig),
-    pngChunk("IHDR", 13),
-    pngChunk("acTL", 8),
-    pngChunk("IDAT", 4),
-  );
+  animWebp.set(enc.encode("RIFF0000WEBPVP8X"), 0);
+  animWebp[20] = 0x02;
+  const staticWebp = new Uint8Array(24);
+  staticWebp.set(enc.encode("RIFF0000WEBPVP8 "), 0);
   const animAvif = new Uint8Array(24);
   animAvif[3] = 24;
   animAvif.set(enc.encode("ftypavis"), 4);
@@ -2405,13 +2506,14 @@ Deno.test("photo compression skips small, non-image, APNG, animated AVIF/WebP an
     shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, jpegHead),
     true,
   );
+  // PNG screenshots/transparency are never converted to JPEG.
   assertEquals(
-    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, staticPng),
-    true,
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, pngHead),
+    false,
   );
   assertEquals(
-    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, apng),
-    false,
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, staticWebp),
+    true,
   );
   assertEquals(
     shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, animAvif),
@@ -2443,22 +2545,25 @@ Deno.test("photo compression skips small, non-image, APNG, animated AVIF/WebP an
     height: 1536,
   });
   assertEquals(scaledDimensions(1200, 900, 2048), { width: 1200, height: 900 });
-  assertEquals(jpegFileName("IMG_001.PNG"), "IMG_001.jpg");
+  assertEquals(jpegFileName("IMG_001.HEIC"), "IMG_001.jpg");
   assertEquals(jpegFileName("photo.jpeg"), "photo.jpeg");
 
-  const big = new File([new Uint8Array(4096)], "shot.png", {
-    type: "image/png",
+  const big = new File([new Uint8Array(4096)], "shot.webp", {
+    type: "image/webp",
   });
   let closed = false;
+  let receivedOptions: unknown = null;
   const compressed = await compressPhoto(big, jpegHead, {
-    decode: () =>
-      Promise.resolve({
+    decode: (_file: File, options?: unknown) => {
+      receivedOptions = options;
+      return Promise.resolve({
         width: 4000,
         height: 3000,
         close: () => {
           closed = true;
         },
-      }),
+      });
+    },
     encode: (_bitmap: unknown, width: number, height: number) => {
       assertEquals([width, height], [2048, 1536]);
       return Promise.resolve(
@@ -2467,6 +2572,7 @@ Deno.test("photo compression skips small, non-image, APNG, animated AVIF/WebP an
     },
   });
   assertEquals(closed, true);
+  assertEquals(receivedOptions, { imageOrientation: "from-image" });
   assertEquals(compressed.name, "shot.jpg");
   assertEquals(compressed.type, "image/jpeg");
   assertEquals(compressed.size, 512);

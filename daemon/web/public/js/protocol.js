@@ -62,11 +62,15 @@ export function applyChatPush(snapshot, row, revision, boot) {
 
 // Pinned chats lead, in recency order; then chats with unread messages that
 // are not muted; then the rest. Hidden chats appear only in a search.
-export function visibleChats(chats, query, unreadOnly = false) {
+export function visibleChats(chats, query, unreadOnly = false, keepMid = "") {
   const search = String(query || "").trim().toLowerCase();
+  const keep = String(keepMid || "");
   const pinned = [], unread = [], rest = [], hidden = [];
   for (const chat of chats) {
-    if (unreadOnly && !(Number(chat.unread || 0) > 0)) continue;
+    if (
+      unreadOnly && !(Number(chat.unread || 0) > 0) &&
+      (!keep || String(chat.mid) !== keep)
+    ) continue;
     if (search) {
       const haystack = `${chat.name || chat.mid} ${chat.lastFrom || ""} ${
         chat.lastText || ""

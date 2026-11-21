@@ -190,7 +190,7 @@ export function createChatsView(ctx) {
     }
     const list = $("chat-list"),
       query = $("search").value,
-      rows = visibleChats(model.chats, query, unreadOnly);
+      rows = visibleChats(model.chats, query, unreadOnly, model.active);
     if (!rows.some((chat) => String(chat.mid) === model.selectedChat)) {
       model.selectedChat = String(rows[0]?.mid || "");
     }

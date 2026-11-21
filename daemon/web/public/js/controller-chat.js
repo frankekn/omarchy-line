@@ -8,14 +8,24 @@ export function createChatController(ctx) {
   const historyCache = makeHistoryCache();
   let membersGeneration = 0;
   let stoppedBefore = null;
-  let cacheSeeded = false;
+  let cachedIds = new Set();
   function snapshotActiveHistory() {
     if (model.active && model.account && !model.loading) {
       historyCache.set(model.account, model.active, model.messages);
     }
   }
   function cacheHistoryEvent(chat, event) {
-    if (model.account && chat) historyCache.apply(model.account, chat, event);
+    if (model.account && chat) {
+      historyCache.apply(
+        model.account,
+        chat,
+        event,
+        chat.startsWith("u") ? 1 : 0,
+      );
+    }
+  }
+  function clearHistoryCache() {
+    historyCache.clear();
   }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own
@@ -69,8 +79,8 @@ export function createChatController(ctx) {
   function closeChat() {
     membersGeneration++;
     stoppedBefore = null;
-    cacheSeeded = false;
-    historyCache.clear();
+    cachedIds = new Set();
+    clearHistoryCache();
     model.historyGeneration++;
     model.active = "";
     model.newChat = null;
@@ -110,7 +120,9 @@ export function createChatController(ctx) {
       message.chat === chat && message.from === model.account
     );
     const cached = historyCache.get(account, chat);
-    cacheSeeded = Boolean(cached);
+    cachedIds = cached
+      ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
+      : new Set();
     model.messages = cached ? mergeHistory(cached, sent, model.account) : sent;
     model.loading = false;
     model.loadingOlder = false;
@@ -212,10 +224,11 @@ export function createChatController(ctx) {
       }
       const fresh = Array.isArray(rows) ? rows : [];
       ctx.reconcilePending(chat, fresh);
-      const base = cacheSeeded
-        ? model.messages.filter((m) => m.status === "sent")
-        : model.messages.filter((m) => !m.pending || m.status === "sent");
-      cacheSeeded = false;
+      const base = model.messages.filter((m) =>
+        !cachedIds.has(String(m.id || "")) &&
+        (!m.pending || m.status === "sent")
+      );
+      cachedIds = new Set();
       model.messages = mergeHistory(base, fresh, model.account);
       if (model.unreadMarkCount > 0) {
         const newIds = new Set(
@@ -243,6 +256,7 @@ export function createChatController(ctx) {
       if (model.account) historyCache.set(model.account, chat, model.messages);
     } catch (error) {
       if (generation === model.historyGeneration && model.active === chat) {
+        cachedIds = new Set();
         replayHistoryEvents();
         model.historyEvents = [];
         if (!error?.resync) ctx.displayError(error);
@@ -344,5 +358,6 @@ export function createChatController(ctx) {
     refreshOlderAvailability,
     requestPreview,
     cacheHistoryEvent,
+    clearHistoryCache,
   };
 }

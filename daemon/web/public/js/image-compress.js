@@ -1,4 +1,5 @@
-// Optional client-side compression for large raster photos before upload.
+// Optional client-side compression for large camera photos before upload.
+// Excludes PNG (screenshots/transparency), GIF, APNG and animated WebP/AVIF.
 // Falls back to the original file whenever compression is unnecessary or unsupported.
 
 export const COMPRESS_MIN_BYTES = 2 * 1024 * 1024;
@@ -39,28 +40,6 @@ function isJpeg(head) {
   return startsWith(head, [0xff, 0xd8, 0xff]);
 }
 
-function isPng(head) {
-  return startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-}
-
-function isStaticPng(head) {
-  if (!isPng(head)) return false;
-  // Walk PNG chunks until IDAT; an acTL chunk before IDAT marks an APNG.
-  // If chunks run past our header window without seeing IDAT, treat
-  // conservatively as potentially animated so we never flatten an APNG.
-  let offset = 8;
-  while (offset + 8 <= head.length) {
-    const length = u32be(head, offset);
-    const type = ascii(head, offset + 4, 4);
-    if (type === "acTL") return false;
-    if (type === "IDAT") return true;
-    const next = offset + 12 + length;
-    if (next <= offset || next > head.length) return false;
-    offset = next;
-  }
-  return false;
-}
-
 function isStaticWebp(head) {
   if (ascii(head, 0, 4) !== "RIFF" || ascii(head, 8, 4) !== "WEBP") {
     return false;
@@ -86,17 +65,16 @@ function isStaticIsoImage(head) {
   return hasStaticBrand;
 }
 
-export function isStaticRasterImage(head) {
+export function isCompressiblePhoto(head) {
   if (!head || !head.length) return false;
-  return isJpeg(head) || isStaticPng(head) || isStaticWebp(head) ||
-    isStaticIsoImage(head);
+  return isJpeg(head) || isStaticWebp(head) || isStaticIsoImage(head);
 }
 
 export function shouldCompressPhoto(kind, size, head) {
   if (kind !== "image") return false;
   if (!Number.isFinite(size) || size <= COMPRESS_MIN_BYTES) return false;
   if (size > COMPRESS_MAX_INPUT_BYTES) return false;
-  return isStaticRasterImage(head);
+  return isCompressiblePhoto(head);
 }
 
 export function scaledDimensions(width, height, maxDim = COMPRESS_MAX_DIM) {
@@ -155,10 +133,10 @@ export async function compressPhoto(file, head, options = {}) {
     quality = COMPRESS_QUALITY,
   } = options;
   if (typeof decode !== "function") return file;
-  if (!isStaticRasterImage(head)) return file;
+  if (!isCompressiblePhoto(head)) return file;
   let bitmap = null;
   try {
-    bitmap = await decode(file);
+    bitmap = await decode(file, { imageOrientation: "from-image" });
     const { width, height } = scaledDimensions(
       bitmap?.width,
       bitmap?.height,
