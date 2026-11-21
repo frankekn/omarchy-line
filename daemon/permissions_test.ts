@@ -111,7 +111,10 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
       /(?:Deno\.env\.get|envInt)\("([A-Z_]+)"/g,
     )
   ) {
-    if (name === "ENIL_WEB_KEY" || name === "ENIL_WEB_TAILSCALE_LOGIN") {
+    if (
+      name === "ENIL_WEB_KEY" || name === "ENIL_WEB_TAILSCALE_LOGIN" ||
+      name === "ENIL_WEB_HTTPS"
+    ) {
       continue;
     }
     assert(

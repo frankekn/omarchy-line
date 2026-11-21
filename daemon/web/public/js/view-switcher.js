@@ -3,6 +3,21 @@
 import { $, el } from "./dom.js";
 import { visibleChats } from "./protocol.js";
 
+/**
+ * @param {number} unread
+ * @param {{ setAppBadge?: (count: number) => Promise<void> | void, clearAppBadge?: () => Promise<void> | void } | null} [nav]
+ */
+export function updateAppBadge(unread, nav = globalThis.navigator) {
+  if (!nav) return;
+  try {
+    if (unread > 0 && typeof nav.setAppBadge === "function") {
+      void Promise.resolve(nav.setAppBadge(unread)).catch(() => {});
+    } else if (unread <= 0 && typeof nav.clearAppBadge === "function") {
+      void Promise.resolve(nav.clearAppBadge()).catch(() => {});
+    }
+  } catch { /* Unsupported or disallowed context. */ }
+}
+
 const MAX_RESULTS = 50;
 const BASE_ICON =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
@@ -108,6 +123,7 @@ export function createSwitcherView(ctx) {
         $("next-unread").hidden = total === 0;
       }
     }
+    updateAppBadge(state === "titleSignin" ? 0 : total);
     const count = total ? `(${total > 99 ? "99+" : total}) ` : "";
     const title = `${count}Line Web${state ? ` · ${t(state)}` : ""}`;
     shownTitle = title;

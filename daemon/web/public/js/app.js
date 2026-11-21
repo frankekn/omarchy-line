@@ -113,4 +113,9 @@ provide(
 );
 ctx = finish();
 setInterval(() => ctx.renderNotices(), 30000);
+if (location.protocol === "https:" && "serviceWorker" in navigator) {
+  globalThis.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }, { once: true });
+}
 ctx.beginSession();

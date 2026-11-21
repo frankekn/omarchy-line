@@ -67,6 +67,7 @@ import {
   subscribeNotices,
 } from "./modules/notices.ts";
 import { startWeb } from "./web/server.ts";
+import { parseHttpsSetting } from "./web/tls.ts";
 import { notifyStateWritten } from "./web/bridge.ts";
 
 /** Held for the life of the process: closing it would release the gate. */
@@ -158,12 +159,21 @@ async function main() {
   // The web page bridges onto the socket above, so it starts after it.
   const webAddr = Deno.env.get("ENIL_WEB_ADDR");
   if (webAddr) {
+    const httpsRaw = Deno.env.get("ENIL_WEB_HTTPS");
+    const httpsCfg = parseHttpsSetting(httpsRaw);
+    if (httpsCfg.invalid) {
+      console.error(
+        `[web] invalid ENIL_WEB_HTTPS=${httpsRaw}; disabling HTTPS`,
+      );
+    }
     setStateSink(() => notifyStateWritten(STATE_PATH));
     enableNotices();
     void startWeb({
       addr: webAddr,
       key: Deno.env.get("ENIL_WEB_KEY"),
       tailscaleLogin: Deno.env.get("ENIL_WEB_TAILSCALE_LOGIN"),
+      https: httpsCfg.enabled,
+      httpsPort: httpsCfg.port,
       stateDir: STATE_DIR,
       notices: { since: noticesSince, subscribe: subscribeNotices },
       profiles: profileManager ?? undefined,

@@ -1949,3 +1949,64 @@ Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC fo
     await Deno.remove(stateDir, { recursive: true });
   }
 });
+
+Deno.test("PWA service worker is served publicly and HTTPS isolates Host and marks cookies Secure", async () => {
+  const { stateDir, web } = await fixture();
+  try {
+    const sw = await web.handle(get("/sw.js"));
+    assertEquals(sw.status, 200);
+    assertEquals(
+      sw.headers.get("content-type"),
+      "text/javascript; charset=utf-8",
+    );
+    assertEquals(sw.headers.get("cache-control"), "no-cache");
+    assert(
+      sw.headers.get("content-security-policy")?.includes("worker-src 'self'"),
+    );
+    await sw.body?.cancel();
+
+    const httpsHost = "box.tail1.ts.net:3441";
+    const httpsReq = (path: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      if (!headers.has("host")) headers.set("host", httpsHost);
+      return new Request(`https://${httpsHost}${path}`, { ...init, headers });
+    };
+
+    // HTTPS expectedHost accepts matching host and rejects the HTTP listener host.
+    const okPage = await web.handle(httpsReq("/"), undefined, httpsHost);
+    assertEquals(okPage.status, 200);
+    await okPage.body?.cancel();
+    const wrongHost = await web.handle(get("/"), undefined, httpsHost);
+    assertEquals(wrongHost.status, 421);
+    await wrongHost.body?.cancel();
+
+    // HTTPS sign-in and sign-out cookies carry the Secure attribute.
+    const signin = await web.handle(
+      httpsReq("/api/signin", {
+        method: "POST",
+        headers: { origin: `https://${httpsHost}` },
+        body: JSON.stringify({ key: KEY }),
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(signin.status, 204);
+    const setCookie = signin.headers.get("set-cookie") ?? "";
+    assert(setCookie.includes("; Secure;"));
+    const cookie = setCookie.split(";")[0];
+
+    const signout = await web.handle(
+      httpsReq("/api/signout", {
+        method: "POST",
+        headers: { origin: `https://${httpsHost}`, cookie },
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(signout.status, 204);
+    assert((signout.headers.get("set-cookie") ?? "").includes("; Secure;"));
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
