@@ -466,6 +466,37 @@ Deno.test("WebPushManager persists VAPID keys (0600), isolates per-profile hideP
       keys: { p256dh: ua.p256dh, auth: ua.auth },
     });
     assertEquals(missingRotate.ok, false);
+
+    // Cookie takes priority over oldEndpoint; conflicting cookie + oldEndpoint returns 409.
+    const devA = await manager.subscribe({
+      endpoint: "https://web.push.apple.com/Qdev-a",
+      keys: { p256dh: ua.p256dh, auth: ua.auth },
+      profile: "default",
+    });
+    const devB = await manager.subscribe({
+      endpoint: "https://web.push.apple.com/Qdev-b",
+      keys: { p256dh: uaRotated.p256dh, auth: uaRotated.auth },
+      profile: "default",
+    });
+    assert(devA.ok && devB.ok);
+    const conflict = await manager.rotate(
+      {
+        oldEndpoint: "https://web.push.apple.com/Qdev-b",
+        endpoint: "https://web.push.apple.com/Qdev-hijack",
+        keys: { p256dh: ua.p256dh, auth: ua.auth },
+      },
+      devA.id,
+    );
+    assertEquals(conflict, {
+      ok: false,
+      status: 409,
+      error: "subscription mismatch",
+    });
+    assertEquals(
+      manager.statusFor("https://web.push.apple.com/Qdev-b", "default")
+        .subscribed,
+      true,
+    );
   } finally {
     manager.close();
     await Deno.remove(stateDir, { recursive: true });
@@ -607,6 +638,19 @@ Deno.test("WebPushManager dispatches encrypted notices, respects per-profile hid
 
     // Clearing focus resumes notifications to Device A.
     manager.clearFocusedChat(connA);
+    // Focus TTL expires automatically without a close/clear (fail-open for frozen iOS PWA).
+    manager.setFocusedChat(connA, resA.id, "default", "u1234567890abcdef");
+    nowMs += 46_000;
+    await manager.dispatchNotice("default", {
+      id: "boot.focus-ttl",
+      kind: "notice",
+      chat: "u1234567890abcdef",
+      msg: "100ttl",
+      title: "Alice",
+      body: "after focus ttl",
+      at: nowMs,
+    });
+    assertEquals(sent.length, 6);
     await manager.unsubscribe({ endpoint: endpointB });
 
     // Frequent pushes (<1h apart) still persist lastSuccessAt once an hour elapses since last persist.

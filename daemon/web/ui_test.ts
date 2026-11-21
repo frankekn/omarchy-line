@@ -2640,8 +2640,11 @@ Deno.test("connection.reportFocus sends deduplicated focus frames on wss and sta
     return { Sock, emit };
   };
 
-  // HTTPS (wss:) reports focused chat on connect, change, and visibilitychange.
+  // HTTPS (wss:) reports focused chat on connect, change, heartbeat, pagehide, and visibilitychange.
   const vis = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const net = new EventTarget();
+  const timers = new Map<number, { fn: () => void; delay: number }>();
+  let nextTimer = 1;
   const wssModel = createModel();
   wssModel.active = "ualice";
   wssModel.chatOpen = true;
@@ -2650,8 +2653,16 @@ Deno.test("connection.reportFocus sends deduplicated focus frames on wss and sta
     model: wssModel,
     url: "wss://box.tail.ts.net:3441/api/ws",
     WebSocketClass: wss.Sock as never,
+    schedule: (fn: () => void, delay: number) => {
+      const id = nextTimer++;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    cancel: (id: number) => {
+      timers.delete(id);
+    },
     visibility: vis,
-    network: new EventTarget(),
+    network: net,
   });
   wssConn.start();
   wss.emit("message", { data: JSON.stringify({ web: "state", state: {} }) });
@@ -2659,20 +2670,30 @@ Deno.test("connection.reportFocus sends deduplicated focus frames on wss and sta
   // Calling reportFocus with the same state deduplicates.
   wssConn.reportFocus();
   assertEquals(sentWss.length, 1);
-  // Switching chat sends the new chat; hiding tab clears focus.
+  // Heartbeat timer refreshes focus while visible so server TTL never expires.
+  const hb = [...timers.entries()].find(([, t]) => t.delay === 20000);
+  assert(hb);
+  timers.delete(hb[0]);
+  hb[1].fn();
+  assertEquals(sentWss.length, 2);
+  assertEquals(sentWss[1], '{"web":"focus","chat":"ualice"}');
+  // Switching chat sends the new chat; pagehide and hiding tab clear focus immediately.
   wssModel.active = "ubob";
   wssConn.reportFocus();
+  net.dispatchEvent(new Event("pagehide"));
   vis.visibilityState = "hidden";
   vis.dispatchEvent(new Event("visibilitychange"));
   vis.visibilityState = "visible";
   vis.dispatchEvent(new Event("visibilitychange"));
   assertEquals(sentWss, [
     '{"web":"focus","chat":"ualice"}',
+    '{"web":"focus","chat":"ualice"}',
     '{"web":"focus","chat":"ubob"}',
     '{"web":"focus","chat":""}',
     '{"web":"focus","chat":"ubob"}',
   ]);
   wssConn.stop();
+  assertEquals(timers.size, 0);
 
   // HTTP (ws:) sends zero focus frames.
   const wsModel = createModel();

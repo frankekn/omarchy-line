@@ -41,6 +41,7 @@ const DEFAULT_PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_FAILURES = 10;
 const SUCCESS_PERSIST_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_PROFILE_POLL_MS = 1_000;
+const DEFAULT_FOCUS_TTL_MS = 45_000;
 const RESTART_RECENT_WINDOW_MS = 60_000;
 const MAX_TITLE_CHARS = 100;
 const MAX_BODY_CHARS = 200;
@@ -83,6 +84,7 @@ export interface WebPushOptions {
   fetch?: typeof fetch;
   subject?: string;
   profilePollMs?: number;
+  focusTtlMs?: number;
   pruneAfterMs?: number;
   maxFailures?: number;
   now?: () => number;
@@ -113,6 +115,7 @@ interface FocusTarget {
   subId: string;
   profile: string;
   chat: string;
+  expiresAt: number;
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -345,6 +348,7 @@ export class WebPushManager {
   readonly #log: (line: string) => void;
   readonly #fetch: typeof fetch;
   readonly #profilePollMs: number;
+  readonly #focusTtlMs: number;
   readonly #pruneAfterMs: number;
   readonly #maxFailures: number;
   readonly #now: () => number;
@@ -375,6 +379,7 @@ export class WebPushManager {
     this.#fetch = opts.fetch ?? fetch;
     this.#subject = opts.subject || DEFAULT_SUBJECT;
     this.#profilePollMs = opts.profilePollMs ?? DEFAULT_PROFILE_POLL_MS;
+    this.#focusTtlMs = opts.focusTtlMs ?? DEFAULT_FOCUS_TTL_MS;
     this.#pruneAfterMs = opts.pruneAfterMs ?? DEFAULT_PRUNE_AFTER_MS;
     this.#maxFailures = opts.maxFailures ?? DEFAULT_MAX_FAILURES;
     this.#now = opts.now ?? (() => Date.now());
@@ -449,7 +454,12 @@ export class WebPushManager {
       this.#focused.delete(connId);
       return;
     }
-    this.#focused.set(connId, { subId, profile, chat });
+    this.#focused.set(connId, {
+      subId,
+      profile,
+      chat,
+      expiresAt: this.#now() + this.#focusTtlMs,
+    });
   }
 
   clearFocusedChat(connId: symbol): void {
@@ -576,13 +586,16 @@ export class WebPushManager {
     const oldEndpoint = typeof obj.oldEndpoint === "string"
       ? obj.oldEndpoint
       : "";
-    const rec =
-      (oldEndpoint
-        ? this.#subscriptions.find((s) => s.endpoint === oldEndpoint)
-        : undefined) ??
-        (cookieId
-          ? this.#subscriptions.find((s) => s.id === cookieId)
-          : undefined);
+    const byCookie = cookieId
+      ? this.#subscriptions.find((s) => s.id === cookieId)
+      : undefined;
+    const byOld = oldEndpoint
+      ? this.#subscriptions.find((s) => s.endpoint === oldEndpoint)
+      : undefined;
+    if (byCookie && byOld && byCookie !== byOld) {
+      return { ok: false, status: 409, error: "subscription mismatch" };
+    }
+    const rec = byCookie ?? byOld;
     if (!rec) return { ok: false, status: 404, error: "not subscribed" };
 
     // Maintain endpoint uniqueness if the new endpoint already existed.
@@ -778,7 +791,12 @@ export class WebPushManager {
 
   #isFocused(subId: string, profile: string, chat: string): boolean {
     if (!chat) return false;
-    for (const target of this.#focused.values()) {
+    const now = this.#now();
+    for (const [connId, target] of this.#focused) {
+      if (now >= target.expiresAt) {
+        this.#focused.delete(connId);
+        continue;
+      }
       if (
         target.subId === subId && target.profile === profile &&
         target.chat === chat
