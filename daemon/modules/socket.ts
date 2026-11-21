@@ -70,7 +70,7 @@ import {
   rememberRaw,
   unsentBeforePublication,
 } from "./caches.ts";
-import { cacheMedia, toPluginMessage } from "./messages.ts";
+import { cachedPreviewPath, cacheMedia, toPluginMessage } from "./messages.ts";
 import {
   bumpChatsRevision,
   chats,
@@ -1284,6 +1284,15 @@ async function convertHistoryPage(
     if (!sessionIsCurrent(owner, generation)) return null;
     out.push(await toPluginMessage(tm, chatMid, false, owner, generation));
   }
+  await Promise.all(
+    out.map(async (m) => {
+      if (m.previewable && m.mediaState === "ok" && !m.mediaPath) {
+        const cached = await cachedPreviewPath(m.id);
+        if (cached) m.mediaPath = cached;
+      }
+    }),
+  );
+  if (!sessionIsCurrent(owner, generation)) return null;
   timings.record("history.convert", performance.now() - decryptedAt);
   return out;
 }

@@ -17,6 +17,7 @@ import {
   cursors,
   finishIncomingMessage,
   isMe,
+  limiter,
   memberCache,
   nameCache,
   pendingIncomingMessages,
@@ -30,6 +31,8 @@ import {
   unsentBeforePublication,
 } from "./caches.ts";
 import {
+  cachedPreviewPath,
+  cacheMedia,
   finalizeMessageState,
   pushedPreviewText,
   toPluginMessage,
@@ -48,8 +51,9 @@ import {
   setChats,
 } from "./state.ts";
 import { scheduleRefresh, setForceFullRefresh } from "./refresh.ts";
+import { haltForRestriction, restriction } from "./restriction.ts";
 import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
-import { errorLine, UNSENT_TEXT } from "./text.ts";
+import { classifyLoginError, errorLine, UNSENT_TEXT } from "./text.ts";
 import {
   applyReaction,
   asMessageId,
@@ -105,6 +109,8 @@ function provisionalChatName(
 }
 // enil:pushsummary-end
 
+const incomingPreviewLimit = limiter(2);
+
 async function prepareIncomingMessage(
   tm: TalkMsg,
   owner: Client | null = client,
@@ -114,6 +120,7 @@ async function prepareIncomingMessage(
     raw: TalkMsg["raw"];
     chat: string;
     message: PluginMessage;
+    tm: TalkMsg;
   } | null;
   error?: unknown;
 }> {
@@ -133,7 +140,14 @@ async function prepareIncomingMessage(
       true,
     );
     if (!sessionIsCurrent(owner, generation)) return { prepared: null };
-    return { prepared: { raw, chat, message } };
+    if (
+      message.previewable && message.mediaState === "ok" && !message.mediaPath
+    ) {
+      const existing = await cachedPreviewPath(message.id);
+      if (existing) message.mediaPath = existing;
+      if (!sessionIsCurrent(owner, generation)) return { prepared: null };
+    }
+    return { prepared: { raw, chat, message, tm } };
   } catch (error) {
     // Settle immediately so conversion work started behind an older message
     // can never become an unhandled rejection while publication waits.
@@ -153,7 +167,7 @@ async function onIncomingMessage(
     if (!result.prepared || !owner || !sessionIsCurrent(owner, generation)) {
       return;
     }
-    const { raw, chat, message } = result.prepared;
+    const { raw, chat, message, tm } = result.prepared;
     // Raw operations are delivered before the asynchronously converted
     // message event. A recall can therefore overtake this queued conversion;
     // retain that tombstone even when no cursor existed when the op arrived.
@@ -253,6 +267,30 @@ async function onIncomingMessage(
       chat,
       message,
     });
+    if (
+      message.previewable && message.mediaState === "ok" &&
+      !message.mediaPath && message.contentType === "IMAGE" &&
+      !restriction
+    ) {
+      void incomingPreviewLimit(async () => {
+        if (!sessionIsCurrent(owner, generation) || restriction) return;
+        const cached = await cacheMedia(tm, message.id, true, false);
+        if (
+          "error" in cached &&
+          sessionIsCurrent(owner, generation) &&
+          classifyLoginError(cached.error) === "restricted"
+        ) {
+          haltForRestriction(cached.error);
+        }
+      }).catch((error) => {
+        if (
+          sessionIsCurrent(owner, generation) &&
+          classifyLoginError(error) === "restricted"
+        ) {
+          haltForRestriction(error);
+        }
+      });
+    }
   } catch (e) {
     console.error("[event] message:", errorLine(e));
   } finally {

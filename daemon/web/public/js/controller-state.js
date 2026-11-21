@@ -11,6 +11,29 @@ import {
 
 export function createStateController(ctx) {
   const model = ctx.model;
+  function handOffLocalPreview(requestId, message) {
+    const reqId = String(requestId || "");
+    const url = model.localPreviews.get(reqId);
+    if (!url) return;
+    model.localPreviews.delete(reqId);
+    if (
+      message?.contentType === "IMAGE" && !message.mediaPath && message.id
+    ) {
+      const msgId = String(message.id);
+      const old = model.localPreviews.get(msgId);
+      if (old && old !== url) {
+        try {
+          URL.revokeObjectURL(old);
+        } catch { /* ignore */ }
+      }
+      model.localPreviews.delete(msgId);
+      model.localPreviews.set(msgId, url);
+      return;
+    }
+    try {
+      URL.revokeObjectURL(url);
+    } catch { /* ignore */ }
+  }
   function changeBoot(boot) {
     const result = resetBoot({
       boot: model.boot,
@@ -106,6 +129,7 @@ export function createStateController(ctx) {
       if (sent?.from === model.account && sent.chat === chat) {
         model.sent.delete(id);
       }
+      handOffLocalPreview(id, row);
     }
     const pending = ctx.pendingFor(chat);
     const remaining = reconcileRows(pending, rows, model.account);
@@ -135,6 +159,7 @@ export function createStateController(ctx) {
       if (sent?.from === model.account && sent.chat === chat) {
         model.sent.delete(id);
       }
+      handOffLocalPreview(id, event.message);
       ctx.forgetPending(chat, id);
     }
     if (event.kind === "history" && Array.isArray(event.messages)) {

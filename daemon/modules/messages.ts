@@ -936,8 +936,21 @@ function locationOf(value: unknown): PluginLocation | null {
   };
 }
 
+/** Returns an existing cached `-preview` file path on disk, or null if absent/invalid. */
+async function cachedPreviewPath(id: string): Promise<string | null> {
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) return null;
+  const path = `${MEDIA_DIR}/${id}-preview`;
+  try {
+    const st = await Deno.stat(path);
+    return st.isFile && st.size > 0 ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 export {
   audioLengthOf,
+  cachedPreviewPath,
   cacheMedia,
   callText,
   collectFlexImages,

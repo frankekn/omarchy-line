@@ -8,8 +8,22 @@ export function createChatController(ctx) {
   const model = ctx.model;
   const historyCache = makeHistoryCache();
   let membersGeneration = 0;
+  let previewGeneration = 0;
   let stoppedBefore = null;
   let cachedIds = new Set();
+  function clearTransientMediaState() {
+    previewGeneration++;
+    model.previews.clear();
+    model.previewPending.clear();
+    for (const url of model.localPreviews.values()) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch { /* ignore */ }
+    }
+    model.localPreviews.clear();
+    model.uploadProgress.clear();
+    model.uploads.clear();
+  }
   function clearChatNotifications(chat) {
     if (!chat) return;
     try {
@@ -104,6 +118,7 @@ export function createChatController(ctx) {
     model.loading = false;
     model.loadingOlder = false;
     model.historyEvents = [];
+    clearTransientMediaState();
     ctx.closeStickerPicker();
     ctx.setMentionOpen(false);
     ctx.hideChat();
@@ -129,8 +144,8 @@ export function createChatController(ctx) {
     model.unreadMarkCount = Number(row?.unread || 0);
     model.unreadMarkId = "";
     model.chatOpen = true;
-    const sent = [...model.sent.values()].filter((message) =>
-      message.chat === chat && message.from === model.account
+    const sent = [...model.sent.values(), ...model.uploads.values()].filter(
+      (message) => message.chat === chat && message.from === model.account,
     );
     const cached = historyCache.get(account, chat);
     cachedIds = cached
@@ -141,8 +156,9 @@ export function createChatController(ctx) {
     model.loadingOlder = false;
     model.noOlder = false;
     model.historyEvents = [];
-    model.previews.clear();
-    model.previewPending.clear();
+    for (const [id, path] of model.previews) {
+      if (!path) model.previews.delete(id);
+    }
     model.members = [];
     model.membersError = "";
     model.readerCount = chat.startsWith("u") ? 1 : 0;
@@ -242,7 +258,7 @@ export function createChatController(ctx) {
       ctx.reconcilePending(chat, fresh);
       const base = model.messages.filter((m) =>
         !cachedIds.has(String(m.id || "")) &&
-        (!m.pending || m.status === "sent")
+        (!m.pending || m.status === "sent" || m.status === "uploading")
       );
       cachedIds = new Set();
       model.messages = mergeHistory(base, fresh, model.account);
@@ -342,26 +358,26 @@ export function createChatController(ctx) {
   }
   function requestPreview(id, chat) {
     if (!id || model.previewPending.has(id) || model.previews.has(id)) return;
-    const generation = membersGeneration, account = model.account;
+    const generation = previewGeneration, account = model.account;
     model.previewPending.add(id);
     function remember(path) {
-      if (
-        generation !== membersGeneration || model.active !== chat ||
-        model.account !== account
-      ) return;
-      const visible = model.previews.size >= PREVIEW_CACHE_MAX
+      if (generation !== previewGeneration || model.account !== account) {
+        return;
+      }
+      const inActiveChat = model.active === chat;
+      const visible = inActiveChat && model.previews.size >= PREVIEW_CACHE_MAX
         ? ctx.visiblePreviewIds()
         : new Set();
       if (!putPreview(model.previews, id, path, visible)) {
-        ctx.deferPreview(id, chat);
+        if (inActiveChat) ctx.deferPreview(id, chat);
         return;
       }
-      ctx.renderMessages("preserve");
+      if (inActiveChat) ctx.updatePreviewRow(id);
     }
     ctx.command("preview", { chat, messageId: id }).then((data) => {
       remember(data?.path ? String(data.path) : "");
     }).catch(() => remember("")).finally(() => {
-      if (generation === membersGeneration) model.previewPending.delete(id);
+      if (generation === previewGeneration) model.previewPending.delete(id);
     });
   }
   return {

@@ -28,9 +28,9 @@ export function currentProfile() {
 export function profileApiBase(profile = currentProfile()) {
   return profile === "default" ? "" : `/p/${encodeURIComponent(profile)}`;
 }
-export const fileUrl = (path, download = false, name = "") =>
+export const fileUrl = (path, download = false, name = "", thumb = false) =>
   `${profileApiBase()}/api/file?path=${encodeURIComponent(String(path))}${
-    download ? "&download=1" : ""
+    download ? "&download=1" : thumb ? "&thumb=1" : ""
   }${download && name ? `&name=${encodeURIComponent(String(name))}` : ""}`;
 /** Minutes and seconds of a clip length in milliseconds. */
 export function durationText(ms) {

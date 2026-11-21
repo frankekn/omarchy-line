@@ -339,3 +339,101 @@ Deno.test("a push publishes a provisional row for a newly encountered chat", asy
   );
   assert(cursor > incoming && cursor < missing);
 });
+
+Deno.test("incoming image background prefetch respects restriction state and halts on restricted errors", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./modules/push.ts", import.meta.url),
+  );
+  const afterPush = source.indexOf("pushEvent({");
+  const start = source.indexOf("if (\n      message.previewable", afterPush);
+  const end = source.indexOf("  } catch (e) {", start);
+  assert(start > 0 && end > start);
+  const block = source.slice(start, end);
+
+  let halted: unknown = null;
+  let restriction: { code: string; since: number } | null = null;
+  let calls = 0;
+  let releaseFirst!: () => void;
+  const firstPending = new Promise<void>((r) => releaseFirst = r);
+  const runScheduled: Array<Promise<void>> = [];
+
+  // Serialized 1-at-a-time limiter to queue a second image behind an in-flight first.
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const incomingPreviewLimit = async (fn: () => Promise<void>) => {
+    if (active >= 1) await new Promise<void>((r) => waiting.push(r));
+    else active++;
+    try {
+      const p = fn();
+      runScheduled.push(p);
+      await p;
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+
+  const runner = new Function(
+    "message",
+    "restriction",
+    "setRestriction",
+    "incomingPreviewLimit",
+    "sessionIsCurrent",
+    "cacheMedia",
+    "classifyLoginError",
+    "haltForRestriction",
+    "owner",
+    "generation",
+    "tm",
+    `return async function runOnce(getRestriction) {
+      return await (async () => {
+        ${
+      block.replaceAll(/\brestriction\b/g, "getRestriction()").replace(
+        "void incomingPreviewLimit",
+        "return incomingPreviewLimit",
+      )
+    }
+      })();
+    };`,
+  );
+
+  const invoke = runner(
+    {
+      id: "m1",
+      previewable: true,
+      mediaState: "ok",
+      mediaPath: undefined,
+      contentType: "IMAGE",
+    },
+    restriction,
+    () => {},
+    incomingPreviewLimit,
+    () => true,
+    async (_tm: unknown, id: string) => {
+      calls++;
+      if (id === "m1") await firstPending;
+      return { error: new Error("EXCESSIVE_ACCESS") };
+    },
+    (e: unknown) =>
+      String((e as Error)?.message).includes("EXCESSIVE_ACCESS")
+        ? "restricted"
+        : "unknown",
+    (e: unknown) => {
+      halted = e;
+      restriction = { code: "EXCESSIVE_ACCESS", since: Date.now() };
+    },
+    {},
+    1,
+    {},
+  );
+
+  // Schedule first image prefetch, and a second image behind it before restriction trips.
+  const firstRun = invoke(() => restriction);
+  const secondRun = invoke(() => restriction);
+  releaseFirst();
+  await Promise.all([firstRun, secondRun, ...runScheduled]);
+
+  assertEquals(calls, 1, "second queued prefetch must stop once restricted");
+  assertEquals((halted as Error)?.message, "EXCESSIVE_ACCESS");
+});

@@ -8,6 +8,7 @@ import {
   serveFile,
   sniffHeif,
   sniffInline,
+  thumbTranscodeArgs,
   uploadName,
   Uploads,
 } from "./files.ts";
@@ -1946,6 +1947,293 @@ Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC fo
     assertEquals(retried.headers.get("content-type"), "image/jpeg");
     await retried.body?.cancel();
     assertEquals(transcodes, 3);
+  } finally {
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("/api/file generates cached thumb=1 JPEGs for large/HEIC images, skips small/GIF, and keeps QR no-store", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-thumb-" });
+  try {
+    await Deno.mkdir(`${stateDir}/media`, { recursive: true });
+    const fakeThumbJpeg = new Uint8Array([
+      0xff,
+      0xd8,
+      0xff,
+      0xe0,
+      0x02,
+      0xff,
+      0xd9,
+    ]);
+    const args = thumbTranscodeArgs("/in.png", "/out.jpg");
+    assert(args.includes("-filter_complex"));
+    assert(args.some((a) => a.includes("640")));
+
+    // Large PNG (> 150 KB) transcodes to .thumb.jpg, caches, and serves immutable.
+    const bigPng = new Uint8Array(160 * 1024);
+    bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const bigPngPath = `${stateDir}/media/big-preview`;
+    await Deno.writeFile(bigPngPath, bigPng);
+
+    // Small PNG (<= 150 KB) skips transcoder and serves original inline.
+    const smallPng = new Uint8Array([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      1,
+      2,
+      3,
+      4,
+    ]);
+    const smallPngPath = `${stateDir}/media/small-preview`;
+    await Deno.writeFile(smallPngPath, smallPng);
+
+    // Large GIF (> 150 KB) skips transcoder to preserve animation.
+    const bigGif = new Uint8Array(160 * 1024);
+    bigGif.set([
+      0x47,
+      0x49,
+      0x46,
+      0x38,
+      0x39,
+      0x61,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+    ]);
+    const bigGifPath = `${stateDir}/media/anim-preview`;
+    await Deno.writeFile(bigGifPath, bigGif);
+
+    // Login QR stays no-store even when served inline.
+    const qrPath = `${stateDir}/qr-12345.png`;
+    await Deno.writeFile(qrPath, smallPng);
+
+    let thumbRuns = 0;
+    const thumbCoder = async (_input: string, output: string) => {
+      thumbRuns++;
+      await Deno.writeFile(output, fakeThumbJpeg);
+      return true;
+    };
+
+    const t1 = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(bigPngPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(t1.status, 200);
+    assertEquals(t1.headers.get("content-type"), "image/jpeg");
+    assertEquals(
+      t1.headers.get("cache-control"),
+      "private, max-age=604800, immutable",
+    );
+    assertEquals(new Uint8Array(await t1.arrayBuffer()), fakeThumbJpeg);
+    assertEquals(thumbRuns, 1);
+
+    // Second request hits cached .thumb.jpg without invoking transcoder.
+    const t2 = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(bigPngPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(t2.status, 200);
+    assertEquals(new Uint8Array(await t2.arrayBuffer()), fakeThumbJpeg);
+    assertEquals(thumbRuns, 1);
+
+    // Small PNG and animated GIF skip transcoding and still get immutable headers.
+    const smallRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(smallPngPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(smallRes.headers.get("content-type"), "image/png");
+    assertEquals(
+      smallRes.headers.get("cache-control"),
+      "private, max-age=604800, immutable",
+    );
+    await smallRes.body?.cancel();
+
+    const gifRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(bigGifPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(gifRes.headers.get("content-type"), "image/gif");
+    assertEquals(
+      gifRes.headers.get("cache-control"),
+      "private, max-age=604800, immutable",
+    );
+    await gifRes.body?.cancel();
+    assertEquals(thumbRuns, 1);
+
+    // APNG (> 150 KB, with acTL chunk before IDAT) and animated WebP also skip transcoding.
+    const apng = new Uint8Array(160 * 1024);
+    apng.set([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0,
+      0,
+      0,
+      13,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      ...new Array(17).fill(0),
+      0,
+      0,
+      0,
+      8,
+      0x61,
+      0x63,
+      0x54,
+      0x4c,
+    ]);
+    const apngPath = `${stateDir}/media/apng-preview`;
+    await Deno.writeFile(apngPath, apng);
+    const apngRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(apngPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(apngRes.headers.get("content-type"), "image/png");
+    await apngRes.body?.cancel();
+
+    // APNG with > 1 KB iCCP metadata before acTL must still be recognized as animated.
+    const bigMetaApng = new Uint8Array(170 * 1024);
+    bigMetaApng.set([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0,
+      0,
+      0,
+      13,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+    ]);
+    const dv = new DataView(bigMetaApng.buffer);
+    // IHDR(13) ends at 8 + 25 = 33. Write 2000-byte iCCP chunk, then acTL.
+    dv.setUint32(33, 2000);
+    bigMetaApng.set([0x69, 0x43, 0x43, 0x50], 37);
+    const actlAt = 33 + 12 + 2000;
+    dv.setUint32(actlAt, 8);
+    bigMetaApng.set([0x61, 0x63, 0x54, 0x4c], actlAt + 4);
+    const apngBigMetaPath = `${stateDir}/media/apng-bigmeta-preview`;
+    await Deno.writeFile(apngBigMetaPath, bigMetaApng);
+    const apngBigMetaRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${
+          encodeURIComponent(apngBigMetaPath)
+        }&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(apngBigMetaRes.headers.get("content-type"), "image/png");
+    await apngBigMetaRes.body?.cancel();
+
+    const animWebp = new Uint8Array(160 * 1024);
+    animWebp.set([
+      0x52,
+      0x49,
+      0x46,
+      0x46,
+      0,
+      0,
+      0,
+      0,
+      0x57,
+      0x45,
+      0x42,
+      0x50,
+      0x56,
+      0x50,
+      0x38,
+      0x58,
+      10,
+      0,
+      0,
+      0,
+      0x02,
+    ]);
+    const webpPath = `${stateDir}/media/webp-preview`;
+    await Deno.writeFile(webpPath, animWebp);
+    const webpRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(webpPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(webpRes.headers.get("content-type"), "image/webp");
+    await webpRes.body?.cancel();
+    assertEquals(thumbRuns, 1);
+
+    // Failed thumbnail generation falls back cleanly to original inline PNG.
+    const failPath = `${stateDir}/media/fail-thumb-preview`;
+    await Deno.writeFile(failPath, bigPng);
+    const failRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(failPath)}&thumb=1`,
+      ),
+      undefined,
+      () => Promise.resolve(false),
+    );
+    assertEquals(failRes.status, 200);
+    assertEquals(failRes.headers.get("content-type"), "image/png");
+    assertEquals(
+      failRes.headers.get("cache-control"),
+      "private, max-age=604800, immutable",
+    );
+    assertEquals(new Uint8Array(await failRes.arrayBuffer()), bigPng);
+
+    // QR codes are never cached.
+    const qrRes = await serveFile(
+      stateDir,
+      new URL(`http://box/api/file?path=${encodeURIComponent(qrPath)}`),
+    );
+    assertEquals(qrRes.status, 200);
+    assertEquals(qrRes.headers.get("cache-control"), "no-store");
+    await qrRes.body?.cancel();
   } finally {
     await Deno.remove(stateDir, { recursive: true });
   }

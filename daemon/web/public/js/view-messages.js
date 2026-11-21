@@ -6,6 +6,32 @@ import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 import { continuesMessageRun } from "./message-grouping.js";
 import { makeMessageMenu } from "./view-message-menu.js";
 const HISTORY_LIMIT = 500, TRIM_BATCH = 200;
+export function mediaSignatureFor(
+  message,
+  preview,
+  hasPreview,
+  localPreview = "",
+) {
+  return JSON.stringify([
+    message.contentType,
+    message.unsent,
+    message.pending,
+    Boolean(message.pending && message.status === "uploading"),
+    message.mediaState,
+    message.previewable,
+    message.mediaPath,
+    message.hasMedia,
+    message.stickerUrl,
+    message.flexImages,
+    message.fileName,
+    message.fileSize,
+    message.audioMs,
+    message.location,
+    localPreview,
+    preview,
+    hasPreview,
+  ]);
+}
 export function createMessagesView(ctx) {
   const model = ctx.model, t = ctx.t, english = ctx.english;
   const records = new Map();
@@ -356,6 +382,8 @@ export function createMessagesView(ctx) {
         ? t("failed")
         : message.status === "uncertain"
         ? t("uncertain")
+        : message.status === "uploading"
+        ? t("uploading")
         : message.status === "sent"
         ? t("sent")
         : t("sending");
@@ -946,6 +974,28 @@ export function createMessagesView(ctx) {
       });
     });
   }
+  function localPreviewFor(message) {
+    const key = message?.pending
+      ? String(message.requestId || "")
+      : String(message?.id || "");
+    return key ? (model.localPreviews.get(key) || "") : "";
+  }
+  function messageSignature(message, preview, hasPreview) {
+    return JSON.stringify([
+      message,
+      preview,
+      hasPreview,
+      localPreviewFor(message),
+    ]);
+  }
+  function mediaKeySignature(message, preview, hasPreview) {
+    return mediaSignatureFor(
+      message,
+      preview,
+      hasPreview,
+      localPreviewFor(message),
+    );
+  }
   function suspendPaging(delay) {
     suppressPaging = true;
     clearTimeout(pagingTimer);
@@ -1046,7 +1096,16 @@ export function createMessagesView(ctx) {
     }
     const olderControl = records.get("control:older");
     if (olderControl) setOlderAvailable(olderControl.node, !model.noOlder);
-    const rows = model.messages.slice();
+    const supersededUploads = new Set(
+      [...model.uploads.values()].map((u) => u.replacesRequestId).filter(
+        Boolean,
+      ),
+    );
+    const rows = supersededUploads.size
+      ? model.messages.filter((m) =>
+        !(m.pending && m.requestId && supersededUploads.has(m.requestId))
+      )
+      : model.messages.slice();
     const pendingRows = pendingFor();
     if (pendingRows.length) {
       const requestIds = new Set(
@@ -1055,7 +1114,10 @@ export function createMessagesView(ctx) {
         ),
       );
       for (const pending of pendingRows) {
-        if (!requestIds.has(pending.requestId)) {
+        if (
+          !requestIds.has(pending.requestId) &&
+          !supersededUploads.has(pending.requestId)
+        ) {
           rows.push({
             ...pending,
             status: pending.status === "sending" ? "uncertain" : pending.status,
@@ -1072,6 +1134,7 @@ export function createMessagesView(ctx) {
     let appendOnly = false, tail, tailTime = 0, tailDay = "";
     if (
       deferTrim && !pendingRows.length && !model.sent.size &&
+      !model.uploads.size &&
       rows.length === renderedRows.length + 1 && renderedToday === today &&
       renderedUnread === model.unreadMarkId &&
       (model.noOlder || records.has("control:older"))
@@ -1178,11 +1241,7 @@ export function createMessagesView(ctx) {
           prior.preview === preview && prior.hasPreview === hasPreview &&
           prior.continuation === item.continuation;
         if (unchanged) continue;
-        const signature = JSON.stringify([
-          item.message,
-          preview,
-          hasPreview,
-        ]);
+        const signature = messageSignature(item.message, preview, hasPreview);
         if (prior?.signature === signature) {
           // Boundary-only changes must retain every child, including selection.
           if (prior.continuation !== item.continuation) {
@@ -1192,23 +1251,11 @@ export function createMessagesView(ctx) {
           prior.continuation = item.continuation;
           continue;
         }
-        const mediaSignature = JSON.stringify([
-          item.message.contentType,
-          item.message.unsent,
-          item.message.pending,
-          item.message.mediaState,
-          item.message.previewable,
-          item.message.mediaPath,
-          item.message.hasMedia,
-          item.message.stickerUrl,
-          item.message.flexImages,
-          item.message.fileName,
-          item.message.fileSize,
-          item.message.audioMs,
-          item.message.location,
+        const mediaSignature = mediaKeySignature(
+          item.message,
           preview,
           hasPreview,
-        ]);
+        );
         const keepMedia = prior?.mediaSignature === mediaSignature;
         let node = messageNode(item.message, !keepMedia);
         node.classList.toggle("continuation", item.continuation);
@@ -1519,5 +1566,64 @@ export function createMessagesView(ctx) {
       resumePaging(false);
     }
   }, true);
-  return { renderMessages, closeOpenReactions, scrollToMessage };
+  function updatePreviewRow(id) {
+    const key = String(id || "");
+    if (!key) return;
+    let targetRecord = null;
+    for (const record of records.values()) {
+      if (record.message && String(record.message.id || "") === key) {
+        targetRecord = record;
+        break;
+      }
+    }
+    if (!targetRecord) return;
+    const message = targetRecord.message;
+    const preview = model.previews.get(key),
+      hasPreview = model.previews.has(key);
+    if (
+      targetRecord.preview === preview &&
+      targetRecord.hasPreview === hasPreview
+    ) return;
+    const following = !programmaticScroll && isFollowing(list);
+    ctx.unobservePreviews(targetRecord.node);
+    const bubble = targetRecord.node.querySelector(".message-column > .bubble");
+    const oldMedia = bubble?.querySelector(":scope > .message-media");
+    if (bubble) {
+      const freshMedia = el("div", "message-media");
+      addMedia(freshMedia, message, renderedChat);
+      if (oldMedia) oldMedia.replaceWith(freshMedia);
+      else bubble.append(freshMedia);
+    }
+    targetRecord.preview = preview;
+    targetRecord.hasPreview = hasPreview;
+    targetRecord.signature = messageSignature(message, preview, hasPreview);
+    targetRecord.mediaSignature = mediaKeySignature(
+      message,
+      preview,
+      hasPreview,
+    );
+    ctx.refreshLightbox();
+    if (following) followBottom(list);
+    updateNavigation();
+  }
+  function updateUploadProgress(requestId, percent) {
+    const id = String(requestId || "");
+    if (!id) return;
+    const box = [...list.querySelectorAll(".media-upload-progress")].find(
+      (node) => node.dataset.uploadId === id,
+    );
+    if (!box) return;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    const bar = box.querySelector(".media-upload-bar");
+    const label = box.querySelector(".media-upload-pct");
+    if (bar) bar.style.width = `${pct}%`;
+    if (label) label.textContent = `${pct}%`;
+  }
+  return {
+    renderMessages,
+    updatePreviewRow,
+    updateUploadProgress,
+    closeOpenReactions,
+    scrollToMessage,
+  };
 }
