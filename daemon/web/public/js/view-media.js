@@ -188,27 +188,19 @@ export function createMediaView(ctx) {
   }
   function prefetchAdjacent() {
     if (typeof Image !== "function") return;
-    const session = lightboxGeneration;
-    const account = lightboxAccount, chat = lightboxChat;
     for (const delta of [1, -1]) {
       const neighbor = pictures[pictureIndex + delta];
       if (!neighbor) continue;
       const warm = new Image();
       warm.src = neighbor.url;
       if (!neighbor.message) continue;
-      const key = originalKey(account, chat, neighbor.message);
-      if (originals.has(key) || downloads.has(key)) continue;
-      void requestOriginal(account, chat, neighbor.message, session)
-        .promise.then((path) => {
-          if (
-            $("lightbox").open && lightboxGeneration === session &&
-            model.account === account && model.active === chat
-          ) {
-            originals.set(key, path);
-            const full = new Image();
-            full.src = fileUrl(path);
-          }
-        }).catch(() => {});
+      const cached = originals.get(
+        originalKey(lightboxAccount, lightboxChat, neighbor.message),
+      );
+      if (cached) {
+        const full = new Image();
+        full.src = fileUrl(cached);
+      }
     }
   }
   function showPicture() {

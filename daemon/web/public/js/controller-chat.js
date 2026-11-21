@@ -368,11 +368,15 @@ export function createChatController(ctx) {
       const visible = inActiveChat && model.previews.size >= PREVIEW_CACHE_MAX
         ? ctx.visiblePreviewIds()
         : new Set();
-      if (!putPreview(model.previews, id, path, visible)) {
+      const evicted = [];
+      if (!putPreview(model.previews, id, path, visible, evicted)) {
         if (inActiveChat) ctx.deferPreview(id, chat);
         return;
       }
-      if (inActiveChat) ctx.updatePreviewRow(id);
+      if (inActiveChat) {
+        for (const victim of evicted) ctx.updatePreviewRow(victim);
+        ctx.updatePreviewRow(id);
+      }
     }
     ctx.command("preview", { chat, messageId: id }).then((data) => {
       remember(data?.path ? String(data.path) : "");

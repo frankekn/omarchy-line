@@ -37,7 +37,7 @@ import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
 import { createComposerController } from "./public/js/controller-composer.js";
 import { fileUrl } from "./public/js/dom.js";
-import { putPreview } from "./public/js/preview-cache.js";
+import { PREVIEW_CACHE_MAX, putPreview } from "./public/js/preview-cache.js";
 import { makeHistoryCache } from "./public/js/history-cache.js";
 import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
 import { mediaSignatureFor } from "./public/js/view-messages.js";
@@ -834,6 +834,28 @@ Deno.test("previews persist across chat switches within an account and clear on 
     "fresh-other-account",
   );
   assertEquals(model.previewPending.has("inflight-before-logout"), false);
+
+  // Evicting an older preview during requestPreview notifies updatePreviewRow for the evicted victim too.
+  model.previews.clear();
+  model.previews.set("visible-preview", "p-visible");
+  model.previews.set("old-preview", "p-old");
+  for (let i = 0; i < PREVIEW_CACHE_MAX - 2; i++) {
+    model.previews.set(`cached-${i}`, "p-cached");
+  }
+  const evictUpdates: string[] = [];
+  const evictChat = createChatController({
+    ...ctx,
+    command: () => Promise.resolve({ path: "p-new" }),
+    visiblePreviewIds: () => new Set(["visible-preview"]),
+    updatePreviewRow: (id: string) => evictUpdates.push(id),
+    deferPreview: () => {},
+  });
+  evictChat.openChat("c1");
+  evictChat.requestPreview("new-preview", "c1");
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.previews.has("old-preview"), false);
+  assertEquals(evictUpdates, ["old-preview", "new-preview"]);
 });
 
 Deno.test("background markRead failures only write a debug line", async () => {
