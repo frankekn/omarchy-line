@@ -2713,3 +2713,110 @@ Deno.test("connection.reportFocus sends deduplicated focus frames on wss and sta
   assertEquals(sentWs, []);
   wsConn.stop();
 });
+
+Deno.test("connection aborts hung CONNECTING sockets on timeout or wake, probes half-open sockets, and supports reconnectNow", async () => {
+  const sockets: Array<{
+    readyState: number;
+    sent: string[];
+    close(): void;
+    emit(type: string, data?: string): void;
+  }> = [];
+  class HungSocket extends EventTarget {
+    static OPEN = 1;
+    readyState = 0; // CONNECTING
+    sent: string[] = [];
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      this.dispatchEvent(new Event("close"));
+    }
+    emit(type: string, data?: string) {
+      if (type === "message") this.readyState = 1;
+      this.dispatchEvent(
+        type === "message" ? new MessageEvent(type, { data }) : new Event(type),
+      );
+    }
+  }
+
+  let clock = 100_000;
+  const network = new EventTarget();
+  const netInfo = new EventTarget();
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const model = createModel();
+  const scheduled: Array<{ fn: () => void; delay: number }> = [];
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: HungSocket as unknown as typeof WebSocket,
+    schedule: (fn: () => void, delay: number) => {
+      scheduled.push({ fn, delay });
+      return scheduled.length;
+    },
+    cancel: () => {},
+    now: () => clock,
+    network,
+    visibility,
+    netInfo,
+    connectTimeoutMs: 40,
+    probeTimeoutMs: 40,
+  });
+
+  // 1. Hung CONNECTING socket aborts after connectTimeoutMs and schedules retry.
+  conn.start();
+  assertEquals(sockets.length, 1);
+  assertEquals(sockets[0].readyState, 0);
+  await new Promise((r) => setTimeout(r, 70));
+  assertEquals(sockets[0].readyState, 3);
+  assertEquals(scheduled.length, 1);
+  assertEquals(scheduled[0].delay, 1000);
+
+  // 2. A fresh CONNECTING socket (< 3s) is left alone on burst events,
+  //    but a stalled CONNECTING socket (>= 3s) is immediately replaced on focus/netInfo change.
+  scheduled.shift()!.fn();
+  assertEquals(sockets.length, 2);
+  network.dispatchEvent(new Event("focus"));
+  assertEquals(sockets.length, 2);
+  clock += 3_500;
+  netInfo.dispatchEvent(new Event("change"));
+  assertEquals(sockets.length, 3);
+  assertEquals(sockets[1].readyState, 3);
+
+  // 3. Half-open CONNECTED socket: after >= 5s quiet, wake sends {"web":"ping"}
+  //    and replaces the zombie socket if no pong arrives within probeTimeoutMs.
+  sockets[2].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+  );
+  assertEquals(model.connected, true);
+  clock += 10_000;
+  network.dispatchEvent(new Event("focus"));
+  assert(sockets[2].sent.includes('{"web":"ping"}'));
+  // Receiving pong cancels the probe and keeps the live socket intact.
+  sockets[2].emit("message", JSON.stringify({ web: "pong" }));
+  await new Promise((r) => setTimeout(r, 70));
+  assertEquals(sockets.length, 3);
+  assertEquals(sockets[2].readyState, 1);
+
+  // Next resume with NO pong replaces the dead half-open socket automatically.
+  clock += 10_000;
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  await new Promise((r) => setTimeout(r, 70));
+  assertEquals(sockets.length, 4);
+  assertEquals(sockets[2].readyState, 3);
+
+  // 4. reconnectNow() immediately aborts any socket and resets backoff to 1000ms.
+  conn.reconnectNow();
+  assertEquals(sockets.length, 5);
+  assertEquals(sockets[3].readyState, 3);
+  assertEquals(model.retryDelay, 1000);
+  conn.stop();
+});

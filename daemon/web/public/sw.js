@@ -41,16 +41,23 @@ self.addEventListener("activate", (event) => {
 
 async function networkFirst(event, request, cacheKey) {
   const cache = await caches.open(CACHE_NAME);
+  const cached = await cache.match(cacheKey);
+  const controller = cached ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
   try {
-    const response = await fetch(request);
+    const response = await fetch(
+      request,
+      controller ? { signal: controller.signal } : undefined,
+    );
     if (response.ok && response.type === "basic" && !response.redirected) {
       event.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
     }
     return response;
   } catch (error) {
-    const cached = await cache.match(cacheKey);
     if (cached) return cached;
     throw error;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 

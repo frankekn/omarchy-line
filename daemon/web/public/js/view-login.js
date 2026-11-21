@@ -92,7 +92,16 @@ export function createLoginView(ctx) {
       button.addEventListener("click", () => ctx.openChat(call));
       notices.push(button);
     }
-    if (offline) notices.push(t("daemonOffline"));
+    if (offline) {
+      const button = el(
+        "button",
+        "notice notice-action",
+        `${t("daemonOffline")} — ${t("retrySync")}`,
+      );
+      button.type = "button";
+      button.addEventListener("click", () => ctx.reconnectNow());
+      notices.push(button);
+    }
     if (restricted) {
       const button = el(
         "button",
@@ -229,7 +238,28 @@ export function createLoginView(ctx) {
     }
     setAvatar($("account-avatar"), "", me?.displayName || account);
   }
+  let sessionController = null;
+  let sessionRetryArmed = false;
+  function retrySessionIfNeeded() {
+    if (
+      !sessionRetryArmed || sessionController || model.signedIn ||
+      document.visibilityState === "hidden"
+    ) return;
+    void beginSession();
+  }
+  function setSessionRetryListeners(on) {
+    if (on === sessionRetryArmed) return;
+    sessionRetryArmed = on;
+    const op = on ? "addEventListener" : "removeEventListener";
+    globalThis[op]?.("online", retrySessionIfNeeded);
+    globalThis[op]?.("focus", retrySessionIfNeeded);
+    document[op]?.("visibilitychange", retrySessionIfNeeded);
+    navigator.connection?.[op]?.("change", retrySessionIfNeeded);
+  }
   function showApp() {
+    sessionController?.abort();
+    sessionController = null;
+    setSessionRetryListeners(false);
     webSessionExpired = false;
     $("signin-screen").hidden = true;
     $("app").hidden = false;
@@ -237,21 +267,39 @@ export function createLoginView(ctx) {
     ctx.start();
   }
   async function beginSession() {
+    if (sessionController || model.signedIn) return;
+    const controller = new AbortController();
+    sessionController = controller;
+    const timer = setTimeout(() => controller.abort(), 8000);
+    let networkFailed = false;
     try {
-      const response = await fetch("/api/session", { cache: "no-store" });
+      const response = await fetch("/api/session", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (model.signedIn || sessionController !== controller) return;
       if (response.status !== 401) {
         if (!response.ok) throw new Error("session unavailable");
         const { signedIn } = await response.json();
+        if (model.signedIn || sessionController !== controller) return;
         if (signedIn === true) {
           showApp();
           return;
         }
         if (signedIn !== false) throw new Error("invalid session response");
       }
+      setSessionRetryListeners(false);
     } catch {
+      if (model.signedIn || sessionController !== controller) return;
+      networkFailed = true;
       $("signin-error").textContent = t("signinFailed");
       $("signin-error").hidden = false;
+    } finally {
+      clearTimeout(timer);
+      if (sessionController === controller) sessionController = null;
     }
+    if (model.signedIn) return;
+    if (networkFailed) setSessionRetryListeners(true);
     if (linkLocked && $("signin-error").hidden) {
       $("signin-error").textContent = t("linkRateLimited");
       $("signin-error").hidden = false;

@@ -2415,7 +2415,19 @@ Deno.test("WebSocket focus frame suppresses foreground push for the focused devi
       ws.addEventListener("message", () => resolve(), { once: true });
     });
 
-    // Focus chat ualice -> notice for ualice must be suppressed, ubob still pushes.
+    // Ping/pong liveness probe works directly through the bridge.
+    const pong = new Promise<Record<string, unknown>>((resolve) => {
+      const onMsg = (ev: MessageEvent) => {
+        const frame = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        if (frame.web === "pong") {
+          ws.removeEventListener("message", onMsg);
+          resolve(frame);
+        }
+      };
+      ws.addEventListener("message", onMsg);
+    });
+    ws.send(JSON.stringify({ web: "ping" }));
+    assertEquals(await pong, { web: "pong" });
     ws.send(JSON.stringify({ web: "focus", chat: "ualice" }));
     await new Promise((r) => setTimeout(r, 30));
     for (const fn of listeners) {

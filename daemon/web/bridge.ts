@@ -498,6 +498,10 @@ export function bridge(
     } catch {
       return;
     }
+    if (req.web === "ping") {
+      send(JSON.stringify({ web: "pong" }));
+      return;
+    }
     if (req.web === "focus") {
       const chat = typeof req.chat === "string" &&
           /^[A-Za-z0-9_-]{1,128}$/.test(req.chat)
