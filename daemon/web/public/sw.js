@@ -1,9 +1,14 @@
-// Service Worker for Line Web PWA: caches static app shell for reliable
-// launch and offline fallback; never caches API, media, or auth responses.
+// Service Worker for Line Web PWA: caches static app shell and bounded
+// thumbnail/avatar media for reliable launch and fast browsing; never caches
+// full-resolution downloads, QR codes, other API calls, or auth responses.
 // Also handles encrypted Web Push notifications and deep-link navigation.
 const CACHE_NAME = "enil-shell-v1";
+const MEDIA_CACHE_NAME = "enil-media-v1";
+const MEDIA_CACHE_MAX = 200;
 const SHELL_ASSET_RE =
   /^\/(?:app\.css|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+const MEDIA_FILE_PATH_RE = /^(?:\/p\/[a-z0-9][a-z0-9_-]{0,31})?\/api\/file$/;
+const QR_BASENAME_RE = /^qr-.*\.png$/i;
 const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 let shellFallbackUntil = 0;
@@ -32,13 +37,99 @@ self.addEventListener("activate", (event) => {
     caches.keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k.startsWith("enil-shell-") && k !== CACHE_NAME)
-            .map((k) => caches.delete(k)),
+          keys.filter((k) =>
+            (k.startsWith("enil-shell-") && k !== CACHE_NAME) ||
+            (k.startsWith("enil-media-") && k !== MEDIA_CACHE_NAME)
+          ).map((k) => caches.delete(k)),
         )
       )
       .then(() => self.clients.claim()),
   );
 });
+
+function isCacheableMediaUrl(url) {
+  if (!MEDIA_FILE_PATH_RE.test(url.pathname)) return false;
+  if (url.searchParams.get("download") === "1") return false;
+  const rawPath = url.searchParams.get("path") || "";
+  if (!rawPath) return false;
+  const base = rawPath.split("/").pop() || "";
+  if (QR_BASENAME_RE.test(base)) return false;
+  if (url.searchParams.get("thumb") === "1") return true;
+  return rawPath.includes("/media/avatars/") ||
+    rawPath.startsWith("media/avatars/");
+}
+
+let mediaCacheGeneration = 0;
+
+function purgeMediaCache() {
+  mediaCacheGeneration++;
+  return caches.delete(MEDIA_CACHE_NAME).catch(() => {});
+}
+
+async function trimMediaCache(cache) {
+  const keys = await cache.keys();
+  while (keys.length > MEDIA_CACHE_MAX) {
+    const oldest = keys.shift();
+    if (oldest) await cache.delete(oldest);
+  }
+}
+
+async function cacheFirstMedia(event, request) {
+  const gen = mediaCacheGeneration;
+  const cacheKey = new Request(request.url);
+  let cache = null;
+  let cached = null;
+  try {
+    cache = await caches.open(MEDIA_CACHE_NAME);
+    cached = await cache.match(cacheKey);
+  } catch {
+    cache = null;
+    cached = null;
+  }
+  if (cached) {
+    let refreshed = null;
+    try {
+      refreshed = cached.clone();
+    } catch { /* ignore uncloneable cached response */ }
+    if (cache && refreshed) {
+      event.waitUntil((async () => {
+        try {
+          if (gen !== mediaCacheGeneration) return;
+          await cache.delete(cacheKey);
+          if (gen !== mediaCacheGeneration) return;
+          await cache.put(cacheKey, refreshed);
+        } catch { /* ignore LRU refresh errors */ }
+      })());
+    }
+    return cached;
+  }
+  const response = await fetch(request);
+  if (response.status === 401) {
+    event.waitUntil(purgeMediaCache());
+    return response;
+  }
+  const cc = (response.headers.get("cache-control") || "").toLowerCase();
+  const ct = (response.headers.get("content-type") || "").toLowerCase();
+  const sameOriginType = !response.type || response.type === "basic" ||
+    response.type === "default";
+  if (
+    response.ok && sameOriginType && !response.redirected &&
+    !cc.includes("no-store") && ct.startsWith("image/")
+  ) {
+    const cloned = response.clone();
+    event.waitUntil((async () => {
+      try {
+        if (gen !== mediaCacheGeneration) return;
+        const target = cache || await caches.open(MEDIA_CACHE_NAME);
+        if (gen !== mediaCacheGeneration) return;
+        await target.put(cacheKey, cloned);
+        if (gen !== mediaCacheGeneration) return;
+        await trimMediaCache(target);
+      } catch { /* ignore cache write errors */ }
+    })());
+  }
+  return response;
+}
 
 async function networkFirst(event, request, cacheKey, isNavigate = false) {
   const cache = await caches.open(CACHE_NAME);
@@ -74,6 +165,10 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (isCacheableMediaUrl(url)) {
+    event.respondWith(cacheFirstMedia(event, request));
+    return;
+  }
   if (
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/p/") ||
@@ -159,7 +254,12 @@ self.addEventListener("notificationclick", (event) => {
 
 self.addEventListener("message", (event) => {
   const data = event.data;
-  if (!data || data.type !== "clear-chat") return;
+  if (!data) return;
+  if (data.type === "clear-media-cache") {
+    event.waitUntil(purgeMediaCache());
+    return;
+  }
+  if (data.type !== "clear-chat") return;
   const profile = safeProfile(data.profile);
   const chat = safeChat(data.chat);
   if (!chat) return;

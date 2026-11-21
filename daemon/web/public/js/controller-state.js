@@ -43,39 +43,72 @@ export function createStateController(ctx) {
     Object.assign(model, result.watermark);
     return result.changed;
   }
+  async function hydrateFromCache() {
+    const cached = await ctx.loadCachedSnapshot();
+    if (!cached || model.state || model.account || !cached.account) return;
+    model.chats = Array.isArray(cached.chats) ? cached.chats.slice() : [];
+    model.chatList = cached.chatList || null;
+    model.account = String(cached.account);
+    model.hydrated = true;
+    ctx.renderLogin({ login: { status: "ok" } });
+    ctx.renderAccount(cached.me, model.account);
+    ctx.renderChats();
+    if (model.linkChat) ctx.openChat(model.linkChat);
+  }
   function applyState(state) {
     if (!state || typeof state !== "object") return;
+    const account = String(state.me?.mid || "");
+    const loggedIn = state.login?.status === "ok" && Boolean(account);
+    const loggedOut = state.login?.status === "idle" ||
+      (state.login?.status === "error" && state.login?.settled === true);
+    const becameReady = model.hydrated && loggedIn;
+    if (loggedIn || loggedOut) model.hydrated = false;
     const boot = String(state.bootId || ""), changedBoot = changeBoot(boot);
-    Object.assign(model, applyChatState(model, state));
+    const keepHydrated = model.hydrated && state.login?.status === "starting";
+    if (!keepHydrated) {
+      Object.assign(model, applyChatState(model, state));
+    }
     const previousAccount = model.account;
     model.state = state;
-    const account = String(state.me?.mid || "");
     if (account) {
       if (previousAccount && previousAccount !== account) {
         ctx.saveComposer();
         ctx.closeChat();
         model.stickerPacks = null;
+        ctx.clearMediaCache();
       }
       model.account = account;
       ctx.setLastAccount(account);
-    } else if (
-      state.login?.status === "idle" ||
-      (state.login?.status === "error" && state.login?.settled === true)
-    ) {
+    } else if (loggedOut) {
       ctx.clearLastAccount(previousAccount);
+      if (previousAccount) ctx.clearAccountCache(previousAccount);
+      else ctx.clearAllLocalCache();
+      ctx.clearMediaCache();
       for (const [id, message] of model.sent) {
         if (message.from === previousAccount) model.sent.delete(id);
+      }
+      for (const [id, message] of model.queued) {
+        if (message.from === previousAccount) model.queued.delete(id);
       }
       model.account = "";
       ctx.closeChat();
       model.stickerPacks = null;
     }
-    ctx.renderLogin(state);
-    ctx.renderAccount(state.me, account);
-    if (model.account && model.linkChat) {
+    if (loggedIn && Array.isArray(state.chats)) {
+      ctx.saveCachedSnapshot(account, {
+        me: state.me,
+        chats: model.chats,
+        chatList: model.chatList,
+      });
+    }
+    ctx.renderLogin(
+      keepHydrated ? { ...state, login: { status: "ok" } } : state,
+    );
+    if (!keepHydrated) ctx.renderAccount(state.me, account);
+    if (!keepHydrated && model.account && model.linkChat) {
       const chat = model.linkChat;
       model.linkChat = "";
-      ctx.openChat(chat);
+      if (model.active !== chat) ctx.openChat(chat);
     }
     ctx.renderNotices();
     ctx.renderChats();
@@ -84,8 +117,11 @@ export function createStateController(ctx) {
     if (Array.isArray(state.events)) {
       consumeEvents({ bootId: boot, events: state.events });
     }
-    if (changedBoot) {
-      ctx.clearHistoryCache();
+    if (
+      !model.hydrated &&
+      (changedBoot || (becameReady && model.active && model.connected))
+    ) {
+      if (changedBoot) ctx.clearHistoryCache();
       if (model.active && model.connected) {
         ctx.loadHistory(model.active, ctx.isViewingChat());
       }
@@ -95,6 +131,13 @@ export function createStateController(ctx) {
     const updated = applyChatPush(model, row, revision, boot);
     if (updated === model) return;
     Object.assign(model, updated);
+    if (model.account && model.state?.login?.status === "ok") {
+      ctx.saveCachedSnapshot(model.account, {
+        me: model.state.me,
+        chats: model.chats,
+        chatList: model.chatList,
+      });
+    }
     ctx.renderChats();
     if (model.active === String(row.mid)) ctx.renderActiveHeader();
   }
@@ -129,6 +172,10 @@ export function createStateController(ctx) {
       if (sent?.from === model.account && sent.chat === chat) {
         model.sent.delete(id);
       }
+      const queued = model.queued.get(id);
+      if (queued?.from === model.account && queued.chat === chat) {
+        model.queued.delete(id);
+      }
       handOffLocalPreview(id, row);
     }
     const pending = ctx.pendingFor(chat);
@@ -158,6 +205,10 @@ export function createStateController(ctx) {
       const id = String(event.message.requestId), sent = model.sent.get(id);
       if (sent?.from === model.account && sent.chat === chat) {
         model.sent.delete(id);
+      }
+      const queued = model.queued.get(id);
+      if (queued?.from === model.account && queued.chat === chat) {
+        model.queued.delete(id);
       }
       handOffLocalPreview(id, event.message);
       ctx.forgetPending(chat, id);
@@ -195,7 +246,12 @@ export function createStateController(ctx) {
         upTo: String(event.message.id),
       }).catch(() => console.debug("[markRead] failed"));
     }
-    if (render) ctx.renderMessages("follow");
+    if (render) {
+      if (model.account && model.active) {
+        ctx.cacheHistoryEvent(model.active, event);
+      }
+      ctx.renderMessages("follow");
+    }
   }
   function onFrame(frame) {
     if (frame.web === "state") applyState(frame.state);
@@ -224,6 +280,7 @@ export function createStateController(ctx) {
     model.openReactions.clear();
   }
   return {
+    hydrateFromCache,
     onFrame,
     applyEvent,
     reconcilePending,

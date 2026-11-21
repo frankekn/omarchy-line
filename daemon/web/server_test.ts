@@ -3236,3 +3236,229 @@ Deno.test("sw.js navigation fallback serves cached shell cohort without version 
   assertEquals(await asset2.text(), "fresh-conn-v2");
   assertEquals(assetFetches, 1);
 });
+
+Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purges on 401 or clear-media-cache", async () => {
+  const swSource = await Deno.readTextFile(
+    new URL("./public/sw.js", import.meta.url),
+  );
+  const store = new Map<string, Map<string, Response>>();
+  const ensureBucket = (name: string) => {
+    let bucket = store.get(name);
+    if (!bucket) {
+      bucket = new Map();
+      store.set(name, bucket);
+    }
+    return bucket;
+  };
+  const cachesStub = {
+    open(name: string) {
+      const bucket = ensureBucket(name);
+      const keyOf = (req: Request | string) =>
+        typeof req === "string" ? req : req.url;
+      return Promise.resolve({
+        match: (req: Request | string) =>
+          Promise.resolve(bucket.get(keyOf(req))?.clone()),
+        put: (req: Request | string, res: Response) => {
+          const k = keyOf(req);
+          bucket.delete(k);
+          bucket.set(k, res.clone());
+          return Promise.resolve();
+        },
+        delete: (req: Request | string) =>
+          Promise.resolve(bucket.delete(keyOf(req))),
+        keys: () =>
+          Promise.resolve([...bucket.keys()].map((u) => new Request(u))),
+      });
+    },
+    delete(name: string) {
+      return Promise.resolve(store.delete(name));
+    },
+    keys() {
+      return Promise.resolve([...store.keys()]);
+    },
+  };
+
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  let networkCalls = 0;
+  let nextStatus = 200;
+  let nextContentType = "image/jpeg";
+  let nextCacheControl = "private, max-age=604800, immutable";
+  let pendingFetchGate: Promise<void> | null = null;
+  const selfStub = {
+    location: { origin: "https://box.tail.ts.net" },
+    skipWaiting() {},
+    clients: {
+      claim: () => Promise.resolve(),
+      matchAll: () => Promise.resolve([]),
+    },
+    registration: { getNotifications: () => Promise.resolve([]) },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+  };
+  const fetchStub = async (req: Request) => {
+    networkCalls++;
+    if (pendingFetchGate) await pendingFetchGate;
+    const body = new TextEncoder().encode(`img:${req.url}:${networkCalls}`);
+    return new Response(body, {
+      status: nextStatus,
+      headers: {
+        "content-type": nextContentType,
+        "cache-control": nextCacheControl,
+      },
+    });
+  };
+
+  const runSw = new Function("self", "caches", "fetch", swSource);
+  runSw(selfStub, cachesStub, fetchStub);
+
+  const dispatchFetch = async (
+    url: string,
+  ): Promise<{ intercepted: boolean; response: Response | null }> => {
+    let responsePromise: Promise<Response> | null = null;
+    const waits: Promise<unknown>[] = [];
+    const ev = {
+      request: new Request(url, { method: "GET" }),
+      respondWith(p: Promise<Response>) {
+        responsePromise = p;
+      },
+      waitUntil(p: Promise<unknown>) {
+        waits.push(p);
+      },
+    };
+    for (const fn of listeners.get("fetch") ?? []) fn(ev);
+    if (!responsePromise) return { intercepted: false, response: null };
+    const response = await (responsePromise as Promise<Response>);
+    await Promise.allSettled(waits);
+    return { intercepted: true, response };
+  };
+
+  const origin = "https://box.tail.ts.net";
+  // Cache-first for thumb=1, profile-prefixed thumb=1, and /media/avatars/.
+  const thumbUrl = `${origin}/api/file?path=%2Ftmp%2Fmedia%2F1-preview&thumb=1`;
+  const r1 = await dispatchFetch(thumbUrl);
+  assertEquals(r1.intercepted, true);
+  assertEquals(networkCalls, 1);
+  const r2 = await dispatchFetch(thumbUrl);
+  assertEquals(r2.intercepted, true);
+  assertEquals(networkCalls, 1, "cache hit skips network");
+  assertEquals(await r2.response!.text(), await r1.response!.text());
+  const r3 = await dispatchFetch(thumbUrl);
+  assertEquals(r3.intercepted, true);
+  assertEquals(
+    networkCalls,
+    1,
+    "LRU refresh keeps entry cached after consuming previous hit body",
+  );
+  assertEquals(await r3.response!.text(), `img:${thumbUrl}:1`);
+
+  const profileThumbUrl =
+    `${origin}/p/work/api/file?path=%2Ftmp%2Fmedia%2F2-preview&thumb=1`;
+  const rp = await dispatchFetch(profileThumbUrl);
+  assertEquals(rp.intercepted, true);
+  assertEquals(networkCalls, 2);
+
+  const avatarUrl =
+    `${origin}/api/file?path=%2Ftmp%2Fmedia%2Favatars%2Fabc.jpg`;
+  const ra1 = await dispatchFetch(avatarUrl);
+  const ra2 = await dispatchFetch(avatarUrl);
+  assertEquals(ra1.intercepted, true);
+  assertEquals(ra2.intercepted, true);
+  assertEquals(networkCalls, 3);
+
+  // Never intercepts download=1, qr-*.png, or full non-thumb images.
+  assertEquals(
+    (await dispatchFetch(
+      `${origin}/api/file?path=%2Ftmp%2Fmedia%2F1&download=1`,
+    )).intercepted,
+    false,
+  );
+  assertEquals(
+    (await dispatchFetch(
+      `${origin}/api/file?path=%2Ftmp%2Fqr-123.png&thumb=1`,
+    )).intercepted,
+    false,
+  );
+  assertEquals(
+    (await dispatchFetch(`${origin}/api/file?path=%2Ftmp%2Fmedia%2F1`))
+      .intercepted,
+    false,
+  );
+
+  // no-store and non-image content-type responses are not cached.
+  nextCacheControl = "no-store";
+  await dispatchFetch(`${origin}/api/file?path=%2Ftmp%2Fmedia%2Fns&thumb=1`);
+  assertEquals(
+    store.get("enil-media-v1")?.has(
+      `${origin}/api/file?path=%2Ftmp%2Fmedia%2Fns&thumb=1`,
+    ),
+    false,
+  );
+  nextCacheControl = "private, max-age=604800, immutable";
+  nextContentType = "application/octet-stream";
+  await dispatchFetch(`${origin}/api/file?path=%2Ftmp%2Fmedia%2Fbin&thumb=1`);
+  assertEquals(
+    store.get("enil-media-v1")?.has(
+      `${origin}/api/file?path=%2Ftmp%2Fmedia%2Fbin&thumb=1`,
+    ),
+    false,
+  );
+  nextContentType = "image/jpeg";
+
+  // LRU eviction caps enil-media-v1 at 200 entries.
+  for (let i = 0; i < 205; i++) {
+    await dispatchFetch(`${origin}/api/file?path=%2Ftmp%2Fm-${i}&thumb=1`);
+  }
+  assertEquals(store.get("enil-media-v1")?.size, 200);
+  assertEquals(store.get("enil-media-v1")?.has(thumbUrl), false);
+
+  // 401 purges enil-media-v1.
+  nextStatus = 401;
+  await dispatchFetch(`${origin}/api/file?path=%2Ftmp%2Fm-auth&thumb=1`);
+  assertEquals(store.has("enil-media-v1"), false);
+  nextStatus = 200;
+
+  // clear-media-cache message purges enil-media-v1.
+  await dispatchFetch(thumbUrl);
+  assertEquals(store.get("enil-media-v1")?.size, 1);
+  const msgWaits: Promise<unknown>[] = [];
+  for (const fn of listeners.get("message") ?? []) {
+    fn({
+      data: { type: "clear-media-cache" },
+      waitUntil: (p: Promise<unknown>) => msgWaits.push(p),
+    });
+  }
+  await Promise.allSettled(msgWaits);
+  assertEquals(store.has("enil-media-v1"), false);
+
+  // In-flight fetch started before clear-media-cache must not repopulate cache.
+  let releaseSlowFetch!: () => void;
+  pendingFetchGate = new Promise<void>((r) => releaseSlowFetch = r);
+  const slowFetch = dispatchFetch(thumbUrl);
+  await Promise.resolve();
+  const clearWaits: Promise<unknown>[] = [];
+  for (const fn of listeners.get("message") ?? []) {
+    fn({
+      data: { type: "clear-media-cache" },
+      waitUntil: (p: Promise<unknown>) => clearWaits.push(p),
+    });
+  }
+  await Promise.allSettled(clearWaits);
+  pendingFetchGate = null;
+  releaseSlowFetch();
+  await slowFetch;
+  assertEquals(store.has("enil-media-v1"), false);
+
+  // activate cleans old enil-shell-* and enil-media-* versions.
+  store.set("enil-shell-v0", new Map());
+  store.set("enil-media-v0", new Map());
+  const actWaits: Promise<unknown>[] = [];
+  for (const fn of listeners.get("activate") ?? []) {
+    fn({ waitUntil: (p: Promise<unknown>) => actWaits.push(p) });
+  }
+  await Promise.allSettled(actWaits);
+  assertEquals(store.has("enil-shell-v0"), false);
+  assertEquals(store.has("enil-media-v0"), false);
+});
