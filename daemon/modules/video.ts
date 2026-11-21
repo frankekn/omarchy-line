@@ -464,35 +464,44 @@ const IMAGE_THUMB_MIN_BYTES = 128 * 1024;
 const IMAGE_THUMB_MAX_WIDTH = 480;
 
 /**
- * Downscaled JPEG preview for a large image, or null. Never throws: if ffmpeg
- * is unavailable or fails, linejs falls back to uploading the main payload as
- * the preview just as before.
+ * FFmpeg arguments for a downscaled JPEG preview of an image. Uses
+ * -filter_complex rather than -vf because FFmpeg 7+ decodes tiled HEIC/HEIF
+ * grids via an internal complex filtergraph and rejects -vf with exit 234.
  */
-async function imageThumbnail(
+function imageThumbArgs(path: string, out: string): string[] {
+  return [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    path,
+    "-filter_complex",
+    `scale='min(${IMAGE_THUMB_MAX_WIDTH},iw)':-2`,
+    "-frames:v",
+    "1",
+    "-q:v",
+    "6",
+    out,
+  ];
+}
+
+/** Pure helper for `imageThumbnail`; tests supply a throwaway `dir` and `run`. */
+async function imagePreviewJpeg(
+  dir: string,
   path: string,
   originalBytes: number,
+  forceJpeg = false,
+  run: (tool: string, args: string[]) => Promise<ToolRun> = runThumbnailer,
 ): Promise<Uint8Array | null> {
-  if (originalBytes <= IMAGE_THUMB_MIN_BYTES) return null;
-  const out = `${MEDIA_DIR}/thumb-${crypto.randomUUID()}.jpg`;
+  if (!forceJpeg && originalBytes <= IMAGE_THUMB_MIN_BYTES) return null;
+  const out = `${dir}/thumb-${crypto.randomUUID()}.jpg`;
   try {
-    await Deno.mkdir(MEDIA_DIR, { recursive: true });
-    const r = await runThumbnailer("ffmpeg", [
-      "-v",
-      "error",
-      "-y",
-      "-i",
-      path,
-      "-frames:v",
-      "1",
-      "-vf",
-      `scale='min(${IMAGE_THUMB_MAX_WIDTH},iw)':-2`,
-      "-q:v",
-      "6",
-      out,
-    ]);
+    await Deno.mkdir(dir, { recursive: true });
+    const r = await run("ffmpeg", imageThumbArgs(path, out));
     if (r.code !== 0) return null;
     const jpeg = await Deno.readFile(out);
-    const whole = jpeg.length > 4 && jpeg.length < originalBytes &&
+    const whole = jpeg.length > 4 &&
+      (forceJpeg || jpeg.length < originalBytes) &&
       jpeg[0] === 0xff && jpeg[1] === 0xd8 &&
       jpeg[jpeg.length - 2] === 0xff && jpeg[jpeg.length - 1] === 0xd9;
     return whole ? jpeg : null;
@@ -503,7 +512,28 @@ async function imageThumbnail(
   }
 }
 
+/**
+ * Downscaled JPEG preview for a large (or HEIF/HEIC) image, or null. Never
+ * throws: if ffmpeg is unavailable or fails, linejs falls back to uploading
+ * the main payload as the preview just as before.
+ */
+function imageThumbnail(
+  path: string,
+  originalBytes: number,
+  forceJpeg = false,
+): Promise<Uint8Array | null> {
+  return imagePreviewJpeg(
+    MEDIA_DIR,
+    path,
+    originalBytes,
+    forceJpeg,
+    runThumbnailer,
+  );
+}
+
 export {
+  imagePreviewJpeg,
+  imageThumbArgs,
   imageThumbnail,
   thumbArgs,
   videoLength,

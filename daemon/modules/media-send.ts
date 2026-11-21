@@ -393,6 +393,14 @@ async function sendFilePath(
   );
 }
 
+const HEIF_BRANDS = new Set(
+  IMAGE_BRANDS.filter((b) => b !== "avif" && b !== "avis"),
+);
+
+function isHeifBytes(bytes: Uint8Array): boolean {
+  return tagAt(bytes, 4, 4) === "ftyp" && HEIF_BRANDS.has(tagAt(bytes, 8, 4));
+}
+
 /** sendFilePath's body, run while it holds a sendFileSlot. */
 async function readAndUpload(
   to: string,
@@ -422,13 +430,14 @@ async function readAndUpload(
   if (!sessionIsCurrent(owner, generation)) {
     return { ok: false, error: "尚未登入" };
   }
-  // Videos get duration + frame preview; large images get a downscaled JPEG
-  // preview so E2EE uploads do not send a multi-megabyte photo twice.
+  // Videos get duration + frame preview; large or HEIF/HEIC images get a
+  // downscaled JPEG preview so E2EE uploads do not send a multi-megabyte photo
+  // twice and non-HEIC browsers can render the preview inline.
   const durationMs = kind === "video" ? await videoLength(bytes) : null;
   const jpeg = kind === "video"
     ? await videoThumbnail(path, durationMs)
     : kind === "image"
-    ? await imageThumbnail(path, bytes.byteLength)
+    ? await imageThumbnail(path, bytes.byteLength, isHeifBytes(bytes))
     : null;
   if (!sessionIsCurrent(owner, generation)) {
     return { ok: false, error: "尚未登入" };
