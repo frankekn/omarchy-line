@@ -23,7 +23,7 @@ const ACTIVE_IDLE_MS = 30_000;
 export function createChatsView(ctx) {
   const model = ctx.model, t = ctx.t, english = ctx.english;
   const records = new Map();
-  let order = [], initialFocusDone = false;
+  let order = [], initialFocusDone = false, unreadOnly = false;
   let lastActivity = Date.now();
   const list = $("chat-list");
   let pressed = null;
@@ -189,7 +189,8 @@ export function createChatsView(ctx) {
       pressed.accountChanged = true;
     }
     const list = $("chat-list"),
-      rows = visibleChats(model.chats, $("search").value);
+      query = $("search").value,
+      rows = visibleChats(model.chats, query, unreadOnly, model.active);
     if (!rows.some((chat) => String(chat.mid) === model.selectedChat)) {
       model.selectedChat = String(rows[0]?.mid || "");
     }
@@ -199,7 +200,14 @@ export function createChatsView(ctx) {
       counts.set(mid, count + 1);
       return { key: `chat:${mid}:${count}`, chat };
     });
-    if (!desired.length) desired.push({ key: "control:empty", chat: null });
+    if (!desired.length) {
+      desired.push({
+        key: unreadOnly && !query.trim()
+          ? "control:empty-unread"
+          : "control:empty",
+        chat: null,
+      });
+    }
     const keys = desired.map((item) => item.key);
     const changes = planKeyChanges(order, keys);
     const focused = list.contains(document.activeElement)
@@ -213,9 +221,13 @@ export function createChatsView(ctx) {
     for (const { key, chat } of desired) {
       let record = records.get(key);
       if (!record) {
-        record = chat
-          ? chatRecord(chat)
-          : { node: el("div", "empty-list", t("noChats")) };
+        record = chat ? chatRecord(chat) : {
+          node: el(
+            "div",
+            "empty-list",
+            t(key === "control:empty-unread" ? "noUnreadChats" : "noChats"),
+          ),
+        };
         records.set(key, record);
       }
       if (chat) updateChat(record, chat, today, times);
@@ -337,7 +349,16 @@ export function createChatsView(ctx) {
     closeChatOptions();
     $("workspace").classList.remove("chat-open");
   }
+  function setUnreadOnly(next) {
+    unreadOnly = Boolean(next);
+    const button = $("filter-unread");
+    if (button) button.setAttribute("aria-pressed", String(unreadOnly));
+    renderChats();
+  }
   $("search").addEventListener("input", renderChats);
+  $("filter-unread")?.addEventListener("click", () => {
+    setUnreadOnly(!unreadOnly);
+  });
   $("hide-chat").addEventListener("click", () => {
     const chat = model.chats.find((row) => String(row.mid) === model.active);
     if (chat) {
@@ -415,6 +436,8 @@ export function createChatsView(ctx) {
       else if ($("search").value) {
         $("search").value = "";
         renderChats();
+      } else if (unreadOnly) {
+        setUnreadOnly(false);
       } else return;
       event.preventDefault();
       return;

@@ -2,10 +2,31 @@
 // view actions.
 import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
 import { PREVIEW_CACHE_MAX, putPreview } from "./preview-cache.js";
+import { makeHistoryCache } from "./history-cache.js";
 export function createChatController(ctx) {
   const model = ctx.model;
+  const historyCache = makeHistoryCache();
   let membersGeneration = 0;
   let stoppedBefore = null;
+  let cachedIds = new Set();
+  function snapshotActiveHistory() {
+    if (model.active && model.account && !model.loading) {
+      historyCache.set(model.account, model.active, model.messages);
+    }
+  }
+  function cacheHistoryEvent(chat, event) {
+    if (model.account && chat) {
+      historyCache.apply(
+        model.account,
+        chat,
+        event,
+        chat.startsWith("u") ? 1 : 0,
+      );
+    }
+  }
+  function clearHistoryCache() {
+    historyCache.clear();
+  }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own
   // backToList() drops that entry with history.back(); its popstate then
@@ -58,6 +79,8 @@ export function createChatController(ctx) {
   function closeChat() {
     membersGeneration++;
     stoppedBefore = null;
+    cachedIds = new Set();
+    clearHistoryCache();
     model.historyGeneration++;
     model.active = "";
     model.newChat = null;
@@ -83,16 +106,24 @@ export function createChatController(ctx) {
     ) pushChatEntry();
     stoppedBefore = null;
     if (model.newChat?.mid !== chat) model.newChat = null;
-    if (model.active) ctx.saveComposer();
+    if (model.active) {
+      snapshotActiveHistory();
+      ctx.saveComposer();
+    }
     model.historyGeneration++;
     model.active = chat;
     const row = model.chats.find((item) => String(item.mid) === chat);
     model.unreadMarkCount = Number(row?.unread || 0);
     model.unreadMarkId = "";
     model.chatOpen = true;
-    model.messages = [...model.sent.values()].filter((message) =>
+    const sent = [...model.sent.values()].filter((message) =>
       message.chat === chat && message.from === model.account
     );
+    const cached = historyCache.get(account, chat);
+    cachedIds = cached
+      ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
+      : new Set();
+    model.messages = cached ? mergeHistory(cached, sent, model.account) : sent;
     model.loading = false;
     model.loadingOlder = false;
     model.noOlder = false;
@@ -129,7 +160,7 @@ export function createChatController(ctx) {
         ctx.updateMentionPicker();
       });
     }
-    ctx.focusComposer();
+    ctx.focusComposer(true);
   }
   function backToList() {
     showList();
@@ -139,6 +170,7 @@ export function createChatController(ctx) {
     }
   }
   function showList() {
+    snapshotActiveHistory();
     ctx.saveComposer();
     model.chatOpen = false;
     if (globalThis.innerWidth <= 700) {
@@ -192,11 +224,12 @@ export function createChatController(ctx) {
       }
       const fresh = Array.isArray(rows) ? rows : [];
       ctx.reconcilePending(chat, fresh);
-      model.messages = mergeHistory(
-        model.messages.filter((m) => !m.pending || m.status === "sent"),
-        fresh,
-        model.account,
+      const base = model.messages.filter((m) =>
+        !cachedIds.has(String(m.id || "")) &&
+        (!m.pending || m.status === "sent")
       );
+      cachedIds = new Set();
+      model.messages = mergeHistory(base, fresh, model.account);
       if (model.unreadMarkCount > 0) {
         const newIds = new Set(
           model.historyEvents.map(({ event }) => event).filter((event) =>
@@ -220,8 +253,10 @@ export function createChatController(ctx) {
       model.historyEvents = [];
       // The store can answer a short head page before revalidation too.
       model.noOlder = fresh.length === 0;
+      if (model.account) historyCache.set(model.account, chat, model.messages);
     } catch (error) {
       if (generation === model.historyGeneration && model.active === chat) {
+        cachedIds = new Set();
         replayHistoryEvents();
         model.historyEvents = [];
         if (!error?.resync) ctx.displayError(error);
@@ -322,5 +357,7 @@ export function createChatController(ctx) {
     loadOlder,
     refreshOlderAvailability,
     requestPreview,
+    cacheHistoryEvent,
+    clearHistoryCache,
   };
 }

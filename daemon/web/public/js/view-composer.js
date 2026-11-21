@@ -1,6 +1,12 @@
 // Composer DOM and keyboard events. State changes are sent to controller
 // actions.
 import { $ } from "./dom.js";
+export function shouldAutoFocusComposer(
+  width = globalThis.innerWidth,
+  match = globalThis.matchMedia,
+) {
+  return width > 700 && !match?.("(pointer: coarse)")?.matches;
+}
 export function createComposerView(ctx) {
   const model = ctx.model, t = ctx.t;
   function readComposer() {
@@ -32,7 +38,8 @@ export function createComposerView(ctx) {
       }${model.reply.text || t("message")}`
       : "";
   }
-  function focusComposer() {
+  function focusComposer(auto = false) {
+    if (auto && !shouldAutoFocusComposer()) return;
     $("message-input").focus();
   }
   function clearComposer() {
@@ -45,7 +52,7 @@ export function createComposerView(ctx) {
     const app = $("app");
     if (
       !viewport || document.activeElement !== $("message-input") ||
-      !globalThis.matchMedia("(max-width: 700px)").matches ||
+      !globalThis.matchMedia("(max-width: 700px), (pointer: coarse)").matches ||
       viewport.scale !== 1
     ) {
       app.style.height = "";

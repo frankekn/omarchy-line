@@ -70,6 +70,8 @@ const strings = {
     "Press {switch} to switch chats, or {next} for the next unread.",
   ],
   noChats: ["沒有符合的聊天室。", "No chats found."],
+  noUnreadChats: ["沒有未讀的聊天室。", "No unread chats."],
+  unreadOnly: ["未讀", "Unread"],
   hidden: ["已隱藏", "Hidden"],
   hide: ["隱藏", "Hide"],
   unhide: ["取消隱藏", "Unhide"],
@@ -103,6 +105,7 @@ const strings = {
   attach: ["附加檔案", "Attach files"],
   attachPhoto: ["相簿", "Photos"],
   profile: ["帳號", "Profile"],
+  switchProfile: ["切換帳號", "Switch profile"],
   addProfile: ["＋ 新增帳號", "+ Add profile"],
   removeProfile: ["刪除帳號", "Remove"],
   profilePrompt: [
@@ -210,6 +213,7 @@ const strings = {
   themeSystem: ["跟隨系統", "Match system"],
   messageSound: ["新訊息提示音", "New message sound"],
   autoRead: ["自動標記已讀", "Auto mark as read"],
+  originalImage: ["傳送原圖", "Send original photos"],
   markRead: ["標記已讀", "Mark as read"],
   resizeSidebar: ["調整聊天列表寬度", "Resize chat list"],
   settingsSaveFailed: [

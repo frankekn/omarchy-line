@@ -1,6 +1,11 @@
 // Browser file upload and retry state. Uses the shared model and injected view
 // actions.
 import { mediaKind, sizeRefusal } from "./media-kind.js";
+import {
+  COMPRESS_HEAD_BYTES,
+  compressPhoto,
+  shouldCompressPhoto,
+} from "./image-compress.js";
 import { profileApiBase } from "./dom.js";
 
 // Eagerly snapshot files up to the image size cap (within a per-batch budget)
@@ -48,24 +53,32 @@ export function createUploadController(ctx) {
   async function prepareFiles(files) {
     const prepared = [];
     let snapshotBytes = 0;
+    const keepOriginal = ctx.sendOriginalPhotos();
     for (const file of files) {
       try {
-        const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+        const head = new Uint8Array(
+          await file.slice(0, COMPRESS_HEAD_BYTES).arrayBuffer(),
+        );
         const kind = mediaKind(file.name, head);
-        const refusal = sizeRefusal(kind, file.size);
+        let candidate = file;
+        if (!keepOriginal && shouldCompressPhoto(kind, file.size, head)) {
+          candidate = await compressPhoto(file, head);
+        }
+        const refusal = sizeRefusal(kind, candidate.size);
         if (refusal) {
           ctx.toast(`${file.name}: ${t(refusal)}`);
           continue;
         }
-        let ready = file;
+        let ready = candidate;
         if (
-          file.size <= SNAPSHOT_MAX_FILE_BYTES &&
-          snapshotBytes + file.size <= SNAPSHOT_MAX_TOTAL_BYTES
+          candidate === file &&
+          candidate.size <= SNAPSHOT_MAX_FILE_BYTES &&
+          snapshotBytes + candidate.size <= SNAPSHOT_MAX_TOTAL_BYTES
         ) {
-          const bytes = await file.arrayBuffer();
-          ready = new File([bytes], file.name || "image.png", {
-            type: file.type,
-            lastModified: file.lastModified,
+          const bytes = await candidate.arrayBuffer();
+          ready = new File([bytes], candidate.name || "image.png", {
+            type: candidate.type,
+            lastModified: candidate.lastModified,
           });
           snapshotBytes += bytes.byteLength;
         }

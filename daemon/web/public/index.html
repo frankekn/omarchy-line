@@ -23,8 +23,10 @@
     <link rel="modulepreload" href="/js/controller-upload.js">
     <link rel="modulepreload" href="/js/dom.js">
     <link rel="modulepreload" href="/js/drafts.js">
+    <link rel="modulepreload" href="/js/history-cache.js">
     <link rel="modulepreload" href="/js/i18n.js">
     <link rel="modulepreload" href="/js/ids.js">
+    <link rel="modulepreload" href="/js/image-compress.js">
     <link rel="modulepreload" href="/js/keyed.js">
     <link rel="modulepreload" href="/js/media-kind.js">
     <link rel="modulepreload" href="/js/message-grouping.js">
@@ -111,6 +113,12 @@
         <path
           d="M4.5 2.5h2l1 3-1.5 1a8 8 0 0 0 3.5 3.5l1-1.5 3 1v2a1.5 1.5 0 0 1-1.5 1.5A10.5 10.5 0 0 1 3 4a1.5 1.5 0 0 1 1.5-1.5Z" />
       </symbol>
+      <symbol id="i-profiles" viewBox="0 0 16 16">
+        <circle cx="6.2" cy="5.5" r="2.5" />
+        <path d="M2 13a4.2 4.2 0 0 1 8.4 0" />
+        <circle cx="11.3" cy="6.2" r="1.8" />
+        <path d="M11.2 9.5a3 3 0 0 1 2.8 3" />
+      </symbol>
     </svg>
     <main id="signin-screen" class="auth-screen" hidden>
       <section class="auth-card" aria-labelledby="signin-title">
@@ -152,6 +160,9 @@
             <div class="section-heading">
               <h1 data-i18n="chats">聊天</h1>
               <span id="chat-count" class="count"></span>
+              <button id="filter-unread"
+                class="text-button filter-unread-button" type="button"
+                aria-pressed="false" data-i18n="unreadOnly">未讀</button>
               <button id="sync" class="text-button sync-button" type="button"
                 data-i18n="sync" data-i18n-title="sync" aria-label="同步"
                 title="同步" aria-keyshortcuts="R"
@@ -174,7 +185,7 @@
           <div id="chat-list" class="chat-list" role="region" aria-label="聊天"
             data-i18n-aria-label="chats" tabindex="0"></div>
           <div
-            class="sidebar-bottom"><div class="account"><span id="account-avatar" class="avatar account-avatar"></span><span><strong id="account-name"></strong><span id="connection" class="connection" role="status"><span class="status-dot"></span><span id="connection-text"></span></span></span></div><button id="settings-open" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" data-i18n-title="settings" aria-label="設定" title="設定"><svg class="gear-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.96 6.13 14.86 6.61V9.39L12.96 9.87 12.83 10.19 13.83 11.87 11.87 13.83 10.19 12.83 9.87 12.96 9.39 14.86H6.61L6.13 12.96 5.81 12.83 4.13 13.83 2.17 11.87 3.17 10.19 3.04 9.87 1.14 9.39V6.61L3.04 6.13 3.17 5.81 2.17 4.13 4.13 2.17 5.81 3.17 6.13 3.04 6.61 1.14H9.39L9.87 3.04 10.19 3.17 11.87 2.17 13.83 4.13 12.83 5.81Z"/><circle cx="8" cy="8" r="2.2"/></svg></button></div>
+            class="sidebar-bottom"><div class="account"><span id="account-avatar" class="avatar account-avatar"></span><span><strong id="account-name"></strong><span id="connection" class="connection" role="status"><span class="status-dot"></span><span id="connection-text"></span></span></span></div><button id="profile-switcher-open" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="profile-switcher" data-i18n-title="switchProfile" aria-label="切換帳號" title="切換帳號"><svg class="icon" aria-hidden="true"><use href="#i-profiles"/></svg></button><button id="settings-open" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" data-i18n-title="settings" aria-label="設定" title="設定"><svg class="gear-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.96 6.13 14.86 6.61V9.39L12.96 9.87 12.83 10.19 13.83 11.87 11.87 13.83 10.19 12.83 9.87 12.96 9.39 14.86H6.61L6.13 12.96 5.81 12.83 4.13 13.83 2.17 11.87 3.17 10.19 3.04 9.87 1.14 9.39V6.61L3.04 6.13 3.17 5.81 2.17 4.13 4.13 2.17 5.81 3.17 6.13 3.04 6.61 1.14H9.39L9.87 3.04 10.19 3.17 11.87 2.17 13.83 4.13 12.83 5.81Z"/><circle cx="8" cy="8" r="2.2"/></svg></button></div>
         </aside>
         <div id="sidebar-resizer" class="sidebar-resizer" role="separator"
           aria-orientation="vertical" aria-controls="sidebar" tabindex="0"
@@ -250,6 +261,8 @@
             type="checkbox"><span data-i18n="messageSound">新訊息提示音</span></label>
         <label class="settings-toggle"><input id="auto-read-toggle"
             type="checkbox"><span data-i18n="autoRead">自動標記已讀</span></label>
+        <label class="settings-toggle"><input id="original-image-toggle"
+            type="checkbox"><span data-i18n="originalImage">傳送原圖</span></label>
         <section id="daemon-status" class="daemon-status"
           aria-labelledby="daemon-status-title" hidden>
           <h3 id="daemon-status-title" data-i18n="daemonStatus">狀態</h3>
@@ -302,6 +315,20 @@
               data-i18n="lineLogout">登出 LINE</button>
           </div>
         </section>
+      </div>
+    </dialog>
+    <dialog id="profile-switcher" class="settings profile-switcher"
+      aria-labelledby="profile-switcher-title">
+      <div class="settings-header">
+        <h2 id="profile-switcher-title" data-i18n="switchProfile">切換帳號</h2>
+        <button id="profile-switcher-close" class="icon-button" type="button"
+          data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="profile-switcher-body">
+        <div id="quick-profile-list" class="quick-profile-list"></div>
+        <button id="quick-add-profile" class="text-button quick-add-profile"
+          type="button" data-i18n="addProfile">＋ 新增帳號</button>
       </div>
     </dialog>
     <dialog id="switcher" class="switcher" aria-labelledby="switcher-title">

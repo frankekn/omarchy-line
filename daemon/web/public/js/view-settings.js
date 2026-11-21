@@ -136,6 +136,18 @@ export function createSettingsView(ctx) {
   function autoReadEnabled() {
     return settings.autoRead !== false;
   }
+  const originalImage = $("original-image-toggle");
+  originalImage.checked = settings.originalImage === true;
+  originalImage.addEventListener("change", () => {
+    settings = {
+      ...settings,
+      originalImage: originalImage.checked ? true : undefined,
+    };
+    save();
+  });
+  function sendOriginalPhotos() {
+    return settings.originalImage === true;
+  }
 
   function closeSettings() {
     if (!dialog.open) return;
@@ -223,5 +235,5 @@ export function createSettingsView(ctx) {
     resizer.setAttribute("aria-valuenow", String(width));
   });
 
-  return { messageSound, closeSettings, autoReadEnabled };
+  return { messageSound, closeSettings, autoReadEnabled, sendOriginalPhotos };
 }
