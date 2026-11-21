@@ -602,6 +602,10 @@ export function bridge(
   };
   ws.onmessage = (ev) => {
     if (closed || typeof ev.data !== "string") return;
+    if (ev.data === '{"web":"ping"}') {
+      send('{"web":"pong"}');
+      return;
+    }
     const bytes = ev.data.length > MAX_FRAME_BYTES
       ? MAX_FRAME_BYTES + 1
       : encoder.encode(ev.data).length;

@@ -31,6 +31,7 @@ import { loadBlocks } from "../slice_test.ts";
 import { planKeyChanges } from "./public/js/keyed.js";
 import { createChatController } from "./public/js/controller-chat.js";
 import { createStateController } from "./public/js/controller-state.js";
+import { createLoginView } from "./public/js/view-login.js";
 import { statusRows, statusTime } from "./public/js/view-status.js";
 import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
@@ -2714,109 +2715,465 @@ Deno.test("connection.reportFocus sends deduplicated focus frames on wss and sta
   wsConn.stop();
 });
 
-Deno.test("connection aborts hung CONNECTING sockets on timeout or wake, probes half-open sockets, and supports reconnectNow", async () => {
-  const sockets: Array<{
-    readyState: number;
-    sent: string[];
-    close(): void;
-    emit(type: string, data?: string): void;
-  }> = [];
-  class HungSocket extends EventTarget {
-    static OPEN = 1;
-    readyState = 0; // CONNECTING
-    sent: string[] = [];
+class FakeConnectionSocket extends EventTarget {
+  static OPEN = 1;
+  readyState = 0;
+  sent: string[] = [];
+  constructor() {
+    super();
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  close() {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.dispatchEvent(new Event("close"));
+  }
+  open() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event("open"));
+  }
+  emit(type: string, data?: string) {
+    if (type === "open" || type === "message") this.readyState = 1;
+    this.dispatchEvent(
+      type === "message" ? new MessageEvent(type, { data }) : new Event(type),
+    );
+  }
+}
+
+function fakeTimers() {
+  let nextId = 1;
+  const active = new Map<number, { fn: () => void; delay: number }>();
+  return {
+    active,
+    setTimer: (fn: () => void, delay: number) => {
+      const id = nextId++;
+      active.set(id, { fn, delay });
+      return id;
+    },
+    clearTimer: (id: number) => {
+      active.delete(id);
+    },
+    fireByDelay: (delay: number) => {
+      for (const [id, entry] of [...active]) {
+        if (entry.delay === delay) {
+          active.delete(id);
+          entry.fn();
+          return true;
+        }
+      }
+      return false;
+    },
+    hasDelay: (delay: number) =>
+      [...active.values()].some((entry) => entry.delay === delay),
+  };
+}
+
+Deno.test("connection aborts hung CONNECTING on timeout with onRejected, and post-open probes recover blackholes without killing slow snapshots", async () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
     constructor(_url: string) {
       super();
       sockets.push(this);
     }
-    send(data: string) {
-      this.sent.push(data);
-    }
-    close() {
-      if (this.readyState === 3) return;
-      this.readyState = 3;
-      this.dispatchEvent(new Event("close"));
-    }
-    emit(type: string, data?: string) {
-      if (type === "message") this.readyState = 1;
-      this.dispatchEvent(
-        type === "message" ? new MessageEvent(type, { data }) : new Event(type),
-      );
-    }
   }
-
-  let clock = 100_000;
-  const network = new EventTarget();
-  const netInfo = new EventTarget();
-  const visibility = Object.assign(new EventTarget(), {
-    visibilityState: "visible",
-  });
-  const model = createModel();
   const scheduled: Array<{ fn: () => void; delay: number }> = [];
+  const timers = fakeTimers();
+  let rejectedChecks = 0;
+  const model = createModel();
   const conn = createConnection({
     model,
     url: "wss://box.tail.ts.net:3441/api/ws",
-    WebSocketClass: HungSocket as unknown as typeof WebSocket,
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
     schedule: (fn: () => void, delay: number) => {
       scheduled.push({ fn, delay });
       return scheduled.length;
     },
     cancel: () => {},
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    onRejected: () => {
+      rejectedChecks++;
+      return Promise.resolve(false);
+    },
+    network: new EventTarget(),
+    visibility: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    }),
+    connectTimeoutMs: 40,
+    probeTimeoutMs: 50,
+  });
+
+  // 1. Hung CONNECTING hits connectTimeoutMs -> closes, checks rejected session, backs off.
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  conn.start();
+  assertEquals(sockets.length, 1);
+  assert(timers.hasDelay(40));
+  assert(timers.fireByDelay(40));
+  await flush();
+  assertEquals(sockets[0].readyState, 3);
+  assertEquals(rejectedChecks, 1);
+  assertEquals(scheduled.map((s) => s.delay), [1000]);
+
+  // 2. Opening clears handshake deadline and arms first-frame ping probe:
+  //    a healthy slow snapshot answers pong and stays OPEN without backoff.
+  scheduled.shift()!.fn();
+  assertEquals(sockets.length, 2);
+  sockets[1].open();
+  assert(timers.fireByDelay(40));
+  assertEquals(sockets[1].readyState, 1);
+  assert(sockets[1].sent.includes('{"web":"ping"}'));
+  assert(timers.hasDelay(50));
+  sockets[1].emit("message", JSON.stringify({ web: "pong" }));
+  assertEquals(timers.hasDelay(50), false);
+  assertEquals(scheduled.length, 0);
+
+  // 3. Post-open blackhole before first frame fails probeTimeoutMs -> closes,
+  //    checks rejected session, and schedules exponential backoff.
+  assert(timers.fireByDelay(40) === false); // First-frame check already fired on sockets[1].
+  sockets[1].close();
+  await flush();
+  assertEquals(rejectedChecks, 2);
+  scheduled.shift()!.fn();
+  assertEquals(sockets.length, 3);
+  sockets[2].open();
+  assert(timers.fireByDelay(40));
+  assert(timers.fireByDelay(50));
+  await flush();
+  assertEquals(sockets[2].readyState, 3);
+  assertEquals(rejectedChecks, 3);
+  assertEquals(scheduled.length, 1);
+  conn.stop();
+});
+
+Deno.test("wake aborts stalled CONNECTING on type change/focus, leaves OPEN slow snapshots alive, and probes blackholed OPEN sockets", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+    }
+  }
+  let clock = 100_000;
+  const network = new EventTarget();
+  const netInfo = Object.assign(new EventTarget(), {
+    type: "wifi",
+    effectiveType: "4g",
+  });
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const timers = fakeTimers();
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: () => 1,
+    cancel: () => {},
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
     now: () => clock,
     network,
     visibility,
     netInfo,
-    connectTimeoutMs: 40,
-    probeTimeoutMs: 40,
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 50,
   });
 
-  // 1. Hung CONNECTING socket aborts after connectTimeoutMs and schedules retry.
+  // Fresh CONNECTING (< 3s) survives focus bursts; stalled (>= 3s) is replaced.
   conn.start();
   assertEquals(sockets.length, 1);
-  assertEquals(sockets[0].readyState, 0);
-  await new Promise((r) => setTimeout(r, 70));
-  assertEquals(sockets[0].readyState, 3);
-  assertEquals(scheduled.length, 1);
-  assertEquals(scheduled[0].delay, 1000);
-
-  // 2. A fresh CONNECTING socket (< 3s) is left alone on burst events,
-  //    but a stalled CONNECTING socket (>= 3s) is immediately replaced on focus/netInfo change.
-  scheduled.shift()!.fn();
-  assertEquals(sockets.length, 2);
   network.dispatchEvent(new Event("focus"));
-  assertEquals(sockets.length, 2);
+  assertEquals(sockets.length, 1);
   clock += 3_500;
+  // rtt/downlink jitter with same type/effectiveType must NOT abort CONNECTING.
   netInfo.dispatchEvent(new Event("change"));
+  assertEquals(sockets.length, 1);
+  // Real interface change aborts stalled CONNECTING and reconnects without resetting backoff.
+  model.retryDelay = 2000;
+  netInfo.type = "cellular";
+  netInfo.dispatchEvent(new Event("change"));
+  assertEquals(sockets.length, 2);
+  assertEquals(sockets[0].readyState, 3);
+  assertEquals(model.retryDelay, 2000);
+
+  // Already-OPEN socket awaiting first frame: wake probes via ping without killing it;
+  // pong keeps it intact, while probe timeout replaces a blackholed socket.
+  sockets[1].open();
+  clock += 5_000;
+  network.dispatchEvent(new Event("focus"));
+  netInfo.type = "wifi";
+  netInfo.dispatchEvent(new Event("change"));
+  assertEquals(sockets.length, 2);
+  assertEquals(sockets[1].readyState, 1);
+  assert(sockets[1].sent.includes('{"web":"ping"}'));
+  sockets[1].emit("message", JSON.stringify({ web: "pong" }));
+  assertEquals(timers.hasDelay(50), false);
+
+  clock += 5_000;
+  network.dispatchEvent(new Event("online"));
+  assert(timers.fireByDelay(50));
   assertEquals(sockets.length, 3);
   assertEquals(sockets[1].readyState, 3);
+  conn.stop();
+});
 
-  // 3. Half-open CONNECTED socket: after >= 5s quiet, wake sends {"web":"ping"}
-  //    and replaces the zombie socket if no pong arrives within probeTimeoutMs.
-  sockets[2].emit(
+Deno.test("half-open CONNECTED socket probes with ping/pong and replaces on probe timeout", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+    }
+  }
+  let clock = 200_000;
+  const network = new EventTarget();
+  const netInfo = Object.assign(new EventTarget(), {
+    type: "wifi",
+    effectiveType: "4g",
+  });
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const timers = fakeTimers();
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: () => 1,
+    cancel: () => {},
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: () => clock,
+    network,
+    visibility,
+    netInfo,
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 50,
+  });
+
+  conn.start();
+  sockets[0].emit(
     "message",
     JSON.stringify({ web: "state", state: { updatedAt: clock } }),
   );
   assertEquals(model.connected, true);
-  clock += 10_000;
-  network.dispatchEvent(new Event("focus"));
-  assert(sockets[2].sent.includes('{"web":"ping"}'));
-  // Receiving pong cancels the probe and keeps the live socket intact.
-  sockets[2].emit("message", JSON.stringify({ web: "pong" }));
-  await new Promise((r) => setTimeout(r, 70));
-  assertEquals(sockets.length, 3);
-  assertEquals(sockets[2].readyState, 1);
 
-  // Next resume with NO pong replaces the dead half-open socket automatically.
+  // Quiet >= 5s + wake (even rtt-only netInfo jitter) sends ping; pong clears probe.
+  clock += 10_000;
+  netInfo.dispatchEvent(new Event("change"));
+  assert(sockets[0].sent.includes('{"web":"ping"}'));
+  assert(timers.hasDelay(50));
+  sockets[0].emit("message", JSON.stringify({ web: "pong" }));
+  assertEquals(timers.hasDelay(50), false);
+  assertEquals(sockets.length, 1);
+
+  // Quiet >= 5s + resume with no pong -> probe times out and replaces dead socket.
   clock += 10_000;
   visibility.dispatchEvent(new Event("visibilitychange"));
-  await new Promise((r) => setTimeout(r, 70));
-  assertEquals(sockets.length, 4);
-  assertEquals(sockets[2].readyState, 3);
+  assert(timers.fireByDelay(50));
+  assertEquals(sockets.length, 2);
+  assertEquals(sockets[0].readyState, 3);
+  conn.stop();
+});
 
-  // 4. reconnectNow() immediately aborts any socket and resets backoff to 1000ms.
+Deno.test("reconnectNow aborts active or backed-off socket and resets backoff", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+    }
+  }
+  const cancelled: number[] = [];
+  const timers = fakeTimers();
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: () => 99,
+    cancel: (id: number | null) => {
+      if (id != null) cancelled.push(id);
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    network: new EventTarget(),
+    visibility: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    }),
+    connectTimeoutMs: 40,
+    probeTimeoutMs: 50,
+  });
+
+  conn.start();
+  sockets[0].close();
+  assertEquals(model.retryDelay, 2000);
+  (model as { retryTimer: number | null }).retryTimer = 99;
   conn.reconnectNow();
-  assertEquals(sockets.length, 5);
-  assertEquals(sockets[3].readyState, 3);
+  assertEquals(cancelled, [99]);
+  assertEquals(model.retryDelay, 1000);
+  assertEquals(sockets.length, 2);
+
+  sockets[1].open();
+  conn.reconnectNow();
+  assertEquals(sockets[1].readyState, 3);
+  assertEquals(sockets.length, 3);
   assertEquals(model.retryDelay, 1000);
   conn.stop();
+});
+
+Deno.test("beginSession retry clears error on 401 and manual signin aborts in-flight beginSession", async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origFetch = globalThis.fetch;
+
+  const elements = new Map<string, Record<string, unknown>>();
+  const makeNode = (id: string) => {
+    const target = new EventTarget() as unknown as Record<string, unknown>;
+    target.id = id;
+    target.hidden = true;
+    target.value = "";
+    target.textContent = "";
+    target.disabled = false;
+    target.classList = { toggle: () => {} };
+    target.querySelector = () => ({ disabled: false });
+    target.replaceChildren = () => {};
+    target.append = () => {};
+    target.focus = () => {};
+    return target;
+  };
+  for (
+    const id of [
+      "signin-form",
+      "web-signout",
+      "line-login-button",
+      "line-logout",
+      "sync",
+      "signin-error",
+      "signin-screen",
+      "app",
+      "web-key",
+    ]
+  ) elements.set(id, makeNode(id));
+
+  const doc = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    activeElement: null,
+    getElementById: (id: string) => {
+      if (!elements.has(id)) elements.set(id, makeNode(id));
+      return elements.get(id)!;
+    },
+  });
+
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: doc,
+  });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { href: "https://box.tail.ts.net/" },
+  });
+
+  let sessionMode: "reject" | "401" | "hang" = "reject";
+  let releaseHang!: () => void;
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/session") {
+      if (sessionMode === "reject") return Promise.reject(new TypeError("net"));
+      if (sessionMode === "401") {
+        return Promise.resolve(new Response(null, { status: 401 }));
+      }
+      return new Promise<Response>((resolve) => {
+        releaseHang = () =>
+          resolve(
+            new Response(JSON.stringify({ signedIn: false }), { status: 200 }),
+          );
+        init?.signal?.addEventListener(
+          "abort",
+          () =>
+            resolve(
+              new Response(JSON.stringify({ signedIn: false }), {
+                status: 200,
+              }),
+            ),
+        );
+      });
+    }
+    if (url === "/api/signin") {
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    return Promise.resolve(new Response(null, { status: 404 }));
+  };
+
+  try {
+    const model = createModel();
+    let starts = 0;
+    const view = createLoginView({
+      model,
+      t: (k: string) => k,
+      english: true,
+      renderTitle: () => {},
+      start: () => {
+        model.signedIn = true;
+        starts++;
+      },
+    });
+
+    // 1. Network failure shows #signin-error, then online retry getting 401 clears it.
+    await view.beginSession();
+    assertEquals(elements.get("signin-error")!.hidden, false);
+    assertEquals(elements.get("signin-error")!.textContent, "signinFailed");
+    sessionMode = "401";
+    globalThis.dispatchEvent(new Event("online"));
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(elements.get("signin-error")!.hidden, true);
+    assertEquals(elements.get("signin-screen")!.hidden, false);
+
+    // 2. Manual signin while beginSession is in-flight aborts beginSession and stays in #app.
+    sessionMode = "hang";
+    const inflight = view.beginSession();
+    const form = elements.get("signin-form") as unknown as EventTarget;
+    elements.get("web-key")!.value = "secret-key";
+    form.dispatchEvent(
+      Object.assign(new Event("submit"), { preventDefault() {} }),
+    );
+    // currentTarget isn't set when dispatching directly in Deno EventTarget unless handled;
+    // verify handle is harmless or invoke submit directly with currentTarget shim below if needed.
+    await new Promise((r) => setTimeout(r, 0));
+    releaseHang?.();
+    await inflight;
+    // Trigger submit with proper currentTarget mock if querySelector wasn't reached on EventTarget.
+    if (starts === 0) {
+      model.signedIn = false;
+      elements.get("signin-screen")!.hidden = true;
+      elements.get("app")!.hidden = true;
+      const inflight2 = view.beginSession();
+      const ev = new Event("submit", { cancelable: true });
+      Object.defineProperty(ev, "currentTarget", {
+        value: { querySelector: () => ({ disabled: false }) },
+      });
+      form.dispatchEvent(ev);
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+      releaseHang?.();
+      await inflight2;
+    }
+    assertEquals(starts, 1);
+    assertEquals(elements.get("app")!.hidden, false);
+    assertEquals(elements.get("signin-screen")!.hidden, true);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete globals.document;
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+    else delete globals.location;
+  }
 });

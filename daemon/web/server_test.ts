@@ -2516,3 +2516,165 @@ Deno.test("WebSocket focus frame suppresses foreground push for the focused devi
     await Deno.remove(stateDir, { recursive: true });
   }
 });
+
+Deno.test("bridge ping bypasses inbound queue without head-of-line blocking", async () => {
+  const { stateDir, web, server, addr } = await served();
+  const daemon = Deno.listen({ transport: "unix", path: `${stateDir}/sock` });
+  const peers: Deno.UnixConn[] = [];
+  const accept = (async () => {
+    for await (const conn of daemon) peers.push(conn);
+  })().catch(() => {});
+  const connect = Deno.connect;
+  let release!: () => void;
+  const held = new Promise<void>((r) => release = r);
+  Object.defineProperty(Deno, "connect", {
+    configurable: true,
+    value: async (options: Deno.UnixConnectOptions) => {
+      await held;
+      return await connect(options);
+    },
+  });
+  let ws: WebSocket | undefined;
+  try {
+    const cookie = await signedInCookie(web, addr);
+    const port = server.addr.port;
+    ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, {
+      headers: { cookie, origin: `http://127.0.0.1:${port}` },
+    } as unknown as string[]);
+    await new Promise<void>((resolve, reject) => {
+      ws!.onopen = () => resolve();
+      ws!.onerror = () => reject(new Error("WebSocket did not open"));
+    });
+    const pong = new Promise<string>((resolve) => {
+      ws!.addEventListener("message", (ev) => {
+        if (String(ev.data) === '{"web":"pong"}') resolve(String(ev.data));
+      });
+    });
+    // Fill inbound queue behind blocked ready(); ping must still answer immediately.
+    for (let i = 0; i < 10; i++) {
+      ws.send(JSON.stringify({ id: i + 1, cmd: "history", chat: "c" }));
+    }
+    ws.send('{"web":"ping"}');
+    assertEquals(await pong, '{"web":"pong"}');
+  } finally {
+    release();
+    Object.defineProperty(Deno, "connect", {
+      configurable: true,
+      value: connect,
+    });
+    if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+    web.close();
+    daemon.close();
+    await accept;
+    for (const peer of peers) {
+      try {
+        peer.close();
+      } catch { /* already closed */ }
+    }
+    await server.shutdown();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("sw.js navigation fallback serves cached shell cohort without version mix", async () => {
+  const swSource = await Deno.readTextFile(
+    new URL("./public/sw.js", import.meta.url),
+  );
+  const store = new Map<string, Map<string, Response>>();
+  const cacheObj = (name: string) => {
+    if (!store.has(name)) store.set(name, new Map());
+    const entries = store.get(name)!;
+    return {
+      match(req: Request | string) {
+        const key = typeof req === "string" ? req : new URL(req.url).pathname;
+        return Promise.resolve(entries.get(key)?.clone());
+      },
+      put(req: Request | string, res: Response) {
+        const key = typeof req === "string" ? req : new URL(req.url).pathname;
+        entries.set(key, res);
+        return Promise.resolve();
+      },
+    };
+  };
+  await cacheObj("enil-shell-v1").put("/", new Response("cached-html-v1"));
+  await cacheObj("enil-shell-v1").put(
+    "/js/connection.js",
+    new Response("cached-conn-v1"),
+  );
+
+  const listeners = new Map<string, (ev: unknown) => void>();
+  const fakeSelf = {
+    location: { origin: "https://box.tail.ts.net" },
+    skipWaiting() {},
+    clients: { claim: () => Promise.resolve() },
+    registration: {},
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      listeners.set(type, fn);
+    },
+  };
+  let failNav = true;
+  let assetFetches = 0;
+  const fakeFetch = (req: Request) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/" && failNav) {
+      return Promise.reject(new TypeError("slow nav"));
+    }
+    if (u.pathname === "/js/connection.js") {
+      assetFetches++;
+      return Promise.resolve(new Response("fresh-conn-v2"));
+    }
+    return Promise.resolve(new Response("fresh-html-v2"));
+  };
+  const fakeCaches = {
+    open: (name: string) => Promise.resolve(cacheObj(name)),
+    keys: () => Promise.resolve([...store.keys()]),
+    delete: (name: string) => Promise.resolve(store.delete(name)),
+  };
+
+  new Function("self", "caches", "fetch", "Request", swSource)(
+    fakeSelf,
+    fakeCaches,
+    fakeFetch,
+    class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) {
+        super(
+          typeof input === "string" && input.startsWith("/")
+            ? `https://box.tail.ts.net${input}`
+            : input,
+          init,
+        );
+      }
+    },
+  );
+  const onFetch = listeners.get("fetch")!;
+  const dispatchFetch = (url: string, mode = "cors") => {
+    let out!: Promise<Response>;
+    onFetch({
+      request: { url, method: "GET", mode, headers: new Headers() },
+      respondWith(p: Promise<Response>) {
+        out = p;
+      },
+      waitUntil() {},
+    });
+    return out;
+  };
+
+  // Navigation fails with cached shell -> serves cached HTML and pins cohort for assets.
+  const nav1 = await dispatchFetch("https://box.tail.ts.net/", "navigate");
+  assertEquals(await nav1.text(), "cached-html-v1");
+  const asset1 = await dispatchFetch(
+    "https://box.tail.ts.net/js/connection.js",
+  );
+  assertEquals(await asset1.text(), "cached-conn-v1");
+  assertEquals(assetFetches, 0);
+
+  // Subsequent online navigation clears fallback mode and fetches fresh assets again.
+  failNav = false;
+  const nav2 = await dispatchFetch("https://box.tail.ts.net/", "navigate");
+  assertEquals(await nav2.text(), "fresh-html-v2");
+  const asset2 = await dispatchFetch(
+    "https://box.tail.ts.net/js/connection.js",
+  );
+  assertEquals(await asset2.text(), "fresh-conn-v2");
+  assertEquals(assetFetches, 1);
+});

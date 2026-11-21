@@ -289,6 +289,7 @@ export function createLoginView(ctx) {
         if (signedIn !== false) throw new Error("invalid session response");
       }
       setSessionRetryListeners(false);
+      $("signin-error").hidden = true;
     } catch {
       if (model.signedIn || sessionController !== controller) return;
       networkFailed = true;
