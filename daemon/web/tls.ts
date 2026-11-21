@@ -100,9 +100,17 @@ export async function discoverTailscaleCertDomain(
   }
 }
 
-function looksLikePem(text: string, marker: string): boolean {
-  return text.includes(`-----BEGIN ${marker}`) &&
-    text.includes(`-----END ${marker}`);
+function looksLikePem(
+  text: string,
+  kind: "CERTIFICATE" | "PRIVATE KEY",
+): boolean {
+  const begin = kind === "CERTIFICATE"
+    ? /^-----BEGIN CERTIFICATE-----\r?$/m
+    : /^-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----\r?$/m;
+  const end = kind === "CERTIFICATE"
+    ? /^-----END CERTIFICATE-----\r?$/m
+    : /^-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----\r?$/m;
+  return begin.test(text) && end.test(text);
 }
 
 /**

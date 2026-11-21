@@ -11,7 +11,7 @@ import { createWeb, startTailscaleHttps } from "./server.ts";
 const FAKE_CERT =
   "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 const FAKE_KEY =
-  "-----BEGIN PRIVATE KEY-----\nMIGE\n-----END PRIVATE KEY-----\n";
+  "-----BEGIN EC PRIVATE KEY-----\nMHcC\n-----END EC PRIVATE KEY-----\n";
 
 async function runOpenssl(args: string[]): Promise<void> {
   const out = await new Deno.Command("openssl", {
