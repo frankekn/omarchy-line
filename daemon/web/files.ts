@@ -18,6 +18,9 @@ const UPLOAD_IDLE_MS = 30_000;
 const UPLOAD_MAX_MS = 60 * 60 * 1000;
 const UPLOAD_MAX_AGE_MS = 24 * 3600 * 1000;
 const UPLOAD_SWEEP_MS = 3600 * 1000;
+const HEIF_MAX_DIM = 2048;
+const HEIF_TRANSCODE_TIMEOUT_MS = 15_000;
+const HEIF_MAX_CONCURRENT = 2;
 
 async function realOrNull(path: string): Promise<string | null> {
   try {
@@ -42,6 +45,37 @@ const HEIF_IMAGE_BRANDS = new Set([
   "mif1",
   "msf1",
 ]);
+
+/** True when the first 12 bytes identify a HEIF/HEIC still or sequence image. */
+export function sniffHeif(b: Uint8Array): boolean {
+  if (b.length < 12) return false;
+  if (b[4] !== 0x66 || b[5] !== 0x74 || b[6] !== 0x79 || b[7] !== 0x70) {
+    return false;
+  }
+  const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+  return HEIF_IMAGE_BRANDS.has(brand);
+}
+
+/**
+ * FFmpeg arguments for transcoding a HEIF/HEIC image to a browser-safe JPEG.
+ * Uses -filter_complex rather than -vf so FFmpeg 7+ tiled HEIC grids succeed.
+ */
+export function heifTranscodeArgs(input: string, output: string): string[] {
+  return [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    input,
+    "-filter_complex",
+    `scale='min(${HEIF_MAX_DIM},iw)':'min(${HEIF_MAX_DIM},ih)':force_original_aspect_ratio=decrease`,
+    "-frames:v",
+    "1",
+    "-q:v",
+    "4",
+    output,
+  ];
+}
 
 /** Type by content, so a cached download named .jpg cannot render as HTML. */
 export function sniffInline(b: Uint8Array): string | null {
@@ -131,15 +165,172 @@ export function downloadName(
   asked: string | null,
   stored: string,
   inline: string | null,
+  heif = false,
 ): string {
   if (!asked) return stored;
   const name = uploadName(asked);
-  const ext = inline ? INLINE_EXTENSIONS[inline] : undefined;
+  const ext = inline ? INLINE_EXTENSIONS[inline] : heif ? ".heic" : undefined;
   return ext && !name.slice(1).includes(".") ? uploadName(name + ext) : name;
 }
 
+export type HeifTranscoder = (
+  inputPath: string,
+  outputPath: string,
+) => Promise<boolean>;
+
+async function defaultHeifTranscode(
+  inputPath: string,
+  outputPath: string,
+): Promise<boolean> {
+  let child: Deno.ChildProcess;
+  try {
+    child = new Deno.Command("ffmpeg", {
+      args: heifTranscodeArgs(inputPath, outputPath),
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+  } catch {
+    return false;
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      child.kill("SIGKILL");
+    } catch { /* already exited */ }
+  }, HEIF_TRANSCODE_TIMEOUT_MS);
+  try {
+    const status = await child.status;
+    return !timedOut && status.success;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let heifActive = 0;
+const heifWaiters: Array<() => void> = [];
+const heifPending = new Map<string, Promise<string | null>>();
+
+async function withHeifSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (heifActive >= HEIF_MAX_CONCURRENT) {
+    await new Promise<void>((resolve) => heifWaiters.push(resolve));
+  }
+  heifActive++;
+  try {
+    return await task();
+  } finally {
+    heifActive--;
+    heifWaiters.shift()?.();
+  }
+}
+
+async function isValidJpegFile(path: string): Promise<boolean> {
+  try {
+    const st = await Deno.lstat(path);
+    if (!st.isFile || st.nlink !== 1 || st.size <= 4) return false;
+    const f = await Deno.open(path, { read: true });
+    try {
+      const head = new Uint8Array(3);
+      if ((await f.read(head)) !== 3) return false;
+      if (head[0] !== 0xff || head[1] !== 0xd8 || head[2] !== 0xff) {
+        return false;
+      }
+      await f.seek(-2, Deno.SeekMode.End);
+      const tail = new Uint8Array(2);
+      return (await f.read(tail)) === 2 && tail[0] === 0xff && tail[1] === 0xd9;
+    } finally {
+      f.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+async function ensureHeifJpeg(
+  real: string,
+  realMedia: string,
+  sourceMtimeMs: number,
+  transcode: HeifTranscoder,
+): Promise<string | null> {
+  const slash = real.lastIndexOf("/");
+  const parent = real.slice(0, slash);
+  if (
+    (parent !== realMedia && parent !== `${realMedia}/public-images`) ||
+    real.endsWith(".web.jpg")
+  ) return null;
+  const cachePath = `${real}.web.jpg`;
+  try {
+    const st = await Deno.lstat(cachePath);
+    if (
+      st.isFile && st.nlink === 1 &&
+      (st.mtime?.getTime() ?? 0) >= sourceMtimeMs &&
+      await isValidJpegFile(cachePath)
+    ) return cachePath;
+  } catch { /* cache miss */ }
+
+  const key = `${real}\0${sourceMtimeMs}`;
+  const inflight = heifPending.get(key);
+  if (inflight) return await inflight;
+
+  const job = withHeifSlot(async () => {
+    const tmp = `${parent}/.heif-${crypto.randomUUID()}.jpg`;
+    let renamed = false;
+    try {
+      if (await realOrNull(real) !== real) return null;
+      const ok = await transcode(real, tmp);
+      if (!ok || !await isValidJpegFile(tmp)) return null;
+      await Deno.chmod(tmp, 0o600).catch(() => {});
+      if (await realOrNull(real) !== real) return null;
+      await Deno.rename(tmp, cachePath);
+      renamed = true;
+      return cachePath;
+    } catch {
+      return null;
+    } finally {
+      if (!renamed) await Deno.remove(tmp).catch(() => {});
+    }
+  }).finally(() => {
+    if (heifPending.get(key) === job) heifPending.delete(key);
+  });
+  heifPending.set(key, job);
+  return await job;
+}
+
+async function openRegularFile(
+  real: string,
+): Promise<{ file: Deno.FsFile; size: number } | null> {
+  const expected = await Deno.stat(real).catch(() => null);
+  if (
+    !expected?.isFile || expected.nlink !== 1 || expected.dev === null ||
+    expected.ino === null
+  ) return null;
+  if (await realOrNull(real) !== real) return null;
+  let file: Deno.FsFile;
+  try {
+    file = await Deno.open(real, { read: true });
+  } catch {
+    return null;
+  }
+  const info = await file.stat();
+  if (
+    !info.isFile || info.nlink !== 1 || info.dev !== expected.dev ||
+    info.ino !== expected.ino || await realOrNull(real) !== real
+  ) {
+    file.close();
+    return null;
+  }
+  return { file, size: info.size };
+}
+
 /** GET /api/file?path=…[&download=1[&name=…]] */
-export async function serveFile(stateDir: string, url: URL): Promise<Response> {
+export async function serveFile(
+  stateDir: string,
+  url: URL,
+  transcodeHeif: HeifTranscoder = defaultHeifTranscode,
+): Promise<Response> {
   const asked = url.searchParams.get("path");
   if (!asked || !asked.startsWith("/")) return status(404);
   const [real, realState, realMedia] = await Promise.all([
@@ -177,17 +368,41 @@ export async function serveFile(stateDir: string, url: URL): Promise<Response> {
   const n = await file.read(head) ?? 0;
   await file.seek(0, Deno.SeekMode.Start);
   const inline = n >= 12 ? sniffInline(head) : null;
+  const heif = !inline && n >= 12 && sniffHeif(head);
+  const download = url.searchParams.get("download") === "1";
+  if (!isQr && !download && heif) {
+    const jpegPath = await ensureHeifJpeg(
+      real,
+      realMedia,
+      info.mtime?.getTime() ?? 0,
+      transcodeHeif,
+    );
+    if (jpegPath) {
+      const opened = await openRegularFile(jpegPath);
+      if (opened) {
+        file.close();
+        return new Response(opened.file.readable, {
+          headers: securityHeaders({
+            "Content-Type": "image/jpeg",
+            "Content-Length": String(opened.size),
+            "Cache-Control": "private, max-age=86400",
+            "Content-Security-Policy": FILE_CSP,
+          }),
+        });
+      }
+    }
+  }
   const headers = securityHeaders({
     "Content-Type": inline ?? "application/octet-stream",
     "Content-Length": String(info.size),
     "Cache-Control": "private, max-age=86400",
     "Content-Security-Policy": FILE_CSP,
   });
-  if (url.searchParams.get("download") === "1" || !inline) {
+  if (download || !inline) {
     headers.set(
       "Content-Disposition",
       contentDisposition(
-        downloadName(url.searchParams.get("name"), name, inline),
+        downloadName(url.searchParams.get("name"), name, inline, heif),
       ),
     );
   }

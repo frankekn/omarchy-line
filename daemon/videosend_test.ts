@@ -10,6 +10,7 @@
  * installed, one that fails, and one that writes half a JPEG.
  */
 import { assert, assertEquals } from "@std/assert";
+import { imageThumbArgs } from "./modules/video.ts";
 import { loadBlock, loadBlocks } from "./slice_test.ts";
 
 const DURATION_PRELUDE = `
@@ -639,4 +640,10 @@ Deno.test("media correlation survives beside video extras", async () => {
   assertEquals(m.uploadExtras(null, null, "panel-request-13"), {
     contentMetadata: { ENIL_REQUEST_ID: "panel-request-13" },
   });
+});
+
+Deno.test("imageThumbArgs uses -filter_complex so FFmpeg 7+ HEIC grids succeed", () => {
+  const args = imageThumbArgs("/in.heic", "/out.jpg");
+  assert(args.includes("-filter_complex"));
+  assert(!args.includes("-vf"));
 });

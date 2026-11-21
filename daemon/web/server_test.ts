@@ -2,7 +2,15 @@ import { assert, assertEquals } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
 import { pathToFileURL } from "node:url";
 import { WebAuth } from "./auth.ts";
-import { downloadName, sniffInline, uploadName, Uploads } from "./files.ts";
+import {
+  downloadName,
+  heifTranscodeArgs,
+  serveFile,
+  sniffHeif,
+  sniffInline,
+  uploadName,
+  Uploads,
+} from "./files.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
 
 const KEY = "test-key-0123456789abcdef";
@@ -1794,6 +1802,120 @@ Deno.test("the bridge sends only the events after the page's position", async ()
     web.close();
     daemon.close();
     await server.shutdown();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC for downloads", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-web-heic-" });
+  try {
+    await Deno.mkdir(`${stateDir}/media`, { recursive: true });
+    const heicBytes = new Uint8Array([
+      0,
+      0,
+      0,
+      24,
+      0x66,
+      0x74,
+      0x79,
+      0x70,
+      ...new TextEncoder().encode("heic"),
+      0,
+      0,
+      0,
+      0,
+      ...new TextEncoder().encode("mif1heic"),
+    ]);
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x01, 0xff, 0xd9]);
+    const path = `${stateDir}/media/641579806206722594-preview`;
+    await Deno.writeFile(path, heicBytes);
+
+    assertEquals(sniffHeif(heicBytes), true);
+    assertEquals(sniffHeif(fakeJpeg), false);
+    assertEquals(downloadName("photo", "641579", null, true), "photo.heic");
+    const args = heifTranscodeArgs("/in.heic", "/out.jpg");
+    assert(args.includes("-filter_complex"));
+    assert(!args.includes("-vf"));
+
+    let transcodes = 0;
+    const transcoder = async (_input: string, output: string) => {
+      transcodes++;
+      await Deno.writeFile(output, fakeJpeg);
+      return true;
+    };
+
+    // First inline request transcodes and caches .web.jpg.
+    const first = await serveFile(
+      stateDir,
+      new URL(`http://box/api/file?path=${encodeURIComponent(path)}`),
+      transcoder,
+    );
+    assertEquals(first.status, 200);
+    assertEquals(first.headers.get("content-type"), "image/jpeg");
+    assertEquals(first.headers.get("content-disposition"), null);
+    assertEquals(new Uint8Array(await first.arrayBuffer()), fakeJpeg);
+    assertEquals(transcodes, 1);
+
+    // Second inline request hits the cached .web.jpg without re-running ffmpeg.
+    const second = await serveFile(
+      stateDir,
+      new URL(`http://box/api/file?path=${encodeURIComponent(path)}`),
+      transcoder,
+    );
+    assertEquals(second.status, 200);
+    assertEquals(second.headers.get("content-type"), "image/jpeg");
+    assertEquals(new Uint8Array(await second.arrayBuffer()), fakeJpeg);
+    assertEquals(transcodes, 1);
+
+    // Explicit download skips transcoding and serves the untouched raw HEIC.
+    const dl = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${
+          encodeURIComponent(path)
+        }&download=1&name=photo`,
+      ),
+      transcoder,
+    );
+    assertEquals(dl.status, 200);
+    assertEquals(dl.headers.get("content-type"), "application/octet-stream");
+    assert(
+      dl.headers.get("content-disposition")?.includes('filename="photo.heic"'),
+    );
+    assertEquals(new Uint8Array(await dl.arrayBuffer()), heicBytes);
+    assertEquals(transcodes, 1);
+
+    // A newer source file invalidates the stale .web.jpg cache.
+    const future = new Date(Date.now() + 60_000);
+    await Deno.utime(path, future, future);
+    const refreshed = await serveFile(
+      stateDir,
+      new URL(`http://box/api/file?path=${encodeURIComponent(path)}`),
+      transcoder,
+    );
+    assertEquals(refreshed.status, 200);
+    assertEquals(refreshed.headers.get("content-type"), "image/jpeg");
+    await refreshed.body?.cancel();
+    assertEquals(transcodes, 2);
+
+    // When transcoding fails, serveFile falls back cleanly to raw attachment.
+    const uncached = `${stateDir}/media/641579806206722595-preview`;
+    await Deno.writeFile(uncached, heicBytes);
+    const fallback = await serveFile(
+      stateDir,
+      new URL(`http://box/api/file?path=${encodeURIComponent(uncached)}`),
+      () => Promise.resolve(false),
+    );
+    assertEquals(fallback.status, 200);
+    assertEquals(
+      fallback.headers.get("content-type"),
+      "application/octet-stream",
+    );
+    assert(
+      fallback.headers.get("content-disposition")?.startsWith("attachment"),
+    );
+    assertEquals(new Uint8Array(await fallback.arrayBuffer()), heicBytes);
+  } finally {
     await Deno.remove(stateDir, { recursive: true });
   }
 });
