@@ -1,4 +1,4 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
   discoverTailscaleCertDomain,
   ensureTailscaleCert,
@@ -117,14 +117,19 @@ async function waitFor(
   }
 }
 
-Deno.test("parseHttpsSetting parses disable flag, default and port override", () => {
+Deno.test("parseHttpsSetting parses disable flags, default, port override and fails closed", () => {
   assertEquals(parseHttpsSetting(undefined), { enabled: true });
   assertEquals(parseHttpsSetting("1"), { enabled: true });
   assertEquals(parseHttpsSetting("true"), { enabled: true });
+  assertEquals(parseHttpsSetting("on"), { enabled: true });
   assertEquals(parseHttpsSetting("0"), { enabled: false });
   assertEquals(parseHttpsSetting("false"), { enabled: false });
+  assertEquals(parseHttpsSetting("off"), { enabled: false });
+  assertEquals(parseHttpsSetting("no"), { enabled: false });
+  assertEquals(parseHttpsSetting("disabled"), { enabled: false });
   assertEquals(parseHttpsSetting("8443"), { enabled: true, port: 8443 });
-  assertEquals(parseHttpsSetting("99999"), { enabled: true });
+  assertEquals(parseHttpsSetting("99999"), { enabled: false, invalid: true });
+  assertEquals(parseHttpsSetting("typo"), { enabled: false, invalid: true });
 });
 
 Deno.test("parseCertDomain extracts normalized ts.net domain only", () => {
@@ -382,9 +387,12 @@ Deno.test("startTailscaleHttps retries initial failure, rotates live cert, and c
       200,
     );
 
-    // (c) stop() clears renewal timers and stops spawning tailscale.
+    // (c) stop() closes the live listener, clears timers and stops spawning tailscale.
     stop();
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 40));
+    await assertRejects(() =>
+      tlsGetStatus(port, pair2.ca, `box.tail1.ts.net:${port}`)
+    );
     const callsAtStop = certCalls;
     await new Promise((r) => setTimeout(r, 200));
     assertEquals(certCalls, callsAtStop);

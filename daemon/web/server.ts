@@ -651,7 +651,7 @@ export function startTailscaleHttps(
     let domain: string | null = null;
     let tls: { domain: string; cert: string; key: string } | null = null;
     let initDelayMs = timing?.initDelayMs ?? 15_000;
-    let loggedSkip = false;
+    let lastWaitReason = "";
     while (!stopped && !tls) {
       let reason = "";
       const found = await discoverTailscaleCertDomain(opts.tlsRunner);
@@ -670,8 +670,8 @@ export function startTailscaleHttps(
         reason = found.reason;
       }
       if (!tls) {
-        if (!loggedSkip) {
-          loggedSkip = true;
+        if (reason !== lastWaitReason) {
+          lastWaitReason = reason;
           log(`[web] https waiting: ${reason} (will retry)`);
         }
         await sleep(initDelayMs);
@@ -681,13 +681,20 @@ export function startTailscaleHttps(
     if (stopped || !domain || !tls) return;
     let boundPort = httpsPort;
     let pendingTls: typeof tls | null = null;
+    let lastRenewReason = "";
     renewTimer = setInterval(async () => {
       if (stopped || !domain) return;
       const next = await ensureTailscaleCert(domain, tlsDir, opts.tlsRunner);
-      if (
-        !stopped && next.ok && tls &&
-        (next.value.cert !== tls.cert || next.value.key !== tls.key)
-      ) {
+      if (stopped) return;
+      if (!next.ok) {
+        if (next.reason !== lastRenewReason) {
+          lastRenewReason = next.reason;
+          log(`[web] https renewal failed: ${next.reason}`);
+        }
+        return;
+      }
+      lastRenewReason = "";
+      if (tls && (next.value.cert !== tls.cert || next.value.key !== tls.key)) {
         pendingTls = next.value;
         log(`[web] https certificate rotated for ${next.value.domain}`);
         try {
@@ -782,7 +789,15 @@ export async function startWeb(opts: WebOptions): Promise<void> {
     : where.hostname;
   const signIn = `http://${host}:${where.port}/` +
     (minted ? `?key=${web.key}` : "");
-  const stopHttps = opts.https !== false && tailnetIp(where.hostname) !== null
+  const httpsConflict = opts.httpsPort !== undefined &&
+    opts.httpsPort === where.port;
+  if (httpsConflict) {
+    log(
+      `[web] https skipped: ENIL_WEB_HTTPS port ${opts.httpsPort} matches HTTP port`,
+    );
+  }
+  const stopHttps = opts.https !== false && !httpsConflict &&
+      tailnetIp(where.hostname) !== null
     ? startTailscaleHttps(where, web, opts, minted, log)
     : () => {};
   // A failed accept, such as EMFILE when descriptors run out, ends the
@@ -823,7 +838,11 @@ if (import.meta.main) {
   const stateDir = `${
     Deno.env.get("XDG_STATE_HOME") || `${home}/.local/state`
   }/enil`;
-  const httpsCfg = parseHttpsSetting(Deno.env.get("ENIL_WEB_HTTPS"));
+  const httpsRaw = Deno.env.get("ENIL_WEB_HTTPS");
+  const httpsCfg = parseHttpsSetting(httpsRaw);
+  if (httpsCfg.invalid) {
+    console.error(`[web] invalid ENIL_WEB_HTTPS=${httpsRaw}; disabling HTTPS`);
+  }
   await startWeb({
     addr: Deno.env.get("ENIL_WEB_ADDR") ?? "127.0.0.1:3440",
     key: Deno.env.get("ENIL_WEB_KEY"),

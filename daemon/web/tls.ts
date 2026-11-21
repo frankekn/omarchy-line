@@ -39,20 +39,30 @@ function firstLine(text: string): string {
   return text.split(/\r?\n/)[0]?.trim().slice(0, 200) ?? "";
 }
 
-/** Parse ENIL_WEB_HTTPS: unset/"1"/"true" -> auto, "0"/"false" -> off, port -> override. */
+/**
+ * Parse ENIL_WEB_HTTPS: unset/"1"/"true"/"on"/"yes" -> auto,
+ * "0"/"false"/"off"/"no"/"disabled" -> off, valid port -> override.
+ * Unrecognized values fail closed (`enabled: false, invalid: true`).
+ */
 export function parseHttpsSetting(
   raw: string | undefined,
-): { enabled: boolean; port?: number } {
+): { enabled: boolean; port?: number; invalid?: boolean } {
   const value = (raw ?? "").trim().toLowerCase();
-  if (!value || value === "1" || value === "true") return { enabled: true };
-  if (value === "0" || value === "false") return { enabled: false };
+  if (
+    !value || value === "1" || value === "true" || value === "on" ||
+    value === "yes"
+  ) return { enabled: true };
+  if (
+    value === "0" || value === "false" || value === "off" || value === "no" ||
+    value === "disabled"
+  ) return { enabled: false };
   if (/^\d+$/.test(value)) {
     const port = Number(value);
     if (Number.isInteger(port) && port >= 1 && port <= 65535) {
       return { enabled: true, port };
     }
   }
-  return { enabled: true };
+  return { enabled: false, invalid: true };
 }
 
 /** Extract the first valid `*.ts.net` domain from `tailscale status --json`. */

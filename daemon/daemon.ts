@@ -159,7 +159,13 @@ async function main() {
   // The web page bridges onto the socket above, so it starts after it.
   const webAddr = Deno.env.get("ENIL_WEB_ADDR");
   if (webAddr) {
-    const httpsCfg = parseHttpsSetting(Deno.env.get("ENIL_WEB_HTTPS"));
+    const httpsRaw = Deno.env.get("ENIL_WEB_HTTPS");
+    const httpsCfg = parseHttpsSetting(httpsRaw);
+    if (httpsCfg.invalid) {
+      console.error(
+        `[web] invalid ENIL_WEB_HTTPS=${httpsRaw}; disabling HTTPS`,
+      );
+    }
     setStateSink(() => notifyStateWritten(STATE_PATH));
     enableNotices();
     void startWeb({
