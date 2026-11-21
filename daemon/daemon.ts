@@ -21,6 +21,7 @@ import {
   IMAGE_DIR,
   LOCK_PATH,
   messageStore,
+  NOTICES_PATH,
   POLL_MS,
   PROFILE,
   recoverClipboardStages,
@@ -178,6 +179,10 @@ async function main() {
       notices: { since: noticesSince, subscribe: subscribeNotices },
       profiles: profileManager ?? undefined,
     }).catch((e) => console.error(`[web] failed: ${errorLine(e)}`));
+  } else if (PROFILE !== DEFAULT_PROFILE) {
+    // Child profiles persist their notice ring so the parent web server's
+    // WebPushManager applies the exact same notify()/notifyCall() policy.
+    enableNotices(NOTICES_PATH);
   }
 
   const resumed = await tryResume();

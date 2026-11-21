@@ -1,6 +1,24 @@
 // Settings dialog: font sizes, theme and the new-message sound. js/boot.js owns
 // storage and applies the theme before the first paint; this view edits it.
-import { $, el } from "./dom.js";
+import { $, currentProfile, el } from "./dom.js";
+
+function decodeVapidKey(b64) {
+  const clean = String(b64).replace(/=+$/, "");
+  const padded = clean.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (clean.length % 4)) % 4);
+  const raw = atob(padded);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function sameBytes(a, b) {
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  const va = new Uint8Array(a.buffer ?? a, a.byteOffset ?? 0, a.byteLength);
+  const vb = new Uint8Array(b.buffer ?? b, b.byteOffset ?? 0, b.byteLength);
+  for (let i = 0; i < va.length; i++) if (va[i] !== vb[i]) return false;
+  return true;
+}
 
 const THEME_NAMES = {
   "catppuccin": "Catppuccin",
@@ -149,6 +167,248 @@ export function createSettingsView(ctx) {
     return settings.originalImage === true;
   }
 
+  const pushSection = $("push-settings");
+  const pushToggle = $("push-toggle");
+  const pushHideRow = $("push-hide-preview-row");
+  const pushHidePreview = $("push-hide-preview");
+  const pushActions = $("push-actions");
+  const pushTestButton = $("push-test");
+  const pushHint = $("push-hint");
+  let pushBusy = false;
+  let pushGeneration = 0;
+
+  function pushCapability() {
+    const https = globalThis.location?.protocol === "https:";
+    const sw = "serviceWorker" in navigator;
+    if (!https || !sw) return "none";
+    if ("PushManager" in globalThis && "Notification" in globalThis) {
+      return "supported";
+    }
+    return "install";
+  }
+
+  function showPushHint(text) {
+    pushHint.textContent = text;
+    pushHint.hidden = !text;
+  }
+
+  function setPushBusy(busy) {
+    pushBusy = busy;
+    pushToggle.disabled = busy;
+    pushHidePreview.disabled = busy;
+    pushTestButton.disabled = busy;
+  }
+
+  function applyPushUi(subscribed, hidePreview) {
+    pushToggle.checked = subscribed;
+    pushHidePreview.checked = hidePreview;
+    pushHideRow.hidden = !subscribed;
+    pushActions.hidden = !subscribed;
+  }
+
+  async function ensureServiceWorkerReady() {
+    let reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) reg = await navigator.serviceWorker.register("/sw.js");
+    return await navigator.serviceWorker.ready;
+  }
+
+  async function refreshPushState() {
+    const gen = ++pushGeneration;
+    const cap = pushCapability();
+    if (cap === "none") {
+      pushSection.hidden = true;
+      return;
+    }
+    pushSection.hidden = false;
+    if (cap === "install") {
+      applyPushUi(false, false);
+      pushToggle.disabled = true;
+      showPushHint(t("pushInstallHint"));
+      return;
+    }
+    pushToggle.disabled = pushBusy;
+    if (Notification.permission === "denied") showPushHint(t("pushDenied"));
+    else showPushHint("");
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (gen !== pushGeneration) return;
+      if (!sub) {
+        applyPushUi(false, false);
+        return;
+      }
+      const res = await fetch("/api/push/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: sub.endpoint,
+          profile: currentProfile(),
+        }),
+      });
+      if (gen !== pushGeneration || !res.ok) return;
+      const data = await res.json();
+      if (gen !== pushGeneration) return;
+      const subscribed = Boolean(data.subscribed);
+      model.pushEndpoint = subscribed ? sub.endpoint : "";
+      applyPushUi(subscribed, Boolean(data.hidePreview));
+      ctx.reportFocus();
+    } catch { /* keep current UI state */ }
+  }
+
+  pushToggle.addEventListener("change", async () => {
+    if (pushBusy) return;
+    pushGeneration++;
+    const want = pushToggle.checked;
+    setPushBusy(true);
+    try {
+      if (want) {
+        // Request permission before any network await to preserve user gesture on iOS Safari.
+        if (Notification.permission === "denied") {
+          pushToggle.checked = false;
+          showPushHint(t("pushDenied"));
+          return;
+        }
+        if (Notification.permission !== "granted") {
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            pushToggle.checked = false;
+            showPushHint(perm === "denied" ? t("pushDenied") : "");
+            return;
+          }
+        }
+        const keyRes = await fetch("/api/push/key");
+        if (!keyRes.ok) throw new Error("key");
+        const { publicKey } = await keyRes.json();
+        if (!publicKey) throw new Error("key");
+        const keyBytes = decodeVapidKey(publicKey);
+        const reg = await ensureServiceWorkerReady();
+        let sub = await reg.pushManager.getSubscription();
+        if (
+          sub?.options?.applicationServerKey &&
+          !sameBytes(sub.options.applicationServerKey, keyBytes)
+        ) {
+          await sub.unsubscribe();
+          sub = null;
+        }
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: keyBytes,
+          });
+        }
+        const jsonSub = sub.toJSON();
+        const subRes = await fetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            endpoint: jsonSub.endpoint,
+            keys: jsonSub.keys,
+            profile: currentProfile(),
+            hidePreview: pushHidePreview.checked,
+          }),
+        });
+        if (!subRes.ok) throw new Error("subscribe");
+        model.pushEndpoint = jsonSub.endpoint;
+        applyPushUi(true, pushHidePreview.checked);
+        showPushHint("");
+        ctx.reportFocus();
+        ctx.toast(t("pushEnabled"));
+      } else {
+        const reg = await navigator.serviceWorker.getRegistration();
+        const sub = reg ? await reg.pushManager.getSubscription() : null;
+        if (sub) {
+          const res = await fetch("/api/push/unsubscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              endpoint: sub.endpoint,
+              profile: currentProfile(),
+            }),
+          });
+          if (!res.ok) throw new Error("unsubscribe");
+        }
+        model.pushEndpoint = "";
+        applyPushUi(false, pushHidePreview.checked);
+        ctx.reportFocus();
+        ctx.toast(t("pushDisabled"));
+      }
+    } catch {
+      pushToggle.checked = !want;
+      ctx.toast(t("pushFailed"));
+    } finally {
+      setPushBusy(false);
+    }
+  });
+
+  pushHidePreview.addEventListener("change", async () => {
+    if (pushBusy) return;
+    pushGeneration++;
+    const want = pushHidePreview.checked;
+    setPushBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (!sub) {
+        applyPushUi(false, false);
+        return;
+      }
+      const jsonSub = sub.toJSON();
+      const res = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: jsonSub.endpoint,
+          keys: jsonSub.keys,
+          profile: currentProfile(),
+          hidePreview: want,
+        }),
+      });
+      if (!res.ok) throw new Error("hidePreview");
+    } catch {
+      pushHidePreview.checked = !want;
+      ctx.toast(t("pushFailed"));
+    } finally {
+      setPushBusy(false);
+    }
+  });
+
+  pushTestButton.addEventListener("click", async () => {
+    if (pushBusy) return;
+    pushGeneration++;
+    setPushBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (!sub) {
+        applyPushUi(false, false);
+        ctx.toast(t("pushTestFailed"));
+        return;
+      }
+      const res = await fetch("/api/push/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: sub.endpoint,
+          profile: currentProfile(),
+        }),
+      });
+      if (res.status === 410) {
+        await sub.unsubscribe().catch(() => {});
+        model.pushEndpoint = "";
+        applyPushUi(false, false);
+        ctx.reportFocus();
+        showPushHint(t("pushExpired"));
+        ctx.toast(t("pushExpired"));
+        return;
+      }
+      ctx.toast(res.ok ? t("pushTestSent") : t("pushTestFailed"));
+    } catch {
+      ctx.toast(t("pushTestFailed"));
+    } finally {
+      setPushBusy(false);
+    }
+  });
+
   function closeSettings() {
     if (!dialog.open) return;
     dialog.close();
@@ -160,6 +420,7 @@ export function createSettingsView(ctx) {
       dialog.showModal();
       sizes.querySelector("input:checked")?.focus();
       ctx.loadProfiles();
+      void refreshPushState();
     });
   }
   $("settings-close").addEventListener("click", closeSettings);

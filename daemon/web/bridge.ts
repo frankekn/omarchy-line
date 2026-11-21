@@ -416,6 +416,8 @@ export interface BridgeDeps {
   connections: Set<() => void>;
   assetsVersion?: string;
   log?: (line: string) => void;
+  /** Optional hook reporting the chat currently focused in the browser tab. */
+  onFocus?: (chat: string, endpoint: string) => void;
 }
 
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */
@@ -451,6 +453,7 @@ export function bridge(
   const shut = (code: number, reason: string) => {
     if (closed) return;
     closed = true;
+    deps.onFocus?.("", "");
     ready();
     deps.connections.delete(close);
     deps.feed.delete(send);
@@ -493,6 +496,18 @@ export function bridge(
       }
       req = parsed;
     } catch {
+      return;
+    }
+    if (req.web === "focus") {
+      const chat = typeof req.chat === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(req.chat)
+        ? req.chat
+        : "";
+      const endpoint = typeof req.endpoint === "string" &&
+          req.endpoint.length <= 2048
+        ? req.endpoint
+        : "";
+      deps.onFocus?.(chat, endpoint);
       return;
     }
     const cmd = req.cmd;

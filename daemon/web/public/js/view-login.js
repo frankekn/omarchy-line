@@ -300,8 +300,23 @@ export function createLoginView(ctx) {
   });
   $("web-signout").addEventListener("click", async () => {
     try {
-      const response = await fetch("/api/signout", { method: "POST" });
+      let sub = null;
+      try {
+        if ("serviceWorker" in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          sub = reg ? await reg.pushManager?.getSubscription() : null;
+        }
+      } catch { /* ignore unavailable push subscription */ }
+      const init = sub?.endpoint
+        ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        }
+        : { method: "POST" };
+      const response = await fetch("/api/signout", init);
       if (!response.ok) throw new Error(t("genericError"));
+      if (sub) await sub.unsubscribe().catch(() => {});
       ctx.stop();
       location.href = "/";
     } catch (error) {

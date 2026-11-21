@@ -19,6 +19,7 @@ export function eventsProtocol(model) {
 const WAKE_COOLDOWN_MS = 3000;
 const STALE_SOCKET_MS = 105000;
 const STALE_STATE_MS = 120000;
+const FOCUS_HEARTBEAT_MS = 20000;
 
 /**
  * @typedef {object} Socket
@@ -69,7 +70,84 @@ export function createConnection(
   // sockets left behind after mobile/laptop sleep.
   let lastWakeAt = -Infinity;
   let lastFrameAt = 0;
+  let lastSentFocus = null;
+  let focusTimer = null;
+  const focusSupported = typeof url === "string" && url.startsWith("wss:");
   const connectedWaiters = new Set();
+  function clearFocusTimer() {
+    if (focusTimer != null) {
+      cancel(focusTimer);
+      focusTimer = null;
+    }
+  }
+  function scheduleFocusHeartbeat() {
+    clearFocusTimer();
+    if (!focusSupported || !model.connected) return;
+    if (!model.chatOpen || visibility?.visibilityState === "hidden") return;
+    if (!model.active) return;
+    focusTimer = schedule(() => {
+      focusTimer = null;
+      reportFocus(true);
+    }, FOCUS_HEARTBEAT_MS);
+  }
+  function reportFocus(force = false) {
+    if (!focusSupported) return;
+    if (!model.connected || model.socket?.readyState !== WebSocketClass.OPEN) {
+      clearFocusTimer();
+      return;
+    }
+    const chat = model.chatOpen && visibility?.visibilityState !== "hidden"
+      ? String(model.active || "")
+      : "";
+    const endpoint = typeof model.pushEndpoint === "string"
+      ? model.pushEndpoint
+      : "";
+    const sig = `${chat}\0${endpoint}`;
+    if (force || sig !== lastSentFocus) {
+      lastSentFocus = sig;
+      try {
+        model.socket.send(
+          JSON.stringify(
+            endpoint
+              ? { web: "focus", chat, endpoint }
+              : { web: "focus", chat },
+          ),
+        );
+      } catch {
+        lastSentFocus = null;
+      }
+    }
+    if (chat) scheduleFocusHeartbeat();
+    else clearFocusTimer();
+  }
+  function clearFocusNow() {
+    clearFocusTimer();
+    if (!focusSupported) return;
+    if (!model.connected || model.socket?.readyState !== WebSocketClass.OPEN) {
+      return;
+    }
+    const endpoint = typeof model.pushEndpoint === "string"
+      ? model.pushEndpoint
+      : "";
+    const sig = `\0${endpoint}`;
+    if (sig === lastSentFocus) return;
+    lastSentFocus = sig;
+    try {
+      model.socket.send(
+        JSON.stringify(
+          endpoint
+            ? { web: "focus", chat: "", endpoint }
+            : { web: "focus", chat: "" },
+        ),
+      );
+    } catch {
+      lastSentFocus = null;
+    }
+  }
+  function onVisibilityChange() {
+    reportFocus();
+    wake();
+  }
   function resolveConnectedWaiters(connected) {
     for (const finish of [...connectedWaiters]) finish(connected);
   }
@@ -107,6 +185,7 @@ export function createConnection(
     connect();
   }
   function onPageShow(event) {
+    reportFocus();
     if (event?.persisted) wake();
   }
   /**
@@ -233,7 +312,9 @@ export function createConnection(
         model.everConnected = true;
         model.retryDelay = 1000;
         lastWakeAt = -Infinity;
+        lastSentFocus = null;
         onStatus("connected");
+        reportFocus();
         resolveConnectedWaiters(true);
       }
       if (typeof frame.id === "number" && model.requests.has(frame.id)) {
@@ -251,6 +332,7 @@ export function createConnection(
     });
     socket.addEventListener("close", () => {
       if (model.socket !== socket) return;
+      clearFocusTimer();
       model.connected = false;
       rejectPending();
       onStatus("reconnecting");
@@ -265,16 +347,21 @@ export function createConnection(
     if (on) {
       network?.addEventListener("online", wake);
       network?.addEventListener("pageshow", onPageShow);
-      visibility?.addEventListener("visibilitychange", wake);
+      network?.addEventListener("pagehide", clearFocusNow);
+      visibility?.addEventListener("visibilitychange", onVisibilityChange);
+      visibility?.addEventListener("freeze", clearFocusNow);
     } else {
       network?.removeEventListener("online", wake);
       network?.removeEventListener("pageshow", onPageShow);
-      visibility?.removeEventListener("visibilitychange", wake);
+      network?.removeEventListener("pagehide", clearFocusNow);
+      visibility?.removeEventListener("visibilitychange", onVisibilityChange);
+      visibility?.removeEventListener("freeze", clearFocusNow);
     }
   }
   function stop() {
     model.signedIn = false;
     listen(false);
+    clearFocusTimer();
     cancelSessionCheck();
     cancel(model.retryTimer);
     model.retryTimer = null;
@@ -319,5 +406,5 @@ export function createConnection(
       if (sessionCheck === check) sessionCheck = null;
     });
   }
-  return { command, start, stop, waitConnected };
+  return { command, start, stop, waitConnected, reportFocus };
 }

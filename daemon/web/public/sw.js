@@ -1,8 +1,26 @@
 // Service Worker for Line Web PWA: caches static app shell for reliable
 // launch and offline fallback; never caches API, media, or auth responses.
+// Also handles encrypted Web Push notifications and deep-link navigation.
 const CACHE_NAME = "enil-shell-v1";
 const SHELL_ASSET_RE =
   /^\/(?:app\.css|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function safeProfile(value) {
+  return typeof value === "string" &&
+      (value === "default" || PROFILE_RE.test(value))
+    ? value
+    : "default";
+}
+
+function safeChat(value) {
+  return typeof value === "string" && CHAT_ID_RE.test(value) ? value : "";
+}
+
+function notificationTag(profile, chat) {
+  return chat ? `enil:${profile}:${chat}` : `enil:test:${profile}`;
+}
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -58,4 +76,112 @@ self.addEventListener("fetch", (event) => {
       networkFirst(event, request, new Request(url.pathname)),
     );
   }
+});
+
+// Always call showNotification() when a push arrives to comply with Apple APNs
+// and Chrome userVisibleOnly rules; foreground duplicate suppression happens
+// per-device on the server via the active WebSocket focus state.
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = {};
+  }
+  const profile = safeProfile(data.profile);
+  const chat = safeChat(data.chat);
+  const msg = typeof data.msg === "string" ? data.msg : "";
+  const title = typeof data.title === "string" && data.title
+    ? data.title
+    : "Line Web";
+  const body = typeof data.body === "string" && data.body
+    ? data.body
+    : "收到新訊息";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: notificationTag(profile, chat),
+      renotify: true,
+      data: { profile, chat, msg },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const raw = event.notification.data || {};
+  const profile = safeProfile(raw.profile);
+  const chat = safeChat(raw.chat);
+  const params = new URLSearchParams();
+  if (profile !== "default") params.set("profile", profile);
+  if (chat) params.set("chat", chat);
+  const targetUrl = params.toString() ? `/?${params.toString()}` : "/";
+
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({
+      type: "window",
+      includeUncontrolled: true,
+    });
+    for (const client of clients) {
+      let url;
+      try {
+        url = new URL(client.url);
+      } catch {
+        continue;
+      }
+      if (url.origin !== self.location.origin) continue;
+      const clientProfile = safeProfile(url.searchParams.get("profile"));
+      if (clientProfile !== profile) continue;
+      if ("focus" in client) await client.focus();
+      if (chat) client.postMessage({ type: "open-chat", chat });
+      return;
+    }
+    if (self.clients.openWindow) await self.clients.openWindow(targetUrl);
+  })());
+});
+
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || data.type !== "clear-chat") return;
+  const profile = safeProfile(data.profile);
+  const chat = safeChat(data.chat);
+  if (!chat) return;
+  event.waitUntil(
+    self.registration.getNotifications({ tag: notificationTag(profile, chat) })
+      .then((items) => {
+        for (const item of items) item.close();
+      })
+      .catch(() => {}),
+  );
+});
+
+// Keep subscriptions alive when a browser rotates its push endpoint.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    try {
+      let next = event.newSubscription;
+      if (!next) {
+        const appKey = event.oldSubscription?.options?.applicationServerKey;
+        if (!appKey) return;
+        next = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appKey,
+        });
+      }
+      const jsonSub = next?.toJSON?.();
+      if (!jsonSub?.endpoint || !jsonSub?.keys) return;
+      await fetch("/api/push/rotate", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          oldEndpoint: event.oldSubscription?.endpoint || "",
+          endpoint: jsonSub.endpoint,
+          keys: jsonSub.keys,
+        }),
+      });
+    } catch { /* ignore when offline or signed out */ }
+  })());
 });

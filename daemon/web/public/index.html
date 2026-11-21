@@ -263,6 +263,22 @@
             type="checkbox"><span data-i18n="autoRead">自動標記已讀</span></label>
         <label class="settings-toggle"><input id="original-image-toggle"
             type="checkbox"><span data-i18n="originalImage">傳送原圖</span></label>
+        <section id="push-settings" class="push-settings"
+          aria-labelledby="push-settings-title" hidden>
+          <h3 id="push-settings-title"
+            data-i18n="pushNotifications">背景推播通知</h3>
+          <label class="settings-toggle"><input id="push-toggle"
+              type="checkbox"><span data-i18n="pushEnable">接收此帳號的推播通知</span></label>
+          <label id="push-hide-preview-row" class="settings-toggle"
+            hidden><input
+              id="push-hide-preview" type="checkbox"><span
+              data-i18n="pushHidePreview">隱藏通知訊息內容</span></label>
+          <div id="push-actions" class="push-actions" hidden>
+            <button id="push-test" class="text-button" type="button"
+              data-i18n="pushTest">傳送測試通知</button>
+          </div>
+          <p id="push-hint" class="settings-hint" hidden></p>
+        </section>
         <section id="daemon-status" class="daemon-status"
           aria-labelledby="daemon-status-title" hidden>
           <h3 id="daemon-status-title" data-i18n="daemonStatus">狀態</h3>

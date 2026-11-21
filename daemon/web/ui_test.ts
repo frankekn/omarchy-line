@@ -704,6 +704,7 @@ Deno.test("a reopened chat ignores an older members response", async () => {
     saveComposer: () => {},
     closeStickerPicker: () => {},
     showChat: () => {},
+    reportFocus: () => {},
     restoreComposer: () => {},
     renderActiveHeader: () => {},
     renderChats: () => {},
@@ -739,6 +740,7 @@ Deno.test("a reopened chat ignores stale preview replies and keeps its new reque
     saveComposer: () => {},
     closeStickerPicker: () => {},
     showChat: () => {},
+    reportFocus: () => {},
     restoreComposer: () => {},
     renderActiveHeader: () => {},
     renderChats: () => {},
@@ -2058,6 +2060,7 @@ Deno.test("autoRead disabled skips markRead on openChat while manual markCurrent
     saveComposer: () => {},
     closeStickerPicker: () => {},
     showChat: () => {},
+    reportFocus: () => {},
     restoreComposer: () => {},
     renderActiveHeader: () => {},
     renderChats: () => {},
@@ -2283,6 +2286,7 @@ Deno.test("chat controller renders cached history immediately on reopen and repl
     hideChat: () => {},
     showChat: () => {},
     showChatList: () => {},
+    reportFocus: () => {},
     restoreComposer: () => {},
     renderActiveHeader: () => {},
     renderChats: () => {},
@@ -2368,6 +2372,7 @@ Deno.test("failed cached history preserves live messages across a short reconnec
     hideChat: () => {},
     showChat: () => {},
     showChatList: () => {},
+    reportFocus: () => {},
     restoreComposer: () => {},
     renderActiveHeader: () => {},
     renderChats: () => {},
@@ -2607,4 +2612,104 @@ Deno.test("photo compression skips PNG, small, non-image, animated AVIF/WebP and
       Promise.resolve(new Blob([new Uint8Array(5000)], { type: "image/jpeg" })),
   });
   assertEquals(kept, big);
+});
+
+Deno.test("connection.reportFocus sends deduplicated focus frames on wss and stays silent on ws", () => {
+  const sentWss: string[] = [];
+  const sentWs: string[] = [];
+  const makeFakeSocket = (sink: string[]) => {
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const Sock = class {
+      static OPEN = 1;
+      readyState = 1;
+      send(data: string) {
+        sink.push(data);
+      }
+      close() {
+        this.readyState = 3;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      }
+    };
+    const emit = (type: string, ev: unknown) => {
+      for (const fn of listeners.get(type) ?? []) fn(ev);
+    };
+    return { Sock, emit };
+  };
+
+  // HTTPS (wss:) reports focused chat on connect, change, heartbeat, pagehide, and visibilitychange.
+  const vis = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const net = new EventTarget();
+  const timers = new Map<number, { fn: () => void; delay: number }>();
+  let nextTimer = 1;
+  const wssModel = createModel();
+  wssModel.active = "ualice";
+  wssModel.chatOpen = true;
+  const wss = makeFakeSocket(sentWss);
+  const wssConn = createConnection({
+    model: wssModel,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: wss.Sock as never,
+    schedule: (fn: () => void, delay: number) => {
+      const id = nextTimer++;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    cancel: (id: number) => {
+      timers.delete(id);
+    },
+    visibility: vis,
+    network: net,
+  });
+  wssConn.start();
+  wss.emit("message", { data: JSON.stringify({ web: "state", state: {} }) });
+  assertEquals(sentWss, ['{"web":"focus","chat":"ualice"}']);
+  // Calling reportFocus with the same state deduplicates.
+  wssConn.reportFocus();
+  assertEquals(sentWss.length, 1);
+  // Heartbeat timer refreshes focus while visible so server TTL never expires.
+  const hb = [...timers.entries()].find(([, t]) => t.delay === 20000);
+  assert(hb);
+  timers.delete(hb[0]);
+  hb[1].fn();
+  assertEquals(sentWss.length, 2);
+  assertEquals(sentWss[1], '{"web":"focus","chat":"ualice"}');
+  // Switching chat sends the new chat; pagehide and hiding tab clear focus immediately.
+  wssModel.active = "ubob";
+  wssConn.reportFocus();
+  net.dispatchEvent(new Event("pagehide"));
+  vis.visibilityState = "hidden";
+  vis.dispatchEvent(new Event("visibilitychange"));
+  vis.visibilityState = "visible";
+  vis.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sentWss, [
+    '{"web":"focus","chat":"ualice"}',
+    '{"web":"focus","chat":"ualice"}',
+    '{"web":"focus","chat":"ubob"}',
+    '{"web":"focus","chat":""}',
+    '{"web":"focus","chat":"ubob"}',
+  ]);
+  wssConn.stop();
+  assertEquals(timers.size, 0);
+
+  // HTTP (ws:) sends zero focus frames.
+  const wsModel = createModel();
+  wsModel.active = "ualice";
+  wsModel.chatOpen = true;
+  const ws = makeFakeSocket(sentWs);
+  const wsConn = createConnection({
+    model: wsModel,
+    url: "ws://100.64.0.1:3440/api/ws",
+    WebSocketClass: ws.Sock as never,
+    visibility: vis,
+    network: new EventTarget(),
+  });
+  wsConn.start();
+  ws.emit("message", { data: JSON.stringify({ web: "state", state: {} }) });
+  wsConn.reportFocus();
+  assertEquals(sentWs, []);
+  wsConn.stop();
 });

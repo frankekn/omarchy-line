@@ -11,6 +11,7 @@ import { assert, assertEquals } from "@std/assert";
 import { BOOT_ID } from "./modules/env.ts";
 import {
   enableNotices,
+  flushNoticesFile,
   type Notice,
   noticesSince,
   publishNotice,
@@ -245,4 +246,45 @@ Deno.test("daemon.ts hands the ring to the web page", async () => {
         "notices: { since: noticesSince, subscribe: subscribeNotices },",
       ),
   );
+  assert(daemon.includes("enableNotices(NOTICES_PATH);"));
+});
+
+Deno.test("enableNotices(persistPath) persists the notice ring atomically for child profiles", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-notices-" });
+  const file = `${dir}/notices.json`;
+  try {
+    resetNotices();
+    enableNotices(file);
+    quiet(() => {
+      publishNotice({
+        kind: "notice",
+        chat: CHAT,
+        msg: "2001",
+        title: "Alice",
+        body: "hello",
+      });
+      publishNotice({
+        kind: "notice",
+        chat: CHAT,
+        msg: "call-1750000000000",
+        title: "Alice",
+        body: "來電",
+      });
+      publishNotice({ kind: "clear", chat: CHAT, upTo: "2001" });
+    });
+    await flushNoticesFile();
+    const saved = JSON.parse(await Deno.readTextFile(file));
+    assertEquals(saved.bootId, BOOT_ID);
+    assertEquals(saved.notices.length, 3);
+    assertEquals(saved.notices.map((n: Notice) => n.kind), [
+      "notice",
+      "notice",
+      "clear",
+    ]);
+    assertEquals(saved.notices[0].msg, "2001");
+    assertEquals(saved.notices[1].msg, "call-1750000000000");
+  } finally {
+    resetNotices();
+    await Deno.remove(dir, { recursive: true });
+  }
 });

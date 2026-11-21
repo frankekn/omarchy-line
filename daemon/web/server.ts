@@ -16,6 +16,8 @@
  *   POST /api/signout      204, cookie cleared
  *   GET  /api/ws           the live channel (bridge.ts)
  *   GET  /api/notices      the phone app's notification stream (notices.ts)
+ *   GET  /api/push/key     VAPID public key for browser Web Push (push.ts)
+ *   POST /api/push/*       Web Push status / subscribe / unsubscribe / test
  *   GET  /api/file         media cache and login QR (files.ts)
  *   POST /api/upload       a file for sendFile (files.ts)
  * Everything under /api except session and signin needs the cookie, and any
@@ -28,13 +30,14 @@
  * running daemon or stub.py: `deno run -A web/server.ts`.
  *
  * Dependency direction: imports ./auth.ts, ./bridge.ts, ./files.ts,
- * ./http.ts and ./notices.ts; nothing from the daemon, so it runs alone.
+ * ./http.ts, ./notices.ts and ./push.ts; nothing from the daemon, so it runs alone.
  */
 import { originAllowed, usableKey, WebAuth } from "./auth.ts";
 import { bridge, StateFeed } from "./bridge.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
+import { WebPushManager } from "./push.ts";
 import { tailnetIp, TailscaleAuth } from "./tailscale.ts";
 import {
   CERT_RENEW_INTERVAL_MS,
@@ -49,6 +52,8 @@ const MAX_BRIDGES = 32;
 const MAX_SIGNIN_BODY = 8192;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
+const PUSH_COOKIE = "enil_push";
+const PUSH_COOKIE_MAX_AGE_S = 400 * 24 * 3600;
 const ASSET_RE =
   /^\/(?:app\.css|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const PROFILE_API_RE =
@@ -89,6 +94,8 @@ export interface WebOptions {
   httpsPort?: number;
   /** Custom Tailscale CLI runner for TLS tests. */
   tlsRunner?: TailscaleRunner;
+  /** Custom fetch for Web Push delivery tests. */
+  pushFetch?: typeof fetch;
 }
 
 export interface WebHandler {
@@ -99,6 +106,8 @@ export interface WebHandler {
   ): Promise<Response>;
   /** The key in force, minted when the option was missing or unusable. */
   key: string;
+  /** Update the VAPID subject once the Tailscale HTTPS domain is known. */
+  setPushSubject?(subjectOrDomain: string): void;
   close(): void;
 }
 
@@ -316,6 +325,29 @@ function withCookie(cookie: string): Response {
   });
 }
 
+function readCookie(req: Request, name: string): string | null {
+  const header = req.headers.get("cookie");
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return null;
+}
+
+function pushSubCookie(id: string, secure: boolean): string {
+  return `${PUSH_COOKIE}=${id}; Path=/; HttpOnly; SameSite=Strict${
+    secure ? "; Secure" : ""
+  }; Max-Age=${PUSH_COOKIE_MAX_AGE_S}`;
+}
+
+function clearPushSubCookie(secure: boolean): string {
+  return `${PUSH_COOKIE}=; Path=/; HttpOnly; SameSite=Strict${
+    secure ? "; Secure" : ""
+  }; Max-Age=0`;
+}
+
 async function signinBody(
   req: Request,
   timeoutMs: number,
@@ -377,6 +409,13 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     opts.tailscaleLookup,
   );
   const uploads = await Uploads.open(opts.stateDir);
+  const push = await WebPushManager.open({
+    stateDir: opts.stateDir,
+    notices: opts.notices,
+    profiles: opts.profiles,
+    log,
+    fetch: opts.pushFetch,
+  });
   const feed = new StateFeed(`${opts.stateDir}/state.json`);
   const connections = new Set<() => void>();
   const signinReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
@@ -512,7 +551,25 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     }
     if (closed) return status(503);
     if (req.method === "POST" && path === "/api/signout") {
-      return withCookie(auth.signoutCookie(secure));
+      const body = await signinBody(
+        req,
+        opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
+        signinReaders,
+      );
+      if (closed) return status(503);
+      if (body.error) return status(body.error);
+      const pushId = readCookie(req, PUSH_COOKIE);
+      if (pushId) await push.unsubscribeById(pushId);
+      const endpoint = body.value && typeof body.value === "object" &&
+          "endpoint" in body.value && typeof body.value.endpoint === "string"
+        ? body.value.endpoint
+        : "";
+      if (endpoint) await push.unsubscribe({ endpoint });
+      const headers = securityHeaders({
+        "Set-Cookie": auth.signoutCookie(secure),
+      });
+      if (pushId) headers.append("Set-Cookie", clearPushSubCookie(secure));
+      return new Response(null, { status: 204, headers });
     }
     if (get && path === "/api/profiles") {
       const profiles = opts.profiles
@@ -550,6 +607,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       try {
         await opts.profiles.remove(name, url.searchParams.get("purge") === "1");
         disposeProfileRuntime(name);
+        await push.removeProfile(name);
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "cannot remove profile";
@@ -572,6 +630,63 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(msg.includes("找不到") ? 404 : 400, msg);
       }
     }
+    if (get && path === "/api/push/key") {
+      if (!originAllowed(req)) return status(403);
+      return json({ publicKey: push.publicKey });
+    }
+    if (
+      req.method === "POST" &&
+      (path === "/api/push/status" || path === "/api/push/subscribe" ||
+        path === "/api/push/unsubscribe" || path === "/api/push/rotate" ||
+        path === "/api/push/test")
+    ) {
+      const body = await signinBody(
+        req,
+        opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
+        signinReaders,
+      );
+      if (closed) return status(503);
+      if (body.error) return status(body.error);
+      if (path === "/api/push/status") {
+        const val = body.value && typeof body.value === "object"
+          ? body.value as Record<string, unknown>
+          : {};
+        return json(push.statusFor(val.endpoint, val.profile));
+      }
+      if (path === "/api/push/subscribe") {
+        const res = await push.subscribe(body.value);
+        if (!res.ok) return status(400, res.error);
+        const response = json({ ok: true });
+        response.headers.append("Set-Cookie", pushSubCookie(res.id, secure));
+        return response;
+      }
+      if (path === "/api/push/unsubscribe") {
+        const res = await push.unsubscribe(body.value);
+        if (!res.ok) return status(400, res.error);
+        const response = json({ ok: true });
+        if (res.removed && readCookie(req, PUSH_COOKIE)) {
+          response.headers.append("Set-Cookie", clearPushSubCookie(secure));
+        }
+        return response;
+      }
+      if (path === "/api/push/rotate") {
+        const res = await push.rotate(body.value, readCookie(req, PUSH_COOKIE));
+        if (!res.ok) return status(res.status, res.error);
+        const response = json({ ok: true });
+        response.headers.append("Set-Cookie", pushSubCookie(res.id, secure));
+        return response;
+      }
+      const res = await push.sendTest(body.value);
+      if (res.ok) return json({ ok: true });
+      const code = res.error === "not subscribed"
+        ? 404
+        : res.error === "subscription expired"
+        ? 410
+        : res.error.startsWith("invalid ")
+        ? 400
+        : 502;
+      return status(code, res.error);
+    }
     if (get && path === "/api/notices") {
       // The cookie is SameSite=Strict, but a Tailscale owner needs none, so
       // another page's request is refused here as it is for the socket.
@@ -591,7 +706,20 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(400);
       }
       if (connections.size >= MAX_BRIDGES) return status(503);
-      return bridge(req, rt.bridgeDeps, remoteAddress);
+      const pushId = readCookie(req, PUSH_COOKIE);
+      const connId = Symbol("ws");
+      const deps = {
+        ...rt.bridgeDeps,
+        onFocus: (chat: string, endpoint: string) => {
+          const subId = pushId || push.idForEndpoint(endpoint);
+          if (subId && chat) {
+            push.setFocusedChat(connId, subId, targetProfile, chat);
+          } else {
+            push.clearFocusedChat(connId);
+          }
+        },
+      };
+      return bridge(req, deps, remoteAddress);
     }
     // Media paths do not change content, so files.ts lets the browser keep
     // them privately for a day instead of fetching them again on a phone.
@@ -606,9 +734,13 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   return {
     handle,
     key: auth.key,
+    setPushSubject(subjectOrDomain: string) {
+      push.setSubject(subjectOrDomain);
+    },
     close() {
       if (closed) return;
       closed = true;
+      push.close();
       for (const close of connections) close();
       for (const reader of signinReaders) void reader.cancel().catch(() => {});
       for (const name of [...profileRuntimes.keys()]) {
@@ -679,6 +811,7 @@ export function startTailscaleHttps(
       }
     }
     if (stopped || !domain || !tls) return;
+    web.setPushSubject?.(domain);
     let boundPort = httpsPort;
     let pendingTls: typeof tls | null = null;
     let lastRenewReason = "";

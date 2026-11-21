@@ -99,6 +99,39 @@ on `ENIL_WEB_ADDR`.
 - Set `ENIL_WEB_HTTPS=0` to disable the companion HTTPS listener, or set it to a
   port number to choose a different port.
 
+### Background push notifications
+
+Over HTTPS, open **Settings → Background push notifications** to enable Web Push
+for the active profile (each profile on the same device can enable push and
+toggle **Hide message preview** independently):
+
+- On first startup the daemon generates a P-256 VAPID keypair and stores it
+  alongside browser subscriptions in `<stateDir>/web-push.json` (mode `0600`).
+  Automatic Tailscale HTTPS sets the VAPID subject to
+  `https://<machine>.<tailnet>.ts.net`; standalone or custom-TLS deployments
+  fall back to `mailto:enil@example.com`.
+- Every notification payload is end-to-end encrypted with RFC 8291
+  (`aes128gcm`) before leaving the daemon; only official browser push relays
+  (FCM, Apple APNs, Mozilla Autopush, Microsoft WNS, Samsung Push) are accepted,
+  and relays cannot read chat names, message contents, or LINE chat IDs.
+- Child profiles persist their notice ring to `<profileDir>/notices.json` so all
+  profiles apply the exact same `notify()` / `notifyCall()` gating policy
+  (own-message filtering, hidden/muted chats, calls, and read suppression).
+- Foreground duplicate suppression is handled server-side per device: while a
+  subscribed browser tab is visible and actively viewing a chat over HTTPS
+  WebSocket, the server skips sending Web Push to that device for that chat
+  (keeping the Service Worker 100% `userVisibleOnly` compliant for Apple APNs
+  while other devices and other chats still notify normally).
+- Enable **Hide message preview** (per profile) to send a generic alert text
+  while still opening the matching chat when tapped.
+- On iPhone and iPad, Safari requires adding the HTTPS page to the Home Screen
+  first and opening the installed PWA before push permissions become available.
+- Browser endpoint rotations (`pushsubscriptionchange`) automatically re-register
+  via `/api/push/rotate` while preserving subscribed profiles.
+- Clicking **Leave web page** revokes that browser's push subscription across
+  all profiles without affecting other devices; expired subscriptions (`404`/`410`)
+  are also pruned automatically.
+
 ## What the page can and cannot do
 
 The page sends the same commands as the panel, over a WebSocket that the
