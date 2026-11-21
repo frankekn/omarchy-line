@@ -16,6 +16,7 @@ The page is off by default. It starts when `ENIL_WEB_ADDR` is set.
 | `ENIL_WEB_ADDR` | `host:port` to listen on. Use the machine's Tailscale IP, for example `100.64.0.1:3440`. Do not use `0.0.0.0`: requests to the machine's actual IP will be refused. |
 | `ENIL_WEB_KEY` | The sign-in key: 16 or more of `A-Z a-z 0-9 - . _ ~`. If missing or invalid, each start makes a new key. |
 | `ENIL_WEB_TAILSCALE_LOGIN` | Optional exact Tailscale `LoginName`, such as `owner@example.com` or `owner@github`. Devices owned by this account can use the page without a key. Unset by default. |
+| `ENIL_WEB_HTTPS` | Controls the automatic companion Tailscale HTTPS listener (default enabled on tailnet IPs, listening on `port + 1`). Set to `0` to disable, or a port number (e.g. `8443`) to override the port. |
 
 With a valid `ENIL_WEB_KEY`, the daemon logs
 `[web] sign in: http://100.64.0.1:3440/` at start, without showing the key.
@@ -77,6 +78,26 @@ To disable automatic access, unset `ENIL_WEB_TAILSCALE_LOGIN` and restart the
 daemon; the restart also closes existing WebSockets. “Leave web page” clears
 the key-based cookie, but an allowed Tailscale device can immediately enter
 again without a key.
+
+## HTTPS and installable PWA
+
+When `ENIL_WEB_ADDR` binds a tailnet IP and HTTPS certificates are enabled for
+your tailnet (with `tailscale cert` permitted for the daemon's user), the daemon
+automatically provisions and renews a certificate in `<stateDir>/tls/` and opens
+a companion HTTPS listener on `port + 1` (for example
+`https://<machine>.<tailnet>.ts.net:3441/`). The original HTTP listener stays up
+on `ENIL_WEB_ADDR`.
+
+- Connect using the full `*.ts.net` MagicDNS hostname; requests to an IP or
+  short hostname on the HTTPS port receive `421`.
+- Because TLS terminates directly on the daemon, `ENIL_WEB_TAILSCALE_LOGIN`
+  continues verifying the real Tailscale TCP peer IP without proxy headers, and
+  key-based cookies carry the `Secure` attribute.
+- On HTTPS, browsers can install the page as a standalone PWA (with an app-shell
+  Service Worker at `/sw.js` that never caches `/api/*`, `/p/*`, or sign-in
+  links) and display unread counts on the app icon via the Badging API.
+- Set `ENIL_WEB_HTTPS=0` to disable the companion HTTPS listener, or set it to a
+  port number to choose a different port.
 
 ## What the page can and cannot do
 

@@ -47,33 +47,79 @@ export function ownsAddress(
     });
 }
 
-/** Bound execution and reap the child even when the local daemon is unavailable. */
-export async function whois(ip: string): Promise<unknown> {
-  const binary = Deno.build.os === "darwin"
+export interface TailscaleCliResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+export type TailscaleRunner = (
+  args: string[],
+  timeoutMs: number,
+) => Promise<TailscaleCliResult>;
+
+function tailscaleBinary(): string {
+  return Deno.build.os === "darwin"
     ? "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
     : "tailscale";
+}
+
+/** Run the local Tailscale CLI with a bounded timeout and clean reaping. */
+export async function runTailscaleCli(
+  args: string[],
+  timeoutMs: number,
+): Promise<TailscaleCliResult> {
+  let child: Deno.ChildProcess;
   try {
-    const child = new Deno.Command(binary, {
-      args: ["whois", "--json", ip],
+    child = new Deno.Command(tailscaleBinary(), {
+      args,
       stdin: "null",
       stdout: "piped",
-      stderr: "null",
+      stderr: "piped",
     }).spawn();
-    const timer = setTimeout(() => {
-      try {
-        child.kill("SIGKILL");
-      } catch { /* The process may already have exited. */ }
-    }, LOOKUP_TIMEOUT_MS);
+  } catch (e) {
+    return {
+      ok: false,
+      stdout: "",
+      stderr: e instanceof Error ? e.message : String(e),
+    };
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
     try {
-      const output = await child.output();
-      return output.success
-        ? JSON.parse(new TextDecoder().decode(output.stdout))
-        : null;
-    } finally {
-      clearTimeout(timer);
-    }
+      child.kill("SIGKILL");
+    } catch { /* The process may already have exited. */ }
+  }, timeoutMs);
+  try {
+    const out = await child.output();
+    const decoder = new TextDecoder();
+    const stderr = timedOut
+      ? `timed out after ${timeoutMs}ms`
+      : decoder.decode(out.stderr).trim();
+    return {
+      ok: !timedOut && out.success,
+      stdout: out.success ? decoder.decode(out.stdout) : "",
+      stderr,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      stdout: "",
+      stderr: e instanceof Error ? e.message : String(e),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Bound execution and reap the child even when the local daemon is unavailable. */
+export async function whois(ip: string): Promise<unknown> {
+  const res = await runTailscaleCli(["whois", "--json", ip], LOOKUP_TIMEOUT_MS);
+  if (!res.ok || !res.stdout) return null;
+  try {
+    return JSON.parse(res.stdout);
   } catch {
-    // Missing CLI, permissions, invalid JSON and daemon failures require a key.
     return null;
   }
 }

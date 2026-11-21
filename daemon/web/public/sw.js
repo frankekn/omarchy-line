@@ -21,12 +21,12 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-async function networkFirst(request, cacheKey) {
+async function networkFirst(event, request, cacheKey) {
   const cache = await caches.open(CACHE_NAME);
   try {
     const response = await fetch(request);
     if (response.ok && response.type === "basic" && !response.redirected) {
-      await cache.put(cacheKey, response.clone()).catch(() => {});
+      event.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
     }
     return response;
   } catch (error) {
@@ -50,55 +50,12 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate" && url.pathname === "/") {
     // Sign-in links carry a secret key and redirect; never intercept them.
     if (url.searchParams.has("key")) return;
-    event.respondWith(networkFirst(request, new Request("/")));
+    event.respondWith(networkFirst(event, request, new Request("/")));
     return;
   }
   if (SHELL_ASSET_RE.test(url.pathname)) {
-    event.respondWith(networkFirst(request, new Request(url.pathname)));
-  }
-});
-
-self.addEventListener("message", (event) => {
-  const data = event.data;
-  if (!data || typeof data !== "object") return;
-  if (data.type === "clear-chat" && data.chat) {
-    const profile = String(data.profile || "default");
-    const tag = `enil:${profile}:${String(data.chat)}`;
-    event.waitUntil(
-      self.registration.getNotifications({ tag }).then((items) => {
-        for (const item of items) item.close();
-      }),
+    event.respondWith(
+      networkFirst(event, request, new Request(url.pathname)),
     );
   }
-});
-
-self.addEventListener("notificationclick", (event) => {
-  const data = event.notification?.data || {};
-  event.notification?.close();
-  const profile = String(data.profile || "default");
-  const chat = String(data.chat || "");
-  const params = new URLSearchParams();
-  if (profile && profile !== "default") params.set("profile", profile);
-  if (chat) params.set("chat", chat);
-  const query = params.toString();
-  const targetUrl = query ? `/?${query}` : "/";
-
-  event.waitUntil((async () => {
-    const windows = await self.clients.matchAll({
-      type: "window",
-      includeUncontrolled: true,
-    });
-    for (const client of windows) {
-      const clientUrl = new URL(client.url);
-      const clientProfile = clientUrl.searchParams.get("profile") || "default";
-      if (
-        clientUrl.origin === self.location.origin && clientProfile === profile
-      ) {
-        if ("focus" in client) await client.focus();
-        if (chat) client.postMessage({ type: "open-chat", chat });
-        return;
-      }
-    }
-    if (self.clients.openWindow) await self.clients.openWindow(targetUrl);
-  })());
 });

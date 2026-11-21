@@ -10,8 +10,9 @@
  * login continues working without trusting proxy headers, while providing a
  * Secure Context for installable PWAs, Service Workers, App Badging and Web Push.
  *
- * Dependency direction: a leaf; imports nothing from the daemon.
+ * Dependency direction: imports only ./tailscale.ts.
  */
+import { runTailscaleCli, type TailscaleRunner } from "./tailscale.ts";
 
 const STATUS_TIMEOUT_MS = 5_000;
 const CERT_TIMEOUT_MS = 30_000;
@@ -27,50 +28,31 @@ export interface TlsMaterials {
   key: string;
 }
 
-export type TailscaleRunner = (
-  args: string[],
-  timeoutMs: number,
-) => Promise<{ ok: boolean; stdout: string }>;
+export type TlsAttempt<T> = { ok: true; value: T } | {
+  ok: false;
+  reason: string;
+};
 
-function tailscaleBinary(): string {
-  return Deno.build.os === "darwin"
-    ? "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-    : "tailscale";
+export type { TailscaleRunner };
+
+function firstLine(text: string): string {
+  return text.split(/\r?\n/)[0]?.trim().slice(0, 200) ?? "";
 }
 
-export async function runTailscaleCli(
-  args: string[],
-  timeoutMs: number,
-): Promise<{ ok: boolean; stdout: string }> {
-  let child: Deno.ChildProcess;
-  try {
-    child = new Deno.Command(tailscaleBinary(), {
-      args,
-      stdin: "null",
-      stdout: "piped",
-      stderr: "null",
-    }).spawn();
-  } catch {
-    return { ok: false, stdout: "" };
+/** Parse ENIL_WEB_HTTPS: unset/"1"/"true" -> auto, "0"/"false" -> off, port -> override. */
+export function parseHttpsSetting(
+  raw: string | undefined,
+): { enabled: boolean; port?: number } {
+  const value = (raw ?? "").trim().toLowerCase();
+  if (!value || value === "1" || value === "true") return { enabled: true };
+  if (value === "0" || value === "false") return { enabled: false };
+  if (/^\d+$/.test(value)) {
+    const port = Number(value);
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+      return { enabled: true, port };
+    }
   }
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try {
-      child.kill("SIGKILL");
-    } catch { /* already exited */ }
-  }, timeoutMs);
-  try {
-    const out = await child.output();
-    return {
-      ok: !timedOut && out.success,
-      stdout: out.success ? new TextDecoder().decode(out.stdout) : "",
-    };
-  } catch {
-    return { ok: false, stdout: "" };
-  } finally {
-    clearTimeout(timer);
-  }
+  return { enabled: true };
 }
 
 /** Extract the first valid `*.ts.net` domain from `tailscale status --json`. */
@@ -90,13 +72,21 @@ export function parseCertDomain(status: unknown): string | null {
 
 export async function discoverTailscaleCertDomain(
   run: TailscaleRunner = runTailscaleCli,
-): Promise<string | null> {
+): Promise<TlsAttempt<string>> {
   const res = await run(["status", "--json"], STATUS_TIMEOUT_MS);
-  if (!res.ok || !res.stdout) return null;
+  if (!res.ok || !res.stdout) {
+    return {
+      ok: false,
+      reason: firstLine(res.stderr) || "tailscale status unavailable",
+    };
+  }
   try {
-    return parseCertDomain(JSON.parse(res.stdout));
+    const domain = parseCertDomain(JSON.parse(res.stdout));
+    return domain
+      ? { ok: true, value: domain }
+      : { ok: false, reason: "no Tailscale CertDomains enabled" };
   } catch {
-    return null;
+    return { ok: false, reason: "invalid tailscale status JSON" };
   }
 }
 
@@ -113,9 +103,11 @@ export async function ensureTailscaleCert(
   domain: string,
   tlsDir: string,
   run: TailscaleRunner = runTailscaleCli,
-): Promise<TlsMaterials | null> {
+): Promise<TlsAttempt<TlsMaterials>> {
   const normalized = domain.trim().replace(/\.$/, "").toLowerCase();
-  if (!TS_DOMAIN_RE.test(normalized)) return null;
+  if (!TS_DOMAIN_RE.test(normalized)) {
+    return { ok: false, reason: "invalid Tailscale domain" };
+  }
   const id = crypto.randomUUID();
   const tmpCert = `${tlsDir}/.cert-${id}.pem`;
   const tmpKey = `${tlsDir}/.key-${id}.pem`;
@@ -138,7 +130,12 @@ export async function ensureTailscaleCert(
       ],
       CERT_TIMEOUT_MS,
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        reason: firstLine(res.stderr) || "tailscale cert failed",
+      };
+    }
     const [cert, key] = await Promise.all([
       Deno.readTextFile(tmpCert),
       Deno.readTextFile(tmpKey),
@@ -146,7 +143,7 @@ export async function ensureTailscaleCert(
     if (
       !looksLikePem(cert, "CERTIFICATE") || !looksLikePem(key, "PRIVATE KEY")
     ) {
-      return null;
+      return { ok: false, reason: "invalid PEM certificate output" };
     }
     await Deno.chmod(tmpCert, 0o644).catch(() => {});
     await Deno.chmod(tmpKey, 0o600).catch(() => {});
@@ -154,9 +151,13 @@ export async function ensureTailscaleCert(
     renamedCert = true;
     await Deno.rename(tmpKey, keyPath);
     renamedKey = true;
-    return { domain: normalized, cert, key };
-  } catch {
-    return null;
+    return { ok: true, value: { domain: normalized, cert, key } };
+  } catch (e) {
+    return {
+      ok: false,
+      reason: firstLine(e instanceof Error ? e.message : String(e)) ||
+        "TLS certificate setup failed",
+    };
   } finally {
     if (!renamedCert) await Deno.remove(tmpCert).catch(() => {});
     if (!renamedKey) await Deno.remove(tmpKey).catch(() => {});
