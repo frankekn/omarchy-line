@@ -393,16 +393,9 @@ async function sendFilePath(
   );
 }
 
-const HEIF_BRANDS = new Set([
-  "heic",
-  "heix",
-  "hevc",
-  "hevx",
-  "heim",
-  "heis",
-  "mif1",
-  "msf1",
-]);
+const HEIF_BRANDS = new Set(
+  IMAGE_BRANDS.filter((b) => b !== "avif" && b !== "avis"),
+);
 
 function isHeifBytes(bytes: Uint8Array): boolean {
   return tagAt(bytes, 4, 4) === "ftyp" && HEIF_BRANDS.has(tagAt(bytes, 8, 4));

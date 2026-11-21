@@ -21,6 +21,8 @@ const UPLOAD_SWEEP_MS = 3600 * 1000;
 const HEIF_MAX_DIM = 2048;
 const HEIF_TRANSCODE_TIMEOUT_MS = 15_000;
 const HEIF_MAX_CONCURRENT = 2;
+const HEIF_FAIL_CACHE_MS = 5 * 60 * 1000;
+const HEIF_FAIL_CACHE_MAX = 256;
 
 async function realOrNull(path: string): Promise<string | null> {
   try {
@@ -213,6 +215,25 @@ async function defaultHeifTranscode(
 let heifActive = 0;
 const heifWaiters: Array<() => void> = [];
 const heifPending = new Map<string, Promise<string | null>>();
+const heifFailed = new Map<string, number>();
+
+function rememberHeifFailure(key: string): void {
+  heifFailed.delete(key);
+  heifFailed.set(key, Date.now() + HEIF_FAIL_CACHE_MS);
+  while (heifFailed.size > HEIF_FAIL_CACHE_MAX) {
+    const oldest = heifFailed.keys().next().value;
+    if (oldest === undefined) break;
+    heifFailed.delete(oldest);
+  }
+}
+
+function hasRecentHeifFailure(key: string): boolean {
+  const until = heifFailed.get(key);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  heifFailed.delete(key);
+  return false;
+}
 
 async function withHeifSlot<T>(task: () => Promise<T>): Promise<T> {
   if (heifActive >= HEIF_MAX_CONCURRENT) {
@@ -272,6 +293,7 @@ async function ensureHeifJpeg(
   } catch { /* cache miss */ }
 
   const key = `${real}\0${sourceMtimeMs}`;
+  if (hasRecentHeifFailure(key)) return null;
   const inflight = heifPending.get(key);
   if (inflight) return await inflight;
 
@@ -281,13 +303,18 @@ async function ensureHeifJpeg(
     try {
       if (await realOrNull(real) !== real) return null;
       const ok = await transcode(real, tmp);
-      if (!ok || !await isValidJpegFile(tmp)) return null;
+      if (!ok || !await isValidJpegFile(tmp)) {
+        rememberHeifFailure(key);
+        return null;
+      }
       await Deno.chmod(tmp, 0o600).catch(() => {});
       if (await realOrNull(real) !== real) return null;
       await Deno.rename(tmp, cachePath);
       renamed = true;
+      heifFailed.delete(key);
       return cachePath;
     } catch {
+      rememberHeifFailure(key);
       return null;
     } finally {
       if (!renamed) await Deno.remove(tmp).catch(() => {});
@@ -371,6 +398,9 @@ export async function serveFile(
   const heif = !inline && n >= 12 && sniffHeif(head);
   const download = url.searchParams.get("download") === "1";
   if (!isQr && !download && heif) {
+    // Release the source fd before waiting in the transcode queue so a burst
+    // of HEIC previews cannot exhaust descriptors.
+    file.close();
     const jpegPath = await ensureHeifJpeg(
       real,
       realMedia,
@@ -380,7 +410,6 @@ export async function serveFile(
     if (jpegPath) {
       const opened = await openRegularFile(jpegPath);
       if (opened) {
-        file.close();
         return new Response(opened.file.readable, {
           headers: securityHeaders({
             "Content-Type": "image/jpeg",
@@ -391,6 +420,18 @@ export async function serveFile(
         });
       }
     }
+    const reopened = await openRegularFile(real);
+    if (!reopened) return status(404);
+    const fallbackHeaders = securityHeaders({
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(reopened.size),
+      "Cache-Control": "private, max-age=86400",
+      "Content-Security-Policy": FILE_CSP,
+      "Content-Disposition": contentDisposition(
+        downloadName(url.searchParams.get("name"), name, null, true),
+      ),
+    });
+    return new Response(reopened.file.readable, { headers: fallbackHeaders });
   }
   const headers = securityHeaders({
     "Content-Type": inline ?? "application/octet-stream",

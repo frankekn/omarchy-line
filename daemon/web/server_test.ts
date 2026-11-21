@@ -1898,13 +1898,19 @@ Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC fo
     await refreshed.body?.cancel();
     assertEquals(transcodes, 2);
 
-    // When transcoding fails, serveFile falls back cleanly to raw attachment.
+    // When transcoding fails, serveFile falls back cleanly to raw attachment
+    // and negative-caches the failure for that path+mtime.
     const uncached = `${stateDir}/media/641579806206722595-preview`;
     await Deno.writeFile(uncached, heicBytes);
+    let failAttempts = 0;
+    const failing = () => {
+      failAttempts++;
+      return Promise.resolve(false);
+    };
     const fallback = await serveFile(
       stateDir,
       new URL(`http://box/api/file?path=${encodeURIComponent(uncached)}`),
-      () => Promise.resolve(false),
+      failing,
     );
     assertEquals(fallback.status, 200);
     assertEquals(
@@ -1915,6 +1921,30 @@ Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC fo
       fallback.headers.get("content-disposition")?.startsWith("attachment"),
     );
     assertEquals(new Uint8Array(await fallback.arrayBuffer()), heicBytes);
+    assertEquals(failAttempts, 1);
+
+    // Repeat request hits negative cache without invoking ffmpeg again.
+    const cachedFail = await serveFile(
+      stateDir,
+      new URL(`http://box/api/file?path=${encodeURIComponent(uncached)}`),
+      failing,
+    );
+    assertEquals(cachedFail.status, 200);
+    await cachedFail.body?.cancel();
+    assertEquals(failAttempts, 1);
+
+    // Updating mtime clears the negative cache entry and retries transcoding.
+    const retryTime = new Date(Date.now() + 120_000);
+    await Deno.utime(uncached, retryTime, retryTime);
+    const retried = await serveFile(
+      stateDir,
+      new URL(`http://box/api/file?path=${encodeURIComponent(uncached)}`),
+      transcoder,
+    );
+    assertEquals(retried.status, 200);
+    assertEquals(retried.headers.get("content-type"), "image/jpeg");
+    await retried.body?.cancel();
+    assertEquals(transcodes, 3);
   } finally {
     await Deno.remove(stateDir, { recursive: true });
   }

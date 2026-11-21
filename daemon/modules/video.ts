@@ -476,7 +476,7 @@ function imageThumbArgs(path: string, out: string): string[] {
     "-i",
     path,
     "-filter_complex",
-    `scale='min(${IMAGE_THUMB_MAX_WIDTH},iw)':'min(${IMAGE_THUMB_MAX_WIDTH},ih)':force_original_aspect_ratio=decrease`,
+    `scale='min(${IMAGE_THUMB_MAX_WIDTH},iw)':-2`,
     "-frames:v",
     "1",
     "-q:v",
@@ -485,21 +485,19 @@ function imageThumbArgs(path: string, out: string): string[] {
   ];
 }
 
-/**
- * Downscaled JPEG preview for a large (or HEIF/HEIC) image, or null. Never
- * throws: if ffmpeg is unavailable or fails, linejs falls back to uploading
- * the main payload as the preview just as before.
- */
-async function imageThumbnail(
+/** Pure helper for `imageThumbnail`; tests supply a throwaway `dir` and `run`. */
+async function imagePreviewJpeg(
+  dir: string,
   path: string,
   originalBytes: number,
   forceJpeg = false,
+  run: (tool: string, args: string[]) => Promise<ToolRun> = runThumbnailer,
 ): Promise<Uint8Array | null> {
   if (!forceJpeg && originalBytes <= IMAGE_THUMB_MIN_BYTES) return null;
-  const out = `${MEDIA_DIR}/thumb-${crypto.randomUUID()}.jpg`;
+  const out = `${dir}/thumb-${crypto.randomUUID()}.jpg`;
   try {
-    await Deno.mkdir(MEDIA_DIR, { recursive: true });
-    const r = await runThumbnailer("ffmpeg", imageThumbArgs(path, out));
+    await Deno.mkdir(dir, { recursive: true });
+    const r = await run("ffmpeg", imageThumbArgs(path, out));
     if (r.code !== 0) return null;
     const jpeg = await Deno.readFile(out);
     const whole = jpeg.length > 4 &&
@@ -514,7 +512,27 @@ async function imageThumbnail(
   }
 }
 
+/**
+ * Downscaled JPEG preview for a large (or HEIF/HEIC) image, or null. Never
+ * throws: if ffmpeg is unavailable or fails, linejs falls back to uploading
+ * the main payload as the preview just as before.
+ */
+function imageThumbnail(
+  path: string,
+  originalBytes: number,
+  forceJpeg = false,
+): Promise<Uint8Array | null> {
+  return imagePreviewJpeg(
+    MEDIA_DIR,
+    path,
+    originalBytes,
+    forceJpeg,
+    runThumbnailer,
+  );
+}
+
 export {
+  imagePreviewJpeg,
   imageThumbArgs,
   imageThumbnail,
   thumbArgs,

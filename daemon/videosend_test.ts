@@ -10,7 +10,7 @@
  * installed, one that fails, and one that writes half a JPEG.
  */
 import { assert, assertEquals } from "@std/assert";
-import { imageThumbArgs } from "./modules/video.ts";
+import { imagePreviewJpeg, imageThumbArgs } from "./modules/video.ts";
 import { loadBlock, loadBlocks } from "./slice_test.ts";
 
 const DURATION_PRELUDE = `
@@ -642,8 +642,73 @@ Deno.test("media correlation survives beside video extras", async () => {
   });
 });
 
-Deno.test("imageThumbArgs uses -filter_complex so FFmpeg 7+ HEIC grids succeed", () => {
+Deno.test("imageThumbArgs uses -filter_complex and preserves width-bound scaling", () => {
   const args = imageThumbArgs("/in.heic", "/out.jpg");
   assert(args.includes("-filter_complex"));
   assert(!args.includes("-vf"));
+  assert(args.includes("scale='min(480,iw)':-2"));
+});
+
+Deno.test("imagePreviewJpeg honors forceJpeg for small or larger-output HEIF previews", async () => {
+  await withDir(async (dir) => {
+    const { run, calls } = tools({ ffmpeg: { writes: jpeg(200) } });
+    // Regular small image (<= 128 KiB) skips thumbnailing.
+    assertEquals(await imagePreviewJpeg(dir, SRC, 100, false, run), null);
+    assertEquals(calls.length, 0);
+
+    // HEIF/HEIC (forceJpeg=true) produces a JPEG preview even when small and
+    // even when the JPEG is larger than the original bytes.
+    const forced = await imagePreviewJpeg(dir, SRC, 100, true, run);
+    assertEquals(forced, jpeg(200));
+    assertEquals(calls.length, 1);
+    assertEquals(await names(dir), []);
+
+    // Non-HEIF image whose JPEG thumbnail is not smaller is discarded.
+    const bigger = tools({ ffmpeg: { writes: jpeg(200_000) } });
+    assertEquals(
+      await imagePreviewJpeg(dir, SRC, 150_000, false, bigger.run),
+      null,
+    );
+    assertEquals(bigger.calls.length, 1);
+  });
+});
+
+Deno.test("imagePreviewJpeg runs real ffmpeg with -filter_complex when available", async () => {
+  let hasFfmpeg = false;
+  try {
+    const probe = await new Deno.Command("ffmpeg", {
+      args: ["-version"],
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+    }).output();
+    hasFfmpeg = probe.success;
+  } catch { /* ffmpeg not installed in this environment */ }
+  if (!hasFfmpeg) return;
+
+  await withDir(async (dir) => {
+    const src = `${dir}/portrait.png`;
+    const gen = await new Deno.Command("ffmpeg", {
+      args: [
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=960x1280",
+        "-frames:v",
+        "1",
+        src,
+      ],
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+    }).output();
+    assert(gen.success, "synthetic portrait PNG created");
+    const out = await imagePreviewJpeg(dir, src, 200_000, true);
+    assert(out && out.length > 4);
+    assertEquals([out[0], out[1]], [0xff, 0xd8]);
+    assertEquals([out[out.length - 2], out[out.length - 1]], [0xff, 0xd9]);
+  });
 });
