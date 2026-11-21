@@ -6,6 +6,7 @@ const SHELL_ASSET_RE =
   /^\/(?:app\.css|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+let shellFallbackUntil = 0;
 
 function safeProfile(value) {
   return typeof value === "string" &&
@@ -39,18 +40,32 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-async function networkFirst(event, request, cacheKey) {
+async function networkFirst(event, request, cacheKey, isNavigate = false) {
   const cache = await caches.open(CACHE_NAME);
+  const cached = await cache.match(cacheKey);
+  if (!isNavigate && cached && Date.now() < shellFallbackUntil) return cached;
+  const controller = cached ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
   try {
-    const response = await fetch(request);
-    if (response.ok && response.type === "basic" && !response.redirected) {
-      event.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+    const response = await fetch(
+      request,
+      controller ? { signal: controller.signal } : undefined,
+    );
+    if (response.ok && !response.redirected) {
+      if (isNavigate) shellFallbackUntil = 0;
+      if (response.type === "basic") {
+        event.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+      }
     }
     return response;
   } catch (error) {
-    const cached = await cache.match(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      if (isNavigate) shellFallbackUntil = Date.now() + 15000;
+      return cached;
+    }
     throw error;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
@@ -68,7 +83,7 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate" && url.pathname === "/") {
     // Sign-in links carry a secret key and redirect; never intercept them.
     if (url.searchParams.has("key")) return;
-    event.respondWith(networkFirst(event, request, new Request("/")));
+    event.respondWith(networkFirst(event, request, new Request("/"), true));
     return;
   }
   if (SHELL_ASSET_RE.test(url.pathname)) {
