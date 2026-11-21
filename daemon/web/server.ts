@@ -637,7 +637,8 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (
       req.method === "POST" &&
       (path === "/api/push/status" || path === "/api/push/subscribe" ||
-        path === "/api/push/unsubscribe" || path === "/api/push/test")
+        path === "/api/push/unsubscribe" || path === "/api/push/rotate" ||
+        path === "/api/push/test")
     ) {
       const body = await signinBody(
         req,
@@ -666,6 +667,13 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         if (res.removed && readCookie(req, PUSH_COOKIE)) {
           response.headers.append("Set-Cookie", clearPushSubCookie(secure));
         }
+        return response;
+      }
+      if (path === "/api/push/rotate") {
+        const res = await push.rotate(body.value, readCookie(req, PUSH_COOKIE));
+        if (!res.ok) return status(res.status, res.error);
+        const response = json({ ok: true });
+        response.headers.append("Set-Cookie", pushSubCookie(res.id, secure));
         return response;
       }
       const res = await push.sendTest(body.value);
@@ -698,7 +706,20 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(400);
       }
       if (connections.size >= MAX_BRIDGES) return status(503);
-      return bridge(req, rt.bridgeDeps, remoteAddress);
+      const pushId = readCookie(req, PUSH_COOKIE);
+      const connId = Symbol("ws");
+      const deps = {
+        ...rt.bridgeDeps,
+        onFocus: (chat: string, endpoint: string) => {
+          const subId = pushId || push.idForEndpoint(endpoint);
+          if (subId && chat) {
+            push.setFocusedChat(connId, subId, targetProfile, chat);
+          } else {
+            push.clearFocusedChat(connId);
+          }
+        },
+      };
+      return bridge(req, deps, remoteAddress);
     }
     // Media paths do not change content, so files.ts lets the browser keep
     // them privately for a day instead of fetching them again on a phone.

@@ -248,7 +248,10 @@ export function createSettingsView(ctx) {
       if (gen !== pushGeneration || !res.ok) return;
       const data = await res.json();
       if (gen !== pushGeneration) return;
-      applyPushUi(Boolean(data.subscribed), Boolean(data.hidePreview));
+      const subscribed = Boolean(data.subscribed);
+      model.pushEndpoint = subscribed ? sub.endpoint : "";
+      applyPushUi(subscribed, Boolean(data.hidePreview));
+      ctx.reportFocus();
     } catch { /* keep current UI state */ }
   }
 
@@ -305,8 +308,10 @@ export function createSettingsView(ctx) {
           }),
         });
         if (!subRes.ok) throw new Error("subscribe");
+        model.pushEndpoint = jsonSub.endpoint;
         applyPushUi(true, pushHidePreview.checked);
         showPushHint("");
+        ctx.reportFocus();
         ctx.toast(t("pushEnabled"));
       } else {
         const reg = await navigator.serviceWorker.getRegistration();
@@ -322,7 +327,9 @@ export function createSettingsView(ctx) {
           });
           if (!res.ok) throw new Error("unsubscribe");
         }
+        model.pushEndpoint = "";
         applyPushUi(false, pushHidePreview.checked);
+        ctx.reportFocus();
         ctx.toast(t("pushDisabled"));
       }
     } catch {
@@ -387,7 +394,9 @@ export function createSettingsView(ctx) {
       });
       if (res.status === 410) {
         await sub.unsubscribe().catch(() => {});
+        model.pushEndpoint = "";
         applyPushUi(false, false);
+        ctx.reportFocus();
         showPushHint(t("pushExpired"));
         ctx.toast(t("pushExpired"));
         return;

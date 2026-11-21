@@ -4,12 +4,115 @@ import { WebPushManager } from "./push.ts";
 import {
   base64urlDecode,
   base64urlEncode,
-  decryptPushPayload,
   encryptPushPayload,
   generateVapidKeys,
   validatePushEndpoint,
   vapidAuthHeader,
 } from "./push-crypto.ts";
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+async function hmacSha256(
+  keyBytes: Uint8Array<ArrayBuffer>,
+  data: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, data));
+}
+
+async function hkdfExpand(
+  prk: Uint8Array<ArrayBuffer>,
+  info: Uint8Array<ArrayBuffer>,
+  length: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const block = await hmacSha256(prk, concatBytes(info, new Uint8Array([1])));
+  return new Uint8Array(block.buffer.slice(0, length));
+}
+
+/** Test-only RFC 8291 `aes128gcm` decryptor to verify encrypted payloads. */
+async function decryptPushPayload(
+  body: Uint8Array,
+  uaPrivateKey: CryptoKey,
+  uaPublicBytes: Uint8Array<ArrayBuffer>,
+  authSecret: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array> {
+  if (body.byteLength < 86 + 17) throw new Error("truncated aes128gcm body");
+  const salt = new Uint8Array(body.slice(0, 16));
+  const idlen = body[20];
+  if (idlen !== 65) throw new Error("unexpected keyid length");
+  const asPublicBytes = new Uint8Array(body.slice(21, 21 + idlen));
+  const ciphertext = new Uint8Array(body.slice(21 + idlen));
+
+  const asPublicKey = await crypto.subtle.importKey(
+    "raw",
+    asPublicBytes,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const ecdhSecret = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: "ECDH", public: asPublicKey },
+      uaPrivateKey,
+      256,
+    ),
+  );
+
+  const enc = new TextEncoder();
+  const prkKey = await hmacSha256(authSecret, ecdhSecret);
+  const keyInfo = concatBytes(
+    enc.encode("WebPush: info\0"),
+    uaPublicBytes,
+    asPublicBytes,
+  );
+  const ikm = await hkdfExpand(prkKey, keyInfo, 32);
+  const prk = await hmacSha256(salt, ikm);
+  const cek = await hkdfExpand(
+    prk,
+    enc.encode("Content-Encoding: aes128gcm\0"),
+    16,
+  );
+  const nonce = await hkdfExpand(
+    prk,
+    enc.encode("Content-Encoding: nonce\0"),
+    12,
+  );
+  const aesKey = await crypto.subtle.importKey(
+    "raw",
+    cek,
+    { name: "AES-GCM" },
+    false,
+    ["decrypt"],
+  );
+  const decrypted = new Uint8Array(
+    await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: nonce },
+      aesKey,
+      ciphertext,
+    ),
+  );
+  let end = decrypted.length - 1;
+  while (end >= 0 && decrypted[end] === 0) end--;
+  if (end < 0 || decrypted[end] !== 0x02) {
+    throw new Error("missing RFC 8188 final record delimiter");
+  }
+  return decrypted.subarray(0, end);
+}
 
 async function makeUaKeys(): Promise<{
   publicKey: CryptoKey;
@@ -150,9 +253,7 @@ Deno.test("vapidAuthHeader signs a valid RFC 8292 ES256 JWT", async () => {
   );
   const match =
     /^vapid t=([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+), k=([A-Za-z0-9_-]+)$/
-      .exec(
-        header,
-      );
+      .exec(header);
   assert(match, `unexpected header: ${header}`);
   const [, jwt, keyParam] = match;
   assertEquals(keyParam, vapid.publicKey);
@@ -229,7 +330,7 @@ Deno.test("validatePushEndpoint accepts trusted browser push relays and blocks S
   }
 });
 
-Deno.test("WebPushManager persists VAPID keys with 0600 mode and manages multi-profile subscriptions", async () => {
+Deno.test("WebPushManager persists VAPID keys (0600), isolates per-profile hidePreview, and rotates endpoints", async () => {
   const stateDir = await Deno.makeTempDir({ prefix: "enil-push-" });
   const stellaDir = `${stateDir}/profiles/stella`;
   await Deno.mkdir(stellaDir, { recursive: true });
@@ -239,7 +340,9 @@ Deno.test("WebPushManager persists VAPID keys with 0600 mode and manages multi-p
     },
   };
   const ua = await makeUaKeys();
+  const uaRotated = await makeUaKeys();
   const endpoint = "https://web.push.apple.com/Qdevice-1";
+  const rotatedEndpoint = "https://web.push.apple.com/Qdevice-1-rotated";
 
   let manager = await WebPushManager.open({
     stateDir,
@@ -267,7 +370,7 @@ Deno.test("WebPushManager persists VAPID keys with 0600 mode and manages multi-p
     });
     assertEquals(badKey.ok, false);
 
-    // Subscribe both default and stella on the same device endpoint.
+    // Subscribe both default (preview visible) and stella (preview hidden) on the same device.
     const subDefault = await manager.subscribe({
       endpoint,
       keys: { p256dh: ua.p256dh, auth: ua.auth },
@@ -286,7 +389,7 @@ Deno.test("WebPushManager persists VAPID keys with 0600 mode and manages multi-p
     assertEquals(manager.subscriptionCount(), 1);
     assertEquals(manager.statusFor(endpoint, "default"), {
       subscribed: true,
-      hidePreview: true,
+      hidePreview: false,
       publicKey: firstKey,
     });
     assertEquals(manager.statusFor(endpoint, "stella"), {
@@ -295,38 +398,86 @@ Deno.test("WebPushManager persists VAPID keys with 0600 mode and manages multi-p
       publicKey: firstKey,
     });
 
-    // Reload from disk keeps VAPID key and both profiles.
+    // Endpoint rotation preserves both profiles and their independent hidePreview flags.
+    const rotated = await manager.rotate({
+      oldEndpoint: endpoint,
+      endpoint: rotatedEndpoint,
+      keys: { p256dh: uaRotated.p256dh, auth: uaRotated.auth },
+    });
+    assertEquals(rotated.ok, true);
+    assertEquals(manager.statusFor(endpoint, "default").subscribed, false);
+    assertEquals(manager.statusFor(rotatedEndpoint, "default"), {
+      subscribed: true,
+      hidePreview: false,
+      publicKey: firstKey,
+    });
+    assertEquals(manager.statusFor(rotatedEndpoint, "stella"), {
+      subscribed: true,
+      hidePreview: true,
+      publicKey: firstKey,
+    });
+
+    // Reload from disk keeps VAPID key, rotated endpoint, and per-profile settings.
     manager.close();
     manager = await WebPushManager.open({ stateDir, profiles, log: () => {} });
     assertEquals(manager.publicKey, firstKey);
     assertEquals(manager.subscriptionCount(), 1);
-    assertEquals(manager.statusFor(endpoint, "stella").subscribed, true);
+    assertEquals(
+      manager.statusFor(rotatedEndpoint, "default").hidePreview,
+      false,
+    );
+    assertEquals(
+      manager.statusFor(rotatedEndpoint, "stella").hidePreview,
+      true,
+    );
 
     // Unsubscribing stella leaves default subscribed.
     assertEquals(
-      await manager.unsubscribe({ endpoint, profile: "stella" }),
+      await manager.unsubscribe({
+        endpoint: rotatedEndpoint,
+        profile: "stella",
+      }),
       { ok: true, removed: false },
     );
-    assertEquals(manager.statusFor(endpoint, "stella").subscribed, false);
-    assertEquals(manager.statusFor(endpoint, "default").subscribed, true);
+    assertEquals(
+      manager.statusFor(rotatedEndpoint, "stella").subscribed,
+      false,
+    );
+    assertEquals(
+      manager.statusFor(rotatedEndpoint, "default").subscribed,
+      true,
+    );
     assertEquals(manager.subscriptionCount(), 1);
 
     // Unsubscribing default removes the subscription record completely.
     assertEquals(
-      await manager.unsubscribe({ endpoint, profile: "default" }),
+      await manager.unsubscribe({
+        endpoint: rotatedEndpoint,
+        profile: "default",
+      }),
       { ok: true, removed: true },
     );
     assertEquals(manager.subscriptionCount(), 0);
+
+    // Rotating an unknown subscription does not resurrect it.
+    const missingRotate = await manager.rotate({
+      oldEndpoint: rotatedEndpoint,
+      endpoint,
+      keys: { p256dh: ua.p256dh, auth: ua.auth },
+    });
+    assertEquals(missingRotate.ok, false);
   } finally {
     manager.close();
     await Deno.remove(stateDir, { recursive: true });
   }
 });
 
-Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ignores clear, and prunes 410/stale", async () => {
+Deno.test("WebPushManager dispatches encrypted notices, respects per-profile hidePreview, suppresses focused device, and prunes 410/stale", async () => {
   const stateDir = await Deno.makeTempDir({ prefix: "enil-push-send-" });
-  const ua = await makeUaKeys();
-  const endpoint = "https://fcm.googleapis.com/fcm/send/phone-1";
+  const uaA = await makeUaKeys();
+  const uaB = await makeUaKeys();
+  const endpointA = "https://fcm.googleapis.com/fcm/send/phone-a";
+  const endpointB = "https://web.push.apple.com/Qphone-b";
   const feed = makeNoticeFeed();
   let nowMs = 1_750_000_000_000;
   let nextStatus = 201;
@@ -360,12 +511,13 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
   });
   try {
     manager.setSubject("termtekmac-mini.tail2b72cd.ts.net");
-    await manager.subscribe({
-      endpoint,
-      keys: { p256dh: ua.p256dh, auth: ua.auth },
+    const resA = await manager.subscribe({
+      endpoint: endpointA,
+      keys: { p256dh: uaA.p256dh, auth: uaA.auth },
       profile: "default",
       hidePreview: false,
     });
+    assert(resA.ok);
 
     // Clear events must NEVER trigger a push (userVisibleOnly compliance).
     await manager.dispatchNotice("default", {
@@ -388,7 +540,7 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
       at: nowMs,
     });
     assertEquals(sent.length, 1);
-    assertEquals(sent[0].url, endpoint);
+    assertEquals(sent[0].url, endpointA);
     assertEquals(sent[0].headers.get("content-encoding"), "aes128gcm");
     assertEquals(sent[0].headers.get("ttl"), "86400");
     assertEquals(sent[0].headers.get("urgency"), "high");
@@ -404,9 +556,9 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
       new TextDecoder().decode(
         await decryptPushPayload(
           sent[0].body,
-          ua.privateKey,
-          ua.publicBytes,
-          ua.authBytes,
+          uaA.privateKey,
+          uaA.publicBytes,
+          uaA.authBytes,
         ),
       ),
     );
@@ -419,13 +571,61 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
       at: nowMs,
     });
 
+    // Foreground suppression: focusing Device A on Alice suppresses push for A
+    // while Device B still receives Alice, and Device A still receives Bob.
+    const resB = await manager.subscribe({
+      endpoint: endpointB,
+      keys: { p256dh: uaB.p256dh, auth: uaB.auth },
+      profile: "default",
+      hidePreview: false,
+    });
+    assert(resB.ok);
+    const connA = Symbol("connA");
+    manager.setFocusedChat(connA, resA.id, "default", "u1234567890abcdef");
+    await manager.dispatchNotice("default", {
+      id: "boot.focus1",
+      kind: "notice",
+      chat: "u1234567890abcdef",
+      msg: "100a",
+      title: "Alice",
+      body: "in foreground",
+      at: nowMs,
+    });
+    assertEquals(sent.length, 2);
+    assertEquals(sent[1].url, endpointB);
+
+    await manager.dispatchNotice("default", {
+      id: "boot.focus2",
+      kind: "notice",
+      chat: "ubob",
+      msg: "100b",
+      title: "Bob",
+      body: "other chat",
+      at: nowMs,
+    });
+    assertEquals(sent.length, 4);
+
+    // Clearing focus resumes notifications to Device A.
+    manager.clearFocusedChat(connA);
+    await manager.unsubscribe({ endpoint: endpointB });
+
     // Frequent pushes (<1h apart) still persist lastSuccessAt once an hour elapses since last persist.
+    nowMs += 30 * 60 * 1000;
+    await manager.dispatchNotice("default", {
+      id: "boot.2a",
+      kind: "notice",
+      chat: "u1234567890abcdef",
+      msg: "100c",
+      title: "Alice",
+      body: "中間一則",
+      at: nowMs,
+    });
     nowMs += 35 * 60 * 1000;
     await manager.dispatchNotice("default", {
       id: "boot.2b",
       kind: "notice",
       chat: "u1234567890abcdef",
-      msg: "100b",
+      msg: "100d",
       title: "Alice",
       body: "第二則",
       at: nowMs,
@@ -437,8 +637,8 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
 
     // hidePreview hides sender name and message body but keeps chat for tap navigation.
     await manager.subscribe({
-      endpoint,
-      keys: { p256dh: ua.p256dh, auth: ua.auth },
+      endpoint: endpointA,
+      keys: { p256dh: uaA.p256dh, auth: uaA.auth },
       profile: "default",
       hidePreview: true,
     });
@@ -451,14 +651,14 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
       body: "秘密訊息",
       at: nowMs,
     });
-    assertEquals(sent.length, 3);
+    const lastSent = sent.at(-1)!;
     const decrypted2 = JSON.parse(
       new TextDecoder().decode(
         await decryptPushPayload(
-          sent[2].body,
-          ua.privateKey,
-          ua.publicBytes,
-          ua.authBytes,
+          lastSent.body,
+          uaA.privateKey,
+          uaA.publicBytes,
+          uaA.authBytes,
         ),
       ),
     );
@@ -468,15 +668,18 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
 
     // 410 immediately prunes the expired subscription.
     nextStatus = 410;
-    const testRes = await manager.sendTest({ endpoint, profile: "default" });
+    const testRes = await manager.sendTest({
+      endpoint: endpointA,
+      profile: "default",
+    });
     assertEquals(testRes.ok, false);
     assertEquals(manager.subscriptionCount(), 0);
 
     // Re-subscribe and verify transient failure pruning after maxFailures + pruneAfterMs.
     nextStatus = 500;
     await manager.subscribe({
-      endpoint,
-      keys: { p256dh: ua.p256dh, auth: ua.auth },
+      endpoint: endpointA,
+      keys: { p256dh: uaA.p256dh, auth: uaA.auth },
       profile: "default",
     });
     await manager.dispatchNotice("default", {
@@ -512,43 +715,26 @@ Deno.test("WebPushManager dispatches encrypted notices, respects hidePreview, ig
   }
 });
 
-Deno.test("WebPushManager watches child profile events tail-only and filters own/muted/hidden messages", async () => {
+Deno.test("WebPushManager tails child profile notices.json (same policy as notify.ts), skips history/clear, and handles calls", async () => {
   const stateDir = await Deno.makeTempDir({ prefix: "enil-push-profile-" });
   const stellaDir = `${stateDir}/profiles/stella`;
   await Deno.mkdir(stellaDir, { recursive: true });
   const nowMs = 1_750_000_000_000;
 
-  // Pre-existing state and historical event before subscribing.
+  // Pre-existing historical notice before subscribing must NOT be replayed.
   await Deno.writeTextFile(
-    `${stellaDir}/state.json`,
-    JSON.stringify({
-      me: { mid: "ume-stella" },
-      chats: [
-        { mid: "cgrp-team", name: "工作群組" },
-        { mid: "cmuted", name: "靜音群", muted: true },
-        { mid: "chidden", name: "隱藏群", hidden: true },
-        { mid: "ubob", name: "Bob" },
-      ],
-    }),
-  );
-  await Deno.writeTextFile(
-    `${stellaDir}/events.json`,
+    `${stellaDir}/notices.json`,
     JSON.stringify({
       bootId: "stella-boot-1",
-      events: [
+      notices: [
         {
-          seq: 1,
+          id: "stella-boot-1.1",
+          kind: "notice",
           at: nowMs - 10_000,
-          kind: "message",
           chat: "ubob",
-          message: {
-            id: "10",
-            chat: "ubob",
-            from: "ubob",
-            fromName: "Bob",
-            text: "歷史訊息不該推播",
-            contentType: "NONE",
-          },
+          msg: "10",
+          title: "Bob",
+          body: "歷史訊息不該推播",
         },
       ],
     }),
@@ -591,84 +777,47 @@ Deno.test("WebPushManager watches child profile events tail-only and filters own
       profile: "stella",
       hidePreview: false,
     });
-    // Historical seq 1 must NOT be pushed.
     assertEquals(delivered.length, 0);
 
-    // Append own, muted, hidden, unsent, and two real incoming events.
+    // Append a clear (must be ignored), a normal group message, and an incoming call notice.
     await Deno.writeTextFile(
-      `${stellaDir}/events.json`,
+      `${stellaDir}/notices.json`,
       JSON.stringify({
         bootId: "stella-boot-1",
-        events: [
+        notices: [
           {
-            seq: 2,
-            at: nowMs,
-            kind: "message",
+            id: "stella-boot-1.1",
+            kind: "notice",
+            at: nowMs - 10_000,
             chat: "ubob",
-            message: {
-              id: "11",
-              chat: "ubob",
-              from: "ume-stella",
-              fromName: "Stella",
-              text: "自己傳的",
-              contentType: "NONE",
-            },
+            msg: "10",
+            title: "Bob",
+            body: "歷史訊息不該推播",
           },
           {
-            seq: 3,
+            id: "stella-boot-1.2",
+            kind: "clear",
             at: nowMs,
-            kind: "message",
-            chat: "cmuted",
-            message: {
-              id: "12",
-              chat: "cmuted",
-              from: "ualice",
-              fromName: "Alice",
-              text: "靜音訊息",
-              contentType: "NONE",
-            },
+            chat: "ubob",
+            upTo: "10",
           },
           {
-            seq: 4,
+            id: "stella-boot-1.3",
+            kind: "notice",
             at: nowMs,
-            kind: "message",
-            chat: "chidden",
-            message: {
-              id: "13",
-              chat: "chidden",
-              from: "ualice",
-              fromName: "Alice",
-              text: "隱藏訊息",
-              contentType: "NONE",
-            },
-          },
-          {
-            seq: 5,
-            at: nowMs,
-            kind: "message",
             chat: "cgrp-team",
-            message: {
-              id: "14",
-              chat: "cgrp-team",
-              from: "ualice",
-              fromName: "Alice",
-              text: "報表好了",
-              contentType: "NONE",
-            },
+            msg: "14",
+            title: "工作群組",
+            body: "Alice: 報表好了",
           },
           {
-            seq: 6,
+            id: "stella-boot-1.4",
+            kind: "notice",
             at: nowMs,
-            kind: "message",
             chat: "ubob",
-            message: {
-              id: "15",
-              chat: "ubob",
-              from: "ubob",
-              fromName: "Bob",
-              text: "",
-              contentType: "IMAGE",
-            },
+            msg: "call-1750000000000",
+            title: "Bob",
+            body: "來電",
           },
         ],
       }),
@@ -677,7 +826,7 @@ Deno.test("WebPushManager watches child profile events tail-only and filters own
     await manager.pollProfileNow("stella");
     await manager.flush();
     assertEquals(delivered.length, 2);
-    delivered.sort((a, b) => Number(a.msg) - Number(b.msg));
+    delivered.sort((a, b) => String(a.msg).localeCompare(String(b.msg)));
     assertEquals(delivered[0], {
       profile: "stella",
       chat: "cgrp-team",
@@ -689,9 +838,9 @@ Deno.test("WebPushManager watches child profile events tail-only and filters own
     assertEquals(delivered[1], {
       profile: "stella",
       chat: "ubob",
-      msg: "15",
+      msg: "call-1750000000000",
       title: "[stella] Bob",
-      body: "[圖片]",
+      body: "來電",
       at: nowMs,
     });
 
@@ -780,21 +929,14 @@ Deno.test("unsubscribing one profile on a shared endpoint drops queued notices f
   }
 });
 
-Deno.test("child profile event polling does not block on slow push delivery", async () => {
+Deno.test("child profile notice polling does not block on slow push delivery", async () => {
   const stateDir = await Deno.makeTempDir({ prefix: "enil-push-nonblock-" });
   const stellaDir = `${stateDir}/profiles/stella`;
   await Deno.mkdir(stellaDir, { recursive: true });
   const nowMs = 1_750_000_000_000;
   await Deno.writeTextFile(
-    `${stellaDir}/state.json`,
-    JSON.stringify({
-      me: { mid: "ume-stella" },
-      chats: [{ mid: "ubob", name: "Bob" }],
-    }),
-  );
-  await Deno.writeTextFile(
-    `${stellaDir}/events.json`,
-    JSON.stringify({ bootId: "stella-boot-1", events: [] }),
+    `${stellaDir}/notices.json`,
+    JSON.stringify({ bootId: "stella-boot-1", notices: [] }),
   );
   const ua = await makeUaKeys();
   const endpoint = "https://web.push.apple.com/Qslow-relay";
@@ -827,22 +969,17 @@ Deno.test("child profile event polling does not block on slow push delivery", as
 
     // Write seq 1 and poll: pollProfileNow must return immediately even while fetch is blocked.
     await Deno.writeTextFile(
-      `${stellaDir}/events.json`,
+      `${stellaDir}/notices.json`,
       JSON.stringify({
         bootId: "stella-boot-1",
-        events: [{
-          seq: 1,
+        notices: [{
+          id: "stella-boot-1.1",
+          kind: "notice",
           at: nowMs,
-          kind: "message",
           chat: "ubob",
-          message: {
-            id: "101",
-            chat: "ubob",
-            from: "ubob",
-            fromName: "Bob",
-            text: "first",
-            contentType: "NONE",
-          },
+          msg: "101",
+          title: "Bob",
+          body: "first",
         }],
       }),
     );
@@ -851,22 +988,17 @@ Deno.test("child profile event polling does not block on slow push delivery", as
 
     // Write seq 2 while seq 1 push is still blocked; second poll must also complete immediately.
     await Deno.writeTextFile(
-      `${stellaDir}/events.json`,
+      `${stellaDir}/notices.json`,
       JSON.stringify({
         bootId: "stella-boot-1",
-        events: [{
-          seq: 2,
+        notices: [{
+          id: "stella-boot-1.2",
+          kind: "notice",
           at: nowMs + 1,
-          kind: "message",
           chat: "ubob",
-          message: {
-            id: "102",
-            chat: "ubob",
-            from: "ubob",
-            fromName: "Bob",
-            text: "second",
-            contentType: "NONE",
-          },
+          msg: "102",
+          title: "Bob",
+          body: "second",
         }],
       }),
     );
@@ -876,6 +1008,61 @@ Deno.test("child profile event polling does not block on slow push delivery", as
     release();
     await manager.flush();
     assertEquals(delivered, 2);
+  } finally {
+    manager.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("stale 410 from an old endpoint does not prune a rotated subscription", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-push-rotate-race-" });
+  const ua = await makeUaKeys();
+  const oldEp = "https://web.push.apple.com/Qold-ep";
+  const newEp = "https://web.push.apple.com/Qnew-ep";
+  let started!: () => void;
+  let release!: (res: Response) => void;
+  const hitFetch = new Promise<void>((r) => {
+    started = r;
+  });
+  const gate = new Promise<Response>((r) => {
+    release = r;
+  });
+
+  const manager = await WebPushManager.open({
+    stateDir,
+    log: () => {},
+    fetch: () => {
+      started();
+      return gate;
+    },
+  });
+  try {
+    await manager.subscribe({
+      endpoint: oldEp,
+      keys: { p256dh: ua.p256dh, auth: ua.auth },
+      profile: "default",
+    });
+    const inflight = manager.dispatchNotice("default", {
+      id: "b.1",
+      kind: "notice",
+      chat: "ualice",
+      msg: "1",
+      title: "Alice",
+      body: "before rotate",
+    });
+    await hitFetch;
+    const rot = await manager.rotate({
+      oldEndpoint: oldEp,
+      endpoint: newEp,
+      keys: { p256dh: ua.p256dh, auth: ua.auth },
+    });
+    assertEquals(rot.ok, true);
+    release(new Response(null, { status: 410 }));
+    await inflight;
+    await manager.flush();
+    // The rotated subscription must remain active.
+    assertEquals(manager.subscriptionCount(), 1);
+    assertEquals(manager.statusFor(newEp, "default").subscribed, true);
   } finally {
     manager.close();
     await Deno.remove(stateDir, { recursive: true });

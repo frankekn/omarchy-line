@@ -24,6 +24,7 @@ const PROFILE = parseProfileName(Deno.env.get("ENIL_PROFILE"));
 const STATE_DIR = profileStateDir(BASE_STATE_DIR, PROFILE);
 const STATE_PATH = `${STATE_DIR}/state.json`;
 const EVENTS_PATH = `${STATE_DIR}/events.json`;
+const NOTICES_PATH = `${STATE_DIR}/notices.json`;
 const SOCK_PATH = `${STATE_DIR}/sock`;
 const LOCK_PATH = `${STATE_DIR}/lock`;
 const MEDIA_DIR = `${STATE_DIR}/media`;
@@ -288,6 +289,7 @@ export {
   messageStore,
   MUTED_PATH,
   NAMES_PATH,
+  NOTICES_PATH,
   panelMediaLane,
   PINNED_PATH,
   POLL_MS,

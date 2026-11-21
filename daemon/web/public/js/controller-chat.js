@@ -107,6 +107,7 @@ export function createChatController(ctx) {
     ctx.closeStickerPicker();
     ctx.setMentionOpen(false);
     ctx.hideChat();
+    ctx.reportFocus();
     ctx.renderMessages("preserve");
   }
   function openChat(chat) {
@@ -147,6 +148,7 @@ export function createChatController(ctx) {
     model.readerCount = chat.startsWith("u") ? 1 : 0;
     ctx.closeStickerPicker();
     ctx.showChat();
+    ctx.reportFocus();
     clearChatNotifications(chat);
     ctx.restoreComposer();
     ctx.renderActiveHeader();
@@ -191,6 +193,7 @@ export function createChatController(ctx) {
       model.unreadMarkId = "";
     }
     ctx.showChatList();
+    ctx.reportFocus();
     ctx.renderChats();
   }
   function replayHistoryEvents() {

@@ -69,7 +69,37 @@ export function createConnection(
   // sockets left behind after mobile/laptop sleep.
   let lastWakeAt = -Infinity;
   let lastFrameAt = 0;
+  let lastSentFocus = null;
+  const focusSupported = typeof url === "string" && url.startsWith("wss:");
   const connectedWaiters = new Set();
+  function reportFocus() {
+    if (!focusSupported) return;
+    if (!model.connected || model.socket?.readyState !== WebSocketClass.OPEN) {
+      return;
+    }
+    const chat = model.chatOpen && visibility?.visibilityState !== "hidden"
+      ? String(model.active || "")
+      : "";
+    const endpoint = typeof model.pushEndpoint === "string"
+      ? model.pushEndpoint
+      : "";
+    const sig = `${chat}\0${endpoint}`;
+    if (sig === lastSentFocus) return;
+    lastSentFocus = sig;
+    try {
+      model.socket.send(
+        JSON.stringify(
+          endpoint ? { web: "focus", chat, endpoint } : { web: "focus", chat },
+        ),
+      );
+    } catch {
+      lastSentFocus = null;
+    }
+  }
+  function onVisibilityChange() {
+    reportFocus();
+    wake();
+  }
   function resolveConnectedWaiters(connected) {
     for (const finish of [...connectedWaiters]) finish(connected);
   }
@@ -233,7 +263,9 @@ export function createConnection(
         model.everConnected = true;
         model.retryDelay = 1000;
         lastWakeAt = -Infinity;
+        lastSentFocus = null;
         onStatus("connected");
+        reportFocus();
         resolveConnectedWaiters(true);
       }
       if (typeof frame.id === "number" && model.requests.has(frame.id)) {
@@ -265,11 +297,11 @@ export function createConnection(
     if (on) {
       network?.addEventListener("online", wake);
       network?.addEventListener("pageshow", onPageShow);
-      visibility?.addEventListener("visibilitychange", wake);
+      visibility?.addEventListener("visibilitychange", onVisibilityChange);
     } else {
       network?.removeEventListener("online", wake);
       network?.removeEventListener("pageshow", onPageShow);
-      visibility?.removeEventListener("visibilitychange", wake);
+      visibility?.removeEventListener("visibilitychange", onVisibilityChange);
     }
   }
   function stop() {
@@ -319,5 +351,5 @@ export function createConnection(
       if (sessionCheck === check) sessionCheck = null;
     });
   }
-  return { command, start, stop, waitConnected };
+  return { command, start, stop, waitConnected, reportFocus };
 }

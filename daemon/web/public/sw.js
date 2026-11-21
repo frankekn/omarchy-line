@@ -78,6 +78,9 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
+// Always call showNotification() when a push arrives to comply with Apple APNs
+// and Chrome userVisibleOnly rules; foreground duplicate suppression happens
+// per-device on the server via the active WebSocket focus state.
 self.addEventListener("push", (event) => {
   let data = {};
   try {
@@ -152,4 +155,33 @@ self.addEventListener("message", (event) => {
       })
       .catch(() => {}),
   );
+});
+
+// Keep subscriptions alive when a browser rotates its push endpoint.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    try {
+      let next = event.newSubscription;
+      if (!next) {
+        const appKey = event.oldSubscription?.options?.applicationServerKey;
+        if (!appKey) return;
+        next = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appKey,
+        });
+      }
+      const jsonSub = next?.toJSON?.();
+      if (!jsonSub?.endpoint || !jsonSub?.keys) return;
+      await fetch("/api/push/rotate", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          oldEndpoint: event.oldSubscription?.endpoint || "",
+          endpoint: jsonSub.endpoint,
+          keys: jsonSub.keys,
+        }),
+      });
+    } catch { /* ignore when offline or signed out */ }
+  })());
 });

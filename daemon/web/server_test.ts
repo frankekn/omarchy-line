@@ -2043,6 +2043,7 @@ Deno.test("Web Push API enforces auth and origin checks and handles subscribe/st
         postJson("/api/push/status", "{}"),
         postJson("/api/push/subscribe", "{}"),
         postJson("/api/push/unsubscribe", "{}"),
+        postJson("/api/push/rotate", "{}"),
         postJson("/api/push/test", "{}"),
       ]
     ) {
@@ -2253,8 +2254,253 @@ Deno.test("Web Push API enforces auth and origin checks and handles subscribe/st
       ),
     );
     assertEquals((await statusBAfter.json()).subscribed, false);
+
+    // /api/push/rotate updates endpoint via enil_push cookie and returns 404 when not subscribed.
+    const rotateMiss = await web.handle(
+      postJson(
+        "/api/push/rotate",
+        JSON.stringify({
+          oldEndpoint: endpoint,
+          endpoint: otherEndpoint,
+          keys: { p256dh, auth },
+        }),
+        { cookie },
+      ),
+    );
+    assertEquals(rotateMiss.status, 404);
+    await rotateMiss.body?.cancel();
+
+    const subRotate = await web.handle(
+      postJson(
+        "/api/push/subscribe",
+        JSON.stringify({
+          endpoint,
+          keys: { p256dh, auth },
+          profile: "default",
+          hidePreview: true,
+        }),
+        { cookie },
+      ),
+    );
+    assertEquals(subRotate.status, 200);
+    const rotateCookie = (subRotate.headers.get("set-cookie") ?? "").split(
+      ";",
+    )[0];
+    await subRotate.body?.cancel();
+
+    const rotated = await web.handle(
+      postJson(
+        "/api/push/rotate",
+        JSON.stringify({
+          endpoint: otherEndpoint,
+          keys: { p256dh, auth },
+        }),
+        { cookie: `${cookie}; ${rotateCookie}` },
+      ),
+    );
+    assertEquals(rotated.status, 200);
+    await rotated.body?.cancel();
+
+    const statusRotated = await web.handle(
+      postJson(
+        "/api/push/status",
+        JSON.stringify({ endpoint: otherEndpoint, profile: "default" }),
+        { cookie },
+      ),
+    );
+    assertEquals(await statusRotated.json(), {
+      subscribed: true,
+      hidePreview: true,
+      publicKey,
+    });
   } finally {
     web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("WebSocket focus frame suppresses foreground push for the focused device only", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-web-focus-" });
+  await Deno.writeTextFile(
+    `${stateDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  const sockPath = `${stateDir}/sock`;
+  const unix = Deno.listen({ transport: "unix", path: sockPath });
+  const acceptLoop = (async () => {
+    try {
+      for await (const conn of unix) {
+        void (async () => {
+          try {
+            const buf = new Uint8Array(1024);
+            while ((await conn.read(buf)) !== null) { /* hold open */ }
+          } catch { /* closed */ }
+        })();
+      }
+    } catch { /* listener closed */ }
+  })();
+
+  const listeners = new Set<
+    (entry: {
+      id: string;
+      kind: string;
+      [field: string]: unknown;
+    }) => void
+  >();
+  let sentCount = 0;
+  let handle = (_req: Request) =>
+    Promise.resolve(new Response(null, { status: 503 }));
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    (req) => handle(req),
+  );
+  const addr = `127.0.0.1:${server.addr.port}`;
+  const web = await createWeb({
+    addr,
+    key: KEY,
+    stateDir,
+    log: () => {},
+    notices: {
+      since: () => ({ entries: [], gap: false }),
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    },
+    pushFetch: () => {
+      sentCount++;
+      return Promise.resolve(new Response(null, { status: 201 }));
+    },
+  });
+  handle = web.handle;
+
+  try {
+    const cookie = await signedInCookie(web, addr);
+    const pair = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"],
+    );
+    const p256dh = base64urlEncode(
+      new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
+    );
+    const auth = base64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
+    const subRes = await web.handle(
+      get("/api/push/subscribe", {
+        method: "POST",
+        headers: { cookie, host: addr, origin: `http://${addr}` },
+        body: JSON.stringify({
+          endpoint: "https://web.push.apple.com/Qfocus-device",
+          keys: { p256dh, auth },
+          profile: "default",
+        }),
+      }, addr),
+    );
+    assertEquals(subRes.status, 200);
+    const pushCookie = (subRes.headers.get("set-cookie") ?? "").split(";")[0];
+    await subRes.body?.cancel();
+
+    // Open a real WebSocket carrying the enil_push cookie.
+    const ws = new WebSocket(`ws://${addr}/api/ws`, {
+      headers: { cookie: `${cookie}; ${pushCookie}`, origin: `http://${addr}` },
+    } as unknown as string[]);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", () => reject(new Error("ws error")), {
+        once: true,
+      });
+    });
+    // Wait for initial state frame so the bridge is ready.
+    await new Promise<void>((resolve) => {
+      ws.addEventListener("message", () => resolve(), { once: true });
+    });
+
+    // Focus chat ualice -> notice for ualice must be suppressed, ubob still pushes.
+    ws.send(JSON.stringify({ web: "focus", chat: "ualice" }));
+    await new Promise((r) => setTimeout(r, 30));
+    for (const fn of listeners) {
+      fn({
+        id: "b.1",
+        kind: "notice",
+        chat: "ualice",
+        msg: "1",
+        title: "Alice",
+        body: "suppressed",
+      });
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assertEquals(sentCount, 0);
+
+    for (const fn of listeners) {
+      fn({
+        id: "b.2",
+        kind: "notice",
+        chat: "ubob",
+        msg: "2",
+        title: "Bob",
+        body: "delivered",
+      });
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assertEquals(sentCount, 1);
+
+    // Closing the WebSocket clears focus -> next notice for ualice pushes.
+    ws.close();
+    await new Promise((r) => setTimeout(r, 40));
+    for (const fn of listeners) {
+      fn({
+        id: "b.3",
+        kind: "notice",
+        chat: "ualice",
+        msg: "3",
+        title: "Alice",
+        body: "after close",
+      });
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assertEquals(sentCount, 2);
+
+    // A WebSocket opened WITHOUT enil_push cookie (first-time subscribe) still
+    // suppresses foreground push via the endpoint field in the focus frame.
+    const wsNoCookie = new WebSocket(`ws://${addr}/api/ws`, {
+      headers: { cookie, origin: `http://${addr}` },
+    } as unknown as string[]);
+    await new Promise<void>((resolve, reject) => {
+      wsNoCookie.addEventListener("open", () => resolve(), { once: true });
+      wsNoCookie.addEventListener(
+        "error",
+        () => reject(new Error("ws error")),
+        { once: true },
+      );
+    });
+    await new Promise<void>((resolve) => {
+      wsNoCookie.addEventListener("message", () => resolve(), { once: true });
+    });
+    wsNoCookie.send(JSON.stringify({
+      web: "focus",
+      chat: "ualice",
+      endpoint: "https://web.push.apple.com/Qfocus-device",
+    }));
+    await new Promise((r) => setTimeout(r, 30));
+    for (const fn of listeners) {
+      fn({
+        id: "b.4",
+        kind: "notice",
+        chat: "ualice",
+        msg: "4",
+        title: "Alice",
+        body: "suppressed without cookie",
+      });
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assertEquals(sentCount, 2);
+    wsNoCookie.close();
+    await new Promise((r) => setTimeout(r, 30));
+  } finally {
+    web.close();
+    await server.shutdown();
+    unix.close();
+    await acceptLoop;
     await Deno.remove(stateDir, { recursive: true });
   }
 });

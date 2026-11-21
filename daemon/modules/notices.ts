@@ -18,8 +18,9 @@
  * A client further behind than the ring is told so (`gap`), since the
  * stream is the phone's only source.
  *
- * Dependency direction: a leaf; imports only env.
+ * Dependency direction: a leaf; imports only atomicfile and env.
  */
+import { writeAtomic } from "../atomicfile.ts";
 import { BOOT_ID } from "./env.ts";
 
 /**
@@ -27,6 +28,7 @@ import { BOOT_ID } from "./env.ts";
  * open on that chat: a notice and the clear its markRead sends, ~340.
  */
 const NOTICES_MAX = 500;
+const NOTICES_WRITE_MIN_MS = 250;
 
 type Notice =
   | {
@@ -50,10 +52,58 @@ let ring: Notice[] = [];
 /** Per chat, the newest message our own reads have cleared. */
 const cleared = new Map<string, bigint>();
 const listeners = new Set<(notice: Notice) => void>();
+let persistPath: string | null = null;
+let writing: Promise<void> = Promise.resolve();
+let lastWriteAt = 0;
+let writeTimer: ReturnType<typeof setTimeout> | null = null;
+let writeEpoch = 0;
 
-/** daemon.ts turns the stream on with the web page; without it, no ring. */
-function enableNotices(): void {
+function writeNoticesFile(): void {
+  const target = persistPath;
+  if (!target) return;
+  lastWriteAt = Date.now();
+  const epoch = writeEpoch;
+  const snapshot = JSON.stringify({
+    bootId: BOOT_ID,
+    notices: ring,
+    updatedAt: Date.now(),
+  });
+  writing = writing.then(async () => {
+    if (epoch !== writeEpoch || persistPath !== target) return;
+    await writeAtomic(target, snapshot);
+  }).catch((e) => console.error("[notices] write failed:", e));
+}
+
+function scheduleNoticesWrite(now: number = Date.now()): void {
+  if (!persistPath || writeTimer !== null) return;
+  const due = lastWriteAt + NOTICES_WRITE_MIN_MS;
+  if (now >= due) {
+    writeNoticesFile();
+    return;
+  }
+  writeTimer = setTimeout(() => {
+    writeTimer = null;
+    writeNoticesFile();
+  }, due - now);
+}
+
+/**
+ * daemon.ts turns the stream on with the web page (in-memory) or on child
+ * profiles (persisted to `<stateDir>/notices.json` so the parent web server
+ * tails the exact same notice policy without re-implementing notify() gates).
+ */
+function enableNotices(filePath?: string): void {
   enabled = true;
+  if (filePath) persistPath = filePath;
+}
+
+function flushNoticesFile(): Promise<void> {
+  if (writeTimer !== null) {
+    clearTimeout(writeTimer);
+    writeTimer = null;
+    writeNoticesFile();
+  }
+  return writing;
 }
 
 function noticesEnabled(): boolean {
@@ -86,6 +136,7 @@ function publishNotice(input: NoticeInput): void {
   );
   ring.push(notice as Notice);
   if (ring.length > NOTICES_MAX) ring = ring.slice(-NOTICES_MAX);
+  scheduleNoticesWrite();
   for (const listener of listeners) {
     try {
       listener(notice as Notice);
@@ -131,10 +182,18 @@ function resetNotices(): void {
   ring = [];
   cleared.clear();
   listeners.clear();
+  writeEpoch++;
+  persistPath = null;
+  lastWriteAt = 0;
+  if (writeTimer !== null) {
+    clearTimeout(writeTimer);
+    writeTimer = null;
+  }
 }
 
 export {
   enableNotices,
+  flushNoticesFile,
   noticesEnabled,
   noticesSince,
   publishNotice,

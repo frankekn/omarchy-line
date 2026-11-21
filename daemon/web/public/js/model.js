@@ -59,6 +59,7 @@ export function createModel() {
     toastTimer: null,
     dragDepth: 0,
     assetsVersion: "",
+    pushEndpoint: "",
   };
   return model;
 }
