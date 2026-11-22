@@ -2,27 +2,22 @@
 // view actions.
 import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
 import { PREVIEW_CACHE_MAX, putPreview } from "./preview-cache.js";
-import { makeHistoryCache } from "./history-cache.js";
+import { makeHistoryStore } from "./history-store.js";
 import { currentProfile } from "./dom.js";
 export function createChatController(ctx) {
   const model = ctx.model;
-  const historyCache = makeHistoryCache();
+  const historyStore = makeHistoryStore({
+    loadCachedHistory: (account, chat) => ctx.loadCachedHistory(account, chat),
+    saveCachedHistory: (account, chat, rows) =>
+      ctx.saveCachedHistory(account, chat, rows),
+  });
   const previewRetries = new Set();
   let membersGeneration = 0;
   let previewGeneration = 0;
   let stoppedBefore = null;
   let cachedIds = new Set();
   let historyLiveLoaded = false;
-  let activeHydration = null;
   let needsMembers = false;
-  let openSession = 0;
-  const bgIdbQueue = new Map();
-  const bgChatEpoch = new Map();
-  let globalCacheEpoch = 0;
-  function bumpChatCacheEpoch(account, chat) {
-    const key = `${account}\0${chat}`;
-    bgChatEpoch.set(key, (bgChatEpoch.get(key) || 0) + 1);
-  }
   function clearTransientMediaState() {
     previewGeneration++;
     previewRetries.clear();
@@ -48,74 +43,38 @@ export function createChatController(ctx) {
     } catch { /* ignore when service worker is unavailable */ }
   }
   function snapshotActiveHistory() {
-    if (model.active && model.account && !model.loading && !activeHydration) {
-      bumpChatCacheEpoch(model.account, model.active);
-      historyCache.set(model.account, model.active, model.messages);
-      ctx.saveCachedHistory(model.account, model.active, model.messages);
+    if (
+      model.active && model.account && !model.loading &&
+      !historyStore.isHydrating(model.account, model.active)
+    ) {
+      historyStore.replace(model.account, model.active, model.messages);
     }
+  }
+  function syncHydratedMessages(account, chat, rows, scroll = "follow") {
+    if (
+      model.account !== account || model.active !== chat || historyLiveLoaded
+    ) return;
+    const pending = model.messages.filter((m) => m?.pending);
+    model.messages = mergeHistory(rows, pending, model.account);
+    ctx.renderMessages(scroll);
   }
   function cacheHistoryEvent(chat, event) {
     const account = model.account;
     if (!account || !chat) return;
     if (
-      activeHydration && activeHydration.account === account &&
-      activeHydration.chat === chat
+      chat === model.active && !model.loading &&
+      !historyStore.isHydrating(account, chat) &&
+      !historyStore.getSync(account, chat)
     ) {
-      activeHydration.events.push(event);
+      snapshotActiveHistory();
       return;
     }
-    const readerCount = chat.startsWith("u") ? 1 : 0;
-    const key = `${account}\0${chat}`;
-    if (!bgIdbQueue.has(key)) {
-      const updated = historyCache.apply(account, chat, event, readerCount);
-      if (updated?.length) {
-        const write = ctx.saveCachedHistory(account, chat, updated);
-        if (write && typeof write.then === "function") {
-          const tracked = Promise.resolve(write).catch(() => {}).finally(() => {
-            if (bgIdbQueue.get(key) === tracked) bgIdbQueue.delete(key);
-          });
-          bgIdbQueue.set(key, tracked);
-        }
-        return;
-      }
-      if (chat === model.active && !model.loading && !activeHydration) {
-        snapshotActiveHistory();
-        return;
-      }
-    }
-    const capturedGlobal = globalCacheEpoch;
-    const capturedChat = bgChatEpoch.get(key) || 0;
-    const prev = bgIdbQueue.get(key) || Promise.resolve();
-    const job = prev.then(async () => {
-      if (
-        capturedGlobal !== globalCacheEpoch ||
-        (bgChatEpoch.get(key) || 0) !== capturedChat ||
-        model.account !== account
-      ) return;
-      const next = historyCache.apply(account, chat, event, readerCount);
-      if (!next) {
-        const stored = await ctx.loadCachedHistory(account, chat);
-        if (
-          capturedGlobal !== globalCacheEpoch ||
-          (bgChatEpoch.get(key) || 0) !== capturedChat ||
-          model.account !== account || !Array.isArray(stored) || !stored.length
-        ) return;
-        const projected = applyEvent(stored, event, account, readerCount)
-          .filter((m) => m && !m.pending);
-        historyCache.set(account, chat, projected);
-        await ctx.saveCachedHistory(account, chat, projected);
-        return;
-      }
-      if (next?.length) await ctx.saveCachedHistory(account, chat, next);
-    }).catch(() => {}).finally(() => {
-      if (bgIdbQueue.get(key) === job) bgIdbQueue.delete(key);
+    historyStore.applyEvent(account, chat, event, (rows) => {
+      syncHydratedMessages(account, chat, rows, "follow");
     });
-    bgIdbQueue.set(key, job);
   }
   function clearHistoryCache() {
-    globalCacheEpoch++;
-    bgChatEpoch.clear();
-    historyCache.clear();
+    historyStore.clear();
   }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own
@@ -169,14 +128,9 @@ export function createChatController(ctx) {
   }
   function closeChat() {
     membersGeneration++;
-    openSession++;
     stoppedBefore = null;
     cachedIds = new Set();
     historyLiveLoaded = false;
-    if (activeHydration) {
-      activeHydration.superseded = true;
-      activeHydration = null;
-    }
     needsMembers = false;
     clearHistoryCache();
     model.historyGeneration++;
@@ -205,6 +159,7 @@ export function createChatController(ctx) {
         model.active === chat && Array.isArray(members)
       ) {
         model.readerCount = members.length;
+        historyStore.setReaderCount(account, chat, members.length);
         model.members = members;
         model.membersError = "";
         ctx.updateMentionPicker();
@@ -238,14 +193,6 @@ export function createChatController(ctx) {
       }
       ctx.saveComposer();
     }
-    if (
-      activeHydration && !activeHydration.settled &&
-      activeHydration.events.length && activeHydration.promise
-    ) {
-      bgIdbQueue.set(activeHydration.key, activeHydration.promise);
-    }
-    activeHydration = null;
-    const openId = ++openSession;
     model.historyGeneration++;
     model.active = chat;
     const row = model.chats.find((item) => String(item.mid) === chat);
@@ -259,83 +206,21 @@ export function createChatController(ctx) {
     ].filter(
       (message) => message.chat === chat && message.from === model.account,
     );
-    const cached = historyCache.get(account, chat);
+    const cached = historyStore.getSync(account, chat);
     cachedIds = cached
       ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
       : new Set();
     model.messages = cached ? mergeHistory(cached, sent, model.account) : sent;
     if (!cached && account) {
-      const key = `${account}\0${chat}`;
-      const capturedGlobal = globalCacheEpoch;
-      const capturedChat = bgChatEpoch.get(key) || 0;
-      const pendingBg = bgIdbQueue.get(key);
-      const hydration = {
-        key,
-        account,
-        chat,
-        openId,
-        events: [],
-        superseded: false,
-        settled: false,
-        promise: null,
-      };
-      activeHydration = hydration;
-      const readCached = pendingBg
-        ? pendingBg.then(() =>
-          historyCache.get(account, chat) ||
-          ctx.loadCachedHistory(account, chat)
-        )
-        : ctx.loadCachedHistory(account, chat);
-      hydration.promise = readCached.then(
-        async (rows) => {
-          if (
-            !Array.isArray(rows) || !rows.length || hydration.superseded ||
-            capturedGlobal !== globalCacheEpoch ||
-            (bgChatEpoch.get(key) || 0) !== capturedChat ||
-            model.account !== account
-          ) return;
-          if (activeHydration === hydration) activeHydration = null;
-          const pendingEvents = hydration.events.splice(0);
-          if (
-            openId === openSession && !historyLiveLoaded &&
-            model.active === chat
-          ) {
-            cachedIds = new Set(
-              rows.map((m) => String(m.id || "")).filter(Boolean),
-            );
-            let next = mergeHistory(rows, model.messages, model.account);
-            for (const event of pendingEvents) {
-              next = applyEvent(
-                next,
-                event,
-                model.account,
-                chat.startsWith("u") ? 1 : model.readerCount,
-              );
-            }
-            model.messages = next;
-            const confirmed = next.filter((m) => m && !m.pending);
-            historyCache.set(account, chat, confirmed);
-            ctx.renderMessages("bottom");
-            if (pendingEvents.length) {
-              if (!bgIdbQueue.has(key)) bgIdbQueue.set(key, hydration.promise);
-              await ctx.saveCachedHistory(account, chat, confirmed);
-            }
-          } else if (pendingEvents.length) {
-            const readerCount = chat.startsWith("u") ? 1 : 0;
-            let projected = rows;
-            for (const event of pendingEvents) {
-              projected = applyEvent(projected, event, account, readerCount);
-            }
-            projected = projected.filter((m) => m && !m.pending);
-            historyCache.set(account, chat, projected);
-            if (!bgIdbQueue.has(key)) bgIdbQueue.set(key, hydration.promise);
-            await ctx.saveCachedHistory(account, chat, projected);
-          }
-        },
-      ).catch(() => {}).finally(() => {
-        hydration.settled = true;
-        if (activeHydration === hydration) activeHydration = null;
-        if (bgIdbQueue.get(key) === hydration.promise) bgIdbQueue.delete(key);
+      historyStore.hydrate(account, chat, (rows) => {
+        if (
+          model.account !== account || model.active !== chat ||
+          historyLiveLoaded
+        ) return;
+        cachedIds = new Set(
+          rows.map((m) => String(m.id || "")).filter(Boolean),
+        );
+        syncHydratedMessages(account, chat, rows, "bottom");
       });
     }
     model.loading = false;
@@ -464,35 +349,28 @@ export function createChatController(ctx) {
       // The store can answer a short head page before revalidation too.
       model.noOlder = fresh.length === 0;
       if (model.account) {
-        bumpChatCacheEpoch(model.account, chat);
-        if (
-          activeHydration && activeHydration.account === model.account &&
-          activeHydration.chat === chat
-        ) {
-          activeHydration.superseded = true;
-          activeHydration = null;
-        }
-        historyCache.set(model.account, chat, model.messages);
-        ctx.saveCachedHistory(model.account, chat, model.messages);
+        historyStore.replace(model.account, chat, model.messages);
       }
     } catch (error) {
       if (generation === model.historyGeneration && model.active === chat) {
         cachedIds = new Set();
-        const replayedCount = model.historyEvents.length;
-        const activeSame = activeHydration &&
-          activeHydration.account === model.account &&
-          activeHydration.chat === chat;
-        if (activeSame && replayedCount) {
-          for (const entry of model.historyEvents) {
-            activeHydration.events.push(entry.event);
-          }
-        }
+        const events = model.historyEvents.slice();
+        const hydratingSame = Boolean(
+          model.account && historyStore.isHydrating(model.account, chat),
+        );
         replayHistoryEvents();
         model.historyEvents = [];
-        if (!activeSame && replayedCount && model.account) {
-          bumpChatCacheEpoch(model.account, chat);
-          historyCache.set(model.account, chat, model.messages);
-          ctx.saveCachedHistory(model.account, chat, model.messages);
+        if (events.length && model.account) {
+          if (hydratingSame) {
+            const account = model.account;
+            for (const entry of events) {
+              historyStore.applyEvent(account, chat, entry.event, (rows) => {
+                syncHydratedMessages(account, chat, rows, "bottom");
+              });
+            }
+          } else {
+            historyStore.replace(model.account, chat, model.messages);
+          }
         }
         if (!error?.resync) ctx.displayError(error);
       }
@@ -505,7 +383,10 @@ export function createChatController(ctx) {
   }
   async function loadOlder() {
     refreshOlderAvailability();
-    if (model.loading || model.loadingOlder || model.noOlder || !model.active) {
+    if (
+      model.loading || model.loadingOlder || model.noOlder || !model.active ||
+      model.hydrated
+    ) {
       return;
     }
     const first = firstConfirmed();
@@ -560,9 +441,8 @@ export function createChatController(ctx) {
     }
   }
   function clearStaleMediaPath(account, chat, id, stalePath) {
-    for (const rows of [model.messages, historyCache.get(account, chat)]) {
-      if (!Array.isArray(rows)) continue;
-      for (const message of rows) {
+    if (Array.isArray(model.messages)) {
+      for (const message of model.messages) {
         if (
           String(message?.id || "") === id && message.mediaPath === stalePath
         ) {
@@ -570,6 +450,7 @@ export function createChatController(ctx) {
         }
       }
     }
+    historyStore.clearMediaPath(account, chat, id, stalePath);
   }
   function rememberPreviewRetry(retryKey) {
     previewRetries.delete(retryKey);

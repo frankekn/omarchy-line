@@ -172,6 +172,7 @@ const strings = {
   postNoteBare: ["發佈了記事本貼文", "Posted a note"],
   openInLine: ["在 LINE 開啟", "Open in LINE"],
   read: ["已讀", "Read"],
+  queued: ["排隊待傳", "Queued"],
   sending: ["傳送中", "Sending"],
   sent: ["已送出", "Sent"],
   failed: ["傳送失敗", "Failed"],

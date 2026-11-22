@@ -11,6 +11,7 @@ import {
 
 export function createStateController(ctx) {
   const model = ctx.model;
+  let hydrateEpoch = 0;
   function handOffLocalPreview(requestId, message) {
     const reqId = String(requestId || "");
     const url = model.localPreviews.get(reqId);
@@ -44,11 +45,16 @@ export function createStateController(ctx) {
     return result.changed;
   }
   async function hydrateFromCache() {
+    const capturedEpoch = hydrateEpoch;
     const cached = await ctx.loadCachedSnapshot();
-    if (!cached || model.state || model.account || !cached.account) return;
+    if (capturedEpoch !== hydrateEpoch || !cached?.account) return;
+    const cachedAccount = String(cached.account);
+    const starting = model.state?.login?.status === "starting" &&
+      (!model.account || model.account === cachedAccount);
+    if ((model.state || model.account) && !starting) return;
     model.chats = Array.isArray(cached.chats) ? cached.chats.slice() : [];
     model.chatList = cached.chatList || null;
-    model.account = String(cached.account);
+    model.account = cachedAccount;
     model.hydrated = true;
     ctx.renderLogin({ login: { status: "ok" } });
     ctx.renderAccount(cached.me, model.account);
@@ -58,24 +64,36 @@ export function createStateController(ctx) {
   function applyState(state) {
     if (!state || typeof state !== "object") return;
     const account = String(state.me?.mid || "");
+    const previousAccount = model.account;
+    const accountSwitch = Boolean(
+      account && previousAccount && previousAccount !== account,
+    );
     const loggedIn = state.login?.status === "ok" && Boolean(account);
     const loggedOut = state.login?.status === "idle" ||
       (state.login?.status === "error" && state.login?.settled === true);
     const becameReady = model.hydrated && loggedIn;
-    if (loggedIn || loggedOut) model.hydrated = false;
+    if (loggedIn || loggedOut || accountSwitch) {
+      hydrateEpoch++;
+      model.hydrated = false;
+    }
     const boot = String(state.bootId || ""), changedBoot = changeBoot(boot);
-    const keepHydrated = model.hydrated && state.login?.status === "starting";
+    const keepHydrated = model.hydrated &&
+      state.login?.status === "starting" &&
+      (!account || account === previousAccount);
     if (!keepHydrated) {
       Object.assign(model, applyChatState(model, state));
     }
-    const previousAccount = model.account;
     model.state = state;
     if (account) {
-      if (previousAccount && previousAccount !== account) {
+      if (accountSwitch) {
         ctx.saveComposer();
         ctx.closeChat();
         model.stickerPacks = null;
+        ctx.clearAccountCache(previousAccount);
         ctx.clearMediaCache();
+        for (const [id, message] of model.queued) {
+          if (message.from === previousAccount) model.queued.delete(id);
+        }
       }
       model.account = account;
       ctx.setLastAccount(account);
@@ -94,6 +112,7 @@ export function createStateController(ctx) {
       ctx.closeChat();
       model.stickerPacks = null;
     }
+    if (loggedIn || loggedOut || accountSwitch) ctx.flushSendQueue();
     if (loggedIn && Array.isArray(state.chats)) {
       ctx.saveCachedSnapshot(account, {
         me: state.me,
@@ -152,7 +171,7 @@ export function createStateController(ctx) {
       : [];
     const gap = model.eventsSeen && model.seq > 0 && events.length > 0 &&
       events[0].seq > model.seq + 1;
-    if (changed || gap) {
+    if (!model.hydrated && (changed || gap)) {
       ctx.clearHistoryCache();
       if (model.active && model.connected) {
         ctx.loadHistory(model.active, ctx.isViewingChat());
@@ -189,7 +208,7 @@ export function createStateController(ctx) {
       boot,
     );
     Object.assign(model, result.watermark);
-    if (result.changed) {
+    if (!model.hydrated && result.changed) {
       ctx.clearHistoryCache();
       if (model.active && model.connected) {
         ctx.loadHistory(model.active, ctx.isViewingChat());

@@ -41,16 +41,39 @@ function txDone(tx) {
   return promise;
 }
 
+async function storeKeys(store) {
+  if (typeof store.getAllKeys !== "function") return [];
+  const keys = await idbRequest(store.getAllKeys());
+  return Array.isArray(keys) ? keys : [];
+}
+
 export function createLocalCache(
   profile = "default",
   idb = globalThis.indexedDB,
 ) {
   const scope = String(profile || "default");
   const metaKey = `lastAccount:${scope}`;
+  const lruPrefix = `lru:${scope}\0`;
+  const scopePrefix = `${scope}\0`;
   let dbPromise = null;
-  let epoch = 0;
+  let globalEpoch = 0;
   let writeSeq = 0;
+  const accountEpochs = new Map();
   const activeWrites = new Map();
+  const accountTxQueues = new Map();
+
+  function accountEpoch(acct) {
+    return accountEpochs.get(acct) || 0;
+  }
+
+  function captureEpoch(acct) {
+    return { global: globalEpoch, account: accountEpoch(acct) };
+  }
+
+  function isStale(acct, captured) {
+    return captured.global !== globalEpoch ||
+      accountEpoch(acct) !== captured.account;
+  }
 
   function openDb() {
     if (!idb || typeof idb.open !== "function") return Promise.resolve(null);
@@ -130,22 +153,43 @@ export function createLocalCache(
     return entry.promise;
   }
 
-  async function settlePendingWrites(prefix = "") {
+  function withAccountTx(acct, fn) {
+    const prev = accountTxQueues.get(acct) || Promise.resolve();
+    const job = prev.then(fn, fn).finally(() => {
+      if (accountTxQueues.get(acct) === job) accountTxQueues.delete(acct);
+    });
+    accountTxQueues.set(acct, job);
+    return job;
+  }
+
+  async function settlePendingWrites(prefix = "", acct = "") {
     const waiting = [];
     for (const [key, entry] of activeWrites) {
       if (prefix && !key.startsWith(prefix)) continue;
       entry.next = null;
       waiting.push(entry.promise);
     }
+    if (acct) {
+      const txPending = accountTxQueues.get(acct);
+      if (txPending) waiting.push(txPending);
+    } else if (!prefix) {
+      for (const txPending of accountTxQueues.values()) {
+        waiting.push(txPending);
+      }
+    }
     if (waiting.length) await Promise.allSettled(waiting);
   }
 
+  function lruKey(account) {
+    return `${lruPrefix}${String(account)}`;
+  }
+
   function snapshotKey(account) {
-    return `${scope}\0${String(account)}`;
+    return `${scopePrefix}${String(account)}`;
   }
 
   function historyKey(account, chat) {
-    return `${scope}\0${String(account)}\0${String(chat)}`;
+    return `${scopePrefix}${String(account)}\0${String(chat)}`;
   }
 
   async function loadCachedSnapshot() {
@@ -190,11 +234,11 @@ export function createLocalCache(
       chatList: snapshot.chatList || null,
       updatedAt: Date.now(),
     };
-    const capturedEpoch = epoch;
+    const captured = captureEpoch(acct);
     return runCoalesced(`snapshot:${acct}`, async () => {
-      if (capturedEpoch !== epoch) return;
+      if (isStale(acct, captured)) return;
       const db = await openDb();
-      if (!db || capturedEpoch !== epoch) return;
+      if (!db || isStale(acct, captured)) return;
       const tx = db.transaction([STORE_META, STORE_SNAPSHOTS], "readwrite");
       const done = txDone(tx);
       await Promise.all([
@@ -238,60 +282,93 @@ export function createLocalCache(
       -MAX_CACHED_MESSAGES,
     );
     const key = historyKey(acct, chatId);
-    const capturedEpoch = epoch;
+    const acctHistPrefix = `${scopePrefix}${acct}\0`;
+    const captured = captureEpoch(acct);
     const seq = ++writeSeq;
     const now = Date.now();
-    return runCoalesced(`history:${acct}\0${chatId}`, async () => {
-      if (capturedEpoch !== epoch) return;
-      const db = await openDb();
-      if (!db || capturedEpoch !== epoch) return;
-      const tx = db.transaction([STORE_HISTORIES], "readwrite");
-      const done = txDone(tx);
-      const store = tx.objectStore(STORE_HISTORIES);
-      if (!confirmed.length) {
-        await idbRequest(store.delete(key));
-        await done;
-        return;
-      }
-      await idbRequest(
-        store.put({
-          key,
-          profile: scope,
-          account: acct,
-          chat: chatId,
-          messages: confirmed,
-          updatedAt: now,
-          seq,
-        }),
-      );
-      const all = await idbRequest(store.getAll());
-      const mine = (Array.isArray(all) ? all : []).filter((r) =>
-        r && r.profile === scope && r.account === acct
-      );
-      if (mine.length > MAX_CACHED_CHATS) {
-        mine.sort((a, b) =>
-          (Number(a.updatedAt) || 0) - (Number(b.updatedAt) || 0) ||
-          (Number(a.seq) || 0) - (Number(b.seq) || 0)
-        );
-        const deletions = [];
-        while (mine.length > MAX_CACHED_CHATS) {
-          const evicted = mine.shift();
-          if (evicted?.key) {
-            deletions.push(idbRequest(store.delete(evicted.key)));
+    return runCoalesced(
+      `history:${acct}\0${chatId}`,
+      () =>
+        withAccountTx(acct, async () => {
+          if (isStale(acct, captured)) return;
+          const db = await openDb();
+          if (!db || isStale(acct, captured)) return;
+          const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
+          const done = txDone(tx);
+          const metaStore = tx.objectStore(STORE_META);
+          const histStore = tx.objectStore(STORE_HISTORIES);
+          const lruRecord = await idbRequest(metaStore.get(lruKey(acct)));
+          let chats;
+          if (Array.isArray(lruRecord?.chats)) {
+            chats = lruRecord.chats.map((id) => String(id));
+          } else {
+            const existingKeys = await storeKeys(histStore);
+            chats = existingKeys
+              .filter((k) =>
+                typeof k === "string" && k.startsWith(acctHistPrefix)
+              )
+              .map((k) => k.slice(acctHistPrefix.length));
           }
-        }
-        if (deletions.length) await Promise.all(deletions);
-      }
-      await done;
-    });
+          chats = chats.filter((id) => id && id !== chatId);
+          const ops = [];
+          if (!confirmed.length) {
+            ops.push(idbRequest(histStore.delete(key)));
+            if (chats.length) {
+              ops.push(
+                idbRequest(metaStore.put({
+                  key: lruKey(acct),
+                  profile: scope,
+                  account: acct,
+                  chats,
+                })),
+              );
+            } else {
+              ops.push(idbRequest(metaStore.delete(lruKey(acct))));
+            }
+            await Promise.all(ops);
+            await done;
+            return;
+          }
+          ops.push(
+            idbRequest(
+              histStore.put({
+                key,
+                profile: scope,
+                account: acct,
+                chat: chatId,
+                messages: confirmed,
+                updatedAt: now,
+                seq,
+              }),
+            ),
+          );
+          chats.push(chatId);
+          while (chats.length > MAX_CACHED_CHATS) {
+            const evicted = chats.shift();
+            if (evicted) {
+              ops.push(idbRequest(histStore.delete(historyKey(acct, evicted))));
+            }
+          }
+          ops.push(
+            idbRequest(metaStore.put({
+              key: lruKey(acct),
+              profile: scope,
+              account: acct,
+              chats,
+            })),
+          );
+          await Promise.all(ops);
+          await done;
+        }),
+    );
   }
 
   async function clearAccountCache(account) {
     const acct = String(account || "");
     if (!acct) return;
-    epoch++;
-    await settlePendingWrites(`snapshot:${acct}`);
-    await settlePendingWrites(`history:${acct}\0`);
+    accountEpochs.set(acct, accountEpoch(acct) + 1);
+    await settlePendingWrites(`snapshot:${acct}`, acct);
+    await settlePendingWrites(`history:${acct}\0`, acct);
     try {
       const db = await openDb();
       if (!db) return;
@@ -301,19 +378,21 @@ export function createLocalCache(
       );
       const done = txDone(tx);
       const metaStore = tx.objectStore(STORE_META);
+      const deletions = [];
       const meta = await idbRequest(metaStore.get(metaKey));
       if (meta?.account === acct) {
-        await idbRequest(metaStore.delete(metaKey));
+        deletions.push(idbRequest(metaStore.delete(metaKey)));
       }
-      await idbRequest(
-        tx.objectStore(STORE_SNAPSHOTS).delete(snapshotKey(acct)),
+      deletions.push(idbRequest(metaStore.delete(lruKey(acct))));
+      deletions.push(
+        idbRequest(tx.objectStore(STORE_SNAPSHOTS).delete(snapshotKey(acct))),
       );
       const histStore = tx.objectStore(STORE_HISTORIES);
-      const all = await idbRequest(histStore.getAll());
-      const deletions = [];
-      for (const rec of Array.isArray(all) ? all : []) {
-        if (rec && rec.profile === scope && rec.account === acct && rec.key) {
-          deletions.push(idbRequest(histStore.delete(rec.key)));
+      const histPrefix = `${scopePrefix}${acct}\0`;
+      const keys = await storeKeys(histStore);
+      for (const k of keys) {
+        if (typeof k === "string" && k.startsWith(histPrefix)) {
+          deletions.push(idbRequest(histStore.delete(k)));
         }
       }
       if (deletions.length) await Promise.all(deletions);
@@ -322,7 +401,8 @@ export function createLocalCache(
   }
 
   async function clearAllLocalCache() {
-    epoch++;
+    globalEpoch++;
+    accountEpochs.clear();
     await settlePendingWrites();
     try {
       const db = await openDb();
@@ -332,18 +412,31 @@ export function createLocalCache(
         "readwrite",
       );
       const done = txDone(tx);
-      await idbRequest(tx.objectStore(STORE_META).delete(metaKey));
-      for (const storeName of [STORE_SNAPSHOTS, STORE_HISTORIES]) {
-        const store = tx.objectStore(storeName);
-        const all = await idbRequest(store.getAll());
-        const deletions = [];
-        for (const rec of Array.isArray(all) ? all : []) {
-          if (rec && rec.profile === scope && rec.key) {
-            deletions.push(idbRequest(store.delete(rec.key)));
-          }
+      const metaStore = tx.objectStore(STORE_META);
+      const snapStore = tx.objectStore(STORE_SNAPSHOTS);
+      const histStore = tx.objectStore(STORE_HISTORIES);
+      const [metaKeys, snapKeys, histKeys] = await Promise.all([
+        storeKeys(metaStore),
+        storeKeys(snapStore),
+        storeKeys(histStore),
+      ]);
+      const deletions = [idbRequest(metaStore.delete(metaKey))];
+      for (const k of metaKeys) {
+        if (typeof k === "string" && k.startsWith(lruPrefix)) {
+          deletions.push(idbRequest(metaStore.delete(k)));
         }
-        if (deletions.length) await Promise.all(deletions);
       }
+      for (const k of snapKeys) {
+        if (typeof k === "string" && k.startsWith(scopePrefix)) {
+          deletions.push(idbRequest(snapStore.delete(k)));
+        }
+      }
+      for (const k of histKeys) {
+        if (typeof k === "string" && k.startsWith(scopePrefix)) {
+          deletions.push(idbRequest(histStore.delete(k)));
+        }
+      }
+      await Promise.all(deletions);
       await done;
     } catch { /* ignore storage errors */ }
   }

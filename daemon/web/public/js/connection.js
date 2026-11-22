@@ -328,8 +328,8 @@ export function createConnection(
     if (event?.persisted) wake();
   }
   /**
-   * Wait briefly for an open socket before giving up on a user action (such as
-   * returning from a mobile photo picker while the tab was backgrounded).
+   * Wait for an open socket before acting (bounded by `timeoutMs` when > 0,
+   * or until reconnect/stop when `timeoutMs <= 0`).
    */
   function waitConnected(timeoutMs = 10000) {
     if (model.connected && model.socket?.readyState === WebSocketClass.OPEN) {
@@ -345,7 +345,9 @@ export function createConnection(
         resolve(connected);
       };
       connectedWaiters.add(finish);
-      timer = schedule(() => finish(false), timeoutMs);
+      if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        timer = schedule(() => finish(false), timeoutMs);
+      }
     });
   }
   function command(cmd, args = {}) {

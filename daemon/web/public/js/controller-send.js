@@ -13,7 +13,24 @@ export function createSendController(ctx) {
   const toast = (message) => ctx.toast(message);
   const sendFiles = (...args) => ctx.sendFiles(...args);
   const queues = new Map();
+  const readyWaiters = new Set();
   let lastTextTime = 0;
+  function waitingForSession() {
+    return Boolean(
+      model.hydrated ||
+        (model.state && model.state.login?.status !== "ok"),
+    );
+  }
+  function waitReady() {
+    if (!waitingForSession()) return Promise.resolve();
+    return new Promise((resolve) => readyWaiters.add(resolve));
+  }
+  function flushSendQueue() {
+    for (const resolve of [...readyWaiters]) {
+      readyWaiters.delete(resolve);
+      resolve();
+    }
+  }
   function optimistic(chat, cmd, payload, details) {
     const requestId = details.uploadId || uuid();
     return {
@@ -25,7 +42,7 @@ export function createSendController(ctx) {
       time: details.time || Date.now(),
       contentType: details.contentType || "NONE",
       pending: true,
-      status: "sending",
+      status: details.status || "sending",
       requestId,
       replyTo: details.replyTo || undefined,
       stickerUrl: details.stickerUrl || undefined,
@@ -138,6 +155,35 @@ export function createSendController(ctx) {
     if (activeChanged) renderMessages("preserve");
     if (notifyAccount) toast(t("offlineAction"));
   }
+  function promoteToSending(chat, account, message) {
+    const sending = message.status === "sending"
+      ? message
+      : { ...message, status: "sending" };
+    if (model.queued.has(sending.requestId)) {
+      model.queued.set(sending.requestId, sending);
+    }
+    const rows = pendingFor(chat, account);
+    if (rows.some((m) => m.requestId === sending.requestId)) {
+      writePending(
+        chat,
+        rows.map((m) =>
+          m.requestId === sending.requestId && m.status !== "sending"
+            ? sending
+            : m
+        ),
+        account,
+      );
+    }
+    if (model.account === account && model.active === chat) {
+      model.messages = model.messages.map((m) =>
+        m.pending && m.requestId === sending.requestId && m.status !== "sending"
+          ? sending
+          : m
+      );
+      renderMessages("preserve");
+    }
+    return sending;
+  }
   function enqueueText(chat, message) {
     const account = message.from;
     const key = queueKey(account, chat);
@@ -165,22 +211,28 @@ export function createSendController(ctx) {
             break;
           }
           if (!model.connected) {
-            const ok = await ctx.waitConnected();
+            const ok = await ctx.waitConnected(0);
             if (!ok || !model.connected || model.account !== head.account) {
               failQueuedItems(state.items.splice(0));
               break;
             }
-            const stillPending = pendingFor(head.chat, head.account).some((m) =>
-              m.requestId === head.message.requestId
-            );
-            if (!stillPending) {
-              model.queued.delete(head.message.requestId);
-              state.items.shift();
-              continue;
+            continue;
+          }
+          if (waitingForSession()) {
+            await waitReady();
+            if (model.account !== head.account) {
+              failQueuedItems(state.items.splice(0));
+              break;
             }
+            continue;
           }
           state.items.shift();
-          await dispatchOptimistic(head.chat, head.message);
+          const sending = promoteToSending(
+            head.chat,
+            head.account,
+            head.message,
+          );
+          await dispatchOptimistic(head.chat, sending);
         }
       } finally {
         state.draining = false;
@@ -192,7 +244,7 @@ export function createSendController(ctx) {
   }
   function retrySend(chat, message) {
     if (message.status === "uncertain" && !confirm(t("confirmRetry"))) return;
-    if (!model.connected) {
+    if (!model.connected || waitingForSession()) {
       toast(t("offlineAction"));
       return;
     }
@@ -213,7 +265,10 @@ export function createSendController(ctx) {
         !(m.pending && m.requestId === message.requestId)
       );
     }
-    const fresh = optimistic(chat, message.cmd, message.payload, message);
+    const fresh = optimistic(chat, message.cmd, message.payload, {
+      ...message,
+      status: "sending",
+    });
     sendOptimistic(chat, fresh);
   }
   function startReply(message) {
@@ -253,12 +308,15 @@ export function createSendController(ctx) {
     if (mentions.length) payload.mentions = mentions;
     const time = Math.max(Date.now(), lastTextTime + 1);
     lastTextTime = time;
+    const immediate = model.connected && !waitingForSession() &&
+      !hasQueued(account, chat);
     const message = optimistic(chat, cmd, payload, {
       text,
       replyTo: reply,
       time,
+      status: immediate ? "sending" : "queued",
     });
-    if (model.connected && !hasQueued(account, chat)) {
+    if (immediate) {
       sendOptimistic(chat, message);
     } else {
       persistOptimistic(chat, message);
@@ -279,5 +337,6 @@ export function createSendController(ctx) {
     startReply,
     cancelReply,
     submitText,
+    flushSendQueue,
   };
 }

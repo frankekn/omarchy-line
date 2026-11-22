@@ -107,9 +107,14 @@ provide(
     onFrame: (frame) => ctx.onFrame(frame),
     onStatus: (status) => ctx.connectionStatus(status),
     onRejected: (signal) => ctx.checkRejectedSession(signal),
-    onExpired: () => ctx.sessionExpired(),
+    onExpired: () => {
+      ctx.sessionExpired();
+      ctx.flushSendQueue();
+    },
     onReady: () => {
-      if (model.active) ctx.loadHistory(model.active, ctx.isViewingChat());
+      if (model.active && !model.hydrated) {
+        ctx.loadHistory(model.active, ctx.isViewingChat());
+      }
     },
   }),
 );

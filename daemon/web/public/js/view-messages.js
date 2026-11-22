@@ -382,6 +382,8 @@ export function createMessagesView(ctx) {
         ? t("failed")
         : message.status === "uncertain"
         ? t("uncertain")
+        : message.status === "queued"
+        ? t("queued")
         : message.status === "uploading"
         ? t("uploading")
         : message.status === "sent"
@@ -1126,7 +1128,11 @@ export function createMessagesView(ctx) {
         ) {
           rows.push({
             ...pending,
-            status: pending.status === "sending" ? "uncertain" : pending.status,
+            status: pending.status === "queued"
+              ? "failed"
+              : pending.status === "sending"
+              ? "uncertain"
+              : pending.status,
           });
         }
       }
