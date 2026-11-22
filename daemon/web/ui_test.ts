@@ -3859,6 +3859,18 @@ Deno.test("connecting screen retries on a backoff timer, keeps caches on 503, an
     await flush();
     assertEquals([...retries.values()].map((r) => r.delay), [2000]);
 
+    // "Use a web key" leaves the wait for the key form without clearing
+    // anything, and later failed retries do not pull the user back.
+    (elements.get("connecting-use-key") as unknown as EventTarget)
+      .dispatchEvent(new Event("click"));
+    assertEquals(elements.get("connecting-screen")!.hidden, true);
+    assertEquals(elements.get("signin-screen")!.hidden, false);
+    fireRetry();
+    await flush();
+    assertEquals(elements.get("connecting-screen")!.hidden, true);
+    assertEquals(elements.get("signin-screen")!.hidden, false);
+    assertEquals(cleared, 0);
+
     mode = "ok";
     fireRetry();
     await flush();

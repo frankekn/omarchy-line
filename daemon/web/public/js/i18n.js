@@ -16,6 +16,7 @@ const strings = {
     "Waiting for your computer to answer. Your conversations open as soon as it does.",
   ],
   connectingRetry: ["立即重試", "Try now"],
+  connectingUseKey: ["改用 web key 登入", "Sign in with a web key instead"],
   signin: ["登入", "Sign in"],
   signinFoot: [
     "你的對話，留在自己的網路裡。",

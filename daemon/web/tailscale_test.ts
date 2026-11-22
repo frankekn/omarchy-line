@@ -1,5 +1,11 @@
 import { assertEquals } from "@std/assert";
-import { ownsAddress, tailnetIp, TailscaleAuth } from "./tailscale.ts";
+import {
+  ownsAddress,
+  tailnetIp,
+  TailscaleAuth,
+  WHOIS_NONE,
+  whoisResult,
+} from "./tailscale.ts";
 import { createWeb } from "./server.ts";
 
 const LOGIN = "owner@example.com";
@@ -317,4 +323,74 @@ Deno.test("web answers 503, not 401, while Tailscale cannot say who the browser 
     web.close();
     await Deno.remove(stateDir, { recursive: true });
   }
+});
+
+Deno.test("whois separates a lasting 'cannot tell' from a daemon that is not answering yet", () => {
+  const res = (r: Partial<Parameters<typeof whoisResult>[0]>) =>
+    whoisResult({ ok: false, stdout: "", stderr: "", ...r });
+  assertEquals(res({ spawnFailed: true, stderr: "No such file" }), WHOIS_NONE);
+  assertEquals(res({ stderr: "peer not found" }), WHOIS_NONE);
+  assertEquals(res({ stderr: "Access denied: local API" }), WHOIS_NONE);
+  assertEquals(res({ ok: true, stdout: "not json" }), WHOIS_NONE);
+  assertEquals(res({ timedOut: true, stderr: "timed out after 2000ms" }), null);
+  assertEquals(
+    res({
+      stderr:
+        "failed to connect to local tailscaled; it doesn't appear to be running",
+    }),
+    null,
+  );
+  assertEquals(res({ ok: true, stdout: '{"Node":{}}' }), { Node: {} });
+});
+
+Deno.test("a host without a usable Tailscale CLI falls back to the key, logs it once, and an unknown peer is a stranger", async () => {
+  const lines: string[] = [];
+  const noCli = new TailscaleAuth(
+    "",
+    () => Promise.resolve(WHOIS_NONE),
+    Date.now,
+    SELF,
+    (line) => lines.push(line),
+  );
+  assertEquals(await noCli.verdict(req(), IP), "other");
+  assertEquals(await noCli.verdict(req(), "100.64.0.3"), "other");
+  assertEquals(lines.length, 1);
+  assertEquals(lines[0].includes("tailscale CLI unavailable"), true);
+
+  const named = new TailscaleAuth(
+    LOGIN,
+    (ip) => Promise.resolve(ip === IP ? WHOIS_NONE : identity(LOGIN, ip)),
+  );
+  assertEquals(await named.verdict(req(), IP), "other");
+
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-tailnet-" });
+  const web = await createWeb({
+    addr: ADDR,
+    key: "test-key-0123456789abcdef",
+    stateDir,
+    tailscaleLookup: () => Promise.resolve(WHOIS_NONE),
+    log: () => {},
+  });
+  try {
+    const response = await web.handle(req(), IP);
+    assertEquals(response.status, 200);
+    assertEquals(await response.json(), { signedIn: false });
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("the effective keyless owner is logged once when it resolves", async () => {
+  const lines: string[] = [];
+  const auth = new TailscaleAuth(
+    "",
+    (ip) => Promise.resolve(identity(LOGIN, ip)),
+    Date.now,
+    SELF,
+    (line) => lines.push(line),
+  );
+  assertEquals(await auth.verdict(req(), IP), "owner");
+  assertEquals(await auth.verdict(req(), "100.64.0.3"), "owner");
+  assertEquals(lines, [`[web] tailscale keyless sign-in: owner ${LOGIN}`]);
 });

@@ -72,8 +72,13 @@ It never accepts an account name from HTTP headers. Only native tailnet IPs
 and the owner's untagged devices qualify. Other accounts and tagged devices
 still need the web key. When Tailscale does not answer, the server replies
 503 rather than 401: the page then shows "Connecting to your LINE" and keeps
-retrying instead of asking for the key or dropping its cached chats. Keep a fixed
-`ENIL_WEB_KEY` as a fallback if the CLI is unavailable. Access is granted to
+retrying instead of asking for the key or dropping its cached chats. That
+screen also offers "Sign in with a web key instead". A lasting "cannot tell"
+is not a wait: when the CLI is missing or cannot be run, or Tailscale does not
+know the peer address, the server answers `signedIn:false` and the page asks
+for the key. The daemon logs the effective setting once, as
+`[web] tailscale keyless sign-in: owner <login>` or `off (<reason>)`. Keep a
+fixed `ENIL_WEB_KEY` as a fallback if the CLI is unavailable. Access is granted to
 all devices owned by that account, so only name your own account.
 Connect directly: reverse proxies and subnet routers can hide the browser's
 identity, and proxy-marked requests are not automatically authenticated.

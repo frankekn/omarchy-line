@@ -249,6 +249,9 @@ export function createLoginView(ctx) {
   let sessionRetryArmed = false;
   let sessionRetryTimer = null;
   let sessionRetryDelay = SESSION_RETRY_MIN_MS;
+  // Set once the user picks the key form while waiting; later failed retries
+  // keep that form up instead of yanking them back to the waiting screen.
+  let keyFormChosen = false;
   function retrySessionIfNeeded() {
     if (
       !sessionRetryArmed || sessionController || model.signedIn ||
@@ -283,7 +286,6 @@ export function createLoginView(ctx) {
     document[op]?.("visibilitychange", retrySessionIfNeeded);
     navigator.connection?.[op]?.("change", retrySessionIfNeeded);
   }
-  // A shell cached before this screen existed has no such node; skip it.
   function showConnecting(on) {
     const screen = $("connecting-screen");
     if (screen) screen.hidden = !on;
@@ -342,8 +344,17 @@ export function createLoginView(ctx) {
     if (unreachable) {
       setSessionRetryListeners(true);
       scheduleSessionRetry();
-      $("signin-screen").hidden = true;
-      showConnecting(true);
+      // A shell cached before the waiting screen existed has no such node:
+      // fall back to the key form with the old error instead of a blank page.
+      if ($("connecting-screen") && !keyFormChosen) {
+        $("signin-screen").hidden = true;
+        showConnecting(true);
+      } else {
+        showConnecting(false);
+        $("signin-error").textContent = t("signinFailed");
+        $("signin-error").hidden = false;
+        $("signin-screen").hidden = false;
+      }
       ctx.renderTitle();
       return;
     }
@@ -367,6 +378,14 @@ export function createLoginView(ctx) {
     ctx.clearMediaCache();
     connectionStatus("reconnecting");
   }
+  $("connecting-use-key")?.addEventListener("click", () => {
+    keyFormChosen = true;
+    showConnecting(false);
+    $("signin-error").hidden = true;
+    $("signin-screen").hidden = false;
+    ctx.renderTitle();
+    $("web-key").focus();
+  });
   $("connecting-retry")?.addEventListener("click", () => {
     sessionRetryDelay = SESSION_RETRY_MIN_MS;
     clearSessionRetryTimer();

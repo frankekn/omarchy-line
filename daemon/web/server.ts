@@ -413,6 +413,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     opts.tailscaleLookup,
     undefined,
     parseAddr(opts.addr)?.hostname,
+    log,
   );
   // "unknown" means Tailscale did not answer: a retryable 503, never the 401
   // that makes the page show the key form and drop its cached chats.

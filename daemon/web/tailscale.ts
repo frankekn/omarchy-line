@@ -65,6 +65,9 @@ export interface TailscaleCliResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  /** The CLI could not be started at all (missing binary, no permission). */
+  spawnFailed?: boolean;
+  timedOut?: boolean;
 }
 
 export type TailscaleRunner = (
@@ -96,6 +99,7 @@ export async function runTailscaleCli(
       ok: false,
       stdout: "",
       stderr: e instanceof Error ? e.message : String(e),
+      spawnFailed: true,
     };
   }
   let timedOut = false;
@@ -115,6 +119,7 @@ export async function runTailscaleCli(
       ok: !timedOut && out.success,
       stdout: out.success ? decoder.decode(out.stdout) : "",
       stderr,
+      timedOut,
     };
   } catch (e) {
     return {
@@ -127,15 +132,39 @@ export async function runTailscaleCli(
   }
 }
 
-/** Bound execution and reap the child even when the local daemon is unavailable. */
-export async function whois(ip: string): Promise<unknown> {
-  const res = await runTailscaleCli(["whois", "--json", ip], LOOKUP_TIMEOUT_MS);
-  if (!res.ok || !res.stdout) return null;
+/**
+ * A lookup that settled without an identity and will not settle differently
+ * by asking again soon: no CLI, no permission to run or query it, or an
+ * address the netmap does not know. It means "use the key", not "wait".
+ */
+export const WHOIS_NONE = Symbol("whois-none");
+
+// tailscaled itself is down or still starting: worth asking again shortly.
+const TRANSIENT_RE =
+  /not running|is tailscale running|connection refused|failed to connect|no such file or directory.*tailscaled\.sock|starting|NoState|NeedsLogin/i;
+
+/** Classify one `tailscale whois` result for {@link whois}. */
+export function whoisResult(
+  res: TailscaleCliResult,
+): unknown | typeof WHOIS_NONE | null {
+  if (res.spawnFailed) return WHOIS_NONE;
+  if (res.timedOut) return null;
+  if (!res.ok) return TRANSIENT_RE.test(res.stderr) ? null : WHOIS_NONE;
   try {
     return JSON.parse(res.stdout);
   } catch {
-    return null;
+    return WHOIS_NONE;
   }
+}
+
+/**
+ * The parsed identity, {@link WHOIS_NONE} for a lasting "cannot tell", or
+ * null when the local Tailscale daemon did not answer in time.
+ */
+export async function whois(ip: string): Promise<unknown> {
+  return whoisResult(
+    await runTailscaleCli(["whois", "--json", ip], LOOKUP_TIMEOUT_MS),
+  );
 }
 
 /**
@@ -160,6 +189,7 @@ export class TailscaleAuth {
   #owner: { login: string | null; until: number } | null = null;
   #ownerPending: Promise<string | null | undefined> | null = null;
   #ownerFailedAt = -Infinity;
+  #ownerLogged = "";
 
   /**
    * `login` names the owner. Empty means the account that owns `selfAddress`,
@@ -173,6 +203,7 @@ export class TailscaleAuth {
     private readonly lookup: (ip: string) => Promise<unknown> = whois,
     private readonly now: () => number = Date.now,
     selfAddress?: string,
+    private readonly log: (line: string) => void = () => {},
   ) {
     const trimmed = login.trim();
     this.#fixedLogin = trimmed.toLowerCase() === TAILSCALE_LOGIN_OFF
@@ -235,10 +266,19 @@ export class TailscaleAuth {
       if (value === null || value === undefined) {
         // No answer is not a decision: never cache it beyond the cooldown.
         this.#ownerFailedAt = this.now();
+        this.#logOwner("waiting for the local Tailscale daemon");
         return undefined;
       }
-      // A tagged or shared server node has no owner: fail closed to the key.
-      const login = ownerOf(value, self);
+      // A tagged or shared server node has no owner, and a missing CLI cannot
+      // name one: fail closed to the key, and ask again after a while.
+      const login = value === WHOIS_NONE ? null : ownerOf(value, self);
+      this.#logOwner(
+        login
+          ? `owner ${login}`
+          : value === WHOIS_NONE
+          ? "off (tailscale CLI unavailable or cannot identify this node)"
+          : "off (this node is tagged or shared)",
+      );
       this.#owner = {
         login,
         until: this.now() + (login ? OWNER_TTL_MS : NO_OWNER_TTL_MS),
@@ -253,6 +293,12 @@ export class TailscaleAuth {
     }
   }
 
+  #logOwner(state: string): void {
+    if (state === this.#ownerLogged) return;
+    this.#ownerLogged = state;
+    this.log(`[web] tailscale keyless sign-in: ${state}`);
+  }
+
   private async check(ip: string): Promise<TailscaleVerdict> {
     const login = await this.owner();
     if (login === undefined) return "unknown";
@@ -264,7 +310,7 @@ export class TailscaleAuth {
     // The connection came over the tailnet, so a missing answer means the
     // local Tailscale daemon is unwell, not that the peer is a stranger.
     if (value === null || value === undefined) return "unknown";
-    const allowed = ownsAddress(value, ip, login);
+    const allowed = value !== WHOIS_NONE && ownsAddress(value, ip, login);
     if (this.#cache.size >= MAX_ENTRIES) {
       const oldest = this.#cache.keys().next().value;
       if (oldest !== undefined) this.#cache.delete(oldest);

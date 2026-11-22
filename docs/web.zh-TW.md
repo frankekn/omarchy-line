@@ -56,7 +56,11 @@ cookie。網頁收到 LINE 登出狀態時，會清除該帳號的草稿。
 伺服器會向本機 Tailscale 查詢實際 TCP 來源 IP 的擁有者，不採信 HTTP 標頭裡的帳號。
 只有原生 tailnet IP、屬於擁有者帳號且沒有 tag 的裝置可以自動登入。其他帳號或帶 tag
 的裝置仍須輸入 web key。Tailscale 沒有回應時，伺服器回 503 而不是 401：網頁會顯示
-「正在連線到你的 LINE」並持續重試，不會要求輸入 key，也不會清掉已快取的聊天。請保留固定 `ENIL_WEB_KEY`，以便 CLI 無法使用時
+「正在連線到你的 LINE」並持續重試，不會要求輸入 key，也不會清掉已快取的聊天。
+這個畫面也有「改用 web key 登入」。確定無法判斷時不會等待：CLI 不存在或無法執行，
+或 Tailscale 不認得來源位址時，伺服器回 `signedIn:false`，網頁會要求輸入 key。
+daemon 會記錄一次實際生效的設定，例如 `[web] tailscale keyless sign-in: owner <login>`
+或 `off (<原因>)`。請保留固定 `ENIL_WEB_KEY`，以便 CLI 無法使用時
 登入。指定帳號擁有的所有裝置都會取得權限，因此只應填入自己的帳號。請直接連線；
 反向代理或 subnet router 可能隱藏瀏覽器的來源身分，帶有代理標頭的請求不會自動登入。
 
