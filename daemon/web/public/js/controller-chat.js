@@ -441,16 +441,15 @@ export function createChatController(ctx) {
     }
   }
   function clearStaleMediaPath(account, chat, id, stalePath) {
-    if (Array.isArray(model.messages)) {
-      for (const message of model.messages) {
-        if (
-          String(message?.id || "") === id && message.mediaPath === stalePath
-        ) {
-          message.mediaPath = "";
-        }
-      }
-    }
     historyStore.clearMediaPath(account, chat, id, stalePath);
+    if (model.active === chat && Array.isArray(model.messages)) {
+      model.messages = model.messages.map((message) =>
+        message && String(message.id || "") === id &&
+          message.mediaPath === stalePath
+          ? { ...message, mediaPath: "" }
+          : message
+      );
+    }
   }
   function rememberPreviewRetry(retryKey) {
     previewRetries.delete(retryKey);

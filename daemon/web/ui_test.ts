@@ -4387,7 +4387,7 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
   const linkState = createStateController(linkCtx);
   await linkState.hydrateFromCache();
   assertEquals(linkModel.active, "c-link");
-  assertEquals(linkModel.linkChat, "c-link");
+  assertEquals(linkModel.linkChat, "");
   linkState.onFrame({
     web: "state",
     state: {
@@ -6150,4 +6150,164 @@ Deno.test("connection waitConnected(0) waits beyond 10s until reconnect or stop"
   const pStop = conn.waitConnected(0);
   conn.stop();
   assertEquals(await pStop, false);
+});
+
+Deno.test("requestPreview stalePath persists cleared mediaPath to IndexedDB even when store shares message objects", async () => {
+  const model = createModel();
+  model.account = "u-A";
+  model.active = "c1";
+  let persisted: Array<Record<string, unknown>> = [];
+  let saveCount = 0;
+  const noop = () => {};
+  const chat = createChatController({
+    model,
+    t: (k: string) => k,
+    command: (name: string) => {
+      if (name === "history") {
+        return Promise.resolve([{
+          id: "m1",
+          type: "image",
+          mediaPath: "/stale/path.jpg",
+          time: 1,
+        }]);
+      }
+      if (name === "preview") {
+        return Promise.resolve({ path: "" });
+      }
+      return Promise.resolve([]);
+    },
+    renderMessages: noop,
+    renderActiveHeader: noop,
+    renderChats: noop,
+    showChat: noop,
+    hideChat: noop,
+    resetComposerUi: noop,
+    closeStickerPicker: noop,
+    setMentionOpen: noop,
+    updateMentionPicker: noop,
+    reportFocus: noop,
+    displayError: noop,
+    updatePreviewRow: noop,
+    visiblePreviewIds: () => new Set(),
+    deferPreview: noop,
+    isViewingChat: () => false,
+    reconcilePending: () => [],
+    applyEvent: noop,
+    loadCachedHistory: () => Promise.resolve(persisted),
+    saveCachedHistory: (
+      _account: string,
+      _chat: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      saveCount++;
+      persisted = structuredClone(rows);
+      return Promise.resolve();
+    },
+  });
+
+  await chat.loadHistory("c1", false);
+  assertEquals(saveCount, 1);
+  assertEquals(persisted[0]?.mediaPath, "/stale/path.jpg");
+
+  chat.requestPreview("m1", "c1", "/stale/path.jpg");
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+
+  assertEquals(
+    (model.messages as Array<Record<string, unknown>>)[0]?.mediaPath,
+    "",
+  );
+  assertEquals(saveCount, 2);
+  assertEquals(persisted[0]?.mediaPath, "");
+});
+
+Deno.test("hydrateFromCache consumes linkChat on same account and replays across u-old -> starting -> u-new switch", async () => {
+  const makeLinkTest = (cachedAccount: string) => {
+    const model = createModel();
+    model.linkChat = "c-link";
+    const opened: string[] = [];
+    const noop = () => {};
+    const state = createStateController({
+      model,
+      t: (k: string) => k,
+      loadCachedSnapshot: () =>
+        Promise.resolve({
+          account: cachedAccount,
+          chats: [{ mid: "c-link", name: "L" }],
+        }),
+      loadCachedHistory: () => Promise.resolve(null),
+      saveCachedSnapshot: noop,
+      openChat: (c: string) => {
+        opened.push(`${model.account}:${c}`);
+        model.active = c;
+      },
+      closeChat: () => {
+        model.active = "";
+      },
+      saveComposer: noop,
+      setLastAccount: noop,
+      clearLastAccount: noop,
+      renderLogin: noop,
+      renderAccount: noop,
+      renderNotices: noop,
+      renderChats: noop,
+      renderActiveHeader: noop,
+      renderMessages: noop,
+      loadHistory: noop,
+      cacheHistoryEvent: noop,
+      clearHistoryCache: noop,
+      clearAccountCache: noop,
+      clearAllLocalCache: noop,
+      clearMediaCache: noop,
+      flushSendQueue: noop,
+      syncPending: noop,
+      reconcilePending: () => [],
+      updateAppBadge: noop,
+      onBoot: noop,
+      onReady: noop,
+    });
+    return { model, opened, state };
+  };
+
+  // Same-account navigation during starting must not be overridden when ok arrives.
+  const same = makeLinkTest("u-A");
+  await same.state.hydrateFromCache();
+  assertEquals(same.opened, ["u-A:c-link"]);
+  assertEquals(same.model.linkChat, "");
+  same.model.active = "c-user-choice";
+  same.state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-1",
+      login: { status: "ok" },
+      me: { mid: "u-A", displayName: "A" },
+      chats: [
+        { mid: "c-link", name: "L" },
+        { mid: "c-user-choice", name: "U" },
+      ],
+    },
+  });
+  assertEquals(same.opened, ["u-A:c-link"]);
+  assertEquals(same.model.active, "c-user-choice");
+
+  // Account switch via transient starting(me: null) -> ok still replays linkChat on u-new.
+  const switched = makeLinkTest("u-old");
+  await switched.state.hydrateFromCache();
+  assertEquals(switched.opened, ["u-old:c-link"]);
+  assertEquals(switched.model.linkChat, "");
+  switched.state.onFrame({
+    web: "state",
+    state: { bootId: "b-1", login: { status: "starting" }, chats: [] },
+  });
+  switched.state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-2",
+      login: { status: "ok" },
+      me: { mid: "u-new", displayName: "New" },
+      chats: [{ mid: "c-link", name: "L" }],
+    },
+  });
+  assertEquals(switched.opened, ["u-old:c-link", "u-new:c-link"]);
+  assertEquals(switched.model.active, "c-link");
+  assertEquals(switched.model.linkChat, "");
 });

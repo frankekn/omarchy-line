@@ -13,6 +13,7 @@ export function createStateController(ctx) {
   const model = ctx.model;
   let hydrateEpoch = 0;
   let resyncAfterHydration = false;
+  let hydratedLinkChat = "";
   function handOffLocalPreview(requestId, message) {
     const reqId = String(requestId || "");
     const url = model.localPreviews.get(reqId);
@@ -61,7 +62,12 @@ export function createStateController(ctx) {
     ctx.renderLogin({ login: { status: "ok" } });
     ctx.renderAccount(cached.me, model.account);
     ctx.renderChats();
-    if (model.linkChat) ctx.openChat(model.linkChat);
+    if (model.linkChat) {
+      const chat = model.linkChat;
+      model.linkChat = "";
+      hydratedLinkChat = chat;
+      ctx.openChat(chat);
+    }
   }
   function applyState(state) {
     if (!state || typeof state !== "object") return;
@@ -73,10 +79,15 @@ export function createStateController(ctx) {
     const loggedIn = state.login?.status === "ok" && Boolean(account);
     const loggedOut = state.login?.status === "idle" ||
       (state.login?.status === "error" && state.login?.settled === true);
-    const becameReady = model.hydrated && loggedIn;
+    const wasHydrated = model.hydrated;
+    const becameReady = wasHydrated && loggedIn;
+    if (wasHydrated && accountSwitch && hydratedLinkChat && !model.linkChat) {
+      model.linkChat = hydratedLinkChat;
+    }
     if (loggedIn || loggedOut || accountSwitch) {
       hydrateEpoch++;
       model.hydrated = false;
+      hydratedLinkChat = "";
     }
     const boot = String(state.bootId || ""), changedBoot = changeBoot(boot);
     if (model.hydrated && changedBoot) resyncAfterHydration = true;
