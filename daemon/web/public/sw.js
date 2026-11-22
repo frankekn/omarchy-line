@@ -60,10 +60,43 @@ function isCacheableMediaUrl(url) {
 }
 
 let mediaCacheGeneration = 0;
+let sessionCheck = null;
+let sessionCheckGen = -1;
 
 function purgeMediaCache() {
   mediaCacheGeneration++;
+  sessionCheck = null;
+  sessionCheckGen = -1;
   return caches.delete(MEDIA_CACHE_NAME).catch(() => {});
+}
+
+function verifyMediaSession(gen) {
+  if (sessionCheck && sessionCheckGen === gen) return sessionCheck;
+  const sessionUrl = new URL("/api/session", self.location.origin).href;
+  sessionCheckGen = gen;
+  const job = (async () => {
+    try {
+      const res = await fetch(sessionUrl, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (res.status === 401) return "unauth";
+      if (!res.ok) return "error";
+      const data = await res.json().catch(() => null);
+      if (data?.signedIn === true) return "ok";
+      if (data?.signedIn === false) return "unauth";
+      return "error";
+    } catch {
+      return "error";
+    } finally {
+      if (sessionCheck === job) {
+        sessionCheck = null;
+        sessionCheckGen = -1;
+      }
+    }
+  })();
+  sessionCheck = job;
+  return job;
 }
 
 async function trimMediaCache(cache) {
@@ -87,6 +120,14 @@ async function cacheFirstMedia(event, request) {
     cached = null;
   }
   if (cached) {
+    const auth = await verifyMediaSession(gen);
+    if (auth === "unauth") {
+      await purgeMediaCache();
+      return fetch(request);
+    }
+    if (auth !== "ok" || gen !== mediaCacheGeneration) {
+      return fetch(request);
+    }
     let refreshed = null;
     try {
       refreshed = cached.clone();
@@ -165,7 +206,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (isCacheableMediaUrl(url)) {
+  if (request.mode !== "navigate" && isCacheableMediaUrl(url)) {
     event.respondWith(cacheFirstMedia(event, request));
     return;
   }

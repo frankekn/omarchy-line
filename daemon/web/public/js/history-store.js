@@ -191,16 +191,90 @@ export function makeHistoryStore({
     return job;
   }
 
-  function clearMediaPath(account, chat, id, stalePath) {
-    const rows = cache.get(account, chat);
-    if (!Array.isArray(rows)) return;
-    for (const message of rows) {
+  function scrubStaleMediaPath(rows, id, stalePath) {
+    if (!Array.isArray(rows) || !rows.length) return null;
+    let changed = false;
+    const next = rows.map((message) => {
       if (
-        String(message?.id || "") === id && message.mediaPath === stalePath
+        message && String(message.id || "") === id &&
+        message.mediaPath === stalePath
       ) {
-        message.mediaPath = "";
+        changed = true;
+        return { ...message, mediaPath: "" };
+      }
+      return message;
+    });
+    return changed ? next : null;
+  }
+
+  function clearMediaPath(account, chat, id, stalePath) {
+    if (!account || !chat || !id || !stalePath) return Promise.resolve();
+    const key = keyFor(account, chat);
+    const g = globalEpoch;
+    const c = chatEpoch(key);
+    if (!hydratingReads.has(key) && !(pendingProjections.get(key) > 0)) {
+      const current = cache.get(account, chat);
+      if (current) {
+        const updated = scrubStaleMediaPath(current, id, stalePath);
+        if (!updated) return Promise.resolve();
+        cache.set(account, chat, updated);
+        const bounded = cache.get(account, chat) || updated;
+        const prevWrite = writeChains.get(key);
+        if (!prevWrite) {
+          const write = saveCachedHistory(account, chat, bounded);
+          trackWrite(key, write);
+          return Promise.resolve(write).catch(() => {});
+        }
+        const job = prevWrite.then(async () => {
+          if (!isCurrent(key, g, c)) return;
+          await saveCachedHistory(account, chat, bounded);
+        }).catch(() => {}).finally(() => {
+          if (writeChains.get(key) === job) writeChains.delete(key);
+        });
+        writeChains.set(key, job);
+        return job;
       }
     }
+    const prevRead = hydratingReads.get(key);
+    const prevWrite = writeChains.get(key);
+    pendingProjections.set(key, (pendingProjections.get(key) || 0) + 1);
+    let projectedDone = false;
+    function finishProjection() {
+      if (projectedDone) return;
+      projectedDone = true;
+      if (!isCurrent(key, g, c)) return;
+      const next = (pendingProjections.get(key) || 0) - 1;
+      if (next > 0) pendingProjections.set(key, next);
+      else pendingProjections.delete(key);
+    }
+    const job = (async () => {
+      if (prevWrite) await prevWrite;
+      if (prevRead) await prevRead;
+      if (!isCurrent(key, g, c)) return;
+      let updated = scrubStaleMediaPath(
+        cache.get(account, chat),
+        id,
+        stalePath,
+      );
+      if (!updated && !cache.get(account, chat)) {
+        const stored = await loadCachedHistory(account, chat);
+        if (!isCurrent(key, g, c)) return;
+        updated = scrubStaleMediaPath(stored, id, stalePath);
+      }
+      if (updated) {
+        cache.set(account, chat, updated);
+        const bounded = cache.get(account, chat) || updated;
+        finishProjection();
+        await saveCachedHistory(account, chat, bounded);
+        return;
+      }
+      finishProjection();
+    })().catch(() => {}).finally(() => {
+      finishProjection();
+      if (writeChains.get(key) === job) writeChains.delete(key);
+    });
+    writeChains.set(key, job);
+    return job;
   }
 
   function clear() {

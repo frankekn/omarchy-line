@@ -3280,6 +3280,9 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
 
   const listeners = new Map<string, Array<(ev: unknown) => void>>();
   let networkCalls = 0;
+  let sessionCalls = 0;
+  let sessionMode: "ok" | "signedOut" | "401" | "error" = "ok";
+  let sessionGate: Promise<void> | null = null;
   let nextStatus = 200;
   let nextContentType = "image/jpeg";
   let nextCacheControl = "private, max-age=604800, immutable";
@@ -3298,10 +3301,24 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
       listeners.set(type, list);
     },
   };
-  const fetchStub = async (req: Request) => {
+  const fetchStub = async (req: Request | string) => {
+    const url = typeof req === "string" ? req : req.url;
+    if (new URL(url).pathname === "/api/session") {
+      sessionCalls++;
+      if (sessionGate) await sessionGate;
+      if (sessionMode === "error") throw new TypeError("offline");
+      if (sessionMode === "401") return new Response(null, { status: 401 });
+      return new Response(
+        JSON.stringify({ signedIn: sessionMode === "ok" }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    }
     networkCalls++;
     if (pendingFetchGate) await pendingFetchGate;
-    const body = new TextEncoder().encode(`img:${req.url}:${networkCalls}`);
+    const body = new TextEncoder().encode(`img:${url}:${networkCalls}`);
     return new Response(body, {
       status: nextStatus,
       headers: {
@@ -3316,11 +3333,14 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
 
   const dispatchFetch = async (
     url: string,
+    mode?: string,
   ): Promise<{ intercepted: boolean; response: Response | null }> => {
     let responsePromise: Promise<Response> | null = null;
     const waits: Promise<unknown>[] = [];
+    const req = new Request(url, { method: "GET" });
+    if (mode) Object.defineProperty(req, "mode", { value: mode });
     const ev = {
-      request: new Request(url, { method: "GET" }),
+      request: req,
       respondWith(p: Promise<Response>) {
         responsePromise = p;
       },
@@ -3336,14 +3356,25 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
   };
 
   const origin = "https://box.tail.ts.net";
-  // Cache-first for thumb=1, profile-prefixed thumb=1, and /media/avatars/.
+  // Navigate requests to /api/file bypass cacheFirstMedia directly.
+  assertEquals(
+    (await dispatchFetch(
+      `${origin}/api/file?path=%2Ftmp%2Fmedia%2F1-preview&thumb=1`,
+      "navigate",
+    )).intercepted,
+    false,
+  );
+
+  // Cache-first for thumb=1, profile-prefixed thumb=1, and /media/avatars/ (session-verified).
   const thumbUrl = `${origin}/api/file?path=%2Ftmp%2Fmedia%2F1-preview&thumb=1`;
   const r1 = await dispatchFetch(thumbUrl);
   assertEquals(r1.intercepted, true);
   assertEquals(networkCalls, 1);
+  assertEquals(sessionCalls, 0);
   const r2 = await dispatchFetch(thumbUrl);
   assertEquals(r2.intercepted, true);
-  assertEquals(networkCalls, 1, "cache hit skips network");
+  assertEquals(networkCalls, 1, "cache hit skips /api/file network");
+  assertEquals(sessionCalls, 1, "cache hit validates /api/session");
   assertEquals(await r2.response!.text(), await r1.response!.text());
   const r3 = await dispatchFetch(thumbUrl);
   assertEquals(r3.intercepted, true);
@@ -3354,11 +3385,50 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
   );
   assertEquals(await r3.response!.text(), `img:${thumbUrl}:1`);
 
+  // Concurrent cached image hits coalesce onto a single in-flight /api/session check.
+  const callsBeforeBurst = sessionCalls;
+  let releaseSession!: () => void;
+  sessionGate = new Promise<void>((r) => releaseSession = r);
+  const burst = Promise.all([
+    dispatchFetch(thumbUrl),
+    dispatchFetch(thumbUrl),
+  ]);
+  await Promise.resolve();
+  await Promise.resolve();
+  releaseSession();
+  sessionGate = null;
+  const burstRes = await burst;
+  assertEquals(burstRes.every((r) => r.response?.status === 200), true);
+  assertEquals(networkCalls, 1);
+  assertEquals(sessionCalls - callsBeforeBurst, 1);
+
+  // Revoked session (signedIn: false or 401 on /api/session) purges cache and falls through to server 401.
+  sessionMode = "signedOut";
+  nextStatus = 401;
+  const revokedRes = await dispatchFetch(thumbUrl);
+  assertEquals(revokedRes.response?.status, 401);
+  assertEquals(store.has("enil-media-v1"), false);
+  assertEquals(networkCalls, 2);
+
+  // Re-populate cache, then test /api/session offline error fails closed without serving cached media.
+  sessionMode = "ok";
+  nextStatus = 200;
+  await dispatchFetch(thumbUrl);
+  assertEquals(store.get("enil-media-v1")?.size, 1);
+  sessionMode = "error";
+  nextStatus = 503;
+  const errRes = await dispatchFetch(thumbUrl);
+  assertEquals(errRes.response?.status, 503);
+  assertEquals(networkCalls, 4);
+  sessionMode = "ok";
+  nextStatus = 200;
+  const callsBeforeProfile = networkCalls;
+
   const profileThumbUrl =
     `${origin}/p/work/api/file?path=%2Ftmp%2Fmedia%2F2-preview&thumb=1`;
   const rp = await dispatchFetch(profileThumbUrl);
   assertEquals(rp.intercepted, true);
-  assertEquals(networkCalls, 2);
+  assertEquals(networkCalls, callsBeforeProfile + 1);
 
   const avatarUrl =
     `${origin}/api/file?path=%2Ftmp%2Fmedia%2Favatars%2Fabc.jpg`;
@@ -3366,7 +3436,7 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
   const ra2 = await dispatchFetch(avatarUrl);
   assertEquals(ra1.intercepted, true);
   assertEquals(ra2.intercepted, true);
-  assertEquals(networkCalls, 3);
+  assertEquals(networkCalls, callsBeforeProfile + 2);
 
   // Never intercepts download=1, qr-*.png, or full non-thumb images.
   assertEquals(

@@ -5578,10 +5578,48 @@ Deno.test("makeHistoryStore serializes cold reads, causal applyEvent ordering, r
     "img-edited",
   );
 
-  // 3. clearMediaPath clears stale cached mediaPath in memory.
-  store.clearMediaPath("uA", "c-bg", "bg2", "/tmp/old-preview");
+  // 3. clearMediaPath clears stale cached mediaPath in memory AND persists to IDB (warm + cold paths).
+  await store.clearMediaPath("uA", "c-bg", "bg2", "/tmp/old-preview");
   assertEquals(
     (store.getSync("uA", "c-bg")?.[1] as { mediaPath?: string })?.mediaPath,
+    "",
+  );
+  assertEquals(
+    savedLog.at(-1)?.rows[1]?.mediaPath,
+    "",
+  );
+  // Cold IDB-only chat history (not yet in memory cache) also loads, scrubs, and persists.
+  let coldSaved: Array<Record<string, unknown>> = [];
+  const coldMediaStore = makeHistoryStore({
+    loadCachedHistory: () =>
+      Promise.resolve([
+        {
+          id: "m-cold-img",
+          from: "peer",
+          time: 1,
+          mediaPath: "/tmp/swept-preview",
+        },
+      ]),
+    saveCachedHistory: (
+      _acct: string,
+      _chat: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      coldSaved = rows.map((r) => ({ ...r }));
+      return Promise.resolve();
+    },
+  });
+  await coldMediaStore.clearMediaPath(
+    "uA",
+    "c-cold-media",
+    "m-cold-img",
+    "/tmp/swept-preview",
+  );
+  assertEquals(coldSaved[0]?.mediaPath, "");
+  assertEquals(
+    (coldMediaStore.getSync("uA", "c-cold-media")?.[0] as {
+      mediaPath?: string;
+    })?.mediaPath,
     "",
   );
 
@@ -5866,6 +5904,189 @@ Deno.test("applyState clears A hydrated cache when B starting frame arrives and 
   );
   releaseRetry();
   await flush();
+
+  // Boot change / event gap while hydrated defers clearHistoryCache() until settled "ok" arrives.
+  const bModel = createModel();
+  let clearHistoryCalls = 0;
+  let releaseBgLive!: (rows: Array<Record<string, unknown>>) => void;
+  const bCtx = {
+    model: bModel,
+    command: (cmd: string) => {
+      if (cmd === "history") {
+        return new Promise((resolve) => releaseBgLive = resolve);
+      }
+      return Promise.resolve([]);
+    },
+    loadCachedSnapshot: () =>
+      Promise.resolve({
+        account: "u-A",
+        me: { mid: "u-A", displayName: "A" },
+        chats: [
+          { mid: "c-bg", name: "BG" },
+          { mid: "c-other", name: "Other" },
+        ],
+        chatList: null,
+      }),
+    saveCachedSnapshot: () => Promise.resolve(),
+    loadCachedHistory: (_acct: string, c: string) =>
+      Promise.resolve(
+        c === "c-bg"
+          ? [{ id: "m-bg-old", from: "peer", time: 1, text: "old-bg" }]
+          : c === "c-other"
+          ? [{ id: "m-other", from: "peer", time: 2, text: "other" }]
+          : null,
+      ),
+    saveCachedHistory: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    hydrateFromCache: () => bState.hydrateFromCache(),
+    openChat: (c: string) => bChat.openChat(c),
+    closeChat: () => bChat.closeChat(),
+    loadHistory: (c: string, mr: boolean) => bChat.loadHistory(c, mr),
+    clearHistoryCache: () => {
+      clearHistoryCalls++;
+      bChat.clearHistoryCache();
+    },
+    cacheHistoryEvent: (c: string, ev: object) =>
+      bChat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, r: object[]) => bState.reconcilePending(c, r),
+    pendingFor: () => [],
+    writePending: () => {},
+    applyEvent: (ev: object, r: boolean) => bState.applyEvent(ev, r),
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    messageSound: () => {},
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    reportFocus: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    renderMessages: () => {},
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    displayError: (e: Error) => {
+      throw e;
+    },
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    renderTitle: () => {},
+    start: () => {},
+    flushSendQueue: () => {},
+  };
+  const bState = createStateController(bCtx);
+  const bChat = createChatController(bCtx);
+  await bState.hydrateFromCache();
+  bChat.openChat("c-bg");
+  await flush();
+  assertEquals(
+    (bModel.messages as Array<{ id?: string }>)[0]?.id,
+    "m-bg-old",
+  );
+  bChat.openChat("c-other");
+  await flush();
+
+  // Establish initial boot "b-old" during hydration, then restart into "b-new" while still "starting".
+  bModel.connected = true;
+  bState.onFrame({
+    web: "state",
+    state: { bootId: "b-old", login: { status: "starting" }, chats: [] },
+  });
+  bState.onFrame({
+    web: "state",
+    state: { bootId: "b-new", login: { status: "starting" }, chats: [] },
+  });
+  bState.onFrame({
+    web: "events",
+    events: { bootId: "b-new", events: [], seq: 5 },
+  });
+  assertEquals(clearHistoryCalls, 0);
+
+  // Settled "ok" on the same "b-new" boot clears background chat memory cache before opening c-bg.
+  bState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-new",
+      login: { status: "ok" },
+      me: { mid: "u-A", displayName: "A" },
+      chats: [
+        { mid: "c-bg", name: "BG" },
+        { mid: "c-other", name: "Other" },
+      ],
+    },
+  });
+  assertEquals(clearHistoryCalls, 1);
+  // Prevent loadCachedHistory from seeding IDB asynchronously before verifying synchronous memory cache is empty.
+  bCtx.loadCachedHistory = () => Promise.resolve(null);
+  bChat.openChat("c-bg");
+  assertEquals(bModel.messages, []);
+  releaseBgLive([{ id: "m-bg-fresh", from: "peer", time: 9, text: "fresh" }]);
+  await flush();
+  assertEquals(
+    (bModel.messages as Array<{ id?: string }>)[0]?.id,
+    "m-bg-fresh",
+  );
+
+  // Also test event gap (same bootId, jumped seq) during hydration triggers clearHistoryCache on "ok".
+  bCtx.loadCachedHistory = (_acct: string, c: string) =>
+    Promise.resolve(
+      c === "c-bg"
+        ? [{ id: "m-bg-old2", from: "peer", time: 1, text: "old2" }]
+        : null,
+    );
+  const gapModel = createModel();
+  let gapClears = 0;
+  gapModel.boot = "b-gap";
+  gapModel.seq = 1;
+  gapModel.eventsSeen = true;
+  const gapCtx = {
+    ...bCtx,
+    model: gapModel,
+    clearHistoryCache: () => {
+      gapClears++;
+      gapChat.clearHistoryCache();
+    },
+    hydrateFromCache: () => gapState.hydrateFromCache(),
+    openChat: (c: string) => gapChat.openChat(c),
+    closeChat: () => gapChat.closeChat(),
+    loadHistory: (c: string, mr: boolean) => gapChat.loadHistory(c, mr),
+    cacheHistoryEvent: (c: string, ev: object) =>
+      gapChat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, r: object[]) =>
+      gapState.reconcilePending(c, r),
+    applyEvent: (ev: object, r: boolean) => gapState.applyEvent(ev, r),
+  };
+  const gapState = createStateController(gapCtx);
+  const gapChat = createChatController(gapCtx);
+  await gapState.hydrateFromCache();
+  gapModel.connected = true;
+  gapState.onFrame({
+    web: "events",
+    events: {
+      bootId: "b-gap",
+      events: [{ seq: 10, kind: "read", chat: "c-other" }],
+      seq: 10,
+    },
+  });
+  assertEquals(gapClears, 0);
+  gapState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-gap",
+      login: { status: "ok" },
+      me: { mid: "u-A", displayName: "A" },
+      chats: [{ mid: "c-bg", name: "BG" }],
+    },
+  });
+  assertEquals(gapClears, 1);
 });
 
 Deno.test("connection waitConnected(0) waits beyond 10s until reconnect or stop", async () => {

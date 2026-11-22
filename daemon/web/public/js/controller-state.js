@@ -12,6 +12,7 @@ import {
 export function createStateController(ctx) {
   const model = ctx.model;
   let hydrateEpoch = 0;
+  let resyncAfterHydration = false;
   function handOffLocalPreview(requestId, message) {
     const reqId = String(requestId || "");
     const url = model.localPreviews.get(reqId);
@@ -56,6 +57,7 @@ export function createStateController(ctx) {
     model.chatList = cached.chatList || null;
     model.account = cachedAccount;
     model.hydrated = true;
+    resyncAfterHydration = false;
     ctx.renderLogin({ login: { status: "ok" } });
     ctx.renderAccount(cached.me, model.account);
     ctx.renderChats();
@@ -77,6 +79,7 @@ export function createStateController(ctx) {
       model.hydrated = false;
     }
     const boot = String(state.bootId || ""), changedBoot = changeBoot(boot);
+    if (model.hydrated && changedBoot) resyncAfterHydration = true;
     const keepHydrated = model.hydrated &&
       state.login?.status === "starting" &&
       (!account || account === previousAccount);
@@ -136,11 +139,13 @@ export function createStateController(ctx) {
     if (Array.isArray(state.events)) {
       consumeEvents({ bootId: boot, events: state.events });
     }
+    const clearCached = changedBoot || (becameReady && resyncAfterHydration);
+    if (loggedIn || loggedOut || accountSwitch) resyncAfterHydration = false;
     if (
       !model.hydrated &&
-      (changedBoot || (becameReady && model.active && model.connected))
+      (clearCached || (becameReady && model.active && model.connected))
     ) {
-      if (changedBoot) ctx.clearHistoryCache();
+      if (clearCached) ctx.clearHistoryCache();
       if (model.active && model.connected) {
         ctx.loadHistory(model.active, ctx.isViewingChat());
       }
@@ -171,10 +176,14 @@ export function createStateController(ctx) {
       : [];
     const gap = model.eventsSeen && model.seq > 0 && events.length > 0 &&
       events[0].seq > model.seq + 1;
-    if (!model.hydrated && (changed || gap)) {
-      ctx.clearHistoryCache();
-      if (model.active && model.connected) {
-        ctx.loadHistory(model.active, ctx.isViewingChat());
+    if (changed || gap) {
+      if (model.hydrated) {
+        resyncAfterHydration = true;
+      } else {
+        ctx.clearHistoryCache();
+        if (model.active && model.connected) {
+          ctx.loadHistory(model.active, ctx.isViewingChat());
+        }
       }
     }
     for (const event of events) consumeEvent(event, boot);
@@ -208,10 +217,14 @@ export function createStateController(ctx) {
       boot,
     );
     Object.assign(model, result.watermark);
-    if (!model.hydrated && result.changed) {
-      ctx.clearHistoryCache();
-      if (model.active && model.connected) {
-        ctx.loadHistory(model.active, ctx.isViewingChat());
+    if (result.changed) {
+      if (model.hydrated) {
+        resyncAfterHydration = true;
+      } else {
+        ctx.clearHistoryCache();
+        if (model.active && model.connected) {
+          ctx.loadHistory(model.active, ctx.isViewingChat());
+        }
       }
     }
     if (!result.accepted) return;
