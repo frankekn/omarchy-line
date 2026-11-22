@@ -68,7 +68,9 @@ export function originAllowed(req: Request): boolean {
     if (from.origin !== target.origin || from.href !== `${from.origin}/`) {
       return false;
     }
-    if (host === null) return target.host !== "";
+    // HTTP/2: :authority already became req.url, and handle() bound it to
+    // the allowed host (421) before calling us.
+    if (host === null) return true;
     const header = new URL(`${target.protocol}//${host}`);
     return header.host === target.host && !header.username &&
       !header.password && header.pathname === "/" && !header.search &&
