@@ -59,18 +59,30 @@ function isCacheableMediaUrl(url) {
     rawPath.startsWith("media/avatars/");
 }
 
+const SESSION_OK_TTL_MS = 30000;
 let mediaCacheGeneration = 0;
 let sessionCheck = null;
 let sessionCheckGen = -1;
+let sessionVerifiedUntil = 0;
+let sessionVerifiedGen = -1;
 
 function purgeMediaCache() {
   mediaCacheGeneration++;
   sessionCheck = null;
   sessionCheckGen = -1;
+  sessionVerifiedUntil = 0;
+  sessionVerifiedGen = -1;
   return caches.delete(MEDIA_CACHE_NAME).catch(() => {});
 }
 
 function verifyMediaSession(gen) {
+  if (
+    gen === mediaCacheGeneration &&
+    sessionVerifiedGen === gen &&
+    Date.now() < sessionVerifiedUntil
+  ) {
+    return Promise.resolve("ok");
+  }
   if (sessionCheck && sessionCheckGen === gen) return sessionCheck;
   const sessionUrl = new URL("/api/session", self.location.origin).href;
   sessionCheckGen = gen;
@@ -80,11 +92,29 @@ function verifyMediaSession(gen) {
         credentials: "same-origin",
         cache: "no-store",
       });
-      if (res.status === 401) return "unauth";
+      if (res.status === 401) {
+        if (sessionVerifiedGen === gen) {
+          sessionVerifiedUntil = 0;
+          sessionVerifiedGen = -1;
+        }
+        return "unauth";
+      }
       if (!res.ok) return "error";
       const data = await res.json().catch(() => null);
-      if (data?.signedIn === true) return "ok";
-      if (data?.signedIn === false) return "unauth";
+      if (data?.signedIn === true) {
+        if (gen === mediaCacheGeneration) {
+          sessionVerifiedUntil = Date.now() + SESSION_OK_TTL_MS;
+          sessionVerifiedGen = gen;
+        }
+        return "ok";
+      }
+      if (data?.signedIn === false) {
+        if (sessionVerifiedGen === gen) {
+          sessionVerifiedUntil = 0;
+          sessionVerifiedGen = -1;
+        }
+        return "unauth";
+      }
       return "error";
     } catch {
       return "error";

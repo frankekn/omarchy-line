@@ -3365,61 +3365,105 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
     false,
   );
 
-  // Cache-first for thumb=1, profile-prefixed thumb=1, and /media/avatars/ (session-verified).
   const thumbUrl = `${origin}/api/file?path=%2Ftmp%2Fmedia%2F1-preview&thumb=1`;
-  const r1 = await dispatchFetch(thumbUrl);
-  assertEquals(r1.intercepted, true);
-  assertEquals(networkCalls, 1);
-  assertEquals(sessionCalls, 0);
-  const r2 = await dispatchFetch(thumbUrl);
-  assertEquals(r2.intercepted, true);
-  assertEquals(networkCalls, 1, "cache hit skips /api/file network");
-  assertEquals(sessionCalls, 1, "cache hit validates /api/session");
-  assertEquals(await r2.response!.text(), await r1.response!.text());
-  const r3 = await dispatchFetch(thumbUrl);
-  assertEquals(r3.intercepted, true);
-  assertEquals(
-    networkCalls,
-    1,
-    "LRU refresh keeps entry cached after consuming previous hit body",
-  );
-  assertEquals(await r3.response!.text(), `img:${thumbUrl}:1`);
+  const dispatchMessage = async (data: unknown) => {
+    const waits: Promise<unknown>[] = [];
+    for (const fn of listeners.get("message") ?? []) {
+      fn({ data, waitUntil: (p: Promise<unknown>) => waits.push(p) });
+    }
+    await Promise.allSettled(waits);
+  };
+  const origNow = Date.now;
+  let fakeNow = 1_000_000;
+  Date.now = () => fakeNow;
+  try {
+    // Cache-first for thumb=1, profile-prefixed thumb=1, and /media/avatars/ (session-verified).
+    const r1 = await dispatchFetch(thumbUrl);
+    assertEquals(r1.intercepted, true);
+    assertEquals(networkCalls, 1);
+    assertEquals(sessionCalls, 0);
+    const r2 = await dispatchFetch(thumbUrl);
+    assertEquals(r2.intercepted, true);
+    assertEquals(networkCalls, 1, "cache hit skips /api/file network");
+    assertEquals(sessionCalls, 1, "cache hit validates /api/session");
+    assertEquals(await r2.response!.text(), await r1.response!.text());
+    const r3 = await dispatchFetch(thumbUrl);
+    assertEquals(r3.intercepted, true);
+    assertEquals(
+      networkCalls,
+      1,
+      "LRU refresh keeps entry cached after consuming previous hit body",
+    );
+    assertEquals(
+      sessionCalls,
+      1,
+      "cache hit within 30s TTL reuses verified /api/session",
+    );
+    assertEquals(await r3.response!.text(), `img:${thumbUrl}:1`);
 
-  // Concurrent cached image hits coalesce onto a single in-flight /api/session check.
-  const callsBeforeBurst = sessionCalls;
-  let releaseSession!: () => void;
-  sessionGate = new Promise<void>((r) => releaseSession = r);
-  const burst = Promise.all([
-    dispatchFetch(thumbUrl),
-    dispatchFetch(thumbUrl),
-  ]);
-  await Promise.resolve();
-  await Promise.resolve();
-  releaseSession();
-  sessionGate = null;
-  const burstRes = await burst;
-  assertEquals(burstRes.every((r) => r.response?.status === 200), true);
-  assertEquals(networkCalls, 1);
-  assertEquals(sessionCalls - callsBeforeBurst, 1);
+    // Post-30s TTL expiry triggers one coalesced /api/session check for concurrent hits.
+    fakeNow += 31_000;
+    const callsBeforeBurst = sessionCalls;
+    let releaseSession!: () => void;
+    sessionGate = new Promise<void>((r) => releaseSession = r);
+    const burst = Promise.all([
+      dispatchFetch(thumbUrl),
+      dispatchFetch(thumbUrl),
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseSession();
+    sessionGate = null;
+    const burstRes = await burst;
+    assertEquals(burstRes.every((r) => r.response?.status === 200), true);
+    assertEquals(networkCalls, 1);
+    assertEquals(sessionCalls - callsBeforeBurst, 1);
+    await dispatchFetch(thumbUrl);
+    assertEquals(
+      sessionCalls - callsBeforeBurst,
+      1,
+      "subsequent hit reuses refreshed 30s TTL",
+    );
 
-  // Revoked session (signedIn: false or 401 on /api/session) purges cache and falls through to server 401.
-  sessionMode = "signedOut";
-  nextStatus = 401;
-  const revokedRes = await dispatchFetch(thumbUrl);
-  assertEquals(revokedRes.response?.status, 401);
-  assertEquals(store.has("enil-media-v1"), false);
-  assertEquals(networkCalls, 2);
+    // Revoked session after TTL expiry purges cache and falls through to server 401; never caches unauth.
+    fakeNow += 31_000;
+    sessionMode = "signedOut";
+    nextStatus = 401;
+    const revokedRes = await dispatchFetch(thumbUrl);
+    assertEquals(revokedRes.response?.status, 401);
+    assertEquals(store.has("enil-media-v1"), false);
+    assertEquals(networkCalls, 2);
 
-  // Re-populate cache, then test /api/session offline error fails closed without serving cached media.
-  sessionMode = "ok";
-  nextStatus = 200;
-  await dispatchFetch(thumbUrl);
-  assertEquals(store.get("enil-media-v1")?.size, 1);
-  sessionMode = "error";
-  nextStatus = 503;
-  const errRes = await dispatchFetch(thumbUrl);
-  assertEquals(errRes.response?.status, 503);
-  assertEquals(networkCalls, 4);
+    // Re-populate cache, then test /api/session offline error fails closed without caching error.
+    sessionMode = "ok";
+    nextStatus = 200;
+    await dispatchFetch(thumbUrl);
+    assertEquals(store.get("enil-media-v1")?.size, 1);
+    sessionMode = "error";
+    nextStatus = 503;
+    const errRes = await dispatchFetch(thumbUrl);
+    assertEquals(errRes.response?.status, 503);
+    assertEquals(networkCalls, 4);
+
+    // Warm 30s TTL is invalidated immediately by clear-media-cache message.
+    sessionMode = "ok";
+    nextStatus = 200;
+    const warmed = await dispatchFetch(thumbUrl);
+    assertEquals(warmed.response?.status, 200);
+    const callsBeforeClear = sessionCalls;
+    await dispatchMessage({ type: "clear-media-cache" });
+    assertEquals(store.has("enil-media-v1"), false);
+    await dispatchFetch(thumbUrl);
+    const afterClearHit = await dispatchFetch(thumbUrl);
+    assertEquals(afterClearHit.response?.status, 200);
+    assertEquals(
+      sessionCalls - callsBeforeClear,
+      1,
+      "clear-media-cache resets 30s session TTL immediately",
+    );
+  } finally {
+    Date.now = origNow;
+  }
   sessionMode = "ok";
   nextStatus = 200;
   const callsBeforeProfile = networkCalls;
@@ -3493,14 +3537,7 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
   // clear-media-cache message purges enil-media-v1.
   await dispatchFetch(thumbUrl);
   assertEquals(store.get("enil-media-v1")?.size, 1);
-  const msgWaits: Promise<unknown>[] = [];
-  for (const fn of listeners.get("message") ?? []) {
-    fn({
-      data: { type: "clear-media-cache" },
-      waitUntil: (p: Promise<unknown>) => msgWaits.push(p),
-    });
-  }
-  await Promise.allSettled(msgWaits);
+  await dispatchMessage({ type: "clear-media-cache" });
   assertEquals(store.has("enil-media-v1"), false);
 
   // In-flight fetch started before clear-media-cache must not repopulate cache.
@@ -3508,14 +3545,7 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
   pendingFetchGate = new Promise<void>((r) => releaseSlowFetch = r);
   const slowFetch = dispatchFetch(thumbUrl);
   await Promise.resolve();
-  const clearWaits: Promise<unknown>[] = [];
-  for (const fn of listeners.get("message") ?? []) {
-    fn({
-      data: { type: "clear-media-cache" },
-      waitUntil: (p: Promise<unknown>) => clearWaits.push(p),
-    });
-  }
-  await Promise.allSettled(clearWaits);
+  await dispatchMessage({ type: "clear-media-cache" });
   pendingFetchGate = null;
   releaseSlowFetch();
   await slowFetch;

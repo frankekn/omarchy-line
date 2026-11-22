@@ -92,35 +92,41 @@ export function makeHistoryStore({
     return job;
   }
 
-  /**
-   * @param {string} account
-   * @param {string} chat
-   * @param {object} event
-   * @param {((rows: Array<Record<string, unknown>>) => void) | null} [onUpdated]
-   */
-  function applyEvent(account, chat, event, onUpdated = null) {
-    if (!account || !chat || !event) return Promise.resolve();
+  function enqueueWrite(account, chat, key, g, c, rows) {
+    const prevWrite = writeChains.get(key);
+    if (!prevWrite) {
+      const write = saveCachedHistory(account, chat, rows);
+      trackWrite(key, write);
+      return Promise.resolve(write).catch(() => {});
+    }
+    const job = prevWrite.then(async () => {
+      if (!isCurrent(key, g, c)) return;
+      await saveCachedHistory(account, chat, rows);
+    }).catch(() => {}).finally(() => {
+      if (writeChains.get(key) === job) writeChains.delete(key);
+    });
+    writeChains.set(key, job);
+    return job;
+  }
+
+  function applyCachedTransform(account, chat, source, transform) {
+    if (!Array.isArray(source) || !source.length) return null;
+    const next = transform(source);
+    if (!Array.isArray(next) || !next.length) return null;
+    cache.set(account, chat, next);
+    return cache.get(account, chat) || next;
+  }
+
+  function mutate(account, chat, transform, onUpdated = null) {
     const key = keyFor(account, chat);
-    const rc = readerCountFor(account, chat);
     const g = globalEpoch;
     const c = chatEpoch(key);
     if (!hydratingReads.has(key) && !(pendingProjections.get(key) > 0)) {
-      const updated = cache.apply(account, chat, event, rc);
-      if (updated?.length) {
-        const prevWrite = writeChains.get(key);
-        if (!prevWrite) {
-          const write = saveCachedHistory(account, chat, updated);
-          trackWrite(key, write);
-          return Promise.resolve(write).catch(() => {});
-        }
-        const job = prevWrite.then(async () => {
-          if (!isCurrent(key, g, c)) return;
-          await saveCachedHistory(account, chat, updated);
-        }).catch(() => {}).finally(() => {
-          if (writeChains.get(key) === job) writeChains.delete(key);
-        });
-        writeChains.set(key, job);
-        return job;
+      const current = cache.get(account, chat);
+      if (current) {
+        const bounded = applyCachedTransform(account, chat, current, transform);
+        if (!bounded) return Promise.resolve();
+        return enqueueWrite(account, chat, key, g, c, bounded);
       }
     }
     const prevRead = hydratingReads.get(key);
@@ -139,30 +145,45 @@ export function makeHistoryStore({
       if (prevWrite) await prevWrite;
       if (prevRead) await prevRead;
       if (!isCurrent(key, g, c)) return;
-      const currentRc = readerCountFor(account, chat);
-      let updated = cache.apply(account, chat, event, currentRc);
-      if (!updated) {
+      const cached = cache.get(account, chat);
+      let source = cached;
+      if (!cached) {
         const stored = await loadCachedHistory(account, chat);
-        if (!isCurrent(key, g, c) || !Array.isArray(stored) || !stored.length) {
+        if (!isCurrent(key, g, c)) {
+          finishProjection();
           return;
         }
-        const projected = projectEvent(stored, event, account, currentRc)
-          .filter((m) => m && !m.pending);
-        if (!projected.length) return;
-        cache.set(account, chat, projected);
-        updated = cache.get(account, chat) || projected;
+        source = stored;
       }
+      const bounded = applyCachedTransform(account, chat, source, transform);
       finishProjection();
-      if (updated?.length) {
-        onUpdated?.(updated.slice());
-        await saveCachedHistory(account, chat, updated);
-      }
+      if (!bounded) return;
+      onUpdated?.(bounded.slice());
+      await saveCachedHistory(account, chat, bounded);
     })().catch(() => {}).finally(() => {
       finishProjection();
       if (writeChains.get(key) === job) writeChains.delete(key);
     });
     writeChains.set(key, job);
     return job;
+  }
+
+  /**
+   * @param {string} account
+   * @param {string} chat
+   * @param {object} event
+   * @param {((rows: Array<Record<string, unknown>>) => void) | null} [onUpdated]
+   */
+  function applyEvent(account, chat, event, onUpdated = null) {
+    if (!account || !chat || !event) return Promise.resolve();
+    return mutate(
+      account,
+      chat,
+      (rows) =>
+        projectEvent(rows, event, account, readerCountFor(account, chat))
+          .filter((m) => m && !m.pending),
+      onUpdated,
+    );
   }
 
   function replace(account, chat, messages) {
@@ -173,22 +194,14 @@ export function makeHistoryStore({
     pendingProjections.delete(key);
     cache.set(account, chat, messages);
     const confirmed = messages.filter((m) => m && !m.pending);
-    const g = globalEpoch;
-    const c = chatEpoch(key);
-    const prevWrite = writeChains.get(key);
-    if (!prevWrite) {
-      const write = saveCachedHistory(account, chat, confirmed);
-      trackWrite(key, write);
-      return Promise.resolve(write).catch(() => {});
-    }
-    const job = prevWrite.then(async () => {
-      if (!isCurrent(key, g, c)) return;
-      await saveCachedHistory(account, chat, confirmed);
-    }).catch(() => {}).finally(() => {
-      if (writeChains.get(key) === job) writeChains.delete(key);
-    });
-    writeChains.set(key, job);
-    return job;
+    return enqueueWrite(
+      account,
+      chat,
+      key,
+      globalEpoch,
+      chatEpoch(key),
+      confirmed,
+    );
   }
 
   function scrubStaleMediaPath(rows, id, stalePath) {
@@ -209,72 +222,11 @@ export function makeHistoryStore({
 
   function clearMediaPath(account, chat, id, stalePath) {
     if (!account || !chat || !id || !stalePath) return Promise.resolve();
-    const key = keyFor(account, chat);
-    const g = globalEpoch;
-    const c = chatEpoch(key);
-    if (!hydratingReads.has(key) && !(pendingProjections.get(key) > 0)) {
-      const current = cache.get(account, chat);
-      if (current) {
-        const updated = scrubStaleMediaPath(current, id, stalePath);
-        if (!updated) return Promise.resolve();
-        cache.set(account, chat, updated);
-        const bounded = cache.get(account, chat) || updated;
-        const prevWrite = writeChains.get(key);
-        if (!prevWrite) {
-          const write = saveCachedHistory(account, chat, bounded);
-          trackWrite(key, write);
-          return Promise.resolve(write).catch(() => {});
-        }
-        const job = prevWrite.then(async () => {
-          if (!isCurrent(key, g, c)) return;
-          await saveCachedHistory(account, chat, bounded);
-        }).catch(() => {}).finally(() => {
-          if (writeChains.get(key) === job) writeChains.delete(key);
-        });
-        writeChains.set(key, job);
-        return job;
-      }
-    }
-    const prevRead = hydratingReads.get(key);
-    const prevWrite = writeChains.get(key);
-    pendingProjections.set(key, (pendingProjections.get(key) || 0) + 1);
-    let projectedDone = false;
-    function finishProjection() {
-      if (projectedDone) return;
-      projectedDone = true;
-      if (!isCurrent(key, g, c)) return;
-      const next = (pendingProjections.get(key) || 0) - 1;
-      if (next > 0) pendingProjections.set(key, next);
-      else pendingProjections.delete(key);
-    }
-    const job = (async () => {
-      if (prevWrite) await prevWrite;
-      if (prevRead) await prevRead;
-      if (!isCurrent(key, g, c)) return;
-      let updated = scrubStaleMediaPath(
-        cache.get(account, chat),
-        id,
-        stalePath,
-      );
-      if (!updated && !cache.get(account, chat)) {
-        const stored = await loadCachedHistory(account, chat);
-        if (!isCurrent(key, g, c)) return;
-        updated = scrubStaleMediaPath(stored, id, stalePath);
-      }
-      if (updated) {
-        cache.set(account, chat, updated);
-        const bounded = cache.get(account, chat) || updated;
-        finishProjection();
-        await saveCachedHistory(account, chat, bounded);
-        return;
-      }
-      finishProjection();
-    })().catch(() => {}).finally(() => {
-      finishProjection();
-      if (writeChains.get(key) === job) writeChains.delete(key);
-    });
-    writeChains.set(key, job);
-    return job;
+    return mutate(
+      account,
+      chat,
+      (rows) => scrubStaleMediaPath(rows, id, stalePath),
+    );
   }
 
   function clear() {
