@@ -264,6 +264,9 @@ export function createLoginView(ctx) {
     $("signin-screen").hidden = true;
     $("app").hidden = false;
     ctx.renderTitle();
+    // Hydrate cached chats only once /api/session or /api/signin confirms the
+    // browser session is authenticated, keeping #app hidden on unverified loads.
+    ctx.hydrateFromCache();
     ctx.start();
   }
   async function beginSession() {
@@ -290,6 +293,8 @@ export function createLoginView(ctx) {
       }
       setSessionRetryListeners(false);
       $("signin-error").hidden = true;
+      ctx.clearAllLocalCache();
+      ctx.clearMediaCache();
     } catch {
       if (model.signedIn || sessionController !== controller) return;
       networkFailed = true;
@@ -316,6 +321,8 @@ export function createLoginView(ctx) {
   }
   function sessionExpired() {
     webSessionExpired = true;
+    ctx.clearAllLocalCache();
+    ctx.clearMediaCache();
     connectionStatus("reconnecting");
   }
   $("signin-form").addEventListener("submit", async (event) => {
@@ -366,6 +373,7 @@ export function createLoginView(ctx) {
       const response = await fetch("/api/signout", init);
       if (!response.ok) throw new Error(t("genericError"));
       if (sub) await sub.unsubscribe().catch(() => {});
+      await Promise.all([ctx.clearAllLocalCache(), ctx.clearMediaCache()]);
       ctx.stop();
       location.href = "/";
     } catch (error) {

@@ -4,6 +4,7 @@ import { makeRegistry } from "./registry.js";
 import { createModel } from "./model.js";
 import { createTranslator, isEnglish } from "./i18n.js";
 import { createDraftStore } from "./drafts.js";
+import { createLocalCache } from "./local-cache.js";
 import { createConnection } from "./connection.js";
 import { createStateController } from "./controller-state.js";
 import { createChatController } from "./controller-chat.js";
@@ -75,6 +76,7 @@ provide(
     currentProfile(),
   ),
 );
+provide("local-cache", createLocalCache(currentProfile()));
 provide("view-chats", createChatsView(ctx));
 provide("view-messages", createMessagesView(ctx));
 provide("view-media", createMediaView(ctx));
@@ -105,9 +107,14 @@ provide(
     onFrame: (frame) => ctx.onFrame(frame),
     onStatus: (status) => ctx.connectionStatus(status),
     onRejected: (signal) => ctx.checkRejectedSession(signal),
-    onExpired: () => ctx.sessionExpired(),
+    onExpired: () => {
+      ctx.sessionExpired();
+      ctx.flushSendQueue();
+    },
     onReady: () => {
-      if (model.active) ctx.loadHistory(model.active, ctx.isViewingChat());
+      if (model.active && !model.hydrated) {
+        ctx.loadHistory(model.active, ctx.isViewingChat());
+      }
     },
   }),
 );

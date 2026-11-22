@@ -44,15 +44,19 @@ export function makeHistoryCache(
   }
 
   function apply(account, chat, event, readerCount = 0) {
-    if (!account || !chat || !event) return;
+    if (!account || !chat || !event) return null;
     const key = cacheKey(account, chat);
     const rows = entries.get(key);
-    if (!rows) return;
+    if (!rows) return null;
     const updated = applyEvent(rows, event, account, readerCount)
       .filter((m) => m && !m.pending)
       .slice(-maxMessages);
-    if (updated.length) entries.set(key, updated);
-    else entries.delete(key);
+    if (updated.length) {
+      entries.set(key, updated);
+      return updated.slice();
+    }
+    entries.delete(key);
+    return null;
   }
 
   function clear() {

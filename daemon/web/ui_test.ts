@@ -36,9 +36,15 @@ import { statusRows, statusTime } from "./public/js/view-status.js";
 import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
 import { createComposerController } from "./public/js/controller-composer.js";
+import {
+  createLocalCache,
+  MAX_CACHED_CHATS,
+  MAX_CACHED_MESSAGES,
+} from "./public/js/local-cache.js";
 import { fileUrl } from "./public/js/dom.js";
 import { PREVIEW_CACHE_MAX, putPreview } from "./public/js/preview-cache.js";
 import { makeHistoryCache } from "./public/js/history-cache.js";
+import { makeHistoryStore } from "./public/js/history-store.js";
 import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
 import { mediaSignatureFor } from "./public/js/view-messages.js";
 import { updateAppBadge } from "./public/js/view-switcher.js";
@@ -473,6 +479,8 @@ Deno.test("short cached history pages do not end pagination", async () => {
     },
     reconcilePending: () => {},
     renderMessages: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   };
   const chat = createChatController(ctx);
   await chat.loadHistory("c", false);
@@ -499,6 +507,8 @@ Deno.test("an empty initial history ends pagination", async () => {
     command: () => Promise.resolve([]),
     reconcilePending: () => {},
     renderMessages: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   });
   await chat.loadHistory("c", false);
   assertEquals(model.noOlder, true);
@@ -524,6 +534,8 @@ Deno.test("an older page must advance its cursor and can resume with new data", 
     },
     reconcilePending: () => {},
     renderMessages: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   });
   await chat.loadOlder();
   assertEquals(model.messages.map((row) => row.id), ["701", "700"]);
@@ -564,6 +576,8 @@ Deno.test("an overlapping older page stops until a history refresh", async () =>
     },
     reconcilePending: () => {},
     renderMessages: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   });
   await chat.loadOlder();
   assertEquals(model.noOlder, true);
@@ -595,6 +609,14 @@ Deno.test("events received during an older page update that page too", async () 
     isViewingChat: () => false,
     applyEvent: (event: object, render: boolean) =>
       state.applyEvent(event, render),
+    cacheHistoryEvent: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
   };
   const state = createStateController(ctx);
   const chat = createChatController(ctx);
@@ -650,6 +672,14 @@ Deno.test("replacement history retains older-page events without duplicate reads
     messageSound: () => {},
     applyEvent: (event: object, render: boolean) =>
       state.applyEvent(event, render),
+    cacheHistoryEvent: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
   };
   const state = createStateController(ctx), chat = createChatController(ctx);
   const older = chat.loadOlder();
@@ -717,6 +747,8 @@ Deno.test("a reopened chat ignores an older members response", async () => {
     reconcilePending: () => {},
     displayError: () => {},
     autoReadEnabled: () => true,
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   };
   const chat = createChatController(ctx);
   chat.openChat("c1");
@@ -758,6 +790,8 @@ Deno.test("previews persist across chat switches within an account and clear on 
     updateMentionPicker: () => {},
     reconcilePending: () => {},
     displayError: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   };
   const chat = createChatController(ctx);
   chat.openChat("c1");
@@ -944,6 +978,13 @@ Deno.test("background markRead failures only write a debug line", async () => {
       messageSound: () => {},
       command: () => Promise.reject(new Error("read failure")),
       renderMessages: () => {},
+      cacheHistoryEvent: () => {},
+      loadCachedHistory: () => Promise.resolve(null),
+      saveCachedHistory: () => Promise.resolve(),
+      loadCachedSnapshot: () => Promise.resolve(null),
+      saveCachedSnapshot: () => Promise.resolve(),
+      clearAccountCache: () => Promise.resolve(),
+      clearMediaCache: () => Promise.resolve(),
     };
     const state = createStateController(ctx), chat = createChatController(ctx);
     state.onFrame({
@@ -1363,6 +1404,7 @@ Deno.test("acknowledged sends stay visible until their own echo", async () => {
       displayError: () => {},
       toast: () => {},
       sendFiles: () => {},
+      cacheHistoryEvent: () => {},
       command: () => new Promise<void>((resolve) => acknowledge = resolve),
     };
     const send = createSendController(ctx), state = createStateController(ctx);
@@ -1848,6 +1890,12 @@ Deno.test("incremental events frames move the watermark forward only", () => {
     clearHistoryCache: () => cacheClears++,
     reconcilePending: () => {},
     renderMessages: () => {},
+    cacheHistoryEvent: () => {},
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
   });
   const read = (seq: number) => ({ seq, kind: "read", chat: "other" });
   // A first page gets no events, only the ring's last seq.
@@ -2403,6 +2451,11 @@ Deno.test("fileUrl appends thumb=1 only for non-download URLs and localPreviews 
     renderChats: () => {},
     messageSound: () => {},
     forgetPending: () => {},
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
   });
   state.onFrame({
     boot: "b1",
@@ -2498,6 +2551,8 @@ Deno.test("autoRead disabled skips markRead on openChat while manual markCurrent
     updateMentionPicker: () => {},
     reconcilePending: () => {},
     displayError: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   };
   const chat = createChatController(ctx);
   chat.openChat("u1");
@@ -2724,6 +2779,8 @@ Deno.test("chat controller renders cached history immediately on reopen and repl
     updateMentionPicker: () => {},
     reconcilePending: () => {},
     displayError: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
   };
   const chat = createChatController(ctx);
   chat.openChat("u1");
@@ -2813,6 +2870,13 @@ Deno.test("failed cached history preserves live messages across a short reconnec
     cacheHistoryEvent: (c: string, ev: object) => chat.cacheHistoryEvent(c, ev),
     clearHistoryCache: () => chat.clearHistoryCache(),
     applyEvent: (ev: object, render: boolean) => state.applyEvent(ev, render),
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
   };
   const state = createStateController(ctx);
   const chat = createChatController(ctx);
@@ -3611,6 +3675,9 @@ Deno.test("beginSession retry clears error on 401 and manual signin aborts in-fl
       t: (k: string) => k,
       english: true,
       renderTitle: () => {},
+      hydrateFromCache: () => {},
+      clearAllLocalCache: () => Promise.resolve(),
+      clearMediaCache: () => Promise.resolve(),
       start: () => {
         model.signedIn = true;
         starts++;
@@ -3652,4 +3719,2624 @@ Deno.test("beginSession retry clears error on 401 and manual signin aborts in-fl
     if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
     else delete globals.location;
   }
+});
+
+function makeFakeIndexedDb() {
+  const stores = new Map<string, Map<string, Record<string, unknown>>>();
+  let getAllCalls = 0;
+  const objectStoreNames = {
+    contains: (name: string) => stores.has(name),
+  };
+  const db = {
+    objectStoreNames,
+    createObjectStore(name: string) {
+      if (!stores.has(name)) stores.set(name, new Map());
+      return {};
+    },
+    close() {},
+    addEventListener() {},
+    transaction(_names: string[], _mode: string) {
+      let pending = 0;
+      let commitScheduled = false;
+      const scheduleCommit = () => {
+        if (commitScheduled || pending > 0) return;
+        commitScheduled = true;
+        queueMicrotask(() => {
+          commitScheduled = false;
+          if (pending === 0) tx.oncomplete?.();
+        });
+      };
+      const tx: {
+        oncomplete: (() => void) | null;
+        onerror: (() => void) | null;
+        onabort: (() => void) | null;
+        error: unknown;
+        objectStore: (name: string) => Record<string, unknown>;
+      } = {
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+        error: null,
+        objectStore(name: string) {
+          const store = stores.get(name)!;
+          const finishReq = (result: unknown) => {
+            pending++;
+            const req: {
+              result: unknown;
+              error: unknown;
+              onsuccess: (() => void) | null;
+              onerror: (() => void) | null;
+            } = {
+              result,
+              error: null,
+              onsuccess: null,
+              onerror: null,
+            };
+            queueMicrotask(() => {
+              pending--;
+              req.onsuccess?.();
+              scheduleCommit();
+            });
+            return req;
+          };
+          return {
+            get: (key: string) => finishReq(store.get(key)),
+            put: (value: Record<string, unknown>) => {
+              store.set(String(value.key), structuredClone(value));
+              return finishReq(value.key);
+            },
+            delete: (key: string) => {
+              store.delete(key);
+              return finishReq(undefined);
+            },
+            getAllKeys: () => finishReq([...store.keys()]),
+            getAll: () => {
+              getAllCalls++;
+              return finishReq(
+                [...store.values()].map((v) => structuredClone(v)),
+              );
+            },
+          };
+        },
+      };
+      scheduleCommit();
+      return tx;
+    },
+  };
+  return {
+    stores,
+    getAllCount: () => getAllCalls,
+    open() {
+      const req: {
+        result: unknown;
+        error: unknown;
+        onupgradeneeded: (() => void) | null;
+        onsuccess: (() => void) | null;
+        onerror: (() => void) | null;
+        onblocked: (() => void) | null;
+      } = {
+        result: db,
+        error: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+        onblocked: null,
+      };
+      queueMicrotask(() => {
+        req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+}
+
+Deno.test("local-cache persists snapshot and history, enforces caps/isolation, and stays failure-safe", async () => {
+  const fakeIdb = makeFakeIndexedDb();
+  const defCache = createLocalCache("default", fakeIdb as never);
+  const workCache = createLocalCache("work", fakeIdb as never);
+
+  await defCache.saveCachedSnapshot("uA", {
+    me: { mid: "uA", displayName: "Alice" },
+    chats: [{ mid: "c1", name: "Chat 1", lastTime: 10 }],
+    chatList: { total: 1 },
+  });
+  await workCache.saveCachedSnapshot("uW", {
+    me: { mid: "uW", displayName: "Work" },
+    chats: [{ mid: "cW", name: "Work Chat", lastTime: 20 }],
+    chatList: null,
+  });
+  assertEquals(await defCache.loadCachedSnapshot(), {
+    account: "uA",
+    me: { mid: "uA", displayName: "Alice" },
+    chats: [{ mid: "c1", name: "Chat 1", lastTime: 10 }],
+    chatList: { total: 1 },
+  });
+  assertEquals((await workCache.loadCachedSnapshot())?.account, "uW");
+
+  // Strips pending messages and caps per-chat messages at MAX_CACHED_MESSAGES (50).
+  const manyMsgs = [
+    ...Array.from({ length: MAX_CACHED_MESSAGES + 10 }, (_, i) => ({
+      id: `m-${i}`,
+      from: "peer",
+      time: i + 1,
+      text: `msg ${i}`,
+    })),
+    { id: "pending-1", pending: true, status: "sending", text: "unsent" },
+  ];
+  await defCache.saveCachedHistory("uA", "c1", manyMsgs);
+  const loadedC1 = await defCache.loadCachedHistory("uA", "c1");
+  assertEquals(loadedC1?.length, MAX_CACHED_MESSAGES);
+  assertEquals(loadedC1?.[0]?.id, "m-10");
+  assertEquals(loadedC1?.some((m: { pending?: boolean }) => m.pending), false);
+
+  // Account & profile isolation.
+  assertEquals(await defCache.loadCachedHistory("uB", "c1"), null);
+  assertEquals(await workCache.loadCachedHistory("uA", "c1"), null);
+
+  // LRU chat cap at MAX_CACHED_CHATS (20) per (profile, account).
+  for (let i = 2; i <= MAX_CACHED_CHATS + 2; i++) {
+    await defCache.saveCachedHistory("uA", `c${i}`, [{
+      id: `id-${i}`,
+      from: "peer",
+      time: i,
+      text: "x",
+    }]);
+  }
+  assertEquals(await defCache.loadCachedHistory("uA", "c1"), null);
+  assertEquals(await defCache.loadCachedHistory("uA", "c2"), null);
+  assertEquals((await defCache.loadCachedHistory("uA", "c3"))?.[0]?.id, "id-3");
+  assertEquals(
+    (await defCache.loadCachedHistory("uA", `c${MAX_CACHED_CHATS + 2}`))?.[0]
+      ?.id,
+    `id-${MAX_CACHED_CHATS + 2}`,
+  );
+
+  // clearAccountCache wipes only target account while keeping others intact.
+  await defCache.saveCachedHistory("uB", "cB", [{
+    id: "b-1",
+    from: "peer",
+    time: 1,
+    text: "keep uB",
+  }]);
+  await defCache.clearAccountCache("uA");
+  assertEquals(await defCache.loadCachedSnapshot(), null);
+  assertEquals(
+    await defCache.loadCachedHistory("uA", `c${MAX_CACHED_CHATS + 2}`),
+    null,
+  );
+  assertEquals((await defCache.loadCachedHistory("uB", "cB"))?.[0]?.id, "b-1");
+
+  // clearAllLocalCache wipes only this profile, and zero getAll() calls occurred.
+  await defCache.clearAllLocalCache();
+  assertEquals(await defCache.loadCachedHistory("uB", "cB"), null);
+  assertEquals((await workCache.loadCachedSnapshot())?.account, "uW");
+  assertEquals(fakeIdb.getAllCount(), 0);
+
+  // Per-account epoch: clearAccountCache(uA) does not drop concurrent saveCachedHistory(uB).
+  const writeB = defCache.saveCachedHistory("uB", "cB-concurrent", [{
+    id: "b-concurrent",
+    from: "peer",
+    time: 2,
+    text: "stay",
+  }]);
+  const clearA = defCache.clearAccountCache("uA");
+  await Promise.all([writeB, clearA]);
+  assertEquals(
+    (await defCache.loadCachedHistory("uB", "cB-concurrent"))?.[0]?.id,
+    "b-concurrent",
+  );
+  await defCache.clearAllLocalCache();
+
+  // Failure-safe when IndexedDB is missing or throws.
+  const missingCache = createLocalCache("default", undefined as never);
+  assertEquals(await missingCache.loadCachedSnapshot(), null);
+  await missingCache.saveCachedSnapshot("uA", { me: null, chats: [] });
+  assertEquals(await missingCache.loadCachedHistory("uA", "c1"), null);
+  const throwingIdb = {
+    open() {
+      throw new Error("SecurityError");
+    },
+  };
+  const brokenCache = createLocalCache("default", throwingIdb as never);
+  assertEquals(await brokenCache.loadCachedSnapshot(), null);
+  await brokenCache.saveCachedHistory("uA", "c1", [{ id: "1" }]);
+  await brokenCache.clearAllLocalCache();
+  await brokenCache.clearMediaCache();
+
+  // Transaction & request quota errors degrade silently with zero unhandled rejections.
+  const unhandled: string[] = [];
+  const onUnhandled = (e: Event) => {
+    const ev = e as PromiseRejectionEvent;
+    unhandled.push(String((ev.reason as Error)?.message || ev.reason));
+    e.preventDefault();
+  };
+  globalThis.addEventListener("unhandledrejection", onUnhandled);
+  try {
+    const quotaErr = new Error("QuotaExceededError");
+    const quotaDb = {
+      objectStoreNames: { contains: () => true },
+      addEventListener() {},
+      transaction() {
+        const tx: {
+          error: unknown;
+          oncomplete: (() => void) | null;
+          onerror: (() => void) | null;
+          onabort: (() => void) | null;
+          objectStore: () => Record<string, unknown>;
+        } = {
+          error: quotaErr,
+          oncomplete: null,
+          onerror: null,
+          onabort: null,
+          objectStore() {
+            const failReq = () => {
+              const req: {
+                error: unknown;
+                onsuccess: (() => void) | null;
+                onerror: (() => void) | null;
+              } = { error: quotaErr, onsuccess: null, onerror: null };
+              queueMicrotask(() => {
+                req.onerror?.();
+                tx.onerror?.();
+                tx.onabort?.();
+              });
+              return req;
+            };
+            return {
+              put: failReq,
+              get: failReq,
+              delete: failReq,
+              getAllKeys: failReq,
+              getAll: failReq,
+            };
+          },
+        };
+        return tx;
+      },
+    };
+    const quotaIdb = {
+      open() {
+        const req: { result: unknown; onsuccess: (() => void) | null } = {
+          result: quotaDb,
+          onsuccess: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    const qCache = createLocalCache("default", quotaIdb as never);
+    await qCache.saveCachedSnapshot("user", { chats: [] });
+    await qCache.saveCachedHistory("user", "c1", [{ id: "1", text: "hi" }]);
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(unhandled, []);
+  } finally {
+    globalThis.removeEventListener("unhandledrejection", onUnhandled);
+  }
+});
+
+Deno.test("state hydration respects live state race, defers offline RPC until applyState, and clears on logout", async () => {
+  // 1. Slow loadCachedSnapshot resolving after live applyState must not overwrite live state.
+  let releaseSnap!: (snap: Record<string, unknown> | null) => void;
+  const raceModel = createModel();
+  const raceState = createStateController({
+    model: raceModel,
+    loadCachedSnapshot: () => new Promise((resolve) => releaseSnap = resolve),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    renderChats: () => {},
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    saveComposer: () => {},
+    closeChat: () => {},
+    clearHistoryCache: () => {},
+    loadHistory: () => {},
+    isViewingChat: () => false,
+    flushSendQueue: () => {},
+  });
+  const pendingHydrate = raceState.hydrateFromCache();
+  raceState.onFrame({
+    web: "state",
+    state: {
+      bootId: "live-boot",
+      login: { status: "ok" },
+      me: { mid: "u-live", displayName: "Live" },
+      chats: [{ mid: "c-live", name: "Live Chat" }],
+    },
+  });
+  releaseSnap({
+    account: "u-stale",
+    me: { mid: "u-stale", displayName: "Stale" },
+    chats: [{ mid: "c-stale", name: "Stale Chat" }],
+  });
+  await pendingHydrate;
+  assertEquals(raceModel.account, "u-live");
+  assertEquals(raceModel.hydrated, false);
+  assertEquals(raceModel.chats.map((c: { mid: string }) => c.mid), ["c-live"]);
+
+  // 1b. Early idle arriving before slow hydrateFromCache clears profile cache too.
+  let idleClearedAll = 0;
+  let idleClearedMedia = 0;
+  let releaseIdleSnap!: (snap: Record<string, unknown> | null) => void;
+  const idleModel = createModel();
+  const idleBase = {
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    renderChats: () => {},
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    saveComposer: () => {},
+    closeChat: () => {},
+    clearHistoryCache: () => {},
+    loadHistory: () => {},
+    isViewingChat: () => false,
+    flushSendQueue: () => {},
+  };
+  const idleState = createStateController({
+    ...idleBase,
+    model: idleModel,
+    loadCachedSnapshot: () =>
+      new Promise((resolve) => releaseIdleSnap = resolve),
+    clearAllLocalCache: () => {
+      idleClearedAll++;
+      return Promise.resolve();
+    },
+    clearMediaCache: () => {
+      idleClearedMedia++;
+      return Promise.resolve();
+    },
+  });
+  const idleHydrate = idleState.hydrateFromCache();
+  idleState.onFrame({
+    web: "state",
+    state: { bootId: "b-idle", login: { status: "idle" }, chats: [] },
+  });
+  releaseIdleSnap({
+    account: "u-logged-out",
+    me: { mid: "u-logged-out" },
+    chats: [{ mid: "c-old" }],
+  });
+  await idleHydrate;
+  assertEquals(idleModel.account, "");
+  assertEquals([idleClearedAll, idleClearedMedia], [1, 1]);
+
+  // 1c. Transient "starting" frame arriving before slow loadCachedSnapshot still allows hydration (for null or same account), but blocks foreign account or post-logout reads.
+  let releaseStartSnap!: (snap: Record<string, unknown> | null) => void;
+  const startModel = createModel();
+  const startLogins: string[] = [];
+  const startState = createStateController({
+    ...idleBase,
+    model: startModel,
+    loadCachedSnapshot: () =>
+      new Promise((resolve) => releaseStartSnap = resolve),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    renderLogin: (s: { login?: { status?: string } }) =>
+      startLogins.push(String(s.login?.status || "")),
+  });
+  const startHydrate = startState.hydrateFromCache();
+  startState.onFrame({
+    web: "state",
+    state: { bootId: "b-s", login: { status: "starting" }, chats: [] },
+  });
+  assertEquals(startLogins, ["starting"]);
+  releaseStartSnap({
+    account: "u-start",
+    me: { mid: "u-start", displayName: "Start" },
+    chats: [{ mid: "c-s", name: "Cached Start" }],
+  });
+  await startHydrate;
+  assertEquals(startModel.hydrated, true);
+  assertEquals(startModel.account, "u-start");
+  assertEquals(startModel.chats.length, 1);
+  assertEquals(startLogins, ["starting", "ok"]);
+
+  // Foreign account in starting state refuses cached account A.
+  let releaseForeignSnap!: (snap: Record<string, unknown> | null) => void;
+  const foreignModel = createModel();
+  const foreignState = createStateController({
+    ...idleBase,
+    model: foreignModel,
+    loadCachedSnapshot: () =>
+      new Promise((resolve) => releaseForeignSnap = resolve),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+  });
+  const foreignHydrate = foreignState.hydrateFromCache();
+  foreignState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-f",
+      login: { status: "starting" },
+      me: { mid: "u-B" },
+      chats: [],
+    },
+  });
+  releaseForeignSnap({
+    account: "u-A",
+    me: { mid: "u-A" },
+    chats: [{ mid: "c-A" }],
+  });
+  await foreignHydrate;
+  assertEquals(foreignModel.hydrated, false);
+  assertEquals(foreignModel.account, "u-B");
+  assertEquals(foreignModel.chats, []);
+
+  // 2. Offline hydrated boot -> openChat renders IDB history without RPC -> live applyState syncs history + members.
+  const model = createModel();
+  const commands: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const clearedAccounts: string[] = [];
+  let clearedMedia = 0;
+  let savedSnaps = 0;
+  let savedHistories = 0;
+  let rendered = 0;
+
+  const ctx = {
+    model,
+    command: (cmd: string, args: Record<string, unknown> = {}) => {
+      commands.push({ cmd, args });
+      if (cmd === "history") {
+        return Promise.resolve([
+          { id: "m-fresh", from: "peer", time: 20, text: "fresh" },
+        ]);
+      }
+      if (cmd === "members") {
+        return Promise.resolve([{ mid: "u1", name: "Member" }]);
+      }
+      return Promise.resolve({});
+    },
+    loadCachedSnapshot: () =>
+      Promise.resolve({
+        account: "u-me",
+        me: { mid: "u-me", displayName: "Me" },
+        chats: [{ mid: "c-group", name: "Group" }],
+        chatList: null,
+      }),
+    saveCachedSnapshot: () => {
+      savedSnaps++;
+      return Promise.resolve();
+    },
+    loadCachedHistory: (_acct: string, c: string) =>
+      c === "c-group"
+        ? Promise.resolve([
+          { id: "m-cached", from: "peer", time: 10, text: "cached" },
+        ])
+        : Promise.resolve(null),
+    saveCachedHistory: () => {
+      savedHistories++;
+      return Promise.resolve();
+    },
+    clearAccountCache: (acct: string) => {
+      clearedAccounts.push(acct);
+      return Promise.resolve();
+    },
+    clearMediaCache: () => {
+      clearedMedia++;
+      return Promise.resolve();
+    },
+    hydrateFromCache: () => state.hydrateFromCache(),
+    openChat: (c: string) => chat.openChat(c),
+    closeChat: () => chat.closeChat(),
+    loadHistory: (c: string, mr: boolean) => chat.loadHistory(c, mr),
+    clearHistoryCache: () => chat.clearHistoryCache(),
+    cacheHistoryEvent: (c: string, ev: object) => chat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, rows: object[]) =>
+      state.reconcilePending(c, rows),
+    pendingFor: () => [],
+    writePending: () => {},
+    applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
+    isViewingChat: () => true,
+    autoReadEnabled: () => true,
+    messageSound: () => {},
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    reportFocus: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    renderMessages: () => {
+      rendered++;
+    },
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    displayError: (e: Error) => {
+      throw e;
+    },
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    renderTitle: () => {},
+    start: () => {},
+    flushSendQueue: () => {},
+  };
+  const state = createStateController(ctx);
+  const chat = createChatController(ctx);
+
+  await state.hydrateFromCache();
+  assertEquals(model.hydrated, true);
+  assertEquals(model.account, "u-me");
+  assertEquals(model.state, null);
+  assertEquals(model.boot, "");
+  assertEquals(model.chats.length, 1);
+
+  chat.openChat("c-group");
+  await Promise.resolve();
+  await Promise.resolve();
+  // Offline hydrated open renders cached history without firing history/members RPCs.
+  assertEquals(commands, []);
+  assertEquals(
+    model.messages.map((m: { id?: string }) => m.id),
+    ["m-cached"],
+  );
+  assert(rendered > 0);
+
+  // Live first state frame connects: triggers history + members sync and persists snapshot & history.
+  model.connected = true;
+  state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b1",
+      chatsRevision: 1,
+      login: { status: "ok" },
+      me: { mid: "u-me", displayName: "Me" },
+      chats: [{ mid: "c-group", name: "Group" }],
+    },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.hydrated, false);
+  assertEquals(commands.map((c) => c.cmd), ["history", "members"]);
+  assertEquals(
+    model.messages.map((m: { id?: string }) => m.id),
+    ["m-fresh"],
+  );
+  assert(savedSnaps >= 1);
+  assert(savedHistories >= 1);
+
+  // LINE logout clears account + media caches.
+  state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b1",
+      login: { status: "idle" },
+      chats: [],
+    },
+  });
+  assertEquals(clearedAccounts, ["u-me"]);
+  assertEquals(clearedMedia, 1);
+
+  // 3. Connected openChat renders IndexedDB cached history while network history RPC is still in flight.
+  const connModel = createModel();
+  connModel.account = "u-me";
+  connModel.connected = true;
+  let resolveSlowHistory!: (rows: Array<Record<string, unknown>>) => void;
+  const connChat = createChatController({
+    ...ctx,
+    model: connModel,
+    loadCachedHistory: () =>
+      Promise.resolve([{
+        id: "idb-1",
+        from: "peer",
+        time: 5,
+        text: "from-idb",
+      }]),
+    command: (cmd: string) => {
+      if (cmd === "history") {
+        return new Promise((resolve) => resolveSlowHistory = resolve);
+      }
+      return Promise.resolve([]);
+    },
+  });
+  connChat.openChat("u-slow");
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(
+    connModel.messages.map((m: { id?: string }) => m.id),
+    ["idb-1"],
+  );
+  resolveSlowHistory([{
+    id: "net-1",
+    from: "peer",
+    time: 6,
+    text: "from-net",
+  }]);
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(
+    connModel.messages.map((m: { id?: string }) => m.id),
+    ["net-1"],
+  );
+
+  // 4. Deep link (model.linkChat) survives hydrated old-account -> live new-account transition.
+  const linkModel = createModel();
+  linkModel.linkChat = "c-link";
+  const openedOnLive: string[] = [];
+  const linkCtx = {
+    ...ctx,
+    model: linkModel,
+    loadCachedSnapshot: () =>
+      Promise.resolve({
+        account: "u-old",
+        me: { mid: "u-old", displayName: "Old" },
+        chats: [{ mid: "c-link", name: "Link" }],
+        chatList: null,
+      }),
+    openChat: (c: string) => {
+      linkModel.active = c;
+      openedOnLive.push(`${linkModel.account}:${c}`);
+    },
+    closeChat: () => {
+      linkModel.active = "";
+    },
+  };
+  const linkState = createStateController(linkCtx);
+  await linkState.hydrateFromCache();
+  assertEquals(linkModel.active, "c-link");
+  assertEquals(linkModel.linkChat, "");
+  linkState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b2",
+      login: { status: "ok" },
+      me: { mid: "u-new", displayName: "New" },
+      chats: [{ mid: "c-link", name: "Link" }],
+    },
+  });
+  assertEquals(linkModel.linkChat, "");
+  assertEquals(linkModel.active, "c-link");
+  assertEquals(openedOnLive, ["u-old:c-link", "u-new:c-link"]);
+
+  // 5. Background event for an unloaded chat updates persistent IndexedDB history too.
+  let persistedBg: Array<Record<string, unknown>> = [
+    { id: "m-secret", from: "peer", time: 1, text: "secret" },
+  ];
+  const bgModel = createModel();
+  bgModel.account = "u-me";
+  bgModel.hydrated = true;
+  bgModel.connected = false;
+  const bgChat = createChatController({
+    ...ctx,
+    model: bgModel,
+    loadCachedHistory: (_acct: string, c: string) =>
+      Promise.resolve(
+        c === "c-bg" ? persistedBg.map((r) => ({ ...r })) : null,
+      ),
+    saveCachedHistory: (
+      _acct: string,
+      c: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      if (c === "c-bg") persistedBg = rows.map((r) => ({ ...r }));
+      return Promise.resolve();
+    },
+  });
+  bgChat.cacheHistoryEvent("c-bg", {
+    kind: "unsend",
+    chat: "c-bg",
+    messageId: "m-secret",
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(persistedBg[0]?.unsent, true);
+  assertEquals(persistedBg[0]?.text, "");
+  bgChat.openChat("c-bg");
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(
+    (bgModel.messages as Array<{ unsent?: boolean; text?: string }>)[0]
+      ?.unsent,
+    true,
+  );
+  assertEquals(
+    (bgModel.messages as Array<{ unsent?: boolean; text?: string }>)[0]?.text,
+    "",
+  );
+
+  // 6. Switching away while offline loadCachedHistory is still pending must not wipe stored IDB history.
+  let releasePendingRead!: (rows: Array<Record<string, unknown>>) => void;
+  const savedChats: string[] = [];
+  const switchModel = createModel();
+  switchModel.account = "u-me";
+  switchModel.hydrated = true;
+  switchModel.connected = false;
+  const switchChat = createChatController({
+    ...ctx,
+    model: switchModel,
+    loadCachedHistory: (_acct: string, c: string) =>
+      c === "c-first"
+        ? new Promise((resolve) => releasePendingRead = resolve)
+        : Promise.resolve([]),
+    saveCachedHistory: (_acct: string, c: string) => {
+      savedChats.push(c);
+      return Promise.resolve();
+    },
+  });
+  switchChat.openChat("c-first");
+  switchChat.openChat("c-second");
+  releasePendingRead([{ id: "keep-1", from: "peer", time: 1, text: "keep" }]);
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(savedChats, []);
+
+  // 7. Live unsend/message events in the currently open chat immediately persist to IDB without switching chats.
+  let savedLiveRows: Array<Record<string, unknown>> = [];
+  const liveModel = createModel();
+  liveModel.account = "u-me";
+  liveModel.boot = "b-live";
+  liveModel.connected = true;
+  const liveCtx = {
+    ...ctx,
+    model: liveModel,
+    loadCachedHistory: () => Promise.resolve([]),
+    saveCachedHistory: (
+      _acct: string,
+      c: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      if (c === "c-active") savedLiveRows = rows.map((r) => ({ ...r }));
+      return Promise.resolve();
+    },
+    command: (cmd: string) =>
+      cmd === "history"
+        ? Promise.resolve([{
+          id: "m-live-1",
+          from: "peer",
+          time: 10,
+          text: "original",
+        }])
+        : Promise.resolve([]),
+    applyEvent: (ev: object, r: boolean) => liveState.applyEvent(ev, r),
+    cacheHistoryEvent: (c: string, ev: object) =>
+      liveChat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, rows: object[]) =>
+      liveState.reconcilePending(c, rows),
+  };
+  const liveState = createStateController(liveCtx);
+  const liveChat = createChatController(liveCtx);
+  liveChat.openChat("c-active");
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(savedLiveRows.length, 1);
+  liveState.onFrame({
+    boot: "b-live",
+    event: {
+      seq: 1,
+      kind: "unsend",
+      chat: "c-active",
+      messageId: "m-live-1",
+    },
+  });
+  assertEquals(savedLiveRows[0]?.unsent, true);
+  assertEquals(savedLiveRows[0]?.text, "");
+
+  // 8. Burst background events serialize behind in-flight slow IDB save so unsend never gets overwritten by older edit.
+  let releaseFirstSave!: () => void;
+  let seqCalls = 0;
+  let finalSeqRows: Array<Record<string, unknown>> = [];
+  const seqModel = createModel();
+  seqModel.account = "u-me";
+  const seqChat = createChatController({
+    ...ctx,
+    model: seqModel,
+    loadCachedHistory: () =>
+      Promise.resolve([{ id: "m-seq", from: "peer", time: 1, text: "orig" }]),
+    saveCachedHistory: (
+      _acct: string,
+      _c: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      finalSeqRows = rows.map((r) => ({ ...r }));
+      if (++seqCalls === 1) {
+        return new Promise<void>((r) => releaseFirstSave = r);
+      }
+      return Promise.resolve();
+    },
+  });
+  seqChat.cacheHistoryEvent("c-seq", {
+    kind: "edit",
+    message: { id: "m-seq", from: "peer", time: 1, text: "edit-1" },
+  });
+  seqChat.cacheHistoryEvent("c-seq", {
+    kind: "edit",
+    message: { id: "m-seq", from: "peer", time: 1, text: "edit-2" },
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  seqChat.cacheHistoryEvent("c-seq", {
+    kind: "unsend",
+    chat: "c-seq",
+    messageId: "m-seq",
+  });
+  releaseFirstSave();
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(finalSeqRows[0]?.unsent, true);
+  assertEquals(finalSeqRows[0]?.text, "");
+
+  // 9. Events arriving during loadHistory failure + pending IDB hydration are replayed onto restored cache and saved.
+  let releaseHydrateRead!: (rows: Array<Record<string, unknown>>) => void;
+  let rejectHydrateNet!: (err: Error) => void;
+  let savedHydrateRows: Array<Record<string, unknown>> = [];
+  const hModel = createModel();
+  hModel.account = "u-me";
+  hModel.boot = "b-hyd";
+  hModel.connected = true;
+  const hCtx = {
+    ...ctx,
+    model: hModel,
+    loadCachedHistory: () =>
+      new Promise<Array<Record<string, unknown>>>((resolve) =>
+        releaseHydrateRead = resolve
+      ),
+    saveCachedHistory: (
+      _acct: string,
+      _c: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      savedHydrateRows = rows.map((r) => ({ ...r }));
+      return Promise.resolve();
+    },
+    command: (cmd: string) =>
+      cmd === "history"
+        ? new Promise((_resolve, reject) => rejectHydrateNet = reject)
+        : Promise.resolve([]),
+    applyEvent: (ev: object, r: boolean) => hState.applyEvent(ev, r),
+    cacheHistoryEvent: (c: string, ev: object) =>
+      hChat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, r: object[]) => hState.reconcilePending(c, r),
+    displayError: () => {},
+  };
+  const hState = createStateController(hCtx);
+  const hChat = createChatController(hCtx);
+  hChat.openChat("c-hyd");
+  hState.onFrame({
+    boot: "b-hyd",
+    event: {
+      seq: 1,
+      kind: "unsend",
+      chat: "c-hyd",
+      messageId: "m-hyd",
+    },
+  });
+  rejectHydrateNet(new Error("offline"));
+  await new Promise((r) => setTimeout(r, 0));
+  releaseHydrateRead([{ id: "m-hyd", from: "peer", time: 1, text: "secret" }]);
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(
+    (hModel.messages as Array<{ unsent?: boolean; text?: string }>)[0]
+      ?.unsent,
+    true,
+  );
+  assertEquals(
+    (hModel.messages as Array<{ unsent?: boolean; text?: string }>)[0]?.text,
+    "",
+  );
+  assertEquals(savedHydrateRows[0]?.unsent, true);
+  assertEquals(savedHydrateRows[0]?.text, "");
+});
+
+Deno.test("login view clears caches only on 401/unauthenticated session or signout, never offline failure", async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origFetch = globalThis.fetch;
+
+  const elements = new Map<string, Record<string, unknown>>();
+  const makeNode = (id: string) => {
+    const target = new EventTarget() as unknown as Record<string, unknown>;
+    target.id = id;
+    target.hidden = true;
+    target.value = "";
+    target.textContent = "";
+    target.disabled = false;
+    target.classList = { toggle: () => {} };
+    target.querySelector = () => ({ disabled: false });
+    target.replaceChildren = () => {};
+    target.append = () => {};
+    target.focus = () => {};
+    return target;
+  };
+  for (
+    const id of [
+      "signin-form",
+      "web-signout",
+      "line-login-button",
+      "line-logout",
+      "sync",
+      "signin-error",
+      "signin-screen",
+      "app",
+      "web-key",
+    ]
+  ) elements.set(id, makeNode(id));
+
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+      activeElement: null,
+      getElementById: (id: string) => {
+        if (!elements.has(id)) elements.set(id, makeNode(id));
+        return elements.get(id)!;
+      },
+    }),
+  });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { href: "https://box.tail.ts.net/" },
+  });
+
+  let mode: "offline" | "401" | "ok" = "offline";
+  globalThis.fetch = (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/session") {
+      if (mode === "offline") return Promise.reject(new TypeError("net"));
+      if (mode === "401") {
+        return Promise.resolve(new Response(null, { status: 401 }));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ signedIn: true }), { status: 200 }),
+      );
+    }
+    if (url === "/api/signout") {
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    return Promise.resolve(new Response(null, { status: 404 }));
+  };
+
+  let hydrated = 0,
+    clearedLocal = 0,
+    clearedMedia = 0,
+    started = 0,
+    stopped = 0;
+  try {
+    const model = createModel();
+    const view = createLoginView({
+      model,
+      t: (k: string) => k,
+      english: true,
+      renderTitle: () => {},
+      hydrateFromCache: () => {
+        hydrated++;
+      },
+      clearAllLocalCache: () => {
+        clearedLocal++;
+        return Promise.resolve();
+      },
+      clearMediaCache: () => {
+        clearedMedia++;
+        return Promise.resolve();
+      },
+      start: () => {
+        started++;
+      },
+      stop: () => {
+        stopped++;
+      },
+      displayError: () => {},
+    });
+
+    await view.beginSession();
+    assertEquals([clearedLocal, clearedMedia, hydrated], [0, 0, 0]);
+
+    mode = "401";
+    await view.beginSession();
+    assertEquals([clearedLocal, clearedMedia, hydrated], [1, 1, 0]);
+
+    mode = "ok";
+    await view.beginSession();
+    assertEquals([hydrated, started], [1, 1]);
+
+    (elements.get("web-signout") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals([clearedLocal, clearedMedia, stopped], [2, 2, 1]);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete globals.document;
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+    else delete globals.location;
+  }
+});
+
+Deno.test("submitText queues offline messages in FIFO order, marks timeout failures, and preserves uncertain on mid-flight drop", async () => {
+  const storageMap = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+  };
+  const model = createModel();
+  model.account = "u-me";
+  model.active = "c1";
+  model.connected = false;
+  const store = createDraftStore(model, storage);
+
+  const resolvers: Array<{
+    text: string;
+    resolve: () => void;
+    reject: (err: unknown) => void;
+  }> = [];
+  const waitQueue: Array<(ok: boolean) => void> = [];
+  const waitTimeouts: number[] = [];
+  const toasts: string[] = [];
+  const send = createSendController({
+    model,
+    t: (k: string) => k,
+    toast: (m: string) => toasts.push(m),
+    displayError: () => {},
+    sendFiles: () => {},
+    openFilePicker: () => {},
+    writePending: (c: string, rows: object[], a?: string) =>
+      store.writePending(c, rows, a),
+    pendingFor: (c?: string, a?: string) => store.pendingFor(c, a),
+    forgetPending: (c: string, id: string, a?: string) =>
+      store.forgetPending(c, id, a),
+    renderMessages: () => {},
+    setMentionOpen: () => {},
+    clearComposer: () => {},
+    saveComposer: () => {},
+    focusComposer: () => {},
+    waitConnected: (timeoutMs = 10000) => {
+      waitTimeouts.push(timeoutMs);
+      return new Promise<boolean>((resolve) => waitQueue.push(resolve));
+    },
+    command: (_cmd: string, args: { text?: string }) =>
+      new Promise<void>((resolve, reject) =>
+        resolvers.push({ text: String(args.text || ""), resolve, reject })
+      ),
+  });
+
+  // Queue two messages while offline -> immediate "queued" bubbles, one waitConnected(0).
+  send.submitText("first");
+  send.submitText("second");
+  const rows = () => model.messages as Array<{ text: string; status: string }>;
+  assertEquals(rows().map((m) => m.text), [
+    "first",
+    "second",
+  ]);
+  assertEquals(rows().map((m) => m.status), ["queued", "queued"]);
+  assertEquals(
+    store.pendingFor("c1", "u-me").map((m: { status: string }) => m.status),
+    ["queued", "queued"],
+  );
+  assertEquals(resolvers.length, 0);
+  assertEquals(waitQueue.length, 1);
+  assertEquals(waitTimeouts, [0]);
+
+  // Reconnect -> promotes "first" to "sending" and dispatches ONLY "first" (strict FIFO); "second" stays "queued".
+  model.connected = true;
+  waitQueue.shift()!(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(resolvers.map((r) => r.text), ["first"]);
+  assertEquals(rows()[0].status, "sending");
+  assertEquals(rows()[1].status, "queued");
+
+  // Simulate mid-flight socket drop on "first" -> "first" becomes uncertain (no retry), "second" stays queued waiting for reconnect.
+  model.connected = false;
+  resolvers[0].reject(Object.assign(new Error("offline"), { ambiguous: true }));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(rows()[0].status, "uncertain");
+  assertEquals(rows()[1].status, "queued");
+  assertEquals(waitQueue.length, 1);
+  assertEquals(waitTimeouts, [0, 0]);
+
+  // Second reconnect delivers "second".
+  model.connected = true;
+  waitQueue.shift()!(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(resolvers.map((r) => r.text), ["first", "second"]);
+  resolvers[1].resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(rows()[1].status, "sent");
+
+  // Reconnect timeout marks queued unsent messages failed and toasts once.
+  model.connected = false;
+  send.submitText("t1");
+  send.submitText("t2");
+  assertEquals(waitQueue.length, 1);
+  waitQueue.shift()!(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(
+    rows().slice(-2).map((m) => m.status),
+    ["failed", "failed"],
+  );
+  assertEquals(toasts, ["offlineAction"]);
+
+  // Queued "sending" message survives loadHistory during reconnect and stays visible until echo.
+  const qModel = createModel();
+  qModel.account = "u-me";
+  qModel.active = "c-q";
+  qModel.connected = false;
+  const qStore = createDraftStore(qModel, storage);
+  let releaseWait!: (ok: boolean) => void;
+  let releaseSendCmd!: () => void;
+  const qCtx = {
+    model: qModel,
+    t: (k: string) => k,
+    toast: () => {},
+    displayError: () => {},
+    sendFiles: () => {},
+    openFilePicker: () => {},
+    writePending: (c: string, rows: object[], a?: string) =>
+      qStore.writePending(c, rows, a),
+    pendingFor: (c?: string, a?: string) => qStore.pendingFor(c, a),
+    forgetPending: (c: string, id: string, a?: string) =>
+      qStore.forgetPending(c, id, a),
+    reconcilePending: (c: string, r: object[]) => {
+      const rem = reconcilePending(qStore.pendingFor(c), r, qModel.account);
+      if (rem !== qStore.pendingFor(c)) qStore.writePending(c, rem);
+    },
+    renderMessages: () => {},
+    setMentionOpen: () => {},
+    clearComposer: () => {},
+    saveComposer: () => {},
+    focusComposer: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    waitConnected: () =>
+      new Promise<boolean>((resolve) => releaseWait = resolve),
+    command: (cmd: string) => {
+      if (cmd === "history") {
+        return Promise.resolve([{
+          id: "h-1",
+          from: "peer",
+          time: 1,
+          text: "older",
+        }]);
+      }
+      return new Promise<void>((resolve) => releaseSendCmd = resolve);
+    },
+  };
+  const qSend = createSendController(qCtx);
+  const qChat = createChatController(qCtx);
+  qSend.submitText("queued-during-resync");
+  qModel.connected = true;
+  releaseWait(true);
+  await qChat.loadHistory("c-q", false);
+  const qRows = () =>
+    qModel.messages as Array<
+      { text: string; status?: string; pending?: boolean }
+    >;
+  assertEquals(
+    qRows().some((m) =>
+      m.text === "queued-during-resync" && m.status === "sending"
+    ),
+    true,
+  );
+  releaseSendCmd();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(
+    qRows().some((m) =>
+      m.text === "queued-during-resync" && m.status === "sent"
+    ),
+    true,
+  );
+
+  // Echo arriving before RPC ack removes the queued entry so switching chats & reopening shows no duplicate pending bubble.
+  const eModel = createModel();
+  eModel.account = "u-me";
+  eModel.active = "c-e";
+  eModel.boot = "b-e";
+  eModel.connected = false;
+  const eStore = createDraftStore(eModel, storage);
+  let releaseEWait!: (ok: boolean) => void;
+  let releaseECmd!: () => void;
+  const eCtx = {
+    ...qCtx,
+    model: eModel,
+    writePending: (c: string, rows: object[], a?: string) =>
+      eStore.writePending(c, rows, a),
+    pendingFor: (c?: string, a?: string) => eStore.pendingFor(c, a),
+    forgetPending: (c: string, id: string, a?: string) =>
+      eStore.forgetPending(c, id, a),
+    reconcilePending: (c: string, r: object[]) => eState.reconcilePending(c, r),
+    applyEvent: (ev: object, r: boolean) => eState.applyEvent(ev, r),
+    cacheHistoryEvent: () => {},
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    messageSound: () => {},
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    reportFocus: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    updateMentionPicker: () => {},
+    waitConnected: () =>
+      new Promise<boolean>((resolve) => releaseEWait = resolve),
+    command: (cmd: string) => {
+      if (cmd === "history") return Promise.resolve([]);
+      return new Promise<void>((resolve) => releaseECmd = resolve);
+    },
+  };
+  const eSend = createSendController(eCtx);
+  const eState = createStateController(eCtx);
+  const eChat = createChatController(eCtx);
+  eSend.submitText("echo-before-ack");
+  const reqId = (eModel.messages[0] as { requestId: string }).requestId;
+  eModel.connected = true;
+  releaseEWait(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(eModel.queued.has(reqId), true);
+  eState.onFrame({
+    boot: "b-e",
+    event: {
+      seq: 1,
+      kind: "message",
+      chat: "c-e",
+      message: {
+        id: "srv-1",
+        from: "u-me",
+        chat: "c-e",
+        requestId: reqId,
+        time: 9999999999999,
+        text: "echo-before-ack",
+      },
+    },
+  });
+  assertEquals(eModel.queued.has(reqId), false);
+  assertEquals(eModel.sent.has(reqId), false);
+  eChat.openChat("c-other");
+  eChat.openChat("c-e");
+  assertEquals(
+    (eModel.messages as Array<{ pending?: boolean }>).some((m) => m.pending),
+    false,
+  );
+  releaseECmd();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(eModel.sent.has(reqId), false);
+});
+
+Deno.test("phase 2 starting -> ok hydration transition keeps cached state until login is ready", async () => {
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const elements = new Map<string, Record<string, unknown>>();
+  const makeNode = (id: string) => {
+    const target = new EventTarget() as unknown as Record<string, unknown>;
+    target.id = id;
+    target.hidden = true;
+    target.value = "";
+    target.textContent = "";
+    target.disabled = false;
+    target.classList = { toggle: () => {} };
+    target.querySelector = () => ({ disabled: false });
+    target.replaceChildren = () => {};
+    target.append = () => {};
+    target.focus = () => {};
+    return target;
+  };
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+      activeElement: null,
+      getElementById: (id: string) => {
+        if (!elements.has(id)) elements.set(id, makeNode(id));
+        return elements.get(id)!;
+      },
+    }),
+  });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { href: "https://box.tail.ts.net/" },
+  });
+  const flush = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  try {
+    const runScenario = async (openDuringStarting: boolean) => {
+      elements.clear();
+      const model = createModel();
+      const commands: string[] = [];
+      const accountUpdates: Array<{ acct: string; name: string }> = [];
+      const viewRef: { login?: ReturnType<typeof createLoginView> } = {};
+      const ctx = {
+        model,
+        command: (cmd: string) => {
+          commands.push(cmd);
+          if (cmd === "history") {
+            return Promise.resolve([
+              { id: "m-fresh", from: "peer", time: 20, text: "fresh" },
+            ]);
+          }
+          if (cmd === "members") {
+            return Promise.resolve([{ mid: "u1", name: "Member" }]);
+          }
+          return Promise.resolve({});
+        },
+        loadCachedSnapshot: () =>
+          Promise.resolve({
+            account: "u-me",
+            me: { mid: "u-me", displayName: "Me" },
+            chats: [{ mid: "c-group", name: "Group" }],
+            chatList: { ok: true, count: 1 },
+          }),
+        saveCachedSnapshot: () => Promise.resolve(),
+        loadCachedHistory: () =>
+          Promise.resolve([
+            { id: "m-cached", from: "peer", time: 10, text: "cached" },
+          ]),
+        saveCachedHistory: () => Promise.resolve(),
+        clearAllLocalCache: () => Promise.resolve(),
+        clearAccountCache: () => Promise.resolve(),
+        clearMediaCache: () => Promise.resolve(),
+        hydrateFromCache: () => state.hydrateFromCache(),
+        openChat: (c: string) => chat.openChat(c),
+        closeChat: () => chat.closeChat(),
+        loadHistory: (c: string, mr: boolean) => chat.loadHistory(c, mr),
+        clearHistoryCache: () => chat.clearHistoryCache(),
+        cacheHistoryEvent: (c: string, ev: object) =>
+          chat.cacheHistoryEvent(c, ev),
+        reconcilePending: (c: string, rows: object[]) =>
+          state.reconcilePending(c, rows),
+        pendingFor: () => [],
+        writePending: () => {},
+        applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
+        isViewingChat: () => true,
+        autoReadEnabled: () => true,
+        messageSound: () => {},
+        saveComposer: () => {},
+        closeStickerPicker: () => {},
+        setMentionOpen: () => {},
+        hideChat: () => {},
+        showChat: () => {},
+        showChatList: () => {},
+        reportFocus: () => {},
+        restoreComposer: () => {},
+        renderActiveHeader: () => {},
+        renderChats: () => {},
+        renderMessages: () => {},
+        renderLogin: (s: object) => viewRef.login!.renderLogin(s),
+        renderAccount: (me: { displayName?: string } | null, acct: string) => {
+          accountUpdates.push({
+            acct,
+            name: String(me?.displayName || acct),
+          });
+        },
+        renderNotices: () => {},
+        focusComposer: () => {},
+        updateMentionPicker: () => {},
+        displayError: (e: Error) => {
+          throw e;
+        },
+        setLastAccount: () => {},
+        clearLastAccount: () => {},
+        renderTitle: () => {},
+        start: () => {},
+        stop: () => {},
+        flushSendQueue: () => {},
+        t: (k: string) => k,
+        english: true,
+      };
+      viewRef.login = createLoginView(ctx);
+      const state = createStateController(ctx);
+      const chat = createChatController(ctx);
+
+      await state.hydrateFromCache();
+      assertEquals(model.hydrated, true);
+      assertEquals(model.chats.length, 1);
+      assertEquals(elements.get("workspace")!.hidden, false);
+      assertEquals(elements.get("line-login")!.hidden, true);
+      assertEquals(accountUpdates, [{ acct: "u-me", name: "Me" }]);
+
+      if (!openDuringStarting) {
+        chat.openChat("c-group");
+        await flush();
+        await chat.loadOlder();
+        assertEquals(commands, []);
+        assertEquals(
+          model.messages.map((m: { id?: string }) => m.id),
+          ["m-cached"],
+        );
+      }
+
+      // Transient "starting" frame on live WS keeps #workspace visible and retains cached chats/account.
+      model.connected = true;
+      state.onFrame({
+        web: "state",
+        state: {
+          bootId: "b-start",
+          login: { status: "starting" },
+          chats: [],
+        },
+      });
+      await flush();
+      assertEquals(model.hydrated, true);
+      assertEquals(model.chats.length, 1);
+      assertEquals(commands, []);
+      assertEquals(elements.get("workspace")!.hidden, false);
+      assertEquals(elements.get("line-login")!.hidden, true);
+      assertEquals(accountUpdates, [{ acct: "u-me", name: "Me" }]);
+
+      if (openDuringStarting) {
+        chat.openChat("c-group");
+        await flush();
+        state.onFrame({
+          web: "events",
+          events: { bootId: "b-events", events: [], seq: 1 },
+        });
+        await flush();
+        await chat.loadOlder();
+        assertEquals(commands, []);
+        assertEquals(
+          model.messages.map((m: { id?: string }) => m.id),
+          ["m-cached"],
+        );
+      }
+
+      // Settled "ok" frame on the same bootId clears hydration and syncs history + members.
+      state.onFrame({
+        web: "state",
+        state: {
+          bootId: "b-start",
+          chatsRevision: 1,
+          login: { status: "ok" },
+          me: { mid: "u-me", displayName: "Me" },
+          chats: [{ mid: "c-group", name: "Group" }],
+        },
+      });
+      await flush();
+      assertEquals(model.hydrated, false);
+      assertEquals(elements.get("workspace")!.hidden, false);
+      assertEquals(commands, ["history", "members"]);
+      assertEquals(
+        model.messages.map((m: { id?: string }) => m.id),
+        ["m-fresh"],
+      );
+
+      // Unhydrated "starting" (or "qr" even while hydrated) still shows #line-login and hides #workspace.
+      state.onFrame({
+        web: "state",
+        state: { bootId: "b-start", login: { status: "starting" }, chats: [] },
+      });
+      assertEquals(elements.get("workspace")!.hidden, true);
+      assertEquals(elements.get("line-login")!.hidden, false);
+
+      model.hydrated = true;
+      state.onFrame({
+        web: "state",
+        state: { bootId: "b-start", login: { status: "qr" }, chats: [] },
+      });
+      assertEquals(elements.get("workspace")!.hidden, true);
+      assertEquals(elements.get("line-login")!.hidden, false);
+    };
+
+    await runScenario(false);
+    await runScenario(true);
+  } finally {
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete (globalThis as Record<string, unknown>).document;
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+    else delete (globalThis as Record<string, unknown>).location;
+  }
+});
+
+Deno.test("chat switch during pending IDB hydration or loadHistory persists unsend events", async () => {
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  async function runSwitchCase(withLiveLoadInFlight: boolean) {
+    const model = createModel();
+    model.boot = "b-sw";
+    model.account = "u-me";
+    model.connected = withLiveLoadInFlight;
+    model.hydrated = !withLiveLoadInFlight;
+    const saved = new Map<string, Array<Record<string, unknown>>>();
+    const idbData = new Map<string, Array<Record<string, unknown>>>([
+      ["c-a", [{ id: "m-secret", from: "peer", time: 10, text: "secret" }]],
+      ["c-b", [{ id: "m-b", from: "peer", time: 11, text: "hello" }]],
+    ]);
+    let releaseReadA!: (rows: Array<Record<string, unknown>>) => void;
+    let resolveLiveA!: (rows: Array<Record<string, unknown>>) => void;
+
+    const ctx = {
+      model,
+      command: (cmd: string, args: { chat?: string } = {}) => {
+        if (cmd === "history" && args.chat === "c-a") {
+          return new Promise<Array<Record<string, unknown>>>((resolve) =>
+            resolveLiveA = resolve
+          );
+        }
+        return Promise.resolve([]);
+      },
+      loadCachedSnapshot: () => Promise.resolve(null),
+      saveCachedSnapshot: () => Promise.resolve(),
+      loadCachedHistory: (_acct: string, c: string) => {
+        if (c === "c-a") {
+          return new Promise<Array<Record<string, unknown>>>((resolve) =>
+            releaseReadA = resolve
+          );
+        }
+        return Promise.resolve(idbData.get(c) || null);
+      },
+      saveCachedHistory: (
+        _acct: string,
+        c: string,
+        rows: Array<Record<string, unknown>>,
+      ) => {
+        saved.set(c, rows);
+        idbData.set(c, rows);
+        return Promise.resolve();
+      },
+      clearAllLocalCache: () => Promise.resolve(),
+      clearAccountCache: () => Promise.resolve(),
+      clearMediaCache: () => Promise.resolve(),
+      hydrateFromCache: () => state.hydrateFromCache(),
+      openChat: (c: string) => chat.openChat(c),
+      closeChat: () => chat.closeChat(),
+      loadHistory: (c: string, mr: boolean) => chat.loadHistory(c, mr),
+      clearHistoryCache: () => chat.clearHistoryCache(),
+      cacheHistoryEvent: (c: string, ev: object) =>
+        chat.cacheHistoryEvent(c, ev),
+      reconcilePending: (c: string, rows: object[]) =>
+        state.reconcilePending(c, rows),
+      pendingFor: () => [],
+      writePending: () => {},
+      applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
+      isViewingChat: () => false,
+      autoReadEnabled: () => false,
+      messageSound: () => {},
+      saveComposer: () => {},
+      closeStickerPicker: () => {},
+      setMentionOpen: () => {},
+      hideChat: () => {},
+      showChat: () => {},
+      showChatList: () => {},
+      reportFocus: () => {},
+      restoreComposer: () => {},
+      renderActiveHeader: () => {},
+      renderChats: () => {},
+      renderMessages: () => {},
+      renderLogin: () => {},
+      renderAccount: () => {},
+      renderNotices: () => {},
+      focusComposer: () => {},
+      updateMentionPicker: () => {},
+      displayError: (e: Error) => {
+        throw e;
+      },
+      setLastAccount: () => {},
+      clearLastAccount: () => {},
+      renderTitle: () => {},
+      start: () => {},
+      flushSendQueue: () => {},
+    };
+    const state = createStateController(ctx);
+    const chat = createChatController(ctx);
+
+    chat.openChat("c-a");
+    // Unsend arrives on c-a before c-a's IDB read resolves.
+    state.onFrame({
+      boot: "b-sw",
+      event: { seq: 1, kind: "unsend", chat: "c-a", messageId: "m-secret" },
+    });
+    // Switch to c-b before IDB read (or live loadHistory) finishes.
+    chat.openChat("c-b");
+    await flush();
+
+    // Let stale c-a live history (if any) stay ignored, and resolve c-a's pending IDB read.
+    if (withLiveLoadInFlight) {
+      resolveLiveA([{
+        id: "m-secret",
+        from: "peer",
+        time: 10,
+        text: "secret",
+      }]);
+    }
+    releaseReadA(idbData.get("c-a")!);
+    await flush();
+
+    const persistedA = saved.get("c-a");
+    assert(persistedA && persistedA.length === 1);
+    assertEquals(persistedA[0]?.unsent, true);
+    assertEquals(persistedA[0]?.text, "");
+
+    // Reopening c-a shows m-secret as unsent rather than stale "secret".
+    chat.openChat("c-a");
+    await flush();
+    const reopened = model.messages as Array<{
+      id?: string;
+      unsent?: boolean;
+      text?: string;
+    }>;
+    assertEquals(reopened[0]?.unsent, true);
+    assertEquals(reopened[0]?.text, "");
+  }
+
+  await runSwitchCase(false);
+  await runSwitchCase(true);
+});
+
+Deno.test("events arriving while hydration saveCachedHistory is in flight are persisted to IDB", async () => {
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+  };
+  const model = createModel();
+  model.boot = "b-save";
+  model.account = "u-me";
+  model.hydrated = true;
+  let releaseRead!: (rows: Array<Record<string, unknown>>) => void;
+  let releaseSave!: () => void;
+  let saveCalls = 0;
+  let lastSaved: Array<Record<string, unknown>> = [];
+
+  const ctx = {
+    model,
+    command: () => Promise.resolve([]),
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    loadCachedHistory: () =>
+      new Promise<Array<Record<string, unknown>>>((resolve) =>
+        releaseRead = resolve
+      ),
+    saveCachedHistory: (
+      _acct: string,
+      _c: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      saveCalls++;
+      lastSaved = rows.map((r) => ({ ...r }));
+      if (saveCalls === 1) {
+        return new Promise<void>((resolve) => releaseSave = resolve);
+      }
+      return Promise.resolve();
+    },
+    clearAllLocalCache: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    hydrateFromCache: () => state.hydrateFromCache(),
+    openChat: (c: string) => chat.openChat(c),
+    closeChat: () => chat.closeChat(),
+    loadHistory: (c: string, mr: boolean) => chat.loadHistory(c, mr),
+    clearHistoryCache: () => chat.clearHistoryCache(),
+    cacheHistoryEvent: (c: string, ev: object) => chat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, rows: object[]) =>
+      state.reconcilePending(c, rows),
+    pendingFor: () => [],
+    writePending: () => {},
+    applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    messageSound: () => {},
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    reportFocus: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    renderMessages: () => {},
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    displayError: (e: Error) => {
+      throw e;
+    },
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    renderTitle: () => {},
+    start: () => {},
+    flushSendQueue: () => {},
+  };
+  const state = createStateController(ctx);
+  const chat = createChatController(ctx);
+
+  chat.openChat("c1");
+  state.onFrame({
+    boot: "b-save",
+    event: {
+      seq: 1,
+      kind: "edit",
+      chat: "c1",
+      message: { id: "m1", from: "peer", time: 1, text: "edited" },
+    },
+  });
+  releaseRead([{ id: "m1", from: "peer", time: 1, text: "secret" }]);
+  await flush();
+  assertEquals(saveCalls, 1);
+  assertEquals(lastSaved[0]?.text, "edited");
+
+  // Unsend arrives while the initial hydration save is still awaiting releaseSave().
+  state.onFrame({
+    boot: "b-save",
+    event: { seq: 2, kind: "unsend", chat: "c1", messageId: "m1" },
+  });
+  await flush();
+  releaseSave();
+  await flush();
+
+  assertEquals(saveCalls, 2);
+  assertEquals(lastSaved[0]?.unsent, true);
+  assertEquals(lastSaved[0]?.text, "");
+});
+
+Deno.test("makeHistoryStore serializes cold reads, causal applyEvent ordering, replace supersession, readerCount, and clearMediaPath", async () => {
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+  };
+  let releaseRead!: (rows: Array<Record<string, unknown>>) => void;
+  let releaseFirstSave!: () => void;
+  let saveCalls = 0;
+  const savedLog: Array<
+    { chat: string; rows: Array<Record<string, unknown>> }
+  > = [];
+
+  const store = makeHistoryStore({
+    loadCachedHistory: (_acct: string, chat: string) => {
+      if (chat === "c-cold") {
+        return new Promise((resolve) => releaseRead = resolve);
+      }
+      if (chat === "c-bg") {
+        return Promise.resolve([{
+          id: "bg1",
+          from: "uA",
+          time: 1,
+          text: "hello",
+        }]);
+      }
+      return Promise.resolve(null);
+    },
+    saveCachedHistory: (
+      _acct: string,
+      chat: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      saveCalls++;
+      savedLog.push({ chat, rows: rows.map((r) => ({ ...r })) });
+      if (saveCalls === 1) {
+        return new Promise<void>((resolve) => releaseFirstSave = resolve);
+      }
+      return Promise.resolve();
+    },
+  });
+
+  // 1. Unified readerCount applies on background cold read + projection.
+  store.setReaderCount("uA", "c-bg", 1);
+  const pBg = store.applyEvent("uA", "c-bg", {
+    kind: "read",
+    chat: "c-bg",
+    by: "peer",
+    upTo: "bg1",
+  });
+  await flush();
+  assertEquals(
+    (store.getSync("uA", "c-bg")?.[0] as {
+      readBy?: { count: number; all: boolean };
+    })?.readBy,
+    { count: 1, all: true },
+  );
+  // Concurrent warm-cache event arriving while save #1 holds stays ordered in write chain.
+  const pBgMsg = store.applyEvent("uA", "c-bg", {
+    kind: "message",
+    chat: "c-bg",
+    message: {
+      id: "bg2",
+      from: "peer",
+      time: 2,
+      text: "img",
+      mediaPath: "/tmp/old-preview",
+    },
+  });
+  assertEquals(store.getSync("uA", "c-bg")?.length, 2);
+  releaseFirstSave();
+  await Promise.all([pBg, pBgMsg]);
+  assertEquals(savedLog.at(-1)?.rows.length, 2);
+
+  // 2. Synchronous warm fast path on already-loaded chat.
+  await store.applyEvent("uA", "c-bg", {
+    kind: "edit",
+    chat: "c-bg",
+    message: {
+      id: "bg2",
+      from: "peer",
+      time: 2,
+      text: "img-edited",
+      mediaPath: "/tmp/old-preview",
+    },
+  });
+  assertEquals(
+    (store.getSync("uA", "c-bg")?.[1] as { text?: string })?.text,
+    "img-edited",
+  );
+
+  // 3. clearMediaPath clears stale cached mediaPath in memory AND persists to IDB (warm + cold paths).
+  await store.clearMediaPath("uA", "c-bg", "bg2", "/tmp/old-preview");
+  assertEquals(
+    (store.getSync("uA", "c-bg")?.[1] as { mediaPath?: string })?.mediaPath,
+    "",
+  );
+  assertEquals(
+    savedLog.at(-1)?.rows[1]?.mediaPath,
+    "",
+  );
+  // Cold IDB-only chat history (not yet in memory cache) also loads, scrubs, and persists.
+  let coldSaved: Array<Record<string, unknown>> = [];
+  const coldMediaStore = makeHistoryStore({
+    loadCachedHistory: () =>
+      Promise.resolve([
+        {
+          id: "m-cold-img",
+          from: "peer",
+          time: 1,
+          mediaPath: "/tmp/swept-preview",
+        },
+      ]),
+    saveCachedHistory: (
+      _acct: string,
+      _chat: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      coldSaved = rows.map((r) => ({ ...r }));
+      return Promise.resolve();
+    },
+  });
+  await coldMediaStore.clearMediaPath(
+    "uA",
+    "c-cold-media",
+    "m-cold-img",
+    "/tmp/swept-preview",
+  );
+  assertEquals(coldSaved[0]?.mediaPath, "");
+  assertEquals(
+    (coldMediaStore.getSync("uA", "c-cold-media")?.[0] as {
+      mediaPath?: string;
+    })?.mediaPath,
+    "",
+  );
+
+  // 4. Cold read + multiple queued events keep strict causal order (hydrate -> edit -> unsend).
+  let hydratedRows: Array<Record<string, unknown>> = [];
+  const hydP = store.hydrate(
+    "uA",
+    "c-cold",
+    (rows: Array<Record<string, unknown>>) => {
+      hydratedRows = rows;
+    },
+  );
+  assertEquals(store.isHydrating("uA", "c-cold"), true);
+  const evUpdates: string[] = [];
+  const pEdit = store.applyEvent(
+    "uA",
+    "c-cold",
+    {
+      kind: "edit",
+      chat: "c-cold",
+      message: { id: "c1", from: "peer", time: 1, text: "edited" },
+    },
+    (rows: Array<Record<string, unknown>>) =>
+      evUpdates.push(String(rows[0]?.text)),
+  );
+  const pUnsend = store.applyEvent(
+    "uA",
+    "c-cold",
+    { kind: "unsend", chat: "c-cold", messageId: "c1" },
+    (rows: Array<Record<string, unknown>>) =>
+      evUpdates.push(rows[0]?.unsent ? "unsent" : String(rows[0]?.text)),
+  );
+  releaseRead([{ id: "c1", from: "peer", time: 1, text: "secret" }]);
+  await Promise.all([hydP, pEdit, pUnsend]);
+  assertEquals(hydratedRows[0]?.text, "secret");
+  assertEquals(evUpdates, ["edited", "unsent"]);
+  assertEquals(
+    (store.getSync("uA", "c-cold")?.[0] as { unsent?: boolean })?.unsent,
+    true,
+  );
+  assertEquals(savedLog.at(-1)?.rows[0]?.unsent, true);
+
+  // 5. replace() supersedes pending hydrate() so stale IDB rows are ignored cleanly.
+  let releaseStale!: (rows: Array<Record<string, unknown>>) => void;
+  const store2 = makeHistoryStore({
+    loadCachedHistory: () => new Promise((resolve) => releaseStale = resolve),
+    saveCachedHistory: () => Promise.resolve(),
+  });
+  const pendingH = store2.hydrate("uA", "c-race", () => {
+    throw new Error("must not overwrite replace()");
+  });
+  store2.replace("uA", "c-race", [{
+    id: "fresh-1",
+    from: "peer",
+    time: 9,
+    text: "fresh",
+  }]);
+  releaseStale([{ id: "stale-1", from: "peer", time: 1, text: "stale" }]);
+  await pendingH;
+  assertEquals(
+    (store2.getSync("uA", "c-race")?.[0] as { id?: string })?.id,
+    "fresh-1",
+  );
+});
+
+Deno.test("applyState clears A hydrated cache when B starting frame arrives and gates submitText during hydration", async () => {
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  const model = createModel();
+  const logins: Array<{ status?: string }> = [];
+  const accounts: string[] = [];
+  const clearedAccounts: string[] = [];
+  let clearedMedia = 0;
+  let flushedQueue = 0;
+  let closedChat = 0;
+
+  const state = createStateController({
+    model,
+    loadCachedSnapshot: () =>
+      Promise.resolve({
+        account: "u-A",
+        me: { mid: "u-A", displayName: "Account A" },
+        chats: [{ mid: "c-A", name: "Secret Chat A" }],
+        chatList: null,
+      }),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: (acct: string) => {
+      clearedAccounts.push(acct);
+      return Promise.resolve();
+    },
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => {
+      clearedMedia++;
+      return Promise.resolve();
+    },
+    renderLogin: (s: { login?: { status?: string } }) =>
+      logins.push({ status: s.login?.status }),
+    renderAccount: (_me: unknown, acct: string) => accounts.push(acct),
+    renderNotices: () => {},
+    renderChats: () => {},
+    renderActiveHeader: () => {},
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    saveComposer: () => {},
+    closeChat: () => {
+      closedChat++;
+    },
+    clearHistoryCache: () => {},
+    loadHistory: () => {},
+    isViewingChat: () => false,
+    flushSendQueue: () => {
+      flushedQueue++;
+    },
+  });
+
+  await state.hydrateFromCache();
+  assertEquals(model.hydrated, true);
+  assertEquals(model.chats.length, 1);
+
+  model.connected = true;
+  model.queued.set("q-A", { requestId: "q-A", from: "u-A", chat: "c-A" });
+  state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-B",
+      login: { status: "starting" },
+      me: { mid: "u-B", displayName: "Account B" },
+      chats: [],
+    },
+  });
+  assertEquals(model.hydrated, false);
+  assertEquals(model.account, "u-B");
+  assertEquals(model.chats, []);
+  assertEquals(model.queued.has("q-A"), false);
+  assertEquals(closedChat, 1);
+  assertEquals(clearedAccounts, ["u-A"]);
+  assertEquals(clearedMedia, 1);
+  assertEquals(flushedQueue, 1);
+  assertEquals(logins.at(-1)?.status, "starting");
+  assertEquals(accounts.at(-1), "u-B");
+
+  // Hydrated send gating: connected + hydrated queues text instead of premature RPC, then dispatches on flushSendQueue().
+  const storageMap = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+  };
+  const hModel = createModel();
+  hModel.account = "u-A";
+  hModel.active = "c-A";
+  hModel.connected = true;
+  hModel.hydrated = true;
+  const hStore = createDraftStore(hModel, storage);
+  const rpcCalls: string[] = [];
+  const hSend = createSendController({
+    model: hModel,
+    t: (k: string) => k,
+    toast: () => {},
+    displayError: () => {},
+    sendFiles: () => {},
+    openFilePicker: () => {},
+    writePending: (c: string, rows: object[], a?: string) =>
+      hStore.writePending(c, rows, a),
+    pendingFor: (c?: string, a?: string) => hStore.pendingFor(c, a),
+    forgetPending: (c: string, id: string, a?: string) =>
+      hStore.forgetPending(c, id, a),
+    renderMessages: () => {},
+    setMentionOpen: () => {},
+    clearComposer: () => {},
+    saveComposer: () => {},
+    focusComposer: () => {},
+    waitConnected: () => Promise.resolve(true),
+    command: (_cmd: string, args: { text?: string }) => {
+      rpcCalls.push(String(args.text || ""));
+      return Promise.resolve();
+    },
+  });
+  hSend.submitText("during-starting");
+  await flush();
+  assertEquals(rpcCalls, []);
+  assertEquals(
+    (hModel.messages as Array<{ status?: string }>)[0]?.status,
+    "queued",
+  );
+  hModel.hydrated = false;
+  hSend.flushSendQueue();
+  await flush();
+  assertEquals(rpcCalls, ["during-starting"]);
+  assertEquals(
+    (hModel.messages as Array<{ status?: string }>)[0]?.status,
+    "sent",
+  );
+
+  // Daemon restart without cache hydration (hydrated === false, state.login.status === "starting") also queues until "ok".
+  rpcCalls.length = 0;
+  (hModel as Record<string, unknown>).state = {
+    login: { status: "starting" },
+    me: { mid: "u-A" },
+  };
+  hSend.submitText("during-daemon-restart");
+  await flush();
+  assertEquals(rpcCalls, []);
+  const queuedMsg = (hModel.messages as Array<{
+    text?: string;
+    status?: string;
+  }>).find((m) => m.text === "during-daemon-restart");
+  assertEquals(queuedMsg?.status, "queued");
+  (hModel as Record<string, unknown>).state = {
+    login: { status: "ok" },
+    me: { mid: "u-A" },
+  };
+  hSend.flushSendQueue();
+  await flush();
+  assertEquals(rpcCalls, ["during-daemon-restart"]);
+
+  // retrySend resets failed message status to "sending" immediately (prevents double-click duplicate requests).
+  const failedDraft = {
+    id: "pending-old",
+    chat: "c-A",
+    from: "u-A",
+    text: "retry-me",
+    time: 100,
+    contentType: "NONE",
+    pending: true,
+    status: "failed",
+    requestId: "old-req",
+    cmd: "send",
+    payload: { text: "retry-me" },
+  };
+  let releaseRetry!: () => void;
+  const retryCmds: string[] = [];
+  const rModel = createModel();
+  rModel.account = "u-A";
+  rModel.active = "c-A";
+  rModel.connected = true;
+  (rModel as Record<string, unknown>).state = {
+    login: { status: "ok" },
+    me: { mid: "u-A" },
+  };
+  const rStore = createDraftStore(rModel, storage);
+  rStore.writePending("c-A", [failedDraft], "u-A");
+  (rModel as Record<string, unknown>).messages = [failedDraft];
+  const rSend = createSendController({
+    model: rModel,
+    t: (k: string) => k,
+    toast: () => {},
+    displayError: () => {},
+    sendFiles: () => {},
+    openFilePicker: () => {},
+    writePending: (c: string, rows: object[], a?: string) =>
+      rStore.writePending(c, rows, a),
+    pendingFor: (c?: string, a?: string) => rStore.pendingFor(c, a),
+    forgetPending: (c: string, id: string, a?: string) =>
+      rStore.forgetPending(c, id, a),
+    renderMessages: () => {},
+    setMentionOpen: () => {},
+    clearComposer: () => {},
+    saveComposer: () => {},
+    focusComposer: () => {},
+    waitConnected: () => Promise.resolve(true),
+    command: (_cmd: string, args: { requestId?: string }) => {
+      retryCmds.push(String(args.requestId || ""));
+      return new Promise<void>((resolve) => releaseRetry = resolve);
+    },
+  });
+  rSend.retrySend("c-A", failedDraft);
+  assertEquals(retryCmds.length, 1);
+  assertEquals(retryCmds[0] !== "old-req", true);
+  assertEquals(
+    (rModel.messages as Array<{ status?: string }>)[0]?.status,
+    "sending",
+  );
+  assertEquals(
+    rStore.pendingFor("c-A", "u-A")[0]?.status,
+    "sending",
+  );
+  releaseRetry();
+  await flush();
+
+  // Boot change / event gap while hydrated defers clearHistoryCache() until settled "ok" arrives.
+  const bModel = createModel();
+  let clearHistoryCalls = 0;
+  let releaseBgLive!: (rows: Array<Record<string, unknown>>) => void;
+  const bCtx = {
+    model: bModel,
+    command: (cmd: string) => {
+      if (cmd === "history") {
+        return new Promise((resolve) => releaseBgLive = resolve);
+      }
+      return Promise.resolve([]);
+    },
+    loadCachedSnapshot: () =>
+      Promise.resolve({
+        account: "u-A",
+        me: { mid: "u-A", displayName: "A" },
+        chats: [
+          { mid: "c-bg", name: "BG" },
+          { mid: "c-other", name: "Other" },
+        ],
+        chatList: null,
+      }),
+    saveCachedSnapshot: () => Promise.resolve(),
+    loadCachedHistory: (_acct: string, c: string) =>
+      Promise.resolve(
+        c === "c-bg"
+          ? [{ id: "m-bg-old", from: "peer", time: 1, text: "old-bg" }]
+          : c === "c-other"
+          ? [{ id: "m-other", from: "peer", time: 2, text: "other" }]
+          : null,
+      ),
+    saveCachedHistory: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    hydrateFromCache: () => bState.hydrateFromCache(),
+    openChat: (c: string) => bChat.openChat(c),
+    closeChat: () => bChat.closeChat(),
+    loadHistory: (c: string, mr: boolean) => bChat.loadHistory(c, mr),
+    clearHistoryCache: () => {
+      clearHistoryCalls++;
+      bChat.clearHistoryCache();
+    },
+    cacheHistoryEvent: (c: string, ev: object) =>
+      bChat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, r: object[]) => bState.reconcilePending(c, r),
+    pendingFor: () => [],
+    writePending: () => {},
+    applyEvent: (ev: object, r: boolean) => bState.applyEvent(ev, r),
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    messageSound: () => {},
+    saveComposer: () => {},
+    closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    reportFocus: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    renderMessages: () => {},
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    displayError: (e: Error) => {
+      throw e;
+    },
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    renderTitle: () => {},
+    start: () => {},
+    flushSendQueue: () => {},
+  };
+  const bState = createStateController(bCtx);
+  const bChat = createChatController(bCtx);
+  await bState.hydrateFromCache();
+  bChat.openChat("c-bg");
+  await flush();
+  assertEquals(
+    (bModel.messages as Array<{ id?: string }>)[0]?.id,
+    "m-bg-old",
+  );
+  bChat.openChat("c-other");
+  await flush();
+
+  // Establish initial boot "b-old" during hydration, then restart into "b-new" while still "starting".
+  bModel.connected = true;
+  bState.onFrame({
+    web: "state",
+    state: { bootId: "b-old", login: { status: "starting" }, chats: [] },
+  });
+  bState.onFrame({
+    web: "state",
+    state: { bootId: "b-new", login: { status: "starting" }, chats: [] },
+  });
+  bState.onFrame({
+    web: "events",
+    events: { bootId: "b-new", events: [], seq: 5 },
+  });
+  assertEquals(clearHistoryCalls, 0);
+
+  // Settled "ok" on the same "b-new" boot clears background chat memory cache before opening c-bg.
+  bState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-new",
+      login: { status: "ok" },
+      me: { mid: "u-A", displayName: "A" },
+      chats: [
+        { mid: "c-bg", name: "BG" },
+        { mid: "c-other", name: "Other" },
+      ],
+    },
+  });
+  assertEquals(clearHistoryCalls, 1);
+  // Prevent loadCachedHistory from seeding IDB asynchronously before verifying synchronous memory cache is empty.
+  bCtx.loadCachedHistory = () => Promise.resolve(null);
+  bChat.openChat("c-bg");
+  assertEquals(bModel.messages, []);
+  releaseBgLive([{ id: "m-bg-fresh", from: "peer", time: 9, text: "fresh" }]);
+  await flush();
+  assertEquals(
+    (bModel.messages as Array<{ id?: string }>)[0]?.id,
+    "m-bg-fresh",
+  );
+
+  // Also test event gap (same bootId, jumped seq) during hydration triggers clearHistoryCache on "ok".
+  bCtx.loadCachedHistory = (_acct: string, c: string) =>
+    Promise.resolve(
+      c === "c-bg"
+        ? [{ id: "m-bg-old2", from: "peer", time: 1, text: "old2" }]
+        : null,
+    );
+  const gapModel = createModel();
+  let gapClears = 0;
+  gapModel.boot = "b-gap";
+  gapModel.seq = 1;
+  gapModel.eventsSeen = true;
+  const gapCtx = {
+    ...bCtx,
+    model: gapModel,
+    clearHistoryCache: () => {
+      gapClears++;
+      gapChat.clearHistoryCache();
+    },
+    hydrateFromCache: () => gapState.hydrateFromCache(),
+    openChat: (c: string) => gapChat.openChat(c),
+    closeChat: () => gapChat.closeChat(),
+    loadHistory: (c: string, mr: boolean) => gapChat.loadHistory(c, mr),
+    cacheHistoryEvent: (c: string, ev: object) =>
+      gapChat.cacheHistoryEvent(c, ev),
+    reconcilePending: (c: string, r: object[]) =>
+      gapState.reconcilePending(c, r),
+    applyEvent: (ev: object, r: boolean) => gapState.applyEvent(ev, r),
+  };
+  const gapState = createStateController(gapCtx);
+  const gapChat = createChatController(gapCtx);
+  await gapState.hydrateFromCache();
+  gapModel.connected = true;
+  gapState.onFrame({
+    web: "events",
+    events: {
+      bootId: "b-gap",
+      events: [{ seq: 10, kind: "read", chat: "c-other" }],
+      seq: 10,
+    },
+  });
+  assertEquals(gapClears, 0);
+  gapState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-gap",
+      login: { status: "ok" },
+      me: { mid: "u-A", displayName: "A" },
+      chats: [{ mid: "c-bg", name: "BG" }],
+    },
+  });
+  assertEquals(gapClears, 1);
+});
+
+Deno.test("connection waitConnected(0) waits beyond 10s until reconnect or stop", async () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+    }
+  }
+  const scheduled = new Map<number, { fn: () => void; delay: number }>();
+  let nextId = 1;
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: (fn: () => void, delay: number) => {
+      const id = nextId++;
+      scheduled.set(id, { fn, delay });
+      return id;
+    },
+    cancel: (id: number) => {
+      scheduled.delete(id);
+    },
+    setTimer: () => nextId++,
+    clearTimer: () => {},
+    network: new EventTarget(),
+    visibility: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    }),
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 0,
+  });
+
+  conn.start();
+  let settled: boolean | null = null;
+  const p = conn.waitConnected(0).then((ok: boolean) => {
+    settled = ok;
+    return ok;
+  });
+  // No timeout timer was scheduled for waitConnected(0).
+  assertEquals(scheduled.size, 0);
+  await Promise.resolve();
+  assertEquals(settled, null);
+
+  sockets[0].readyState = 1;
+  sockets[0].dispatchEvent(new Event("open"));
+  sockets[0].dispatchEvent(
+    Object.assign(
+      new MessageEvent("message", {
+        data: JSON.stringify({ web: "state", state: {} }),
+      }),
+    ),
+  );
+  assertEquals(await p, true);
+
+  // Disconnected -> waitConnected(0) resolves false on stop().
+  sockets[0].close();
+  assertEquals(model.connected, false);
+  const pStop = conn.waitConnected(0);
+  conn.stop();
+  assertEquals(await pStop, false);
+});
+
+Deno.test("requestPreview stalePath persists cleared mediaPath to IndexedDB even when store shares message objects", async () => {
+  const model = createModel();
+  model.account = "u-A";
+  model.active = "c1";
+  let persisted: Array<Record<string, unknown>> = [];
+  let saveCount = 0;
+  const noop = () => {};
+  const chat = createChatController({
+    model,
+    t: (k: string) => k,
+    command: (name: string) => {
+      if (name === "history") {
+        return Promise.resolve([{
+          id: "m1",
+          type: "image",
+          mediaPath: "/stale/path.jpg",
+          time: 1,
+        }]);
+      }
+      if (name === "preview") {
+        return Promise.resolve({ path: "" });
+      }
+      return Promise.resolve([]);
+    },
+    renderMessages: noop,
+    renderActiveHeader: noop,
+    renderChats: noop,
+    showChat: noop,
+    hideChat: noop,
+    resetComposerUi: noop,
+    closeStickerPicker: noop,
+    setMentionOpen: noop,
+    updateMentionPicker: noop,
+    reportFocus: noop,
+    displayError: noop,
+    updatePreviewRow: noop,
+    visiblePreviewIds: () => new Set(),
+    deferPreview: noop,
+    isViewingChat: () => false,
+    reconcilePending: () => [],
+    applyEvent: noop,
+    loadCachedHistory: () => Promise.resolve(persisted),
+    saveCachedHistory: (
+      _account: string,
+      _chat: string,
+      rows: Array<Record<string, unknown>>,
+    ) => {
+      saveCount++;
+      persisted = structuredClone(rows);
+      return Promise.resolve();
+    },
+  });
+
+  await chat.loadHistory("c1", false);
+  assertEquals(saveCount, 1);
+  assertEquals(persisted[0]?.mediaPath, "/stale/path.jpg");
+
+  chat.requestPreview("m1", "c1", "/stale/path.jpg");
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+
+  assertEquals(
+    (model.messages as Array<Record<string, unknown>>)[0]?.mediaPath,
+    "",
+  );
+  assertEquals(saveCount, 2);
+  assertEquals(persisted[0]?.mediaPath, "");
+});
+
+Deno.test("hydrateFromCache consumes linkChat on same account and replays across u-old -> starting -> u-new switch", async () => {
+  const makeLinkTest = (cachedAccount: string) => {
+    const model = createModel();
+    model.linkChat = "c-link";
+    const opened: string[] = [];
+    const noop = () => {};
+    const state = createStateController({
+      model,
+      t: (k: string) => k,
+      loadCachedSnapshot: () =>
+        Promise.resolve({
+          account: cachedAccount,
+          chats: [{ mid: "c-link", name: "L" }],
+        }),
+      loadCachedHistory: () => Promise.resolve(null),
+      saveCachedSnapshot: noop,
+      openChat: (c: string) => {
+        opened.push(`${model.account}:${c}`);
+        model.active = c;
+      },
+      closeChat: () => {
+        model.active = "";
+      },
+      saveComposer: noop,
+      setLastAccount: noop,
+      clearLastAccount: noop,
+      renderLogin: noop,
+      renderAccount: noop,
+      renderNotices: noop,
+      renderChats: noop,
+      renderActiveHeader: noop,
+      renderMessages: noop,
+      loadHistory: noop,
+      cacheHistoryEvent: noop,
+      clearHistoryCache: noop,
+      clearAccountCache: noop,
+      clearAllLocalCache: noop,
+      clearMediaCache: noop,
+      flushSendQueue: noop,
+      syncPending: noop,
+      reconcilePending: () => [],
+      updateAppBadge: noop,
+      onBoot: noop,
+      onReady: noop,
+    });
+    return { model, opened, state };
+  };
+
+  // Same-account navigation during starting must not be overridden when ok arrives.
+  const same = makeLinkTest("u-A");
+  await same.state.hydrateFromCache();
+  assertEquals(same.opened, ["u-A:c-link"]);
+  assertEquals(same.model.linkChat, "");
+  same.model.active = "c-user-choice";
+  same.state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-1",
+      login: { status: "ok" },
+      me: { mid: "u-A", displayName: "A" },
+      chats: [
+        { mid: "c-link", name: "L" },
+        { mid: "c-user-choice", name: "U" },
+      ],
+    },
+  });
+  assertEquals(same.opened, ["u-A:c-link"]);
+  assertEquals(same.model.active, "c-user-choice");
+
+  // Account switch via transient starting(me: null) -> ok still replays linkChat on u-new.
+  const switched = makeLinkTest("u-old");
+  await switched.state.hydrateFromCache();
+  assertEquals(switched.opened, ["u-old:c-link"]);
+  assertEquals(switched.model.linkChat, "");
+  switched.state.onFrame({
+    web: "state",
+    state: { bootId: "b-1", login: { status: "starting" }, chats: [] },
+  });
+  switched.state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-2",
+      login: { status: "ok" },
+      me: { mid: "u-new", displayName: "New" },
+      chats: [{ mid: "c-link", name: "L" }],
+    },
+  });
+  assertEquals(switched.opened, ["u-old:c-link", "u-new:c-link"]);
+  assertEquals(switched.model.active, "c-link");
+  assertEquals(switched.model.linkChat, "");
+
+  // Initial loggedOut after hydration restores linkChat for re-login; post-live logout does not resurrect it.
+  const loggedOutCase = makeLinkTest("u-old");
+  await loggedOutCase.state.hydrateFromCache();
+  assertEquals(loggedOutCase.opened, ["u-old:c-link"]);
+  assertEquals(loggedOutCase.model.linkChat, "");
+  loggedOutCase.state.onFrame({
+    web: "state",
+    state: { bootId: "b-1", login: { status: "idle" }, chats: [] },
+  });
+  assertEquals(loggedOutCase.model.active, "");
+  assertEquals(loggedOutCase.model.linkChat, "c-link");
+  loggedOutCase.state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-2",
+      login: { status: "ok" },
+      me: { mid: "u-old", displayName: "Old" },
+      chats: [{ mid: "c-link", name: "L" }],
+    },
+  });
+  assertEquals(loggedOutCase.opened, ["u-old:c-link", "u-old:c-link"]);
+  assertEquals(loggedOutCase.model.active, "c-link");
+  assertEquals(loggedOutCase.model.linkChat, "");
+  loggedOutCase.state.onFrame({
+    web: "state",
+    state: { bootId: "b-2", login: { status: "idle" }, chats: [] },
+  });
+  assertEquals(loggedOutCase.model.linkChat, "");
 });

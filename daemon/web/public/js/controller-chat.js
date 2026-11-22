@@ -2,16 +2,22 @@
 // view actions.
 import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
 import { PREVIEW_CACHE_MAX, putPreview } from "./preview-cache.js";
-import { makeHistoryCache } from "./history-cache.js";
+import { makeHistoryStore } from "./history-store.js";
 import { currentProfile } from "./dom.js";
 export function createChatController(ctx) {
   const model = ctx.model;
-  const historyCache = makeHistoryCache();
+  const historyStore = makeHistoryStore({
+    loadCachedHistory: (account, chat) => ctx.loadCachedHistory(account, chat),
+    saveCachedHistory: (account, chat, rows) =>
+      ctx.saveCachedHistory(account, chat, rows),
+  });
   const previewRetries = new Set();
   let membersGeneration = 0;
   let previewGeneration = 0;
   let stoppedBefore = null;
   let cachedIds = new Set();
+  let historyLiveLoaded = false;
+  let needsMembers = false;
   function clearTransientMediaState() {
     previewGeneration++;
     previewRetries.clear();
@@ -37,22 +43,38 @@ export function createChatController(ctx) {
     } catch { /* ignore when service worker is unavailable */ }
   }
   function snapshotActiveHistory() {
-    if (model.active && model.account && !model.loading) {
-      historyCache.set(model.account, model.active, model.messages);
+    if (
+      model.active && model.account && !model.loading &&
+      !historyStore.isHydrating(model.account, model.active)
+    ) {
+      historyStore.replace(model.account, model.active, model.messages);
     }
+  }
+  function syncHydratedMessages(account, chat, rows, scroll = "follow") {
+    if (
+      model.account !== account || model.active !== chat || historyLiveLoaded
+    ) return;
+    const pending = model.messages.filter((m) => m?.pending);
+    model.messages = mergeHistory(rows, pending, model.account);
+    ctx.renderMessages(scroll);
   }
   function cacheHistoryEvent(chat, event) {
-    if (model.account && chat) {
-      historyCache.apply(
-        model.account,
-        chat,
-        event,
-        chat.startsWith("u") ? 1 : 0,
-      );
+    const account = model.account;
+    if (!account || !chat) return;
+    if (
+      chat === model.active && !model.loading &&
+      !historyStore.isHydrating(account, chat) &&
+      !historyStore.getSync(account, chat)
+    ) {
+      snapshotActiveHistory();
+      return;
     }
+    historyStore.applyEvent(account, chat, event, (rows) => {
+      syncHydratedMessages(account, chat, rows, "follow");
+    });
   }
   function clearHistoryCache() {
-    historyCache.clear();
+    historyStore.clear();
   }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own
@@ -108,6 +130,8 @@ export function createChatController(ctx) {
     membersGeneration++;
     stoppedBefore = null;
     cachedIds = new Set();
+    historyLiveLoaded = false;
+    needsMembers = false;
     clearHistoryCache();
     model.historyGeneration++;
     model.active = "";
@@ -127,6 +151,28 @@ export function createChatController(ctx) {
     ctx.reportFocus();
     ctx.renderMessages("preserve");
   }
+  function loadMembers(chat, account, generation) {
+    if (!(chat.startsWith("c") || chat.startsWith("r"))) return;
+    ctx.command("members", { chat }).then((members) => {
+      if (
+        generation === membersGeneration && model.account === account &&
+        model.active === chat && Array.isArray(members)
+      ) {
+        model.readerCount = members.length;
+        historyStore.setReaderCount(account, chat, members.length);
+        model.members = members;
+        model.membersError = "";
+        ctx.updateMentionPicker();
+      }
+    }).catch((error) => {
+      if (
+        generation !== membersGeneration || model.account !== account ||
+        model.active !== chat
+      ) return;
+      model.membersError = error?.message || ctx.t("membersUnavailable");
+      ctx.updateMentionPicker();
+    });
+  }
   function openChat(chat) {
     const generation = ++membersGeneration, account = model.account;
     // Narrow only, like showList(): side by side, closing a chat shows
@@ -135,9 +181,16 @@ export function createChatController(ctx) {
       !model.chatOpen && !history.state?.chat && globalThis.innerWidth <= 700
     ) pushChatEntry();
     stoppedBefore = null;
+    historyLiveLoaded = false;
+    needsMembers = false;
     if (model.newChat?.mid !== chat) model.newChat = null;
     if (model.active) {
       snapshotActiveHistory();
+      if (model.loading && model.historyEvents.length) {
+        for (const entry of model.historyEvents) {
+          cacheHistoryEvent(model.active, entry.event);
+        }
+      }
       ctx.saveComposer();
     }
     model.historyGeneration++;
@@ -146,14 +199,30 @@ export function createChatController(ctx) {
     model.unreadMarkCount = Number(row?.unread || 0);
     model.unreadMarkId = "";
     model.chatOpen = true;
-    const sent = [...model.sent.values(), ...model.uploads.values()].filter(
+    const sent = [
+      ...model.sent.values(),
+      ...model.uploads.values(),
+      ...model.queued.values(),
+    ].filter(
       (message) => message.chat === chat && message.from === model.account,
     );
-    const cached = historyCache.get(account, chat);
+    const cached = historyStore.getSync(account, chat);
     cachedIds = cached
       ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
       : new Set();
     model.messages = cached ? mergeHistory(cached, sent, model.account) : sent;
+    if (!cached && account) {
+      historyStore.hydrate(account, chat, (rows) => {
+        if (
+          model.account !== account || model.active !== chat ||
+          historyLiveLoaded
+        ) return;
+        cachedIds = new Set(
+          rows.map((m) => String(m.id || "")).filter(Boolean),
+        );
+        syncHydratedMessages(account, chat, rows, "bottom");
+      });
+    }
     model.loading = false;
     model.loadingOlder = false;
     model.noOlder = false;
@@ -172,26 +241,11 @@ export function createChatController(ctx) {
     ctx.renderActiveHeader();
     ctx.renderChats();
     ctx.renderMessages("bottom");
-    loadHistory(chat, ctx.autoReadEnabled());
-    if (chat.startsWith("c") || chat.startsWith("r")) {
-      ctx.command("members", { chat }).then((members) => {
-        if (
-          generation === membersGeneration && model.account === account &&
-          model.active === chat && Array.isArray(members)
-        ) {
-          model.readerCount = members.length;
-          model.members = members;
-          model.membersError = "";
-          ctx.updateMentionPicker();
-        }
-      }).catch((error) => {
-        if (
-          generation !== membersGeneration || model.account !== account ||
-          model.active !== chat
-        ) return;
-        model.membersError = error?.message || ctx.t("membersUnavailable");
-        ctx.updateMentionPicker();
-      });
+    if (model.hydrated) {
+      needsMembers = chat.startsWith("c") || chat.startsWith("r");
+    } else {
+      loadHistory(chat, ctx.autoReadEnabled());
+      loadMembers(chat, account, generation);
     }
     ctx.focusComposer(true);
   }
@@ -247,20 +301,27 @@ export function createChatController(ctx) {
     model.noOlder = false;
     if (!continuing) model.historyEvents = [];
     ctx.renderMessages("bottom");
+    const historyReq = ctx.command("history", {
+      chat,
+      count: 50,
+      markRead: !!markRead,
+    });
+    if (needsMembers && model.active === chat) {
+      needsMembers = false;
+      loadMembers(chat, model.account, ++membersGeneration);
+    }
     try {
-      const rows = await ctx.command("history", {
-        chat,
-        count: 50,
-        markRead: !!markRead,
-      });
+      const rows = await historyReq;
       if (generation !== model.historyGeneration || model.active !== chat) {
         return;
       }
+      historyLiveLoaded = true;
       const fresh = Array.isArray(rows) ? rows : [];
       ctx.reconcilePending(chat, fresh);
       const base = model.messages.filter((m) =>
         !cachedIds.has(String(m.id || "")) &&
-        (!m.pending || m.status === "sent" || m.status === "uploading")
+        (!m.pending || m.status === "sent" || m.status === "uploading" ||
+          (m.requestId && model.queued.has(m.requestId)))
       );
       cachedIds = new Set();
       model.messages = mergeHistory(base, fresh, model.account);
@@ -287,12 +348,30 @@ export function createChatController(ctx) {
       model.historyEvents = [];
       // The store can answer a short head page before revalidation too.
       model.noOlder = fresh.length === 0;
-      if (model.account) historyCache.set(model.account, chat, model.messages);
+      if (model.account) {
+        historyStore.replace(model.account, chat, model.messages);
+      }
     } catch (error) {
       if (generation === model.historyGeneration && model.active === chat) {
         cachedIds = new Set();
+        const events = model.historyEvents.slice();
+        const hydratingSame = Boolean(
+          model.account && historyStore.isHydrating(model.account, chat),
+        );
         replayHistoryEvents();
         model.historyEvents = [];
+        if (events.length && model.account) {
+          if (hydratingSame) {
+            const account = model.account;
+            for (const entry of events) {
+              historyStore.applyEvent(account, chat, entry.event, (rows) => {
+                syncHydratedMessages(account, chat, rows, "bottom");
+              });
+            }
+          } else {
+            historyStore.replace(model.account, chat, model.messages);
+          }
+        }
         if (!error?.resync) ctx.displayError(error);
       }
     } finally {
@@ -304,7 +383,10 @@ export function createChatController(ctx) {
   }
   async function loadOlder() {
     refreshOlderAvailability();
-    if (model.loading || model.loadingOlder || model.noOlder || !model.active) {
+    if (
+      model.loading || model.loadingOlder || model.noOlder || !model.active ||
+      model.hydrated
+    ) {
       return;
     }
     const first = firstConfirmed();
@@ -359,15 +441,14 @@ export function createChatController(ctx) {
     }
   }
   function clearStaleMediaPath(account, chat, id, stalePath) {
-    for (const rows of [model.messages, historyCache.get(account, chat)]) {
-      if (!Array.isArray(rows)) continue;
-      for (const message of rows) {
-        if (
-          String(message?.id || "") === id && message.mediaPath === stalePath
-        ) {
-          message.mediaPath = "";
-        }
-      }
+    historyStore.clearMediaPath(account, chat, id, stalePath);
+    if (model.active === chat && Array.isArray(model.messages)) {
+      model.messages = model.messages.map((message) =>
+        message && String(message.id || "") === id &&
+          message.mediaPath === stalePath
+          ? { ...message, mediaPath: "" }
+          : message
+      );
     }
   }
   function rememberPreviewRetry(retryKey) {
