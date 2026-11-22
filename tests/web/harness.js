@@ -149,6 +149,7 @@ export async function runSuite(name, suite) {
   const dialogs = [];
   const expiredImagePages = new Map();
   const blockedLinkPages = new Map();
+  const missingPreviewPages = new Map();
   let browser, browserLaunch, screenshotPage;
   let failed = false;
   let cleanupPromise;
@@ -224,6 +225,14 @@ export async function runSuite(name, suite) {
         blockedLinkPages.set(page, entry);
         return () => {
           blockedLinkPages.delete(page);
+          return entry.count;
+        };
+      },
+      allowMissingPreview404(page, path) {
+        const entry = { path, count: 0 };
+        missingPreviewPages.set(page, entry);
+        return () => {
+          missingPreviewPages.delete(page);
           return entry.count;
         };
       },
@@ -315,6 +324,26 @@ export async function runSuite(name, suite) {
                   location.searchParams.has("key")
                 ) {
                   blocked.count++;
+                  return;
+                }
+              } catch { /* The error has no usable URL. */ }
+            }
+            // The disk-swept preview test deliberately triggers 404 on the removed path.
+            const missing = missingPreviewPages.get(page);
+            if (
+              missing &&
+              text.startsWith(
+                "Failed to load resource: the server responded with a status of 404",
+              )
+            ) {
+              try {
+                const location = new URL(message.location().url);
+                if (
+                  location.origin === base &&
+                  location.pathname === "/api/file" &&
+                  location.searchParams.get("path") === missing.path
+                ) {
+                  missing.count++;
                   return;
                 }
               } catch { /* The error has no usable URL. */ }

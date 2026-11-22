@@ -124,5 +124,190 @@ export async function previewCache(h) {
   }));
   assert.deepEqual(result, { size: 2000, old: true });
   await context.close();
+
+  // Scrolling above bottom (!following) preserves visual scroll anchor when updatePreviewRow
+  // changes a row's height above the viewport (failed 72px -> 240px placeholder on eviction).
+  const anchorContext = await h.context({
+    locale: "en-US",
+    viewport: { width: 1280, height: 420 },
+  });
+  const anchorPage = await anchorContext.newPage();
+  await anchorPage.route("**/js/app.js", async (route) => {
+    await route.fulfill({
+      contentType: "text/javascript",
+      body: source.replace(
+        marker,
+        "model = globalThis.__previewModel = createModel();",
+      ),
+    });
+  });
+  const anchorRequests = [], anchorHistories = [];
+  const anchorTap = await tapSocket(anchorPage, {
+    client(frame) {
+      if (frame.cmd === "history" && frame.chat === CHAT) {
+        anchorHistories.push(frame);
+        return false;
+      }
+      if (frame.cmd === "preview") {
+        anchorRequests.push(frame);
+        return false;
+      }
+      return true;
+    },
+  });
+  await h.signIn(anchorPage);
+  await anchorPage.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await until(() => anchorHistories.length === 1, "held anchor history");
+  await anchorPage.evaluate((imagePath) => {
+    const cache = globalThis.__previewModel.previews;
+    cache.set("above-evict", "");
+    for (let i = 0; i < 1999; i++) cache.set(`fill-${i}`, imagePath);
+  }, path);
+  const anchorRows = [
+    message("above-evict", now - 90000, true),
+    ...Array.from(
+      { length: 12 },
+      (_, i) => message(`mid-a-${i}`, now - 80000 + i),
+    ),
+    message("anchor-mid", now - 50000, false),
+    ...Array.from(
+      { length: 14 },
+      (_, i) => message(`mid-b-${i}`, now - 40000 + i),
+    ),
+    message("evictor-tail", now - 1000, true),
+  ];
+  anchorTap.socket.send(
+    JSON.stringify({ id: anchorHistories[0].id, ok: true, data: anchorRows }),
+  );
+  await until(
+    () => anchorRequests.some((r) => r.messageId === "evictor-tail"),
+    "evictor preview requested",
+  );
+  await anchorPage.locator(
+    'article[data-message-id="above-evict"] .media-placeholder.failed',
+  ).waitFor({ state: "attached" });
+  await anchorPage.evaluate(() =>
+    new Promise((resolve) => {
+      const list = document.getElementById("messages");
+      const mid = document.querySelector(
+        'article[data-message-id="anchor-mid"]',
+      );
+      list.addEventListener("scroll", () => resolve(), { once: true });
+      mid.scrollIntoView({ block: "center" });
+    })
+  );
+  const before = await anchorPage.evaluate(() => {
+    const list = document.getElementById("messages");
+    const mid = document.querySelector('article[data-message-id="anchor-mid"]');
+    const above = document.querySelector(
+      'article[data-message-id="above-evict"]',
+    );
+    return {
+      followingGap: list.scrollHeight - list.scrollTop - list.clientHeight,
+      midTop: mid.getBoundingClientRect().top,
+      aboveHeight: above.getBoundingClientRect().height,
+    };
+  });
+  assert.ok(before.followingGap > 50, "must be scrolled above bottom");
+  const evictorReq = anchorRequests.find((r) => r.messageId === "evictor-tail");
+  anchorTap.socket.send(
+    JSON.stringify({ id: evictorReq.id, ok: true, data: { path } }),
+  );
+  await anchorPage.locator(
+    'article[data-message-id="above-evict"] .media-placeholder:not(.failed)',
+  ).waitFor({ state: "attached" });
+  const after = await anchorPage.evaluate(() => {
+    const mid = document.querySelector('article[data-message-id="anchor-mid"]');
+    const above = document.querySelector(
+      'article[data-message-id="above-evict"]',
+    );
+    return {
+      midTop: mid.getBoundingClientRect().top,
+      aboveHeight: above.getBoundingClientRect().height,
+    };
+  });
+  assert.notEqual(
+    after.aboveHeight,
+    before.aboveHeight,
+    "above-viewport row height must change on eviction",
+  );
+  assert.ok(
+    Math.abs(after.midTop - before.midTop) <= 1,
+    `scroll anchor jumped by ${after.midTop - before.midTop}px`,
+  );
+  await anchorContext.close();
+
+  // Disk-swept preview file (404 on cached path) automatically evicts stale cache + mediaPath,
+  // requests preview with invalidate=true, and recovers cleanly in DOM.
+  const gonePath = `${h.stateDir}/media/swept-preview.png`;
+  const recoverContext = await h.context({
+    locale: "en-US",
+    viewport: { width: 1280, height: 600 },
+  });
+  const recoverPage = await recoverContext.newPage();
+  const finishMissing = h.allowMissingPreview404(recoverPage, gonePath);
+  await recoverPage.route("**/js/app.js", async (route) => {
+    await route.fulfill({
+      contentType: "text/javascript",
+      body: source.replace(
+        marker,
+        "model = globalThis.__previewModel = createModel();",
+      ),
+    });
+  });
+  const recoverRequests = [], recoverHistories = [];
+  const recoverTap = await tapSocket(recoverPage, {
+    client(frame) {
+      if (frame.cmd === "history" && frame.chat === CHAT) {
+        recoverHistories.push(frame);
+        return false;
+      }
+      if (frame.cmd === "preview") {
+        recoverRequests.push(frame);
+        return false;
+      }
+      return true;
+    },
+  });
+  await h.signIn(recoverPage);
+  await recoverPage.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await until(() => recoverHistories.length === 1, "held recover history");
+  await recoverPage.evaluate((stale) => {
+    globalThis.__previewModel.previews.set("disk-swept", stale);
+  }, gonePath);
+  recoverTap.socket.send(JSON.stringify({
+    id: recoverHistories[0].id,
+    ok: true,
+    data: [{ ...message("disk-swept", now - 1000, true), mediaPath: gonePath }],
+  }));
+  await until(
+    () =>
+      recoverRequests.some((r) =>
+        r.messageId === "disk-swept" && r.invalidate === true
+      ),
+    "invalidated preview retry requested",
+  );
+  const recoverReq = recoverRequests.find((r) => r.messageId === "disk-swept");
+  recoverTap.socket.send(
+    JSON.stringify({ id: recoverReq.id, ok: true, data: { path } }),
+  );
+  const recoveredImg = recoverPage.locator(
+    'article[data-message-id="disk-swept"] img.media-image',
+  );
+  await recoveredImg.waitFor();
+  assert.ok(
+    await recoveredImg.evaluate(
+      (img, expected) =>
+        img.complete && img.naturalHeight > 0 &&
+        img.src.includes(encodeURIComponent(expected)),
+      path,
+    ),
+    "recovered image must load restored path",
+  );
+  assert.ok(
+    finishMissing() >= 1,
+    "expected initial 404 from disk-swept preview",
+  );
+  await recoverContext.close();
   h.step("preview-cache-eviction-and-reload");
 }

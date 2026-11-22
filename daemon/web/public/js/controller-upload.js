@@ -1,5 +1,7 @@
 // Browser file upload and retry state. Uses the shared model and injected view
 // actions.
+import { uuid } from "./ids.js";
+import { mergeMessage } from "./protocol.js";
 import { mediaKind, sizeRefusal } from "./media-kind.js";
 import {
   COMPRESS_HEAD_BYTES,
@@ -15,9 +17,52 @@ const SNAPSHOT_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const SNAPSHOT_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 // Match the daemon's SEND_FILE_MAX_READS=2 and stay under server's UPLOAD_MAX_ACTIVE=4.
 const UPLOAD_CONCURRENCY = 2;
+const LOCAL_PREVIEW_MAX = 50;
 
 export function createUploadController(ctx) {
   const model = ctx.model, t = ctx.t;
+  function revokeBlobUrl(url) {
+    if (!url) return;
+    try {
+      URL.revokeObjectURL(url);
+    } catch { /* ignore */ }
+  }
+  function setLocalPreview(key, url) {
+    if (!url) return;
+    const prev = model.localPreviews.get(key);
+    if (prev && prev !== url) revokeBlobUrl(prev);
+    model.localPreviews.delete(key);
+    model.localPreviews.set(key, url);
+    while (model.localPreviews.size > LOCAL_PREVIEW_MAX) {
+      const oldestKey = model.localPreviews.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestUrl = model.localPreviews.get(oldestKey);
+      model.localPreviews.delete(oldestKey);
+      revokeBlobUrl(oldestUrl);
+    }
+  }
+  function clearLocalPreview(key) {
+    const url = model.localPreviews.get(key);
+    model.localPreviews.delete(key);
+    revokeBlobUrl(url);
+  }
+  function removeUploadingBubble(requestId, chat) {
+    model.uploads.delete(requestId);
+    model.uploadProgress.delete(requestId);
+    clearLocalPreview(requestId);
+    if (model.active === chat) {
+      model.messages = model.messages.filter((m) =>
+        !(m.pending && m.requestId === requestId)
+      );
+    }
+  }
+  function messageTypeFor(kind) {
+    return kind === "image" || kind === "gif"
+      ? "IMAGE"
+      : kind === "video"
+      ? "VIDEO"
+      : "FILE";
+  }
   function uploadFile(file, progress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -50,87 +95,155 @@ export function createUploadController(ctx) {
       xhr.send(file);
     });
   }
-  async function prepareFiles(files) {
-    const prepared = [];
+  async function snapshotFiles(files, keepOriginal) {
+    const items = [];
     let snapshotBytes = 0;
-    const keepOriginal = ctx.sendOriginalPhotos();
     for (const file of files) {
       try {
         const head = new Uint8Array(
           await file.slice(0, COMPRESS_HEAD_BYTES).arrayBuffer(),
         );
         const kind = mediaKind(file.name, head);
-        let candidate = file;
-        if (!keepOriginal && shouldCompressPhoto(kind, file.size, head)) {
-          candidate = await compressPhoto(file, head);
+        let compressible = !keepOriginal &&
+          shouldCompressPhoto(kind, file.size, head);
+        if (!compressible) {
+          const refusal = sizeRefusal(kind, file.size);
+          if (refusal) {
+            ctx.toast(`${file.name}: ${t(refusal)}`);
+            continue;
+          }
         }
-        const refusal = sizeRefusal(kind, candidate.size);
-        if (refusal) {
-          ctx.toast(`${file.name}: ${t(refusal)}`);
-          continue;
-        }
-        let ready = candidate;
+        let snapshot = file;
         if (
-          candidate === file &&
-          candidate.size <= SNAPSHOT_MAX_FILE_BYTES &&
-          snapshotBytes + candidate.size <= SNAPSHOT_MAX_TOTAL_BYTES
+          file.size <= SNAPSHOT_MAX_FILE_BYTES &&
+          snapshotBytes + file.size <= SNAPSHOT_MAX_TOTAL_BYTES
         ) {
-          const bytes = await candidate.arrayBuffer();
-          ready = new File([bytes], candidate.name || "image.png", {
-            type: candidate.type,
-            lastModified: candidate.lastModified,
+          const bytes = await file.arrayBuffer();
+          snapshot = new File([bytes], file.name || "image.png", {
+            type: file.type,
+            lastModified: file.lastModified,
           });
           snapshotBytes += bytes.byteLength;
+        } else if (compressible) {
+          // Compress large photos (20-50 MB) or photos past the raw snapshot
+          // budget up front so mobile picker handles cannot be revoked while
+          // earlier uploads run.
+          snapshot = await compressPhoto(file, head);
+          const refusal = sizeRefusal(kind, snapshot.size);
+          if (refusal) {
+            ctx.toast(`${file.name}: ${t(refusal)}`);
+            continue;
+          }
+          compressible = false;
         }
-        prepared.push({ file: ready, kind });
+        const requestId = uuid();
+        const blobUrl = (kind === "image" || kind === "gif") &&
+            typeof URL?.createObjectURL === "function"
+          ? URL.createObjectURL(snapshot)
+          : "";
+        if (blobUrl) setLocalPreview(requestId, blobUrl);
+        items.push({ requestId, file: snapshot, head, kind, compressible });
       } catch (error) {
         ctx.displayError(error);
       }
     }
-    return prepared;
+    return items;
   }
   async function ensureConnected(account) {
     if (!model.connected && !await ctx.waitConnected()) return false;
     return model.connected && model.account === account;
   }
+  /**
+   * @param {File[] | FileList} files
+   * @param {{ chat?: string, requestId?: string } | null} [retry]
+   */
   async function sendFiles(files, retry = null) {
     const chat = retry?.chat || model.active, account = model.account;
     if (!chat) {
       ctx.toast(t("offlineAction"));
       return;
     }
-    const prepared = await prepareFiles(files);
-    if (!prepared.length) return;
+    const items = await snapshotFiles(files, ctx.sendOriginalPhotos());
+    if (!items.length) return;
+    const baseTime = Date.now();
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      item.time = baseTime + i;
+      const type = messageTypeFor(item.kind);
+      const uploading = {
+        id: `pending-${item.requestId}`,
+        chat,
+        from: account,
+        fromName: model.state?.me?.displayName || "",
+        text: item.file.name || "",
+        time: item.time,
+        contentType: type,
+        pending: true,
+        status: "uploading",
+        requestId: item.requestId,
+        fileName: item.file.name,
+        fileSize: item.file.size,
+        ...(retry && i === 0 ? { replacesRequestId: retry.requestId } : {}),
+      };
+      model.uploads.set(item.requestId, uploading);
+      model.uploadProgress.set(item.requestId, 0);
+      if (model.account === account && model.active === chat) {
+        model.messages = mergeMessage(model.messages, uploading, account);
+      }
+    }
+    if (model.account === account && model.active === chat) {
+      ctx.renderMessages("bottom");
+    }
     if (!await ensureConnected(account)) {
+      for (const item of items) removeUploadingBubble(item.requestId, chat);
+      if (model.account === account && model.active === chat) {
+        ctx.renderMessages("preserve");
+      }
       ctx.toast(t("offlineAction"));
       return;
     }
     let nextIndex = 0;
     let sendGate = Promise.resolve();
     const uploadOne = async (index) => {
-      const { file, kind } = prepared[index];
+      const item = items[index];
       const previousGate = sendGate;
       let releaseGate;
       sendGate = new Promise((resolve) => releaseGate = resolve);
       try {
+        let ready = item.file;
+        if (item.compressible) {
+          ready = await compressPhoto(item.file, item.head);
+        }
+        const refusal = sizeRefusal(item.kind, ready.size);
+        if (refusal) {
+          removeUploadingBubble(item.requestId, chat);
+          await previousGate;
+          if (model.account === account && model.active === chat) {
+            ctx.renderMessages("preserve");
+          }
+          ctx.toast(`${item.file.name}: ${t(refusal)}`);
+          return;
+        }
         model.uploadCount++;
-        ctx.showUploadStatus(file.name);
+        ctx.showUploadStatus(ready.name);
         try {
-          const path = await uploadFile(
-            file,
-            (percent) => ctx.showUploadStatus(file.name, percent),
-          );
+          const path = await uploadFile(ready, (percent) => {
+            model.uploadProgress.set(item.requestId, percent);
+            if (model.account === account && model.active === chat) {
+              ctx.updateUploadProgress(item.requestId, percent);
+            }
+            ctx.showUploadStatus(ready.name, percent);
+          });
           await previousGate;
           if (!await ensureConnected(account)) {
             throw new Error(t("offlineAction"));
           }
-          const type = kind === "image" || kind === "gif"
-            ? "IMAGE"
-            : kind === "video"
-            ? "VIDEO"
-            : "FILE";
-          if (retry) {
+          const type = messageTypeFor(item.kind);
+          model.uploads.delete(item.requestId);
+          model.uploadProgress.delete(item.requestId);
+          if (retry && index === 0) {
             ctx.forgetPending(chat, retry.requestId);
+            clearLocalPreview(retry.requestId);
             if (model.active === chat) {
               model.messages = model.messages.filter((m) =>
                 !(m.pending && m.requestId === retry.requestId)
@@ -138,28 +251,34 @@ export function createUploadController(ctx) {
             }
           }
           const message = ctx.optimistic(chat, "sendFile", { path }, {
+            uploadId: item.requestId,
+            time: item.time,
             contentType: type,
-            text: file.name,
-            fileName: file.name,
-            fileSize: file.size,
+            text: ready.name,
+            fileName: ready.name,
+            fileSize: ready.size,
           });
-          model.files.set(message.requestId, file);
+          model.files.set(message.requestId, ready);
           ctx.sendOptimistic(chat, message);
         } finally {
           model.uploadCount--;
           if (!model.uploadCount) ctx.hideUploadStatus();
         }
       } catch (error) {
+        removeUploadingBubble(item.requestId, chat);
         await previousGate;
+        if (model.account === account && model.active === chat) {
+          ctx.renderMessages("preserve");
+        }
         ctx.displayError(error);
       } finally {
         releaseGate();
       }
     };
-    const workers = Math.min(UPLOAD_CONCURRENCY, prepared.length);
+    const workers = Math.min(UPLOAD_CONCURRENCY, items.length);
     await Promise.all(
       Array.from({ length: workers }, async () => {
-        while (nextIndex < prepared.length) {
+        while (nextIndex < items.length) {
           const index = nextIndex++;
           await uploadOne(index);
         }

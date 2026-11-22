@@ -136,6 +136,18 @@ export function createMediaView(ctx) {
     $("lightbox-error").hidden = true;
     $("lightbox-image").src = url;
   }
+  function preloadImage(url) {
+    if (typeof Image !== "function") return Promise.resolve();
+    const img = new Image();
+    img.src = url;
+    if (typeof img.decode === "function") {
+      return img.decode().catch(() => {});
+    }
+    return new Promise((resolve) => {
+      img.addEventListener("load", resolve, { once: true });
+      img.addEventListener("error", resolve, { once: true });
+    });
+  }
   async function loadOriginal(item) {
     if (!item.message) return;
     const session = lightboxGeneration, version = pictureGeneration;
@@ -148,7 +160,11 @@ export function createMediaView(ctx) {
       pictures[pictureIndex]?.key === item.key;
     const cached = originals.get(key);
     if (cached) {
-      setPictureSource(fileUrl(cached));
+      const fullUrl = fileUrl(cached);
+      if ($("lightbox-image").getAttribute("src") !== fullUrl) {
+        await preloadImage(fullUrl);
+      }
+      if (isCurrent()) setPictureSource(fullUrl);
       return;
     }
     const previous = downloads.get(key);
@@ -165,8 +181,27 @@ export function createMediaView(ctx) {
         $("lightbox").open && lightboxGeneration === session &&
         model.account === account && model.active === chat
       ) originals.set(key, path);
-      if (isCurrent()) setPictureSource(fileUrl(path));
+      const fullUrl = fileUrl(path);
+      await preloadImage(fullUrl);
+      if (isCurrent()) setPictureSource(fullUrl);
     } catch { /* Keep the preview; a later opening can retry. */ }
+  }
+  function prefetchAdjacent() {
+    if (typeof Image !== "function") return;
+    for (const delta of [1, -1]) {
+      const neighbor = pictures[pictureIndex + delta];
+      if (!neighbor) continue;
+      const warm = new Image();
+      warm.src = neighbor.url;
+      if (!neighbor.message) continue;
+      const cached = originals.get(
+        originalKey(lightboxAccount, lightboxChat, neighbor.message),
+      );
+      if (cached) {
+        const full = new Image();
+        full.src = fileUrl(cached);
+      }
+    }
   }
   function showPicture() {
     pictureGeneration++;
@@ -177,6 +212,7 @@ export function createMediaView(ctx) {
     setPictureSource(pictures[pictureIndex].url);
     setScale(1);
     void loadOriginal(pictures[pictureIndex]);
+    prefetchAdjacent();
   }
   function stepPicture(delta) {
     const next = pictureIndex + delta;
@@ -216,7 +252,7 @@ export function createMediaView(ctx) {
           list.push({
             key: JSON.stringify(["post", String(row.id)]),
             id: String(row.id),
-            url: fileUrl(path),
+            url: fileUrl(path, false, "", true),
             name: t("image"),
             download: null,
           });
@@ -230,7 +266,7 @@ export function createMediaView(ctx) {
           list.push({
             key: JSON.stringify(["image", String(row.id)]),
             id: String(row.id),
-            url: fileUrl(path),
+            url: fileUrl(path, false, "", true),
             name: String(row.fileName || t("image")),
             message: row,
             download: () => downloadMessage(chat, row),
@@ -523,6 +559,19 @@ export function createMediaView(ctx) {
   $("messages").addEventListener("scroll", retryDeferredPreviews);
   globalThis.addEventListener("resize", retryDeferredPreviews);
   globalThis.visualViewport?.addEventListener("resize", retryDeferredPreviews);
+  function attachPreviewError(image, id, chat, path, url) {
+    image.addEventListener("error", async () => {
+      if (model.previewPending.has(id)) return;
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        await res.body?.cancel?.();
+        if (res.status !== 404) return;
+      } catch {
+        return;
+      }
+      ctx.requestPreview(id, chat, path);
+    }, { once: true });
+  }
   // A post notification: its note picture when the daemon can fetch one,
   // and a link that hands the post to the LINE app (a browser cannot show it).
   function addPost(bubble, message, chat) {
@@ -531,8 +580,9 @@ export function createMediaView(ctx) {
       const id = String(message.id),
         path = model.previews.get(id) || message.mediaPath;
       if (path) {
-        const url = fileUrl(path),
+        const url = fileUrl(path, false, "", true),
           image = safeImage(url, "media-image", t("image"));
+        attachPreviewError(image, id, chat, path, url);
         clickableImage(
           image,
           chat,
@@ -603,7 +653,39 @@ export function createMediaView(ctx) {
         bubble.append(img);
       }
     }
-    if (message.pending) return;
+    if (message.pending) {
+      if (type === "IMAGE") {
+        const reqId = String(message.requestId || "");
+        const localUrl = model.localPreviews.get(reqId);
+        if (localUrl) {
+          const wrap = el("div", "media-upload-wrap");
+          const image = safeImage(
+            localUrl,
+            "media-image media-pending",
+            message.fileName || t("image"),
+          );
+          wrap.append(image);
+          if (message.status === "uploading") {
+            const pct = Math.max(
+              0,
+              Math.min(
+                100,
+                Math.round(Number(model.uploadProgress.get(reqId) || 0)),
+              ),
+            );
+            const barWrap = el("div", "media-upload-progress");
+            barWrap.dataset.uploadId = reqId;
+            const bar = el("span", "media-upload-bar");
+            bar.style.width = `${pct}%`;
+            const label = el("span", "media-upload-pct", `${pct}%`);
+            barWrap.append(bar, label);
+            wrap.append(barWrap);
+          }
+          bubble.append(wrap);
+        }
+      }
+      return;
+    }
     if (type === "POSTNOTIFICATION") {
       addPost(bubble, message, chat);
       return;
@@ -621,16 +703,37 @@ export function createMediaView(ctx) {
       const id = String(message.id),
         path = model.previews.get(id) || message.mediaPath;
       if (path) {
-        const url = fileUrl(path),
+        const url = fileUrl(path, false, "", true),
           image = safeImage(
             url,
             "media-image",
             type === "VIDEO" ? t("video") : t("image"),
           );
+        attachPreviewError(image, id, chat, path, url);
+        const localUrl = type === "IMAGE" ? model.localPreviews.get(id) : "";
+        if (localUrl) {
+          const cleanup = () => {
+            if (model.localPreviews.get(id) === localUrl) {
+              model.localPreviews.delete(id);
+              try {
+                URL.revokeObjectURL(localUrl);
+              } catch { /* ignore */ }
+            }
+          };
+          image.addEventListener("load", cleanup, { once: true });
+          image.addEventListener("error", cleanup, { once: true });
+        }
         if (type === "IMAGE") {
           clickableImage(image, chat, message, url);
         }
         bubble.append(image);
+      } else if (type === "IMAGE" && model.localPreviews.has(id)) {
+        const localUrl = model.localPreviews.get(id);
+        const image = safeImage(localUrl, "media-image", t("image"));
+        image.dataset.messageId = id;
+        image.dataset.chat = chat;
+        bubble.append(image);
+        previewObserver.observe(image);
       } else {
         const failed = model.previews.has(id);
         const placeholder = el(
@@ -732,7 +835,11 @@ export function createMediaView(ctx) {
     bubble.append(card);
   }
   function unobservePreviews(row) {
-    for (const node of row.querySelectorAll(".media-placeholder")) {
+    for (
+      const node of row.querySelectorAll(
+        ".media-placeholder, img[data-message-id]",
+      )
+    ) {
       previewObserver.unobserve(node);
       deferredPreviews.delete(node.dataset.messageId);
     }

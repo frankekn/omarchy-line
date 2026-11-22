@@ -13,14 +13,14 @@ export function createSendController(ctx) {
   const toast = (message) => ctx.toast(message);
   const sendFiles = (...args) => ctx.sendFiles(...args);
   function optimistic(chat, cmd, payload, details) {
-    const requestId = uuid();
+    const requestId = details.uploadId || uuid();
     return {
       id: `pending-${requestId}`,
       chat,
       from: model.account,
       fromName: model.state?.me?.displayName || "",
       text: details.text || "",
-      time: Date.now(),
+      time: details.time || Date.now(),
       contentType: details.contentType || "NONE",
       pending: true,
       status: "sending",

@@ -1006,6 +1006,43 @@ button.mention:hover {
 .media-placeholder.failed {
   height: 72px;
 }
+.media-upload-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+.media-image.media-pending {
+  opacity: 0.78;
+}
+.media-upload-progress {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 10px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.58);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.media-upload-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+.media-upload-pct {
+  position: relative;
+  z-index: 1;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
 .post-link {
   display: inline-block;
   margin-top: 6px;

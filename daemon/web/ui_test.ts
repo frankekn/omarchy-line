@@ -36,9 +36,11 @@ import { statusRows, statusTime } from "./public/js/view-status.js";
 import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
 import { createComposerController } from "./public/js/controller-composer.js";
-import { putPreview } from "./public/js/preview-cache.js";
+import { fileUrl } from "./public/js/dom.js";
+import { PREVIEW_CACHE_MAX, putPreview } from "./public/js/preview-cache.js";
 import { makeHistoryCache } from "./public/js/history-cache.js";
 import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
+import { mediaSignatureFor } from "./public/js/view-messages.js";
 import { updateAppBadge } from "./public/js/view-switcher.js";
 import {
   COMPRESS_MIN_BYTES,
@@ -728,48 +730,204 @@ Deno.test("a reopened chat ignores an older members response", async () => {
   assertEquals(model.members, [{ mid: "new", name: "New" }]);
 });
 
-Deno.test("a reopened chat ignores stale preview replies and keeps its new request", async () => {
+Deno.test("previews persist across chat switches within an account and clear on closeChat", async () => {
   const model = createModel();
   model.account = "me";
   const replies: ((data: { path: string }) => void)[] = [];
+  const updatedRows: string[] = [];
   const ctx = {
     model,
     command: (cmd: string) =>
       cmd === "preview"
         ? new Promise<{ path: string }>((resolve) => replies.push(resolve))
         : Promise.resolve([]),
+    isViewingChat: () => false,
+    autoReadEnabled: () => true,
     saveComposer: () => {},
     closeStickerPicker: () => {},
+    setMentionOpen: () => {},
+    hideChat: () => {},
     showChat: () => {},
     reportFocus: () => {},
     restoreComposer: () => {},
     renderActiveHeader: () => {},
     renderChats: () => {},
     renderMessages: () => {},
+    updatePreviewRow: (id: string) => updatedRows.push(id),
     focusComposer: () => {},
     updateMentionPicker: () => {},
     reconcilePending: () => {},
     displayError: () => {},
-    autoReadEnabled: () => true,
   };
   const chat = createChatController(ctx);
   chat.openChat("c1");
   chat.requestPreview("same-id", "c1");
   chat.openChat("c2");
   chat.openChat("c1");
+  // Same account switching back reuses in-flight request instead of duplicating RPC.
   chat.requestPreview("same-id", "c1");
-  assertEquals(replies.length, 2);
-  replies[0]({ path: "old" });
-  await Promise.resolve();
-  await Promise.resolve();
-  assertEquals(model.previews.has("same-id"), false);
-  assertEquals(model.previewPending.has("same-id"), true);
-  replies[1]({ path: "new" });
+  assertEquals(replies.length, 1);
+  replies[0]({ path: "cached-thumb" });
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
-  assertEquals(model.previews.get("same-id"), "new");
+  assertEquals(model.previews.get("same-id"), "cached-thumb");
   assertEquals(model.previewPending.has("same-id"), false);
+  assertEquals(updatedRows, ["same-id"]);
+
+  // Switching away to c2 and back keeps the cached preview across chats.
+  chat.openChat("c2");
+  assertEquals(model.previews.get("same-id"), "cached-thumb");
+
+  // Failed preview ("") is kept while viewing the chat, pruned on openChat() so reopen retries.
+  const chatReplies: Array<{
+    resolve: (d: { path: string }) => void;
+    reject: (e: Error) => void;
+  }> = [];
+  const chat2 = createChatController({
+    ...ctx,
+    command: (cmd: string) =>
+      cmd === "preview"
+        ? new Promise<{ path: string }>((resolve, reject) =>
+          chatReplies.push({ resolve, reject })
+        )
+        : Promise.resolve([]),
+  });
+  chat2.openChat("c1");
+  chat2.requestPreview("transient-fail", "c1");
+  chatReplies[0].reject(new Error("transient network error"));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.previews.get("transient-fail"), "");
+  // Same open session does not loop, but switching away and reopening clears "" so it retries.
+  chat2.openChat("c2");
+  chat2.openChat("c1");
+  chat2.requestPreview("transient-fail", "c1");
+  assertEquals(chatReplies.length, 2);
+  chatReplies[1].resolve({ path: "recovered-thumb" });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.previews.get("transient-fail"), "recovered-thumb");
+
+  // closeChat() (logout / account switch) clears caches and ignores stale in-flight replies.
+  chat.requestPreview("inflight-before-logout", "c2");
+  assertEquals(replies.length, 2);
+  chat.closeChat();
+  assertEquals(model.previews.size, 0);
+  model.account = "other";
+  chat.openChat("c2");
+  chat.requestPreview("inflight-before-logout", "c2");
+  assertEquals(replies.length, 3);
+  replies[1]({ path: "stale-old-account" });
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.previews.has("inflight-before-logout"), false);
+  assertEquals(model.previewPending.has("inflight-before-logout"), true);
+  replies[2]({ path: "fresh-other-account" });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(
+    model.previews.get("inflight-before-logout"),
+    "fresh-other-account",
+  );
+  assertEquals(model.previewPending.has("inflight-before-logout"), false);
+
+  // Evicting an older preview during requestPreview notifies updatePreviewRow for the evicted victim too,
+  // and a late reply for a non-active chat still protects active chat's visible previews and notifies victims.
+  model.previews.clear();
+  model.previews.set("visible-preview", "p-visible");
+  model.previews.set("old-preview", "p-old");
+  for (let i = 0; i < PREVIEW_CACHE_MAX - 2; i++) {
+    model.previews.set(`cached-${i}`, "p-cached");
+  }
+  const evictUpdates: string[] = [];
+  const pendingPreviewReply = Promise.resolve({ path: "p-new" });
+  const evictChat = createChatController({
+    ...ctx,
+    command: () => pendingPreviewReply,
+    visiblePreviewIds: () => new Set(["visible-preview"]),
+    updatePreviewRow: (id: string) => evictUpdates.push(id),
+    deferPreview: () => {},
+  });
+  evictChat.openChat("c1");
+  evictChat.requestPreview("new-preview", "c1");
+  await pendingPreviewReply;
+  await Promise.resolve();
+  assertEquals(model.previews.has("old-preview"), false);
+  assertEquals(evictUpdates, ["old-preview", "new-preview"]);
+
+  const bgUpdates: string[] = [];
+  let resolveBgPreview!: (data: { path: string }) => void;
+  const bgPreviewCmd = new Promise<{ path: string }>((r) =>
+    resolveBgPreview = r
+  );
+  const bgChat = createChatController({
+    ...ctx,
+    command: () => bgPreviewCmd,
+    visiblePreviewIds: () => new Set(["visible-preview"]),
+    updatePreviewRow: (id: string) => bgUpdates.push(id),
+    deferPreview: () => {},
+  });
+  bgChat.openChat("c2");
+  bgChat.requestPreview("bg-new-preview", "c2");
+  bgChat.openChat("c1");
+  resolveBgPreview({ path: "p-bg-new" });
+  await bgPreviewCmd;
+  await Promise.resolve();
+  assertEquals(model.previews.has("visible-preview"), true);
+  assertEquals(model.previews.has("cached-0"), false);
+  assertEquals(bgUpdates, ["cached-0"]);
+
+  // Evicted-on-disk preview (404 / error) invalidates cached path + mediaPath and re-fetches once cleanly.
+  const retryModel = createModel();
+  retryModel.account = "me";
+  retryModel.active = "c1";
+  retryModel.messages = [{
+    id: "swept-id",
+    from: "peer",
+    time: 10,
+    mediaPath: "/media/swept-preview",
+  }] as unknown as typeof retryModel.messages;
+  retryModel.previews.set("swept-id", "/media/swept-preview");
+  const retryCmds: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const retryUpdates: string[] = [];
+  let retryReply = { path: "/media/restored-preview" };
+  let lastCmd: Promise<unknown> = Promise.resolve();
+  const retryChat = createChatController({
+    ...ctx,
+    model: retryModel,
+    command: (cmd: string, args: Record<string, unknown> = {}) => {
+      retryCmds.push({ cmd, args });
+      lastCmd = Promise.resolve(retryReply);
+      return lastCmd;
+    },
+    visiblePreviewIds: () => new Set(),
+    updatePreviewRow: (id: string) => retryUpdates.push(id),
+    deferPreview: () => {},
+  });
+  retryChat.requestPreview("swept-id", "c1", "/media/swept-preview");
+  assertEquals(
+    (retryModel.messages[0] as { mediaPath?: string }).mediaPath,
+    "",
+  );
+  assertEquals(retryUpdates, ["swept-id"]);
+  await lastCmd;
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(retryCmds, [{
+    cmd: "preview",
+    args: { chat: "c1", messageId: "swept-id", invalidate: true },
+  }]);
+  assertEquals(retryModel.previews.get("swept-id"), "/media/restored-preview");
+
+  // A second error for the same message marks it failed and stops retrying (no infinite loop).
+  retryReply = { path: "/media/still-broken" };
+  retryChat.requestPreview("swept-id", "c1", "/media/restored-preview");
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(retryCmds.length, 1);
+  assertEquals(retryModel.previews.get("swept-id"), "");
 });
 
 Deno.test("background markRead failures only write a debug line", async () => {
@@ -1954,9 +2112,17 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
   }
   (globalThis as Record<string, unknown>).XMLHttpRequest = FakeXHR;
 
-  const sent: { chat: string; path: string; type: string }[] = [];
+  const sent: {
+    chat: string;
+    path: string;
+    type: string;
+    requestId: string;
+  }[] = [];
   const errors: string[] = [];
   const toasts: string[] = [];
+  const progressUpdates: Array<[string, number]> = [];
+  let renderCalls = 0;
+  let renderedBeforeConnect = 0;
   let waitCalls = 0;
   const controller = createUploadController({
     model,
@@ -1968,8 +2134,15 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
     openFilePicker: () => {},
     forgetPending: () => {},
     sendOriginalPhotos: () => false,
+    renderMessages: () => {
+      renderCalls++;
+    },
+    updateUploadProgress: (id: string, pct: number) => {
+      progressUpdates.push([id, pct]);
+    },
     waitConnected: () => {
       waitCalls++;
+      if (waitCalls === 1) renderedBeforeConnect = renderCalls;
       model.connected = true;
       return Promise.resolve(true);
     },
@@ -1977,9 +2150,10 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
       chat: string,
       cmd: string,
       payload: { path: string },
-      details: { contentType: string },
+      details: { contentType: string; uploadId?: string; time?: number },
     ) => ({
-      requestId: `req-${sent.length + 1}`,
+      requestId: details.uploadId || `req-${sent.length + 1}`,
+      time: details.time || 0,
       chat,
       cmd,
       payload,
@@ -1987,9 +2161,18 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
     }),
     sendOptimistic: (
       chat: string,
-      msg: { payload: { path: string }; contentType: string },
+      msg: {
+        requestId: string;
+        payload: { path: string };
+        contentType: string;
+      },
     ) => {
-      sent.push({ chat, path: msg.payload.path, type: msg.contentType });
+      sent.push({
+        chat,
+        path: msg.payload.path,
+        type: msg.contentType,
+        requestId: msg.requestId,
+      });
     },
   });
 
@@ -2001,6 +2184,9 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
     ]);
     assertEquals(errors, []);
     assertEquals(toasts, []);
+    // Uploading bubbles must render immediately BEFORE waiting for socket/upload.
+    assert(renderedBeforeConnect >= 1);
+    assertEquals(model.uploads.size, 0);
     // Waited once on initial return from picker, and once after mid-upload blip.
     assertEquals(waitCalls, 2);
     assertEquals(uploaded.length, 2);
@@ -2009,9 +2195,251 @@ Deno.test("sendFiles waits for reconnect and snapshots multiple mobile photos ea
     assertEquals(sent.map((s) => s.type), ["IMAGE", "IMAGE"]);
     assertEquals(sent[0].path, "/tmp/web-uploads/1/photo1.png");
     assertEquals(sent[1].path, "/tmp/web-uploads/2/photo2.png");
+
+    // Failed retry upload must NOT wipe the original failed pending draft.
+    const forgotten: string[] = [];
+    class FailXHR extends FakeXHR {
+      override send(_body: Blob) {
+        queueMicrotask(() => {
+          for (const fn of this.listeners.get("error") ?? []) fn();
+        });
+      }
+    }
+    (globalThis as Record<string, unknown>).XMLHttpRequest = FailXHR;
+    const retryCtrl = createUploadController({
+      model,
+      t: (k: string) => k,
+      toast: () => {},
+      displayError: () => {},
+      showUploadStatus: () => {},
+      hideUploadStatus: () => {},
+      openFilePicker: () => {},
+      forgetPending: (_c: string, id: string) => forgotten.push(id),
+      sendOriginalPhotos: () => false,
+      renderMessages: () => {},
+      updateUploadProgress: () => {},
+      waitConnected: () => Promise.resolve(true),
+      optimistic: () => ({}),
+      sendOptimistic: () => {},
+    });
+    model.connected = true;
+    (model as { messages: Array<Record<string, unknown>> }).messages = [{
+      id: "pending-old-failed-req",
+      chat: "c-chat",
+      from: "u-me",
+      text: "retry.png",
+      time: 1,
+      contentType: "IMAGE",
+      pending: true,
+      status: "failed",
+      requestId: "old-failed-req",
+    }];
+    await retryCtrl.sendFiles([mobilePhoto("retry.png", pngBytes)], {
+      chat: "c-chat",
+      requestId: "old-failed-req",
+    });
+    assertEquals(forgotten, []);
+    assertEquals(model.uploads.size, 0);
+    assertEquals(
+      model.messages.some((m: { requestId?: string; status?: string }) =>
+        m.requestId === "old-failed-req" && m.status === "failed"
+      ),
+      true,
+    );
   } finally {
     (globalThis as Record<string, unknown>).XMLHttpRequest = originalXhr;
   }
+});
+
+Deno.test("large compressible photo batch compresses before upload so revoked handles never fail later photos", async () => {
+  const model = createModel();
+  model.account = "u-me";
+  model.active = "c-chat";
+  model.connected = true;
+  let revoked = false;
+  class MobileFile extends File {
+    override async arrayBuffer(): Promise<ArrayBuffer> {
+      if (revoked) throw new Error("NotReadableError");
+      return await super.arrayBuffer();
+    }
+  }
+  const globals = globalThis as Record<string, unknown>;
+  const origXhr = globals.XMLHttpRequest;
+  const origBitmap = globals.createImageBitmap;
+  const origOffscreen = globals.OffscreenCanvas;
+  class BatchXHR {
+    upload = new EventTarget();
+    listeners = new Map<string, Array<() => void>>();
+    status = 200;
+    responseText = JSON.stringify({ path: "/tmp/media/upload.jpg" });
+    open(_m: string, _u: string) {}
+    addEventListener(type: string, fn: () => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(_body: Blob) {
+      revoked = true;
+      queueMicrotask(() => {
+        for (const fn of this.listeners.get("load") ?? []) fn();
+      });
+    }
+  }
+  globals.XMLHttpRequest = BatchXHR;
+  globals.createImageBitmap = async (file: File) => {
+    await file.arrayBuffer();
+    return { width: 4000, height: 3000, close() {} };
+  };
+  globals.OffscreenCanvas = class {
+    getContext() {
+      return { fillStyle: "", fillRect() {}, drawImage() {} };
+    }
+    convertToBlob() {
+      return Promise.resolve(
+        new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0])], {
+          type: "image/jpeg",
+        }),
+      );
+    }
+  };
+  const sent: string[] = [];
+  const toasts: string[] = [];
+  const errors: string[] = [];
+  const ctrl = createUploadController({
+    model,
+    t: (k: string) => k,
+    toast: (m: string) => toasts.push(m),
+    displayError: (e: Error) => errors.push(e.message),
+    showUploadStatus: () => {},
+    hideUploadStatus: () => {},
+    openFilePicker: () => {},
+    forgetPending: () => {},
+    sendOriginalPhotos: () => false,
+    renderMessages: () => {},
+    updateUploadProgress: () => {},
+    waitConnected: () => Promise.resolve(true),
+    optimistic: (
+      chat: string,
+      cmd: string,
+      payload: { path: string },
+      details: { uploadId?: string },
+    ) => ({ chat, cmd, payload, requestId: details.uploadId }),
+    sendOptimistic: (_chat: string, msg: { requestId: string }) =>
+      sent.push(msg.requestId),
+  });
+  try {
+    const bigJpeg = new Uint8Array(21 * 1024 * 1024);
+    bigJpeg.set([0xff, 0xd8, 0xff]);
+    await ctrl.sendFiles(
+      [1, 2, 3].map((i) =>
+        new MobileFile([bigJpeg], `photo${i}.jpg`, { type: "image/jpeg" })
+      ),
+    );
+    assertEquals(sent.length, 3);
+    assertEquals(toasts, []);
+    assertEquals(errors, []);
+  } finally {
+    globals.XMLHttpRequest = origXhr;
+    globals.createImageBitmap = origBitmap;
+    globals.OffscreenCanvas = origOffscreen;
+  }
+});
+
+Deno.test("mediaSignatureFor changes when pending image leaves uploading status so progress bar is removed", () => {
+  const uploading = {
+    id: "pending-req-1",
+    requestId: "req-1",
+    pending: true,
+    status: "uploading",
+    contentType: "IMAGE",
+    fileName: "photo.jpg",
+    fileSize: 2048,
+  };
+  const sigUploading = mediaSignatureFor(
+    uploading,
+    undefined,
+    false,
+    "blob:1",
+  );
+  for (const nextStatus of ["sending", "sent", "failed", "uncertain"]) {
+    const sigNext = mediaSignatureFor(
+      { ...uploading, status: nextStatus },
+      undefined,
+      false,
+      "blob:1",
+    );
+    assert(
+      sigNext !== sigUploading,
+      `expected media signature change from uploading to ${nextStatus}`,
+    );
+  }
+});
+
+Deno.test("fileUrl appends thumb=1 only for non-download URLs and localPreviews transfers on IMAGE echo", () => {
+  assertEquals(
+    fileUrl("/tmp/media/1-preview", false, "", true),
+    "/api/file?path=%2Ftmp%2Fmedia%2F1-preview&thumb=1",
+  );
+  assertEquals(
+    fileUrl("/tmp/media/1", true, "pic.jpg", true),
+    "/api/file?path=%2Ftmp%2Fmedia%2F1&download=1&name=pic.jpg",
+  );
+
+  const model = createModel();
+  model.account = "u-me";
+  model.localPreviews.set("req-img", "blob:local-img");
+  model.localPreviews.set("req-cached", "blob:local-cached");
+  const state = createStateController({
+    model,
+    isViewingChat: () => false,
+    loadHistory: () => {},
+    clearHistoryCache: () => {},
+    cacheHistoryEvent: () => {},
+    reconcilePending: () => {},
+    renderMessages: () => {},
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    renderChats: () => {},
+    messageSound: () => {},
+    forgetPending: () => {},
+  });
+  state.onFrame({
+    boot: "b1",
+    event: {
+      seq: 1,
+      kind: "message",
+      chat: "c1",
+      message: {
+        id: "msg-99",
+        chat: "c1",
+        from: "u-me",
+        requestId: "req-img",
+        contentType: "IMAGE",
+      },
+    },
+  });
+  assertEquals(model.localPreviews.has("req-img"), false);
+  assertEquals(model.localPreviews.get("msg-99"), "blob:local-img");
+
+  state.onFrame({
+    boot: "b1",
+    event: {
+      seq: 2,
+      kind: "message",
+      chat: "c1",
+      message: {
+        id: "msg-100",
+        chat: "c1",
+        from: "u-me",
+        requestId: "req-cached",
+        contentType: "IMAGE",
+        mediaPath: "/tmp/media/msg-100-preview",
+      },
+    },
+  });
+  assertEquals(model.localPreviews.has("req-cached"), false);
+  assertEquals(model.localPreviews.has("msg-100"), false);
 });
 
 Deno.test("draft lastAccount is isolated per profile so a logged-out profile keeps default drafts", () => {
