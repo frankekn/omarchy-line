@@ -15,7 +15,7 @@ The page is off by default. It starts when `ENIL_WEB_ADDR` is set.
 |---|---|
 | `ENIL_WEB_ADDR` | `host:port` to listen on. Use the machine's Tailscale IP, for example `100.64.0.1:3440`. Do not use `0.0.0.0`: requests to the machine's actual IP will be refused. |
 | `ENIL_WEB_KEY` | The sign-in key: 16 or more of `A-Z a-z 0-9 - . _ ~`. If missing or invalid, each start makes a new key. |
-| `ENIL_WEB_TAILSCALE_LOGIN` | Optional exact Tailscale `LoginName`, such as `owner@example.com` or `owner@github`. Devices owned by this account can use the page without a key. Unset by default. |
+| `ENIL_WEB_TAILSCALE_LOGIN` | Which Tailscale account's devices can use the page without a key. Unset: the account that owns this machine. An exact `LoginName`, such as `owner@example.com` or `owner@github`: that account. `off`: nobody; every device needs the key. |
 | `ENIL_WEB_HTTPS` | Controls the automatic companion Tailscale HTTPS listener (default enabled on tailnet IPs, listening on `port + 1`). Set to `0` to disable, or a port number (e.g. `8443`) to override the port. |
 
 With a valid `ENIL_WEB_KEY`, the daemon logs
@@ -54,19 +54,27 @@ tries again every 10 seconds. LINE keeps working in the meantime.
 
 ## Sign in automatically from your Tailscale devices
 
-Set `ENIL_WEB_TAILSCALE_LOGIN` to your account's exact `UserProfile.LoginName`
-from `tailscale whois --json <your-device-IP>`, then restart the daemon. On
-macOS, the App Store CLI is
+This is on by default when `ENIL_WEB_ADDR` is a Tailscale address. The server
+asks its local Tailscale daemon which account owns this machine's own address
+(`tailscale whois --json <ENIL_WEB_ADDR IP>`), and lets that account's devices
+in without a key. It asks again every five minutes, and right away on the next
+request if Tailscale did not answer, so a daemon that starts before Tailscale
+picks the owner up later. If this machine is tagged or shared, it has no owner
+and every device needs the key. To name a different account, set
+`ENIL_WEB_TAILSCALE_LOGIN` to its exact `UserProfile.LoginName`; to turn the
+feature off, set it to `off`. On macOS, the App Store CLI is
 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. On Linux, `tailscale`
 must be on the daemon's `PATH`. No extra service or proxy is needed; keep
 opening the same `http://<Tailscale-IP>:3440/` address.
 
 The server asks its local Tailscale daemon who owns the actual TCP peer IP.
 It never accepts an account name from HTTP headers. Only native tailnet IPs
-and the configured user's untagged devices qualify. Failed lookups, other
-accounts and tagged devices still need the web key. Keep a fixed
+and the owner's untagged devices qualify. Other accounts and tagged devices
+still need the web key. When Tailscale does not answer, the server replies
+503 rather than 401: the page then shows "Connecting to your LINE" and keeps
+retrying instead of asking for the key or dropping its cached chats. Keep a fixed
 `ENIL_WEB_KEY` as a fallback if the CLI is unavailable. Access is granted to
-all devices owned by the configured account, so only name your own account.
+all devices owned by that account, so only name your own account.
 Connect directly: reverse proxies and subnet routers can hide the browser's
 identity, and proxy-marked requests are not automatically authenticated.
 
@@ -74,8 +82,8 @@ Identity decisions are cached for up to 15 seconds. Tailscale access does not
 mint a persistent browser cookie. Existing WebSockets remain authorized until
 they disconnect; a new HTTP request or WebSocket handshake checks identity
 again using the cache. Changing the web key only revokes key-based cookies.
-To disable automatic access, unset `ENIL_WEB_TAILSCALE_LOGIN` and restart the
-daemon; the restart also closes existing WebSockets. “Leave web page” clears
+To disable automatic access, set `ENIL_WEB_TAILSCALE_LOGIN=off` and restart
+the daemon; the restart also closes existing WebSockets. “Leave web page” clears
 the key-based cookie, but an allowed Tailscale device can immediately enter
 again without a key.
 

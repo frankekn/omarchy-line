@@ -3583,7 +3583,7 @@ Deno.test("netInfo change with unchanged type wakes immediately when disconnecte
   conn.stop();
 });
 
-Deno.test("beginSession retry clears error on 401 and manual signin aborts in-flight beginSession", async () => {
+Deno.test("beginSession waits on a connecting screen, shows the key form only on 401, and manual signin aborts in-flight beginSession", async () => {
   const globals = globalThis as Record<string, unknown>;
   const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
   const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
@@ -3684,16 +3684,19 @@ Deno.test("beginSession retry clears error on 401 and manual signin aborts in-fl
       },
     });
 
-    // 1. Network failure shows #signin-error, then online retry getting 401 clears it.
+    // 1. Network failure shows the connecting screen, never the key form;
+    // the online retry getting 401 is what brings the key form.
     await view.beginSession();
-    assertEquals(elements.get("signin-error")!.hidden, false);
-    assertEquals(elements.get("signin-error")!.textContent, "signinFailed");
+    assertEquals(elements.get("connecting-screen")!.hidden, false);
+    assertEquals(elements.get("signin-screen")!.hidden, true);
+    assertEquals(elements.get("signin-error")!.hidden, true);
     sessionMode = "401";
     globalThis.dispatchEvent(new Event("online"));
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
     assertEquals(elements.get("signin-error")!.hidden, true);
     assertEquals(elements.get("signin-screen")!.hidden, false);
+    assertEquals(elements.get("connecting-screen")!.hidden, true);
 
     // 2. Manual signin while beginSession is in-flight aborts beginSession and stays in #app.
     sessionMode = "hang";
@@ -3714,6 +3717,160 @@ Deno.test("beginSession retry clears error on 401 and manual signin aborts in-fl
     assertEquals(elements.get("signin-screen")!.hidden, true);
   } finally {
     globalThis.fetch = origFetch;
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete globals.document;
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+    else delete globals.location;
+  }
+});
+
+Deno.test("connecting screen retries on a backoff timer, keeps caches on 503, and opens the app when the computer answers", async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origFetch = globalThis.fetch;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+
+  const elements = new Map<string, Record<string, unknown>>();
+  const makeNode = (id: string) => {
+    const target = new EventTarget() as unknown as Record<string, unknown>;
+    target.id = id;
+    target.hidden = true;
+    target.value = "";
+    target.textContent = "";
+    target.disabled = false;
+    target.classList = { toggle: () => {} };
+    target.querySelector = () => ({ disabled: false });
+    target.replaceChildren = () => {};
+    target.append = () => {};
+    target.focus = () => {};
+    return target;
+  };
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+      activeElement: null,
+      getElementById: (id: string) => {
+        if (!elements.has(id)) elements.set(id, makeNode(id));
+        return elements.get(id)!;
+      },
+    }),
+  });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { href: "https://box.tail.ts.net/" },
+  });
+
+  // Every timer is captured. The 8 s fetch abort is cleared before each
+  // beginSession returns, so the one left afterwards is the retry.
+  const retries = new Map<number, { delay: number; run: () => void }>();
+  let nextTimer = 1_000_000;
+  const stub = (name: string, value: unknown) =>
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      writable: true,
+      value,
+    });
+  stub("setTimeout", (fn: () => void, delay?: number) => {
+    const id = nextTimer++;
+    retries.set(id, { delay: delay ?? 0, run: fn });
+    return id;
+  });
+  stub("clearTimeout", (id?: number) => {
+    if (id !== undefined && retries.delete(id)) return;
+    origClearTimeout(id);
+  });
+  const fireRetry = () => {
+    assertEquals(retries.size, 1);
+    const [[id, timer]] = [...retries];
+    retries.delete(id);
+    timer.run();
+    return timer.delay;
+  };
+
+  let mode: "offline" | "503" | "ok" = "offline";
+  let sessionCalls = 0;
+  globalThis.fetch = (input: RequestInfo | URL) => {
+    if (String(input) === "/api/session") {
+      sessionCalls++;
+      if (mode === "offline") return Promise.reject(new TypeError("net"));
+      if (mode === "503") {
+        return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ signedIn: true }), { status: 200 }),
+      );
+    }
+    return Promise.resolve(new Response(null, { status: 404 }));
+  };
+
+  let cleared = 0, started = 0;
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) {
+      await new Promise((r) => origSetTimeout(r, 0));
+    }
+  };
+  try {
+    const model = createModel();
+    const view = createLoginView({
+      model,
+      t: (k: string) => k,
+      english: true,
+      renderTitle: () => {},
+      hydrateFromCache: () => {},
+      clearAllLocalCache: () => {
+        cleared++;
+        return Promise.resolve();
+      },
+      clearMediaCache: () => Promise.resolve(),
+      start: () => {
+        model.signedIn = true;
+        started++;
+      },
+    });
+
+    await view.beginSession();
+    assertEquals(elements.get("connecting-screen")!.hidden, false);
+    assertEquals(elements.get("signin-screen")!.hidden, true);
+    assertEquals(sessionCalls, 1);
+
+    // The computer stays away: each retry waits longer, up to 30 s.
+    const delays = [];
+    for (let i = 0; i < 6; i++) {
+      delays.push(fireRetry());
+      await flush();
+    }
+    assertEquals(delays, [2000, 4000, 8000, 16000, 30000, 30000]);
+    assertEquals(sessionCalls, 7);
+
+    // Tailscale unsure (503) is not a sign-out either.
+    mode = "503";
+    fireRetry();
+    await flush();
+    assertEquals(elements.get("connecting-screen")!.hidden, false);
+    assertEquals(elements.get("signin-screen")!.hidden, true);
+    assertEquals(cleared, 0);
+
+    // "Try now" resets the backoff.
+    (elements.get("connecting-retry") as unknown as EventTarget)
+      .dispatchEvent(new Event("click"));
+    await flush();
+    assertEquals([...retries.values()].map((r) => r.delay), [2000]);
+
+    mode = "ok";
+    fireRetry();
+    await flush();
+    assertEquals(started, 1);
+    assertEquals(elements.get("connecting-screen")!.hidden, true);
+    assertEquals(elements.get("app")!.hidden, false);
+    assertEquals(retries.size, 0, "no retry left running after sign-in");
+    assertEquals(cleared, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    stub("setTimeout", origSetTimeout);
+    stub("clearTimeout", origClearTimeout);
     if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
     else delete globals.document;
     if (origLoc) Object.defineProperty(globalThis, "location", origLoc);

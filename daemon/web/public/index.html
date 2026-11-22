@@ -126,11 +126,11 @@
       <section class="auth-card" aria-labelledby="signin-title">
         <h1 id="signin-title" data-i18n="signinTitle">連接你的 LINE</h1>
         <p class="muted auth-intro"
-          data-i18n="signinIntro">輸入 web key，從這個裝置開啟你的對話。</p>
+          data-i18n="signinIntro">這個裝置還沒登入。輸入 web key 開啟你的對話。</p>
         <form id="signin-form">
           <label for="web-key" data-i18n="webKey">Web key</label>
           <p id="web-key-hint" class="auth-key-hint muted"
-            data-i18n="webKeyHint">Key 在 daemon 的 log 或 ENIL_WEB_KEY 設定中。</p>
+            data-i18n="webKeyHint">每台裝置只需要輸入一次。</p>
           <input id="web-key" name="key" type="password"
             autocomplete="current-password" aria-describedby="web-key-hint"
             required autofocus>
@@ -140,6 +140,17 @@
         </form>
         <p class="auth-foot"
           data-i18n="signinFoot">你的對話，留在自己的網路裡。</p>
+      </section>
+    </main>
+
+    <main id="connecting-screen" class="auth-screen" hidden>
+      <section class="auth-card" aria-labelledby="connecting-title">
+        <h1 id="connecting-title"
+          data-i18n="connectingTitle">正在連線到你的 LINE</h1>
+        <p class="muted auth-intro" role="status"
+          data-i18n="connectingIntro">正在等你的電腦回應，連上後會自動打開對話。</p>
+        <button id="connecting-retry" class="primary wide" type="button"
+          data-i18n="connectingRetry">立即重試</button>
       </section>
     </main>
 

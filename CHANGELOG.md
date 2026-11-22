@@ -24,6 +24,16 @@ Chen, so this project starts at 2.x.
 - A launchd agent, `daemon/enil.plist`, for running the daemon and web page
   on macOS. See [docs/web.md](docs/web.md#run-it-on-a-mac).
 
+### Changed
+
+- The web page lets your own Tailscale devices in without a key by default:
+  the account that owns the daemon's machine is the owner unless
+  `ENIL_WEB_TAILSCALE_LOGIN` names another, and `off` turns it off. When the
+  daemon cannot be reached, or Tailscale does not answer, the page shows
+  "Connecting to your LINE" and retries on its own instead of asking for the
+  web key; it asks for the key only when the server says this device is not
+  signed in.
+
 ### Fixed
 
 - The web page keeps reaction controls, text selection and focus stable during

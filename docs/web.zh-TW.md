@@ -14,7 +14,7 @@ LINE 帳號裡多出裝置。
 |---|---|
 | `ENIL_WEB_ADDR` | 要監聽的 `host:port`。請用這台機器的 Tailscale IP，例如 `100.64.0.1:3440`。不要用 `0.0.0.0`：對機器實際 IP 的請求會被拒絕。 |
 | `ENIL_WEB_KEY` | 登入用的 key：16 個以上的 `A-Z a-z 0-9 - . _ ~`。沒設定或格式不對時，每次啟動都會產生新的 key。 |
-| `ENIL_WEB_TAILSCALE_LOGIN` | 選填，Tailscale 帳號的完整 `LoginName`，例如 `owner@example.com` 或 `owner@github`。該帳號擁有的裝置可免 key 登入。預設不啟用。 |
+| `ENIL_WEB_TAILSCALE_LOGIN` | 哪個 Tailscale 帳號的裝置可以免 key 使用網頁。不設定：擁有這台機器的帳號。完整 `LoginName`（例如 `owner@example.com` 或 `owner@github`）：該帳號。`off`：不開放，所有裝置都要輸入 key。 |
 
 設定有效的 `ENIL_WEB_KEY` 時，daemon 啟動會記錄
 `[web] sign in: http://100.64.0.1:3440/`，不會顯示 key。daemon 自行產生新 key 時，
@@ -43,22 +43,27 @@ cookie。網頁收到 LINE 登出狀態時，會清除該帳號的草稿。
 
 ## 在自己的 Tailscale 裝置上自動登入
 
-把 `ENIL_WEB_TAILSCALE_LOGIN` 設為 `tailscale whois --json <自己的裝置-IP>`
-回報的完整 `UserProfile.LoginName`，再重啟 daemon。macOS 的 App Store 版 CLI
+`ENIL_WEB_ADDR` 是 Tailscale 位址時，這個功能預設開啟。伺服器會向本機 Tailscale
+查詢這台機器自己的位址屬於哪個帳號（`tailscale whois --json <ENIL_WEB_ADDR 的 IP>`），
+讓該帳號的裝置免 key 進入。每五分鐘重新查詢一次；Tailscale 沒有回應時，下一個請求
+就會再查，所以 daemon 比 Tailscale 先啟動也沒關係。這台機器帶 tag 或是共用裝置時
+沒有擁有者，所有裝置都要輸入 key。要指定其他帳號，把 `ENIL_WEB_TAILSCALE_LOGIN`
+設為該帳號的完整 `UserProfile.LoginName`；要關閉，設為 `off`。macOS 的 App Store 版 CLI
 位於 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`；Linux 的 `tailscale`
 必須在 daemon 的 `PATH` 裡。不需要額外的服務或代理，繼續開啟原本的
 `http://<Tailscale-IP>:3440/` 即可。
 
 伺服器會向本機 Tailscale 查詢實際 TCP 來源 IP 的擁有者，不採信 HTTP 標頭裡的帳號。
-只有原生 tailnet IP、屬於指定帳號且沒有 tag 的裝置可以自動登入。查詢失敗、其他帳號
-或帶 tag 的裝置仍須輸入 web key。請保留固定 `ENIL_WEB_KEY`，以便 CLI 無法使用時
+只有原生 tailnet IP、屬於擁有者帳號且沒有 tag 的裝置可以自動登入。其他帳號或帶 tag
+的裝置仍須輸入 web key。Tailscale 沒有回應時，伺服器回 503 而不是 401：網頁會顯示
+「正在連線到你的 LINE」並持續重試，不會要求輸入 key，也不會清掉已快取的聊天。請保留固定 `ENIL_WEB_KEY`，以便 CLI 無法使用時
 登入。指定帳號擁有的所有裝置都會取得權限，因此只應填入自己的帳號。請直接連線；
 反向代理或 subnet router 可能隱藏瀏覽器的來源身分，帶有代理標頭的請求不會自動登入。
 
 身分查詢結果最多快取 15 秒。Tailscale 自動登入不會產生長期瀏覽器 cookie。已建立的
 WebSocket 會保持授權直到斷線；新的 HTTP 請求與 WebSocket 握手會再次查驗身分，並可能
-使用快取。更換 web key 只會撤銷以 key 登入的 cookie。要停用自動登入，請移除
-`ENIL_WEB_TAILSCALE_LOGIN` 並重啟 daemon；重啟也會關閉既有 WebSocket。「離開網頁」
+使用快取。更換 web key 只會撤銷以 key 登入的 cookie。要停用自動登入，請設定
+`ENIL_WEB_TAILSCALE_LOGIN=off` 並重啟 daemon；重啟也會關閉既有 WebSocket。「離開網頁」
 會清除以 key 登入的 cookie，但已獲准的 Tailscale 裝置仍可立即免 key 再次進入。
 
 ## 網頁版能做和不能做的事
