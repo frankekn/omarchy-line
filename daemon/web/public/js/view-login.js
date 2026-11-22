@@ -34,10 +34,12 @@ export function createLoginView(ctx) {
   }
   function renderNotices() {
     const notices = [], state = model.state;
-    const offline = (!model.connected && connectionPhase !== "connecting") ||
+    const staleDaemon = connectionPhase !== "connecting" &&
       Boolean(
         state?.updatedAt && Date.now() - Number(state.updatedAt) > 180000,
       );
+    const offline = (!model.connected && connectionPhase !== "connecting") ||
+      staleDaemon;
     const restricted = state?.link?.reason === "restricted";
     const pushDown = !restricted && state?.link?.push === "down";
     const stale = Number(state?.refresh?.failures || 0) >= 2;

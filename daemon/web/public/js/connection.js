@@ -17,12 +17,16 @@ export function eventsProtocol(model) {
 }
 
 const WAKE_COOLDOWN_MS = 3000;
+const NETWORK_WAKE_COOLDOWN_MS = 1000;
 const STALE_SOCKET_MS = 105000;
 const STALE_STATE_MS = 120000;
-const CONNECT_TIMEOUT_MS = 12000;
-const STALE_CONNECT_MS = 3000;
+const CONNECT_TIMEOUT_MS = 4000;
+const STALE_CONNECT_MS = 2000;
+const RESUME_MIN_PROBE_MS = 1000;
 const RESUME_PROBE_MS = 5000;
-const PROBE_TIMEOUT_MS = 4000;
+const PROBE_TIMEOUT_MS = 2000;
+const FOREGROUND_MAX_RETRY_DELAY_MS = 4000;
+const BACKGROUND_MAX_RETRY_DELAY_MS = 15000;
 const FOCUS_HEARTBEAT_MS = 20000;
 
 /**
@@ -90,6 +94,8 @@ export function createConnection(
   let probeTimer = null;
   let lastSentFocus = null;
   let focusTimer = null;
+  let wasHidden = visibility?.visibilityState === "hidden";
+  let connectStartedWhileHidden = false;
   const focusSupported = typeof url === "string" && url.startsWith("wss:");
   const connectedWaiters = new Set();
   const netSignature = () =>
@@ -178,8 +184,20 @@ export function createConnection(
     }
   }
   function onVisibilityChange() {
+    if (visibility?.visibilityState === "hidden") {
+      wasHidden = true;
+      reportFocus();
+      return;
+    }
+    const resumed = wasHidden;
+    wasHidden = false;
     reportFocus();
-    wake();
+    wake(false, resumed);
+  }
+  function onResume() {
+    wasHidden = false;
+    reportFocus();
+    wake(false, true, true);
   }
   function onWindowFocus() {
     wake();
@@ -236,9 +254,20 @@ export function createConnection(
       } catch { /* already closed */ }
     }
   }
+  function maxRetryDelay() {
+    return visibility?.visibilityState === "visible"
+      ? FOREGROUND_MAX_RETRY_DELAY_MS
+      : BACKGROUND_MAX_RETRY_DELAY_MS;
+  }
+  function scheduleReconnect() {
+    const cap = maxRetryDelay();
+    const delay = Math.min(model.retryDelay, cap);
+    model.retryTimer = schedule(() => connect(), delay);
+    model.retryDelay = Math.min(delay * 2, cap);
+  }
   function replaceLiveSocket(quiet = true) {
     teardownSocket(model.socket, { resync: quiet, resetBackoff: true });
-    connect(quiet);
+    connect(false, { connectingStatus: true });
   }
   function probeLiveSocket({ backoffOnTimeout = false } = {}) {
     if (
@@ -255,8 +284,7 @@ export function createConnection(
         teardownSocket(probed, { resync: false, resetBackoff: false });
         onStatus("reconnecting");
         checkRejectedSession();
-        model.retryTimer = schedule(connect, model.retryDelay);
-        model.retryDelay = Math.min(model.retryDelay * 2, 15000);
+        scheduleReconnect();
       } else {
         lastWakeAt = now();
         teardownSocket(probed, { resync: false, resetBackoff: false });
@@ -275,10 +303,15 @@ export function createConnection(
       onProbeDead();
     }, probeTimeoutMs);
   }
-  function wake(networkChanged = false) {
+  function wake(networkChanged = false, resumed = false, forceProbe = false) {
     if (!model.signedIn) return;
     if (visibility && visibility.visibilityState === "hidden") return;
     const currentNow = now();
+    if (resumed) {
+      model.retryDelay = 1000;
+      lastWakeAt = -Infinity;
+    }
+    const probeAfter = resumed ? RESUME_MIN_PROBE_MS : RESUME_PROBE_MS;
     if (model.connected) {
       if (isStaleSocket(currentNow)) {
         lastWakeAt = currentNow;
@@ -286,33 +319,44 @@ export function createConnection(
         return;
       }
       if (
-        networkChanged ||
-        (lastFrameAt > 0 && currentNow - lastFrameAt >= RESUME_PROBE_MS)
+        networkChanged || forceProbe ||
+        (lastFrameAt > 0 && currentNow - lastFrameAt >= probeAfter)
       ) {
         probeLiveSocket();
       }
       return;
     }
     // A CONNECTING socket bound to a dead VPN interface can hang for minutes.
-    // Keep very fresh attempts (< 3 s) so burst wake events open one socket,
-    // and probe OPEN sockets awaiting the first frame rather than killing slow snapshots.
+    // Abort background attempts immediately on resume, bound foreground wake
+    // bursts to short windows, and probe OPEN sockets awaiting the first frame.
     if (model.socket && model.socket.readyState === 0) {
-      if (currentNow - connectStartedAt < STALE_CONNECT_MS) return;
-      teardownSocket(model.socket, { resync: false, resetBackoff: false });
+      const minAge = connectStartedWhileHidden
+        ? 0
+        : networkChanged
+        ? NETWORK_WAKE_COOLDOWN_MS
+        : STALE_CONNECT_MS;
+      if (currentNow - connectStartedAt < minAge) return;
+      teardownSocket(model.socket, { resync: false, resetBackoff: resumed });
       lastWakeAt = currentNow;
-      connect();
+      connect(false, { connectingStatus: resumed });
       return;
     }
     if (model.socket && model.socket.readyState === WebSocketClass.OPEN) {
-      if (networkChanged || currentNow - connectStartedAt >= RESUME_PROBE_MS) {
+      if (
+        networkChanged || forceProbe ||
+        currentNow - connectStartedAt >= probeAfter
+      ) {
         probeLiveSocket({ backoffOnTimeout: false });
       }
       return;
     }
     if (model.retryTimer == null) return;
-    if (currentNow - lastWakeAt < WAKE_COOLDOWN_MS) return;
+    const cooldown = networkChanged
+      ? NETWORK_WAKE_COOLDOWN_MS
+      : WAKE_COOLDOWN_MS;
+    if (currentNow - lastWakeAt < cooldown) return;
     lastWakeAt = currentNow;
-    connect();
+    connect(false, { connectingStatus: resumed });
   }
   /** Force-abort any hung or half-open socket and reconnect immediately. */
   function reconnectNow() {
@@ -321,11 +365,14 @@ export function createConnection(
     model.retryTimer = null;
     teardownSocket(model.socket, { resync: false, resetBackoff: true });
     lastWakeAt = -Infinity;
-    connect();
+    connect(false, { connectingStatus: true });
   }
   function onPageShow(event) {
     reportFocus();
-    if (event?.persisted) wake();
+    if (event?.persisted) {
+      wasHidden = false;
+      wake(false, true, true);
+    }
   }
   /**
    * Wait for an open socket before acting (bounded by `timeoutMs` when > 0,
@@ -382,14 +429,21 @@ export function createConnection(
     }
     model.requests.clear();
   }
-  function connect(quiet = false) {
+  function connect(quiet = false, { connectingStatus = false } = {}) {
     if (!model.signedIn) return;
     clearConnectTimer();
     clearProbeTimer();
     cancel(model.retryTimer);
     model.retryTimer = null;
-    if (!quiet) onStatus(model.everConnected ? "reconnecting" : "connecting");
+    if (!quiet) {
+      onStatus(
+        connectingStatus || !model.everConnected
+          ? "connecting"
+          : "reconnecting",
+      );
+    }
     connectStartedAt = now();
+    connectStartedWhileHidden = visibility?.visibilityState === "hidden";
     const socket = new WebSocketClass(url, [
       "enil-state-delta-v1",
       eventsProtocol(model),
@@ -421,8 +475,7 @@ export function createConnection(
         teardownSocket(socket, { resync: false, resetBackoff: false });
         onStatus("reconnecting");
         if (beforeFirstFrame) checkRejectedSession();
-        model.retryTimer = schedule(connect, model.retryDelay);
-        model.retryDelay = Math.min(model.retryDelay * 2, 15000);
+        scheduleReconnect();
       }, connectTimeoutMs);
     }
     socket.addEventListener("message", (event) => {
@@ -515,8 +568,7 @@ export function createConnection(
       onStatus("reconnecting");
       if (model.signedIn) {
         if (beforeFirstFrame) checkRejectedSession();
-        model.retryTimer = schedule(connect, model.retryDelay);
-        model.retryDelay = Math.min(model.retryDelay * 2, 15000);
+        scheduleReconnect();
       }
     });
   }
@@ -528,6 +580,7 @@ export function createConnection(
       network?.addEventListener("pagehide", clearFocusNow);
       visibility?.addEventListener("visibilitychange", onVisibilityChange);
       visibility?.addEventListener("freeze", clearFocusNow);
+      visibility?.addEventListener("resume", onResume);
       netInfo?.addEventListener?.("change", onNetInfoChange);
     } else {
       network?.removeEventListener("online", onNetworkChange);
@@ -536,6 +589,7 @@ export function createConnection(
       network?.removeEventListener("pagehide", clearFocusNow);
       visibility?.removeEventListener("visibilitychange", onVisibilityChange);
       visibility?.removeEventListener("freeze", clearFocusNow);
+      visibility?.removeEventListener("resume", onResume);
       netInfo?.removeEventListener?.("change", onNetInfoChange);
     }
   }
@@ -553,6 +607,8 @@ export function createConnection(
     model.signedIn = true;
     lastWakeAt = -Infinity;
     lastFrameAt = 0;
+    wasHidden = visibility?.visibilityState === "hidden";
+    connectStartedWhileHidden = false;
     lastNetSig = netSignature();
     listen(true);
     connect();
