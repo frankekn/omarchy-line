@@ -6310,4 +6310,33 @@ Deno.test("hydrateFromCache consumes linkChat on same account and replays across
   assertEquals(switched.opened, ["u-old:c-link", "u-new:c-link"]);
   assertEquals(switched.model.active, "c-link");
   assertEquals(switched.model.linkChat, "");
+
+  // Initial loggedOut after hydration restores linkChat for re-login; post-live logout does not resurrect it.
+  const loggedOutCase = makeLinkTest("u-old");
+  await loggedOutCase.state.hydrateFromCache();
+  assertEquals(loggedOutCase.opened, ["u-old:c-link"]);
+  assertEquals(loggedOutCase.model.linkChat, "");
+  loggedOutCase.state.onFrame({
+    web: "state",
+    state: { bootId: "b-1", login: { status: "idle" }, chats: [] },
+  });
+  assertEquals(loggedOutCase.model.active, "");
+  assertEquals(loggedOutCase.model.linkChat, "c-link");
+  loggedOutCase.state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-2",
+      login: { status: "ok" },
+      me: { mid: "u-old", displayName: "Old" },
+      chats: [{ mid: "c-link", name: "L" }],
+    },
+  });
+  assertEquals(loggedOutCase.opened, ["u-old:c-link", "u-old:c-link"]);
+  assertEquals(loggedOutCase.model.active, "c-link");
+  assertEquals(loggedOutCase.model.linkChat, "");
+  loggedOutCase.state.onFrame({
+    web: "state",
+    state: { bootId: "b-2", login: { status: "idle" }, chats: [] },
+  });
+  assertEquals(loggedOutCase.model.linkChat, "");
 });

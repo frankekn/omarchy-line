@@ -81,7 +81,10 @@ export function createStateController(ctx) {
       (state.login?.status === "error" && state.login?.settled === true);
     const wasHydrated = model.hydrated;
     const becameReady = wasHydrated && loggedIn;
-    if (wasHydrated && accountSwitch && hydratedLinkChat && !model.linkChat) {
+    if (
+      wasHydrated && (accountSwitch || loggedOut) && hydratedLinkChat &&
+      !model.linkChat
+    ) {
       model.linkChat = hydratedLinkChat;
     }
     if (loggedIn || loggedOut || accountSwitch) {
