@@ -6340,3 +6340,515 @@ Deno.test("hydrateFromCache consumes linkChat on same account and replays across
   });
   assertEquals(loggedOutCase.model.linkChat, "");
 });
+
+Deno.test("foreground retry backoff caps at 4s while hidden backoff caps at 15s", () => {
+  for (
+    const [visibilityState, expected] of [
+      ["visible", [1000, 2000, 4000, 4000]],
+      ["hidden", [1000, 2000, 4000, 8000, 15000, 15000]],
+    ] as const
+  ) {
+    const sockets: FakeConnectionSocket[] = [];
+    class TrackedSocket extends FakeConnectionSocket {
+      constructor() {
+        super();
+        sockets.push(this);
+      }
+    }
+    const delays: number[] = [];
+    const callbacks: Array<() => void> = [];
+    const model = createModel();
+    const conn = createConnection({
+      model,
+      url: "wss://box.tail.ts.net:3441/api/ws",
+      WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+      schedule: (fn: () => void, delay: number) => {
+        callbacks.push(fn);
+        delays.push(delay);
+        return delays.length;
+      },
+      cancel: () => {},
+      network: new EventTarget(),
+      visibility: Object.assign(new EventTarget(), { visibilityState }),
+      connectTimeoutMs: 0,
+      probeTimeoutMs: 0,
+    });
+    conn.start();
+    for (let i = 0; i < expected.length; i++) {
+      sockets[i].close();
+      callbacks.shift()?.();
+    }
+    assertEquals(delays, [...expected]);
+    conn.stop();
+  }
+});
+
+Deno.test("hidden -> visible and resume reset backoff, abort hidden CONNECTING immediately, and emit connecting", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+  }
+  let clock = 500_000;
+  let nextTimer = 1;
+  const cancelled: number[] = [];
+  const statuses: string[] = [];
+  const callbacks: Array<() => void> = [];
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "hidden",
+  });
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: (fn: () => void) => {
+      callbacks.push(fn);
+      return nextTimer++;
+    },
+    cancel: (id: number | null) => {
+      if (id != null) cancelled.push(id);
+    },
+    setTimer: () => nextTimer++,
+    clearTimer: () => {},
+    now: () => clock,
+    network: new EventTarget(),
+    visibility,
+    onStatus: (s: string) => statuses.push(s),
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 0,
+  });
+
+  // 1. Background drops push backoff to 8s, then hidden -> visible resets to 1s and connects as "connecting".
+  conn.start();
+  sockets[0].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+  );
+  assertEquals(model.everConnected, true);
+  sockets[0].close();
+  callbacks.shift()?.();
+  sockets[1].close();
+  callbacks.shift()?.();
+  sockets[2].close();
+  assertEquals(model.retryDelay, 8000);
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(model.retryDelay, 1000);
+  assertEquals(sockets.length, 4);
+  assert(cancelled.length >= 1);
+  assertEquals(statuses.at(-1), "connecting");
+
+  // 2. Socket CONNECTING while hidden is aborted at 0ms on resume without waiting for cooldown.
+  visibility.visibilityState = "hidden";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  sockets[3].close();
+  callbacks.pop()?.();
+  assertEquals(sockets.length, 5);
+  assertEquals(sockets[4].readyState, 0);
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("resume"));
+  assertEquals(sockets.length, 6);
+  assertEquals(sockets[4].readyState, 3);
+  assertEquals(statuses.at(-1), "connecting");
+
+  // 3. Stale connected socket (>105s silent) replaced on hidden -> visible also emits "connecting".
+  sockets[5].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+  );
+  assertEquals(model.connected, true);
+  visibility.visibilityState = "hidden";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  clock += 110_000;
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sockets.length, 7);
+  assertEquals(sockets[5].readyState, 3);
+  assertEquals(statuses.at(-1), "connecting");
+  conn.stop();
+});
+
+Deno.test("network change suppresses 0ms bursts but wakes backoff and hung CONNECTING after 1s", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+  }
+  let clock = 10_000;
+  let nextTimer = 1;
+  const network = new EventTarget();
+  const netInfo = Object.assign(new EventTarget(), {
+    type: "wifi",
+    effectiveType: "4g",
+  });
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: () => nextTimer++,
+    cancel: () => {},
+    now: () => clock,
+    network,
+    visibility,
+    netInfo,
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 0,
+  });
+
+  // Burst online at 0ms keeps fresh CONNECTING; after >= 1s replaces it.
+  conn.start();
+  assertEquals(sockets.length, 1);
+  network.dispatchEvent(new Event("online"));
+  assertEquals(sockets.length, 1);
+  clock += 1_000;
+  network.dispatchEvent(new Event("online"));
+  assertEquals(sockets.length, 2);
+  assertEquals(sockets[0].readyState, 3);
+
+  // Backed-off retry timer also wakes after 1s network change instead of waiting 3s.
+  sockets[1].close();
+  assertEquals(model.connected, false);
+  netInfo.type = "cellular";
+  clock += 1_000;
+  netInfo.dispatchEvent(new Event("change"));
+  assertEquals(sockets.length, 3);
+  conn.stop();
+});
+
+Deno.test("login view suppresses daemonOffline banner while connecting even with stale state.updatedAt", () => {
+  const globals = globalThis as Record<string, unknown>;
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+
+  const elements = new Map<string, Record<string, unknown>>();
+  const makeNode = (tag: string, id = "") => {
+    const target = new EventTarget() as unknown as Record<string, unknown>;
+    target.tagName = tag.toUpperCase();
+    target.id = id;
+    target.hidden = true;
+    target.disabled = false;
+    target.className = "";
+    target.value = "";
+    target.textContent = "";
+    target.children = [] as unknown[];
+    target.classList = { toggle: () => {} };
+    target.setAttribute = () => {};
+    target.querySelector = () => ({ disabled: false });
+    target.replaceChildren = (...nodes: unknown[]) => {
+      target.children = nodes;
+    };
+    target.append = (...nodes: unknown[]) => {
+      (target.children as unknown[]).push(...nodes);
+    };
+    return target;
+  };
+  for (
+    const id of [
+      "signin-form",
+      "web-signout",
+      "line-login-button",
+      "line-logout",
+      "sync",
+      "notices",
+      "connection",
+      "connection-text",
+      "corner-connection",
+      "corner-connection-text",
+    ]
+  ) elements.set(id, makeNode("div", id));
+
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+      activeElement: null,
+      createElement: (tag: string) => makeNode(tag),
+      getElementById: (id: string) => {
+        if (!elements.has(id)) elements.set(id, makeNode("div", id));
+        return elements.get(id)!;
+      },
+    }),
+  });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { href: "https://box.tail.ts.net/" },
+  });
+
+  try {
+    const model: Omit<ReturnType<typeof createModel>, "state"> & {
+      state: Record<string, unknown> | null;
+    } = createModel();
+    model.state = { updatedAt: Date.now() - 300_000 };
+    const view = createLoginView({
+      model,
+      t: (k: string) => k,
+      english: true,
+      renderTitle: () => {},
+      hydrateFromCache: () => {},
+      clearAllLocalCache: () => Promise.resolve(),
+      clearMediaCache: () => Promise.resolve(),
+      start: () => {},
+      stop: () => {},
+      reconnectNow: () => {},
+      displayError: () => {},
+    });
+
+    view.connectionStatus("connecting");
+    assertEquals(elements.get("notices")!.hidden, true);
+
+    view.connectionStatus("reconnecting");
+    assertEquals(elements.get("notices")!.hidden, false);
+    assert(
+      (elements.get("notices")!.children as Array<Record<string, unknown>>)
+        .some(
+          (n) => String(n.textContent || "").includes("daemonOffline"),
+        ),
+    );
+
+    view.connectionStatus("connecting");
+    assertEquals(elements.get("notices")!.hidden, true);
+
+    model.connected = true;
+    view.connectionStatus("connected");
+    assertEquals(elements.get("notices")!.hidden, false);
+  } finally {
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete globals.document;
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+    else delete globals.location;
+  }
+});
+
+Deno.test("hidden resume and persisted pageshow preserve resumed and forceProbe for following visibilitychange", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+  }
+  let clock = 700_000;
+  let nextTimer = 1;
+  const cancelled: number[] = [];
+  const statuses: string[] = [];
+  const callbacks: Array<() => void> = [];
+  const network = new EventTarget();
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: (fn: () => void) => {
+      callbacks.push(fn);
+      return nextTimer++;
+    },
+    cancel: (id: number | null) => {
+      if (id != null) cancelled.push(id);
+    },
+    setTimer: () => nextTimer++,
+    clearTimer: () => {},
+    now: () => clock,
+    network,
+    visibility,
+    onStatus: (s: string) => statuses.push(s),
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 50,
+  });
+
+  // 1. Connected socket silent only 2s (<5s): resume while hidden, then visibilitychange(visible) probes via ping.
+  conn.start();
+  sockets[0].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+  );
+  visibility.visibilityState = "hidden";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  clock += 2_000;
+  visibility.dispatchEvent(new Event("resume"));
+  assertEquals(sockets[0].sent.includes('{"web":"ping"}'), false);
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sockets[0].sent.includes('{"web":"ping"}'), true);
+  sockets[0].emit("message", JSON.stringify({ web: "pong" }));
+
+  // 2. Backed-off socket while hidden: resume(hidden) -> visibilitychange(visible) resets 8s backoff & connects immediately.
+  visibility.visibilityState = "hidden";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  sockets[0].close();
+  callbacks.shift()?.();
+  sockets[1].close();
+  callbacks.shift()?.();
+  sockets[2].close();
+  assertEquals(model.retryDelay, 8000);
+  visibility.dispatchEvent(new Event("resume"));
+  assertEquals(sockets.length, 3);
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(model.retryDelay, 1000);
+  assertEquals(sockets.length, 4);
+  assertEquals(statuses.at(-1), "connecting");
+
+  // 3. Persisted pageshow while hidden -> visibilitychange(visible) also probes via ping at <1s.
+  sockets[3].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+  );
+  visibility.visibilityState = "hidden";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  clock += 200;
+  network.dispatchEvent(
+    Object.assign(new Event("pageshow"), { persisted: true }),
+  );
+  assertEquals(sockets[3].sent.includes('{"web":"ping"}'), false);
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sockets[3].sent.includes('{"web":"ping"}'), true);
+  conn.stop();
+});
+
+Deno.test("default connectTimeoutMs escalates 4s -> 8s -> 12s across timeouts and resets on frame or resume", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+  }
+  const scheduled: Array<{ fn: () => void; delay: number }> = [];
+  const connectDelays: number[] = [];
+  let nextTimer = 1;
+  const activeTimers = new Map<number, { fn: () => void; delay: number }>();
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: (fn: () => void, delay: number) => {
+      scheduled.push({ fn, delay });
+      return scheduled.length;
+    },
+    cancel: () => {},
+    setTimer: (fn: () => void, delay: number) => {
+      connectDelays.push(delay);
+      const id = nextTimer++;
+      activeTimers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimer: (id: number) => {
+      activeTimers.delete(id);
+    },
+    network: new EventTarget(),
+    visibility,
+    probeTimeoutMs: 0,
+  });
+
+  const fireTimeout = () => {
+    const first = [...activeTimers.entries()][0];
+    assert(first);
+    activeTimers.delete(first[0]);
+    first[1].fn();
+  };
+
+  conn.start();
+  fireTimeout();
+  scheduled.shift()!.fn();
+  fireTimeout();
+  scheduled.shift()!.fn();
+  fireTimeout();
+  scheduled.shift()!.fn();
+  fireTimeout();
+  assertEquals(connectDelays.slice(0, 4), [4000, 8000, 12000, 12000]);
+
+  // Receiving a live frame resets connectTimeoutMs back to 4000.
+  scheduled.shift()!.fn();
+  sockets.at(-1)!.emit(
+    "message",
+    JSON.stringify({ web: "state", state: {} }),
+  );
+  sockets.at(-1)!.close();
+  scheduled.shift()!.fn();
+  assertEquals(connectDelays.at(-1), 4000);
+
+  // Foreground resume after escalation while hidden resets connectTimeoutMs back to 4000.
+  visibility.visibilityState = "hidden";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  fireTimeout();
+  scheduled.shift()!.fn();
+  assertEquals(connectDelays.at(-1), 8000);
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(connectDelays.at(-1), 4000);
+  conn.stop();
+});
+
+Deno.test("replaceLiveSocket preserves resyncing semantics on first-frame state-delta gap", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+  }
+  let clock = 900_000;
+  const scheduled: number[] = [];
+  const statuses: string[] = [];
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: (_fn: () => void, delay: number) => {
+      scheduled.push(delay);
+      return scheduled.length;
+    },
+    cancel: () => {},
+    now: () => clock,
+    network: new EventTarget(),
+    visibility,
+    onStatus: (s: string) => statuses.push(s),
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 0,
+  });
+
+  conn.start();
+  sockets[0].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+  );
+  visibility.visibilityState = "hidden";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  clock += 110_000;
+  visibility.visibilityState = "visible";
+  visibility.dispatchEvent(new Event("visibilitychange"));
+  assertEquals(sockets.length, 2);
+  assertEquals(statuses.at(-1), "connecting");
+
+  // First frame triggering resync on the replacement socket must close cleanly to backoff (no extra quiet connect).
+  sockets[1].emit(
+    "message",
+    JSON.stringify({ web: "state-delta", generation: "g1", version: 1 }),
+  );
+  assertEquals(sockets.length, 2);
+  assertEquals(sockets[1].readyState, 3);
+  assertEquals(scheduled.length, 1);
+  assertEquals(statuses.at(-1), "reconnecting");
+  conn.stop();
+});
