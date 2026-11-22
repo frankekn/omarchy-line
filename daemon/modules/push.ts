@@ -109,7 +109,10 @@ function provisionalChatName(
 }
 // enil:pushsummary-end
 
+export const INCOMING_PREVIEW_QUEUE_MAX = 12;
+
 const incomingPreviewLimit = limiter(2);
+let incomingPreviewQueued = 0;
 
 async function prepareIncomingMessage(
   tm: TalkMsg,
@@ -270,17 +273,22 @@ async function onIncomingMessage(
     if (
       message.previewable && message.mediaState === "ok" &&
       !message.mediaPath && message.contentType === "IMAGE" &&
-      !restriction
+      !restriction && incomingPreviewQueued < INCOMING_PREVIEW_QUEUE_MAX
     ) {
+      incomingPreviewQueued++;
       void incomingPreviewLimit(async () => {
-        if (!sessionIsCurrent(owner, generation) || restriction) return;
-        const cached = await cacheMedia(tm, message.id, true, false);
-        if (
-          "error" in cached &&
-          sessionIsCurrent(owner, generation) &&
-          classifyLoginError(cached.error) === "restricted"
-        ) {
-          haltForRestriction(cached.error);
+        try {
+          if (!sessionIsCurrent(owner, generation) || restriction) return;
+          const cached = await cacheMedia(tm, message.id, true, false);
+          if (
+            "error" in cached &&
+            sessionIsCurrent(owner, generation) &&
+            classifyLoginError(cached.error) === "restricted"
+          ) {
+            haltForRestriction(cached.error);
+          }
+        } finally {
+          incomingPreviewQueued = Math.max(0, incomingPreviewQueued - 1);
         }
       }).catch((error) => {
         if (

@@ -1001,6 +1001,15 @@ export function createMessagesView(ctx) {
     clearTimeout(pagingTimer);
     pagingTimer = setTimeout(() => suppressPaging = false, delay);
   }
+  function findVisibleAnchor(list, skipNode = null) {
+    const area = list.getBoundingClientRect();
+    const anchor = [...list.querySelectorAll(".message-row")].find((row) => {
+      if (row === skipNode) return false;
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > area.top && rect.top < area.bottom;
+    });
+    return anchor ? { anchor, top: anchor.getBoundingClientRect().top } : null;
+  }
   function renderMessages(mode = "preserve") {
     keepSelectedNewestVisible($("messages"));
     if (model.noOlder) ctx.refreshOlderAvailability();
@@ -1019,12 +1028,9 @@ export function createMessagesView(ctx) {
     let anchor, anchorTop;
     if (mode === "anchor") {
       suspendPaging(200);
-      const area = list.getBoundingClientRect();
-      anchor = [...list.querySelectorAll(".message-row")].find((row) => {
-        const rect = row.getBoundingClientRect();
-        return rect.bottom > area.top && rect.top < area.bottom;
-      });
-      anchorTop = anchor?.getBoundingClientRect().top;
+      const pinned = findVisibleAnchor(list);
+      anchor = pinned?.anchor;
+      anchorTop = pinned?.top;
     }
     // Deferred layout can grow the list without moving its scroll position.
     // A user who moved away from the last pinned position is reading history.
@@ -1585,6 +1591,9 @@ export function createMessagesView(ctx) {
       targetRecord.hasPreview === hasPreview
     ) return;
     const following = !programmaticScroll && isFollowing(list);
+    const pinned = !following && !quoteJumpTarget
+      ? findVisibleAnchor(list, targetRecord.node) || findVisibleAnchor(list)
+      : null;
     ctx.unobservePreviews(targetRecord.node);
     const bubble = targetRecord.node.querySelector(".message-column > .bubble");
     const oldMedia = bubble?.querySelector(":scope > .message-media");
@@ -1604,6 +1613,15 @@ export function createMessagesView(ctx) {
     );
     ctx.refreshLightbox();
     if (following) followBottom(list);
+    else if (pinned?.anchor.isConnected) {
+      const distance = pinned.anchor.getBoundingClientRect().top - pinned.top;
+      if (distance) {
+        if (!programmaticScroll && touchPhase === "idle") {
+          beginProgrammaticScroll();
+        }
+        list.scrollTop += distance;
+      }
+    }
     updateNavigation();
   }
   function updateUploadProgress(requestId, percent) {

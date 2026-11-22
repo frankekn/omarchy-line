@@ -1,4 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
+import { INCOMING_PREVIEW_QUEUE_MAX } from "./modules/push.ts";
 import { loadBlock } from "./slice_test.ts";
 // summaryMessageIsCurrent moved out of the pushsummary block into its own
 // module; its assertions import it there directly.
@@ -375,7 +376,7 @@ Deno.test("incoming image background prefetch respects restriction state and hal
   };
 
   const runner = new Function(
-    "message",
+    "INCOMING_PREVIEW_QUEUE_MAX",
     "restriction",
     "setRestriction",
     "incomingPreviewLimit",
@@ -386,7 +387,8 @@ Deno.test("incoming image background prefetch respects restriction state and hal
     "owner",
     "generation",
     "tm",
-    `return async function runOnce(getRestriction) {
+    `let incomingPreviewQueued = 0;
+    return async function runOnce(getRestriction, message) {
       return await (async () => {
         ${
       block.replaceAll(/\brestriction\b/g, "getRestriction()").replace(
@@ -398,14 +400,15 @@ Deno.test("incoming image background prefetch respects restriction state and hal
     };`,
   );
 
+  const defaultMsg = {
+    id: "m1",
+    previewable: true,
+    mediaState: "ok",
+    mediaPath: undefined,
+    contentType: "IMAGE",
+  };
   const invoke = runner(
-    {
-      id: "m1",
-      previewable: true,
-      mediaState: "ok",
-      mediaPath: undefined,
-      contentType: "IMAGE",
-    },
+    INCOMING_PREVIEW_QUEUE_MAX,
     restriction,
     () => {},
     incomingPreviewLimit,
@@ -429,11 +432,68 @@ Deno.test("incoming image background prefetch respects restriction state and hal
   );
 
   // Schedule first image prefetch, and a second image behind it before restriction trips.
-  const firstRun = invoke(() => restriction);
-  const secondRun = invoke(() => restriction);
+  const firstRun = invoke(() => restriction, defaultMsg);
+  const secondRun = invoke(() => restriction, defaultMsg);
   releaseFirst();
   await Promise.all([firstRun, secondRun, ...runScheduled]);
 
   assertEquals(calls, 1, "second queued prefetch must stop once restricted");
   assertEquals((halted as Error)?.message, "EXCESSIVE_ACCESS");
+
+  // Bursting beyond INCOMING_PREVIEW_QUEUE_MAX drops excess prefetches and resumes once drained.
+  let burstActive = 0;
+  const burstWaiters: Array<() => void> = [];
+  const burstLimit = async (fn: () => Promise<void>) => {
+    if (burstActive >= 2) {
+      await new Promise<void>((r) => burstWaiters.push(r));
+    } else burstActive++;
+    try {
+      await fn();
+    } finally {
+      const next = burstWaiters.shift();
+      if (next) next();
+      else burstActive--;
+    }
+  };
+  const seenIds: string[] = [];
+  const gates: Array<() => void> = [];
+  const invokeBurst = runner(
+    INCOMING_PREVIEW_QUEUE_MAX,
+    null,
+    () => {},
+    burstLimit,
+    () => true,
+    (_tm: unknown, id: string) => {
+      seenIds.push(id);
+      return new Promise<{ ok: true }>((resolve) =>
+        gates.push(() => resolve({ ok: true }))
+      );
+    },
+    () => "unknown",
+    () => {},
+    {},
+    1,
+    {},
+  );
+  const firstBurst = Array.from(
+    { length: INCOMING_PREVIEW_QUEUE_MAX + 4 },
+    (_, i) => invokeBurst(() => null, { ...defaultMsg, id: `burst-${i}` }),
+  );
+  assertEquals(gates.length, 2);
+  while (gates.length || burstActive > 0) {
+    while (gates.length) gates.shift()!();
+    await Promise.resolve();
+  }
+  await Promise.all(firstBurst);
+  assertEquals(seenIds.length, INCOMING_PREVIEW_QUEUE_MAX);
+
+  const afterDrain = invokeBurst(() => null, {
+    ...defaultMsg,
+    id: "after-drain",
+  });
+  await Promise.resolve();
+  assertEquals(gates.length, 1);
+  gates.shift()!();
+  await afterDrain;
+  assertEquals(seenIds.includes("after-drain"), true);
 });

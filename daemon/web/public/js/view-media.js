@@ -559,6 +559,19 @@ export function createMediaView(ctx) {
   $("messages").addEventListener("scroll", retryDeferredPreviews);
   globalThis.addEventListener("resize", retryDeferredPreviews);
   globalThis.visualViewport?.addEventListener("resize", retryDeferredPreviews);
+  function attachPreviewError(image, id, chat, path, url) {
+    image.addEventListener("error", async () => {
+      if (model.previewPending.has(id)) return;
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        await res.body?.cancel?.();
+        if (res.status !== 404) return;
+      } catch {
+        return;
+      }
+      ctx.requestPreview(id, chat, path);
+    }, { once: true });
+  }
   // A post notification: its note picture when the daemon can fetch one,
   // and a link that hands the post to the LINE app (a browser cannot show it).
   function addPost(bubble, message, chat) {
@@ -569,6 +582,7 @@ export function createMediaView(ctx) {
       if (path) {
         const url = fileUrl(path, false, "", true),
           image = safeImage(url, "media-image", t("image"));
+        attachPreviewError(image, id, chat, path, url);
         clickableImage(
           image,
           chat,
@@ -695,6 +709,7 @@ export function createMediaView(ctx) {
             "media-image",
             type === "VIDEO" ? t("video") : t("image"),
           );
+        attachPreviewError(image, id, chat, path, url);
         const localUrl = type === "IMAGE" ? model.localPreviews.get(id) : "";
         if (localUrl) {
           const cleanup = () => {

@@ -7,12 +7,14 @@ import { currentProfile } from "./dom.js";
 export function createChatController(ctx) {
   const model = ctx.model;
   const historyCache = makeHistoryCache();
+  const previewRetries = new Set();
   let membersGeneration = 0;
   let previewGeneration = 0;
   let stoppedBefore = null;
   let cachedIds = new Set();
   function clearTransientMediaState() {
     previewGeneration++;
+    previewRetries.clear();
     model.previews.clear();
     model.previewPending.clear();
     for (const url of model.localPreviews.values()) {
@@ -356,16 +358,51 @@ export function createChatController(ctx) {
       }
     }
   }
-  function requestPreview(id, chat) {
-    if (!id || model.previewPending.has(id) || model.previews.has(id)) return;
+  function clearStaleMediaPath(account, chat, id, stalePath) {
+    for (const rows of [model.messages, historyCache.get(account, chat)]) {
+      if (!Array.isArray(rows)) continue;
+      for (const message of rows) {
+        if (
+          String(message?.id || "") === id && message.mediaPath === stalePath
+        ) {
+          message.mediaPath = "";
+        }
+      }
+    }
+  }
+  function rememberPreviewRetry(retryKey) {
+    previewRetries.delete(retryKey);
+    previewRetries.add(retryKey);
+    while (previewRetries.size > PREVIEW_CACHE_MAX) {
+      const oldest = previewRetries.keys().next().value;
+      if (oldest === undefined) break;
+      previewRetries.delete(oldest);
+    }
+  }
+  function requestPreview(id, chat, stalePath = "") {
+    if (!id || model.previewPending.has(id)) return;
+    if (!stalePath && model.previews.has(id)) return;
     const generation = previewGeneration, account = model.account;
+    const retryKey = `${account}\0${id}`;
+    const invalidate = Boolean(stalePath);
+    if (invalidate) {
+      if (model.previews.get(id) === stalePath) model.previews.delete(id);
+      clearStaleMediaPath(account, chat, id, stalePath);
+      if (previewRetries.has(retryKey)) {
+        if (!model.previews.has(id)) model.previews.set(id, "");
+        if (model.active === chat) ctx.updatePreviewRow(id);
+        return;
+      }
+      rememberPreviewRetry(retryKey);
+    }
     model.previewPending.add(id);
+    if (invalidate && model.active === chat) ctx.updatePreviewRow(id);
     function remember(path) {
       if (generation !== previewGeneration || model.account !== account) {
         return;
       }
       const inActiveChat = model.active === chat;
-      const visible = inActiveChat && model.previews.size >= PREVIEW_CACHE_MAX
+      const visible = model.previews.size >= PREVIEW_CACHE_MAX
         ? ctx.visiblePreviewIds()
         : new Set();
       const evicted = [];
@@ -373,12 +410,13 @@ export function createChatController(ctx) {
         if (inActiveChat) ctx.deferPreview(id, chat);
         return;
       }
-      if (inActiveChat) {
-        for (const victim of evicted) ctx.updatePreviewRow(victim);
-        ctx.updatePreviewRow(id);
-      }
+      for (const victim of evicted) ctx.updatePreviewRow(victim);
+      if (inActiveChat) ctx.updatePreviewRow(id);
     }
-    ctx.command("preview", { chat, messageId: id }).then((data) => {
+    const args = invalidate
+      ? { chat, messageId: id, invalidate: true }
+      : { chat, messageId: id };
+    ctx.command("preview", args).then((data) => {
       remember(data?.path ? String(data.path) : "");
     }).catch(() => remember("")).finally(() => {
       if (generation === previewGeneration) model.previewPending.delete(id);

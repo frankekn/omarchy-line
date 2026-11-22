@@ -6,6 +6,7 @@ import {
   downloadName,
   heifTranscodeArgs,
   serveFile,
+  sniffAlphaImage,
   sniffHeif,
   sniffInline,
   thumbTranscodeArgs,
@@ -2053,7 +2054,7 @@ Deno.test("/api/file generates cached thumb=1 JPEGs for large/HEIC images, skips
     assertEquals(new Uint8Array(await t2.arrayBuffer()), fakeThumbJpeg);
     assertEquals(thumbRuns, 1);
 
-    // Small PNG and animated GIF skip transcoding and still get immutable headers.
+    // Small PNG and animated GIF skip transcoding and serve with fallback headers (revalidatable after 1 day).
     const smallRes = await serveFile(
       stateDir,
       new URL(
@@ -2065,7 +2066,7 @@ Deno.test("/api/file generates cached thumb=1 JPEGs for large/HEIC images, skips
     assertEquals(smallRes.headers.get("content-type"), "image/png");
     assertEquals(
       smallRes.headers.get("cache-control"),
-      "private, max-age=604800, immutable",
+      "private, max-age=86400",
     );
     await smallRes.body?.cancel();
 
@@ -2080,7 +2081,7 @@ Deno.test("/api/file generates cached thumb=1 JPEGs for large/HEIC images, skips
     assertEquals(gifRes.headers.get("content-type"), "image/gif");
     assertEquals(
       gifRes.headers.get("cache-control"),
-      "private, max-age=604800, immutable",
+      "private, max-age=86400",
     );
     await gifRes.body?.cancel();
     assertEquals(thumbRuns, 1);
@@ -2207,7 +2208,7 @@ Deno.test("/api/file generates cached thumb=1 JPEGs for large/HEIC images, skips
     await webpRes.body?.cancel();
     assertEquals(thumbRuns, 1);
 
-    // Failed thumbnail generation falls back cleanly to original inline PNG.
+    // Failed thumbnail generation falls back cleanly to original inline PNG without immutable header.
     const failPath = `${stateDir}/media/fail-thumb-preview`;
     await Deno.writeFile(failPath, bigPng);
     const failRes = await serveFile(
@@ -2222,9 +2223,278 @@ Deno.test("/api/file generates cached thumb=1 JPEGs for large/HEIC images, skips
     assertEquals(failRes.headers.get("content-type"), "image/png");
     assertEquals(
       failRes.headers.get("cache-control"),
-      "private, max-age=604800, immutable",
+      "private, max-age=86400",
     );
     assertEquals(new Uint8Array(await failRes.arrayBuffer()), bigPng);
+
+    // Transparent PNG (RGBA colorType 6, or indexed colorType 3 + tRNS after iCCP)
+    // and alpha WebP (VP8X/VP8L alpha bits) skip JPEG thumbnail transcoding so
+    // transparency does not collapse into black in chat bubbles.
+    const rgbaPng = new Uint8Array(160 * 1024);
+    rgbaPng.set([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0,
+      0,
+      0,
+      13,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+    ]);
+    rgbaPng[25] = 6;
+    assertEquals(sniffAlphaImage(rgbaPng, "image/png"), true);
+    const rgbaPath = `${stateDir}/media/rgba-preview`;
+    await Deno.writeFile(rgbaPath, rgbaPng);
+    const rgbaRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(rgbaPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(rgbaRes.headers.get("content-type"), "image/png");
+    assertEquals(
+      rgbaRes.headers.get("cache-control"),
+      "private, max-age=86400",
+    );
+    await rgbaRes.body?.cancel();
+
+    const trnsPng = new Uint8Array(170 * 1024);
+    trnsPng.set([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0,
+      0,
+      0,
+      13,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+    ]);
+    trnsPng[25] = 3;
+    const trnsDv = new DataView(trnsPng.buffer);
+    trnsDv.setUint32(33, 2000);
+    trnsPng.set([0x69, 0x43, 0x43, 0x50], 37);
+    const trnsAt = 33 + 12 + 2000;
+    trnsDv.setUint32(trnsAt, 4);
+    trnsPng.set([0x74, 0x52, 0x4e, 0x53], trnsAt + 4);
+    const trnsPath = `${stateDir}/media/trns-preview`;
+    await Deno.writeFile(trnsPath, trnsPng);
+    const trnsRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(trnsPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(trnsRes.headers.get("content-type"), "image/png");
+    await trnsRes.body?.cancel();
+
+    const alphaWebpX = new Uint8Array(160 * 1024);
+    alphaWebpX.set([
+      0x52,
+      0x49,
+      0x46,
+      0x46,
+      0,
+      0,
+      0,
+      0,
+      0x57,
+      0x45,
+      0x42,
+      0x50,
+      0x56,
+      0x50,
+      0x38,
+      0x58,
+      10,
+      0,
+      0,
+      0,
+      0x10,
+    ]);
+    assertEquals(sniffAlphaImage(alphaWebpX, "image/webp"), true);
+    const webpAlphaPath = `${stateDir}/media/webp-alpha-preview`;
+    await Deno.writeFile(webpAlphaPath, alphaWebpX);
+    const webpAlphaRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(webpAlphaPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(webpAlphaRes.headers.get("content-type"), "image/webp");
+    await webpAlphaRes.body?.cancel();
+
+    const alphaWebpL = new Uint8Array(160 * 1024);
+    alphaWebpL.set([
+      0x52,
+      0x49,
+      0x46,
+      0x46,
+      0,
+      0,
+      0,
+      0,
+      0x57,
+      0x45,
+      0x42,
+      0x50,
+      0x56,
+      0x50,
+      0x38,
+      0x4c,
+      10,
+      0,
+      0,
+      0,
+      0x2f,
+      0,
+      0,
+      0,
+      0x10,
+    ]);
+    assertEquals(sniffAlphaImage(alphaWebpL, "image/webp"), true);
+    assertEquals(thumbRuns, 1);
+
+    // Opaque RGB PNG (colorType 2, no tRNS) still transcodes to .thumb.jpg with immutable caching.
+    const rgbPng = new Uint8Array(160 * 1024);
+    rgbPng.set([
+      0x89,
+      0x50,
+      0x4e,
+      0x47,
+      0x0d,
+      0x0a,
+      0x1a,
+      0x0a,
+      0,
+      0,
+      0,
+      13,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+    ]);
+    rgbPng[25] = 2;
+    assertEquals(sniffAlphaImage(rgbPng, "image/png"), false);
+    const rgbPath = `${stateDir}/media/rgb-preview`;
+    await Deno.writeFile(rgbPath, rgbPng);
+    const rgbRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${encodeURIComponent(rgbPath)}&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(rgbRes.headers.get("content-type"), "image/jpeg");
+    assertEquals(
+      rgbRes.headers.get("cache-control"),
+      "private, max-age=604800, immutable",
+    );
+    await rgbRes.body?.cancel();
+    assertEquals(thumbRuns, 2);
+
+    // AVIF with auxiliary:alpha past ftyp (both in meta < 1 KB and meta > 1 KB) skips thumb transcoding;
+    // opaque AVIF with meta lacking auxiliary:alpha still transcodes to .thumb.jpg.
+    const avifWithMeta = (metaBody: Uint8Array, freePadding = 0) => {
+      const ftypLen = 20;
+      const freeLen = freePadding > 0 ? 8 + freePadding : 0;
+      const metaLen = 8 + metaBody.length;
+      const total = Math.max(ftypLen + freeLen + metaLen, 160 * 1024);
+      const buf = new Uint8Array(total);
+      const dvAvif = new DataView(buf.buffer);
+      dvAvif.setUint32(0, ftypLen);
+      buf.set([0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66], 4);
+      let off = ftypLen;
+      if (freePadding > 0) {
+        dvAvif.setUint32(off, freeLen);
+        buf.set([0x66, 0x72, 0x65, 0x65], off + 4);
+        off += freeLen;
+      }
+      dvAvif.setUint32(off, metaLen);
+      buf.set([0x6d, 0x65, 0x74, 0x61], off + 4);
+      buf.set(metaBody, off + 8);
+      if (off + metaLen < total) {
+        dvAvif.setUint32(off + metaLen, total - (off + metaLen));
+        buf.set([0x6d, 0x64, 0x61, 0x74], off + metaLen + 4);
+      }
+      return buf;
+    };
+    const alphaUrn = new TextEncoder().encode(
+      "\0\0\0\0urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0",
+    );
+    const nearAlphaAvif = avifWithMeta(alphaUrn, 0);
+    assertEquals(
+      sniffAlphaImage(nearAlphaAvif.subarray(0, 256), "image/avif"),
+      true,
+    );
+    const farAlphaAvif = avifWithMeta(alphaUrn, 2000);
+    const farAlphaAvifPath = `${stateDir}/media/alpha-far-avif-preview`;
+    await Deno.writeFile(farAlphaAvifPath, farAlphaAvif);
+    const farAvifRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${
+          encodeURIComponent(farAlphaAvifPath)
+        }&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(farAvifRes.headers.get("content-type"), "image/avif");
+    assertEquals(
+      farAvifRes.headers.get("cache-control"),
+      "private, max-age=86400",
+    );
+    await farAvifRes.body?.cancel();
+    assertEquals(thumbRuns, 2);
+
+    const opaqueAvif = avifWithMeta(new Uint8Array(32), 0);
+    assertEquals(
+      sniffAlphaImage(opaqueAvif.subarray(0, 256), "image/avif"),
+      false,
+    );
+    const opaqueAvifPath = `${stateDir}/media/opaque-avif-preview`;
+    await Deno.writeFile(opaqueAvifPath, opaqueAvif);
+    const opaqueAvifRes = await serveFile(
+      stateDir,
+      new URL(
+        `http://box/api/file?path=${
+          encodeURIComponent(opaqueAvifPath)
+        }&thumb=1`,
+      ),
+      undefined,
+      thumbCoder,
+    );
+    assertEquals(opaqueAvifRes.headers.get("content-type"), "image/jpeg");
+    assertEquals(
+      opaqueAvifRes.headers.get("cache-control"),
+      "private, max-age=604800, immutable",
+    );
+    await opaqueAvifRes.body?.cancel();
+    assertEquals(thumbRuns, 3);
 
     // QR codes are never cached.
     const qrRes = await serveFile(

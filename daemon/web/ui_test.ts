@@ -835,7 +835,8 @@ Deno.test("previews persist across chat switches within an account and clear on 
   );
   assertEquals(model.previewPending.has("inflight-before-logout"), false);
 
-  // Evicting an older preview during requestPreview notifies updatePreviewRow for the evicted victim too.
+  // Evicting an older preview during requestPreview notifies updatePreviewRow for the evicted victim too,
+  // and a late reply for a non-active chat still protects active chat's visible previews and notifies victims.
   model.previews.clear();
   model.previews.set("visible-preview", "p-visible");
   model.previews.set("old-preview", "p-old");
@@ -843,19 +844,90 @@ Deno.test("previews persist across chat switches within an account and clear on 
     model.previews.set(`cached-${i}`, "p-cached");
   }
   const evictUpdates: string[] = [];
+  const pendingPreviewReply = Promise.resolve({ path: "p-new" });
   const evictChat = createChatController({
     ...ctx,
-    command: () => Promise.resolve({ path: "p-new" }),
+    command: () => pendingPreviewReply,
     visiblePreviewIds: () => new Set(["visible-preview"]),
     updatePreviewRow: (id: string) => evictUpdates.push(id),
     deferPreview: () => {},
   });
   evictChat.openChat("c1");
   evictChat.requestPreview("new-preview", "c1");
-  await Promise.resolve();
+  await pendingPreviewReply;
   await Promise.resolve();
   assertEquals(model.previews.has("old-preview"), false);
   assertEquals(evictUpdates, ["old-preview", "new-preview"]);
+
+  const bgUpdates: string[] = [];
+  let resolveBgPreview!: (data: { path: string }) => void;
+  const bgPreviewCmd = new Promise<{ path: string }>((r) =>
+    resolveBgPreview = r
+  );
+  const bgChat = createChatController({
+    ...ctx,
+    command: () => bgPreviewCmd,
+    visiblePreviewIds: () => new Set(["visible-preview"]),
+    updatePreviewRow: (id: string) => bgUpdates.push(id),
+    deferPreview: () => {},
+  });
+  bgChat.openChat("c2");
+  bgChat.requestPreview("bg-new-preview", "c2");
+  bgChat.openChat("c1");
+  resolveBgPreview({ path: "p-bg-new" });
+  await bgPreviewCmd;
+  await Promise.resolve();
+  assertEquals(model.previews.has("visible-preview"), true);
+  assertEquals(model.previews.has("cached-0"), false);
+  assertEquals(bgUpdates, ["cached-0"]);
+
+  // Evicted-on-disk preview (404 / error) invalidates cached path + mediaPath and re-fetches once cleanly.
+  const retryModel = createModel();
+  retryModel.account = "me";
+  retryModel.active = "c1";
+  retryModel.messages = [{
+    id: "swept-id",
+    from: "peer",
+    time: 10,
+    mediaPath: "/media/swept-preview",
+  }] as unknown as typeof retryModel.messages;
+  retryModel.previews.set("swept-id", "/media/swept-preview");
+  const retryCmds: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const retryUpdates: string[] = [];
+  let retryReply = { path: "/media/restored-preview" };
+  let lastCmd: Promise<unknown> = Promise.resolve();
+  const retryChat = createChatController({
+    ...ctx,
+    model: retryModel,
+    command: (cmd: string, args: Record<string, unknown> = {}) => {
+      retryCmds.push({ cmd, args });
+      lastCmd = Promise.resolve(retryReply);
+      return lastCmd;
+    },
+    visiblePreviewIds: () => new Set(),
+    updatePreviewRow: (id: string) => retryUpdates.push(id),
+    deferPreview: () => {},
+  });
+  retryChat.requestPreview("swept-id", "c1", "/media/swept-preview");
+  assertEquals(
+    (retryModel.messages[0] as { mediaPath?: string }).mediaPath,
+    "",
+  );
+  assertEquals(retryUpdates, ["swept-id"]);
+  await lastCmd;
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(retryCmds, [{
+    cmd: "preview",
+    args: { chat: "c1", messageId: "swept-id", invalidate: true },
+  }]);
+  assertEquals(retryModel.previews.get("swept-id"), "/media/restored-preview");
+
+  // A second error for the same message marks it failed and stops retrying (no infinite loop).
+  retryReply = { path: "/media/still-broken" };
+  retryChat.requestPreview("swept-id", "c1", "/media/restored-preview");
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(retryCmds.length, 1);
+  assertEquals(retryModel.previews.get("swept-id"), "");
 });
 
 Deno.test("background markRead failures only write a debug line", async () => {

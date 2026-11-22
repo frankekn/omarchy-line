@@ -166,31 +166,150 @@ export function sniffAnimatedImage(
   return false;
 }
 
-const MAX_PNG_HEADER_CHUNKS = 64;
+/** True when an inline-renderable image carries an alpha channel or tRNS transparency. */
+export function sniffAlphaImage(
+  b: Uint8Array,
+  inline: string | null,
+): boolean {
+  if (inline === "image/png") {
+    let off = 8;
+    while (off + 8 <= b.length) {
+      const len = u32beAt(b, off);
+      const type = asciiAt(b, off + 4, 4);
+      if (type === "IHDR" && off + 18 <= b.length) {
+        const colorType = b[off + 17];
+        if (colorType === 4 || colorType === 6) return true;
+      }
+      if (type === "tRNS") return true;
+      if (!/^[A-Za-z]{4}$/.test(type) || type === "IDAT" || type === "IEND") {
+        break;
+      }
+      const next = off + 12 + len;
+      if (next <= off + 8) break;
+      off = next;
+    }
+    return false;
+  }
+  if (inline === "image/webp") {
+    if (asciiAt(b, 12, 4) === "VP8X" && b.length > 20) {
+      return (b[20] & 0x10) !== 0;
+    }
+    if (asciiAt(b, 12, 4) === "VP8L" && b.length > 24 && b[20] === 0x2f) {
+      return (b[24] & 0x10) !== 0;
+    }
+    return false;
+  }
+  if (inline === "image/avif") {
+    return new TextDecoder("latin1").decode(b).includes("auxiliary:alpha");
+  }
+  return false;
+}
 
-/** Walk PNG chunks up to IDAT/acTL so large ICC profiles before acTL are handled. */
-async function isAnimatedPngFile(file: Deno.FsFile): Promise<boolean> {
+const MAX_PNG_HEADER_CHUNKS = 64;
+const MAX_AVIF_HEADER_BOXES = 32;
+const MAX_AVIF_META_BYTES = 256 * 1024;
+
+/** Walk PNG chunks up to IDAT so large ICC profiles before acTL/tRNS/IHDR are handled. */
+async function inspectPngFile(
+  file: Deno.FsFile,
+): Promise<{ animated: boolean; alpha: boolean }> {
+  let animated = false, alpha = false;
   const sig = new Uint8Array(8);
   await file.seek(0, Deno.SeekMode.Start);
   if ((await file.read(sig)) !== 8) {
     await file.seek(0, Deno.SeekMode.Start);
-    return false;
+    return { animated, alpha };
   }
   const hdr = new Uint8Array(8);
   try {
     for (let i = 0; i < MAX_PNG_HEADER_CHUNKS; i++) {
-      if ((await file.read(hdr)) !== 8) return false;
+      if ((await file.read(hdr)) !== 8) return { animated, alpha };
       const len = u32beAt(hdr, 0);
       const type = asciiAt(hdr, 4, 4);
-      if (type === "acTL") return true;
+      if (type === "acTL") animated = true;
+      else if (type === "tRNS") alpha = true;
+      else if (type === "IHDR" && len >= 10) {
+        const ihdr = new Uint8Array(10);
+        if ((await file.read(ihdr)) !== 10) return { animated, alpha };
+        if (ihdr[9] === 4 || ihdr[9] === 6) alpha = true;
+        await file.seek(len - 10 + 4, Deno.SeekMode.Current);
+        continue;
+      }
       if (!/^[A-Za-z]{4}$/.test(type) || type === "IDAT" || type === "IEND") {
-        return false;
+        return { animated, alpha };
       }
       await file.seek(len + 4, Deno.SeekMode.Current);
     }
-    return true;
+    return { animated: true, alpha };
   } catch {
-    return false;
+    return { animated, alpha };
+  } finally {
+    await file.seek(0, Deno.SeekMode.Start);
+  }
+}
+
+async function readUpTo(file: Deno.FsFile, size: number): Promise<Uint8Array> {
+  const buf = new Uint8Array(size);
+  let off = 0;
+  while (off < size) {
+    const n = await file.read(buf.subarray(off));
+    if (n === null || n === 0) break;
+    off += n;
+  }
+  return buf.subarray(0, off);
+}
+
+/**
+ * Walk top-level ISOBMFF boxes to find `meta` and detect auxiliary alpha planes,
+ * returning true conservatively if `meta` is missing, huge, or malformed.
+ */
+async function inspectAvifAlphaFile(file: Deno.FsFile): Promise<boolean> {
+  const hdr = new Uint8Array(8);
+  const ext = new Uint8Array(8);
+  let sawMeta = false;
+  try {
+    await file.seek(0, Deno.SeekMode.Start);
+    for (let i = 0; i < MAX_AVIF_HEADER_BOXES; i++) {
+      const read = await file.read(hdr);
+      if (read === null || read === 0) break;
+      if (read !== 8) return true;
+      const size32 = u32beAt(hdr, 0);
+      const type = asciiAt(hdr, 4, 4);
+      let headerBytes = 8;
+      let boxSize: number;
+      if (size32 === 1) {
+        if ((await file.read(ext)) !== 8) return true;
+        headerBytes = 16;
+        const hi = u32beAt(ext, 0);
+        const lo = u32beAt(ext, 4);
+        boxSize = hi * 2 ** 32 + lo;
+      } else if (size32 === 0) {
+        if (type !== "meta") return !sawMeta;
+        boxSize = MAX_AVIF_META_BYTES + headerBytes;
+      } else {
+        boxSize = size32;
+      }
+      if (boxSize < headerBytes) return true;
+      const payloadSize = boxSize - headerBytes;
+      if (type === "meta") {
+        sawMeta = true;
+        if (payloadSize > MAX_AVIF_META_BYTES) return true;
+        const body = await readUpTo(file, payloadSize);
+        if (body.length < payloadSize) return true;
+        if (
+          new TextDecoder("latin1").decode(body).includes("auxiliary:alpha")
+        ) {
+          return true;
+        }
+        return false;
+      }
+      if (payloadSize > 0) {
+        await file.seek(payloadSize, Deno.SeekMode.Current);
+      }
+    }
+    return !sawMeta;
+  } catch {
+    return true;
   } finally {
     await file.seek(0, Deno.SeekMode.Start);
   }
@@ -320,8 +439,27 @@ function defaultThumbTranscode(
   return runFfmpeg(thumbTranscodeArgs(inputPath, outputPath));
 }
 
-let heifActive = 0;
-const heifWaiters: Array<() => void> = [];
+type SlotRunner = <T>(task: () => Promise<T>) => Promise<T>;
+
+function makeSlot(max: number): SlotRunner {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= max) {
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+    active++;
+    try {
+      return await task();
+    } finally {
+      active--;
+      waiters.shift()?.();
+    }
+  };
+}
+
+const withHeifSlot = makeSlot(HEIF_MAX_CONCURRENT);
+const withThumbSlot = makeSlot(HEIF_MAX_CONCURRENT);
 const jpegPending = new Map<string, Promise<string | null>>();
 const jpegFailed = new Map<string, number>();
 
@@ -341,19 +479,6 @@ function hasRecentJpegFailure(key: string): boolean {
   if (until > Date.now()) return true;
   jpegFailed.delete(key);
   return false;
-}
-
-async function withHeifSlot<T>(task: () => Promise<T>): Promise<T> {
-  if (heifActive >= HEIF_MAX_CONCURRENT) {
-    await new Promise<void>((resolve) => heifWaiters.push(resolve));
-  }
-  heifActive++;
-  try {
-    return await task();
-  } finally {
-    heifActive--;
-    heifWaiters.shift()?.();
-  }
 }
 
 async function isValidJpegFile(path: string): Promise<boolean> {
@@ -385,6 +510,7 @@ async function ensureCachedJpeg(
   suffix: ".web.jpg" | ".thumb.jpg",
   tmpPrefix: string,
   transcode: HeifTranscoder,
+  withSlot: SlotRunner,
 ): Promise<string | null> {
   const slash = real.lastIndexOf("/");
   const parent = real.slice(0, slash);
@@ -407,7 +533,7 @@ async function ensureCachedJpeg(
   const inflight = jpegPending.get(key);
   if (inflight) return await inflight;
 
-  const job = withHeifSlot(async () => {
+  const job = withSlot(async () => {
     const tmp = `${parent}/.${tmpPrefix}-${crypto.randomUUID()}.jpg`;
     let renamed = false;
     try {
@@ -517,17 +643,26 @@ export async function serveFile(
   const download = url.searchParams.get("download") === "1";
   const thumb = url.searchParams.get("thumb") === "1";
   let animated = inline !== null && sniffAnimatedImage(head, inline);
+  let alpha = inline !== null && sniffAlphaImage(head, inline);
   if (
-    !animated && !isQr && !download && thumb && inline === "image/png" &&
-    info.size > THUMB_SKIP_BYTES
+    !isQr && !download && thumb && inline === "image/png" &&
+    info.size > THUMB_SKIP_BYTES && (!animated || !alpha)
   ) {
-    animated = await isAnimatedPngFile(file);
+    const inspected = await inspectPngFile(file);
+    animated = animated || inspected.animated;
+    alpha = alpha || inspected.alpha;
+  }
+  if (
+    !isQr && !download && thumb && inline === "image/avif" &&
+    info.size > THUMB_SKIP_BYTES && !alpha
+  ) {
+    alpha = await inspectAvifAlphaFile(file);
   }
   const sourceMtimeMs = info.mtime?.getTime() ?? 0;
 
   if (
     !isQr && !download && thumb &&
-    ((inline && inline.startsWith("image/") && !animated &&
+    ((inline && inline.startsWith("image/") && !animated && !alpha &&
       info.size > THUMB_SKIP_BYTES) || heif)
   ) {
     // Release the source fd before waiting in the transcode queue so a burst
@@ -540,6 +675,7 @@ export async function serveFile(
       ".thumb.jpg",
       "thumb",
       transcodeThumb,
+      withThumbSlot,
     );
     if (thumbPath) {
       const opened = await openRegularFile(thumbPath);
@@ -561,7 +697,7 @@ export async function serveFile(
         headers: securityHeaders({
           "Content-Type": inline,
           "Content-Length": String(reopened.size),
-          "Cache-Control": CACHE_IMMUTABLE,
+          "Cache-Control": CACHE_FALLBACK,
           "Content-Security-Policy": FILE_CSP,
         }),
       });
@@ -577,6 +713,7 @@ export async function serveFile(
       ".web.jpg",
       "heif",
       transcodeHeif,
+      withHeifSlot,
     );
     if (jpegPath) {
       const opened = await openRegularFile(jpegPath);
@@ -604,11 +741,8 @@ export async function serveFile(
     });
     return new Response(reopened.file.readable, { headers: fallbackHeaders });
   }
-  const cacheControl = isQr
-    ? CACHE_QR
-    : !download && inline
-    ? CACHE_IMMUTABLE
-    : CACHE_FALLBACK;
+  if (!file) return status(404);
+  const cacheControl = isQr ? CACHE_QR : CACHE_FALLBACK;
   const headers = securityHeaders({
     "Content-Type": inline ?? "application/octet-stream",
     "Content-Length": String(info.size),
@@ -623,7 +757,7 @@ export async function serveFile(
       ),
     );
   }
-  return new Response(file!.readable, { headers });
+  return new Response(file.readable, { headers });
 }
 
 /**
