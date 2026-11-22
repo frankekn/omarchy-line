@@ -1,7 +1,7 @@
 import { assert, assertEquals } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
 import { pathToFileURL } from "node:url";
-import { WebAuth } from "./auth.ts";
+import { originAllowed, WebAuth } from "./auth.ts";
 import {
   downloadName,
   heifTranscodeArgs,
@@ -3561,4 +3561,214 @@ Deno.test("sw.js caches thumb=1 and avatar images with bounded 200 LRU and purge
   await Promise.allSettled(actWaits);
   assertEquals(store.has("enil-shell-v0"), false);
   assertEquals(store.has("enil-media-v0"), false);
+});
+
+Deno.test("originAllowed accepts HTTP/2 :authority requests without a Host header and rejects invalid Host/Origin", async () => {
+  assertEquals(
+    originAllowed(
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: { origin: "https://box.tail.ts.net:3441" },
+      }),
+    ),
+    true,
+  );
+  assertEquals(
+    originAllowed(
+      new Request("http://box:3440/api/signin", {
+        method: "POST",
+        headers: { origin: "http://box:3440" },
+      }),
+    ),
+    true,
+  );
+  assertEquals(
+    originAllowed(
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: {
+          origin: "https://box.tail.ts.net:3441",
+          host: "box.tail.ts.net:3441",
+        },
+      }),
+    ),
+    true,
+  );
+  for (
+    const req of [
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: { origin: "https://evil.example" },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: { origin: "null" },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: { origin: "https://box.tail.ts.net:3441", host: "" },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: { origin: "https://box.tail.ts.net:3441", host: "other:3441" },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: {
+          origin: "https://box.tail.ts.net:3441",
+          host: "user@box.tail.ts.net:3441",
+        },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: {
+          origin: "https://box.tail.ts.net:3441",
+          host: "box.tail.ts.net:3441/x",
+        },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: {
+          origin: "https://box.tail.ts.net:3441",
+          host: "box.tail.ts.net:3441?a=1",
+        },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: { origin: "https://box.tail.ts.net:3441/path" },
+      }),
+      new Request("https://box.tail.ts.net:3441/api/push/status", {
+        method: "POST",
+        headers: { origin: "https://user@box.tail.ts.net:3441" },
+      }),
+      new Request("ftp://box.tail.ts.net/file", {
+        method: "POST",
+        headers: { origin: "ftp://box.tail.ts.net" },
+      }),
+    ]
+  ) {
+    assertEquals(originAllowed(req), false, req.url);
+  }
+
+  const httpsHost = "100.64.0.1:3441";
+  const httpsOrigin = `https://${httpsHost}`;
+  const { stateDir, web } = await fixture();
+  try {
+    const signin = await web.handle(
+      new Request(`${httpsOrigin}/api/signin`, {
+        method: "POST",
+        headers: { origin: httpsOrigin },
+        body: JSON.stringify({ key: KEY }),
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(signin.status, 204);
+    const cookie = (signin.headers.get("set-cookie") ?? "").split(";")[0];
+    assert(cookie.startsWith("enil_web="));
+    await signin.body?.cancel();
+
+    const keyRes = await web.handle(
+      new Request(`${httpsOrigin}/api/push/key`, {
+        headers: { cookie, origin: httpsOrigin },
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(keyRes.status, 200);
+    const { publicKey } = await keyRes.json();
+    assert(typeof publicKey === "string" && publicKey.length > 80);
+
+    const pair = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"],
+    );
+    const p256dh = base64urlEncode(
+      new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
+    );
+    const auth = base64urlEncode(
+      crypto.getRandomValues(new Uint8Array(16)),
+    );
+    const endpoint = "https://fcm.googleapis.com/fcm/send/h2-unit-test";
+
+    const subRes = await web.handle(
+      new Request(`${httpsOrigin}/api/push/subscribe`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: httpsOrigin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          endpoint,
+          keys: { p256dh, auth },
+          profile: "default",
+        }),
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(subRes.status, 200);
+    assertEquals(await subRes.json(), { ok: true });
+
+    const statusRes = await web.handle(
+      new Request(`${httpsOrigin}/api/push/status`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: httpsOrigin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ endpoint, profile: "default" }),
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(statusRes.status, 200);
+    assertEquals(await statusRes.json(), {
+      subscribed: true,
+      hidePreview: false,
+      publicKey,
+    });
+
+    const crossRes = await web.handle(
+      new Request(`${httpsOrigin}/api/push/subscribe`, {
+        method: "POST",
+        headers: { cookie, origin: "https://evil.example" },
+        body: "{}",
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(crossRes.status, 403);
+    await crossRes.body?.cancel();
+
+    const nullOriginRes = await web.handle(
+      new Request(`${httpsOrigin}/api/push/status`, {
+        method: "POST",
+        headers: { cookie, origin: "null" },
+        body: "{}",
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(nullOriginRes.status, 403);
+    await nullOriginRes.body?.cancel();
+
+    const emptyHostRes = await web.handle(
+      new Request(`${httpsOrigin}/api/push/status`, {
+        method: "POST",
+        headers: { cookie, origin: httpsOrigin, host: "" },
+        body: "{}",
+      }),
+      undefined,
+      httpsHost,
+    );
+    assertEquals(emptyHostRes.status, 421);
+    await emptyHostRes.body?.cancel();
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
 });

@@ -277,9 +277,9 @@ export function createSettingsView(ctx) {
           }
         }
         const keyRes = await fetch("/api/push/key");
-        if (!keyRes.ok) throw new Error("key");
+        if (!keyRes.ok) throw new Error(`key:${keyRes.status}`);
         const { publicKey } = await keyRes.json();
-        if (!publicKey) throw new Error("key");
+        if (!publicKey) throw new Error("key:empty");
         const keyBytes = decodeVapidKey(publicKey);
         const reg = await ensureServiceWorkerReady();
         let sub = await reg.pushManager.getSubscription();
@@ -307,7 +307,7 @@ export function createSettingsView(ctx) {
             hidePreview: pushHidePreview.checked,
           }),
         });
-        if (!subRes.ok) throw new Error("subscribe");
+        if (!subRes.ok) throw new Error(`subscribe:${subRes.status}`);
         model.pushEndpoint = jsonSub.endpoint;
         applyPushUi(true, pushHidePreview.checked);
         showPushHint("");
@@ -325,14 +325,15 @@ export function createSettingsView(ctx) {
               profile: currentProfile(),
             }),
           });
-          if (!res.ok) throw new Error("unsubscribe");
+          if (!res.ok) throw new Error(`unsubscribe:${res.status}`);
         }
         model.pushEndpoint = "";
         applyPushUi(false, pushHidePreview.checked);
         ctx.reportFocus();
         ctx.toast(t("pushDisabled"));
       }
-    } catch {
+    } catch (error) {
+      console.error("[push] update failed:", error);
       pushToggle.checked = !want;
       ctx.toast(t("pushFailed"));
     } finally {
@@ -363,8 +364,9 @@ export function createSettingsView(ctx) {
           hidePreview: want,
         }),
       });
-      if (!res.ok) throw new Error("hidePreview");
-    } catch {
+      if (!res.ok) throw new Error(`hidePreview:${res.status}`);
+    } catch (error) {
+      console.error("[push] hidePreview failed:", error);
       pushHidePreview.checked = !want;
       ctx.toast(t("pushFailed"));
     } finally {
@@ -402,7 +404,8 @@ export function createSettingsView(ctx) {
         return;
       }
       ctx.toast(res.ok ? t("pushTestSent") : t("pushTestFailed"));
-    } catch {
+    } catch (error) {
+      console.error("[push] test failed:", error);
       ctx.toast(t("pushTestFailed"));
     } finally {
       setPushBusy(false);
