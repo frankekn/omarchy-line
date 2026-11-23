@@ -1,0 +1,251 @@
+import { assert, assertEquals } from "@std/assert";
+import { createEventLog } from "./modules/eventlog.ts";
+import type { PluginEvent } from "./modules/types.ts";
+import { bridge, type LocalBridgeBus, StateFeed } from "./web/bridge.ts";
+
+function ev(seq: number, kind: PluginEvent["kind"], chat = "c1"): PluginEvent {
+  return {
+    seq,
+    at: 1_700_000_000_000 + seq,
+    kind,
+    chat,
+    ...(kind === "unsend" ? { messageId: String(seq) } : {}),
+  };
+}
+
+Deno.test("createEventLog persists streamId and monotonic seq across restarts, filters, prunes, and recovers", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-eventlog-" });
+  const dbPath = `${dir}/eventlog.db`;
+  try {
+    let firstStream = "";
+    const log1 = createEventLog(dbPath, { maxEvents: 5 });
+    try {
+      firstStream = log1.streamId();
+      assert(firstStream.length > 0);
+      for (let i = 1; i <= 7; i++) {
+        log1.record(
+          ev(i, i % 2 === 0 ? "read" : "message", i === 6 ? "c2" : "c1"),
+        );
+      }
+      assertEquals(log1.lastSeq(), 7);
+      const filtered = log1.since(0, {
+        chat: "c1",
+        kinds: ["message"],
+        limit: 10,
+      });
+      assertEquals(filtered.events.map((e) => e.seq), [3, 5, 7]);
+      const truncated = log1.since(1, { limit: 10 });
+      assertEquals(truncated.truncated, true);
+      assertEquals(truncated.oldestSeq, 3);
+      assertEquals(truncated.events.map((e) => e.seq), [3, 4, 5, 6, 7]);
+    } finally {
+      log1.close();
+    }
+
+    // Reopen retains streamId & lastSeq, and clear() keeps watermark monotonic.
+    const log2 = createEventLog(dbPath, { maxEvents: 5 });
+    try {
+      assertEquals(log2.streamId(), firstStream);
+      assertEquals(log2.lastSeq(), 7);
+      log2.clear();
+      assertEquals(log2.streamId(), firstStream);
+      assertEquals(log2.lastSeq(), 7);
+      assertEquals(log2.since(0).events.length, 0);
+      log2.record(ev(8, "unsend", "c1"));
+      assertEquals(log2.since(7).events.map((e) => e.seq), [8]);
+    } finally {
+      log2.close();
+    }
+
+    // Corrupt database rebuilds cleanly.
+    await Deno.writeTextFile(dbPath, "corrupt sqlite bytes");
+    const log3 = createEventLog(dbPath);
+    try {
+      assert(log3.streamId().length > 0);
+      assertEquals(log3.lastSeq(), 0);
+      log3.record(ev(1, "message"));
+      assertEquals(log3.since(0).events.length, 1);
+    } finally {
+      log3.close();
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("StateFeed reads in-memory snapshots without disk polling and suppresses diagnosticsOnly writes", async () => {
+  let current: { text: string; state: unknown } | null = null;
+  const feed = new StateFeed(
+    "/nonexistent/enil/state.json",
+    () => current,
+  );
+  const frames: Record<string, unknown>[] = [];
+  const send = (frame: string) => frames.push(JSON.parse(frame));
+
+  const state1 = {
+    bootId: "boot-mem",
+    me: { mid: "u1" },
+    chats: [{ mid: "c1", lastText: "hi" }],
+    chatsRevision: 1,
+    updatedAt: 1_000,
+  };
+  current = { text: JSON.stringify(state1), state: state1 };
+  await feed.add(send, true);
+  assertEquals(frames.length, 1);
+  assertEquals(frames[0].web, "state");
+
+  // Diagnostics-only change (within 90s heartbeat) is suppressed.
+  const diag = { ...state1, updatedAt: 2_000, timings: { x: 1 } };
+  current = { text: JSON.stringify(diag), state: diag };
+  feed.notify();
+  await new Promise((r) => setTimeout(r, 10));
+  assertEquals(frames.length, 1);
+
+  // Real chat change emits frame.
+  const state2 = {
+    ...state1,
+    chats: [{ mid: "c1", lastText: "updated" }],
+    chatsRevision: 2,
+    updatedAt: 3_000,
+  };
+  current = { text: JSON.stringify(state2), state: state2 };
+  feed.notify();
+  await new Promise((r) => setTimeout(r, 10));
+  assertEquals(frames.length, 2);
+  feed.close();
+});
+
+Deno.test("bridge() runs over in-process localBus without opening a Unix socket", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-local-bridge-" });
+  const origUpgrade = Deno.upgradeWebSocket;
+  try {
+    const fakeWs = {
+      readyState: WebSocket.OPEN,
+      bufferedAmount: 0,
+      sent: [] as string[],
+      send(data: string) {
+        this.sent.push(data);
+      },
+      close() {
+        this.readyState = WebSocket.CLOSED;
+      },
+      onopen: null as (() => void | Promise<void>) | null,
+      onmessage: null as ((ev: { data: unknown }) => void) | null,
+      onclose: null as (() => void) | null,
+      onerror: null as (() => void) | null,
+    };
+    Deno.upgradeWebSocket = (() => ({
+      socket: fakeWs as unknown as WebSocket,
+      response: new Response("ok"),
+    })) as unknown as typeof Deno.upgradeWebSocket;
+
+    const stateObj = {
+      bootId: "boot-1",
+      me: { mid: "u1" },
+      chats: [],
+      chatsRevision: 1,
+      updatedAt: 1_000,
+    };
+    const feed = new StateFeed(`${dir}/missing-state.json`, () => ({
+      text: JSON.stringify(stateObj),
+      state: stateObj,
+    }));
+
+    const dispatched: Record<string, unknown>[] = [];
+    const liveSinks = new Set<(line: string) => void>();
+    let released = false;
+    let aborted = false;
+
+    const localBus: LocalBridgeBus = {
+      dispatch(req, signal) {
+        signal?.addEventListener("abort", () => {
+          aborted = true;
+        });
+        dispatched.push(req);
+        return Promise.resolve({ id: req.id, ok: true, data: { hits: [] } });
+      },
+      subscribe(send) {
+        liveSinks.add(send);
+        return () => {
+          liveSinks.delete(send);
+        };
+      },
+      eventsFrame() {
+        return JSON.stringify({
+          web: "events",
+          events: { bootId: "boot-1", seq: 5, events: [] },
+        });
+      },
+      onConnect() {
+        return () => {
+          released = true;
+        };
+      },
+    };
+
+    const { Uploads } = await import("./web/files.ts");
+    const uploads = await Uploads.open(dir);
+    const connections = new Set<() => void>();
+
+    bridge(
+      new Request("http://127.0.0.1/api/ws", {
+        headers: {
+          "sec-websocket-protocol":
+            "enil-state-delta-v1, enil-events-v1.boot-1.5",
+        },
+      }),
+      {
+        sockPath: "/nonexistent/enil.sock",
+        eventsPath: "/nonexistent/events.json",
+        feed,
+        uploads,
+        connections,
+        assetsVersion: "v1",
+        localBus,
+      },
+    );
+
+    await fakeWs.onopen?.();
+    const initial = fakeWs.sent.map((s) => JSON.parse(s));
+    assertEquals(initial[0], { web: "version", version: "v1" });
+    assertEquals(initial[1].web, "state");
+    assertEquals(initial[2].web, "events");
+
+    // Live push reaches browser.
+    for (const send of liveSinks) {
+      send(JSON.stringify({ event: ev(6, "message"), boot: "boot-1" }));
+    }
+    assertEquals(JSON.parse(fakeWs.sent.at(-1)!).event.seq, 6);
+
+    // Allowed command dispatches over localBus; disallowed & clipboard rejected.
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "r1", cmd: "events", sinceSeq: 5 }),
+    });
+    fakeWs.onmessage?.({
+      data: JSON.stringify({
+        id: "r2",
+        cmd: "probeClipboardImage",
+        chat: "c1",
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assertEquals(dispatched.length, 1);
+    assertEquals(dispatched[0].cmd, "events");
+    assertEquals(
+      fakeWs.sent.some((s) =>
+        s.includes('"id":"r2"') && s.includes('"ok":false')
+      ),
+      true,
+    );
+
+    fakeWs.onclose?.();
+    assertEquals(released, true);
+    assertEquals(aborted, true);
+    assertEquals(liveSinks.size, 0);
+    feed.close();
+    uploads.close();
+  } finally {
+    Deno.upgradeWebSocket = origUpgrade;
+    await Deno.remove(dir, { recursive: true });
+  }
+});

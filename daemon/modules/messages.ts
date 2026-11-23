@@ -320,6 +320,7 @@ function finalizeMessageState(
     ),
     unsent: out.unsent,
     expiresAt: out.hasMedia ? out.expiresAt : undefined,
+    contentType: out.contentType,
     from: out.from,
   });
   capCursors();
@@ -936,10 +937,13 @@ function locationOf(value: unknown): PluginLocation | null {
   };
 }
 
-/** Returns an existing cached `-preview` file path on disk, or null if absent/invalid. */
-async function cachedPreviewPath(id: string): Promise<string | null> {
+/** Returns an existing cached original or `-preview` file path on disk, or null if absent/invalid. */
+async function cachedMediaPath(
+  id: string,
+  preview = false,
+): Promise<string | null> {
   if (!/^[A-Za-z0-9_-]+$/.test(id)) return null;
-  const path = `${MEDIA_DIR}/${id}-preview`;
+  const path = `${MEDIA_DIR}/${id}${preview ? "-preview" : ""}`;
   try {
     const st = await Deno.stat(path);
     return st.isFile && st.size > 0 ? path : null;
@@ -948,8 +952,64 @@ async function cachedPreviewPath(id: string): Promise<string | null> {
   }
 }
 
+/** Returns an existing cached `-preview` file path on disk, or null if absent/invalid. */
+function cachedPreviewPath(id: string): Promise<string | null> {
+  return cachedMediaPath(id, true);
+}
+
+/**
+ * Hydrate local cached attachment paths onto a PluginMessage and bypass LINE's
+ * 7-day expiry when the daemon already archived the file locally.
+ */
+async function hydrateLocalMediaState(
+  message: PluginMessage,
+  lookup: (id: string, preview?: boolean) => Promise<string | null> =
+    cachedMediaPath,
+): Promise<void> {
+  if (message.unsent) return;
+  const needsOriginal = message.hasMedia;
+  const needsPreview = message.contentType === "IMAGE" ||
+    message.contentType === "VIDEO" ||
+    message.contentType === "POSTNOTIFICATION";
+  if (!needsOriginal && !needsPreview) return;
+
+  const [original, preview] = await Promise.all([
+    needsOriginal ? lookup(message.id, false) : Promise.resolve(null),
+    needsPreview ? lookup(message.id, true) : Promise.resolve(null),
+  ]);
+
+  if (message.mediaState === "expired") {
+    if (
+      original !== null ||
+      (message.contentType === "IMAGE" && preview !== null)
+    ) {
+      message.mediaState = "ok";
+    }
+  }
+
+  if (!message.mediaPath) {
+    if (message.contentType === "IMAGE") {
+      const thumb = preview ?? original;
+      if (thumb) {
+        message.mediaPath = thumb;
+        if (message.mediaState === "ok") message.previewable = true;
+      }
+    } else if (
+      preview &&
+      (message.contentType === "VIDEO" ||
+        message.contentType === "POSTNOTIFICATION")
+    ) {
+      message.mediaPath = preview;
+      if (message.contentType === "POSTNOTIFICATION") {
+        message.previewable = true;
+      }
+    }
+  }
+}
+
 export {
   audioLengthOf,
+  cachedMediaPath,
   cachedPreviewPath,
   cacheMedia,
   callText,
@@ -959,6 +1019,7 @@ export {
   e2eeFilePayload,
   fileNameOf,
   finalizeMessageState,
+  hydrateLocalMediaState,
   isSystemEventName,
   locationOf,
   mediaPending,

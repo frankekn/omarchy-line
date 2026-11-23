@@ -5,13 +5,18 @@
  * Environment guardrails:
  *   ENIL_PROFILE=<name>       default profile when `profile` argument is omitted
  *   ENIL_LOCK_PROFILE=<name>  hard-lock this MCP server to one profile
- *   ENIL_READONLY=1           hide and refuse send_message / send_file tools
+ *   ENIL_READONLY=1           hide and refuse send_message / send_file / suggest_draft
+ *   ENIL_AGENT_DRAFT_ONLY=1   hide and refuse send_message / send_file while keeping suggest_draft
+ *   ENIL_ALLOW_CHATS=<mids>   comma-separated chat mid allowlist for writes & drafts
+ *   ENIL_AGENT_RATE_LIMIT=<N> max outbound sends per minute (0 = unlimited)
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import {
-  assertWritable,
+  assertCanDraft,
+  assertCanSend,
   baseStateDir,
   type ControlPolicy,
+  createSendRateLimiter,
   defaultSockPath,
   listChatsLocal,
   policyFromEnv,
@@ -40,6 +45,7 @@ export interface McpDeps {
   policy: ControlPolicy;
   defaultEnvProfile?: string;
   sendCommand?: typeof sendSocketCommand;
+  now?: () => number;
 }
 
 function profileProp(locked: boolean): Record<string, unknown> {
@@ -111,6 +117,115 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
       },
     },
     {
+      name: "search_messages",
+      description:
+        "Search archived messages locally via SQLite/FTS5 (zero network cost, never marks read). Supports full-text query and optional chat, sender, contentType, time range, and media filters.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...profileProp(locked),
+          query: {
+            type: "string",
+            description:
+              "Full-text query (optional when at least one filter is provided).",
+          },
+          chat: { type: "string", description: "Limit to a single chat mid." },
+          from: { type: "string", description: "Limit to a sender mid." },
+          contentType: {
+            type: "string",
+            enum: [
+              "NONE",
+              "IMAGE",
+              "VIDEO",
+              "AUDIO",
+              "FILE",
+              "STICKER",
+              "LOCATION",
+              "FLEX",
+              "ALL",
+            ],
+            description: "Filter by LINE content type.",
+          },
+          since: {
+            type: "integer",
+            description: "Only messages at or after this Unix ms timestamp.",
+          },
+          before: {
+            type: "integer",
+            description:
+              "Only messages strictly before this Unix ms timestamp.",
+          },
+          hasMedia: {
+            type: "boolean",
+            description: "Only return media/file messages.",
+          },
+          limit: {
+            type: "integer",
+            description: "Max hits to return (default 30, max 100).",
+          },
+        },
+      },
+    },
+    {
+      name: "get_events",
+      description:
+        "Catch up on durable daemon events after `sinceSeq` (returns `events`, `lastSeq`, `oldestSeq`, `truncated`, `streamId`). Read-only, never marks read.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...profileProp(locked),
+          sinceSeq: {
+            type: "integer",
+            description:
+              "Return events strictly after this seq (default 0 from tail).",
+          },
+          chat: { type: "string", description: "Optional chat mid filter." },
+          kinds: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Optional event kind filter (e.g. ['message','reaction','draft']).",
+          },
+          limit: {
+            type: "integer",
+            description: "Max events to return (default 200, max 1000).",
+          },
+        },
+      },
+    },
+    {
+      name: "list_drafts",
+      description:
+        "Read daemon-stored human drafts and agent suggested-draft queue (optionally filtered to one chat).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...profileProp(locked),
+          chat: { type: "string", description: "Optional chat mid filter." },
+        },
+      },
+    },
+    {
+      name: "get_recalled",
+      description:
+        "Inspect locally archived contents of messages that were later recalled (opt-in archive query, never modifies UI or read receipts).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...profileProp(locked),
+          chat: { type: "string", description: "Optional chat mid filter." },
+          messageId: {
+            type: "string",
+            description: "Optional specific message id.",
+          },
+          limit: {
+            type: "integer",
+            description: "Max rows to return (default 30, max 100).",
+          },
+        },
+      },
+    },
+    {
       name: "download_media",
       description:
         "Download and decrypt a media attachment (image/video/file/audio) to local cache and return its file path.",
@@ -126,47 +241,79 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
     },
   );
   if (!policy.readOnly) {
-    tools.push(
-      {
-        name: "send_message",
-        description: "Send a text message or reply to a LINE chat.",
-        inputSchema: {
-          type: "object",
-          required: ["chat", "text"],
-          properties: {
-            ...profileProp(locked),
-            chat: { type: "string", description: "Target chat mid." },
-            text: { type: "string", description: "Message text." },
-            replyTo: {
-              type: "string",
-              description: "Optional message id to quote/reply to.",
-            },
+    tools.push({
+      name: "suggest_draft",
+      description:
+        "Queue a suggested reply draft in the daemon for human review/approval without sending anything to LINE.",
+      inputSchema: {
+        type: "object",
+        required: ["chat", "text"],
+        properties: {
+          ...profileProp(locked),
+          chat: { type: "string", description: "Target chat mid." },
+          text: { type: "string", description: "Suggested reply text." },
+          replyTo: {
+            type: "string",
+            description: "Optional message id to quote/reply to.",
+          },
+          note: {
+            type: "string",
+            description: "Optional short rationale for the human reviewer.",
+          },
+          by: {
+            type: "string",
+            description: "Optional agent identifier (default 'agent').",
           },
         },
       },
-      {
-        name: "send_file",
-        description: "Send a local file/image/video to a LINE chat.",
-        inputSchema: {
-          type: "object",
-          required: ["chat", "path"],
-          properties: {
-            ...profileProp(locked),
-            chat: { type: "string", description: "Target chat mid." },
-            path: {
-              type: "string",
-              description: "Absolute local path of the file to send.",
+    });
+    if (!policy.draftOnly) {
+      tools.push(
+        {
+          name: "send_message",
+          description: "Send a text message or reply to a LINE chat.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "text"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              text: { type: "string", description: "Message text." },
+              replyTo: {
+                type: "string",
+                description: "Optional message id to quote/reply to.",
+              },
             },
           },
         },
-      },
-    );
+        {
+          name: "send_file",
+          description: "Send a local file/image/video to a LINE chat.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "path"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              path: {
+                type: "string",
+                description: "Absolute local path of the file to send.",
+              },
+            },
+          },
+        },
+      );
+    }
   }
   return tools;
 }
 
 export function createMcpHandler(deps: McpDeps) {
   const sendCmd = deps.sendCommand ?? sendSocketCommand;
+  const rateLimiter = createSendRateLimiter(
+    deps.policy.rateLimitPerMin,
+    deps.now,
+  );
 
   async function callTool(
     name: string,
@@ -221,33 +368,103 @@ export function createMcpHandler(deps: McpDeps) {
             payload.before = args.before;
           }
           result = await sendCmd(sock, payload);
+        } else if (name === "search_messages") {
+          const payload: Record<string, unknown> = { cmd: "search" };
+          if (typeof args.query === "string" && args.query !== "") {
+            payload.q = args.query;
+          }
+          if (typeof args.chat === "string" && args.chat !== "") {
+            payload.chat = args.chat;
+          }
+          if (typeof args.from === "string" && args.from !== "") {
+            payload.from = args.from;
+          }
+          if (
+            typeof args.contentType === "string" && args.contentType !== ""
+          ) {
+            payload.contentType = args.contentType;
+          }
+          if (typeof args.since === "number") payload.since = args.since;
+          if (typeof args.before === "number") payload.before = args.before;
+          if (args.hasMedia === true) payload.hasMedia = true;
+          if (typeof args.limit === "number") payload.limit = args.limit;
+          result = await sendCmd(sock, payload);
+        } else if (name === "get_events") {
+          const payload: Record<string, unknown> = { cmd: "events" };
+          if (typeof args.sinceSeq === "number") {
+            payload.sinceSeq = args.sinceSeq;
+          }
+          if (typeof args.chat === "string" && args.chat !== "") {
+            payload.chat = args.chat;
+          }
+          if (Array.isArray(args.kinds) && args.kinds.length > 0) {
+            payload.kinds = args.kinds;
+          }
+          if (typeof args.limit === "number") payload.limit = args.limit;
+          result = await sendCmd(sock, payload);
+        } else if (name === "list_drafts") {
+          const payload: Record<string, unknown> = { cmd: "draftsList" };
+          if (typeof args.chat === "string" && args.chat !== "") {
+            payload.chat = args.chat;
+          }
+          result = await sendCmd(sock, payload);
+        } else if (name === "get_recalled") {
+          const payload: Record<string, unknown> = { cmd: "recalled" };
+          if (typeof args.chat === "string" && args.chat !== "") {
+            payload.chat = args.chat;
+          }
+          if (typeof args.messageId === "string" && args.messageId !== "") {
+            payload.messageId = args.messageId;
+          }
+          if (typeof args.limit === "number") payload.limit = args.limit;
+          result = await sendCmd(sock, payload);
         } else if (name === "download_media") {
           result = await sendCmd(sock, {
             cmd: "download",
             chat: String(args.chat ?? ""),
             messageId: String(args.messageId ?? ""),
           }, 180_000);
+        } else if (name === "suggest_draft") {
+          const chat = String(args.chat ?? "");
+          assertCanDraft(deps.policy, "suggest_draft", chat);
+          const payload: Record<string, unknown> = {
+            cmd: "draftSuggest",
+            chat,
+            text: String(args.text ?? ""),
+            by: typeof args.by === "string" && args.by ? args.by : "agent",
+          };
+          if (typeof args.replyTo === "string" && args.replyTo !== "") {
+            payload.replyTo = args.replyTo;
+          }
+          if (typeof args.note === "string" && args.note !== "") {
+            payload.note = args.note;
+          }
+          result = await sendCmd(sock, payload);
         } else if (name === "send_message") {
-          assertWritable(deps.policy, "send_message");
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "send_message", chat);
+          rateLimiter.consume("send_message");
           const replyTo = typeof args.replyTo === "string" ? args.replyTo : "";
           const payload = replyTo
             ? {
               cmd: "reply",
-              chat: String(args.chat ?? ""),
+              chat,
               replyTo,
               text: String(args.text ?? ""),
             }
             : {
               cmd: "send",
-              chat: String(args.chat ?? ""),
+              chat,
               text: String(args.text ?? ""),
             };
           result = await sendCmd(sock, payload);
         } else if (name === "send_file") {
-          assertWritable(deps.policy, "send_file");
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "send_file", chat);
+          rateLimiter.consume("send_file");
           result = await sendCmd(sock, {
             cmd: "sendFile",
-            chat: String(args.chat ?? ""),
+            chat,
             path: String(args.path ?? ""),
           }, 180_000);
         } else {

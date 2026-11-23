@@ -183,8 +183,9 @@ use it, so most systems have it. If it is missing, copying shows
 - A sent video gets a preview image only when `ffmpegthumbnailer` or `ffmpeg`
   is installed. Without either, the video still sends, with no preview.
 - Multi-person rooms (chat ids that start with `r`) cannot receive files.
-- LINE keeps chat files for 7 days. An expired file shows "(expired)" and
-  does not open. An unsent message shows as "Message unsent".
+- LINE keeps chat files on its servers for 7 days. Files already archived
+  locally by the daemon remain openable past 7 days; uncached expired files show
+  "(expired)" and do not open. An unsent message shows as "Message unsent".
 
 Videos and files open in an external program. In the two overlay placements
 the panel closes first, so the viewer is not hidden behind it.

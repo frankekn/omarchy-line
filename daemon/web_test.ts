@@ -11,6 +11,7 @@ import { applyChatPush, applyChatState } from "./web/public/js/protocol.js";
 import {
   createConnection,
   eventsProtocol,
+  streamProtocol,
 } from "./web/public/js/connection.js";
 import { createModel } from "./web/public/js/model.js";
 
@@ -664,6 +665,24 @@ Deno.test("the events cursor comes only from a well-formed subprotocol", () => {
     boot: "boot-1",
     seq: 42,
   });
+  assertEquals(
+    eventsCursor(
+      "enil-state-delta-v1, enil-events-v1.boot-1.42, enil-events-v2.stream-9.55",
+    ),
+    {
+      boot: "boot-1",
+      seq: 55,
+      streamId: "stream-9",
+    },
+  );
+  assertEquals(
+    eventsCursor("enil-events-v1.tail, enil-events-v2.stream-9.12"),
+    {
+      boot: "",
+      seq: 12,
+      streamId: "stream-9",
+    },
+  );
   // Malformed positions keep the legacy full ring.
   for (
     const bad of [
@@ -760,6 +779,20 @@ Deno.test("the page offers its event position on every connection", () => {
   assertEquals(Socket.instances.at(-1)?.protocol, [
     "enil-state-delta-v1",
     "enil-events-v1.boot-a.9",
+  ]);
+  assertEquals(streamProtocol({ streamId: "", seq: 9, eventsSeen: true }), "");
+  assertEquals(
+    streamProtocol({ streamId: "stream-1", seq: 9, eventsSeen: true }),
+    "enil-events-v2.stream-1.9",
+  );
+  Object.assign(model, { streamId: "stream-1" });
+  connection.stop();
+  model.retryTimer = null;
+  connection.start();
+  assertEquals(Socket.instances.at(-1)?.protocol, [
+    "enil-state-delta-v1",
+    "enil-events-v1.boot-a.9",
+    "enil-events-v2.stream-1.9",
   ]);
   connection.stop();
 });

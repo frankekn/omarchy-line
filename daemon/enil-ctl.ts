@@ -6,13 +6,21 @@
  * Environment guardrails:
  *   ENIL_PROFILE=<name>       default profile when --profile is omitted
  *   ENIL_LOCK_PROFILE=<name>  hard-lock to one profile (refuses overrides)
- *   ENIL_READONLY=1           block mutating commands (send, reply, send-file, etc.)
+ *   ENIL_READONLY=1           block all mutating commands (send, drafts, profile edits, etc.)
+ *   ENIL_AGENT_DRAFT_ONLY=1   refuse direct sends/approvals; allow draft suggestions
+ *   ENIL_ALLOW_CHATS=<mids>   comma-separated chat mid allowlist for sends & drafts
+ *   ENIL_AGENT_RATE_LIMIT=<N> max outbound sends per minute (0 = unlimited)
  *
  * Usage:
  *   enil-ctl.ts profiles [list|add <name>|remove <name> [--purge]|start <name>|stop <name>]
  *   enil-ctl.ts [--profile <name>] state | login
  *   enil-ctl.ts [--profile <name>] chats [--unread] [--query <text>] [--limit <N>]
  *   enil-ctl.ts [--profile <name>] history <chat> [--limit N] [--before ID]
+ *   enil-ctl.ts [--profile <name>] search [query] [--chat <mid>] [--from <mid>] [--type <TYPE>] [--since <ms>] [--before <ms>] [--media] [--limit <N>]
+ *   enil-ctl.ts [--profile <name>] events [--since <seq>] [--chat <mid>] [--kinds <k1,k2>] [--limit <N>]
+ *   enil-ctl.ts [--profile <name>] watch [--since <seq>] [--chat <mid>] [--kinds <k1,k2>] [--limit <N>] [--mention-only] [--include-chats] [--webhook <local-url>]
+ *   enil-ctl.ts [--profile <name>] drafts [list [--chat <mid>]|set <chat> <text> [--reply <id>]|clear <chat>|suggest <chat> <text> [--reply <id>] [--note <note>] [--by <name>]|dismiss <chat> <draftId>|approve <chat> <draftId> [--text <override>] [--reply <id>]]
+ *   enil-ctl.ts [--profile <name>] recalled [--chat <mid>] [--id <messageId>] [--limit <N>]
  *   enil-ctl.ts [--profile <name>] send <chat> <text>
  *   enil-ctl.ts [--profile <name>] reply <chat> <messageId> <text>
  *   enil-ctl.ts [--profile <name>] send-file <chat> <path>
@@ -20,14 +28,19 @@
  *   enil-ctl.ts [--profile <name>] raw '<json>'
  */
 import {
-  assertWritable,
+  assertCanDraft,
+  assertCanSend,
   baseStateDir,
+  createSendRateLimiter,
   defaultSockPath,
+  isMentioningMe,
   listChatsLocal,
   policyFromEnv,
   profilePaths,
   resolveProfile,
   sendSocketCommand,
+  subscribeSocketEvents,
+  validateLocalWebhookUrl,
 } from "./ctl-core.ts";
 
 function parseArgs(argv: string[]): {
@@ -53,16 +66,78 @@ function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
+function parseEventArgs(args: string[]): {
+  sinceSeq: number;
+  chat?: string;
+  kinds?: string[];
+  limit?: number;
+  mentionOnly: boolean;
+  includeChats: boolean;
+  webhook?: string;
+} {
+  let sinceSeq = 0;
+  let chat: string | undefined;
+  let kinds: string[] | undefined;
+  let limit: number | undefined;
+  let mentionOnly = false;
+  let includeChats = false;
+  let webhook: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--since") {
+      const parsed = Number(args[++i]);
+      if (Number.isSafeInteger(parsed) && parsed >= 0) sinceSeq = parsed;
+    } else if (arg === "--chat") {
+      chat = args[++i] ?? "";
+    } else if (arg === "--kinds") {
+      kinds = (args[++i] ?? "")
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean);
+    } else if (arg === "--limit" || arg === "-n") {
+      const parsed = Number(args[++i]);
+      if (Number.isInteger(parsed) && parsed > 0) limit = parsed;
+    } else if (arg === "--mention-only") {
+      mentionOnly = true;
+    } else if (arg === "--include-chats") {
+      includeChats = true;
+    } else if (arg === "--webhook") {
+      webhook = args[++i] ?? "";
+    }
+  }
+  return {
+    sinceSeq,
+    chat,
+    kinds,
+    limit,
+    mentionOnly,
+    includeChats,
+    webhook,
+  };
+}
+
+async function readMyMid(statePath: string): Promise<string> {
+  try {
+    const raw = JSON.parse(await Deno.readTextFile(statePath)) as {
+      me?: { mid?: unknown };
+    };
+    return typeof raw?.me?.mid === "string" ? raw.me.mid : "";
+  } catch {
+    return "";
+  }
+}
+
 async function main(): Promise<void> {
   const { requestedProfile, rest } = parseArgs(Deno.args);
   const cmd = rest[0] ?? "";
   const policy = policyFromEnv();
+  const rateLimiter = createSendRateLimiter(policy.rateLimitPerMin);
   const base = baseStateDir();
   const defaultSock = defaultSockPath(base);
 
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.error(
-      "Usage: enil [--profile <name>] <profiles|state|chats|history|send|reply|send-file|download|login|raw> ...",
+      "Usage: enil [--profile <name>] <profiles|state|chats|history|search|events|watch|drafts|recalled|send|reply|send-file|download|login|raw> ...",
     );
     Deno.exit(cmd ? 0 : 2);
   }
@@ -85,7 +160,7 @@ async function main(): Promise<void> {
       printJson(res);
       Deno.exit(res.ok ? 0 : 1);
     }
-    assertWritable(policy, `profiles ${sub}`);
+    assertCanSend(policy, `profiles ${sub}`);
     if (policy.lockedProfile) {
       throw new Error(
         `Profile management disabled while ENIL_LOCK_PROFILE="${policy.lockedProfile}"`,
@@ -171,17 +246,232 @@ async function main(): Promise<void> {
     printJson(res);
     Deno.exit(res.ok ? 0 : 1);
   }
+  if (cmd === "search") {
+    const payload: Record<string, unknown> = { cmd: "search" };
+    let queryPositional = "";
+    for (let i = 1; i < rest.length; i++) {
+      const arg = rest[i];
+      if (arg === "--query" || arg === "-q") {
+        payload.q = rest[++i] ?? "";
+      } else if (arg === "--chat") {
+        payload.chat = rest[++i] ?? "";
+      } else if (arg === "--from") {
+        payload.from = rest[++i] ?? "";
+      } else if (arg === "--type") {
+        payload.contentType = rest[++i] ?? "";
+      } else if (arg === "--since") {
+        payload.since = Number(rest[++i]);
+      } else if (arg === "--before") {
+        payload.before = Number(rest[++i]);
+      } else if (arg === "--media") {
+        payload.hasMedia = true;
+      } else if (arg === "--limit" || arg === "-n") {
+        payload.limit = Number(rest[++i]);
+      } else if (!arg.startsWith("-") && !queryPositional && !payload.q) {
+        queryPositional = arg;
+      }
+    }
+    if (!payload.q && queryPositional) payload.q = queryPositional;
+    const res = await sendSocketCommand(sock, payload);
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "events") {
+    const parsed = parseEventArgs(rest.slice(1));
+    const payload: Record<string, unknown> = {
+      cmd: "events",
+      sinceSeq: parsed.sinceSeq,
+    };
+    if (parsed.chat) payload.chat = parsed.chat;
+    if (parsed.kinds?.length) payload.kinds = parsed.kinds;
+    if (parsed.limit !== undefined) payload.limit = parsed.limit;
+    const res = await sendSocketCommand(sock, payload);
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "watch") {
+    const parsed = parseEventArgs(rest.slice(1));
+    const webhookUrl = parsed.webhook
+      ? validateLocalWebhookUrl(parsed.webhook)
+      : null;
+    const myMid = parsed.mentionOnly ? await readMyMid(statePath) : "";
+    const kinds = parsed.kinds?.length
+      ? parsed.kinds
+      : parsed.mentionOnly
+      ? ["message"]
+      : undefined;
+    const ctrl = new AbortController();
+    const stop = () => ctrl.abort();
+    Deno.addSignalListener("SIGINT", stop);
+    Deno.addSignalListener("SIGTERM", stop);
+    try {
+      await subscribeSocketEvents(
+        sock,
+        {
+          sinceSeq: parsed.sinceSeq,
+          limit: parsed.limit,
+          chat: parsed.chat,
+          kinds,
+          includeChats: parsed.includeChats,
+        },
+        async (frame) => {
+          if (parsed.mentionOnly) {
+            if (!("event" in frame) || !isMentioningMe(frame.event, myMid)) {
+              return;
+            }
+          }
+          const line = JSON.stringify(frame);
+          console.log(line);
+          if (webhookUrl) {
+            try {
+              await fetch(webhookUrl, {
+                method: "POST",
+                redirect: "manual",
+                headers: { "content-type": "application/json" },
+                body: line,
+                signal: AbortSignal.timeout(5_000),
+              });
+            } catch (e) {
+              console.error(
+                "[watch] webhook failed:",
+                e instanceof Error ? e.message : String(e),
+              );
+            }
+          }
+        },
+        ctrl.signal,
+      );
+    } finally {
+      try {
+        Deno.removeSignalListener("SIGINT", stop);
+        Deno.removeSignalListener("SIGTERM", stop);
+      } catch { /* ignored */ }
+    }
+    return;
+  }
+  if (cmd === "drafts") {
+    const sub = rest[1] ?? "list";
+    if (sub === "list") {
+      const payload: Record<string, unknown> = { cmd: "draftsList" };
+      for (let i = 2; i < rest.length; i++) {
+        if (rest[i] === "--chat") payload.chat = rest[++i] ?? "";
+      }
+      const res = await sendSocketCommand(sock, payload);
+      printJson(res);
+      Deno.exit(res.ok ? 0 : 1);
+    }
+    if (sub === "set") {
+      const chat = rest[2] ?? "";
+      assertCanDraft(policy, "drafts set", chat);
+      let replyTo: string | undefined;
+      const textParts: string[] = [];
+      for (let i = 3; i < rest.length; i++) {
+        if (rest[i] === "--reply") replyTo = rest[++i] ?? "";
+        else textParts.push(rest[i]);
+      }
+      const res = await sendSocketCommand(sock, {
+        cmd: "draftSet",
+        chat,
+        text: textParts.join(" "),
+        ...(replyTo ? { replyTo } : {}),
+        source: "agent",
+      });
+      printJson(res);
+      Deno.exit(res.ok ? 0 : 1);
+    }
+    if (sub === "clear") {
+      const chat = rest[2] ?? "";
+      assertCanDraft(policy, "drafts clear", chat);
+      const res = await sendSocketCommand(sock, { cmd: "draftClear", chat });
+      printJson(res);
+      Deno.exit(res.ok ? 0 : 1);
+    }
+    if (sub === "suggest") {
+      const chat = rest[2] ?? "";
+      assertCanDraft(policy, "drafts suggest", chat);
+      let replyTo: string | undefined;
+      let note: string | undefined;
+      let by: string | undefined;
+      const textParts: string[] = [];
+      for (let i = 3; i < rest.length; i++) {
+        if (rest[i] === "--reply") replyTo = rest[++i] ?? "";
+        else if (rest[i] === "--note") note = rest[++i] ?? "";
+        else if (rest[i] === "--by") by = rest[++i] ?? "";
+        else textParts.push(rest[i]);
+      }
+      const res = await sendSocketCommand(sock, {
+        cmd: "draftSuggest",
+        chat,
+        text: textParts.join(" "),
+        ...(replyTo ? { replyTo } : {}),
+        ...(note ? { note } : {}),
+        by: by ?? "agent",
+      });
+      printJson(res);
+      Deno.exit(res.ok ? 0 : 1);
+    }
+    if (sub === "dismiss") {
+      const chat = rest[2] ?? "";
+      const draftId = rest[3] ?? "";
+      assertCanDraft(policy, "drafts dismiss", chat);
+      const res = await sendSocketCommand(sock, {
+        cmd: "draftDismiss",
+        chat,
+        draftId,
+      });
+      printJson(res);
+      Deno.exit(res.ok ? 0 : 1);
+    }
+    if (sub === "approve") {
+      const chat = rest[2] ?? "";
+      const draftId = rest[3] ?? "";
+      assertCanSend(policy, "drafts approve", chat);
+      rateLimiter.consume("drafts approve");
+      let textOverride: string | undefined;
+      let replyTo: string | undefined;
+      for (let i = 4; i < rest.length; i++) {
+        if (rest[i] === "--text") textOverride = rest[++i] ?? "";
+        else if (rest[i] === "--reply") replyTo = rest[++i] ?? "";
+      }
+      const res = await sendSocketCommand(sock, {
+        cmd: "draftApprove",
+        chat,
+        draftId,
+        ...(textOverride !== undefined ? { text: textOverride } : {}),
+        ...(replyTo !== undefined ? { replyTo } : {}),
+      });
+      printJson(res);
+      Deno.exit(res.ok ? 0 : 1);
+    }
+    console.error(`Unknown drafts subcommand: ${sub}`);
+    Deno.exit(2);
+  }
+  if (cmd === "recalled") {
+    const payload: Record<string, unknown> = { cmd: "recalled" };
+    for (let i = 1; i < rest.length; i++) {
+      if (rest[i] === "--chat") payload.chat = rest[++i] ?? "";
+      else if (rest[i] === "--id") payload.messageId = rest[++i] ?? "";
+      else if (rest[i] === "--limit" || rest[i] === "-n") {
+        payload.limit = Number(rest[++i]);
+      }
+    }
+    const res = await sendSocketCommand(sock, payload);
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
   if (cmd === "send") {
-    assertWritable(policy, "send");
     const chat = rest[1] ?? "";
+    assertCanSend(policy, "send", chat);
+    rateLimiter.consume("send");
     const text = rest.slice(2).join(" ");
     const res = await sendSocketCommand(sock, { cmd: "send", chat, text });
     printJson(res);
     Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "reply") {
-    assertWritable(policy, "reply");
     const chat = rest[1] ?? "";
+    assertCanSend(policy, "reply", chat);
+    rateLimiter.consume("reply");
     const replyTo = rest[2] ?? "";
     const text = rest.slice(3).join(" ");
     const res = await sendSocketCommand(sock, {
@@ -194,8 +484,9 @@ async function main(): Promise<void> {
     Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "send-file") {
-    assertWritable(policy, "send-file");
     const chat = rest[1] ?? "";
+    assertCanSend(policy, "send-file", chat);
+    rateLimiter.consume("send-file");
     const path = rest[2] ?? "";
     const res = await sendSocketCommand(
       sock,
@@ -217,13 +508,13 @@ async function main(): Promise<void> {
     Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "login") {
-    assertWritable(policy, "login");
+    assertCanSend(policy, "login");
     const res = await sendSocketCommand(sock, { cmd: "login" });
     printJson(res);
     Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "raw") {
-    assertWritable(policy, "raw");
+    assertCanSend(policy, "raw");
     if (policy.lockedProfile) {
       throw new Error(
         `raw command is disabled while ENIL_LOCK_PROFILE="${policy.lockedProfile}"`,

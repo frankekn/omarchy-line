@@ -1,6 +1,6 @@
 ---
 name: omarchy-line
-description: Read and send LINE messages across one or more omarchy-line (enil) daemon profiles via the `enil-ctl` CLI or the `enil-mcp` stdio MCP server.
+description: Read, search, watch events, collaborate via drafts, and send LINE messages across one or more omarchy-line (enil) daemon profiles via the `enil-ctl` CLI or the `enil-mcp` stdio MCP server.
 ---
 
 # omarchy-line Agent Interface
@@ -20,7 +20,7 @@ Optional symlink for shorter commands:
 ln -sf /path/to/omarchy-line/daemon/enil-ctl.sh ~/.local/bin/enil-ctl
 ```
 
-Common commands (all output JSON):
+Common commands (output JSON or NDJSON for `watch`):
 
 ```bash
 # List available profiles (name, mid, displayName, loginStatus, unread, paths)
@@ -32,6 +32,22 @@ enil-ctl --profile stella chats --query "keyword" --limit 20
 
 # Read recent history without marking read
 enil-ctl --profile stella history <chatMid> --limit 30
+
+# Search archived messages locally via SQLite/FTS5 (zero network cost, markRead=false)
+enil-ctl --profile stella search "invoice" --type FILE --limit 20
+enil-ctl --profile stella search --chat <chatMid> --media --since 1700000000000
+
+# Catch up durable daemon events by seq, or stream real-time NDJSON events
+enil-ctl --profile stella events --since 120 --kinds message,draft
+enil-ctl --profile stella watch --since 120 --mention-only --webhook http://127.0.0.1:8787/hook
+
+# Human-agent shared drafts & suggested-draft queue
+enil-ctl --profile stella drafts list --chat <chatMid>
+enil-ctl --profile stella drafts suggest <chatMid> "Here is a proposed reply" --note "awaiting confirmation"
+enil-ctl --profile stella drafts approve <chatMid> <draftId>
+
+# Opt-in inspection of locally archived recalled messages
+enil-ctl --profile stella recalled --chat <chatMid> --limit 20
 
 # Send text, reply, or file
 enil-ctl --profile stella send <chatMid> "Hello"
@@ -46,11 +62,18 @@ enil-ctl --profile stella download <chatMid> <messageId>
 
 - `ENIL_PROFILE=<name>`: default profile when `--profile` is omitted.
 - `ENIL_LOCK_PROFILE=<name>`: hard-lock to one profile; refuses overrides to any other profile.
-- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `login`, profile edits).
+- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `drafts set/suggest/approve`, `login`, profile edits).
+- `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
+- `ENIL_ALLOW_CHATS=<mid1,mid2>`: restrict writes and draft actions to listed chat mids (fail-closed on unlisted chats).
+- `ENIL_AGENT_RATE_LIMIT=<N>`: maximum outbound sends per 60-second rolling window (`0` disables client-side throttling).
+
+Daemon-wide read-receipt policy (configured on `enil` itself):
+- `ENIL_READ_RECEIPT_MODE=default|manual|off`: controls whether automatic `history(markRead)` / `markRead` calls send read receipts to LINE (`manual` requires explicit `force: true`; `off` suppresses all read receipts).
 
 ## MCP Server (`daemon/enil-mcp.ts`)
 
-For agents without shell access or requiring strict profile isolation:
+Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`.
+Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`.
 
 ```json
 {
@@ -69,7 +92,7 @@ For agents without shell access or requiring strict profile isolation:
       ],
       "env": {
         "ENIL_LOCK_PROFILE": "stella",
-        "ENIL_READONLY": "0"
+        "ENIL_AGENT_DRAFT_ONLY": "1"
       }
     }
   }

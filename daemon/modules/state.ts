@@ -31,6 +31,7 @@ import {
   timings,
 } from "./env.ts";
 import { errorLine } from "./text.ts";
+import type { EventLog } from "./eventlog.ts";
 import type { Json, PluginChat, PluginEvent } from "./types.ts";
 
 // ------------------------------------------------------------------ events
@@ -85,6 +86,18 @@ function pushEvent(e: Omit<PluginEvent, "seq" | "at">): PluginEvent {
   return full;
 }
 // enil:eventring-end
+
+let attachedEventLog: EventLog | null = null;
+
+/** Seeds eventSeq and the in-memory ring from the durable event log on boot. */
+export function hydrateEventLog(log: EventLog): void {
+  attachedEventLog = log;
+  const last = log.lastSeq();
+  if (last > eventSeq) eventSeq = last;
+  const tailStart = Math.max(0, last - EVENTS_MAX);
+  const page = log.since(tailStart, { limit: EVENTS_MAX });
+  events = page.events.slice(-EVENTS_MAX);
+}
 
 /**
  * The ring's own file. Kept apart from state.json because every entry can
@@ -416,7 +429,7 @@ function chatsStamped<T extends { mid: string }>(list: T[]): T[] {
 
 // enil:statepersist-begin
 let writing = Promise.resolve();
-let stateSink: (() => void) | null = null;
+let stateSink: ((snapshot?: string, state?: unknown) => void) | null = null;
 
 /** The embedded web feed is notified only after an atomic state commit. */
 function setStateSink(sink: typeof stateSink): void {
@@ -483,32 +496,29 @@ function writeState(): Promise<void> {
     // is not knowable until the text below exists, so the block carries the
     // window as of the previous write and the new sample rides the next one.
     const sizeSnapshot = stateWriteBytes.snapshot();
-    const snapshot = JSON.stringify(
-      {
-        ...stateSnapshot,
-        // Hidden, pinned and muted chats are local preferences and may change
-        // while this snapshot waits behind an older disk write. Stamp the
-        // current sets at the serialization point so a queued write cannot
-        // restore an old preference for one state-file cycle.
-        chats: chatsStamped(stateSnapshot.chats),
-        updatedAt: Date.now(),
-        ...(Object.keys(timingSnapshot).length
-          ? { timings: timingSnapshot }
-          : {}),
-        ...(sizeSnapshot
-          ? {
-            // `chats` is this file's own row count at the serialization
-            // point, not a windowed stat -- it describes the array above.
-            stateBytes: {
-              ...sizeSnapshot,
-              chats: stateSnapshot.chats.length,
-            },
-          }
-          : {}),
-      },
-      null,
-      2,
-    );
+    const stateObj = {
+      ...stateSnapshot,
+      // Hidden, pinned and muted chats are local preferences and may change
+      // while this snapshot waits behind an older disk write. Stamp the
+      // current sets at the serialization point so a queued write cannot
+      // restore an old preference for one state-file cycle.
+      chats: chatsStamped(stateSnapshot.chats),
+      updatedAt: Date.now(),
+      ...(Object.keys(timingSnapshot).length
+        ? { timings: timingSnapshot }
+        : {}),
+      ...(sizeSnapshot
+        ? {
+          // `chats` is this file's own row count at the serialization
+          // point, not a windowed stat -- it describes the array above.
+          stateBytes: {
+            ...sizeSnapshot,
+            chats: stateSnapshot.chats.length,
+          },
+        }
+        : {}),
+    };
+    const snapshot = JSON.stringify(stateObj, null, 2);
     const started = performance.now();
     // Pid-suffixed tmp: belt and braces behind the single-instance gate
     // (modules/instance.ts) -- two writers must never rename a half-written
@@ -547,7 +557,7 @@ function writeState(): Promise<void> {
       // invalidation or a failed write kept off disk never reached the panel.
       noteStatePublished(stateSnapshot.chatsRevision, stateSnapshot.refresh);
       try {
-        stateSink?.();
+        stateSink?.(snapshot, stateObj);
       } catch (error) {
         console.error("[state] notification failed:", error);
       }
@@ -787,6 +797,9 @@ export function setChatListHealth(
 /** Logout empties the ring; eventSeq deliberately keeps counting. */
 export function clearEvents(): void {
   events = [];
+  try {
+    attachedEventLog?.clear();
+  } catch { /* best-effort */ }
   scheduleEventsWrite();
 }
 

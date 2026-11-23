@@ -2,10 +2,9 @@
  * Shared agent-facing control helpers for both `enil-ctl.ts` (CLI) and
  * `enil-mcp.ts` (stdio MCP server).
  *
- * Read-heavy queries (chat list, state) read local files directly with zero
- * socket or network overhead; actions (`history`, `send`, `reply`, `sendFile`,
- * `download`) talk over each profile's Unix socket (`markRead` is always false
- * so agents never steal read receipts from desktop/mobile LINE).
+ * Read-heavy queries (chat list, state, events, drafts, recalled) read local
+ * files or query the daemon without side effects; history actions always pass
+ * `markRead: false` so agents never steal read receipts from desktop/mobile LINE.
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import {
@@ -14,11 +13,19 @@ import {
   profileStateDir,
 } from "./profiles.ts";
 
+const CHAT_MID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
 export interface ControlPolicy {
   /** When set, every request is locked to this single profile. */
   lockedProfile: string | null;
-  /** When true, mutating operations (send, reply, sendFile, profile edits) fail closed. */
+  /** When true, all mutating operations fail closed. */
   readOnly: boolean;
+  /** When true, outbound LINE sends are refused while draft suggestions stay allowed. */
+  draftOnly: boolean;
+  /** When non-null, outbound sends and drafts are restricted to these chat mids. */
+  allowChats: readonly string[] | null;
+  /** Per-minute cap for outbound sends; 0 disables client-side throttling. */
+  rateLimitPerMin: number;
 }
 
 export interface ChatListOptions {
@@ -41,11 +48,60 @@ export interface ChatSummaryRow {
   hidden?: boolean;
 }
 
+export type WatchFrame =
+  | { event: Record<string, unknown>; boot?: string; streamId?: string }
+  | { chat: Record<string, unknown>; chatsRevision?: number; boot?: string };
+
+export interface WatchOptions {
+  sinceSeq?: number;
+  limit?: number;
+  chat?: string;
+  kinds?: string[];
+  includeChats?: boolean;
+}
+
 export function baseStateDir(
   env: { get(key: string): string | undefined } = Deno.env,
 ): string {
   const home = env.get("HOME") ?? "";
   return `${env.get("XDG_STATE_HOME") || `${home}/.local/state`}/enil`;
+}
+
+function parseBoolEnv(raw: string | undefined, envName: string): boolean {
+  if (raw === undefined || raw.trim() === "") return false;
+  const norm = raw.trim().toLowerCase();
+  if (norm === "1" || norm === "true" || norm === "yes") return true;
+  if (norm === "0" || norm === "false" || norm === "no") return false;
+  throw new Error(
+    `Invalid boolean value for ${envName}: "${raw}" (use 1/0 or true/false)`,
+  );
+}
+
+function parseAllowChats(raw: string | undefined): string[] | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const mid = part.trim();
+    if (!mid) continue;
+    if (!CHAT_MID_RE.test(mid)) {
+      throw new Error(`Invalid chat mid in ENIL_ALLOW_CHATS: "${mid}"`);
+    }
+    if (!seen.has(mid)) {
+      seen.add(mid);
+      out.push(mid);
+    }
+  }
+  return out.length > 0 ? out : null;
+}
+
+function parseRateLimit(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return 0;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`Invalid ENIL_AGENT_RATE_LIMIT: "${raw}"`);
+  }
+  return n;
 }
 
 export function policyFromEnv(
@@ -55,9 +111,20 @@ export function policyFromEnv(
   const lockedProfile = rawLock !== undefined && rawLock !== ""
     ? parseProfileName(rawLock)
     : null;
-  const ro = (env.get("ENIL_READONLY") ?? "").trim().toLowerCase();
-  const readOnly = ro === "1" || ro === "true" || ro === "yes";
-  return { lockedProfile, readOnly };
+  const readOnly = parseBoolEnv(env.get("ENIL_READONLY"), "ENIL_READONLY");
+  const draftOnly = parseBoolEnv(
+    env.get("ENIL_AGENT_DRAFT_ONLY"),
+    "ENIL_AGENT_DRAFT_ONLY",
+  );
+  const allowChats = parseAllowChats(env.get("ENIL_ALLOW_CHATS"));
+  const rateLimitPerMin = parseRateLimit(env.get("ENIL_AGENT_RATE_LIMIT"));
+  return {
+    lockedProfile,
+    readOnly,
+    draftOnly,
+    allowChats,
+    rateLimitPerMin,
+  };
 }
 
 export function resolveProfile(
@@ -80,6 +147,110 @@ export function assertWritable(policy: ControlPolicy, action: string): void {
   if (policy.readOnly) {
     throw new Error(`ENIL_READONLY is enabled (refused "${action}")`);
   }
+}
+
+export function assertChatAllowed(
+  policy: ControlPolicy,
+  chat: string,
+  action: string,
+): void {
+  if (!policy.allowChats) return;
+  if (!chat || !policy.allowChats.includes(chat)) {
+    throw new Error(
+      `Chat "${chat}" is not in ENIL_ALLOW_CHATS (refused "${action}")`,
+    );
+  }
+}
+
+export function assertCanDraft(
+  policy: ControlPolicy,
+  action: string,
+  chat: string,
+): void {
+  assertWritable(policy, action);
+  assertChatAllowed(policy, chat, action);
+}
+
+export function assertCanSend(
+  policy: ControlPolicy,
+  action: string,
+  chat?: string,
+): void {
+  assertWritable(policy, action);
+  if (policy.draftOnly) {
+    throw new Error(
+      `ENIL_AGENT_DRAFT_ONLY is enabled (refused "${action}"; use suggest_draft/drafts suggest instead)`,
+    );
+  }
+  if (chat !== undefined) {
+    assertChatAllowed(policy, chat, action);
+  }
+}
+
+export function createSendRateLimiter(
+  limitPerMin: number,
+  now: () => number = () => Date.now(),
+): { consume(action: string): void } {
+  const cap = Number.isInteger(limitPerMin) && limitPerMin > 0
+    ? limitPerMin
+    : 0;
+  const windowMs = 60_000;
+  const timestamps: number[] = [];
+  return {
+    consume(action: string): void {
+      if (cap === 0) return;
+      const current = now();
+      while (timestamps.length > 0 && current - timestamps[0] >= windowMs) {
+        timestamps.shift();
+      }
+      if (timestamps.length >= cap) {
+        throw new Error(
+          `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
+        );
+      }
+      timestamps.push(current);
+    },
+  };
+}
+
+export function isMentioningMe(
+  event: Record<string, unknown>,
+  myMid: string,
+): boolean {
+  if (event.kind !== "message") return false;
+  const msg = event.message;
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return false;
+  const mentions = (msg as { mentions?: unknown }).mentions;
+  if (!Array.isArray(mentions)) return false;
+  for (const m of mentions) {
+    if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+    const item = m as { all?: unknown; mid?: unknown };
+    if (item.all === true) return true;
+    if (myMid && item.mid === myMid) return true;
+  }
+  return false;
+}
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export function validateLocalWebhookUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Invalid webhook URL: "${raw}"`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(
+      `Webhook URL must use http: or https: (got "${url.protocol}")`,
+    );
+  }
+  if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) {
+    throw new Error(
+      `Webhook host must be loopback (127.0.0.1, localhost, or [::1]); got "${url.hostname}"`,
+    );
+  }
+  return url;
 }
 
 export async function sendSocketCommand(
@@ -118,6 +289,106 @@ export async function sendSocketCommand(
     try {
       conn.close();
     } catch { /* already closed */ }
+  }
+}
+
+export async function subscribeSocketEvents(
+  sockPath: string,
+  opts: WatchOptions,
+  onFrame: (frame: WatchFrame) => void | Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
+  const conn = await Deno.connect({ transport: "unix", path: sockPath });
+  const onAbort = () => {
+    try {
+      conn.close();
+    } catch { /* closed */ }
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const id = `sub-${crypto.randomUUID()}`;
+    const payload: Record<string, unknown> = {
+      id,
+      cmd: "subscribe",
+      sinceSeq: opts.sinceSeq ?? 0,
+      limit: opts.limit ?? 200,
+    };
+    if (opts.chat) payload.chat = opts.chat;
+    if (opts.kinds?.length) payload.kinds = opts.kinds;
+    if (opts.includeChats) payload.includeChats = true;
+
+    const bytes = new TextEncoder().encode(JSON.stringify(payload) + "\n");
+    let off = 0;
+    while (off < bytes.length) off += await conn.write(bytes.subarray(off));
+
+    let lastSeq = opts.sinceSeq ?? 0;
+    const lines = conn.readable
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(new TextLineStream());
+    for await (const line of lines) {
+      if (signal?.aborted) break;
+      if (!line.trim()) continue;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (parsed.id === id) {
+        if (parsed.ok !== true) {
+          throw new Error(String(parsed.error ?? "subscribe failed"));
+        }
+        const data = parsed.data && typeof parsed.data === "object"
+          ? parsed.data as Record<string, unknown>
+          : {};
+        const boot = typeof data.bootId === "string" ? data.bootId : undefined;
+        const streamId = typeof data.streamId === "string"
+          ? data.streamId
+          : undefined;
+        const events = Array.isArray(data.events) ? data.events : [];
+        for (const item of events) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            continue;
+          }
+          const ev = item as Record<string, unknown>;
+          const seq = Number(ev.seq ?? 0);
+          if (Number.isSafeInteger(seq) && seq > lastSeq) lastSeq = seq;
+          await onFrame({ event: ev, boot, streamId });
+        }
+        continue;
+      }
+      if (parsed.event && typeof parsed.event === "object") {
+        const ev = parsed.event as Record<string, unknown>;
+        const seq = Number(ev.seq ?? 0);
+        if (Number.isSafeInteger(seq) && seq > 0) {
+          if (seq <= lastSeq) continue;
+          lastSeq = seq;
+        }
+        const boot = typeof parsed.boot === "string" ? parsed.boot : undefined;
+        const streamId = typeof parsed.streamId === "string"
+          ? parsed.streamId
+          : undefined;
+        await onFrame({ event: ev, boot, streamId });
+        continue;
+      }
+      if (opts.includeChats && parsed.chat && typeof parsed.chat === "object") {
+        const chatsRevision = typeof parsed.chatsRevision === "number"
+          ? parsed.chatsRevision
+          : undefined;
+        const boot = typeof parsed.boot === "string" ? parsed.boot : undefined;
+        await onFrame({
+          chat: parsed.chat as Record<string, unknown>,
+          chatsRevision,
+          boot,
+        });
+      }
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      conn.close();
+    } catch { /* closed */ }
   }
 }
 

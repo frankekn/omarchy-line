@@ -16,10 +16,16 @@
 import {
   AVATAR_DIR,
   BASE_STATE_DIR,
+  draftStore,
+  eventLog,
   EVENTS_PATH,
   HEARTBEAT_MS,
   IMAGE_DIR,
   LOCK_PATH,
+  MEDIA_DIR,
+  MEDIA_RETENTION_MAX_AGE_MS,
+  MEDIA_RETENTION_MAX_BYTES,
+  messageIndex,
   messageStore,
   NOTICES_PATH,
   POLL_MS,
@@ -40,6 +46,7 @@ import {
 import { loadAvatarIndex, sweepAvatars } from "./modules/avatars.ts";
 import { errorLine } from "./modules/text.ts";
 import {
+  hydrateEventLog,
   loadHidden,
   login,
   mutedChats,
@@ -52,7 +59,11 @@ import {
 } from "./modules/state.ts";
 import { MEDIA_SWEEP_MS, sweepMedia } from "./modules/caches.ts";
 import { refreshChats } from "./modules/refresh.ts";
-import { serve, setProfileManager } from "./modules/socket.ts";
+import {
+  createLocalBridgeBus,
+  serve,
+  setProfileManager,
+} from "./modules/socket.ts";
 import {
   installRejectionGuard,
   reconnectAfterOutage,
@@ -122,8 +133,14 @@ async function main() {
   // Same reason: pinned and muted rows are stamped by the first write too.
   await pinnedChats.load();
   await mutedChats.load();
+  await draftStore.load();
   await Deno.chmod(STATE_DIR, 0o700).catch(() => {});
   await Deno.chmod(STORAGE_PATH, 0o600).catch(() => {});
+  try {
+    hydrateEventLog(eventLog);
+  } catch (e) {
+    console.error(`[events] hydrate failed: ${errorLine(e)}`);
+  }
   await writeState();
 
   await Deno.remove(SOCK_PATH).catch(() => {});
@@ -167,7 +184,13 @@ async function main() {
         `[web] invalid ENIL_WEB_HTTPS=${httpsRaw}; disabling HTTPS`,
       );
     }
-    setStateSink(() => notifyStateWritten(STATE_PATH));
+    let latestStateSnapshot: { text: string; state: unknown } | null = null;
+    setStateSink((text, state) => {
+      if (typeof text === "string" && state !== undefined) {
+        latestStateSnapshot = { text, state };
+      }
+      notifyStateWritten(STATE_PATH);
+    });
     enableNotices();
     void startWeb({
       addr: webAddr,
@@ -178,6 +201,8 @@ async function main() {
       stateDir: STATE_DIR,
       notices: { since: noticesSince, subscribe: subscribeNotices },
       profiles: profileManager ?? undefined,
+      localBus: createLocalBridgeBus(),
+      readStateMemory: () => latestStateSnapshot,
     }).catch((e) => console.error(`[web] failed: ${errorLine(e)}`));
   } else if (PROFILE !== DEFAULT_PROFILE) {
     // Child profiles persist their notice ring so the parent web server's
@@ -209,7 +234,11 @@ async function main() {
     // Store appends coalesce for 150ms; a signal inside that window would
     // drop records the daemon already confirmed it had seen. The timer caps
     // the wait so a stalled write cannot hold the process past it.
-    void messageStore.flush().finally(() => Deno.exit(0));
+    void messageStore.flush().finally(() => {
+      messageIndex.close();
+      eventLog.close();
+      Deno.exit(0);
+    });
     setTimeout(() => Deno.exit(0), 2_000);
   };
   Deno.addSignalListener("SIGINT", stop);
@@ -219,7 +248,12 @@ async function main() {
   // Sweep once at startup to catch what expired while we were down, then on an
   // interval. A failed sweep must never take the daemon with it.
   const sweep = () => {
-    sweepMedia().catch(() => {});
+    sweepMedia(
+      MEDIA_DIR,
+      Date.now(),
+      MEDIA_RETENTION_MAX_AGE_MS,
+      MEDIA_RETENTION_MAX_BYTES,
+    ).catch(() => {});
     sweepMedia(IMAGE_DIR).catch(() => {});
     sweepAvatars().catch(() => {});
   };

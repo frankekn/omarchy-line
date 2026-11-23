@@ -214,3 +214,13 @@ Deno.test("a file whose mtime is in the future is treated as new, not evicted", 
     assertEquals(await names(dir), ["clockskew"]);
   });
 });
+
+Deno.test("Infinity age and byte limits preserve every file (permanent retention)", async () => {
+  const m = await mod();
+  await withDir(async (dir) => {
+    await put(dir, "old-large", 2048, 365 * DAY);
+    const r = await m.sweepMedia(dir, NOW, Infinity, Infinity);
+    assertEquals(r, { removed: 0, freed: 0, kept: 1, bytes: 2048 });
+    assertEquals(await names(dir), ["old-large"]);
+  });
+});

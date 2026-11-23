@@ -11,9 +11,13 @@
  */
 import { createClipboardStages } from "../clipboard.ts";
 import { ImageCache } from "../imagecache.ts";
+import type { MediaAutoDownloadMode } from "./media-archive.ts";
 import { parseProfileName, profileStateDir } from "../profiles.ts";
 import { LatencyTracker, SizeTracker, WorkLane } from "../runtime.ts";
 import { errorLine } from "./text.ts";
+import { createDraftStore } from "./drafts.ts";
+import { createEventLog } from "./eventlog.ts";
+import { createMessageIndex } from "./index.ts";
 import { createMessageStore } from "./store.ts";
 
 const HOME = Deno.env.get("HOME")!;
@@ -24,6 +28,8 @@ const PROFILE = parseProfileName(Deno.env.get("ENIL_PROFILE"));
 const STATE_DIR = profileStateDir(BASE_STATE_DIR, PROFILE);
 const STATE_PATH = `${STATE_DIR}/state.json`;
 const EVENTS_PATH = `${STATE_DIR}/events.json`;
+const EVENT_LOG_PATH = `${STATE_DIR}/eventlog.db`;
+const eventLog = createEventLog(EVENT_LOG_PATH);
 const NOTICES_PATH = `${STATE_DIR}/notices.json`;
 const SOCK_PATH = `${STATE_DIR}/sock`;
 const LOCK_PATH = `${STATE_DIR}/lock`;
@@ -64,12 +70,16 @@ const AVATAR_DIR = `${MEDIA_DIR}/avatars`;
 const AVATAR_INDEX_PATH = `${STATE_DIR}/avatars.json`;
 const NAMES_PATH = `${STATE_DIR}/names.json`;
 const STORAGE_PATH = `${STATE_DIR}/storage.json`;
+const INDEX_PATH = `${STATE_DIR}/index.db`;
+const messageIndex = createMessageIndex(INDEX_PATH);
 /**
  * One JSONL file per chat under messages/<myMid>/ -- the persistent message
  * store that lets history, paging and media previews answer locally instead
  * of paying a LINE round trip for every look.
  */
-const messageStore = createMessageStore(`${STATE_DIR}/messages`);
+const messageStore = createMessageStore(`${STATE_DIR}/messages`, {
+  onWrite: messageIndex.storeObserver,
+});
 // Which conversations this machine keeps out of the list. Ours alone: LINE's
 // updateChat has no attribute for it, so there is nowhere to put it server
 // side and nothing to sync -- see the enil:hidden block.
@@ -78,6 +88,8 @@ const HIDDEN_PATH = `${STATE_DIR}/hidden.json`;
 // device that opens the web page shares them -- see the enil:chatprefs block.
 const PINNED_PATH = `${STATE_DIR}/pinned.json`;
 const MUTED_PATH = `${STATE_DIR}/muted.json`;
+const DRAFTS_PATH = `${STATE_DIR}/drafts.json`;
+const draftStore = createDraftStore(DRAFTS_PATH);
 
 // The block between the enil:envint markers is sliced out verbatim by
 // daemon/envint_test.ts, so it must stay self-contained.
@@ -107,6 +119,81 @@ function envInt(name: string, fallback: number): number {
   return n;
 }
 // enil:envint-end
+
+/** Non-negative integer parser (0 means unlimited / disabled where documented). */
+function parseNonNegInt(
+  name: string,
+  raw: string | undefined,
+  fallback: number,
+): number {
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    console.error(`[env] ${name} ignored`);
+    return fallback;
+  }
+  return n;
+}
+
+function parseMediaAutoDownloadMode(
+  raw: string | undefined,
+): MediaAutoDownloadMode {
+  if (raw === undefined || raw === "default") return "default";
+  if (raw === "all" || raw === "off") return raw;
+  console.error("[env] ENIL_MEDIA_AUTO_DOWNLOAD ignored");
+  return "default";
+}
+
+const mediaMaxAgeDays = parseNonNegInt(
+  "ENIL_MEDIA_MAX_AGE_DAYS",
+  Deno.env.get("ENIL_MEDIA_MAX_AGE_DAYS"),
+  0,
+);
+const MEDIA_RETENTION_MAX_AGE_MS = mediaMaxAgeDays === 0
+  ? Infinity
+  : mediaMaxAgeDays * 24 * 60 * 60 * 1000;
+const mediaMaxMb = parseNonNegInt(
+  "ENIL_MEDIA_MAX_MB",
+  Deno.env.get("ENIL_MEDIA_MAX_MB"),
+  0,
+);
+const MEDIA_RETENTION_MAX_BYTES = mediaMaxMb === 0
+  ? Infinity
+  : mediaMaxMb * 1024 * 1024;
+const MEDIA_AUTO_DOWNLOAD_MODE = parseMediaAutoDownloadMode(
+  Deno.env.get("ENIL_MEDIA_AUTO_DOWNLOAD"),
+);
+const mediaAutoDownloadVideoMaxMb = parseNonNegInt(
+  "ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB",
+  Deno.env.get("ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB"),
+  0,
+);
+const MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES = mediaAutoDownloadVideoMaxMb === 0
+  ? Infinity
+  : mediaAutoDownloadVideoMaxMb * 1024 * 1024;
+
+export type ReadReceiptMode = "default" | "manual" | "off";
+
+function parseReadReceiptMode(raw: string | undefined): ReadReceiptMode {
+  if (raw === undefined || raw === "default") return "default";
+  if (raw === "manual" || raw === "off") return raw;
+  console.error("[env] ENIL_READ_RECEIPT_MODE ignored");
+  return "default";
+}
+
+function shouldSendReadReceipt(
+  mode: ReadReceiptMode,
+  trigger: "history" | "markRead",
+  force: boolean,
+): boolean {
+  if (mode === "off") return false;
+  if (mode === "manual") return trigger === "markRead" && force;
+  return true;
+}
+
+const READ_RECEIPT_MODE = parseReadReceiptMode(
+  Deno.env.get("ENIL_READ_RECEIPT_MODE"),
+);
 
 // The QR-login docs use ANDROIDSECONDARY; DESKTOPWIN is gated out of
 // getContactsV3, which is how display names get resolved below.
@@ -275,32 +362,47 @@ export {
   CHAT_LIMIT,
   DECRYPT_WIDTH,
   DEVICE,
+  DRAFTS_PATH,
+  draftStore,
+  EVENT_LOG_PATH,
+  eventLog,
   EVENTS_PATH,
   HEARTBEAT_MS,
   HIDDEN_PATH,
   IMAGE_DIR,
   imageCache,
   INCREMENTAL_REFRESH,
+  INDEX_PATH,
   LEGY,
   legyMode,
   linejsInit,
   LOCK_PATH,
+  MEDIA_AUTO_DOWNLOAD_MODE,
+  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   MEDIA_DIR,
+  MEDIA_RETENTION_MAX_AGE_MS,
+  MEDIA_RETENTION_MAX_BYTES,
+  messageIndex,
   messageStore,
   MUTED_PATH,
   NAMES_PATH,
   NOTICES_PATH,
   panelMediaLane,
+  parseMediaAutoDownloadMode,
+  parseNonNegInt,
+  parseReadReceiptMode,
   PINNED_PATH,
   POLL_MS,
   PROFILE,
   PUSH_REINIT_GRACE_MS,
   PUSH_STALE_MS,
+  READ_RECEIPT_MODE,
   RECONNECT_BASE_MS,
   RECONNECT_CAP_MS,
   REFRESH_RETRY_MS,
   REQUEST_TIMEOUT_MS,
   RESUME_DELAY_MS,
+  shouldSendReadReceipt,
   SOCK_PATH,
   STATE_DIR,
   STATE_PATH,

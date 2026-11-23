@@ -1,0 +1,388 @@
+import { assert, assertEquals } from "@std/assert";
+import {
+  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+  parseMediaAutoDownloadMode,
+  parseNonNegInt,
+} from "./modules/env.ts";
+import {
+  createMediaArchiveQueue,
+  isE2eeRaw,
+  planAutoDownloads,
+} from "./modules/media-archive.ts";
+import { hydrateLocalMediaState } from "./modules/messages.ts";
+import type { PluginMessage } from "./modules/types.ts";
+
+const MB = 1024 * 1024;
+
+function baseMsg(overrides: Partial<PluginMessage> = {}): PluginMessage {
+  return {
+    id: "m1",
+    chat: "u1",
+    from: "u2",
+    fromName: "Mei",
+    text: "",
+    time: 1000,
+    contentType: "FILE",
+    decryptFailed: false,
+    hasMedia: true,
+    unsent: false,
+    mediaState: "ok",
+    ...overrides,
+  };
+}
+
+Deno.test("planAutoDownloads covers IMAGE, FILE, AUDIO, VIDEO, and mode switches", () => {
+  if (Deno.env.get("ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB") === undefined) {
+    assertEquals(MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES, Infinity);
+  }
+  const defaultPolicy = { mode: "default" as const, videoMaxBytes: 50 * MB };
+
+  // Plain image downloads both preview and original.
+  assertEquals(
+    planAutoDownloads({
+      id: "1",
+      contentType: "IMAGE",
+      mediaState: "ok",
+      previewable: true,
+      isE2ee: false,
+    }, defaultPolicy),
+    { preview: true, original: true },
+  );
+
+  // E2EE image skips separate preview so the original is not fetched twice.
+  assertEquals(
+    planAutoDownloads({
+      id: "2",
+      contentType: "IMAGE",
+      mediaState: "ok",
+      previewable: true,
+      isE2ee: true,
+    }, defaultPolicy),
+    { preview: false, original: true },
+  );
+  // Pre-existing -preview for E2EE image also avoids redundant re-download.
+  assertEquals(
+    planAutoDownloads({
+      id: "2b",
+      contentType: "IMAGE",
+      mediaState: "ok",
+      previewable: true,
+      isE2ee: true,
+      hasCachedPreview: true,
+    }, defaultPolicy),
+    { preview: false, original: false },
+  );
+
+  // FILE and AUDIO download original only.
+  assertEquals(
+    planAutoDownloads({
+      id: "3",
+      contentType: "FILE",
+      mediaState: "ok",
+      previewable: false,
+      isE2ee: true,
+    }, defaultPolicy),
+    { preview: false, original: true },
+  );
+  assertEquals(
+    planAutoDownloads({
+      id: "4",
+      contentType: "AUDIO",
+      mediaState: "ok",
+      previewable: false,
+      isE2ee: false,
+    }, defaultPolicy),
+    { preview: false, original: true },
+  );
+
+  // VIDEO respects 50 MB cap in default mode; missing size still downloads.
+  assertEquals(
+    planAutoDownloads({
+      id: "5",
+      contentType: "VIDEO",
+      mediaState: "ok",
+      previewable: true,
+      fileSize: 20 * MB,
+      isE2ee: false,
+    }, defaultPolicy),
+    { preview: true, original: true },
+  );
+  assertEquals(
+    planAutoDownloads({
+      id: "6",
+      contentType: "VIDEO",
+      mediaState: "ok",
+      previewable: true,
+      fileSize: 80 * MB,
+      isE2ee: false,
+    }, defaultPolicy),
+    { preview: true, original: false },
+  );
+  assertEquals(
+    planAutoDownloads({
+      id: "7",
+      contentType: "VIDEO",
+      mediaState: "ok",
+      previewable: false,
+      isE2ee: true,
+    }, defaultPolicy),
+    { preview: false, original: true },
+  );
+
+  // Default unlimited videoMaxBytes (Infinity) downloads large videos too.
+  assertEquals(
+    planAutoDownloads({
+      id: "8a",
+      contentType: "VIDEO",
+      mediaState: "ok",
+      previewable: true,
+      fileSize: 200 * MB,
+      isE2ee: false,
+    }, { mode: "default", videoMaxBytes: Infinity }),
+    { preview: true, original: true },
+  );
+
+  // mode="all" ignores video size cap.
+  assertEquals(
+    planAutoDownloads({
+      id: "8",
+      contentType: "VIDEO",
+      mediaState: "ok",
+      previewable: true,
+      fileSize: 200 * MB,
+      isE2ee: false,
+    }, { mode: "all", videoMaxBytes: 50 * MB }),
+    { preview: true, original: true },
+  );
+
+  // mode="off" preserves legacy image-preview-only behavior.
+  assertEquals(
+    planAutoDownloads({
+      id: "9",
+      contentType: "IMAGE",
+      mediaState: "ok",
+      previewable: true,
+      isE2ee: false,
+    }, { mode: "off", videoMaxBytes: 50 * MB }),
+    { preview: true, original: false },
+  );
+  assertEquals(
+    planAutoDownloads({
+      id: "10",
+      contentType: "FILE",
+      mediaState: "ok",
+      previewable: false,
+      isE2ee: false,
+    }, { mode: "off", videoMaxBytes: 50 * MB }),
+    { preview: false, original: false },
+  );
+
+  // Non-ok media and non-media types do not schedule downloads.
+  assertEquals(
+    planAutoDownloads({
+      id: "11",
+      contentType: "FILE",
+      mediaState: "expired",
+      previewable: false,
+      isE2ee: false,
+    }, defaultPolicy),
+    { preview: false, original: false },
+  );
+  assertEquals(
+    planAutoDownloads({
+      id: "12",
+      contentType: "STICKER",
+      mediaState: "ok",
+      previewable: false,
+      isE2ee: false,
+    }, defaultPolicy),
+    { preview: false, original: false },
+  );
+
+  assertEquals(isE2eeRaw({ chunks: [new Uint8Array([1])] }), true);
+  assertEquals(isE2eeRaw({ chunks: [] }), false);
+  assertEquals(isE2eeRaw(null), false);
+});
+
+Deno.test("hydrateLocalMediaState bypasses expiry only for archived files and never assigns non-image mediaPath", async () => {
+  // Expired FILE with archived original -> ok, mediaPath stays undefined.
+  const fileMsg = baseMsg({
+    id: "f1",
+    contentType: "FILE",
+    mediaState: "expired",
+    expiresAt: 100,
+  });
+  await hydrateLocalMediaState(
+    fileMsg,
+    (_id, preview) => Promise.resolve(preview ? null : "/media/f1"),
+  );
+  assertEquals(fileMsg.mediaState, "ok");
+  assertEquals(fileMsg.mediaPath, undefined);
+
+  // Expired IMAGE with archived original only -> ok + mediaPath + previewable.
+  const imgOrig = baseMsg({
+    id: "i1",
+    contentType: "IMAGE",
+    mediaState: "expired",
+  });
+  await hydrateLocalMediaState(
+    imgOrig,
+    (_id, preview) => Promise.resolve(preview ? null : "/media/i1"),
+  );
+  assertEquals(imgOrig.mediaState, "ok");
+  assertEquals(imgOrig.mediaPath, "/media/i1");
+  assertEquals(imgOrig.previewable, true);
+
+  // Expired IMAGE with preview only -> ok + preview path.
+  const imgPrev = baseMsg({
+    id: "i2",
+    contentType: "IMAGE",
+    mediaState: "expired",
+  });
+  await hydrateLocalMediaState(
+    imgPrev,
+    (_id, preview) => Promise.resolve(preview ? "/media/i2-preview" : null),
+  );
+  assertEquals(imgPrev.mediaState, "ok");
+  assertEquals(imgPrev.mediaPath, "/media/i2-preview");
+  assertEquals(imgPrev.previewable, true);
+
+  // Expired VIDEO with original + preview -> ok + preview mediaPath.
+  const vidBoth = baseMsg({
+    id: "v1",
+    contentType: "VIDEO",
+    mediaState: "expired",
+  });
+  await hydrateLocalMediaState(
+    vidBoth,
+    (_id, preview) =>
+      Promise.resolve(preview ? "/media/v1-preview" : "/media/v1"),
+  );
+  assertEquals(vidBoth.mediaState, "ok");
+  assertEquals(vidBoth.mediaPath, "/media/v1-preview");
+
+  // Expired VIDEO with original only -> ok, mediaPath stays undefined.
+  const vidOrigOnly = baseMsg({
+    id: "v2",
+    contentType: "VIDEO",
+    mediaState: "expired",
+  });
+  await hydrateLocalMediaState(
+    vidOrigOnly,
+    (_id, preview) => Promise.resolve(preview ? null : "/media/v2"),
+  );
+  assertEquals(vidOrigOnly.mediaState, "ok");
+  assertEquals(vidOrigOnly.mediaPath, undefined);
+
+  // Expired VIDEO with preview only -> stays expired (original missing), preview rendered.
+  const vidPrevOnly = baseMsg({
+    id: "v3",
+    contentType: "VIDEO",
+    mediaState: "expired",
+  });
+  await hydrateLocalMediaState(
+    vidPrevOnly,
+    (_id, preview) => Promise.resolve(preview ? "/media/v3-preview" : null),
+  );
+  assertEquals(vidPrevOnly.mediaState, "expired");
+  assertEquals(vidPrevOnly.mediaPath, "/media/v3-preview");
+
+  // Recalled media remains unsent even if cached on disk.
+  const unsent = baseMsg({
+    id: "u1",
+    contentType: "FILE",
+    unsent: true,
+    mediaState: "unsent",
+    hasMedia: false,
+  });
+  await hydrateLocalMediaState(unsent, () => Promise.resolve("/media/u1"));
+  assertEquals(unsent.mediaState, "unsent");
+
+  // Uncached expired media stays expired.
+  const missing = baseMsg({
+    id: "m0",
+    contentType: "FILE",
+    mediaState: "expired",
+  });
+  await hydrateLocalMediaState(missing, () => Promise.resolve(null));
+  assertEquals(missing.mediaState, "expired");
+});
+
+Deno.test("env helpers parse non-negative ints and media auto-download mode", () => {
+  assertEquals(parseNonNegInt("ENIL_TEST", undefined, 50), 50);
+  assertEquals(parseNonNegInt("ENIL_TEST", "0", 50), 0);
+  assertEquals(parseNonNegInt("ENIL_TEST", "100", 50), 100);
+  assertEquals(parseNonNegInt("ENIL_TEST", "-1", 50), 50);
+  assertEquals(parseNonNegInt("ENIL_TEST", "1.5", 50), 50);
+  assertEquals(parseNonNegInt("ENIL_TEST", "abc", 50), 50);
+
+  assertEquals(parseMediaAutoDownloadMode(undefined), "default");
+  assertEquals(parseMediaAutoDownloadMode("default"), "default");
+  assertEquals(parseMediaAutoDownloadMode("all"), "all");
+  assertEquals(parseMediaAutoDownloadMode("off"), "off");
+  assertEquals(parseMediaAutoDownloadMode("invalid"), "default");
+});
+
+Deno.test("socket download and preview check local disk before expiry", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./modules/socket.ts", import.meta.url),
+  );
+  const download = source.slice(
+    source.indexOf('if (cmd === "download")'),
+    source.indexOf('if (cmd === "preview")'),
+  );
+  const preview = source.slice(
+    source.indexOf('if (cmd === "preview")'),
+    source.indexOf("return { ok: false, error: `unknown cmd:"),
+  );
+  const dlLocal = download.indexOf("cachedMediaPath");
+  const dlExpired = download.indexOf("EXPIRED_ERROR");
+  assert(dlLocal > 0 && dlLocal < dlExpired);
+
+  const pvLocal = preview.indexOf("cachedMediaPath");
+  const pvState = preview.indexOf("mediaStateFor");
+  assert(pvLocal > 0 && pvLocal < pvState);
+});
+
+Deno.test("createMediaArchiveQueue skips recalled messages both on enqueue and in worker", async () => {
+  const recalled = new Set<string>();
+  const fetched: string[] = [];
+  let releaseWorker!: () => void;
+  let workerRunning!: () => void;
+  const blocker = new Promise<void>((r) => releaseWorker = r);
+  const started = new Promise<void>((r) => workerRunning = r);
+
+  const queue = createMediaArchiveQueue<string, { id: string }>({
+    maxQueued: 8,
+    limit: async <T>(fn: () => Promise<T>) => await fn(),
+    isRestricted: () => false,
+    isSessionCurrent: () => true,
+    isRecalled: (id) => recalled.has(id),
+    fetchMedia: async (_tm, id) => {
+      fetched.push(id);
+      if (id === "m-hold") {
+        workerRunning();
+        await blocker;
+      }
+      return { path: `/tmp/${id}` };
+    },
+    classifyError: () => "other",
+    onRestricted: () => {},
+  });
+
+  // Immediately recalled before enqueue -> never enqueued.
+  recalled.add("m-pre");
+  assertEquals(queue.enqueue({ id: "m-pre" }, "m-pre", false, "o", 1), false);
+
+  // Recalled while queued behind another task? Simulate async recall before fetch runs.
+  recalled.delete("m-pre");
+  const first = queue.enqueue({ id: "m-hold" }, "m-hold", false, "o", 1);
+  assertEquals(first, true);
+  await started;
+  // Re-check queue skips recalled id when isRecalled returns true inside worker.
+  recalled.add("m-mid");
+  assertEquals(queue.enqueue({ id: "m-mid" }, "m-mid", false, "o", 1), false);
+  releaseWorker();
+  await new Promise((r) => setTimeout(r, 10));
+  assertEquals(fetched, ["m-hold"]);
+});

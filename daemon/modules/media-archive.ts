@@ -1,0 +1,182 @@
+/**
+ * Background media archival planning and bounded queue.
+ *
+ * Pure policy + queue mechanics with no direct imports from env/state/session
+ * so unit tests can exercise all planning branches, concurrency caps, dedup,
+ * and restriction halts without a live LINE session.
+ */
+
+export const INCOMING_MEDIA_QUEUE_MAX = 32;
+
+export type MediaAutoDownloadMode = "default" | "all" | "off";
+
+export interface AutoDownloadPolicy {
+  mode: MediaAutoDownloadMode;
+  videoMaxBytes: number;
+}
+
+export interface AutoDownloadTarget {
+  id: string;
+  contentType: string;
+  mediaState: string;
+  previewable: boolean;
+  fileSize?: number;
+  isE2ee: boolean;
+  hasCachedPreview?: boolean;
+  hasCachedOriginal?: boolean;
+}
+
+export function isE2eeRaw(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const chunks = (raw as { chunks?: unknown }).chunks;
+  return Array.isArray(chunks) && chunks.length > 0;
+}
+
+export function planAutoDownloads(
+  target: AutoDownloadTarget,
+  policy: AutoDownloadPolicy,
+): { preview: boolean; original: boolean } {
+  if (target.mediaState !== "ok") return { preview: false, original: false };
+
+  if (policy.mode === "off") {
+    return {
+      preview: target.contentType === "IMAGE" &&
+        target.previewable &&
+        !target.hasCachedPreview,
+      original: false,
+    };
+  }
+
+  switch (target.contentType) {
+    case "IMAGE":
+      if (target.isE2ee) {
+        return {
+          preview: false,
+          original: !target.hasCachedOriginal && !target.hasCachedPreview,
+        };
+      }
+      return {
+        preview: target.previewable && !target.hasCachedPreview,
+        original: !target.hasCachedOriginal,
+      };
+    case "FILE":
+    case "AUDIO":
+      return {
+        preview: false,
+        original: !target.hasCachedOriginal,
+      };
+    case "VIDEO": {
+      const preview = target.previewable && !target.hasCachedPreview;
+      const sizeKnown = target.fileSize !== undefined &&
+        Number.isFinite(target.fileSize) &&
+        target.fileSize > 0;
+      const withinLimit = policy.mode === "all" ||
+        !Number.isFinite(policy.videoMaxBytes) ||
+        !sizeKnown ||
+        (target.fileSize as number) <= policy.videoMaxBytes;
+      return {
+        preview,
+        original: !target.hasCachedOriginal && withinLimit,
+      };
+    }
+    default:
+      return { preview: false, original: false };
+  }
+}
+
+export interface MediaArchiveQueueDeps<TOwner, TMsg> {
+  maxQueued?: number;
+  limit: <T>(fn: () => Promise<T>) => Promise<T>;
+  isRestricted: () => boolean;
+  isSessionCurrent: (owner: TOwner, generation: number) => boolean;
+  isRecalled?: (id: string) => boolean;
+  fetchMedia: (
+    tm: TMsg,
+    id: string,
+    preview: boolean,
+  ) => Promise<{ path: string } | { error: Error }>;
+  classifyError: (error: unknown) => string;
+  onRestricted: (error: unknown) => void;
+  onGone?: (id: string, error: Error) => void;
+}
+
+export interface MediaArchiveQueue<TOwner, TMsg> {
+  enqueue(
+    tm: TMsg,
+    id: string,
+    preview: boolean,
+    owner: TOwner,
+    generation: number,
+  ): boolean;
+  pendingCount(): number;
+}
+
+export function createMediaArchiveQueue<TOwner, TMsg>(
+  deps: MediaArchiveQueueDeps<TOwner, TMsg>,
+): MediaArchiveQueue<TOwner, TMsg> {
+  const maxQueued = deps.maxQueued ?? INCOMING_MEDIA_QUEUE_MAX;
+  const activeKeys = new Set<string>();
+  let queued = 0;
+
+  function enqueue(
+    tm: TMsg,
+    id: string,
+    preview: boolean,
+    owner: TOwner,
+    generation: number,
+  ): boolean {
+    if (!id) return false;
+    if (
+      deps.isRestricted() || !deps.isSessionCurrent(owner, generation) ||
+      deps.isRecalled?.(id)
+    ) {
+      return false;
+    }
+    if (queued >= maxQueued) return false;
+    const key = `${id}:${preview ? "p" : "o"}`;
+    if (activeKeys.has(key)) return false;
+
+    activeKeys.add(key);
+    queued++;
+    void deps.limit(async () => {
+      try {
+        if (
+          !deps.isSessionCurrent(owner, generation) || deps.isRestricted() ||
+          deps.isRecalled?.(id)
+        ) {
+          return;
+        }
+        const cached = await deps.fetchMedia(tm, id, preview);
+        if ("error" in cached) {
+          if (
+            deps.isSessionCurrent(owner, generation) &&
+            deps.classifyError(cached.error) === "restricted"
+          ) {
+            deps.onRestricted(cached.error);
+          } else if (deps.onGone) {
+            deps.onGone(id, cached.error);
+          }
+        }
+      } catch (error) {
+        if (
+          deps.isSessionCurrent(owner, generation) &&
+          deps.classifyError(error) === "restricted"
+        ) {
+          deps.onRestricted(error);
+        } else if (error instanceof Error && deps.onGone) {
+          deps.onGone(id, error);
+        }
+      } finally {
+        activeKeys.delete(key);
+        queued = Math.max(0, queued - 1);
+      }
+    }).catch(() => {});
+
+    return true;
+  }
+
+  return {
+    enqueue,
+    pendingCount: () => queued,
+  };
+}

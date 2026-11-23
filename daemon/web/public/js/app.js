@@ -112,6 +112,7 @@ provide(
       ctx.flushSendQueue();
     },
     onReady: () => {
+      ctx.refreshDaemonDrafts?.();
       if (model.active && !model.hydrated) {
         ctx.loadHistory(model.active, ctx.isViewingChat());
       }

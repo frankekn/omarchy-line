@@ -251,6 +251,8 @@ to your other chats.
 
 - [docs/usage.md](docs/usage.md): keyboard, settings, files, and
   notifications.
+- [docs/roadmap.md](docs/roadmap.md): architecture positioning and multi-phase
+  development plan.
 - [docs/architecture.md](docs/architecture.md): how the panel and the daemon
   work together.
 - [docs/protocol.md](docs/protocol.md): the state files and socket commands.

@@ -15,6 +15,8 @@ export function createModel() {
     chatBoot: "",
     chatRevision: -1,
     boot: "",
+    streamId: "",
+    nextStreamId: "",
     seq: 0,
     eventsSeen: false,
     active: "",
@@ -35,6 +37,7 @@ export function createModel() {
     requestNumber: 0,
     requests: new Map(),
     drafts: Object.create(null),
+    suggestions: new Map(),
     // Acknowledged bubbles stay in memory until their echo or history arrives.
     sent: new Map(),
     storageWarningShown: false,

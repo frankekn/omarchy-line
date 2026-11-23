@@ -48,6 +48,9 @@ export interface SearchHit {
   snippet: string;
   /** [start, end) of the hit inside `snippet`, UTF-16 code units. */
   match: [number, number];
+  contentType?: string;
+  fileName?: string;
+  hasMedia?: boolean;
 }
 
 export interface SearchResult {
@@ -66,34 +69,89 @@ export interface SearchArgs {
   limit: number;
   /** Only hits strictly older than this time (ms); 0 means no bound. */
   before: number;
+  from?: string;
+  contentType?: string;
+  since?: number;
+  hasMedia?: boolean;
+}
+
+const ALLOWED_CONTENT_TYPES = new Set([
+  "NONE",
+  "IMAGE",
+  "VIDEO",
+  "AUDIO",
+  "FILE",
+  "STICKER",
+  "LOCATION",
+  "FLEX",
+  "ALL",
+]);
+
+function parseTimeBound(
+  raw: unknown,
+  errText: string,
+): number | { error: string } {
+  if (raw === undefined || raw === null || raw === "") return 0;
+  const n = typeof raw === "number"
+    ? raw
+    : typeof raw === "string" && /^\d{1,16}$/.test(raw)
+    ? Number(raw)
+    : NaN;
+  if (!Number.isSafeInteger(n) || n < 0) return { error: errText };
+  return n;
 }
 
 /** The request's arguments, or the refusal it gets. */
 export function searchArgs(req: Json): SearchArgs | { error: string } {
-  if (typeof req.q !== "string") return { error: "沒有搜尋文字" };
-  const q = req.q.trim();
-  if (!q) return { error: "沒有搜尋文字" };
-  if (q.length > SEARCH_QUERY_MAX) return { error: "搜尋文字太長" };
   let chat = "";
   if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
     chat = String(req.chat);
     if (!SEGMENT_RE.test(chat)) return { error: "不支援的聊天室" };
   }
+  let from = "";
+  if (req.from !== undefined && req.from !== null && req.from !== "") {
+    from = String(req.from);
+    if (!SEGMENT_RE.test(from)) return { error: "不支援的發訊者" };
+  }
+  let contentType = "";
+  if (
+    req.contentType !== undefined && req.contentType !== null &&
+    req.contentType !== ""
+  ) {
+    contentType = String(req.contentType).trim().toUpperCase();
+    if (!ALLOWED_CONTENT_TYPES.has(contentType)) {
+      return { error: "不支援的訊息類型" };
+    }
+  }
+  const since = parseTimeBound(req.since, "since 不對");
+  if (typeof since !== "number") return since;
+  const before = parseTimeBound(req.before, "before 不對");
+  if (typeof before !== "number") return before;
+  const hasMedia = req.hasMedia === true;
+
+  const hasFilter = Boolean(from || contentType || since > 0 || hasMedia);
+  let q = "";
+  if (req.q === undefined || req.q === null || req.q === "") {
+    if (!hasFilter) return { error: "沒有搜尋文字" };
+  } else if (typeof req.q !== "string") {
+    return { error: "沒有搜尋文字" };
+  } else {
+    q = req.q.trim();
+    if (!q && !hasFilter) return { error: "沒有搜尋文字" };
+    if (q.length > SEARCH_QUERY_MAX) return { error: "搜尋文字太長" };
+  }
+
   let limit = SEARCH_LIMIT_DEFAULT;
   if (typeof req.limit === "number" && Number.isFinite(req.limit)) {
     limit = Math.max(1, Math.min(SEARCH_LIMIT_MAX, Math.round(req.limit)));
   }
-  let before = 0;
-  if (req.before !== undefined && req.before !== null && req.before !== "") {
-    const n = typeof req.before === "number"
-      ? req.before
-      : typeof req.before === "string" && /^\d{1,16}$/.test(req.before)
-      ? Number(req.before)
-      : NaN;
-    if (!Number.isSafeInteger(n) || n < 0) return { error: "before 不對" };
-    before = n;
-  }
-  return { q, chat, limit, before };
+
+  const out: SearchArgs = { q, chat, limit, before };
+  if (from) out.from = from;
+  if (contentType) out.contentType = contentType;
+  if (since > 0) out.since = since;
+  if (hasMedia) out.hasMedia = true;
+  return out;
 }
 
 /**
@@ -183,13 +241,15 @@ export interface SearchDeps {
   budgetMs?: number;
 }
 
+const MEDIA_TYPES = new Set(["IMAGE", "VIDEO", "AUDIO", "FILE"]);
+
 /** Scan one chat file; null when it cannot be read. */
 async function scanFile(
   path: string,
   chat: string,
   needle: string,
   escaped: string,
-  before: number,
+  args: SearchArgs,
   deadline: number,
   now: () => number,
 ): Promise<{ hits: SearchHit[]; cut: boolean } | null> {
@@ -210,7 +270,8 @@ async function scanFile(
   // lines a later re-fetch must not undo. Once a hit exists every line is
   // parsed, since a later edit or recall of it can be anywhere.
   const scanSlice = async (slice: string): Promise<boolean> => {
-    const full = hits.size > 0 || slice.toLowerCase().includes(escaped);
+    const full = needle === "" || hits.size > 0 ||
+      slice.toLowerCase().includes(escaped);
     for (const raw of slice.split("\n")) {
       const line = raw.trim();
       if (!line) continue;
@@ -222,7 +283,7 @@ async function scanFile(
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (now() > deadline) return false;
       }
-      scanLine(line, chat, needle, before, hits, unsent);
+      scanLine(line, chat, needle, args, hits, unsent);
     }
     return true;
   };
@@ -260,7 +321,7 @@ function scanLine(
   line: string,
   chat: string,
   needle: string,
-  before: number,
+  args: SearchArgs,
   hits: Map<string, SearchHit>,
   unsent: Set<string>,
 ): void {
@@ -283,21 +344,81 @@ function scanLine(
   // A full line replaces the previous version, hit or not.
   hits.delete(id);
   if (unsent.has(id)) return;
-  if (String(rec.contentType ?? "NONE") !== "NONE") return;
-  if (typeof rec.text !== "string" || !rec.text) return;
-  const at = foldedIndex(rec.text, needle);
-  if (!at) return;
+
+  const contentType = String(rec.contentType ?? "NONE");
+  const hasMedia = MEDIA_TYPES.has(contentType);
+  if (args.hasMedia && !hasMedia) return;
+  if (!args.contentType) {
+    if (!args.hasMedia && contentType !== "NONE") return;
+  } else if (args.contentType !== "ALL" && contentType !== args.contentType) {
+    return;
+  }
+
+  const from = typeof rec.from === "string" ? rec.from : "";
+  if (args.from && from !== args.from) return;
+
   const time = Number(rec.createdTime ?? 0);
-  if (before && !(time < before)) return;
-  const { snippet, match } = snippetOf(rec.text, at[0], at[1]);
-  hits.set(id, {
+  const safeTime = Number.isFinite(time) ? time : 0;
+  if (args.since && args.since > 0 && !(safeTime >= args.since)) return;
+  if (args.before && !(safeTime < args.before)) return;
+
+  const meta = rec.contentMetadata && typeof rec.contentMetadata === "object"
+    ? rec.contentMetadata as Json
+    : {};
+  const plain = rec._plain && typeof rec._plain === "object"
+    ? rec._plain as Json
+    : null;
+  const plainMeta =
+    plain?.contentMetadata && typeof plain.contentMetadata === "object"
+      ? plain.contentMetadata as Json
+      : null;
+  const text = typeof plain?.text === "string"
+    ? plain.text
+    : typeof rec.text === "string"
+    ? rec.text
+    : "";
+  const fileName = typeof meta.FILE_NAME === "string"
+    ? meta.FILE_NAME
+    : typeof plainMeta?.FILE_NAME === "string"
+    ? plainMeta.FILE_NAME
+    : "";
+  const includeMeta = Boolean(args.contentType || args.hasMedia);
+
+  let snippet = "";
+  let match: [number, number] = [0, 0];
+  if (needle === "") {
+    const display = text || fileName || "";
+    const clipped = display.length > SNIPPET_MAX
+      ? display.slice(0, SNIPPET_MAX) + "…"
+      : display;
+    snippet = clipped.replace(/[\r\n\t]/g, " ");
+  } else {
+    let matchedText = text;
+    let at = matchedText ? foldedIndex(matchedText, needle) : null;
+    if (!at && includeMeta && fileName) {
+      matchedText = fileName;
+      at = foldedIndex(matchedText, needle);
+    }
+    if (!at) return;
+    const s = snippetOf(matchedText, at[0], at[1]);
+    snippet = s.snippet;
+    match = s.match;
+  }
+
+  const hit: SearchHit = {
     chat,
     id,
-    time: Number.isFinite(time) ? time : 0,
-    from: typeof rec.from === "string" ? rec.from : "",
+    time: safeTime,
+    from,
     snippet,
     match,
-  });
+  };
+  if (includeMeta || contentType !== "NONE") {
+    hit.contentType = contentType;
+    if (fileName) hit.fileName = fileName;
+    if (hasMedia) hit.hasMedia = true;
+  }
+  hits.set(id, hit);
 }
 
 /**
@@ -359,7 +480,7 @@ export async function searchMessages(
       chat,
       needle,
       escaped,
-      args.before,
+      args,
       deadline,
       now,
     );

@@ -2565,11 +2565,11 @@ Deno.test("autoRead disabled skips markRead on openChat while manual markCurrent
   // Automatic markCurrentRead respects isViewingChat() === false.
   chat.markCurrentRead();
   assertEquals(commands.length, 1);
-  // Explicit manual markCurrentRead(true) sends markRead.
+  // Explicit manual markCurrentRead(true) sends markRead with force: true.
   chat.markCurrentRead(true);
   assertEquals(commands[1], {
     cmd: "markRead",
-    args: { chat: "u1", upTo: "9001" },
+    args: { chat: "u1", upTo: "9001", force: true },
   });
 });
 
@@ -7020,4 +7020,361 @@ Deno.test("replaceLiveSocket preserves resyncing semantics on first-frame state-
   assertEquals(scheduled.length, 1);
   assertEquals(statuses.at(-1), "reconnecting");
   conn.stop();
+});
+
+Deno.test("durable streamId preserves seq across daemon restarts and truncated events reload cleanly", () => {
+  const model = createModel();
+  model.active = "u1";
+  model.connected = true;
+  let cleared = 0;
+  let loaded = 0;
+  const draftEvents: unknown[] = [];
+  const state = createStateController({
+    model,
+    clearHistoryCache: () => {
+      cleared++;
+    },
+    loadHistory: () => {
+      loaded++;
+    },
+    isViewingChat: () => false,
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    renderChats: () => {},
+    renderActiveHeader: () => {},
+    renderMessages: () => {},
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    clearAccountCache: () => {},
+    clearAllLocalCache: () => {},
+    clearMediaCache: () => {},
+    flushSendQueue: () => {},
+    saveCachedSnapshot: () => {},
+    closeChat: () => {},
+    cacheHistoryEvent: () => {},
+    applyDraftEvent: (ev: unknown) => draftEvents.push(ev),
+  });
+
+  state.onFrame({
+    web: "events",
+    events: {
+      bootId: "boot-1",
+      streamId: "stream-abc",
+      events: [{ seq: 10, kind: "read", chat: "u1", by: "u2", upTo: "50" }],
+      seq: 10,
+    },
+  });
+  assertEquals(model.boot, "boot-1");
+  assertEquals(model.streamId, "stream-abc");
+  assertEquals(model.seq, 10);
+
+  // Across restart with same streamId, bootId changes without resetting seq or clearing cache.
+  model.nextStreamId = "stream-abc";
+  state.onFrame({
+    web: "state",
+    state: {
+      me: { mid: "u-me" },
+      bootId: "boot-2",
+      login: { status: "ok" },
+      chats: [],
+    },
+  });
+  state.onFrame({
+    web: "events",
+    events: {
+      bootId: "boot-2",
+      streamId: "stream-abc",
+      events: [{ seq: 11, kind: "draft", chat: "u1", draftAction: "suggest" }],
+      seq: 11,
+    },
+  });
+  assertEquals(model.boot, "boot-2");
+  assertEquals(model.seq, 11);
+  assertEquals(cleared, 0);
+  assertEquals(loaded, 0);
+  assertEquals(draftEvents.length, 1);
+
+  // Truncated catch-up response triggers full history reload.
+  state.onFrame({
+    web: "events",
+    events: {
+      bootId: "boot-2",
+      streamId: "stream-abc",
+      events: [],
+      seq: 25,
+      truncated: true,
+    },
+  });
+  assertEquals(cleared, 1);
+  assertEquals(loaded, 1);
+
+  // Switching to a different streamId resets watermark even with the same bootId and accepts lower seq.
+  state.onFrame({
+    web: "events",
+    events: {
+      bootId: "boot-2",
+      streamId: "stream-xyz",
+      events: [{ seq: 2, kind: "draft", chat: "u1", draftAction: "clear" }],
+      seq: 2,
+    },
+  });
+  assertEquals(model.streamId, "stream-xyz");
+  assertEquals(model.seq, 2);
+  assertEquals(cleared, 2);
+  assertEquals(loaded, 2);
+  assertEquals(draftEvents.length, 2);
+});
+
+Deno.test("composer controller ignores stale draftsList responses after account switch", async () => {
+  const model = createModel();
+  model.account = "acc-1";
+  model.active = "u1";
+  model.connected = true;
+  let resolveDrafts!: (val: unknown) => void;
+  const draftsPromise = new Promise((r) => resolveDrafts = r);
+  const store = createDraftStore(model, {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  } as unknown as Storage);
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({ text: "", cursor: 0, end: 0 }),
+    writeComposer: () => {},
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: () => draftsPromise,
+  });
+
+  const pending = composer.refreshDaemonDrafts();
+  model.account = "acc-2";
+  resolveDrafts({
+    drafts: [{ chat: "u1", text: "stale", updatedAt: 1 }],
+    suggestions: [{ id: "s-stale", chat: "u1", text: "stale" }],
+  });
+  await pending;
+  assertEquals(model.suggestions.size, 0);
+});
+
+Deno.test("composer controller syncs daemon drafts, handles suggestion events, and supports edit/approve/dismiss", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "u1";
+  model.connected = true;
+  const commands: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  let composerText = "";
+  let rendered = 0;
+  let replied = 0;
+  const toasts: string[] = [];
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    getItem(k: string) {
+      return storageData.get(k) ?? null;
+    },
+    setItem(k: string, v: string) {
+      storageData.set(k, v);
+    },
+    removeItem(k: string) {
+      storageData.delete(k);
+    },
+  } as unknown as Storage);
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+    }),
+    writeComposer: (text: string) => {
+      composerText = text;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {
+      replied++;
+    },
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {
+      rendered++;
+    },
+    toast: (m: string) => toasts.push(m),
+    command: (cmd: string, args: Record<string, unknown>) => {
+      commands.push({ cmd, args });
+      if (cmd === "draftsList") {
+        return Promise.resolve({
+          drafts: [{ chat: "u1", text: "Synced from panel", updatedAt: 1 }],
+          suggestions: [{
+            id: "s1",
+            chat: "u1",
+            text: "Suggested 1",
+            note: "why",
+          }],
+        });
+      }
+      return Promise.resolve({});
+    },
+  });
+
+  await composer.refreshDaemonDrafts();
+  assertEquals(composerText, "Synced from panel");
+  assertEquals(model.suggestions.get("u1")?.length, 1);
+  assertEquals(rendered, 1);
+
+  // Live draft event adds another suggestion without touching typed text.
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "u1",
+    draftAction: "suggest",
+    draftId: "s2",
+    suggestion: { id: "s2", chat: "u1", text: "Suggested 2", replyTo: "555" },
+  });
+  assertEquals(model.suggestions.get("u1")?.length, 2);
+
+  // useSuggestion loads into composer, updates reply, and dismisses s2.
+  composer.useSuggestion({
+    id: "s2",
+    chat: "u1",
+    text: "Suggested 2",
+    replyTo: "555",
+  });
+  assertEquals(composerText, "Suggested 2");
+  assertEquals((model.reply as { id?: string } | null)?.id, "555");
+  assertEquals(replied, 2);
+  assertEquals(model.suggestions.get("u1")?.map((s: { id: string }) => s.id), [
+    "s1",
+  ]);
+
+  // Waiting past the 400ms debounce flushes draftSet with source: "human".
+  await new Promise((r) => setTimeout(r, 450));
+  assert(
+    commands.some((c) =>
+      c.cmd === "draftSet" && c.args.chat === "u1" &&
+      c.args.text === "Suggested 2" && c.args.replyTo === "555" &&
+      c.args.source === "human"
+    ),
+  );
+
+  // approveSuggestion sends draftApprove and removes s1.
+  const btn = { disabled: false };
+  await composer.approveSuggestion({
+    id: "s1",
+    chat: "u1",
+    text: "Suggested 1",
+  }, btn);
+  assertEquals(btn.disabled, true);
+  assertEquals(model.suggestions.has("u1"), false);
+  assertEquals(toasts, ["suggestionSent"]);
+  assert(
+    commands.some((c) =>
+      c.cmd === "draftApprove" && c.args.chat === "u1" &&
+      c.args.draftId === "s1"
+    ),
+  );
+  assert(
+    commands.some((c) =>
+      c.cmd === "draftDismiss" && c.args.chat === "u1" &&
+      c.args.draftId === "s2"
+    ),
+  );
+});
+
+Deno.test("composer controller retries failed shared-draft draftSet and draftClear writes", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "u1";
+  model.connected = true;
+  let composerText = "";
+  let failSet = true;
+  let failClear = true;
+  const attempts: Array<{ cmd: string; ok: boolean }> = [];
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    getItem(k: string) {
+      return storageData.get(k) ?? null;
+    },
+    setItem(k: string, v: string) {
+      storageData.set(k, v);
+    },
+    removeItem(k: string) {
+      storageData.delete(k);
+    },
+  } as unknown as Storage);
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+    }),
+    writeComposer: (text: string) => {
+      composerText = text;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: (cmd: string) => {
+      if (cmd === "draftSet" && failSet) {
+        failSet = false;
+        attempts.push({ cmd, ok: false });
+        return Promise.reject(new Error("transient offline"));
+      }
+      if (cmd === "draftClear" && failClear) {
+        failClear = false;
+        attempts.push({ cmd, ok: false });
+        return Promise.reject(new Error("transient offline"));
+      }
+      attempts.push({ cmd, ok: true });
+      return Promise.resolve({});
+    },
+  });
+
+  composerText = "hello retry";
+  composer.saveComposer();
+  await new Promise((r) => setTimeout(r, 450));
+  assertEquals(attempts, [{ cmd: "draftSet", ok: false }]);
+
+  // Saving the exact same draft retries instead of being suppressed by lastSynced.
+  composer.saveComposer();
+  await new Promise((r) => setTimeout(r, 450));
+  assertEquals(attempts, [
+    { cmd: "draftSet", ok: false },
+    { cmd: "draftSet", ok: true },
+  ]);
+
+  // Keep draft row alive via pending entry so saveComposer() re-invokes syncDraftToDaemon on clear.
+  const row = store.chatDraft(undefined, undefined, true);
+  if (row) (row as Record<string, unknown>).pending = [{ id: "p1" }];
+
+  // Same for draftClear when cleared during a transient failure.
+  composerText = "";
+  composer.saveComposer();
+  await new Promise((r) => setTimeout(r, 10));
+  assertEquals(attempts.at(-1), { cmd: "draftClear", ok: false });
+
+  composer.saveComposer();
+  await new Promise((r) => setTimeout(r, 10));
+  assertEquals(attempts.at(-1), { cmd: "draftClear", ok: true });
 });

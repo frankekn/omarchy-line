@@ -283,3 +283,47 @@ Deno.test("a recall in an earlier, skipped slice still holds", async () => {
     assertEquals(r.hits.map((h) => h.id), ["2"]);
   });
 });
+
+Deno.test("fallback scan enforces from, contentType, since, hasMedia, and q:'' filters", async () => {
+  await withDir(async (root) => {
+    const store = createMessageStore(root);
+    store.append(ME, A, [
+      msg(1, "old invoice", {
+        from: "u-alice",
+        createdTime: 1000,
+        contentType: "NONE",
+      }),
+      msg(2, "", {
+        from: "u-bob",
+        createdTime: 2000,
+        contentType: "FILE",
+        contentMetadata: { FILE_NAME: "report-q4.pdf" },
+      }),
+      msg(3, "photo caption", {
+        from: "u-alice",
+        createdTime: 3000,
+        contentType: "IMAGE",
+      }),
+    ]);
+    await store.flush();
+
+    const byFileName = await searchMessages(
+      deps(root),
+      args("report-q4", { contentType: "ALL" }),
+    );
+    assertEquals(byFileName.hits.map((h) => h.id), ["2"]);
+    assertEquals(byFileName.hits[0].fileName, "report-q4.pdf");
+
+    const emptyQ = await searchMessages(
+      deps(root),
+      args("", { from: "u-alice", since: 2500, hasMedia: true }),
+    );
+    assertEquals(emptyQ.hits.map((h) => h.id), ["3"]);
+
+    const byType = await searchMessages(
+      deps(root),
+      args("", { contentType: "FILE" }),
+    );
+    assertEquals(byType.hits.map((h) => h.id), ["2"]);
+  });
+});

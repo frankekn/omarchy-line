@@ -16,6 +16,15 @@ export function eventsProtocol(model) {
     : "enil-events-v1.tail";
 }
 
+/** Durable SQLite event-stream cursor, surviving daemon restarts when known. */
+export function streamProtocol(model) {
+  const streamId = String(model.streamId || ""), seq = Number(model.seq);
+  return model.eventsSeen && /^[A-Za-z0-9_-]{1,128}$/.test(streamId) &&
+      Number.isSafeInteger(seq) && seq >= 0
+    ? `enil-events-v2.${streamId}.${seq}`
+    : "";
+}
+
 const WAKE_COOLDOWN_MS = 3000;
 const NETWORK_WAKE_COOLDOWN_MS = 1000;
 const STALE_SOCKET_MS = 105000;
@@ -481,10 +490,10 @@ export function createConnection(
     connectStartedAt = now();
     connectStartedWhileHidden = visibility?.visibilityState === "hidden";
     const attemptConnectTimeoutMs = currentConnectTimeoutMs;
-    const socket = new WebSocketClass(url, [
-      "enil-state-delta-v1",
-      eventsProtocol(model),
-    ]);
+    const protocols = ["enil-state-delta-v1", eventsProtocol(model)];
+    const sp = streamProtocol(model);
+    if (sp) protocols.push(sp);
+    const socket = new WebSocketClass(url, protocols);
     const decodeState = makeStateDecoder();
     let gotFrame = false, isResyncing = resyncing;
     model.socket = socket;
@@ -545,6 +554,12 @@ export function createConnection(
               globalThis.location?.reload?.();
             }
           }
+        }
+        return;
+      }
+      if (frame.web === "stream") {
+        if (typeof frame.streamId === "string" && frame.streamId) {
+          model.nextStreamId = frame.streamId;
         }
         return;
       }

@@ -14,6 +14,10 @@ export function createStateController(ctx) {
   let hydrateEpoch = 0;
   let resyncAfterHydration = false;
   let hydratedLinkChat = "";
+  let draftsLoadedFor = "";
+  function isSameStream(incoming) {
+    return Boolean(model.streamId && incoming && model.streamId === incoming);
+  }
   function handOffLocalPreview(requestId, message) {
     const reqId = String(requestId || "");
     const url = model.localPreviews.get(reqId);
@@ -92,7 +96,21 @@ export function createStateController(ctx) {
       model.hydrated = false;
       hydratedLinkChat = "";
     }
-    const boot = String(state.bootId || ""), changedBoot = changeBoot(boot);
+    const boot = String(state.bootId || "");
+    const streamSwitched = Boolean(
+      model.nextStreamId && model.streamId &&
+        model.nextStreamId !== model.streamId,
+    );
+    const changedBoot = streamSwitched
+      ? ((model.streamId = model.nextStreamId),
+        model.boot = boot,
+        model.seq = 0,
+        model.eventsSeen = false,
+        true)
+      : isSameStream(model.nextStreamId) && boot &&
+          boot !== model.boot
+      ? ((model.boot = boot), false)
+      : changeBoot(boot);
     if (model.hydrated && changedBoot) resyncAfterHydration = true;
     const keepHydrated = model.hydrated &&
       state.login?.status === "starting" &&
@@ -103,6 +121,9 @@ export function createStateController(ctx) {
     model.state = state;
     if (account) {
       if (accountSwitch) {
+        draftsLoadedFor = "";
+        model.suggestions?.clear?.();
+        ctx.renderSuggestions?.();
         ctx.saveComposer();
         ctx.closeChat();
         model.stickerPacks = null;
@@ -126,6 +147,9 @@ export function createStateController(ctx) {
         if (message.from === previousAccount) model.queued.delete(id);
       }
       model.account = "";
+      draftsLoadedFor = "";
+      model.suggestions?.clear?.();
+      ctx.renderSuggestions?.();
       ctx.closeChat();
       model.stickerPacks = null;
     }
@@ -152,6 +176,10 @@ export function createStateController(ctx) {
     // Older stub versions keep the event ring in state.json.
     if (Array.isArray(state.events)) {
       consumeEvents({ bootId: boot, events: state.events });
+    }
+    if (loggedIn && model.connected && draftsLoadedFor !== account) {
+      draftsLoadedFor = account;
+      ctx.refreshDaemonDrafts?.();
     }
     const clearCached = changedBoot || (becameReady && resyncAfterHydration);
     if (loggedIn || loggedOut || accountSwitch) resyncAfterHydration = false;
@@ -181,15 +209,35 @@ export function createStateController(ctx) {
   }
   function consumeEvents(payload) {
     if (!payload || typeof payload !== "object") return;
-    const boot = String(payload.bootId || ""), changed = changeBoot(boot);
+    const boot = String(payload.bootId || "");
+    const incomingStream = typeof payload.streamId === "string"
+      ? payload.streamId
+      : "";
+    const streamChanged = Boolean(
+      incomingStream && model.streamId && incomingStream !== model.streamId,
+    );
+    const sameStreamRestart = isSameStream(incomingStream) && boot &&
+      boot !== model.boot;
+    if (streamChanged) {
+      model.boot = "";
+      model.seq = 0;
+      model.eventsSeen = false;
+    }
+    const changed = sameStreamRestart
+      ? ((model.boot = boot), false)
+      : (changeBoot(boot) || streamChanged);
+    if (incomingStream) {
+      model.streamId = incomingStream;
+      model.nextStreamId = incomingStream;
+    }
     const events = Array.isArray(payload.events)
       ? payload.events.filter((event) => Number.isFinite(event?.seq)).sort((
         a,
         b,
       ) => a.seq - b.seq)
       : [];
-    const gap = model.eventsSeen && model.seq > 0 && events.length > 0 &&
-      events[0].seq > model.seq + 1;
+    const gap = (model.eventsSeen && model.seq > 0 && events.length > 0 &&
+      events[0].seq > model.seq + 1) || payload.truncated === true;
     if (changed || gap) {
       if (model.hydrated) {
         resyncAfterHydration = true;
@@ -200,7 +248,7 @@ export function createStateController(ctx) {
         }
       }
     }
-    for (const event of events) consumeEvent(event, boot);
+    for (const event of events) consumeEvent(event, boot, incomingStream);
     // An incremental frame carries the ring's last seq. A first page gets
     // no events, only this watermark; a page ahead of the file keeps its own.
     const last = Number(payload.seq);
@@ -224,14 +272,28 @@ export function createStateController(ctx) {
     const remaining = reconcileRows(pending, rows, model.account);
     if (remaining !== pending) ctx.writePending(chat, remaining);
   }
-  function consumeEvent(event, boot) {
+  function consumeEvent(event, boot, streamId = "") {
+    const streamChanged = Boolean(
+      streamId && model.streamId && streamId !== model.streamId,
+    );
+    if (streamChanged) {
+      model.boot = "";
+      model.seq = 0;
+      model.eventsSeen = false;
+    } else if (isSameStream(streamId) && boot && boot !== model.boot) {
+      model.boot = boot;
+    }
+    if (streamId) {
+      model.streamId = streamId;
+      model.nextStreamId = streamId;
+    }
     const result = acceptEvent(
       { boot: model.boot, seq: model.seq, eventsSeen: model.eventsSeen },
       event,
       boot,
     );
     Object.assign(model, result.watermark);
-    if (result.changed) {
+    if (result.changed || streamChanged) {
       if (model.hydrated) {
         resyncAfterHydration = true;
       } else {
@@ -242,6 +304,10 @@ export function createStateController(ctx) {
       }
     }
     if (!result.accepted) return;
+    if (event.kind === "draft") {
+      ctx.applyDraftEvent?.(event);
+      return;
+    }
     const chat = String(event.chat || "");
     if (event.kind === "message") ctx.messageSound(chat, event.message);
     if (
@@ -302,7 +368,7 @@ export function createStateController(ctx) {
   function onFrame(frame) {
     if (frame.web === "state") applyState(frame.state);
     else if (frame.web === "events") consumeEvents(frame.events);
-    else if (frame.event) consumeEvent(frame.event, frame.boot);
+    else if (frame.event) consumeEvent(frame.event, frame.boot, frame.streamId);
     else if (frame.chat) {
       applyChatPatch(frame.chat, frame.chatsRevision, frame.boot);
     }

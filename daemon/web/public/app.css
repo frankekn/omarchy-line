@@ -1210,6 +1210,71 @@ button.mention:hover {
   font-size: calc(11rem / 14);
   overflow-wrap: anywhere;
 }
+.draft-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 9px;
+}
+.draft-suggestion {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.draft-suggestion-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(11rem / 14);
+}
+.draft-suggestion-badge {
+  color: var(--accent);
+  font-weight: 600;
+}
+.draft-suggestion-note {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.draft-suggestion-text {
+  font-size: var(--message-font-size);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.draft-suggestion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.draft-suggestion-actions button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel2);
+  color: var(--text);
+  font-size: calc(12rem / 14);
+  cursor: pointer;
+}
+.draft-suggestion-actions button:hover {
+  background: var(--hover);
+}
+.draft-suggestion-actions button.draft-suggestion-send {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.draft-suggestion-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .upload-status {
   color: var(--accent);
   font-size: calc(11rem / 14);

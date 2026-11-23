@@ -1,7 +1,64 @@
-// Draft, reply and mention state for the composer. Uses the injected draft
-// store and view actions.
+// Draft, reply, mention, and collaborative suggestion state for the composer.
+// Uses the injected draft store and view actions.
+const DRAFT_SYNC_DELAY_MS = 400;
+
 export function createComposerController(ctx) {
   const model = ctx.model;
+  const syncTimers = new Map();
+  const lastSynced = new Map();
+  const pendingSigs = new Map();
+  const syncAttempts = new Map();
+  let syncSeq = 0;
+  let draftsGeneration = 0;
+
+  function syncDraftToDaemon(chat, text, replyTo) {
+    if (
+      !chat || typeof ctx.command !== "function" || !model.connected ||
+      model.hydrated
+    ) return;
+    const account = model.account;
+    const sig = `${account}\0${text}\0${replyTo}`;
+    if (lastSynced.get(chat) === sig || pendingSigs.get(chat) === sig) return;
+    pendingSigs.set(chat, sig);
+    const attemptId = ++syncSeq;
+    syncAttempts.set(chat, attemptId);
+    const pendingTimer = syncTimers.get(chat);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      syncTimers.delete(chat);
+    }
+    if (!text && !replyTo) {
+      ctx.command("draftClear", { chat }).then(() => {
+        if (syncAttempts.get(chat) !== attemptId) return;
+        pendingSigs.delete(chat);
+        if (model.account === account) lastSynced.set(chat, sig);
+      }).catch(() => {
+        if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
+      });
+      return;
+    }
+    const timer = setTimeout(() => {
+      syncTimers.delete(chat);
+      if (model.account !== account || !model.connected) {
+        if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
+        return;
+      }
+      ctx.command("draftSet", {
+        chat,
+        text,
+        ...(replyTo ? { replyTo } : {}),
+        source: "human",
+      }).then(() => {
+        if (syncAttempts.get(chat) !== attemptId) return;
+        pendingSigs.delete(chat);
+        if (model.account === account) lastSynced.set(chat, sig);
+      }).catch(() => {
+        if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
+      });
+    }, DRAFT_SYNC_DELAY_MS);
+    syncTimers.set(chat, timer);
+  }
+
   function saveComposer() {
     const { text, cursor } = ctx.readComposer();
     const existing = ctx.chatDraft(undefined, undefined, false);
@@ -13,6 +70,11 @@ export function createComposerController(ctx) {
     draft.mentions = model.mentions;
     draft.cursor = cursor;
     ctx.saveStorage();
+    syncDraftToDaemon(
+      model.active,
+      text,
+      model.reply?.id ? String(model.reply.id) : "",
+    );
   }
   function restoreComposer() {
     const draft = ctx.chatDraft(undefined, undefined, false),
@@ -127,6 +189,169 @@ export function createComposerController(ctx) {
     saveComposer();
     ctx.focusComposer();
   }
+  function removeSuggestionLocal(chat, draftId) {
+    if (!model.suggestions || !chat || !draftId) return;
+    const list = model.suggestions.get(chat);
+    if (!list) return;
+    const next = list.filter((item) => item.id !== draftId);
+    if (next.length > 0) model.suggestions.set(chat, next);
+    else model.suggestions.delete(chat);
+    ctx.renderSuggestions?.();
+  }
+
+  function upsertSuggestionLocal(item) {
+    if (!model.suggestions || !item?.chat || !item?.id) return;
+    const list = model.suggestions.get(item.chat) ?? [];
+    const next = list.filter((existing) => existing.id !== item.id);
+    next.push(item);
+    model.suggestions.set(item.chat, next);
+    ctx.renderSuggestions?.();
+  }
+
+  function adoptRemoteSync(chat, sig) {
+    const pendingTimer = syncTimers.get(chat);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      syncTimers.delete(chat);
+    }
+    pendingSigs.delete(chat);
+    syncAttempts.set(chat, ++syncSeq);
+    lastSynced.set(chat, sig);
+  }
+
+  function hydrateRemoteDraft(draft) {
+    if (!model.account || !draft?.chat) return;
+    const existing = ctx.chatDraft(model.account, draft.chat, false);
+    if (existing && (existing.text || existing.reply)) return;
+    const target = ctx.chatDraft(model.account, draft.chat, true);
+    if (!target) return;
+    const text = String(draft.text || "");
+    const replyTo = draft.replyTo ? String(draft.replyTo) : "";
+    target.text = text;
+    target.reply = replyTo ? { id: replyTo, fromName: "", text: "" } : null;
+    adoptRemoteSync(draft.chat, `${model.account}\0${text}\0${replyTo}`);
+    ctx.saveStorage();
+    if (draft.chat === model.active && !ctx.readComposer().text) {
+      restoreComposer();
+    }
+  }
+
+  function applyDaemonDrafts(data) {
+    if (!model.suggestions) model.suggestions = new Map();
+    model.suggestions.clear();
+    const suggestions = Array.isArray(data?.suggestions)
+      ? data.suggestions
+      : [];
+    for (const item of suggestions) {
+      if (!item?.chat || !item?.id) continue;
+      const list = model.suggestions.get(item.chat) ?? [];
+      list.push(item);
+      model.suggestions.set(item.chat, list);
+    }
+    const drafts = Array.isArray(data?.drafts) ? data.drafts : [];
+    for (const draft of drafts) hydrateRemoteDraft(draft);
+    ctx.renderSuggestions?.();
+  }
+
+  function applyDraftEvent(event) {
+    if (!event) return;
+    if (event.draftAction === "suggest" && event.suggestion) {
+      upsertSuggestionLocal(event.suggestion);
+    } else if (
+      (event.draftAction === "dismiss" || event.draftAction === "approve") &&
+      event.draftId
+    ) {
+      removeSuggestionLocal(event.chat, event.draftId);
+    } else if (event.draftAction === "set" && event.draft) {
+      hydrateRemoteDraft(event.draft);
+    } else if (
+      event.draftAction === "clear" && event.chat &&
+      event.chat !== model.active && model.account
+    ) {
+      const existing = ctx.chatDraft(model.account, event.chat, false);
+      if (existing) {
+        existing.text = "";
+        existing.reply = null;
+        adoptRemoteSync(event.chat, `${model.account}\0\0`);
+        ctx.saveStorage();
+      }
+    }
+  }
+
+  function refreshDaemonDrafts() {
+    if (
+      !model.connected || !model.account || typeof ctx.command !== "function"
+    ) return Promise.resolve();
+    const account = model.account;
+    const gen = ++draftsGeneration;
+    return ctx.command("draftsList", {}).then((data) => {
+      if (gen !== draftsGeneration || model.account !== account) return;
+      if (data) applyDaemonDrafts(data);
+    }).catch(() => {});
+  }
+
+  function useSuggestion(item) {
+    if (!item || !item.chat || item.chat !== model.active) return;
+    const text = String(item.text || "");
+    ctx.writeComposer(text, text.length);
+    model.mentionText = text;
+    model.mentions = [];
+    if (item.replyTo) {
+      const targetId = String(item.replyTo);
+      const hit = Array.isArray(model.messages)
+        ? model.messages.find((m) => String(m.id || "") === targetId)
+        : null;
+      model.reply = {
+        id: targetId,
+        fromName: hit ? String(hit.fromName || "") : "",
+        text: hit ? String(hit.text || hit.altText || "") : "",
+      };
+      ctx.updateReply();
+    }
+    ctx.resizeComposer();
+    saveComposer();
+    ctx.focusComposer();
+    removeSuggestionLocal(item.chat, item.id);
+    ctx.command?.("draftDismiss", { chat: item.chat, draftId: item.id }).catch(
+      () => {},
+    );
+  }
+
+  async function approveSuggestion(item, button) {
+    if (!item?.chat || !item?.id) return;
+    if (!model.connected) {
+      ctx.toast?.(ctx.t("offlineAction"));
+      return;
+    }
+    const account = model.account;
+    if (button) button.disabled = true;
+    try {
+      await ctx.command("draftApprove", { chat: item.chat, draftId: item.id });
+      if (model.account !== account) return;
+      removeSuggestionLocal(item.chat, item.id);
+      ctx.toast?.(ctx.t("suggestionSent"));
+    } catch (error) {
+      if (model.account !== account) return;
+      if (button) button.disabled = false;
+      ctx.displayError?.(error);
+    }
+  }
+
+  async function dismissSuggestion(item, button) {
+    if (!item?.chat || !item?.id) return;
+    const account = model.account;
+    if (button) button.disabled = true;
+    try {
+      await ctx.command("draftDismiss", { chat: item.chat, draftId: item.id });
+      if (model.account !== account) return;
+      removeSuggestionLocal(item.chat, item.id);
+    } catch (error) {
+      if (model.account !== account) return;
+      if (button) button.disabled = false;
+      ctx.displayError?.(error);
+    }
+  }
+
   return {
     saveComposer,
     restoreComposer,
@@ -135,5 +360,10 @@ export function createComposerController(ctx) {
     updateMentionPicker,
     moveMention,
     chooseMention,
+    applyDraftEvent,
+    refreshDaemonDrafts,
+    useSuggestion,
+    approveSuggestion,
+    dismissSuggestion,
   };
 }

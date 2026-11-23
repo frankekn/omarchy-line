@@ -1,5 +1,8 @@
 import { assert, assertEquals } from "@std/assert";
-import { INCOMING_PREVIEW_QUEUE_MAX } from "./modules/push.ts";
+import {
+  createMediaArchiveQueue,
+  INCOMING_MEDIA_QUEUE_MAX,
+} from "./modules/media-archive.ts";
 import { loadBlock } from "./slice_test.ts";
 // summaryMessageIsCurrent moved out of the pushsummary block into its own
 // module; its assertions import it there directly.
@@ -341,159 +344,130 @@ Deno.test("a push publishes a provisional row for a newly encountered chat", asy
   assert(cursor > incoming && cursor < missing);
 });
 
-Deno.test("incoming image background prefetch respects restriction state and halts on restricted errors", async () => {
-  const source = await Deno.readTextFile(
+Deno.test("incoming media background archival respects restriction state and halts on restricted errors", async () => {
+  const pushSource = await Deno.readTextFile(
     new URL("./modules/push.ts", import.meta.url),
   );
-  const afterPush = source.indexOf("pushEvent({");
-  const start = source.indexOf("if (\n      message.previewable", afterPush);
-  const end = source.indexOf("  } catch (e) {", start);
-  assert(start > 0 && end > start);
-  const block = source.slice(start, end);
+  const afterPush = pushSource.indexOf("pushEvent({");
+  const enqueueCall = pushSource.indexOf(
+    "enqueueAutoDownloads(tm, message, raw, owner, generation);",
+    afterPush,
+  );
+  assert(
+    afterPush > 0 && enqueueCall > afterPush,
+    "onIncomingMessage must schedule auto-downloads after pushEvent",
+  );
 
   let halted: unknown = null;
   let restriction: { code: string; since: number } | null = null;
   let calls = 0;
   let releaseFirst!: () => void;
   const firstPending = new Promise<void>((r) => releaseFirst = r);
-  const runScheduled: Array<Promise<void>> = [];
+  const scheduled: Promise<void>[] = [];
 
-  // Serialized 1-at-a-time limiter to queue a second image behind an in-flight first.
   let active = 0;
   const waiting: Array<() => void> = [];
-  const incomingPreviewLimit = async (fn: () => Promise<void>) => {
-    if (active >= 1) await new Promise<void>((r) => waiting.push(r));
-    else active++;
-    try {
-      const p = fn();
-      runScheduled.push(p);
-      await p;
-    } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else active--;
-    }
+  const serialLimit = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = (async () => {
+      if (active >= 1) await new Promise<void>((r) => waiting.push(r));
+      else active++;
+      try {
+        return await fn();
+      } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else active--;
+      }
+    })();
+    scheduled.push(run.then(() => {}));
+    return run;
   };
 
-  const runner = new Function(
-    "INCOMING_PREVIEW_QUEUE_MAX",
-    "restriction",
-    "setRestriction",
-    "incomingPreviewLimit",
-    "sessionIsCurrent",
-    "cacheMedia",
-    "classifyLoginError",
-    "haltForRestriction",
-    "owner",
-    "generation",
-    "tm",
-    `let incomingPreviewQueued = 0;
-    return async function runOnce(getRestriction, message) {
-      return await (async () => {
-        ${
-      block.replaceAll(/\brestriction\b/g, "getRestriction()").replace(
-        "void incomingPreviewLimit",
-        "return incomingPreviewLimit",
-      )
-    }
-      })();
-    };`,
-  );
-
-  const defaultMsg = {
-    id: "m1",
-    previewable: true,
-    mediaState: "ok",
-    mediaPath: undefined,
-    contentType: "IMAGE",
-  };
-  const invoke = runner(
-    INCOMING_PREVIEW_QUEUE_MAX,
-    restriction,
-    () => {},
-    incomingPreviewLimit,
-    () => true,
-    async (_tm: unknown, id: string) => {
+  const queue = createMediaArchiveQueue<object, object>({
+    maxQueued: INCOMING_MEDIA_QUEUE_MAX,
+    limit: serialLimit,
+    isRestricted: () => restriction !== null,
+    isSessionCurrent: () => true,
+    fetchMedia: async (_tm, id) => {
       calls++;
       if (id === "m1") await firstPending;
       return { error: new Error("EXCESSIVE_ACCESS") };
     },
-    (e: unknown) =>
+    classifyError: (e) =>
       String((e as Error)?.message).includes("EXCESSIVE_ACCESS")
         ? "restricted"
         : "unknown",
-    (e: unknown) => {
+    onRestricted: (e) => {
       halted = e;
       restriction = { code: "EXCESSIVE_ACCESS", since: Date.now() };
     },
-    {},
-    1,
-    {},
-  );
+  });
 
-  // Schedule first image prefetch, and a second image behind it before restriction trips.
-  const firstRun = invoke(() => restriction, defaultMsg);
-  const secondRun = invoke(() => restriction, defaultMsg);
+  const owner = {};
+  assertEquals(queue.enqueue({}, "m1", true, owner, 1), true);
+  assertEquals(queue.enqueue({}, "m2", true, owner, 1), true);
+  // Duplicate key while queued is deduplicated.
+  assertEquals(queue.enqueue({}, "m2", true, owner, 1), false);
   releaseFirst();
-  await Promise.all([firstRun, secondRun, ...runScheduled]);
+  await Promise.all(scheduled);
 
   assertEquals(calls, 1, "second queued prefetch must stop once restricted");
   assertEquals((halted as Error)?.message, "EXCESSIVE_ACCESS");
+  assertEquals(queue.enqueue({}, "m3", true, owner, 1), false);
 
-  // Bursting beyond INCOMING_PREVIEW_QUEUE_MAX drops excess prefetches and resumes once drained.
+  // Bursting beyond INCOMING_MEDIA_QUEUE_MAX drops excess prefetches and resumes once drained.
   let burstActive = 0;
   const burstWaiters: Array<() => void> = [];
-  const burstLimit = async (fn: () => Promise<void>) => {
-    if (burstActive >= 2) {
-      await new Promise<void>((r) => burstWaiters.push(r));
-    } else burstActive++;
-    try {
-      await fn();
-    } finally {
-      const next = burstWaiters.shift();
-      if (next) next();
-      else burstActive--;
-    }
-  };
+  const burstLimit = <T>(fn: () => Promise<T>): Promise<T> =>
+    (async () => {
+      if (burstActive >= 2) {
+        await new Promise<void>((r) => burstWaiters.push(r));
+      } else burstActive++;
+      try {
+        return await fn();
+      } finally {
+        const next = burstWaiters.shift();
+        if (next) next();
+        else burstActive--;
+      }
+    })();
   const seenIds: string[] = [];
   const gates: Array<() => void> = [];
-  const invokeBurst = runner(
-    INCOMING_PREVIEW_QUEUE_MAX,
-    null,
-    () => {},
-    burstLimit,
-    () => true,
-    (_tm: unknown, id: string) => {
+  const burstQueue = createMediaArchiveQueue<object, object>({
+    maxQueued: INCOMING_MEDIA_QUEUE_MAX,
+    limit: burstLimit,
+    isRestricted: () => false,
+    isSessionCurrent: () => true,
+    fetchMedia: (_tm, id) => {
       seenIds.push(id);
-      return new Promise<{ ok: true }>((resolve) =>
-        gates.push(() => resolve({ ok: true }))
+      return new Promise<{ path: string }>((resolve) =>
+        gates.push(() => resolve({ path: `/media/${id}` }))
       );
     },
-    () => "unknown",
-    () => {},
-    {},
-    1,
-    {},
-  );
-  const firstBurst = Array.from(
-    { length: INCOMING_PREVIEW_QUEUE_MAX + 4 },
-    (_, i) => invokeBurst(() => null, { ...defaultMsg, id: `burst-${i}` }),
+    classifyError: () => "unknown",
+    onRestricted: () => {},
+  });
+
+  const accepted: boolean[] = [];
+  for (let i = 0; i < INCOMING_MEDIA_QUEUE_MAX + 4; i++) {
+    accepted.push(burstQueue.enqueue({}, `burst-${i}`, false, owner, 1));
+  }
+  assertEquals(
+    accepted.filter(Boolean).length,
+    INCOMING_MEDIA_QUEUE_MAX,
   );
   assertEquals(gates.length, 2);
   while (gates.length || burstActive > 0) {
     while (gates.length) gates.shift()!();
     await Promise.resolve();
   }
-  await Promise.all(firstBurst);
-  assertEquals(seenIds.length, INCOMING_PREVIEW_QUEUE_MAX);
+  assertEquals(seenIds.length, INCOMING_MEDIA_QUEUE_MAX);
+  assertEquals(burstQueue.pendingCount(), 0);
 
-  const afterDrain = invokeBurst(() => null, {
-    ...defaultMsg,
-    id: "after-drain",
-  });
+  assertEquals(burstQueue.enqueue({}, "after-drain", false, owner, 1), true);
   await Promise.resolve();
   assertEquals(gates.length, 1);
   gates.shift()!();
-  await afterDrain;
+  await Promise.resolve();
   assertEquals(seenIds.includes("after-drain"), true);
 });

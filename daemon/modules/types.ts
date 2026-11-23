@@ -115,6 +115,24 @@ interface PluginReadBy {
   all: boolean;
 }
 
+interface ChatDraft {
+  chat: string;
+  text: string;
+  replyTo?: string;
+  updatedAt: number;
+  source: "human" | "agent";
+}
+
+interface DraftSuggestion {
+  id: string;
+  chat: string;
+  text: string;
+  replyTo?: string;
+  note?: string;
+  by?: string;
+  createdAt: number;
+}
+
 /**
  * One entry of the `events` ring in state.json. `chat` is on every kind so the
  * panel can drop the ones for a conversation it is not showing without looking
@@ -123,7 +141,14 @@ interface PluginReadBy {
 interface PluginEvent {
   seq: number;
   at: number;
-  kind: "message" | "read" | "reaction" | "unsend" | "edit" | "history";
+  kind:
+    | "message"
+    | "read"
+    | "reaction"
+    | "unsend"
+    | "edit"
+    | "history"
+    | "draft";
   chat: string;
   /** kind=message|edit: exactly what `history` would have returned for it. */
   message?: PluginMessage;
@@ -140,6 +165,11 @@ interface PluginEvent {
   messageId?: string;
   /** kind=reaction: the full new list, not the delta. */
   reactions?: PluginReaction[];
+  /** kind=draft. */
+  draftAction?: "set" | "clear" | "suggest" | "dismiss" | "approve";
+  draftId?: string;
+  draft?: ChatDraft;
+  suggestion?: DraftSuggestion;
 }
 
 /** One row of the `members` reply. */
@@ -156,11 +186,15 @@ interface MessageCursor {
   deliveredTime: bigint;
   unsent?: boolean;
   expiresAt?: number;
+  /** `download`/`preview` check local image originals vs thumbnails by type. */
+  contentType?: string;
   /** `unsend` has to refuse other people's messages without a round trip. */
   from?: string;
 }
 
 export type {
+  ChatDraft,
+  DraftSuggestion,
   Json,
   MediaState,
   MessageCursor,

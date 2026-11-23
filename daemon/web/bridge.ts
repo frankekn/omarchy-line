@@ -34,6 +34,7 @@ const STATE_DELTA_PROTOCOL = "enil-state-delta-v1";
  * never selects it; it only reads it.
  */
 const EVENTS_CURSOR_PREFIX = "enil-events-v1.";
+const EVENTS_V2_PREFIX = "enil-events-v2.";
 /**
  * A write that changes only diagnostics still goes out once this much newer
  * than the last one sent, so the page's 180 s `updatedAt` check (the offline
@@ -57,6 +58,13 @@ const CLOSE_INBOUND_OVERLOAD = 4004;
  */
 const ALLOWED_CMDS = new Set([
   "download",
+  "draftApprove",
+  "draftClear",
+  "draftDismiss",
+  "draftSet",
+  "draftSuggest",
+  "draftsList",
+  "events",
   "hide",
   "history",
   "login",
@@ -65,6 +73,7 @@ const ALLOWED_CMDS = new Set([
   "members",
   "preview",
   "react",
+  "recalled",
   "reply",
   "search",
   "send",
@@ -200,6 +209,7 @@ function stateDelta(
  */
 export class StateFeed {
   readonly #path: string;
+  readonly #readMemory: (() => { text: string; state: unknown } | null) | null;
   readonly #subscribers = new Map<Send, Subscriber>();
   readonly #generation = crypto.randomUUID();
   readonly #encoder = new TextEncoder();
@@ -210,14 +220,18 @@ export class StateFeed {
   #polling: Promise<void> | null = null;
   #noticePending = false;
   #noticeScheduled = false;
-  readonly #timer: ReturnType<typeof setInterval>;
+  readonly #timer: ReturnType<typeof setInterval> | null;
 
-  constructor(path: string) {
+  constructor(
+    path: string,
+    readMemory?: () => { text: string; state: unknown } | null,
+  ) {
     this.#path = path;
+    this.#readMemory = readMemory ?? null;
     const feeds = stateFeeds.get(path) ?? new Set<StateFeed>();
     feeds.add(this);
     stateFeeds.set(path, feeds);
-    this.#timer = setInterval(() => {
+    this.#timer = this.#readMemory ? null : setInterval(() => {
       if (this.#subscribers.size === 0) return;
       void this.#poll();
     }, STATE_POLL_MS);
@@ -248,7 +262,7 @@ export class StateFeed {
   }
 
   close(): void {
-    clearInterval(this.#timer);
+    if (this.#timer !== null) clearInterval(this.#timer);
     this.#subscribers.clear();
     const feeds = stateFeeds.get(this.#path);
     feeds?.delete(this);
@@ -297,23 +311,32 @@ export class StateFeed {
   }
 
   async #read(): Promise<void> {
-    const info = await Deno.stat(this.#path).catch(() => null);
-    if (!info) {
-      this.#fileKey = "";
-      return;
-    }
-    const key = `${info.dev}:${info.ino}:${info.size}:${info.mtime?.getTime()}`;
-    if (key === this.#fileKey && this.#text) {
-      this.#sendInitial();
-      return;
-    }
-    const text = await Deno.readTextFile(this.#path).catch(() => "");
-    let state: unknown;
-    try {
-      state = JSON.parse(text);
-    } catch {
-      this.#fileKey = "";
-      return; // gone or mid-write: the next poll sees it
+    let key = "";
+    let text = "";
+    let state: unknown = null;
+    const mem = this.#readMemory?.() ?? null;
+    if (mem) {
+      key = "mem";
+      text = mem.text;
+      state = mem.state;
+    } else {
+      const info = await Deno.stat(this.#path).catch(() => null);
+      if (!info) {
+        this.#fileKey = "";
+        return;
+      }
+      key = `${info.dev}:${info.ino}:${info.size}:${info.mtime?.getTime()}`;
+      if (key === this.#fileKey && this.#text) {
+        this.#sendInitial();
+        return;
+      }
+      text = await Deno.readTextFile(this.#path).catch(() => "");
+      try {
+        state = JSON.parse(text);
+      } catch {
+        this.#fileKey = "";
+        return; // gone or mid-write: the next poll sees it
+      }
     }
     this.#fileKey = key;
     // A diagnostics-only write keeps the last sent text as the base: the
@@ -351,19 +374,42 @@ export class StateFeed {
 }
 
 /** Where a page's event ring stands: `tail` has seen no event yet. */
-export type EventsCursor = "tail" | { boot: string; seq: number };
+export type EventsCursor = "tail" | {
+  boot: string;
+  seq: number;
+  streamId?: string;
+};
 
 /** The cursor from offered subprotocols; null keeps the legacy full ring. */
 export function eventsCursor(header: string | null): EventsCursor | null {
+  let v1: EventsCursor | null = null;
+  let v2: { streamId: string; seq: number } | null = null;
   for (const offered of (header ?? "").split(",")) {
     const protocol = offered.trim();
-    if (!protocol.startsWith(EVENTS_CURSOR_PREFIX)) continue;
-    const value = protocol.slice(EVENTS_CURSOR_PREFIX.length);
-    if (value === "tail") return "tail";
-    const match = /^([A-Za-z0-9_-]{1,128})\.(0|[1-9]\d{0,14})$/.exec(value);
-    if (match) return { boot: match[1], seq: Number(match[2]) };
+    if (protocol.startsWith(EVENTS_CURSOR_PREFIX)) {
+      const value = protocol.slice(EVENTS_CURSOR_PREFIX.length);
+      if (value === "tail") {
+        v1 = "tail";
+        continue;
+      }
+      const match = /^([A-Za-z0-9_-]{1,128})\.(0|[1-9]\d{0,14})$/.exec(value);
+      if (match) v1 = { boot: match[1], seq: Number(match[2]) };
+      continue;
+    }
+    if (protocol.startsWith(EVENTS_V2_PREFIX)) {
+      const value = protocol.slice(EVENTS_V2_PREFIX.length);
+      const match = /^([A-Za-z0-9_-]{1,128})\.(0|[1-9]\d{0,14})$/.exec(value);
+      if (match) v2 = { streamId: match[1], seq: Number(match[2]) };
+    }
   }
-  return null;
+  if (v2) {
+    return {
+      boot: v1 && v1 !== "tail" ? v1.boot : "",
+      seq: v2.seq,
+      streamId: v2.streamId,
+    };
+  }
+  return v1;
 }
 
 /**
@@ -408,6 +454,17 @@ export function eventsFrame(
   });
 }
 
+export interface LocalBridgeBus {
+  dispatch(
+    req: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>>;
+  subscribe(send: (line: string) => void): () => void;
+  eventsFrame(cursor: EventsCursor | null): string | null;
+  streamId?(): string;
+  onConnect?(): () => void;
+}
+
 export interface BridgeDeps {
   sockPath: string;
   eventsPath: string;
@@ -418,6 +475,8 @@ export interface BridgeDeps {
   log?: (line: string) => void;
   /** Optional hook reporting the chat currently focused in the browser tab. */
   onFocus?: (chat: string, endpoint: string) => void;
+  /** Optional in-process daemon bus bypassing per-tab Unix sockets. */
+  localBus?: LocalBridgeBus;
 }
 
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */
@@ -436,6 +495,9 @@ export function bridge(
   });
   const encoder = new TextEncoder();
   let conn: Deno.UnixConn | null = null;
+  let localUnsub: (() => void) | null = null;
+  let localRelease: (() => void) | null = null;
+  const localAbort = new AbortController();
   let closed = false;
   const close = () => shut(1001, "server stopped");
   /** request id → uploaded file to remove once the daemon has answered. */
@@ -453,10 +515,19 @@ export function bridge(
   const shut = (code: number, reason: string) => {
     if (closed) return;
     closed = true;
+    localAbort.abort();
     deps.onFocus?.("", "");
     ready();
     deps.connections.delete(close);
     deps.feed.delete(send);
+    try {
+      localUnsub?.();
+    } catch { /* closed */ }
+    localUnsub = null;
+    try {
+      localRelease?.();
+    } catch { /* closed */ }
+    localRelease = null;
     try {
       conn?.close();
     } catch { /* already closed */ }
@@ -471,10 +542,13 @@ export function bridge(
   const refuse = (id: unknown, error: string) =>
     send(JSON.stringify({ id, ok: false, error }));
 
+  const LOCAL_BACKGROUND_CMDS = new Set(["image", "preview", "download"]);
+
   // Commands wait for the daemon connection, then go one at a time in arrival
   // order: a sendFile resolving its path must not let a later command pass it.
   let ready!: () => void;
   let inbound = new Promise<void>((resolve) => ready = resolve);
+  let localOrdinary: Promise<void> = Promise.resolve();
   let queued = 0;
   let queuedBytes = 0;
 
@@ -545,6 +619,32 @@ export function bridge(
       deps.log?.(`[web] ${tag} from ${peer}`);
     }
     pendingIds.add(req.id);
+    if (deps.localBus) {
+      const dispatchLocal = async (signal?: AbortSignal) => {
+        try {
+          const reply = await deps.localBus!.dispatch(req, signal);
+          const line = JSON.stringify(reply);
+          await releaseUpload(line);
+          if (!closed) send(line);
+        } catch {
+          const line = JSON.stringify({
+            id: req.id,
+            ok: false,
+            error: "指令處理失敗",
+          });
+          await releaseUpload(line);
+          if (!closed) send(line);
+        }
+      };
+      if (typeof req.cmd === "string" && LOCAL_BACKGROUND_CMDS.has(req.cmd)) {
+        void dispatchLocal(localAbort.signal);
+      } else {
+        localOrdinary = localOrdinary.then(() =>
+          dispatchLocal(localAbort.signal)
+        );
+      }
+      return;
+    }
     await toDaemon(JSON.stringify(req));
   };
 
@@ -571,6 +671,25 @@ export function bridge(
   };
 
   ws.onopen = async () => {
+    if (deps.localBus) {
+      if (closed) return;
+      localRelease = deps.localBus.onConnect?.() ?? null;
+      localUnsub = deps.localBus.subscribe(send);
+      if (deps.assetsVersion) {
+        send(JSON.stringify({ web: "version", version: deps.assetsVersion }));
+      }
+      const sid = deps.localBus.streamId?.();
+      if (sid) send(JSON.stringify({ web: "stream", streamId: sid }));
+      await deps.feed.add(send, delta);
+      if (closed) {
+        ready();
+        return;
+      }
+      const events = deps.localBus.eventsFrame(cursor);
+      if (events) send(events);
+      ready();
+      return;
+    }
     try {
       const connected = await Deno.connect({
         transport: "unix",

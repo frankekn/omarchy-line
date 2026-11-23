@@ -34,7 +34,12 @@
  * ./http.ts, ./notices.ts and ./push.ts; nothing from the daemon, so it runs alone.
  */
 import { originAllowed, usableKey, WebAuth } from "./auth.ts";
-import { bridge, StateFeed } from "./bridge.ts";
+import {
+  bridge,
+  type BridgeDeps,
+  type LocalBridgeBus,
+  StateFeed,
+} from "./bridge.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
@@ -100,6 +105,10 @@ export interface WebOptions {
   tlsRunner?: TailscaleRunner;
   /** Custom fetch for Web Push delivery tests. */
   pushFetch?: typeof fetch;
+  /** Optional in-process daemon bus bypassing per-tab Unix sockets. */
+  localBus?: LocalBridgeBus;
+  /** Optional in-memory state snapshot reader replacing disk polling. */
+  readStateMemory?: () => { text: string; state: unknown } | null;
 }
 
 export interface WebHandler {
@@ -433,11 +442,14 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     log,
     fetch: opts.pushFetch,
   });
-  const feed = new StateFeed(`${opts.stateDir}/state.json`);
+  const feed = new StateFeed(
+    `${opts.stateDir}/state.json`,
+    opts.readStateMemory,
+  );
   const connections = new Set<() => void>();
   const signinReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
   let signinPending = 0;
-  const bridgeDeps = {
+  const bridgeDeps: BridgeDeps = {
     sockPath: `${opts.stateDir}/sock`,
     eventsPath: `${opts.stateDir}/events.json`,
     feed,
@@ -445,12 +457,13 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     connections,
     assetsVersion,
     log,
+    ...(opts.localBus ? { localBus: opts.localBus } : {}),
   };
   interface ProfileRuntime {
     stateDir: string;
     feed: StateFeed;
     uploads: Uploads;
-    bridgeDeps: typeof bridgeDeps;
+    bridgeDeps: BridgeDeps;
   }
   const profileRuntimes = new Map<string, Promise<ProfileRuntime>>();
   const disposeProfileRuntime = (name: string) => {

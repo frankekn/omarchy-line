@@ -120,9 +120,11 @@ systemd：inactive 或 failed 的 unit 用 `start`，不用 `restart`。同一�
   Tailscale CLI（`web/tailscale.ts`）驗證選填的擁有者登入；macOS 的 CLI 位於
   `Tailscale.app` 裡。
 - `--allow-env` 列出 `modules/env.ts` 會讀的變數：`HOME`、`XDG_STATE_HOME`、
-  `ENIL_DEVICE`、`ENIL_LEGY`、`ENIL_INCREMENTAL`、`ENIL_CHAT_LIMIT`、`ENIL_PUSH_STALE_MS` 和
-  `ENIL_REQUEST_TIMEOUT_MS`、`ENIL_WEB_ADDR`、`ENIL_WEB_KEY` 和
-  `ENIL_WEB_TAILSCALE_LOGIN`。另外還有 `Q_DEBUG`
+  `ENIL_DEVICE`、`ENIL_LEGY`、`ENIL_INCREMENTAL`、`ENIL_CHAT_LIMIT`、`ENIL_PUSH_STALE_MS`、
+  `ENIL_REQUEST_TIMEOUT_MS`、`ENIL_MEDIA_MAX_AGE_DAYS`、`ENIL_MEDIA_MAX_MB`、
+  `ENIL_MEDIA_AUTO_DOWNLOAD`、`ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`、
+  `ENIL_READ_RECEIPT_MODE`、`ENIL_WEB_ADDR`、
+  `ENIL_WEB_KEY` 和 `ENIL_WEB_TAILSCALE_LOGIN`。另外還有 `Q_DEBUG`
   和 `NODE_DEBUG`：兩個 npm 相依套件
   透過 Node 的 `process.env` 讀它們，沒列出的名稱會直接丟錯誤，而少了 `Q_DEBUG`
   daemon 根本啟動不了。

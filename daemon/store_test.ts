@@ -544,3 +544,37 @@ Deno.test("kept plaintext does not make every update rewrite the file", async ()
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("a late full re-fetch never resurrects a recalled or UNSENT message", async () => {
+  await withStore(async (store, dir) => {
+    store.append(ME, CHAT, [
+      msg(1, "will recall"),
+      { ...msg(2, "already unsent"), contentMetadata: { UNSENT: "true" } },
+    ]);
+    store.tombstone(ME, CHAT, "1");
+    // Late full re-fetch arrives without _unsent or UNSENT metadata.
+    store.append(ME, CHAT, [msg(1, "resurrect?"), msg(2, "resurrect2?")]);
+    await store.flush();
+
+    const tail = await store.tail(ME, CHAT, 10);
+    assertEquals(tail?.length, 2);
+    const m1 = tail?.[0] as Record<string, unknown>;
+    const m2 = tail?.[1] as Record<string, unknown>;
+    assertEquals(
+      (m1.contentMetadata as Record<string, unknown>)?.UNSENT,
+      "true",
+    );
+    assertEquals(
+      (m2.contentMetadata as Record<string, unknown>)?.UNSENT,
+      "true",
+    );
+
+    const reopened = createMessageStore(`${dir}/messages`);
+    const tailAfterReopen = await reopened.tail(ME, CHAT, 10);
+    assertEquals(
+      (tailAfterReopen?.[0]?.contentMetadata as Record<string, unknown>)
+        ?.UNSENT,
+      "true",
+    );
+  });
+});

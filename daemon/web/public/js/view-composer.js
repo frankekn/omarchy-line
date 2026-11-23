@@ -47,6 +47,65 @@ export function createComposerView(ctx) {
     updateReply();
     resizeComposer();
   }
+  function renderSuggestions() {
+    const container = $("draft-suggestions");
+    if (!container) return;
+    const list = model.active && model.suggestions
+      ? (model.suggestions.get(model.active) || [])
+      : [];
+    if (!list.length) {
+      container.hidden = true;
+      container.replaceChildren();
+      return;
+    }
+    const nodes = list.map((item) => {
+      const card = document.createElement("div");
+      card.className = "draft-suggestion";
+      const head = document.createElement("div");
+      head.className = "draft-suggestion-head";
+      const badge = document.createElement("span");
+      badge.className = "draft-suggestion-badge";
+      badge.textContent = item.by
+        ? `${t("suggestedDrafts")} · ${item.by}`
+        : t("suggestedDrafts");
+      head.append(badge);
+      if (item.note) {
+        const note = document.createElement("span");
+        note.className = "draft-suggestion-note";
+        note.textContent = item.note;
+        head.append(note);
+      }
+      const body = document.createElement("div");
+      body.className = "draft-suggestion-text";
+      body.textContent = String(item.text || "");
+      const actions = document.createElement("div");
+      actions.className = "draft-suggestion-actions";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.textContent = t("useDraft");
+      editBtn.addEventListener("click", () => ctx.useSuggestion?.(item));
+      const sendBtn = document.createElement("button");
+      sendBtn.type = "button";
+      sendBtn.className = "draft-suggestion-send";
+      sendBtn.textContent = t("sendSuggestion");
+      sendBtn.addEventListener(
+        "click",
+        () => ctx.approveSuggestion?.(item, sendBtn),
+      );
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.textContent = t("dismissSuggestion");
+      dismissBtn.addEventListener(
+        "click",
+        () => ctx.dismissSuggestion?.(item, dismissBtn),
+      );
+      actions.append(editBtn, sendBtn, dismissBtn);
+      card.append(head, body, actions);
+      return card;
+    });
+    container.replaceChildren(...nodes);
+    container.hidden = false;
+  }
   const viewport = globalThis.visualViewport;
   function fitComposerViewport() {
     const app = $("app");
@@ -106,5 +165,6 @@ export function createComposerView(ctx) {
     updateReply,
     focusComposer,
     clearComposer,
+    renderSuggestions,
   };
 }

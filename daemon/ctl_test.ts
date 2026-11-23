@@ -1,5 +1,7 @@
 import { assertEquals, assertThrows } from "@std/assert";
 import {
+  assertCanDraft,
+  assertCanSend,
   assertWritable,
   listChatsLocal,
   policyFromEnv,
@@ -11,20 +13,69 @@ function fakeEnv(entries: Record<string, string>) {
   return { get: (k: string) => entries[k] };
 }
 
-Deno.test("policyFromEnv, resolveProfile, and assertWritable enforce lock and readonly guardrails", () => {
+Deno.test("policyFromEnv, resolveProfile, and guardrail assertions enforce lock, readonly, draft-only, and allowChats", () => {
   const open = policyFromEnv(fakeEnv({}));
-  assertEquals(open, { lockedProfile: null, readOnly: false });
+  assertEquals(open, {
+    lockedProfile: null,
+    readOnly: false,
+    draftOnly: false,
+    allowChats: null,
+    rateLimitPerMin: 0,
+  });
   assertEquals(resolveProfile(undefined, open, "stella"), "stella");
   assertEquals(resolveProfile("default", open, "stella"), "default");
 
   const locked = policyFromEnv(
     fakeEnv({ ENIL_LOCK_PROFILE: "stella", ENIL_READONLY: "1" }),
   );
-  assertEquals(locked, { lockedProfile: "stella", readOnly: true });
+  assertEquals(locked, {
+    lockedProfile: "stella",
+    readOnly: true,
+    draftOnly: false,
+    allowChats: null,
+    rateLimitPerMin: 0,
+  });
   assertEquals(resolveProfile(undefined, locked, "default"), "stella");
   assertEquals(resolveProfile("stella", locked, "default"), "stella");
   assertThrows(() => resolveProfile("default", locked), Error, "locked");
   assertThrows(() => assertWritable(locked, "send"), Error, "ENIL_READONLY");
+
+  const guarded = policyFromEnv(
+    fakeEnv({
+      ENIL_LOCK_PROFILE: "stella",
+      ENIL_AGENT_DRAFT_ONLY: "1",
+      ENIL_ALLOW_CHATS: "u1, c1, u1",
+      ENIL_AGENT_RATE_LIMIT: "10",
+    }),
+  );
+  assertEquals(guarded, {
+    lockedProfile: "stella",
+    readOnly: false,
+    draftOnly: true,
+    allowChats: ["u1", "c1"],
+    rateLimitPerMin: 10,
+  });
+  assertCanDraft(guarded, "suggest_draft", "u1");
+  assertThrows(
+    () => assertCanDraft(guarded, "suggest_draft", "u9"),
+    Error,
+    "ENIL_ALLOW_CHATS",
+  );
+  assertThrows(
+    () => assertCanSend(guarded, "send", "u1"),
+    Error,
+    "ENIL_AGENT_DRAFT_ONLY",
+  );
+  assertThrows(
+    () => policyFromEnv(fakeEnv({ ENIL_ALLOW_CHATS: "bad/mid" })),
+    Error,
+    "ENIL_ALLOW_CHATS",
+  );
+  assertThrows(
+    () => policyFromEnv(fakeEnv({ ENIL_AGENT_RATE_LIMIT: "-1" })),
+    Error,
+    "ENIL_AGENT_RATE_LIMIT",
+  );
 });
 
 Deno.test("listChatsLocal filters hidden, unread, query, and limit without socket access", async () => {
@@ -76,17 +127,37 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
     const calls: { sock: string; payload: Record<string, unknown> }[] = [];
     const handle = createMcpHandler({
       baseDir: base,
-      policy: { lockedProfile: "stella", readOnly: true },
+      policy: {
+        lockedProfile: "stella",
+        readOnly: true,
+        draftOnly: false,
+        allowChats: null,
+        rateLimitPerMin: 0,
+      },
       sendCommand: (sock, payload) => {
         calls.push({ sock, payload });
         return Promise.resolve({ ok: true, data: [] });
       },
     });
 
-    // Readonly + locked hides list_profiles, send_message, send_file
+    // Readonly + locked hides list_profiles, suggest_draft, send_message, send_file
     assertEquals(
-      mcpTools({ lockedProfile: "stella", readOnly: true }).map((t) => t.name),
-      ["list_chats", "read_history", "download_media"],
+      mcpTools({
+        lockedProfile: "stella",
+        readOnly: true,
+        draftOnly: false,
+        allowChats: null,
+        rateLimitPerMin: 0,
+      }).map((t) => t.name),
+      [
+        "list_chats",
+        "read_history",
+        "search_messages",
+        "get_events",
+        "list_drafts",
+        "get_recalled",
+        "download_media",
+      ],
     );
 
     const init = await handle({ jsonrpc: "2.0", id: 1, method: "initialize" });
@@ -134,7 +205,68 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
       count: 10,
     });
 
-    // Attempting to override profile or send_message in readonly returns isError
+    // search_messages works in readonly mode and forwards filters
+    await handle({
+      jsonrpc: "2.0",
+      id: 30,
+      method: "tools/call",
+      params: {
+        name: "search_messages",
+        arguments: { query: "invoice", contentType: "FILE", limit: 10 },
+      },
+    });
+    assertEquals(calls.length, 2);
+    assertEquals(calls[1].sock, `${dir}/sock`);
+    assertEquals(calls[1].payload, {
+      cmd: "search",
+      q: "invoice",
+      contentType: "FILE",
+      limit: 10,
+    });
+
+    // get_events, list_drafts, and get_recalled work in readonly mode
+    await handle({
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: {
+        name: "get_events",
+        arguments: { sinceSeq: 12, chat: "u1", kinds: ["message"], limit: 50 },
+      },
+    });
+    assertEquals(calls[2].payload, {
+      cmd: "events",
+      sinceSeq: 12,
+      chat: "u1",
+      kinds: ["message"],
+      limit: 50,
+    });
+
+    await handle({
+      jsonrpc: "2.0",
+      id: 32,
+      method: "tools/call",
+      params: { name: "list_drafts", arguments: { chat: "u1" } },
+    });
+    assertEquals(calls[3].payload, { cmd: "draftsList", chat: "u1" });
+
+    await handle({
+      jsonrpc: "2.0",
+      id: 33,
+      method: "tools/call",
+      params: {
+        name: "get_recalled",
+        arguments: { chat: "u1", messageId: "99", limit: 5 },
+      },
+    });
+    assertEquals(calls[4].payload, {
+      cmd: "recalled",
+      chat: "u1",
+      messageId: "99",
+      limit: 5,
+    });
+
+    // Attempting to override profile, suggest_draft, or send_message in readonly returns isError
     const blockedProfile = await handle({
       jsonrpc: "2.0",
       id: 4,
@@ -143,6 +275,20 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
     });
     assertEquals(
       (blockedProfile?.result as { isError?: boolean }).isError,
+      true,
+    );
+
+    const blockedSuggest = await handle({
+      jsonrpc: "2.0",
+      id: 40,
+      method: "tools/call",
+      params: {
+        name: "suggest_draft",
+        arguments: { chat: "u1", text: "draft" },
+      },
+    });
+    assertEquals(
+      (blockedSuggest?.result as { isError?: boolean }).isError,
       true,
     );
 
@@ -160,7 +306,13 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
     // Daemon { ok: false } replies must surface as MCP isError: true
     const errHandle = createMcpHandler({
       baseDir: base,
-      policy: { lockedProfile: null, readOnly: false },
+      policy: {
+        lockedProfile: null,
+        readOnly: false,
+        draftOnly: false,
+        allowChats: null,
+        rateLimitPerMin: 0,
+      },
       sendCommand: () => Promise.resolve({ ok: false, error: "尚未登入" }),
     });
     const failedCall = await errHandle({
@@ -176,4 +328,169 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
   } finally {
     await Deno.remove(base, { recursive: true });
   }
+});
+
+Deno.test("MCP handler enforces draftOnly, allowChats, and rateLimitPerMin guardrails", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-mcp-guard-" });
+  try {
+    const dir = `${base}/profiles/stella`;
+    await Deno.mkdir(dir, { recursive: true });
+    await Deno.writeTextFile(
+      `${dir}/state.json`,
+      JSON.stringify({ chats: [] }),
+    );
+
+    assertEquals(
+      mcpTools({
+        lockedProfile: "stella",
+        readOnly: false,
+        draftOnly: true,
+        allowChats: ["u1"],
+        rateLimitPerMin: 0,
+      }).map((t) => t.name),
+      [
+        "list_chats",
+        "read_history",
+        "search_messages",
+        "get_events",
+        "list_drafts",
+        "get_recalled",
+        "download_media",
+        "suggest_draft",
+      ],
+    );
+
+    const calls: Record<string, unknown>[] = [];
+    const draftOnlyHandle = createMcpHandler({
+      baseDir: base,
+      policy: {
+        lockedProfile: "stella",
+        readOnly: false,
+        draftOnly: true,
+        allowChats: ["u1"],
+        rateLimitPerMin: 0,
+      },
+      sendCommand: (_sock, payload) => {
+        calls.push(payload);
+        return Promise.resolve({ ok: true, data: {} });
+      },
+    });
+
+    const okDraft = await draftOnlyHandle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "suggest_draft",
+        arguments: { chat: "u1", text: "Reply text", note: "urgent" },
+      },
+    });
+    assertEquals(
+      (okDraft?.result as { isError?: boolean }).isError,
+      undefined,
+    );
+    assertEquals(calls[0], {
+      cmd: "draftSuggest",
+      chat: "u1",
+      text: "Reply text",
+      by: "agent",
+      note: "urgent",
+    });
+
+    const blockedChatDraft = await draftOnlyHandle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "suggest_draft",
+        arguments: { chat: "u2", text: "Not allowed" },
+      },
+    });
+    assertEquals(
+      (blockedChatDraft?.result as { isError?: boolean }).isError,
+      true,
+    );
+
+    const blockedSendInDraftMode = await draftOnlyHandle({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "send_message",
+        arguments: { chat: "u1", text: "direct" },
+      },
+    });
+    assertEquals(
+      (blockedSendInDraftMode?.result as { isError?: boolean }).isError,
+      true,
+    );
+
+    // Rate limit enforcement with controllable clock
+    let clock = 1_000_000;
+    const rateHandle = createMcpHandler({
+      baseDir: base,
+      policy: {
+        lockedProfile: "stella",
+        readOnly: false,
+        draftOnly: false,
+        allowChats: ["u1"],
+        rateLimitPerMin: 2,
+      },
+      now: () => clock,
+      sendCommand: () => Promise.resolve({ ok: true }),
+    });
+    const send = (id: number, chat = "u1") =>
+      rateHandle({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name: "send_message", arguments: { chat, text: "hi" } },
+      });
+    assertEquals(
+      ((await send(10))?.result as { isError?: boolean }).isError,
+      undefined,
+    );
+    assertEquals(
+      ((await send(11))?.result as { isError?: boolean }).isError,
+      undefined,
+    );
+    assertEquals(
+      ((await send(12))?.result as { isError?: boolean }).isError,
+      true,
+    );
+    clock += 60_000;
+    assertEquals(
+      ((await send(13))?.result as { isError?: boolean }).isError,
+      undefined,
+    );
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("policyFromEnv parses explicit booleans and fails closed on typos", () => {
+  const enabled = policyFromEnv(fakeEnv({
+    ENIL_READONLY: "yes",
+    ENIL_AGENT_DRAFT_ONLY: "true",
+  }));
+  assertEquals(enabled.readOnly, true);
+  assertEquals(enabled.draftOnly, true);
+
+  const disabled = policyFromEnv(fakeEnv({
+    ENIL_READONLY: "0",
+    ENIL_AGENT_DRAFT_ONLY: "no",
+  }));
+  assertEquals(disabled.readOnly, false);
+  assertEquals(disabled.draftOnly, false);
+
+  assertThrows(
+    () => policyFromEnv(fakeEnv({ ENIL_READONLY: "ture" })),
+    Error,
+    "ENIL_READONLY",
+  );
+  assertThrows(
+    () => policyFromEnv(fakeEnv({ ENIL_AGENT_DRAFT_ONLY: "ye" })),
+    Error,
+    "ENIL_AGENT_DRAFT_ONLY",
+  );
 });

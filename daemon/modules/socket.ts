@@ -15,11 +15,13 @@
 import { pooledMap } from "../pool.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
+  PANEL_COMMAND_BUSY_TEXT,
   PANEL_MESSAGE_COMMANDS,
   PANEL_SESSION_INDEPENDENT_COMMANDS,
   panelMustAdmitRequest,
   servePanelConnection,
 } from "../panelserver.ts";
+import type { EventsCursor, LocalBridgeBus } from "../web/bridge.ts";
 import {
   classifyLoginError,
   downloadErrorText,
@@ -44,13 +46,20 @@ import {
   DECRYPT_WIDTH,
   discardBoundClipboardStage,
   discardClipboardStage,
+  draftStore,
+  eventLog,
   expireClipboardStage,
   imageCache,
+  MEDIA_AUTO_DOWNLOAD_MODE,
+  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   MEDIA_DIR,
+  messageIndex,
   messageStore,
   panelMediaLane,
   panelMediaRetirementSignal,
+  READ_RECEIPT_MODE,
   sendClipboardImageRequest,
+  shouldSendReadReceipt,
   STATE_DIR,
   timings,
   wlPaste,
@@ -70,7 +79,13 @@ import {
   rememberRaw,
   unsentBeforePublication,
 } from "./caches.ts";
-import { cachedPreviewPath, cacheMedia, toPluginMessage } from "./messages.ts";
+import {
+  cachedMediaPath,
+  cacheMedia,
+  hydrateLocalMediaState,
+  toPluginMessage,
+} from "./messages.ts";
+import { isE2eeRaw, planAutoDownloads } from "./media-archive.ts";
 import {
   bumpChatsRevision,
   chats,
@@ -91,7 +106,7 @@ import {
   setHidden,
   writeState,
 } from "./state.ts";
-import { loadReadRange } from "./push.ts";
+import { loadReadRange, mediaArchiveQueue } from "./push.ts";
 import {
   onFullRound,
   refreshChat,
@@ -145,12 +160,18 @@ async function runSearch(req: Json): Promise<Json> {
   const run = searchQueue.then(async () => {
     // Appends coalesce for 150 ms; a message that just arrived is findable.
     await messageStore.flush();
-    return await searchMessages({
-      root: `${STATE_DIR}/messages`,
-      myMid,
-      order: chats.map((c) => c.mid),
-      isHidden,
-    }, args);
+    try {
+      await messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`);
+      return messageIndex.search(myMid, args, isHidden);
+    } catch (e) {
+      console.error("[index] search fallback:", errorLine(e));
+      return await searchMessages({
+        root: `${STATE_DIR}/messages`,
+        myMid,
+        order: chats.map((c) => c.mid),
+        isHidden,
+      }, args);
+    }
   });
   searchQueue = run.catch(() => {});
   const result = await run;
@@ -168,6 +189,46 @@ async function runSearch(req: Json): Promise<Json> {
   };
 }
 // enil:search-end
+
+async function runRecalled(req: Json): Promise<Json> {
+  let chat: string | undefined;
+  if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
+    const mid = String(req.chat);
+    if (!isChatMid(mid)) return { ok: false, error: "不支援的聊天室" };
+    chat = mid;
+  }
+  let messageId: string | undefined;
+  if (
+    req.messageId !== undefined && req.messageId !== null &&
+    req.messageId !== ""
+  ) {
+    const id = String(req.messageId);
+    if (!/^\d{1,30}$/.test(id)) return { ok: false, error: "訊息 id 不對" };
+    messageId = id;
+  }
+  const rawLimit = req.limit ?? 30;
+  const limitNum = typeof rawLimit === "number" && Number.isFinite(rawLimit)
+    ? Math.trunc(rawLimit)
+    : 30;
+  const limit = Math.max(1, Math.min(100, limitNum));
+  const myMid = String(me.mid ?? "");
+  const run = searchQueue.then(async () => {
+    await messageStore.flush();
+    await messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`);
+    return messageIndex.listRecalled(myMid, { chat, messageId, limit });
+  });
+  searchQueue = run.catch(() => {});
+  const rows = await run;
+  return {
+    ok: true,
+    data: {
+      results: rows.map((row) => {
+        const name = nameCache.get(row.from);
+        return name ? { ...row, fromName: name } : row;
+      }),
+    },
+  };
+}
 // enil:histcount-begin
 /** What `count` means when the caller did not say. */
 const HISTORY_COUNT = 30;
@@ -338,7 +399,74 @@ export function setProfileManager(manager: ProfileManager | null): void {
   profileManager = manager;
 }
 
-async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
+interface PushFilter {
+  chat?: string;
+  kinds?: ReadonlySet<string>;
+  includeChats: boolean;
+}
+
+interface PushEntry {
+  send: (line: string) => void;
+  filter: PushFilter | null;
+}
+
+interface EventQuery {
+  sinceSeq: number;
+  limit: number;
+  chat?: string;
+  kinds?: string[];
+  includeChats: boolean;
+}
+
+function parseEventQuery(req: Json): EventQuery | { error: string } {
+  const rawSince = req.sinceSeq ?? 0;
+  const sinceSeq = typeof rawSince === "number"
+    ? rawSince
+    : typeof rawSince === "string" && /^\d{1,15}$/.test(rawSince)
+    ? Number(rawSince)
+    : NaN;
+  if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) {
+    return { error: "sinceSeq 不對" };
+  }
+  const rawLimit = req.limit ?? 200;
+  const limitNum = typeof rawLimit === "number" && Number.isFinite(rawLimit)
+    ? Math.trunc(rawLimit)
+    : 200;
+  const limit = Math.max(1, Math.min(1_000, limitNum));
+  let chat: string | undefined;
+  if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
+    const mid = String(req.chat);
+    if (!isChatMid(mid)) return { error: "不支援的聊天室" };
+    chat = mid;
+  }
+  let kinds: string[] | undefined;
+  if (req.kinds !== undefined && req.kinds !== null) {
+    if (!Array.isArray(req.kinds)) return { error: "kinds 不對" };
+    const list: string[] = [];
+    for (const item of req.kinds) {
+      if (typeof item !== "string" || !/^[a-z]{1,32}$/.test(item)) {
+        return { error: "kinds 不對" };
+      }
+      list.push(item);
+    }
+    if (list.length) kinds = list;
+  }
+  return {
+    sinceSeq,
+    limit,
+    chat,
+    kinds,
+    includeChats: req.includeChats === true,
+  };
+}
+
+const approvingDrafts = new Set<string>();
+
+async function handle(
+  req: Json,
+  signal?: AbortSignal,
+  setFilter?: (filter: PushFilter | null) => void,
+): Promise<Json> {
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const cmd = String(req.cmd ?? "");
   const requestId = panelRequestId(req);
@@ -480,6 +608,95 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     return { ok: true };
   }
 
+  if (cmd === "events" || cmd === "subscribe") {
+    const q = parseEventQuery(req);
+    if ("error" in q) return { ok: false, error: q.error };
+    if (cmd === "subscribe" && setFilter) {
+      setFilter({
+        chat: q.chat,
+        kinds: q.kinds ? new Set(q.kinds) : undefined,
+        includeChats: q.includeChats,
+      });
+    }
+    const page = eventLog.since(q.sinceSeq, {
+      limit: q.limit,
+      chat: q.chat,
+      kinds: q.kinds,
+    });
+    return { ok: true, data: { ...page, bootId: BOOT_ID } };
+  }
+
+  if (cmd === "draftsList") {
+    let chat: string | undefined;
+    if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
+      const mid = String(req.chat);
+      if (!isChatMid(mid)) return { ok: false, error: "不支援的聊天室" };
+      chat = mid;
+    }
+    return { ok: true, data: draftStore.list(chat) };
+  }
+
+  if (cmd === "draftSet") {
+    const chat = String(req.chat ?? "");
+    const replyTo = typeof req.replyTo === "string" ? req.replyTo : undefined;
+    const source = req.source === "agent" ? "agent" : "human";
+    const saved = draftStore.setDraft(chat, String(req.text ?? ""), {
+      replyTo,
+      source,
+    });
+    if (saved && "error" in saved) return { ok: false, error: saved.error };
+    await draftStore.save();
+    pushEvent({
+      kind: "draft",
+      chat,
+      draftAction: saved ? "set" : "clear",
+      ...(saved ? { draft: saved } : {}),
+    });
+    return { ok: true, data: { draft: saved } };
+  }
+
+  if (cmd === "draftClear") {
+    const chat = String(req.chat ?? "");
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    const cleared = draftStore.clearDraft(chat);
+    if (cleared) {
+      await draftStore.save();
+      pushEvent({ kind: "draft", chat, draftAction: "clear" });
+    }
+    return { ok: true, data: { cleared } };
+  }
+
+  if (cmd === "draftSuggest") {
+    const suggestion = draftStore.suggest({
+      chat: String(req.chat ?? ""),
+      text: String(req.text ?? ""),
+      replyTo: typeof req.replyTo === "string" ? req.replyTo : undefined,
+      note: typeof req.note === "string" ? req.note : undefined,
+      by: typeof req.by === "string" ? req.by : undefined,
+    });
+    if ("error" in suggestion) return { ok: false, error: suggestion.error };
+    await draftStore.save();
+    pushEvent({
+      kind: "draft",
+      chat: suggestion.chat,
+      draftAction: "suggest",
+      draftId: suggestion.id,
+      suggestion,
+    });
+    return { ok: true, data: { suggestion } };
+  }
+
+  if (cmd === "draftDismiss") {
+    const chat = String(req.chat ?? "");
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    const draftId = String(req.draftId ?? "");
+    const dismissed = draftStore.dismiss(chat, draftId);
+    if (!dismissed) return { ok: false, error: "找不到這個建議草稿" };
+    await draftStore.save();
+    pushEvent({ kind: "draft", chat, draftAction: "dismiss", draftId });
+    return { ok: true, data: { dismissed } };
+  }
+
   if (!client) return { ok: false, error: "尚未登入" };
   const owner = client;
   const generation = sessionGeneration;
@@ -502,6 +719,7 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
 
   // Local only: it reads the message store and never asks LINE.
   if (cmd === "search") return await runSearch(req);
+  if (cmd === "recalled") return await runRecalled(req);
 
   if (cmd === "history") {
     const chatMid = String(req.chat ?? "");
@@ -600,7 +818,10 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     // waiting for, and the unread count reaches the panel through state.json
     // either way. After the range, so a stale range cannot land on top of the
     // cursor markChatRead just moved forward.
-    if (req.markRead && out.length) {
+    if (
+      req.markRead && out.length &&
+      shouldSendReadReceipt(READ_RECEIPT_MODE, "history", req.force === true)
+    ) {
       const newest = out[out.length - 1];
       void (async () => {
         await readRangeLoad;
@@ -623,6 +844,11 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
   if (cmd === "markRead") {
     const args = markReadArgs(req);
     if ("error" in args) return { ok: false, error: args.error };
+    if (
+      !shouldSendReadReceipt(READ_RECEIPT_MODE, "markRead", req.force === true)
+    ) {
+      return { ok: true, data: { marked: false, suppressed: true } };
+    }
     const marked = await markChatRead(owner, generation, args.chat, args.upTo);
     if (marked === null) return { ok: false, error: "尚未登入" };
     return { ok: true, data: { marked } };
@@ -707,6 +933,56 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     ));
     if (sessionIsCurrent(owner, generation)) refreshChat(to);
     return { ok: true };
+  }
+
+  if (cmd === "draftApprove") {
+    const chat = String(req.chat ?? "");
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    const draftId = String(req.draftId ?? "");
+    const approvalKey = `${chat}\0${draftId}`;
+    if (approvingDrafts.has(approvalKey)) {
+      return { ok: false, error: "建議草稿正在送出中" };
+    }
+    const suggestion = draftStore.getSuggestion(chat, draftId);
+    if (!suggestion) return { ok: false, error: "找不到這個建議草稿" };
+    const finalText = typeof req.text === "string" && req.text.length > 0
+      ? req.text
+      : suggestion.text;
+    if (finalText.length > 10_000) return { ok: false, error: "訊息過長" };
+    const finalReplyTo = typeof req.replyTo === "string"
+      ? req.replyTo
+      : (suggestion.replyTo ?? "");
+    if (finalReplyTo && !/^\d{1,30}$/.test(finalReplyTo)) {
+      return { ok: false, error: "訊息 id 不對" };
+    }
+    const meta = buildMentionMeta(req.mentions, finalText);
+    approvingDrafts.add(approvalKey);
+    try {
+      await owner.base.talk.sendMessage(sendArgs(
+        chat,
+        finalText,
+        meta,
+        finalReplyTo,
+        requestId,
+      ));
+      draftStore.dismiss(chat, draftId);
+      await draftStore.save();
+    } finally {
+      approvingDrafts.delete(approvalKey);
+    }
+    pushEvent({ kind: "draft", chat, draftAction: "approve", draftId });
+    if (sessionIsCurrent(owner, generation)) refreshChat(chat);
+    return {
+      ok: true,
+      data: {
+        draftId,
+        sent: {
+          chat,
+          text: finalText,
+          ...(finalReplyTo ? { replyTo: finalReplyTo } : {}),
+        },
+      },
+    };
   }
 
   if (cmd === "stickers") {
@@ -877,30 +1153,36 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     if (cursor.chat !== String(req.chat ?? "")) {
       return { ok: false, error: "訊息不在這個聊天室" };
     }
-    // Both refusals are answered from what the message already said. Asking
-    // LINE first buys a round trip, a request timeout and an error text from
-    // three layers down that says nothing the user can act on.
-    const state = mediaStateFrom(
-      !!cursor.unsent || unsentBeforePublication.has(id),
-      cursor.expiresAt,
-      Date.now(),
-    );
-    if (state === "unsent") return { ok: false, error: UNSENT_ERROR };
-    if (state === "expired") return { ok: false, error: EXPIRED_ERROR };
-    const source = await mediaSource(id, cursor, c, generation);
-    if ("error" in source) return { ok: false, error: source.error };
-    const cached = await cacheMedia(source.tm, id, false, false, signal);
+    if (!!cursor.unsent || unsentBeforePublication.has(id)) {
+      return { ok: false, error: UNSENT_ERROR };
+    }
+    const localPath = (await cachedMediaPath(id, false)) ??
+      (cursor.contentType === "IMAGE" ? await cachedMediaPath(id, true) : null);
+    let cached: { path: string } | { error: Error };
+    if (localPath) {
+      cached = { path: localPath };
+    } else {
+      // Both refusals are answered from what the message already said. Asking
+      // LINE first buys a round trip, a request timeout and an error text from
+      // three layers down that says nothing the user can act on.
+      const state = mediaStateFrom(false, cursor.expiresAt, Date.now());
+      if (state === "expired") return { ok: false, error: EXPIRED_ERROR };
+      const source = await mediaSource(id, cursor, c, generation);
+      if ("error" in source) return { ok: false, error: source.error };
+      cached = await cacheMedia(source.tm, id, false, false, signal);
+    }
     if (!sessionIsCurrent(c, generation)) {
       return { ok: false, error: "尚未登入" };
     }
+    if (
+      "error" in cached && classifyLoginError(cached.error) === "restricted"
+    ) {
+      haltForRestriction(cached.error);
+    }
     const current = cursors.get(id) ?? cursor;
-    const currentState = mediaStateFrom(
-      !!current.unsent || unsentBeforePublication.has(id),
-      current.expiresAt,
-      Date.now(),
-    );
-    if (currentState === "unsent") return { ok: false, error: UNSENT_ERROR };
-    if (currentState === "expired") return { ok: false, error: EXPIRED_ERROR };
+    if (!!current.unsent || unsentBeforePublication.has(id)) {
+      return { ok: false, error: UNSENT_ERROR };
+    }
     return "path" in cached
       ? { ok: true, data: { path: cached.path } }
       : { ok: false, error: downloadErrorText(cached.error) };
@@ -916,43 +1198,61 @@ async function handle(req: Json, signal?: AbortSignal): Promise<Json> {
     if (cursor.chat !== String(req.chat ?? "")) {
       return { ok: false, error: "訊息不在這個聊天室" };
     }
-    const state = mediaStateFor(
-      id,
-      !!cursor.unsent || unsentBeforePublication.has(id),
-      cursor.expiresAt,
-      Date.now(),
-    );
-    if (state !== "ok") return { ok: false, error: "縮圖不可用" };
-    const source = await mediaSource(id, cursor, c, generation);
-    if ("error" in source) return { ok: false, error: source.error };
-    const wrapped = source.tm;
-    const raw = wrapped.raw;
-    // An E2EE video has no cheap preview: asking for one downloads the whole
-    // clip. The panel keeps its attachment placeholder for those.
-    if (!previewableMessage(raw)) {
+    if (!!cursor.unsent || unsentBeforePublication.has(id)) {
       return { ok: false, error: "縮圖不可用" };
     }
-    const cached = await cacheMedia(
-      wrapped,
-      id,
-      true,
-      req.invalidate === true,
-      signal,
-    );
+    const localPath = req.invalidate !== true
+      ? (await cachedMediaPath(id, true)) ??
+        (cursor.contentType === "IMAGE"
+          ? await cachedMediaPath(id, false)
+          : null)
+      : null;
+    let cached: { path: string } | { error: Error };
+    if (localPath) {
+      cached = { path: localPath };
+    } else {
+      const state = mediaStateFor(
+        id,
+        false,
+        cursor.expiresAt,
+        Date.now(),
+      );
+      if (state !== "ok") return { ok: false, error: "縮圖不可用" };
+      const source = await mediaSource(id, cursor, c, generation);
+      if ("error" in source) return { ok: false, error: source.error };
+      const wrapped = source.tm;
+      const raw = wrapped.raw;
+      // An E2EE video has no cheap preview: asking for one downloads the whole
+      // clip. The panel keeps its attachment placeholder for those.
+      if (!previewableMessage(raw)) {
+        return { ok: false, error: "縮圖不可用" };
+      }
+      cached = await cacheMedia(
+        wrapped,
+        id,
+        true,
+        req.invalidate === true,
+        signal,
+      );
+      if (!sessionIsCurrent(c, generation)) {
+        return { ok: false, error: "尚未登入" };
+      }
+      if (
+        "error" in cached && classifyLoginError(cached.error) === "restricted"
+      ) {
+        haltForRestriction(cached.error);
+      }
+      // The same 404 came back on every open of a chat whose thumbnail LINE
+      // had deleted; remembered, the next ask stops at the check above.
+      if ("error" in cached) rememberGoneMedia(id, cached.error);
+    }
     if (!sessionIsCurrent(c, generation)) {
       return { ok: false, error: "尚未登入" };
     }
-    // The same 404 came back on every open of a chat whose thumbnail LINE
-    // had deleted; remembered, the next ask stops at the check above.
-    if ("error" in cached) rememberGoneMedia(id, cached.error);
     const current = cursors.get(id) ?? cursor;
-    if (
-      mediaStateFrom(
-        !!current.unsent || unsentBeforePublication.has(id),
-        current.expiresAt,
-        Date.now(),
-      ) !== "ok"
-    ) return { ok: false, error: "縮圖不可用" };
+    if (!!current.unsent || unsentBeforePublication.has(id)) {
+      return { ok: false, error: "縮圖不可用" };
+    }
     return "path" in cached
       ? { ok: true, data: { path: cached.path } }
       : { ok: false, error: "縮圖下載失敗" };
@@ -1145,31 +1445,96 @@ function warmPagePreviews(
   owner: Client,
   generation: number,
 ): void {
-  const eligible: TalkMessage["raw"][] = [];
+  if (restriction || !sessionIsCurrent(owner, generation)) return;
+  const eligible: {
+    raw: TalkMessage["raw"];
+    id: string;
+    preview: boolean;
+    original: boolean;
+  }[] = [];
+  const now = Date.now();
   for (
     let i = raws.length - 1;
     i >= 0 && eligible.length < PREVIEW_WARM_MAX;
     i--
   ) {
     const raw = raws[i] as TalkMessage["raw"];
-    if (!previewableMessage(raw)) continue;
+    const id = String(raw?.id ?? "");
+    if (!id) continue;
     const meta = (raw.contentMetadata ?? {}) as Json;
-    if (
-      mediaStateFrom(unsentOf(meta), expiresAtOf(meta), Date.now()) !== "ok"
-    ) continue;
-    eligible.push(raw);
+    const mediaState = mediaStateFor(
+      id,
+      unsentOf(meta),
+      expiresAtOf(meta),
+      now,
+    );
+    if (mediaState !== "ok") continue;
+    const contentType = String(raw.contentType ?? "NONE");
+    const previewable = previewableMessage(raw);
+    const rawFileSize = meta.FILE_SIZE ? Number(meta.FILE_SIZE) : undefined;
+    const plan = planAutoDownloads(
+      {
+        id,
+        contentType,
+        mediaState,
+        previewable,
+        fileSize: Number.isFinite(rawFileSize) ? rawFileSize : undefined,
+        isE2ee: isE2eeRaw(raw),
+      },
+      {
+        mode: MEDIA_AUTO_DOWNLOAD_MODE,
+        videoMaxBytes: MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+      },
+    );
+    if (!plan.preview && !plan.original) continue;
+    eligible.push({
+      raw,
+      id,
+      preview: plan.preview,
+      original: plan.original,
+    });
   }
-  void pooledMap(
-    eligible,
-    2,
-    async (raw) => {
+  if (!eligible.length) return;
+  void (async () => {
+    for (const item of eligible) {
+      if (!sessionIsCurrent(owner, generation) || restriction) return;
       try {
-        const tm = await wrap(raw, owner);
-        await cacheMedia(tm, String(raw.id ?? ""), true, false);
+        const [hasCachedPreview, hasCachedOriginal] = await Promise.all([
+          item.preview || isE2eeRaw(item.raw)
+            ? cachedMediaPath(item.id, true)
+            : Promise.resolve(null),
+          item.original
+            ? cachedMediaPath(item.id, false)
+            : Promise.resolve(null),
+        ]);
+        if (!sessionIsCurrent(owner, generation) || restriction) return;
+        const needPreview = item.preview && !hasCachedPreview;
+        const needOriginal = item.original &&
+          !hasCachedOriginal &&
+          !(String(item.raw.contentType ?? "") === "IMAGE" &&
+            isE2eeRaw(item.raw) && hasCachedPreview);
+        if (!needPreview && !needOriginal) continue;
+        if (
+          cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)
+        ) {
+          continue;
+        }
+        const tm = await wrap(item.raw, owner);
+        if (!sessionIsCurrent(owner, generation) || restriction) return;
+        if (
+          cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)
+        ) {
+          continue;
+        }
+        if (needPreview) {
+          mediaArchiveQueue.enqueue(tm, item.id, true, owner, generation);
+        }
+        if (needOriginal) {
+          mediaArchiveQueue.enqueue(tm, item.id, false, owner, generation);
+        }
       } catch { /* warming is best-effort */ }
-    },
-    () => sessionIsCurrent(owner, generation),
-  );
+    }
+  })();
 }
 
 /**
@@ -1220,6 +1585,12 @@ onFullRound((owner, generation) => {
   void warmRecentChats(owner, generation).catch((e) =>
     console.error("[history] warm:", errorLine(e))
   );
+  const myMid = String(me.mid ?? "");
+  if (myMid) {
+    void messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`).catch((e) =>
+      console.error("[index] sync:", errorLine(e))
+    );
+  }
 });
 
 // The block between the enil:pagenames markers is sliced out verbatim by
@@ -1284,14 +1655,7 @@ async function convertHistoryPage(
     if (!sessionIsCurrent(owner, generation)) return null;
     out.push(await toPluginMessage(tm, chatMid, false, owner, generation));
   }
-  await Promise.all(
-    out.map(async (m) => {
-      if (m.previewable && m.mediaState === "ok" && !m.mediaPath) {
-        const cached = await cachedPreviewPath(m.id);
-        if (cached) m.mediaPath = cached;
-      }
-    }),
-  );
+  await Promise.all(out.map((m) => hydrateLocalMediaState(m)));
   if (!sessionIsCurrent(owner, generation)) return null;
   timings.record("history.convert", performance.now() - decryptedAt);
   return out;
@@ -1474,11 +1838,29 @@ function refusalText(e: unknown): string {
  * panel sees the event in under a millisecond; the events.json ring it
  * stops watching stays authoritative for catch-up while it was away.
  */
-const panelPushers = new Set<(line: string) => void>();
+const panelPushers = new Set<PushEntry>();
 
 setEventSink((ev) => {
-  const line = JSON.stringify({ event: ev, boot: BOOT_ID });
-  for (const send of panelPushers) send(line);
+  let streamId = "";
+  try {
+    eventLog.record(ev);
+    streamId = eventLog.streamId();
+  } catch (e) {
+    console.error("[events] record:", errorLine(e));
+  }
+  let line: string | null = null;
+  for (const entry of panelPushers) {
+    if (entry.filter) {
+      if (entry.filter.chat && ev.chat !== entry.filter.chat) continue;
+      if (entry.filter.kinds && !entry.filter.kinds.has(ev.kind)) continue;
+    }
+    line ??= JSON.stringify({
+      event: ev,
+      boot: BOOT_ID,
+      ...(streamId ? { streamId } : {}),
+    });
+    entry.send(line);
+  }
 });
 
 // A row that moved gets its own frame so the list preview reorders instantly;
@@ -1491,17 +1873,23 @@ setChatSink((row, revision) => {
     chatsRevision: revision,
     boot: BOOT_ID,
   });
-  for (const send of panelPushers) send(line);
+  for (const entry of panelPushers) {
+    if (entry.filter && !entry.filter.includeChats) continue;
+    entry.send(line);
+  }
 });
 
 async function servePanel(
   conn: Deno.Conn,
   onClosed: () => void = () => {},
 ): Promise<void> {
-  let pusher: ((line: string) => void) | undefined;
+  let entry: PushEntry | undefined;
   try {
     await servePanelConnection(conn, {
-      handle,
+      handle: (req, signal) =>
+        handle(req, signal, (filter) => {
+          if (entry) entry.filter = filter;
+        }),
       lane: panelMediaLane,
       backgroundCommands: PANEL_BACKGROUND_COMMANDS,
       backgroundPriority: (cmd) => cmd === "image",
@@ -1510,8 +1898,8 @@ async function servePanel(
       sessionIndependentCommands: PANEL_SESSION_INDEPENDENT_COMMANDS,
       backgroundSignal: panelMediaRetirementSignal,
       attachPusher(send) {
-        pusher = send;
-        panelPushers.add(send);
+        entry = { send, filter: null };
+        panelPushers.add(entry);
       },
       onClosed,
       encodeError: ENCODE_ERROR,
@@ -1548,8 +1936,126 @@ async function servePanel(
       },
     });
   } finally {
-    if (pusher !== undefined) panelPushers.delete(pusher);
+    if (entry !== undefined) panelPushers.delete(entry);
   }
+}
+
+export function createLocalBridgeBus(): LocalBridgeBus {
+  return {
+    async dispatch(req, signal) {
+      const cmd = String(req.cmd ?? "");
+      const acceptedClient = client;
+      const acceptedGeneration = sessionGeneration;
+      const valid = () =>
+        acceptedClient === client && acceptedGeneration === sessionGeneration;
+      const isBg = PANEL_BACKGROUND_COMMANDS.has(cmd);
+      const run = async (runSignal?: AbortSignal): Promise<Json> => {
+        if (
+          !PANEL_SESSION_INDEPENDENT_COMMANDS.has(cmd) &&
+          !valid() &&
+          !(cmd === "logout" && client === null)
+        ) {
+          return { id: req.id, ok: false, error: "尚未登入" };
+        }
+        const started = performance.now();
+        try {
+          const reply = await handle(req, runSignal);
+          return { id: req.id, ...reply };
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return { id: req.id, ok: false, error: "已取消" };
+          }
+          if (classifyLoginError(error) === "restricted") {
+            haltForRestriction(error);
+          }
+          console.error(
+            `[cmd] ${cmd}${isBg ? " background" : ""} failed: ${
+              errorLine(error)
+            }`,
+          );
+          return { id: req.id, ok: false, error: refusalText(error) };
+        } finally {
+          timings.record(`cmd.${cmd}`, performance.now() - started);
+        }
+      };
+
+      if (isBg) {
+        const bgSignal = signal
+          ? AbortSignal.any([signal, panelMediaRetirementSignal()])
+          : panelMediaRetirementSignal();
+        const queued = panelMediaLane.tryRun(
+          () => run(bgSignal),
+          bgSignal,
+          cmd === "image",
+        );
+        if (queued === null) {
+          return { id: req.id, ok: false, error: PANEL_COMMAND_BUSY_TEXT };
+        }
+        return await queued;
+      }
+      return await run(undefined);
+    },
+    subscribe(send) {
+      const entry: PushEntry = { send, filter: null };
+      panelPushers.add(entry);
+      return () => {
+        panelPushers.delete(entry);
+      };
+    },
+    streamId(): string {
+      try {
+        return eventLog.streamId();
+      } catch {
+        return "";
+      }
+    },
+    eventsFrame(cursor: EventsCursor | null): string | null {
+      try {
+        const lastSeq = eventLog.lastSeq();
+        const streamId = eventLog.streamId();
+        const sameStream = Boolean(
+          cursor && cursor !== "tail" && cursor.streamId &&
+            cursor.streamId === streamId,
+        );
+        const sameBoot = Boolean(
+          cursor && cursor !== "tail" && cursor.boot && cursor.boot === BOOT_ID,
+        );
+        let eventsOut: unknown[];
+        let truncated = false;
+        if (cursor === "tail") {
+          eventsOut = [];
+        } else if (cursor && (sameStream || sameBoot)) {
+          const page = eventLog.since(cursor.seq, { limit: 1_000 });
+          eventsOut = page.events;
+          truncated = page.truncated;
+        } else {
+          const fromSeq = Math.max(0, lastSeq - 200);
+          eventsOut = eventLog.since(fromSeq, { limit: 200 }).events;
+        }
+        return JSON.stringify({
+          web: "events",
+          events: {
+            bootId: BOOT_ID,
+            streamId,
+            events: eventsOut,
+            seq: lastSeq,
+            ...(truncated ? { truncated: true } : {}),
+          },
+        });
+      } catch {
+        return null;
+      }
+    },
+    onConnect() {
+      notePanelOpened();
+      let closed = false;
+      return () => {
+        if (closed) return;
+        closed = true;
+        notePanelClosed();
+      };
+    },
+  };
 }
 
 export { handle, serve };

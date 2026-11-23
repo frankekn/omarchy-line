@@ -1,0 +1,83 @@
+# 開發藍圖（Roadmap）
+
+[English](roadmap.md)
+
+## 架構定位
+
+`enil`（`daemon/`）是整個專案唯一的 Local-first LINE 連線、狀態與資料中樞。
+Omarchy Quickshell 面板、網頁版、手機 PWA，以及 AI Agent（`daemon/enil-ctl.ts`、
+`daemon/enil-mcp.ts`）都是連接同一個中樞的平等一等 Client。
+
+由於 LINE 每次登入都會輪替 refresh token，且個人帳號在單一安裝上只適合維持
+一個次要裝置 session，把協議處理、E2EE 解密、媒體持久化與全文索引集中做在
+`enil`，能讓所有人機前端與 Agent 共享極快的本機讀取能力，同時避免重複登入、
+互相踢線或誤搶已讀。
+
+## 設計原則
+
+- **Local-first 效能優先**：聊天列表、歷史查詢、跨對話搜尋、媒體存取與增量同步
+  應優先由本機磁碟與索引直接回應。
+- **帳號安全優先**：絕不使用帳號轉移、絕不偽造裝置識別；限制背景併發，只要
+  LINE 回傳 `ABUSE_BLOCK`、`BANNED` 或 `EXCESSIVE_ACCESS` 便立即停止所有自動流量。
+- **共用後端原語優先於純 GUI 功能**：資料留存、索引、同步機制與人機協作原語
+  一律建置在 `enil` 層，讓 QML、Web、PWA 與 Agent 同時受惠。
+- **預設對 Agent 安全**：讀取操作保持無副作用（`markRead: false`），任何寫入與
+  發訊能力都必須受明確護欄約束。
+
+---
+
+## 分期規劃
+
+### Phase 1：媒體與檔案永久本地化 — 已完成
+
+消除「訊息已收進來卻在 7 天後被當成過期」的斷層，讓所有 Client 都能長期讀取
+已經收下的圖片、檔案、語音與影片。
+
+- **本機優先判斷與過期繞過**：在訊息轉換、`download` 與 `preview` 指令中先檢查
+  本機 `media/` 檔案，有檔即直接提供，僅在「本機無檔且超過
+  `FILE_EXPIRE_TIMESTAMP`」時才回報過期（已收回訊息仍維持 `unsent`）。
+- **背景自動歸檔佇列**：收訊及開窗預熱時自動下載 `IMAGE` 原圖、`FILE`、
+  `AUDIO` 與 `VIDEO`（預設影片不設大小上限 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0`，
+  有需要可透過 `ENIL_MEDIA_AUTO_DOWNLOAD` 與 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`
+  設為正數上限或關閉），維持低併發、去重與遇風控立即停機。
+- **可設定的永久保留策略**：以 `ENIL_MEDIA_MAX_AGE_DAYS`（預設 `0`，永久保留）
+  與 `ENIL_MEDIA_MAX_MB`（預設 `0`，不限容量）取代寫死的 14 天／500 MB 清理，
+  `media/public-images/` 與 `media/avatars/` 維持原有上限。
+
+### Phase 2：SQLite + FTS5 索引與高速查詢層 — 已完成
+
+保留 JSONL（`messages/<myMid>/<chatMid>.jsonl`）作為 append-only 原始歸檔，
+並引入可重建的 WAL 模式 SQLite + FTS5 索引（使用 Deno 內建 `node:sqlite`）作為
+高速查詢引擎。
+
+- 索引對話摘要、解密後訊息明文、發訊者、時間戳、內容類型、本機媒體路徑與狀態、
+  表情回應與收回前原文。
+- 歷史頁抓回的 Letter Sealing 加密訊息一經解密即寫入索引，不再出現搜不到的缺口。
+- 對 Web、PWA、QML 與 Agent 提供毫秒級跨對話搜尋與條件篩選（`chat`、`from`、
+  `contentType`、`since`、`until`、`unread`），大幅降低 Agent context token 消耗。
+
+### Phase 3：持久化事件日誌與統一多 Client 增量同步 — 已完成
+
+以持久化單調遞增的 `seq` 事件流與進程內事件匯流排，取代整份重寫 `state.json`、
+僅 200 筆的 `events.json` ring，以及每個 WebSocket 分開開 unix socket 的模式。
+
+- 將單調遞增 `seq` 寫入 SQLite，daemon 重啟或事件突發超過 200 筆後，Client
+  醒來或重連仍可用 `sinceSeq` 精準補齊，不必重拉全量狀態。
+- 統一推送新訊息、已讀、表情、收回、編輯、媒體就緒、聊天室偏好與草稿更新事件。
+- 內嵌 Web bridge 直接訂閱 daemon 進程內事件匯流排，消除輪詢與多餘 socket 連線。
+
+### Phase 4：Agent 一等 Client 與人機協作層 — 已完成
+
+讓 Agent 從單次查詢工具升級為可被動訂閱事件、能與人類安全協作的一等 Client。
+
+- **事件驅動與檔案補遺**：在 `enil-ctl` 與 `enil-mcp` 補齊 `events`、`watch`
+  （NDJSON 串流、支援 `--mention-only` 與僅限本機迴路的 `--webhook` 觸發）、
+  `get_events` 與 `get_recalled`。
+- **人機共享草稿與建議草稿佇列**：在 daemon 層建立 `drafts.json`（權限 `0600`）
+  與 `draftsList`／`draftSet`／`draftClear`／`draftSuggest`／`draftDismiss`／
+  `draftApprove` 指令，並於 MCP 提供 `list_drafts` 與 `suggest_draft`。
+- **細粒度 Agent 護欄**：在 `ENIL_LOCK_PROFILE` 與 `ENIL_READONLY=1` 之上，補上
+  `ENIL_ALLOW_CHATS`、`ENIL_AGENT_DRAFT_ONLY=1` 與 `ENIL_AGENT_RATE_LIMIT`。
+- **選配後端行為控制**：在 daemon 層提供 `ENIL_READ_RECEIPT_MODE`
+  （`default`／`manual`／`off`）統一已讀時機，並提供保留收回原文的 opt-in
+  `recalled` 查詢介面。

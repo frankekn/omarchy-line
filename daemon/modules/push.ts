@@ -27,17 +27,27 @@ import {
   readIndex,
   readRanges,
   rememberBoxCursor,
+  rememberGoneMedia,
   replySources,
   unsentBeforePublication,
 } from "./caches.ts";
 import {
-  cachedPreviewPath,
   cacheMedia,
   finalizeMessageState,
+  hydrateLocalMediaState,
   pushedPreviewText,
   toPluginMessage,
 } from "./messages.ts";
-import { messageStore } from "./env.ts";
+import {
+  MEDIA_AUTO_DOWNLOAD_MODE,
+  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+  messageStore,
+} from "./env.ts";
+import {
+  createMediaArchiveQueue,
+  isE2eeRaw,
+  planAutoDownloads,
+} from "./media-archive.ts";
 import { invalidateName, onNameChanged } from "./names.ts";
 import { publishNotice } from "./notices.ts";
 import {
@@ -112,7 +122,48 @@ function provisionalChatName(
 export const INCOMING_PREVIEW_QUEUE_MAX = 12;
 
 const incomingPreviewLimit = limiter(2);
-let incomingPreviewQueued = 0;
+
+export const mediaArchiveQueue = createMediaArchiveQueue<Client, TalkMsg>({
+  limit: incomingPreviewLimit,
+  isRestricted: () => restriction !== null,
+  isSessionCurrent: sessionIsCurrent,
+  isRecalled: (id) =>
+    Boolean(cursors.get(id)?.unsent || unsentBeforePublication.has(id)),
+  fetchMedia: (tm, id, preview) => cacheMedia(tm, id, preview, false),
+  classifyError: classifyLoginError,
+  onRestricted: haltForRestriction,
+  onGone: rememberGoneMedia,
+});
+
+function enqueueAutoDownloads(
+  tm: TalkMsg,
+  message: PluginMessage,
+  raw: unknown,
+  owner: Client,
+  generation: number,
+): void {
+  const plan = planAutoDownloads(
+    {
+      id: message.id,
+      contentType: message.contentType,
+      mediaState: message.mediaState,
+      previewable: !!message.previewable,
+      fileSize: message.fileSize,
+      isE2ee: isE2eeRaw(raw),
+      hasCachedPreview: !!message.mediaPath,
+    },
+    {
+      mode: MEDIA_AUTO_DOWNLOAD_MODE,
+      videoMaxBytes: MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+    },
+  );
+  if (plan.preview) {
+    mediaArchiveQueue.enqueue(tm, message.id, true, owner, generation);
+  }
+  if (plan.original) {
+    mediaArchiveQueue.enqueue(tm, message.id, false, owner, generation);
+  }
+}
 
 async function prepareIncomingMessage(
   tm: TalkMsg,
@@ -143,13 +194,8 @@ async function prepareIncomingMessage(
       true,
     );
     if (!sessionIsCurrent(owner, generation)) return { prepared: null };
-    if (
-      message.previewable && message.mediaState === "ok" && !message.mediaPath
-    ) {
-      const existing = await cachedPreviewPath(message.id);
-      if (existing) message.mediaPath = existing;
-      if (!sessionIsCurrent(owner, generation)) return { prepared: null };
-    }
+    await hydrateLocalMediaState(message);
+    if (!sessionIsCurrent(owner, generation)) return { prepared: null };
     return { prepared: { raw, chat, message, tm } };
   } catch (error) {
     // Settle immediately so conversion work started behind an older message
@@ -270,35 +316,7 @@ async function onIncomingMessage(
       chat,
       message,
     });
-    if (
-      message.previewable && message.mediaState === "ok" &&
-      !message.mediaPath && message.contentType === "IMAGE" &&
-      !restriction && incomingPreviewQueued < INCOMING_PREVIEW_QUEUE_MAX
-    ) {
-      incomingPreviewQueued++;
-      void incomingPreviewLimit(async () => {
-        try {
-          if (!sessionIsCurrent(owner, generation) || restriction) return;
-          const cached = await cacheMedia(tm, message.id, true, false);
-          if (
-            "error" in cached &&
-            sessionIsCurrent(owner, generation) &&
-            classifyLoginError(cached.error) === "restricted"
-          ) {
-            haltForRestriction(cached.error);
-          }
-        } finally {
-          incomingPreviewQueued = Math.max(0, incomingPreviewQueued - 1);
-        }
-      }).catch((error) => {
-        if (
-          sessionIsCurrent(owner, generation) &&
-          classifyLoginError(error) === "restricted"
-        ) {
-          haltForRestriction(error);
-        }
-      });
-    }
+    enqueueAutoDownloads(tm, message, raw, owner, generation);
   } catch (e) {
     console.error("[event] message:", errorLine(e));
   } finally {

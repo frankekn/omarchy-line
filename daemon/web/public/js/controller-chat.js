@@ -122,7 +122,11 @@ export function createChatController(ctx) {
     );
     if (latest) {
       clearChatNotifications(model.active);
-      ctx.command("markRead", { chat: model.active, upTo: String(latest.id) })
+      ctx.command("markRead", {
+        chat: model.active,
+        upTo: String(latest.id),
+        ...(force ? { force: true } : {}),
+      })
         .catch(() => console.debug("[markRead] failed"));
     }
   }
@@ -148,6 +152,7 @@ export function createChatController(ctx) {
     ctx.closeStickerPicker();
     ctx.setMentionOpen(false);
     ctx.hideChat();
+    ctx.renderSuggestions?.();
     ctx.reportFocus();
     ctx.renderMessages("preserve");
   }
@@ -238,6 +243,7 @@ export function createChatController(ctx) {
     ctx.reportFocus();
     clearChatNotifications(chat);
     ctx.restoreComposer();
+    ctx.renderSuggestions?.();
     ctx.renderActiveHeader();
     ctx.renderChats();
     ctx.renderMessages("bottom");

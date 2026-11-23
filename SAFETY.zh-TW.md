@@ -13,8 +13,10 @@
 
 - **不轉移你的帳號。** daemon 以次要裝置的身分用 QR 碼登入。它從不啟動 LINE 的帳號
   轉移流程，因為那個流程可能讓你的手機被登出。你的手機一直是主要裝置。
-- **不自己送東西。** 訊息、檔案、貼圖、表情回應或收回，只有你在面板或
-  [網頁版](docs/web.zh-TW.md)上操作時才會送到 LINE。已讀只會送給你正在看的那個聊天室。在 `Center of screen` 和
+- **不自己送東西。** 訊息、檔案、貼圖、表情回應或收回，只有你在面板、
+  [網頁版](docs/web.zh-TW.md)，或在未設 `ENIL_READONLY=1`／`ENIL_AGENT_DRAFT_ONLY=1`
+  時透過明確的 CLI／MCP 指令操作，才會送到 LINE。已讀預設只送給你正在看的那個聊天室，
+  也可透過 `ENIL_READ_RECEIPT_MODE` 在所有 Client 統一切為 `manual` 或 `off`。在 `Center of screen` 和
   `App window` 位置，按 Esc 回到清單後，聊天室還會留在右欄，但在你再次看它之前，
   它不會送出已讀。點進它的回覆框就算在看，並會為這段期間進來的訊息送出一次已讀。
 - **不繞過限制重試。** LINE 對任何請求回 `ABUSE_BLOCK`、`BANNED` 或
@@ -89,12 +91,15 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `storage.json` | 你的登入 token、refresh token、E2EE 金鑰與登入憑證。**這個檔案就是你的 LINE 帳號。** |
 | `storage.json.corrupt-<時間>` | daemon 讀不了而移到一旁的 session 檔，裡面可能還有你的金鑰。 |
 | `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。不會自動清理。 |
-| `media/` | 你打開過的檔案與圖片的解密原檔、縮圖，以及等著送出的 `clipboard-*` 圖片。 |
+| `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的可重建 SQLite + FTS5 搜尋索引（含解密後的 Letter Sealing 明文），權限同為 `0600`，不另加密。 |
+| `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |
+| `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音與影片；可選設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB` 限制影片大小）、縮圖，以及等著送出的 `clipboard-*` 圖片。 |
 | `media/avatars/` | 大頭貼。 |
 | `media/web-uploads/` | 從網頁版上傳的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |
 | `media/public-images/` | 貼圖與 FLEX 圖片。 |
 | `state.json` | 聊天列表，以及每個聊天室最後一則訊息的預覽。 |
 | `events.json` | 最新 200 筆即時事件，包含最近訊息的完整內容。 |
+| `drafts.json` | daemon 共用的聊天室草稿與 Agent 建議草稿佇列，權限 `0600`。 |
 | `panel-drafts.json` | 打了但還沒送出的文字。 |
 | `panel-stickers.json` | 最近用過的貼圖。 |
 | `avatars.json` | 哪些版本的大頭貼已經下載過。 |
@@ -105,7 +110,8 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `qr-<時間>.png` | 登入用的 QR 碼。登入後最後一張會留著。 |
 
 每個瀏覽器也會存網頁登入 cookie、本機草稿、回覆目標、mention 和未確認的傳送，
-並可能快取媒體。「離開網頁」會清除 cookie，但不會清除那些草稿或撤銷已複製的
+並可能快取媒體；連線期間網頁版也會與 daemon `drafts.json` 同步草稿，並可檢視、
+編輯、忽略或核准送出 Agent 的建議草稿。「離開網頁」會清除 cookie，但不會清除那些草稿或撤銷已複製的
 cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取，才能移除本機資料；要撤銷
 已複製的 cookie，請更換 web key 並重啟 daemon。
 
@@ -120,11 +126,20 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
 - 訊息檔只會往尾端追加。訊息被編輯後，daemon 之後讀到的都是新版本，但舊版本和它
   解密後的內容會留在檔案裡，直到 daemon 下一次重寫這個檔案（檔案行數大約達到實際
   用到的兩倍時才會重寫）。
-- 有人收回訊息時，daemon 會把它標成已收回，原本的內容還留在磁碟上。
+- 有人收回訊息時，daemon 會把它標成已收回，原本的內容還留在磁碟上（`index.db`
+  將 `recalled_text` 排除在一般搜尋與歷史畫面外，僅能透過明確啟用的 `recalled`
+  指令查閱）。
+- Agent 介面（`enil-ctl`、`enil-mcp`）提供 fail-closed 護欄：
+  `ENIL_LOCK_PROFILE`、`ENIL_READONLY=1`、`ENIL_AGENT_DRAFT_ONLY=1`、
+  `ENIL_ALLOW_CHATS`、`ENIL_AGENT_RATE_LIMIT`，以及僅限本機迴路的 `--webhook`
+  位址（`127.0.0.1`、`localhost`、`[::1]`）。
 
-`media/` 和 `media/public-images/` 裡超過 14 天的檔案會被 daemon 刪掉；資料夾超過
-500 MB 時，最舊的檔案會先被刪。`media/avatars/` 沒有天數限制，上限 20 MB。
-`clipboard-*` 圖片在送出之後就會被 daemon 刪掉，不管送出成功或失敗。
+`media/` 預設永久保留已歸檔的媒體（`ENIL_MEDIA_MAX_AGE_DAYS=0`、
+`ENIL_MEDIA_MAX_MB=0`），已存在磁碟上的檔案即使超過 LINE 伺服器的 7 天保留期
+仍可開啟；設定大於 0 的天數或容量上限即可恢復自動從最舊檔案開始清理。
+`media/public-images/` 仍會清理超過 14 天或超過 500 MB 的快取；
+`media/avatars/` 沒有天數限制，上限 20 MB。`clipboard-*` 圖片在送出之後就會被
+daemon 刪掉，不管送出成功或失敗。
 
 外掛不加密這些檔案。任何能以你的身分讀這個目錄的人，都讀得到你的訊息。請把它排除在
 備份與檔案同步之外。
@@ -148,10 +163,11 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
 
   ```bash
   systemctl --user stop enil
-  rm -rf ~/.local/state/enil/messages
+  rm -rf ~/.local/state/enil/messages ~/.local/state/enil/index.db* ~/.local/state/enil/eventlog.db*
   systemctl --user start enil
   ```
 
   在 Mac 上，先依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行) 停止
-  launchd agent，刪除它的 state 目錄中的 `messages/`，再重新執行 bootstrap 和
-  kickstart。daemon 會重新跟 LINE 抓歷史紀錄，從頭建立新的本機副本。
+  launchd agent，刪除它的 state 目錄中的 `messages/`、`index.db*` 和
+  `eventlog.db*`，再重新執行 bootstrap 和 kickstart。daemon 會重新跟 LINE
+  抓歷史紀錄，從頭建立新的本機副本。

@@ -153,7 +153,10 @@ still use `-A`.
   optional owner authentication. On macOS the CLI is inside `Tailscale.app`.
 - `--allow-env` names the variables that `modules/env.ts` reads: `HOME`,
   `XDG_STATE_HOME`, `ENIL_DEVICE`, `ENIL_LEGY`, `ENIL_INCREMENTAL`, `ENIL_CHAT_LIMIT`,
-  `ENIL_PUSH_STALE_MS`, `ENIL_REQUEST_TIMEOUT_MS`, `ENIL_WEB_ADDR`, and
+  `ENIL_PUSH_STALE_MS`, `ENIL_REQUEST_TIMEOUT_MS`, `ENIL_MEDIA_MAX_AGE_DAYS`,
+  `ENIL_MEDIA_MAX_MB`, `ENIL_MEDIA_AUTO_DOWNLOAD`,
+  `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`, `ENIL_READ_RECEIPT_MODE`,
+  `ENIL_WEB_ADDR`, and
   `ENIL_WEB_KEY` and `ENIL_WEB_TAILSCALE_LOGIN`. It also names
   `Q_DEBUG` and `NODE_DEBUG`. Two npm dependencies read them through Node's
   `process.env`, which throws for an unlisted name, and the daemon does not

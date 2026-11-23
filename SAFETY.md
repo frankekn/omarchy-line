@@ -16,9 +16,11 @@ of them must update this page in the same commit.
   secondary device. It never starts LINE's account-transfer flow, because
   that flow can log your phone out. Your phone stays the main device.
 - **It does not send on its own.** A message, a file, a sticker, a reaction,
-  or an unsend reaches LINE only when you do it in the panel or on the
-  [web page](docs/web.md). Read receipts go to LINE only for the chat you are
-  viewing. In the
+  or an unsend reaches LINE only when you do it in the panel, on the
+  [web page](docs/web.md), or through an explicit CLI/MCP action without
+  `ENIL_READONLY=1` / `ENIL_AGENT_DRAFT_ONLY=1`. Read receipts go to LINE
+  only for the chat you are viewing, and can be switched to `manual` or
+  `off` across all clients via `ENIL_READ_RECEIPT_MODE`. In the
   `Center of screen` and `App window` placements, a chat stays in the right
   pane after you press Esc to go back to the list, but it gets no read
   receipts until you view it again. Clicking into its reply box counts as viewing it, and sends one read
@@ -117,12 +119,15 @@ store.
 | `storage.json` | Your login token, refresh token, E2EE keys, and login certificate. **This file is your LINE account.** |
 | `storage.json.corrupt-<time>` | A session file the daemon could not read and moved aside. It may still hold your keys. |
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. It is never cleaned up automatically. |
-| `media/` | Decrypted originals of files and images you opened, thumbnails, and `clipboard-*` images waiting to be sent. |
+| `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite + FTS5 search index built from `messages/` (including decrypted Letter Sealing text). Same permissions (`0600`) and plaintext trade-off as `messages/`. |
+| `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
+| `media/` | Archived images, files, audio, and videos (all incoming media automatically downloaded by default; optional video cap via `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`), thumbnails, and `clipboard-*` images waiting to be sent. |
 | `media/avatars/` | Profile pictures. |
 | `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |
 | `media/public-images/` | Stickers and FLEX images. |
 | `state.json` | The chat list and the last message preview of each chat. |
 | `events.json` | The newest 200 live events, including full recent messages. |
+| `drafts.json` | Daemon-shared chat drafts and Agent suggested-draft queue, mode `0600`. |
 | `panel-drafts.json` | Text you typed but did not send. |
 | `panel-stickers.json` | Your recently used stickers. |
 | `avatars.json` | Which profile picture versions are already downloaded. |
@@ -133,7 +138,9 @@ store.
 | `qr-<time>.png` | The login QR code. The last one stays after you log in. |
 
 Each browser also stores its web sign-in cookie and local drafts, reply
-targets, mentions and unconfirmed sends, and may cache media. Leaving the web
+targets, mentions and unconfirmed sends, and may cache media. While
+connected, the web page also syncs drafts with daemon `drafts.json` and can
+review, edit, dismiss, or approve Agent suggested drafts. Leaving the web
 page clears its cookie but does not clear those drafts or revoke copied
 cookies. Clear the site's data and browser cache on each device to remove its
 browser data. Change the web key and restart the daemon to revoke copied
@@ -155,12 +162,20 @@ How messages are stored:
   decrypted text stay in the file until the daemon next rewrites it (it does
   this once a file holds about twice as many lines as it uses).
 - When someone unsends a message, the daemon marks it as unsent. The original
-  content stays on disk.
+  content stays on disk (`index.db` keeps `recalled_text` out of normal search
+  and history, accessible only through the explicit opt-in `recalled` query).
+- Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
+  `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
+  `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`
+  targets (`127.0.0.1`, `localhost`, `[::1]`).
 
-The daemon deletes files in `media/` and `media/public-images/` that are
-older than 14 days, or the oldest ones when the folder grows past 500 MB.
-`media/avatars/` has no age limit and a 20 MB cap. The daemon deletes a
-`clipboard-*` image after the send, whether the send succeeds or fails.
+The daemon keeps files in `media/` permanently by default
+(`ENIL_MEDIA_MAX_AGE_DAYS=0`, `ENIL_MEDIA_MAX_MB=0`), and files already saved on
+disk remain openable even after LINE's 7-day server expiry. Setting positive
+limits re-enables oldest-first cleanup. `media/public-images/` still drops
+entries older than 14 days or past 500 MB. `media/avatars/` has no age limit
+and a 20 MB cap. The daemon deletes a `clipboard-*` image after the send,
+whether the send succeeds or fails.
 
 The plugin does not encrypt any of these files. Anyone who can read this
 directory as you can read your messages. Exclude it from backups and from
@@ -191,11 +206,12 @@ session keys able to fetch it.
 
   ```bash
   systemctl --user stop enil
-  rm -rf ~/.local/state/enil/messages
+  rm -rf ~/.local/state/enil/messages ~/.local/state/enil/index.db* ~/.local/state/enil/eventlog.db*
   systemctl --user start enil
   ```
 
   On a Mac, stop the launchd agent as described in
-  [docs/web.md](docs/web.md#run-it-on-a-mac), remove `messages/` from its
-  state directory, then bootstrap and kickstart the agent again. The daemon
-  fetches history from LINE again and starts a new local copy.
+  [docs/web.md](docs/web.md#run-it-on-a-mac), remove `messages/`,
+  `index.db*`, and `eventlog.db*` from its state directory, then bootstrap and
+  kickstart the agent again. The daemon fetches history from LINE again and
+  starts a new local copy.

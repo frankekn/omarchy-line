@@ -187,17 +187,38 @@ function parseLine(line: string): Json | null {
  * tombstones and reaction overlays mutate an existing record (or leave a
  * bare tombstone behind) without adding a row.
  */
+function unsentFlag(val: unknown): boolean {
+  return val !== undefined && String(val).toLowerCase() !== "false";
+}
+
+function unsentMetaFlags(meta: unknown): boolean {
+  if (!meta || typeof meta !== "object") return false;
+  const m = meta as Json;
+  return ("UNSENT" in m && unsentFlag(m.UNSENT)) ||
+    ("SILENTLY_UNSENT" in m && unsentFlag(m.SILENTLY_UNSENT));
+}
+
 function mergeInto(recs: Map<string, Json>, line: Json): {
   id: string;
   full: boolean;
 } {
   const id = messageIdOf(line);
   if (!id) return { id, full: false };
-  if (line._unsent === true) {
+  const lineMeta =
+    line.contentMetadata && typeof line.contentMetadata === "object"
+      ? line.contentMetadata as Json
+      : {};
+  if (line._unsent === true || unsentMetaFlags(lineMeta)) {
     const base = recs.get(id) ?? { id };
-    const meta = { ...((base.contentMetadata ?? {}) as Json), UNSENT: "true" };
+    const meta = {
+      ...((base.contentMetadata ?? {}) as Json),
+      ...lineMeta,
+      UNSENT: "true",
+    };
+    const isStub = line._unsent === true && !("createdTime" in line) &&
+      !("from" in line);
     recs.set(id, { ...base, ...line, contentMetadata: meta });
-    return { id, full: false };
+    return { id, full: !isStub };
   }
   if (Array.isArray(line._reactions)) {
     const base = recs.get(id);
@@ -217,7 +238,22 @@ function mergeInto(recs: Map<string, Json>, line: Json): {
     }
     return { id, full: false };
   }
-  // A full wire struct: edits arrive the same shape as first delivery.
+  // A full wire struct: edits arrive the same shape as first delivery,
+  // but an already-recalled id must never resurrect across a late re-fetch.
+  const prior = recs.get(id);
+  const wasUnsent = Boolean(
+    prior && (prior._unsent === true || unsentMetaFlags(prior.contentMetadata)),
+  );
+  if (wasUnsent) {
+    const isStub = prior?._unsent === true && !("createdTime" in prior) &&
+      !("from" in prior);
+    recs.set(id, {
+      ...line,
+      ...(prior?._unsent === true ? { _unsent: true } : {}),
+      contentMetadata: { ...lineMeta, UNSENT: "true" },
+    });
+    return { id, full: !isStub };
+  }
   recs.set(id, line);
   return { id, full: true };
 }
@@ -326,11 +362,19 @@ export interface MessageStore {
   flush(): Promise<void>;
 }
 
+export interface MessageStoreObserver {
+  onAppend?(myMid: string, chat: string, records: Json[]): void;
+  onPlain?(myMid: string, chat: string, id: string, fields: Json): void;
+  onTombstone?(myMid: string, chat: string, id: string): void;
+}
+
 export interface MessageStoreOptions {
   /** Test hook: lower the rewrite floor. Defaults to COMPACT_MIN_LINES. */
   compactMinLines?: number;
   /** Test hook: lower the rewrite ratio. Defaults to COMPACT_RATIO. */
   compactRatio?: number;
+  /** Optional incremental index observer notified on mutations. */
+  onWrite?: MessageStoreObserver;
 }
 
 /** One plain path segment: no separator, no dot-dot, nothing empty. */
@@ -554,8 +598,10 @@ export function createMessageStore(
 
   return {
     append(myMid, chat, raws) {
-      const f = storable(myMid, chat) ? fileFor(myMid, chat) : null;
+      const validTarget = storable(myMid, chat);
+      const f = validTarget ? fileFor(myMid, chat) : null;
       const out: Json[] = [];
+      const written: Json[] = [];
       for (const raw of raws) {
         const line: Json = { chatMid: chat, ...(raw as Json) };
         // A head-page revalidation re-sends the page it just served, almost
@@ -573,6 +619,12 @@ export function createMessageStore(
         }
         appendLine(myMid, chat, line);
         out.push(line);
+        if (validTarget) written.push(line);
+      }
+      if (written.length && opts.onWrite?.onAppend) {
+        try {
+          opts.onWrite.onAppend(myMid, chat, written);
+        } catch { /* index failures never break durable JSONL appends */ }
       }
       return out;
     },
@@ -581,9 +633,19 @@ export function createMessageStore(
       const of = sealedVersion(record);
       if (!id || !of) return;
       appendLine(myMid, chat, { chatMid: chat, id, _plain: fields, _of: of });
+      if (storable(myMid, chat) && opts.onWrite?.onPlain) {
+        try {
+          opts.onWrite.onPlain(myMid, chat, id, fields);
+        } catch { /* index failures never break durable JSONL appends */ }
+      }
     },
     tombstone(myMid, chat, id) {
       appendLine(myMid, chat, { chatMid: chat, id, _unsent: true });
+      if (storable(myMid, chat) && id && opts.onWrite?.onTombstone) {
+        try {
+          opts.onWrite.onTombstone(myMid, chat, id);
+        } catch { /* index failures never break durable JSONL appends */ }
+      }
     },
     reactions(myMid, chat, id, byUser) {
       const list = [...byUser].map(([mid, type]) => ({
