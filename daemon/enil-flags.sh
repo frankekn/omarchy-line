@@ -26,7 +26,7 @@
 #                    (watchdog.ts, suspend/resume), wl-paste (clipboard.ts),
 #                    ffmpegthumbnailer and ffmpeg (video.ts), omarchy-shell
 #                    and notify-send (notify.ts), and the Tailscale CLI
-#                    (web/tailscale.ts, optional owner authentication).
+#                    (web/tailscale.ts, owner authentication).
 #   --allow-env      The variables modules/env.ts and web/server.ts read,
 #                    plus the two the npm dependencies read through Node's
 #                    process.env shim, which throws NotCapable for an

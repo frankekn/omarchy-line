@@ -281,17 +281,31 @@ await runSuite("boot-rtt", async (h) => {
     let failedSockets = 0;
     failedPage.on("websocket", () => failedSockets++);
     await failedPage.goto(h.base);
-    await failedPage.locator("#signin-screen").waitFor({ state: "visible" });
-    assert.equal(await failedPage.locator("#app").isHidden(), true);
     if (mode === "unauthorized") {
-      assert.equal(await failedPage.locator("#signin-error").isHidden(), true);
-    } else {
+      await failedPage.locator("#signin-screen").waitFor({ state: "visible" });
       assert.equal(
-        await failedPage.locator("#signin-error").textContent(),
-        "Sign-in failed. Check your connection.",
+        await failedPage.locator("#connecting-screen").isHidden(),
+        true,
       );
-      assert.equal(await failedPage.locator("#signin-error").isVisible(), true);
+    } else {
+      // No answer is not a sign-out: wait for the computer instead of asking
+      // for the key or showing a connection error.
+      await failedPage.locator("#connecting-screen").waitFor({
+        state: "visible",
+      });
+      assert.equal(await failedPage.locator("#signin-screen").isHidden(), true);
+      await failedPage.getByRole("button", {
+        name: "Sign in with a web key instead",
+        exact: true,
+      }).click();
+      await failedPage.locator("#signin-screen").waitFor({ state: "visible" });
+      assert.equal(
+        await failedPage.locator("#connecting-screen").isHidden(),
+        true,
+      );
     }
+    assert.equal(await failedPage.locator("#app").isHidden(), true);
+    assert.equal(await failedPage.locator("#signin-error").isHidden(), true);
     assert.equal(failedSockets, 0);
     await failed.close();
   }

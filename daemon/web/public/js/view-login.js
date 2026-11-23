@@ -2,6 +2,11 @@
 // helpers.
 import { $, el, fileUrl, icon, setAvatar } from "./dom.js";
 
+// While the computer that runs the daemon is unreachable the page keeps asking.
+// Nothing on the phone fires when that computer comes back, so a timer must.
+const SESSION_RETRY_MIN_MS = 2000;
+const SESSION_RETRY_MAX_MS = 30000;
+
 export function createLoginView(ctx) {
   const model = ctx.model, t = ctx.t;
   const url = new URL(location.href), linkLocked = url.searchParams.has("key");
@@ -242,6 +247,11 @@ export function createLoginView(ctx) {
   }
   let sessionController = null;
   let sessionRetryArmed = false;
+  let sessionRetryTimer = null;
+  let sessionRetryDelay = SESSION_RETRY_MIN_MS;
+  // Set once the user picks the key form while waiting; later failed retries
+  // keep that form up instead of yanking them back to the waiting screen.
+  let keyFormChosen = false;
   function retrySessionIfNeeded() {
     if (
       !sessionRetryArmed || sessionController || model.signedIn ||
@@ -249,7 +259,25 @@ export function createLoginView(ctx) {
     ) return;
     void beginSession();
   }
+  function clearSessionRetryTimer() {
+    if (sessionRetryTimer === null) return;
+    clearTimeout(sessionRetryTimer);
+    sessionRetryTimer = null;
+  }
+  function scheduleSessionRetry() {
+    clearSessionRetryTimer();
+    const delay = sessionRetryDelay;
+    sessionRetryDelay = Math.min(delay * 2, SESSION_RETRY_MAX_MS);
+    sessionRetryTimer = setTimeout(() => {
+      sessionRetryTimer = null;
+      retrySessionIfNeeded();
+    }, delay);
+  }
   function setSessionRetryListeners(on) {
+    if (!on) {
+      clearSessionRetryTimer();
+      sessionRetryDelay = SESSION_RETRY_MIN_MS;
+    }
     if (on === sessionRetryArmed) return;
     sessionRetryArmed = on;
     const op = on ? "addEventListener" : "removeEventListener";
@@ -258,12 +286,17 @@ export function createLoginView(ctx) {
     document[op]?.("visibilitychange", retrySessionIfNeeded);
     navigator.connection?.[op]?.("change", retrySessionIfNeeded);
   }
+  function showConnecting(on) {
+    const screen = $("connecting-screen");
+    if (screen) screen.hidden = !on;
+  }
   function showApp() {
     sessionController?.abort();
     sessionController = null;
     setSessionRetryListeners(false);
     webSessionExpired = false;
     $("signin-screen").hidden = true;
+    showConnecting(false);
     $("app").hidden = false;
     ctx.renderTitle();
     // Hydrate cached chats only once /api/session or /api/signin confirms the
@@ -276,7 +309,7 @@ export function createLoginView(ctx) {
     const controller = new AbortController();
     sessionController = controller;
     const timer = setTimeout(() => controller.abort(), 8000);
-    let networkFailed = false;
+    let unreachable = false;
     try {
       const response = await fetch("/api/session", {
         cache: "no-store",
@@ -299,15 +332,33 @@ export function createLoginView(ctx) {
       ctx.clearMediaCache();
     } catch {
       if (model.signedIn || sessionController !== controller) return;
-      networkFailed = true;
-      $("signin-error").textContent = t("signinFailed");
-      $("signin-error").hidden = false;
+      unreachable = true;
     } finally {
       clearTimeout(timer);
       if (sessionController === controller) sessionController = null;
     }
     if (model.signedIn) return;
-    if (networkFailed) setSessionRetryListeners(true);
+    // No answer is not a sign-out: keep the cache and the key form out of the
+    // way, and wait for the computer. Only a 401 or signedIn:false asks for
+    // the key.
+    if (unreachable) {
+      setSessionRetryListeners(true);
+      scheduleSessionRetry();
+      // A shell cached before the waiting screen existed has no such node:
+      // fall back to the key form with the old error instead of a blank page.
+      if ($("connecting-screen") && !keyFormChosen) {
+        $("signin-screen").hidden = true;
+        showConnecting(true);
+      } else {
+        showConnecting(false);
+        $("signin-error").textContent = t("signinFailed");
+        $("signin-error").hidden = false;
+        $("signin-screen").hidden = false;
+      }
+      ctx.renderTitle();
+      return;
+    }
+    showConnecting(false);
     if (linkLocked && $("signin-error").hidden) {
       $("signin-error").textContent = t("linkRateLimited");
       $("signin-error").hidden = false;
@@ -327,6 +378,19 @@ export function createLoginView(ctx) {
     ctx.clearMediaCache();
     connectionStatus("reconnecting");
   }
+  $("connecting-use-key")?.addEventListener("click", () => {
+    keyFormChosen = true;
+    showConnecting(false);
+    $("signin-error").hidden = true;
+    $("signin-screen").hidden = false;
+    ctx.renderTitle();
+    $("web-key").focus();
+  });
+  $("connecting-retry")?.addEventListener("click", () => {
+    sessionRetryDelay = SESSION_RETRY_MIN_MS;
+    clearSessionRetryTimer();
+    void beginSession();
+  });
   $("signin-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = event.currentTarget.querySelector("button");

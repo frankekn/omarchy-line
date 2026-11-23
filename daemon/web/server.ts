@@ -5,13 +5,14 @@
  *
  * Off unless ENIL_WEB_ADDR names an address (host:port). Bind it to the
  * machine's Tailscale IP, never 0.0.0.0: the address is the only network
- * boundary. The web key (auth.ts) or an opted-in Tailscale owner identifies
- * the browser; forwarded identity headers are never trusted.
+ * boundary. The web key (auth.ts) or a device of the Tailscale account that
+ * owns this machine (tailscale.ts) identifies the browser; forwarded identity
+ * headers are never trusted.
  *
  * Routes:
  *   GET  /                 the page (public/index.html); /?key=… signs in
  *   GET  /app.css, /js/<name>.js
- *   GET  /api/session      {"signedIn": bool}
+ *   GET  /api/session      {"signedIn": bool}; 503 while Tailscale is unsure
  *   POST /api/signin       {"key": "…"} → 204 + cookie, 401, 429
  *   POST /api/signout      204, cookie cleared
  *   GET  /api/ws           the live channel (bridge.ts)
@@ -75,7 +76,10 @@ export interface WebOptions {
   addr: string;
   key: string | undefined;
   stateDir: string;
-  /** Exact Tailscale LoginName permitted without a web key; off by default. */
+  /**
+   * Tailscale LoginName permitted without a web key. Empty or missing means
+   * the account that owns `addr`'s node; "off" disables keyless sign-in.
+   */
   tailscaleLogin?: string;
   /** Local identity lookup; tests supply fixtures instead of the CLI. */
   tailscaleLookup?: (ip: string) => Promise<unknown>;
@@ -407,7 +411,20 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const tailscale = new TailscaleAuth(
     opts.tailscaleLogin ?? "",
     opts.tailscaleLookup,
+    undefined,
+    parseAddr(opts.addr)?.hostname,
+    log,
   );
+  // "unknown" means Tailscale did not answer: a retryable 503, never the 401
+  // that makes the page show the key form and drop its cached chats.
+  const access = async (
+    req: Request,
+    remoteAddress?: string,
+  ): Promise<"in" | "out" | "unknown"> => {
+    if (auth.signedIn(req)) return "in";
+    const verdict = await tailscale.verdict(req, remoteAddress);
+    return verdict === "owner" ? "in" : verdict === "other" ? "out" : "unknown";
+  };
   const uploads = await Uploads.open(opts.stateDir);
   const push = await WebPushManager.open({
     stateDir: opts.stateDir,
@@ -513,9 +530,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     }
     if (get && ASSET_RE.test(path)) return serveAsset(assets, path, req);
     if (get && path === "/api/session") {
-      const signedIn = auth.signedIn(req) ||
-        await tailscale.signedIn(req, remoteAddress);
-      return closed ? status(503) : json({ signedIn });
+      const result = await access(req, remoteAddress);
+      if (closed || result === "unknown") return status(503);
+      return json({ signedIn: result === "in" });
     }
     if (req.method === "POST" && path === "/api/signin") {
       if (crossSite(req)) return status(403);
@@ -546,9 +563,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
 
     const profileRoute = PROFILE_API_RE.exec(path);
     if (!path.startsWith("/api/") && !profileRoute) return status(404);
-    if (!auth.signedIn(req) && !await tailscale.signedIn(req, remoteAddress)) {
-      return status(401);
-    }
+    const allowed = await access(req, remoteAddress);
+    if (allowed === "unknown") return status(503);
+    if (allowed === "out") return status(401);
     if (closed) return status(503);
     if (req.method === "POST" && path === "/api/signout") {
       const body = await signinBody(

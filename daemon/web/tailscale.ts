@@ -1,4 +1,7 @@
-/** Optional owner login through the local Tailscale daemon, never HTTP headers. */
+/**
+ * Owner login through the local Tailscale daemon, never HTTP headers. On by
+ * default for the account that owns this server's node; see TailscaleAuth.
+ */
 import { isIP } from "node:net";
 
 const CACHE_MS = 15_000;
@@ -23,34 +26,48 @@ export function tailnetIp(address: string): string | null {
   return normalized.startsWith("fd7a:115c:a1e0:") ? normalized : null;
 }
 
-/** Reject shared/tagged nodes even if a user profile is present. */
-export function ownsAddress(
-  value: unknown,
-  ip: string,
-  login: string,
-): boolean {
+/**
+ * The LoginName that owns the node at `ip`, or null. Shared, tagged and
+ * unauthorized nodes have no owner here even when a user profile is present.
+ */
+export function ownerOf(value: unknown, ip: string): string | null {
   if (!record(value) || !record(value.Node) || !record(value.UserProfile)) {
-    return false;
+    return null;
   }
   const node = value.Node;
   if (
     node.IsTagged === true || node.MachineAuthorized === false ||
     (node.Tags !== undefined &&
       (!Array.isArray(node.Tags) || node.Tags.length !== 0))
-  ) return false;
-  return value.UserProfile.LoginName === login &&
-    Array.isArray(node.Addresses) && node.Addresses.some((address: unknown) => {
+  ) return null;
+  const login = value.UserProfile.LoginName;
+  if (typeof login !== "string" || !login) return null;
+  const owns = Array.isArray(node.Addresses) &&
+    node.Addresses.some((address: unknown) => {
       if (typeof address !== "string") return false;
       const [host, mask] = address.split("/");
       return tailnetIp(host) === ip &&
         mask === (isIP(host) === 4 ? "32" : "128");
     });
+  return owns ? login : null;
+}
+
+/** Reject shared/tagged nodes even if a user profile is present. */
+export function ownsAddress(
+  value: unknown,
+  ip: string,
+  login: string,
+): boolean {
+  return ownerOf(value, ip) === login;
 }
 
 export interface TailscaleCliResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  /** The CLI could not be started at all (missing binary, no permission). */
+  spawnFailed?: boolean;
+  timedOut?: boolean;
 }
 
 export type TailscaleRunner = (
@@ -82,6 +99,7 @@ export async function runTailscaleCli(
       ok: false,
       stdout: "",
       stderr: e instanceof Error ? e.message : String(e),
+      spawnFailed: true,
     };
   }
   let timedOut = false;
@@ -101,6 +119,7 @@ export async function runTailscaleCli(
       ok: !timedOut && out.success,
       stdout: out.success ? decoder.decode(out.stdout) : "",
       stderr,
+      timedOut,
     };
   } catch (e) {
     return {
@@ -113,42 +132,114 @@ export async function runTailscaleCli(
   }
 }
 
-/** Bound execution and reap the child even when the local daemon is unavailable. */
-export async function whois(ip: string): Promise<unknown> {
-  const res = await runTailscaleCli(["whois", "--json", ip], LOOKUP_TIMEOUT_MS);
-  if (!res.ok || !res.stdout) return null;
+/**
+ * A lookup that settled without an identity and will not settle differently
+ * by asking again soon: no CLI, no permission to run or query it, or an
+ * address the netmap does not know. It means "use the key", not "wait".
+ */
+export const WHOIS_NONE = Symbol("whois-none");
+
+// tailscaled itself is down or still starting: worth asking again shortly.
+const TRANSIENT_RE =
+  /not running|is tailscale running|connection refused|failed to connect|no such file or directory.*tailscaled\.sock|starting|NoState|NeedsLogin/i;
+
+/** Classify one `tailscale whois` result for {@link whois}. */
+export function whoisResult(
+  res: TailscaleCliResult,
+): unknown | typeof WHOIS_NONE | null {
+  if (res.spawnFailed) return WHOIS_NONE;
+  if (res.timedOut) return null;
+  if (!res.ok) return TRANSIENT_RE.test(res.stderr) ? null : WHOIS_NONE;
   try {
     return JSON.parse(res.stdout);
   } catch {
-    return null;
+    return WHOIS_NONE;
   }
 }
 
+/**
+ * The parsed identity, {@link WHOIS_NONE} for a lasting "cannot tell", or
+ * null when the local Tailscale daemon did not answer in time.
+ */
+export async function whois(ip: string): Promise<unknown> {
+  return whoisResult(
+    await runTailscaleCli(["whois", "--json", ip], LOOKUP_TIMEOUT_MS),
+  );
+}
+
+/**
+ * "owner": the browser's node belongs to the owner. "other": it does not, or
+ * the request cannot be tied to a node. "unknown": the local Tailscale daemon
+ * did not answer, so the caller must not treat the browser as signed out.
+ */
+export type TailscaleVerdict = "owner" | "other" | "unknown";
+
+/** The ENIL_WEB_TAILSCALE_LOGIN value that turns keyless sign-in off. */
+export const TAILSCALE_LOGIN_OFF = "off";
+
+const OWNER_TTL_MS = 5 * 60_000;
+const NO_OWNER_TTL_MS = 60_000;
+const OWNER_FAILURE_COOLDOWN_MS = 2_000;
+
 export class TailscaleAuth {
   readonly #cache = new Map<string, { until: number; allowed: boolean }>();
-  readonly #pending = new Map<string, Promise<boolean>>();
+  readonly #pending = new Map<string, Promise<TailscaleVerdict>>();
+  readonly #fixedLogin: string | null;
+  readonly #selfIp: string | null;
+  #owner: { login: string | null; until: number } | null = null;
+  #ownerPending: Promise<string | null | undefined> | null = null;
+  #ownerFailedAt = -Infinity;
+  #ownerLogged = "";
 
+  /**
+   * `login` names the owner. Empty means the account that owns `selfAddress`,
+   * this server's own tailnet address, looked up when first needed and again
+   * after a while, because Tailscale may still be starting when the daemon
+   * does. "off", or an empty login without a tailnet `selfAddress`, disables
+   * keyless sign-in.
+   */
   constructor(
-    private readonly login: string,
+    login: string,
     private readonly lookup: (ip: string) => Promise<unknown> = whois,
     private readonly now: () => number = Date.now,
-  ) {}
+    selfAddress?: string,
+    private readonly log: (line: string) => void = () => {},
+  ) {
+    const trimmed = login.trim();
+    this.#fixedLogin = trimmed.toLowerCase() === TAILSCALE_LOGIN_OFF
+      ? null
+      : trimmed;
+    this.#selfIp = trimmed || !selfAddress ? null : tailnetIp(selfAddress);
+  }
+
+  get enabled(): boolean {
+    return Boolean(this.#fixedLogin) || this.#selfIp !== null;
+  }
 
   async signedIn(req: Request, remoteAddress?: string): Promise<boolean> {
-    if (!this.login || !remoteAddress) return false;
+    return await this.verdict(req, remoteAddress) === "owner";
+  }
+
+  async verdict(
+    req: Request,
+    remoteAddress?: string,
+  ): Promise<TailscaleVerdict> {
+    if (!this.enabled || !remoteAddress) return "other";
     const ip = tailnetIp(remoteAddress);
-    if (!ip) return false;
+    if (!ip) return "other";
     // A proxy's address identifies the proxy, not the browser behind it.
     if (
       ["forwarded", "x-forwarded-for", "tailscale-user-login"].some((name) =>
         req.headers.has(name)
       )
-    ) return false;
+    ) return "other";
     const cached = this.#cache.get(ip);
-    if (cached && cached.until > this.now()) return cached.allowed;
+    if (cached && cached.until > this.now()) {
+      return cached.allowed ? "owner" : "other";
+    }
     const pending = this.#pending.get(ip);
     if (pending) return await pending;
-    if (this.#pending.size >= MAX_PENDING) return false;
+    if (this.#pending.size >= MAX_PENDING) return "unknown";
     const task = this.check(ip);
     this.#pending.set(ip, task);
     try {
@@ -158,16 +249,73 @@ export class TailscaleAuth {
     }
   }
 
-  private async check(ip: string): Promise<boolean> {
-    let allowed = false;
+  /** The owner's LoginName, null when there is none, undefined when unknown. */
+  private async owner(): Promise<string | null | undefined> {
+    if (this.#fixedLogin) return this.#fixedLogin;
+    const self = this.#selfIp;
+    if (!self) return null;
+    const now = this.now();
+    if (this.#owner && this.#owner.until > now) return this.#owner.login;
+    if (this.#ownerPending) return await this.#ownerPending;
+    if (now - this.#ownerFailedAt < OWNER_FAILURE_COOLDOWN_MS) return undefined;
+    const task = (async () => {
+      let value: unknown = null;
+      try {
+        value = await this.lookup(self);
+      } catch { /* Treated like no answer below. */ }
+      if (value === null || value === undefined) {
+        // No answer is not a decision: never cache it beyond the cooldown.
+        this.#ownerFailedAt = this.now();
+        this.#logOwner("waiting for the local Tailscale daemon");
+        return undefined;
+      }
+      // A tagged or shared server node has no owner, and a missing CLI cannot
+      // name one: fail closed to the key, and ask again after a while.
+      const login = value === WHOIS_NONE ? null : ownerOf(value, self);
+      this.#logOwner(
+        login
+          ? `owner ${login}`
+          : value === WHOIS_NONE
+          ? "off (tailscale CLI unavailable or cannot identify this node)"
+          : "off (this node is tagged or shared)",
+      );
+      this.#owner = {
+        login,
+        until: this.now() + (login ? OWNER_TTL_MS : NO_OWNER_TTL_MS),
+      };
+      return login;
+    })();
+    this.#ownerPending = task;
     try {
-      allowed = ownsAddress(await this.lookup(ip), ip, this.login);
+      return await task;
+    } finally {
+      this.#ownerPending = null;
+    }
+  }
+
+  #logOwner(state: string): void {
+    if (state === this.#ownerLogged) return;
+    this.#ownerLogged = state;
+    this.log(`[web] tailscale keyless sign-in: ${state}`);
+  }
+
+  private async check(ip: string): Promise<TailscaleVerdict> {
+    const login = await this.owner();
+    if (login === undefined) return "unknown";
+    if (login === null) return "other";
+    let value: unknown = null;
+    try {
+      value = await this.lookup(ip);
     } catch { /* A failed identity lookup never grants access. */ }
+    // The connection came over the tailnet, so a missing answer means the
+    // local Tailscale daemon is unwell, not that the peer is a stranger.
+    if (value === null || value === undefined) return "unknown";
+    const allowed = value !== WHOIS_NONE && ownsAddress(value, ip, login);
     if (this.#cache.size >= MAX_ENTRIES) {
       const oldest = this.#cache.keys().next().value;
       if (oldest !== undefined) this.#cache.delete(oldest);
     }
     this.#cache.set(ip, { allowed, until: this.now() + CACHE_MS });
-    return allowed;
+    return allowed ? "owner" : "other";
   }
 }

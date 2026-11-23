@@ -2,14 +2,21 @@
 const strings = {
   signinTitle: ["連接你的 LINE", "Connect to LINE"],
   signinIntro: [
-    "輸入 web key，從這個裝置開啟你的對話。",
-    "Enter your web key to open your conversations on this device.",
+    "這個裝置還沒登入。輸入 web key 開啟你的對話。",
+    "This device is not signed in yet. Enter your web key to open your conversations.",
   ],
   webKey: ["Web key", "Web key"],
   webKeyHint: [
-    "Key 在 daemon 的 log 或 ENIL_WEB_KEY 設定中。",
-    "The key is in the daemon's log or its ENIL_WEB_KEY setting.",
+    "每台裝置只需要輸入一次。",
+    "You only need to enter it once on each device.",
   ],
+  connectingTitle: ["正在連線到你的 LINE", "Connecting to your LINE"],
+  connectingIntro: [
+    "正在等你的電腦回應，連上後會自動打開對話。",
+    "Waiting for your computer to answer. Your conversations open as soon as it does.",
+  ],
+  connectingRetry: ["立即重試", "Try now"],
+  connectingUseKey: ["改用 web key 登入", "Sign in with a web key instead"],
   signin: ["登入", "Sign in"],
   signinFoot: [
     "你的對話，留在自己的網路裡。",
