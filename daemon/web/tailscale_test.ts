@@ -4,6 +4,7 @@ import {
   tailnetIp,
   TailscaleAuth,
   WHOIS_NONE,
+  WHOIS_NOT_FOUND,
   whoisResult,
 } from "./tailscale.ts";
 import { createWeb } from "./server.ts";
@@ -36,6 +37,14 @@ Deno.test("Tailscale identity accepts only native tailnet IPs and the named owne
   assertEquals(tailnetIp(IP), IP);
   assertEquals(tailnetIp("FD7A:115C:A1E0:0:0:0:0:2"), "fd7a:115c:a1e0::2");
   assertEquals(ownsAddress(identity(), IP, LOGIN), true);
+  assertEquals(
+    ownsAddress(
+      { ...identity(), Node: { ...identity().Node, Sharer: 0 } },
+      IP,
+      LOGIN,
+    ),
+    true,
+  );
   assertEquals(ownsAddress(identity("other@example.com"), IP, LOGIN), false);
   assertEquals(ownsAddress(identity(), "100.64.0.3", LOGIN), false);
   for (
@@ -49,6 +58,7 @@ Deno.test("Tailscale identity accepts only native tailnet IPs and the named owne
       { Tags: "tag:server" },
       { IsTagged: true },
       { MachineAuthorized: false },
+      { Sharer: 42 },
       { Addresses: [`${IP}/24`] },
     ]
   ) {
@@ -329,7 +339,8 @@ Deno.test("whois separates a lasting 'cannot tell' from a daemon that is not ans
   const res = (r: Partial<Parameters<typeof whoisResult>[0]>) =>
     whoisResult({ ok: false, stdout: "", stderr: "", ...r });
   assertEquals(res({ spawnFailed: true, stderr: "No such file" }), WHOIS_NONE);
-  assertEquals(res({ stderr: "peer not found" }), WHOIS_NONE);
+  assertEquals(res({ stderr: "peer not found" }), WHOIS_NOT_FOUND);
+  assertEquals(res({ stderr: "no match for IP:port" }), WHOIS_NOT_FOUND);
   assertEquals(res({ stderr: "Access denied: local API" }), WHOIS_NONE);
   assertEquals(res({ ok: true, stdout: "not json" }), WHOIS_NONE);
   assertEquals(res({ timedOut: true, stderr: "timed out after 2000ms" }), null);
@@ -379,6 +390,36 @@ Deno.test("a host without a usable Tailscale CLI falls back to the key, logs it 
     web.close();
     await Deno.remove(stateDir, { recursive: true });
   }
+});
+
+Deno.test("a netmap without this daemon's own node waits instead of turning keyless sign-in off", async () => {
+  const lines: string[] = [];
+  let clock = 1_000_000;
+  let netmapLoaded = false;
+  const auth = new TailscaleAuth(
+    "",
+    (ip) =>
+      Promise.resolve(
+        !netmapLoaded || ip === "100.64.0.9"
+          ? WHOIS_NOT_FOUND
+          : identity(LOGIN, ip),
+      ),
+    () => clock,
+    SELF,
+    (line) => lines.push(line),
+  );
+  // Tailscale stopped or still starting: not a sign-out.
+  assertEquals(await auth.verdict(req(), IP), "unknown");
+  netmapLoaded = true;
+  clock += 2_001;
+  // Recovers after the short cooldown, not after the no-owner TTL.
+  assertEquals(await auth.verdict(req(), IP), "owner");
+  // An address the netmap does not know is still a stranger.
+  assertEquals(await auth.verdict(req(), "100.64.0.9"), "other");
+  assertEquals(lines, [
+    "[web] tailscale keyless sign-in: waiting for the local Tailscale daemon",
+    `[web] tailscale keyless sign-in: owner ${LOGIN}`,
+  ]);
 });
 
 Deno.test("the effective keyless owner is logged once when it resolves", async () => {
