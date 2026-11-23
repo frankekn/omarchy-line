@@ -45,8 +45,9 @@ cookie。網頁收到 LINE 登出狀態時，會清除該帳號的草稿。
 
 `ENIL_WEB_ADDR` 是 Tailscale 位址時，這個功能預設開啟。伺服器會向本機 Tailscale
 查詢這台機器自己的位址屬於哪個帳號（`tailscale whois --json <ENIL_WEB_ADDR 的 IP>`），
-讓該帳號的裝置免 key 進入。每五分鐘重新查詢一次；Tailscale 沒有回應時，下一個請求
-就會再查，所以 daemon 比 Tailscale 先啟動也沒關係。這台機器帶 tag 或是共用裝置時
+讓該帳號的裝置免 key 進入。每五分鐘重新查詢一次；Tailscale 沒有回應，或還沒列出這台
+機器（已停止或還在啟動）時，下一個請求就會再查，所以 daemon 比 Tailscale 先啟動也
+沒關係。這台機器帶 tag 或是共用裝置時
 沒有擁有者，所有裝置都要輸入 key。要指定其他帳號，把 `ENIL_WEB_TAILSCALE_LOGIN`
 設為該帳號的完整 `UserProfile.LoginName`；要關閉，設為 `off`。macOS 的 App Store 版 CLI
 位於 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`；Linux 的 `tailscale`

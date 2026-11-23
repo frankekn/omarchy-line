@@ -37,6 +37,8 @@ export function ownerOf(value: unknown, ip: string): string | null {
   const node = value.Node;
   if (
     node.IsTagged === true || node.MachineAuthorized === false ||
+    // tailcfg.Node.Sharer is set when another user shared this node in.
+    (node.Sharer !== undefined && node.Sharer !== 0) ||
     (node.Tags !== undefined &&
       (!Array.isArray(node.Tags) || node.Tags.length !== 0))
   ) return null;
@@ -135,9 +137,20 @@ export async function runTailscaleCli(
 /**
  * A lookup that settled without an identity and will not settle differently
  * by asking again soon: no CLI, no permission to run or query it, or an
- * address the netmap does not know. It means "use the key", not "wait".
+ * answer that is not JSON. It means "use the key", not "wait".
  */
 export const WHOIS_NONE = Symbol("whois-none");
+
+/**
+ * tailscaled answered but its netmap has no node at that address. For a peer
+ * that means a stranger; for this daemon's own address it means Tailscale is
+ * stopped or has not loaded its netmap yet, so the owner is not known yet.
+ */
+export const WHOIS_NOT_FOUND = Symbol("whois-not-found");
+
+// The CLI prints client/local.ErrPeerNotFound; the raw local API body is
+// "no match for IP:port".
+const NOT_FOUND_RE = /peer not found|no match for IP:port/i;
 
 // tailscaled itself is down or still starting: worth asking again shortly.
 const TRANSIENT_RE =
@@ -146,10 +159,13 @@ const TRANSIENT_RE =
 /** Classify one `tailscale whois` result for {@link whois}. */
 export function whoisResult(
   res: TailscaleCliResult,
-): unknown | typeof WHOIS_NONE | null {
+): unknown | typeof WHOIS_NONE | typeof WHOIS_NOT_FOUND | null {
   if (res.spawnFailed) return WHOIS_NONE;
   if (res.timedOut) return null;
-  if (!res.ok) return TRANSIENT_RE.test(res.stderr) ? null : WHOIS_NONE;
+  if (!res.ok) {
+    if (TRANSIENT_RE.test(res.stderr)) return null;
+    return NOT_FOUND_RE.test(res.stderr) ? WHOIS_NOT_FOUND : WHOIS_NONE;
+  }
   try {
     return JSON.parse(res.stdout);
   } catch {
@@ -158,8 +174,9 @@ export function whoisResult(
 }
 
 /**
- * The parsed identity, {@link WHOIS_NONE} for a lasting "cannot tell", or
- * null when the local Tailscale daemon did not answer in time.
+ * The parsed identity, {@link WHOIS_NONE} for a lasting "cannot tell",
+ * {@link WHOIS_NOT_FOUND} when the netmap has no such node, or null when the
+ * local Tailscale daemon did not answer in time.
  */
 export async function whois(ip: string): Promise<unknown> {
   return whoisResult(
@@ -263,8 +280,12 @@ export class TailscaleAuth {
       try {
         value = await this.lookup(self);
       } catch { /* Treated like no answer below. */ }
-      if (value === null || value === undefined) {
+      if (
+        value === null || value === undefined || value === WHOIS_NOT_FOUND
+      ) {
         // No answer is not a decision: never cache it beyond the cooldown.
+        // Neither is a netmap without this daemon's own node, which is what
+        // a stopped or still-starting Tailscale reports.
         this.#ownerFailedAt = this.now();
         this.#logOwner("waiting for the local Tailscale daemon");
         return undefined;
@@ -310,7 +331,8 @@ export class TailscaleAuth {
     // The connection came over the tailnet, so a missing answer means the
     // local Tailscale daemon is unwell, not that the peer is a stranger.
     if (value === null || value === undefined) return "unknown";
-    const allowed = value !== WHOIS_NONE && ownsAddress(value, ip, login);
+    const allowed = value !== WHOIS_NONE && value !== WHOIS_NOT_FOUND &&
+      ownsAddress(value, ip, login);
     if (this.#cache.size >= MAX_ENTRIES) {
       const oldest = this.#cache.keys().next().value;
       if (oldest !== undefined) this.#cache.delete(oldest);

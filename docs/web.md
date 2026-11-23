@@ -58,8 +58,9 @@ This is on by default when `ENIL_WEB_ADDR` is a Tailscale address. The server
 asks its local Tailscale daemon which account owns this machine's own address
 (`tailscale whois --json <ENIL_WEB_ADDR IP>`), and lets that account's devices
 in without a key. It asks again every five minutes, and right away on the next
-request if Tailscale did not answer, so a daemon that starts before Tailscale
-picks the owner up later. If this machine is tagged or shared, it has no owner
+request if Tailscale did not answer or does not list this machine yet (it is
+stopped or still starting), so a daemon that starts before Tailscale picks the
+owner up later. If this machine is tagged or shared, it has no owner
 and every device needs the key. To name a different account, set
 `ENIL_WEB_TAILSCALE_LOGIN` to its exact `UserProfile.LoginName`; to turn the
 feature off, set it to `off`. On macOS, the App Store CLI is

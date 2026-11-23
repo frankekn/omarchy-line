@@ -36,6 +36,11 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- Keyless sign-in from your Tailscale devices no longer turns off for a minute
+  when the daemon asks while Tailscale is stopped or has not loaded its
+  network map; it keeps waiting and picks the owner up as soon as Tailscale
+  lists this machine. A node shared into your tailnet by another user is never
+  treated as the owner's.
 - The web page keeps reaction controls, text selection and focus stable during
   updates, settles at the bottom after deferred layout, rejects misdirected
   chat clicks, and respects reduced motion for quote jumps. Sync is now in the
