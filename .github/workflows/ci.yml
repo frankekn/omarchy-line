@@ -10,10 +10,11 @@ permissions:
 
 jobs:
   checks:
-    # A one-shot amd64 container on the EYPC server; jobs queue when it is full.
-    # Exactly this one label: the supervisor matches the whole label set, so
+    # Temporarily on the AWS ephemeral pool (frankekn/gha-platform) because
+    # the EYPC runner (omarchy-x64) goes offline and jobs then queue for a
+    # day. Exactly this one label: pool runners carry no default labels, so
     # adding self-hosted would leave the job unserved.
-    runs-on: omarchy-x64
+    runs-on: x64-ci
     steps:
       - name: Install check dependencies
         run: |
@@ -67,10 +68,11 @@ jobs:
         run: node -e 'const m = require("./manifest.json"); for (const k of ["id", "name", "version"]) if (!m[k]) throw new Error("manifest.json missing " + k)'
 
   webkit:
-    # A one-shot amd64 container on the EYPC server; jobs queue when it is full.
-    # Exactly this one label: the supervisor matches the whole label set, so
+    # Temporarily on the AWS ephemeral pool (frankekn/gha-platform) because
+    # the EYPC runner (omarchy-x64) goes offline and jobs then queue for a
+    # day. Exactly this one label: pool runners carry no default labels, so
     # adding self-hosted would leave the job unserved.
-    runs-on: omarchy-x64
+    runs-on: x64-ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
