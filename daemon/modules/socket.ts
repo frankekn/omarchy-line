@@ -611,6 +611,16 @@ async function handle(
   if (cmd === "events" || cmd === "subscribe") {
     const q = parseEventQuery(req);
     if ("error" in q) return { ok: false, error: q.error };
+    let page: ReturnType<typeof eventLog.since>;
+    try {
+      page = eventLog.since(q.sinceSeq, {
+        limit: q.limit,
+        chat: q.chat,
+        kinds: q.kinds,
+      });
+    } catch (e) {
+      return { ok: false, error: errorLine(e) };
+    }
     if (cmd === "subscribe" && setFilter) {
       setFilter({
         chat: q.chat,
@@ -618,11 +628,6 @@ async function handle(
         includeChats: q.includeChats,
       });
     }
-    const page = eventLog.since(q.sinceSeq, {
-      limit: q.limit,
-      chat: q.chat,
-      kinds: q.kinds,
-    });
     return { ok: true, data: { ...page, bootId: BOOT_ID } };
   }
 

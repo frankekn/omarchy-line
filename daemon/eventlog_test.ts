@@ -1,5 +1,9 @@
-import { assert, assertEquals } from "@std/assert";
-import { createEventLog } from "./modules/eventlog.ts";
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import { DatabaseSync } from "node:sqlite";
+import {
+  createEventLog,
+  isRecoverableDbCorruption,
+} from "./modules/eventlog.ts";
 import type { PluginEvent } from "./modules/types.ts";
 import { bridge, type LocalBridgeBus, StateFeed } from "./web/bridge.ts";
 
@@ -69,6 +73,136 @@ Deno.test("createEventLog persists streamId and monotonic seq across restarts, f
       log3.close();
     }
   } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("isRecoverableDbCorruption distinguishes corruption/schema errors from transient errors", () => {
+  for (
+    const err of [
+      { errcode: 11, message: "database disk image is malformed" },
+      { errcode: 267, message: "vtab corrupt" },
+      { errcode: 17, message: "database schema has changed" },
+      { errcode: 26, message: "file is not a database" },
+      { errcode: 1, message: "no such table: events" },
+      { errcode: 1, message: "no such column: payload" },
+      new Error("database disk image is malformed"),
+      new Error("file is not a database"),
+      new Error("malformed database schema (idx)"),
+    ]
+  ) {
+    assertEquals(isRecoverableDbCorruption(err), true);
+  }
+
+  for (
+    const err of [
+      { errcode: 5, message: "database is locked" },
+      { errcode: 5, message: "database disk image is malformed" },
+      { errcode: 6, message: "database table is locked" },
+      { errcode: 3, message: "access permission denied" },
+      { errcode: 8, message: "attempt to write a readonly database" },
+      { errcode: 10, message: "disk I/O error" },
+      { errcode: 13, message: "database or disk is full" },
+      { errcode: 14, message: "unable to open database file" },
+      new Error("database is locked"),
+      new Error("attempt to write a readonly database"),
+      new Error("database or disk is full"),
+      new Deno.errors.PermissionDenied("permission denied"),
+      null,
+      "string error",
+    ]
+  ) {
+    assertEquals(isRecoverableDbCorruption(err), false);
+  }
+});
+
+Deno.test("createEventLog preserves durable data across readonly, lock, and broken-schema failures", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-eventlog-err-" });
+  const dbPath = `${dir}/eventlog.db`;
+  try {
+    const seed = createEventLog(dbPath);
+    let sid = "";
+    try {
+      sid = seed.streamId();
+      seed.record(ev(1, "message"));
+      seed.record(ev(2, "read"));
+    } finally {
+      seed.close();
+    }
+
+    // 1. Read-only file fails open without deleting durable eventlog.db.
+    await Deno.chmod(dbPath, 0o400);
+    const ro = createEventLog(dbPath);
+    try {
+      assertThrows(() => ro.streamId());
+    } finally {
+      ro.close();
+    }
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await Deno.chmod(`${dbPath}${suffix}`, 0o600).catch(() => {});
+    }
+    const afterRo = createEventLog(dbPath);
+    try {
+      assertEquals(afterRo.streamId(), sid);
+      assertEquals(afterRo.lastSeq(), 2);
+      assertEquals(afterRo.since(0).events.map((e) => e.seq), [1, 2]);
+    } finally {
+      afterRo.close();
+    }
+
+    // 2. Active exclusive lock fails both open and record() without deleting DB.
+    const blocker = new DatabaseSync(dbPath);
+    const duringLock = createEventLog(dbPath, { busyTimeoutMs: 20 });
+    const openOnLocked = createEventLog(dbPath, { busyTimeoutMs: 20 });
+    // Initialize handle before acquiring lock so we also exercise record().
+    assertEquals(duringLock.streamId(), sid);
+    try {
+      blocker.exec("BEGIN EXCLUSIVE");
+      try {
+        assertThrows(() => openOnLocked.streamId());
+        assertThrows(() => duringLock.record(ev(3, "message")));
+      } finally {
+        blocker.exec("ROLLBACK");
+      }
+    } finally {
+      openOnLocked.close();
+      duringLock.close();
+      blocker.close();
+    }
+
+    const afterLock = createEventLog(dbPath);
+    try {
+      assertEquals(afterLock.streamId(), sid);
+      assertEquals(afterLock.lastSeq(), 2);
+      assertEquals(afterLock.since(0).events.map((e) => e.seq), [1, 2]);
+    } finally {
+      afterLock.close();
+    }
+
+    // 3. Schema-broken DB with matching user_version rebuilds cleanly.
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await Deno.remove(`${dbPath}${suffix}`).catch(() => {});
+    }
+    const broken = new DatabaseSync(dbPath);
+    try {
+      broken.exec(
+        "CREATE TABLE event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); " +
+          "CREATE TABLE events (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL); " +
+          "PRAGMA user_version = 1;",
+      );
+    } finally {
+      broken.close();
+    }
+    const rebuilt = createEventLog(dbPath);
+    try {
+      assert(rebuilt.streamId().length > 0);
+      rebuilt.record(ev(1, "message"));
+      assertEquals(rebuilt.since(0).events.map((e) => e.seq), [1]);
+    } finally {
+      rebuilt.close();
+    }
+  } finally {
+    await Deno.chmod(dbPath, 0o600).catch(() => {});
     await Deno.remove(dir, { recursive: true });
   }
 });

@@ -14,12 +14,16 @@ export const EVENT_LOG_MAX = 10_000;
 const PRUNE_SLOP = 500;
 const DEFAULT_SINCE_LIMIT = 200;
 const MAX_SINCE_LIMIT = 1_000;
+const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
+
+const RECOVERABLE_SQLITE_CODES = new Set([11, 17, 26]);
+const CORRUPT_OR_SCHEMA_MSG_RE =
+  /database disk image is malformed|file is not a database|malformed database schema|no such table:|no such column:|has no column named|\bSQLITE_(?:CORRUPT|NOTADB|SCHEMA)\b/i;
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
-PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS event_meta (
   key TEXT PRIMARY KEY,
@@ -71,7 +75,33 @@ function removeDbFiles(dbPath: string): void {
   }
 }
 
-function openEventDb(dbPath: string): DatabaseSync {
+export function isRecoverableDbCorruption(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as {
+    errcode?: unknown;
+    errstr?: unknown;
+    message?: unknown;
+  };
+  const rawCode = record.errcode;
+  if (typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode > 0) {
+    const primary = rawCode & 0xff;
+    if (RECOVERABLE_SQLITE_CODES.has(primary)) return true;
+    if (primary !== 1) return false;
+  }
+  const text = `${typeof record.errstr === "string" ? record.errstr : ""} ${
+    typeof record.message === "string" ? record.message : ""
+  }`;
+  return CORRUPT_OR_SCHEMA_MSG_RE.test(text);
+}
+
+function closeQuietly(db: DatabaseSync | null): void {
+  if (!db) return;
+  try {
+    db.close();
+  } catch { /* already closed */ }
+}
+
+function openEventDb(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   const dirEnd = dbPath.lastIndexOf("/");
   if (dirEnd > 0) {
     Deno.mkdirSync(dbPath.slice(0, dirEnd), {
@@ -80,30 +110,44 @@ function openEventDb(dbPath: string): DatabaseSync {
     });
   }
   const initFresh = (): DatabaseSync => {
-    const db = new DatabaseSync(dbPath);
+    const fresh = new DatabaseSync(dbPath);
     try {
-      Deno.chmodSync(dbPath, 0o600);
-    } catch { /* best-effort */ }
-    db.exec(SCHEMA_SQL);
-    return db;
+      try {
+        Deno.chmodSync(dbPath, 0o600);
+      } catch { /* best-effort */ }
+      fresh.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
+      fresh.exec(SCHEMA_SQL);
+      return fresh;
+    } catch (err) {
+      closeQuietly(fresh);
+      throw err;
+    }
   };
+  let db: DatabaseSync | null = null;
   try {
-    const db = new DatabaseSync(dbPath);
+    db = new DatabaseSync(dbPath);
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
     const verRow = db.prepare("PRAGMA user_version").get() as
       | { user_version?: number }
       | undefined;
     const version = Number(verRow?.user_version ?? 0);
     if (version !== 0 && version !== SCHEMA_VERSION) {
       db.close();
+      db = null;
       removeDbFiles(dbPath);
       return initFresh();
     }
     db.exec(SCHEMA_SQL);
+    db.prepare("SELECT key, value FROM event_meta LIMIT 1").get();
+    db.prepare("SELECT seq, at, kind, chat, payload FROM events LIMIT 1").get();
     try {
       Deno.chmodSync(dbPath, 0o600);
     } catch { /* best-effort */ }
     return db;
-  } catch {
+  } catch (err) {
+    closeQuietly(db);
+    db = null;
+    if (!isRecoverableDbCorruption(err)) throw err;
     removeDbFiles(dbPath);
     return initFresh();
   }
@@ -111,12 +155,16 @@ function openEventDb(dbPath: string): DatabaseSync {
 
 export function createEventLog(
   dbPath: string,
-  opts: { maxEvents?: number } = {},
+  opts: { maxEvents?: number; busyTimeoutMs?: number } = {},
 ): EventLog {
   const maxEvents = Math.max(
     1,
     Math.trunc(opts.maxEvents ?? EVENT_LOG_MAX),
   );
+  const rawBusy = opts.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
+  const busyTimeoutMs = Number.isFinite(rawBusy)
+    ? Math.max(0, Math.trunc(rawBusy))
+    : DEFAULT_BUSY_TIMEOUT_MS;
   const pruneThreshold = maxEvents < PRUNE_SLOP ? 1 : PRUNE_SLOP;
   let db: DatabaseSync | null = null;
   let cachedStreamId = "";
@@ -125,42 +173,47 @@ export function createEventLog(
 
   function ensureDb(): DatabaseSync {
     if (db) return db;
-    const opened = openEventDb(dbPath);
-    opened.prepare(
-      "INSERT OR IGNORE INTO event_meta (key, value) VALUES ('stream_id', ?)",
-    ).run(crypto.randomUUID());
-    opened.prepare(
-      "INSERT OR IGNORE INTO event_meta (key, value) VALUES ('last_seq', '0')",
-    ).run();
-
-    const streamRow = opened.prepare(
-      "SELECT value FROM event_meta WHERE key = 'stream_id'",
-    ).get() as unknown as { value?: string } | undefined;
-    cachedStreamId = typeof streamRow?.value === "string" && streamRow.value
-      ? streamRow.value
-      : crypto.randomUUID();
-
-    const seqRow = opened.prepare(
-      "SELECT value FROM event_meta WHERE key = 'last_seq'",
-    ).get() as unknown as { value?: string } | undefined;
-    const parsedSeq = Number(seqRow?.value ?? "0");
-    cachedLastSeq = Number.isSafeInteger(parsedSeq) && parsedSeq >= 0
-      ? parsedSeq
-      : 0;
-
-    const maxRow = opened.prepare(
-      "SELECT MAX(seq) AS m FROM events",
-    ).get() as unknown as { m?: number | null } | undefined;
-    const maxSeq = Number(maxRow?.m ?? 0);
-    if (Number.isSafeInteger(maxSeq) && maxSeq > cachedLastSeq) {
-      cachedLastSeq = maxSeq;
+    const opened = openEventDb(dbPath, busyTimeoutMs);
+    try {
       opened.prepare(
-        "UPDATE event_meta SET value = ? WHERE key = 'last_seq'",
-      ).run(String(cachedLastSeq));
-    }
+        "INSERT OR IGNORE INTO event_meta (key, value) VALUES ('stream_id', ?)",
+      ).run(crypto.randomUUID());
+      opened.prepare(
+        "INSERT OR IGNORE INTO event_meta (key, value) VALUES ('last_seq', '0')",
+      ).run();
 
-    db = opened;
-    return opened;
+      const streamRow = opened.prepare(
+        "SELECT value FROM event_meta WHERE key = 'stream_id'",
+      ).get() as unknown as { value?: string } | undefined;
+      cachedStreamId = typeof streamRow?.value === "string" && streamRow.value
+        ? streamRow.value
+        : crypto.randomUUID();
+
+      const seqRow = opened.prepare(
+        "SELECT value FROM event_meta WHERE key = 'last_seq'",
+      ).get() as unknown as { value?: string } | undefined;
+      const parsedSeq = Number(seqRow?.value ?? "0");
+      cachedLastSeq = Number.isSafeInteger(parsedSeq) && parsedSeq >= 0
+        ? parsedSeq
+        : 0;
+
+      const maxRow = opened.prepare(
+        "SELECT MAX(seq) AS m FROM events",
+      ).get() as unknown as { m?: number | null } | undefined;
+      const maxSeq = Number(maxRow?.m ?? 0);
+      if (Number.isSafeInteger(maxSeq) && maxSeq > cachedLastSeq) {
+        cachedLastSeq = maxSeq;
+        opened.prepare(
+          "UPDATE event_meta SET value = ? WHERE key = 'last_seq'",
+        ).run(String(cachedLastSeq));
+      }
+
+      db = opened;
+      return opened;
+    } catch (err) {
+      closeQuietly(opened);
+      throw err;
+    }
   }
 
   function oldestSeqOf(database: DatabaseSync): number {
@@ -223,13 +276,11 @@ export function createEventLog(
       };
       try {
         writeOnce(ensureDb());
-      } catch {
-        if (db) {
-          try {
-            db.close();
-          } catch { /* ignore */ }
-          db = null;
-        }
+      } catch (err) {
+        if (!isRecoverableDbCorruption(err)) throw err;
+        closeQuietly(db);
+        db = null;
+        insertsSincePrune = 0;
         removeDbFiles(dbPath);
         writeOnce(ensureDb());
       }
