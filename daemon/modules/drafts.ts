@@ -25,6 +25,8 @@ const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export interface DraftStore {
   load(path?: string): Promise<void>;
   save(path?: string): Promise<void>;
+  bindOwner(mid: string): boolean;
+  clearAll(): boolean;
   list(chat?: string): { drafts: ChatDraft[]; suggestions: DraftSuggestion[] };
   setDraft(
     chat: string,
@@ -62,6 +64,7 @@ function validOptionalReplyTo(raw: string | undefined): string | undefined | {
 export function createDraftStore(defaultPath: string): DraftStore {
   const drafts = new Map<string, ChatDraft>();
   const suggestions = new Map<string, DraftSuggestion[]>();
+  let ownerMid = "";
   let writing: Promise<void> = Promise.resolve();
 
   function putDraft(draft: ChatDraft): void {
@@ -106,7 +109,15 @@ export function createDraftStore(defaultPath: string): DraftStore {
       }
       drafts.clear();
       suggestions.clear();
-      const obj = parsed as { drafts?: unknown; suggestions?: unknown };
+      ownerMid = "";
+      const obj = parsed as {
+        ownerMid?: unknown;
+        drafts?: unknown;
+        suggestions?: unknown;
+      };
+      if (typeof obj.ownerMid === "string" && CHAT_MID_RE.test(obj.ownerMid)) {
+        ownerMid = obj.ownerMid;
+      }
       if (Array.isArray(obj.drafts)) {
         for (const item of obj.drafts) {
           if (!item || typeof item !== "object" || Array.isArray(item)) {
@@ -178,6 +189,7 @@ export function createDraftStore(defaultPath: string): DraftStore {
           path,
           JSON.stringify({
             version: 1,
+            ...(ownerMid ? { ownerMid } : {}),
             drafts: [...drafts.values()],
             suggestions: [...suggestions.values()].flat(),
           }),
@@ -186,6 +198,29 @@ export function createDraftStore(defaultPath: string): DraftStore {
         console.error("[drafts] write failed:", errorLine(e));
       });
       return writing;
+    },
+
+    bindOwner(mid: string): boolean {
+      if (!CHAT_MID_RE.test(mid)) return false;
+      if (ownerMid && ownerMid !== mid) {
+        drafts.clear();
+        suggestions.clear();
+        ownerMid = mid;
+        return true;
+      }
+      if (!ownerMid) {
+        ownerMid = mid;
+        return drafts.size > 0 || suggestions.size > 0;
+      }
+      return false;
+    },
+
+    clearAll(): boolean {
+      const had = drafts.size > 0 || suggestions.size > 0 || ownerMid !== "";
+      drafts.clear();
+      suggestions.clear();
+      ownerMid = "";
+      return had;
     },
 
     list(chat?: string): {

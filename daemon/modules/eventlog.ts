@@ -4,26 +4,33 @@
  * Survives daemon restarts and bursts past the 200-entry `events.json` ring so
  * QML, Web, mobile PWA, and long-lived Agents can catch up cleanly by `seq`.
  *
- * Dependency direction: leaf module importing only `node:sqlite` and `./types.ts`.
+ * Dependency direction: imports `node:sqlite`, `./sqlite.ts`, and `./types.ts`.
  */
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import {
+  checkpointWalIfLarge,
+  closeQuietly,
+  isRecoverableDbCorruption,
+  removeDbFiles,
+  WAL_JOURNAL_SIZE_LIMIT,
+} from "./sqlite.ts";
 import type { PluginEvent } from "./types.ts";
+
+export { isRecoverableDbCorruption };
 
 const SCHEMA_VERSION = 1;
 export const EVENT_LOG_MAX = 10_000;
 const PRUNE_SLOP = 500;
+const CHECKPOINT_EVERY_WRITES = 50;
 const DEFAULT_SINCE_LIMIT = 200;
 const MAX_SINCE_LIMIT = 1_000;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
-
-const RECOVERABLE_SQLITE_CODES = new Set([11, 17, 26]);
-const CORRUPT_OR_SCHEMA_MSG_RE =
-  /database disk image is malformed|file is not a database|malformed database schema|no such table:|no such column:|has no column named|\bSQLITE_(?:CORRUPT|NOTADB|SCHEMA)\b/i;
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
+PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT};
 
 CREATE TABLE IF NOT EXISTS event_meta (
   key TEXT PRIMARY KEY,
@@ -65,40 +72,6 @@ export interface EventLog {
   since(afterSeq: number, opts?: EventLogSinceOptions): EventLogPage;
   clear(): void;
   close(): void;
-}
-
-function removeDbFiles(dbPath: string): void {
-  for (const suffix of ["", "-wal", "-shm"]) {
-    try {
-      Deno.removeSync(`${dbPath}${suffix}`);
-    } catch { /* absent */ }
-  }
-}
-
-export function isRecoverableDbCorruption(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const record = err as {
-    errcode?: unknown;
-    errstr?: unknown;
-    message?: unknown;
-  };
-  const rawCode = record.errcode;
-  if (typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode > 0) {
-    const primary = rawCode & 0xff;
-    if (RECOVERABLE_SQLITE_CODES.has(primary)) return true;
-    if (primary !== 1) return false;
-  }
-  const text = `${typeof record.errstr === "string" ? record.errstr : ""} ${
-    typeof record.message === "string" ? record.message : ""
-  }`;
-  return CORRUPT_OR_SCHEMA_MSG_RE.test(text);
-}
-
-function closeQuietly(db: DatabaseSync | null): void {
-  if (!db) return;
-  try {
-    db.close();
-  } catch { /* already closed */ }
 }
 
 function openEventDb(dbPath: string, busyTimeoutMs: number): DatabaseSync {
@@ -143,6 +116,7 @@ function openEventDb(dbPath: string, busyTimeoutMs: number): DatabaseSync {
     try {
       Deno.chmodSync(dbPath, 0o600);
     } catch { /* best-effort */ }
+    checkpointWalIfLarge(db, dbPath);
     return db;
   } catch (err) {
     closeQuietly(db);
@@ -170,6 +144,7 @@ export function createEventLog(
   let cachedStreamId = "";
   let cachedLastSeq = 0;
   let insertsSincePrune = 0;
+  let writesSinceCheckpoint = 0;
 
   function ensureDb(): DatabaseSync {
     if (db) return db;
@@ -273,6 +248,11 @@ export function createEventLog(
           } catch { /* rolled back */ }
           throw e;
         }
+        writesSinceCheckpoint++;
+        if (writesSinceCheckpoint >= CHECKPOINT_EVERY_WRITES) {
+          writesSinceCheckpoint = 0;
+          checkpointWalIfLarge(database, dbPath);
+        }
       };
       try {
         writeOnce(ensureDb());
@@ -281,6 +261,7 @@ export function createEventLog(
         closeQuietly(db);
         db = null;
         insertsSincePrune = 0;
+        writesSinceCheckpoint = 0;
         removeDbFiles(dbPath);
         writeOnce(ensureDb());
       }
@@ -344,9 +325,8 @@ export function createEventLog(
     },
     close(): void {
       if (db) {
-        try {
-          db.close();
-        } catch { /* closed */ }
+        checkpointWalIfLarge(db, dbPath);
+        closeQuietly(db);
         db = null;
       }
     },

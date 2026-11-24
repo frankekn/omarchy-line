@@ -376,3 +376,204 @@ Deno.test("socket.ts declares approvingDrafts lock at module scope before handle
     -1,
   );
 });
+
+Deno.test("draftStore binds ownerMid, clears on logout or account switch, and preserves same owner", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-drafts-owner-" });
+  try {
+    const path = `${dir}/drafts.json`;
+    // Legacy file without ownerMid is adopted by the first logged-in account.
+    await Deno.writeTextFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        drafts: [{
+          chat: CHAT_A,
+          text: "legacy",
+          updatedAt: 1,
+          source: "human",
+        }],
+        suggestions: [],
+      }),
+    );
+    const store = createDraftStore(path);
+    await store.load();
+    assertEquals(store.bindOwner(ME), true);
+    assertEquals(store.list(CHAT_A).drafts.length, 1);
+    store.suggest({ chat: CHAT_A, text: "for ME" });
+    await store.save();
+
+    // Reload as same owner preserves drafts & suggestions.
+    const same = createDraftStore(path);
+    await same.load();
+    assertEquals(same.bindOwner(ME), false);
+    assertEquals(same.list(CHAT_A).drafts.length, 1);
+    assertEquals(same.list(CHAT_A).suggestions.length, 1);
+
+    // Switching to another account clears previous owner's drafts & suggestions.
+    assertEquals(same.bindOwner(PEER), true);
+    assertEquals(same.list(), { drafts: [], suggestions: [] });
+    same.setDraft(CHAT_B, "for PEER");
+    await same.save();
+
+    // clearAll() clears everything on logout.
+    assertEquals(same.clearAll(), true);
+    await same.save();
+    const afterLogout = createDraftStore(path);
+    await afterLogout.load();
+    assertEquals(afterLogout.list(), { drafts: [], suggestions: [] });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("createSendRateLimiter persists sliding window across separate processes/instances", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-ratelimit-" });
+  try {
+    const statePath = `${dir}/agent-rate-limit.json`;
+    let clock = 1_000_000;
+    const cli1 = createSendRateLimiter(2, () => clock, { statePath });
+    const cli2 = createSendRateLimiter(2, () => clock, { statePath });
+    const mcp = createSendRateLimiter(2, () => clock, { statePath });
+
+    cli1.consume("send");
+    clock += 10_000;
+    cli2.consume("reply");
+    assertThrows(
+      () => mcp.consume("send_message"),
+      Error,
+      "ENIL_AGENT_RATE_LIMIT",
+    );
+
+    clock += 50_000;
+    mcp.consume("send_message");
+    assertThrows(() => cli1.consume("send"), Error, "ENIL_AGENT_RATE_LIMIT");
+
+    const st = await Deno.stat(statePath);
+    assertEquals((st.mode ?? 0) & 0o777, 0o600);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("createSendRateLimiter fails closed when persisted state is corrupt, malformed, or unreadable", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-ratelimit-failclosed-" });
+  try {
+    const statePath = `${dir}/agent-rate-limit.json`;
+    const limiter = createSendRateLimiter(5, () => 1_000_000, { statePath });
+
+    await Deno.writeTextFile(statePath, "{not-json", { mode: 0o600 });
+    assertThrows(() => limiter.consume("send"), Error, "ENIL_AGENT_RATE_LIMIT");
+    assertEquals(await Deno.readTextFile(statePath), "{not-json");
+
+    for (
+      const bad of [
+        "{}",
+        "null",
+        JSON.stringify({ timestamps: "nope" }),
+        JSON.stringify({ timestamps: [1_000_000, "bad"] }),
+      ]
+    ) {
+      await Deno.writeTextFile(statePath, bad, { mode: 0o600 });
+      assertThrows(
+        () => limiter.consume("send"),
+        Error,
+        "ENIL_AGENT_RATE_LIMIT",
+      );
+    }
+
+    const dirStatePath = `${dir}/state-is-a-dir`;
+    await Deno.mkdir(dirStatePath, { mode: 0o700 });
+    const dirLimiter = createSendRateLimiter(5, () => 1_000_000, {
+      statePath: dirStatePath,
+    });
+    assertThrows(
+      () => dirLimiter.consume("send"),
+      Error,
+      "ENIL_AGENT_RATE_LIMIT",
+    );
+
+    if (Deno.uid() !== 0) {
+      await Deno.writeTextFile(statePath, JSON.stringify({ timestamps: [] }), {
+        mode: 0o600,
+      });
+      await Deno.chmod(statePath, 0o000);
+      try {
+        assertThrows(
+          () => limiter.consume("send"),
+          Error,
+          "ENIL_AGENT_RATE_LIMIT",
+        );
+      } finally {
+        await Deno.chmod(statePath, 0o600);
+      }
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("socket.ts gates events and draft commands behind logged-in client check", async () => {
+  const src = await Deno.readTextFile(
+    new URL("./modules/socket.ts", import.meta.url),
+  );
+  const authGateAt = src.indexOf(
+    'if (!client) return { ok: false, error: "尚未登入" };',
+  );
+  assert(authGateAt > 0);
+  for (
+    const marker of [
+      'if (cmd === "events" || cmd === "subscribe")',
+      'if (cmd === "draftsList")',
+      'if (cmd === "draftSet")',
+      'if (cmd === "draftClear")',
+      'if (cmd === "draftSuggest")',
+      'if (cmd === "draftDismiss")',
+    ]
+  ) {
+    const at = src.indexOf(marker);
+    assert(at > authGateAt, `${marker} must come after !client gate`);
+  }
+});
+
+Deno.test("logoutClaimed preserves persisted drafts on transient failure and clears on terminal logout", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-login-drafts-" });
+  const daemonDir = new URL(".", import.meta.url).pathname;
+  const script = `
+    import { draftStore, eventLog, messageIndex, STATE_DIR } from "./modules/env.ts";
+    import { logoutClaimed } from "./modules/login.ts";
+    await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+    draftStore.bindOwner("${ME}");
+    draftStore.setDraft("${CHAT_A}", "keep across transient failure");
+    await draftStore.save();
+    await logoutClaimed(false, false, null);
+    const transientMem = draftStore.list("${CHAT_A}").drafts.length;
+    const transientDisk = JSON.parse(await Deno.readTextFile(\`\${STATE_DIR}/drafts.json\`)).drafts.length;
+    await logoutClaimed(true, true, null);
+    const terminalMem = draftStore.list("${CHAT_A}").drafts.length;
+    const terminalDisk = JSON.parse(await Deno.readTextFile(\`\${STATE_DIR}/drafts.json\`)).drafts.length;
+    eventLog.close();
+    messageIndex.close();
+    console.log(JSON.stringify({ transientMem, transientDisk, terminalMem, terminalDisk }));
+  `;
+  try {
+    const out = await new Deno.Command(Deno.execPath(), {
+      cwd: daemonDir,
+      args: ["eval", "--config=deno.json", script],
+      env: { ...Deno.env.toObject(), XDG_STATE_HOME: dir },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const stderr = new TextDecoder().decode(out.stderr);
+    const stdout = new TextDecoder().decode(out.stdout).trim();
+    assertEquals(out.success, true, stderr);
+    const lastLine = stdout.split("\n").pop() ?? "";
+    assertEquals(JSON.parse(lastLine), {
+      transientMem: 1,
+      transientDisk: 1,
+      terminalMem: 0,
+      terminalDisk: 0,
+    });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

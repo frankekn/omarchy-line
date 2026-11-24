@@ -127,7 +127,8 @@ store.
 | `media/public-images/` | Stickers and FLEX images. |
 | `state.json` | The chat list and the last message preview of each chat. |
 | `events.json` | The newest 200 live events, including full recent messages. |
-| `drafts.json` | Daemon-shared chat drafts and Agent suggested-draft queue, mode `0600`. |
+| `drafts.json` | Daemon-shared chat drafts and Agent suggested-draft queue scoped to the logged-in account (`ownerMid`), cleared on logout or account switch, mode `0600`. |
+| `agent-rate-limit.json` | Timestamps of Agent outbound sends used to enforce `ENIL_AGENT_RATE_LIMIT` across CLI (`enil-ctl`) and MCP (`enil-mcp`) invocations, mode `0600`. |
 | `panel-drafts.json` | Text you typed but did not send. |
 | `panel-stickers.json` | Your recently used stickers. |
 | `avatars.json` | Which profile picture versions are already downloaded. |
@@ -172,7 +173,11 @@ How messages are stored:
 The daemon keeps files in `media/` permanently by default
 (`ENIL_MEDIA_MAX_AGE_DAYS=0`, `ENIL_MEDIA_MAX_MB=0`), and files already saved on
 disk remain openable even after LINE's 7-day server expiry. Setting positive
-limits re-enables oldest-first cleanup. `media/public-images/` still drops
+limits re-enables oldest-first cleanup. In addition to auto-downloading incoming
+media and opened chats, the daemon gently backfills unexpired (<7-day)
+attachments already stored in `messages/` in the background (one session round,
+throttled, stopping immediately on rate-limit/restriction signals).
+`media/public-images/` still drops
 entries older than 14 days or past 500 MB. `media/avatars/` has no age limit
 and a 20 MB cap. The daemon deletes a `clipboard-*` image after the send,
 whether the send succeeds or fails.

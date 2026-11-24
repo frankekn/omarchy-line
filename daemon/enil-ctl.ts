@@ -30,6 +30,7 @@
 import {
   assertCanDraft,
   assertCanSend,
+  assertCanUseRaw,
   baseStateDir,
   createSendRateLimiter,
   defaultSockPath,
@@ -37,6 +38,7 @@ import {
   listChatsLocal,
   policyFromEnv,
   profilePaths,
+  rateLimitStatePath,
   resolveProfile,
   sendSocketCommand,
   subscribeSocketEvents,
@@ -131,7 +133,6 @@ async function main(): Promise<void> {
   const { requestedProfile, rest } = parseArgs(Deno.args);
   const cmd = rest[0] ?? "";
   const policy = policyFromEnv();
-  const rateLimiter = createSendRateLimiter(policy.rateLimitPerMin);
   const base = baseStateDir();
   const defaultSock = defaultSockPath(base);
 
@@ -205,6 +206,11 @@ async function main(): Promise<void> {
     Deno.env.get("ENIL_PROFILE"),
   );
   const { sock, statePath } = profilePaths(base, profile);
+  const rateLimiter = createSendRateLimiter(
+    policy.rateLimitPerMin,
+    () => Date.now(),
+    { statePath: rateLimitStatePath(base, profile) },
+  );
 
   if (cmd === "state") {
     printJson(JSON.parse(await Deno.readTextFile(statePath)));
@@ -514,12 +520,7 @@ async function main(): Promise<void> {
     Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "raw") {
-    assertCanSend(policy, "raw");
-    if (policy.lockedProfile) {
-      throw new Error(
-        `raw command is disabled while ENIL_LOCK_PROFILE="${policy.lockedProfile}"`,
-      );
-    }
+    assertCanUseRaw(policy);
     const raw = JSON.parse(rest[1] ?? "{}") as Record<string, unknown>;
     const res = await sendSocketCommand(sock, raw);
     printJson(res);

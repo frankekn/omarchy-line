@@ -187,28 +187,197 @@ export function assertCanSend(
   }
 }
 
+export function assertCanUseRaw(policy: ControlPolicy): void {
+  assertCanSend(policy, "raw");
+  if (policy.lockedProfile) {
+    throw new Error(
+      `raw command is disabled while ENIL_LOCK_PROFILE="${policy.lockedProfile}"`,
+    );
+  }
+  if (policy.allowChats) {
+    throw new Error(
+      "raw command is disabled while ENIL_ALLOW_CHATS is set",
+    );
+  }
+  if (policy.rateLimitPerMin > 0) {
+    throw new Error(
+      "raw command is disabled while ENIL_AGENT_RATE_LIMIT is enabled",
+    );
+  }
+}
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_LOCK_STALE_MS = 5_000;
+const RATE_LIMIT_LOCK_WAIT_MS = 1_500;
+const SLEEP_I32 = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  Atomics.wait(SLEEP_I32, 0, 0, Math.max(1, ms));
+}
+
+function readRateLimitTimestamps(
+  statePath: string,
+  cutoff: number,
+): number[] {
+  let text: string;
+  try {
+    text = Deno.readTextFileSync(statePath);
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return [];
+    throw new Error(
+      `ENIL_AGENT_RATE_LIMIT state unreadable at "${statePath}" (fail-closed): ${
+        e instanceof Error ? e.message : String(e)
+      }`,
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    throw new Error(
+      `ENIL_AGENT_RATE_LIMIT state corrupt at "${statePath}" (fail-closed): ${
+        e instanceof Error ? e.message : String(e)
+      }`,
+    );
+  }
+  let list: unknown[];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (
+    raw && typeof raw === "object" && !Array.isArray(raw) &&
+    Array.isArray((raw as { timestamps?: unknown }).timestamps)
+  ) {
+    list = (raw as { timestamps: unknown[] }).timestamps;
+  } else {
+    throw new Error(
+      `ENIL_AGENT_RATE_LIMIT state has invalid schema at "${statePath}" (fail-closed)`,
+    );
+  }
+  const active: number[] = [];
+  for (const item of list) {
+    if (typeof item !== "number" || !Number.isFinite(item)) {
+      throw new Error(
+        `ENIL_AGENT_RATE_LIMIT state has invalid timestamp at "${statePath}" (fail-closed)`,
+      );
+    }
+    if (item > cutoff) active.push(item);
+  }
+  return active;
+}
+
+function writeRateLimitTimestamps(
+  statePath: string,
+  timestamps: number[],
+): void {
+  const slash = statePath.lastIndexOf("/");
+  if (slash > 0) {
+    Deno.mkdirSync(statePath.slice(0, slash), {
+      recursive: true,
+      mode: 0o700,
+    });
+  }
+  const tmp = `${statePath}.tmp.${crypto.randomUUID()}`;
+  try {
+    Deno.writeTextFileSync(tmp, JSON.stringify({ timestamps }), {
+      mode: 0o600,
+    });
+    try {
+      Deno.chmodSync(tmp, 0o600);
+    } catch { /* best-effort */ }
+    Deno.renameSync(tmp, statePath);
+  } catch (e) {
+    try {
+      Deno.removeSync(tmp);
+    } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+function acquireRateLimitLock(lockPath: string): void {
+  const slash = lockPath.lastIndexOf("/");
+  if (slash > 0) {
+    Deno.mkdirSync(lockPath.slice(0, slash), {
+      recursive: true,
+      mode: 0o700,
+    });
+  }
+  const deadline = Date.now() + RATE_LIMIT_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const f = Deno.openSync(lockPath, {
+        write: true,
+        createNew: true,
+        mode: 0o600,
+      });
+      f.close();
+      return;
+    } catch (e) {
+      if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
+      try {
+        const st = Deno.statSync(lockPath);
+        const mtime = st.mtime?.getTime() ?? 0;
+        if (mtime > 0 && Date.now() - mtime > RATE_LIMIT_LOCK_STALE_MS) {
+          Deno.removeSync(lockPath);
+          continue;
+        }
+      } catch { /* lock released concurrently */ }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `ENIL_AGENT_RATE_LIMIT lock busy at "${lockPath}" (fail-closed)`,
+        );
+      }
+      sleepSync(10);
+    }
+  }
+}
+
+export function rateLimitStatePath(baseDir: string, profile: string): string {
+  return `${profileStateDir(baseDir, profile)}/agent-rate-limit.json`;
+}
+
 export function createSendRateLimiter(
   limitPerMin: number,
   now: () => number = () => Date.now(),
+  opts: { statePath?: string } = {},
 ): { consume(action: string): void } {
   const cap = Number.isInteger(limitPerMin) && limitPerMin > 0
     ? limitPerMin
     : 0;
-  const windowMs = 60_000;
   const timestamps: number[] = [];
+  const statePath = opts.statePath;
   return {
     consume(action: string): void {
       if (cap === 0) return;
       const current = now();
-      while (timestamps.length > 0 && current - timestamps[0] >= windowMs) {
-        timestamps.shift();
+      const cutoff = current - RATE_LIMIT_WINDOW_MS;
+      if (!statePath) {
+        while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+          timestamps.shift();
+        }
+        if (timestamps.length >= cap) {
+          throw new Error(
+            `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
+          );
+        }
+        timestamps.push(current);
+        return;
       }
-      if (timestamps.length >= cap) {
-        throw new Error(
-          `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
-        );
+      const lockPath = `${statePath}.lock`;
+      acquireRateLimitLock(lockPath);
+      try {
+        const active = readRateLimitTimestamps(statePath, cutoff);
+        if (active.length >= cap) {
+          throw new Error(
+            `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
+          );
+        }
+        active.push(current);
+        writeRateLimitTimestamps(statePath, active);
+      } finally {
+        try {
+          Deno.removeSync(lockPath);
+        } catch { /* best-effort */ }
       }
-      timestamps.push(current);
     },
   };
 }

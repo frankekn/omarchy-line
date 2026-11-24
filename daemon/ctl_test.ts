@@ -2,6 +2,7 @@ import { assertEquals, assertThrows } from "@std/assert";
 import {
   assertCanDraft,
   assertCanSend,
+  assertCanUseRaw,
   assertWritable,
   listChatsLocal,
   policyFromEnv,
@@ -493,4 +494,89 @@ Deno.test("policyFromEnv parses explicit booleans and fails closed on typos", ()
     Error,
     "ENIL_AGENT_DRAFT_ONLY",
   );
+});
+
+Deno.test("assertCanUseRaw refuses when any restrictive policy is set and MCP instances share persisted rate limit", async () => {
+  assertCanUseRaw({
+    lockedProfile: null,
+    readOnly: false,
+    draftOnly: false,
+    allowChats: null,
+    rateLimitPerMin: 0,
+  });
+  assertThrows(
+    () =>
+      assertCanUseRaw({
+        lockedProfile: "default",
+        readOnly: false,
+        draftOnly: false,
+        allowChats: null,
+        rateLimitPerMin: 0,
+      }),
+    Error,
+    "ENIL_LOCK_PROFILE",
+  );
+  assertThrows(
+    () =>
+      assertCanUseRaw({
+        lockedProfile: null,
+        readOnly: false,
+        draftOnly: false,
+        allowChats: ["u1"],
+        rateLimitPerMin: 0,
+      }),
+    Error,
+    "ENIL_ALLOW_CHATS",
+  );
+  assertThrows(
+    () =>
+      assertCanUseRaw({
+        lockedProfile: null,
+        readOnly: false,
+        draftOnly: false,
+        allowChats: null,
+        rateLimitPerMin: 5,
+      }),
+    Error,
+    "ENIL_AGENT_RATE_LIMIT",
+  );
+
+  const base = await Deno.makeTempDir({ prefix: "enil-mcp-shared-rate-" });
+  try {
+    const policy = {
+      lockedProfile: "default",
+      readOnly: false,
+      draftOnly: false,
+      allowChats: ["u1"],
+      rateLimitPerMin: 1,
+    };
+    const h1 = createMcpHandler({
+      baseDir: base,
+      policy,
+      now: () => 2_000_000,
+      sendCommand: () => Promise.resolve({ ok: true }),
+    });
+    const h2 = createMcpHandler({
+      baseDir: base,
+      policy,
+      now: () => 2_000_100,
+      sendCommand: () => Promise.resolve({ ok: true }),
+    });
+    const r1 = await h1({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "send_message", arguments: { chat: "u1", text: "hi" } },
+    });
+    assertEquals((r1?.result as { isError?: boolean }).isError, undefined);
+    const r2 = await h2({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "send_message", arguments: { chat: "u1", text: "hi2" } },
+    });
+    assertEquals((r2?.result as { isError?: boolean }).isError, true);
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
 });

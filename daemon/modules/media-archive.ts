@@ -180,3 +180,41 @@ export function createMediaArchiveQueue<TOwner, TMsg>(
     pendingCount: () => queued,
   };
 }
+
+export const MEDIA_BACKFILL_WINDOW_MS = 7 * 86_400_000;
+
+export interface BackfillCandidate<TRaw> {
+  id: string;
+  contentType: string;
+  createdTime: number;
+  needPreview: boolean;
+  needOriginal: boolean;
+  raw: TRaw;
+}
+
+/**
+ * Prioritize attachments that lack any local fallback (`FILE`, `VIDEO`, `AUDIO`)
+ * before `IMAGE`, and within each tier download oldest-unexpired items first so
+ * attachments closest to LINE's 7-day expiry are rescued first.
+ */
+export function rankBackfillCandidates<TRaw>(
+  candidates: readonly BackfillCandidate<TRaw>[],
+  maxItems: number,
+): BackfillCandidate<TRaw>[] {
+  const cap = Number.isInteger(maxItems) && maxItems > 0 ? maxItems : 0;
+  if (cap === 0 || candidates.length === 0) return [];
+  const seen = new Set<string>();
+  const unique: BackfillCandidate<TRaw>[] = [];
+  for (const item of candidates) {
+    if (!item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    unique.push(item);
+  }
+  const priority = (contentType: string) => contentType === "IMAGE" ? 1 : 0;
+  unique.sort((a, b) => {
+    const tierDiff = priority(a.contentType) - priority(b.contentType);
+    if (tierDiff !== 0) return tierDiff;
+    return a.createdTime - b.createdTime;
+  });
+  return unique.slice(0, cap);
+}

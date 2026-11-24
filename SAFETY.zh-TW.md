@@ -99,7 +99,8 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `media/public-images/` | 貼圖與 FLEX 圖片。 |
 | `state.json` | 聊天列表，以及每個聊天室最後一則訊息的預覽。 |
 | `events.json` | 最新 200 筆即時事件，包含最近訊息的完整內容。 |
-| `drafts.json` | daemon 共用的聊天室草稿與 Agent 建議草稿佇列，權限 `0600`。 |
+| `drafts.json` | daemon 共用的聊天室草稿與 Agent 建議草稿佇列，會綁定目前登入帳號（`ownerMid`）並在登出或切換帳號時清除，權限 `0600`。 |
+| `agent-rate-limit.json` | 記錄 Agent 外發送訊的時間戳記，供 CLI（`enil-ctl`）與 MCP（`enil-mcp`）共同執行 `ENIL_AGENT_RATE_LIMIT`，權限 `0600`。 |
 | `panel-drafts.json` | 打了但還沒送出的文字。 |
 | `panel-stickers.json` | 最近用過的貼圖。 |
 | `avatars.json` | 哪些版本的大頭貼已經下載過。 |
@@ -137,6 +138,9 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
 `media/` 預設永久保留已歸檔的媒體（`ENIL_MEDIA_MAX_AGE_DAYS=0`、
 `ENIL_MEDIA_MAX_MB=0`），已存在磁碟上的檔案即使超過 LINE 伺服器的 7 天保留期
 仍可開啟；設定大於 0 的天數或容量上限即可恢復自動從最舊檔案開始清理。
+除了即時推播與打開過的聊天室外，daemon 也會在登入後於背景低速補抓
+`messages/` 裡尚未超過 7 天有效期的歷史媒體原檔與縮圖（每次登入執行一輪、
+逐筆節流，遇到限流或停權訊號即刻停止）。
 `media/public-images/` 仍會清理超過 14 天或超過 500 MB 的快取；
 `media/avatars/` 沒有天數限制，上限 20 MB。`clipboard-*` 圖片在送出之後就會被
 daemon 刪掉，不管送出成功或失敗。

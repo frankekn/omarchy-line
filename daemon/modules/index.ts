@@ -19,6 +19,13 @@ import {
   SNIPPET_MAX,
   snippetOf,
 } from "./search.ts";
+import {
+  checkpointWalIfLarge,
+  closeQuietly,
+  isRecoverableDbCorruption,
+  removeDbFiles,
+  WAL_JOURNAL_SIZE_LIMIT,
+} from "./sqlite.ts";
 import { type MessageStoreObserver, sealedVersion } from "./store.ts";
 import type { Json } from "./types.ts";
 
@@ -26,12 +33,14 @@ const SCHEMA_VERSION = 1;
 const SEGMENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const FILE_RE = /^([A-Za-z0-9_-]{1,128})\.jsonl$/;
 const MEDIA_TYPES = new Set(["IMAGE", "VIDEO", "AUDIO", "FILE"]);
+const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
+const CHECKPOINT_EVERY_WRITES = 50;
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
-PRAGMA busy_timeout = 5000;
+PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT};
 
 CREATE TABLE IF NOT EXISTS indexed_files (
   my_mid TEXT NOT NULL,
@@ -285,15 +294,7 @@ function toIndexedRecord(rec: Json): IndexedRecord | null {
   };
 }
 
-function removeDbFiles(dbPath: string): void {
-  for (const suffix of ["", "-wal", "-shm"]) {
-    try {
-      Deno.removeSync(`${dbPath}${suffix}`);
-    } catch { /* absent */ }
-  }
-}
-
-function openDatabase(dbPath: string): DatabaseSync {
+function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   const dirEnd = dbPath.lastIndexOf("/");
   if (dirEnd > 0) {
     Deno.mkdirSync(dbPath.slice(0, dirEnd), {
@@ -302,30 +303,51 @@ function openDatabase(dbPath: string): DatabaseSync {
     });
   }
   const initFresh = (): DatabaseSync => {
-    const db = new DatabaseSync(dbPath);
+    const fresh = new DatabaseSync(dbPath);
     try {
-      Deno.chmodSync(dbPath, 0o600);
-    } catch { /* best-effort */ }
-    db.exec(SCHEMA_SQL);
-    return db;
+      try {
+        Deno.chmodSync(dbPath, 0o600);
+      } catch { /* best-effort */ }
+      fresh.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
+      fresh.exec(SCHEMA_SQL);
+      return fresh;
+    } catch (err) {
+      closeQuietly(fresh);
+      throw err;
+    }
   };
+  let db: DatabaseSync | null = null;
   try {
-    const db = new DatabaseSync(dbPath);
+    db = new DatabaseSync(dbPath);
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
     const verRow = db.prepare("PRAGMA user_version").get() as
       | { user_version?: number }
       | undefined;
     const version = Number(verRow?.user_version ?? 0);
     if (version !== 0 && version !== SCHEMA_VERSION) {
       db.close();
+      db = null;
       removeDbFiles(dbPath);
       return initFresh();
     }
     db.exec(SCHEMA_SQL);
+    db.prepare(
+      "SELECT my_mid, chat_mid, id, recalled_text FROM messages LIMIT 1",
+    )
+      .get();
+    db.prepare(
+      "SELECT my_mid, chat_mid, size, mtime_ms FROM indexed_files LIMIT 1",
+    )
+      .get();
     try {
       Deno.chmodSync(dbPath, 0o600);
     } catch { /* best-effort */ }
+    checkpointWalIfLarge(db, dbPath);
     return db;
-  } catch {
+  } catch (err) {
+    closeQuietly(db);
+    db = null;
+    if (!isRecoverableDbCorruption(err)) throw err;
     removeDbFiles(dbPath);
     return initFresh();
   }
@@ -362,23 +384,38 @@ export interface MessageIndex {
   close(): void;
 }
 
-export function createMessageIndex(dbPath: string): MessageIndex {
+export function createMessageIndex(
+  dbPath: string,
+  opts: { busyTimeoutMs?: number } = {},
+): MessageIndex {
+  const rawBusy = opts.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
+  const busyTimeoutMs = Number.isFinite(rawBusy)
+    ? Math.max(0, Math.trunc(rawBusy))
+    : DEFAULT_BUSY_TIMEOUT_MS;
   let db: DatabaseSync | null = null;
+  let writesSinceCheckpoint = 0;
 
   function ensureDb(): DatabaseSync {
-    if (!db) db = openDatabase(dbPath);
+    if (!db) db = openDatabase(dbPath, busyTimeoutMs);
     return db;
   }
 
   function resetDbOnFailure(err: unknown): never {
-    if (db) {
-      try {
-        db.close();
-      } catch { /* closed */ }
-      db = null;
+    closeQuietly(db);
+    db = null;
+    if (isRecoverableDbCorruption(err)) {
+      writesSinceCheckpoint = 0;
+      removeDbFiles(dbPath);
     }
-    removeDbFiles(dbPath);
     throw err;
+  }
+
+  function noteWriteForCheckpoint(database: DatabaseSync): void {
+    writesSinceCheckpoint++;
+    if (writesSinceCheckpoint >= CHECKPOINT_EVERY_WRITES) {
+      writesSinceCheckpoint = 0;
+      checkpointWalIfLarge(database, dbPath);
+    }
   }
 
   function upsertRecords(
@@ -470,15 +507,18 @@ export function createMessageIndex(dbPath: string): MessageIndex {
       runInTransaction(database, () => {
         upsertRecords(database, myMid, chat, indexed);
       });
+      noteWriteForCheckpoint(database);
     },
     onPlain(myMid, chat, id, fields) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
       const database = ensureDb();
+      let changed = false;
       if (typeof fields.text === "string" && fields.text.length > 0) {
         database.prepare(
           `UPDATE messages SET text = ?
            WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 0`,
         ).run(fields.text, myMid, chat, id);
+        changed = true;
       }
       const meta = fields.contentMetadata &&
           typeof fields.contentMetadata === "object"
@@ -489,7 +529,9 @@ export function createMessageIndex(dbPath: string): MessageIndex {
           `UPDATE messages SET file_name = ?
            WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 0`,
         ).run(meta.FILE_NAME, myMid, chat, id);
+        changed = true;
       }
+      if (changed) noteWriteForCheckpoint(database);
     },
     onTombstone(myMid, chat, id) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
@@ -512,6 +554,7 @@ export function createMessageIndex(dbPath: string): MessageIndex {
       runInTransaction(database, () => {
         upsertRecords(database, myMid, chat, [stub]);
       });
+      noteWriteForCheckpoint(database);
     },
   };
 
@@ -607,6 +650,7 @@ export function createMessageIndex(dbPath: string): MessageIndex {
           ).run(myMid, chatMid, info.size, info.mtimeMs);
         });
       }
+      checkpointWalIfLarge(database, dbPath);
     } catch (err) {
       resetDbOnFailure(err);
     }
@@ -873,9 +917,8 @@ export function createMessageIndex(dbPath: string): MessageIndex {
 
   function close(): void {
     if (db) {
-      try {
-        db.close();
-      } catch { /* already closed */ }
+      checkpointWalIfLarge(db, dbPath);
+      closeQuietly(db);
       db = null;
     }
   }

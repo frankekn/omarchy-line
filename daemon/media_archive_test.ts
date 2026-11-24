@@ -8,6 +8,7 @@ import {
   createMediaArchiveQueue,
   isE2eeRaw,
   planAutoDownloads,
+  rankBackfillCandidates,
 } from "./modules/media-archive.ts";
 import { hydrateLocalMediaState } from "./modules/messages.ts";
 import type { PluginMessage } from "./modules/types.ts";
@@ -385,4 +386,64 @@ Deno.test("createMediaArchiveQueue skips recalled messages both on enqueue and i
   releaseWorker();
   await new Promise((r) => setTimeout(r, 10));
   assertEquals(fetched, ["m-hold"]);
+});
+
+Deno.test("rankBackfillCandidates prioritizes non-IMAGE attachments, oldest unexpired first, deduplicates, and caps", () => {
+  const ranked = rankBackfillCandidates([
+    {
+      id: "img-new",
+      contentType: "IMAGE",
+      createdTime: 5000,
+      needPreview: false,
+      needOriginal: true,
+      raw: {},
+    },
+    {
+      id: "img-old",
+      contentType: "IMAGE",
+      createdTime: 1000,
+      needPreview: false,
+      needOriginal: true,
+      raw: {},
+    },
+    {
+      id: "vid-2",
+      contentType: "VIDEO",
+      createdTime: 3000,
+      needPreview: true,
+      needOriginal: true,
+      raw: {},
+    },
+    {
+      id: "file-1",
+      contentType: "FILE",
+      createdTime: 2000,
+      needPreview: false,
+      needOriginal: true,
+      raw: {},
+    },
+    {
+      id: "file-1",
+      contentType: "FILE",
+      createdTime: 9999,
+      needPreview: false,
+      needOriginal: true,
+      raw: {},
+    },
+    {
+      id: "audio-3",
+      contentType: "AUDIO",
+      createdTime: 4000,
+      needPreview: false,
+      needOriginal: true,
+      raw: {},
+    },
+  ], 4);
+
+  assertEquals(ranked.map((r) => r.id), [
+    "file-1",
+    "vid-2",
+    "audio-3",
+    "img-old",
+  ]);
 });

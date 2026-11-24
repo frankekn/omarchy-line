@@ -85,7 +85,13 @@ import {
   hydrateLocalMediaState,
   toPluginMessage,
 } from "./messages.ts";
-import { isE2eeRaw, planAutoDownloads } from "./media-archive.ts";
+import {
+  type BackfillCandidate,
+  isE2eeRaw,
+  MEDIA_BACKFILL_WINDOW_MS,
+  planAutoDownloads,
+  rankBackfillCandidates,
+} from "./media-archive.ts";
 import {
   bumpChatsRevision,
   chats,
@@ -608,6 +614,10 @@ async function handle(
     return { ok: true };
   }
 
+  if (!client) return { ok: false, error: "尚未登入" };
+  const owner = client;
+  const generation = sessionGeneration;
+
   if (cmd === "events" || cmd === "subscribe") {
     const q = parseEventQuery(req);
     if ("error" in q) return { ok: false, error: q.error };
@@ -701,10 +711,6 @@ async function handle(
     pushEvent({ kind: "draft", chat, draftAction: "dismiss", draftId });
     return { ok: true, data: { dismissed } };
   }
-
-  if (!client) return { ok: false, error: "尚未登入" };
-  const owner = client;
-  const generation = sessionGeneration;
 
   if (cmd === "image") {
     try {
@@ -1586,6 +1592,172 @@ async function warmRecentChats(owner: Client, generation: number) {
 }
 // enil:warmrecent-end
 
+const MEDIA_BACKFILL_DELAY_MS = 15_000;
+const MEDIA_BACKFILL_STEP_MS = 750;
+const MEDIA_BACKFILL_MAX_ITEMS = 250;
+const MEDIA_BACKFILL_TAIL_PER_CHAT = 200;
+const MEDIA_BACKFILL_FILE_RE = /^([A-Za-z0-9_-]{1,128})\.jsonl$/;
+let backfilledGeneration = -1;
+
+async function backfillArchivedMedia(
+  owner: Client,
+  generation: number,
+): Promise<void> {
+  if (
+    MEDIA_AUTO_DOWNLOAD_MODE === "off" ||
+    backfilledGeneration === generation ||
+    !sessionIsCurrent(owner, generation) ||
+    restriction
+  ) {
+    return;
+  }
+  const myMid = String(me.mid ?? "");
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(myMid)) return;
+  backfilledGeneration = generation;
+
+  await new Promise((r) => setTimeout(r, MEDIA_BACKFILL_DELAY_MS));
+  if (!sessionIsCurrent(owner, generation) || restriction) return;
+
+  const dir = `${STATE_DIR}/messages/${myMid}`;
+  const chatMids: string[] = [];
+  try {
+    for await (const entry of Deno.readDir(dir)) {
+      if (!entry.isFile || entry.isSymlink) continue;
+      const m = MEDIA_BACKFILL_FILE_RE.exec(entry.name);
+      if (m) chatMids.push(m[1]);
+    }
+  } catch {
+    return;
+  }
+  if (!chatMids.length) return;
+
+  const now = Date.now();
+  const cutoff = now - MEDIA_BACKFILL_WINDOW_MS;
+  const policy = {
+    mode: MEDIA_AUTO_DOWNLOAD_MODE,
+    videoMaxBytes: MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+  };
+  const candidates: BackfillCandidate<TalkMessage["raw"]>[] = [];
+
+  for (const chatMid of chatMids) {
+    if (!sessionIsCurrent(owner, generation) || restriction) return;
+    const tail = await messageStore.tail(
+      myMid,
+      chatMid,
+      MEDIA_BACKFILL_TAIL_PER_CHAT,
+    ).catch(() => null);
+    if (!tail?.length) continue;
+
+    for (const item of tail) {
+      const raw = item as unknown as TalkMessage["raw"];
+      const id = String(raw?.id ?? "");
+      if (!id) continue;
+      const createdTime = Number(raw?.createdTime ?? 0);
+      if (!Number.isFinite(createdTime) || createdTime < cutoff) continue;
+      const meta = (raw.contentMetadata ?? {}) as Json;
+      const mediaState = mediaStateFor(
+        id,
+        unsentOf(meta),
+        expiresAtOf(meta),
+        now,
+      );
+      if (mediaState !== "ok") continue;
+      if (cursors.get(id)?.unsent || unsentBeforePublication.has(id)) continue;
+
+      const contentType = String(raw.contentType ?? "NONE");
+      const previewable = previewableMessage(raw);
+      const rawFileSize = meta.FILE_SIZE ? Number(meta.FILE_SIZE) : undefined;
+      const isE2ee = isE2eeRaw(raw);
+      const plan = planAutoDownloads(
+        {
+          id,
+          contentType,
+          mediaState,
+          previewable,
+          fileSize: Number.isFinite(rawFileSize) ? rawFileSize : undefined,
+          isE2ee,
+        },
+        policy,
+      );
+      if (!plan.preview && !plan.original) continue;
+
+      const [hasCachedPreview, hasCachedOriginal] = await Promise.all([
+        plan.preview || isE2ee
+          ? cachedMediaPath(id, true)
+          : Promise.resolve(null),
+        plan.original ? cachedMediaPath(id, false) : Promise.resolve(null),
+      ]);
+      const needPreview = plan.preview && !hasCachedPreview;
+      const needOriginal = plan.original &&
+        !hasCachedOriginal &&
+        !(contentType === "IMAGE" && isE2ee && hasCachedPreview);
+      if (!needPreview && !needOriginal) continue;
+
+      candidates.push({
+        id,
+        contentType,
+        createdTime,
+        needPreview,
+        needOriginal,
+        raw,
+      });
+    }
+  }
+
+  const ranked = rankBackfillCandidates(candidates, MEDIA_BACKFILL_MAX_ITEMS);
+  if (!ranked.length) return;
+  console.log(`[media] backfill: queued=${ranked.length}`);
+
+  for (const item of ranked) {
+    while (mediaArchiveQueue.pendingCount() >= 2) {
+      await new Promise((r) => setTimeout(r, 250));
+      if (!sessionIsCurrent(owner, generation) || restriction) return;
+    }
+    if (!sessionIsCurrent(owner, generation) || restriction) return;
+    if (cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)) {
+      continue;
+    }
+    const meta = (item.raw.contentMetadata ?? {}) as Json;
+    if (
+      mediaStateFor(item.id, unsentOf(meta), expiresAtOf(meta), Date.now()) !==
+        "ok"
+    ) {
+      continue;
+    }
+    try {
+      const [hasCachedPreview, hasCachedOriginal] = await Promise.all([
+        item.needPreview || isE2eeRaw(item.raw)
+          ? cachedMediaPath(item.id, true)
+          : Promise.resolve(null),
+        item.needOriginal
+          ? cachedMediaPath(item.id, false)
+          : Promise.resolve(null),
+      ]);
+      const needPreview = item.needPreview && !hasCachedPreview;
+      const needOriginal = item.needOriginal &&
+        !hasCachedOriginal &&
+        !(String(item.raw.contentType ?? "") === "IMAGE" &&
+          isE2eeRaw(item.raw) && hasCachedPreview);
+      if (!needPreview && !needOriginal) continue;
+
+      const tm = await wrap(item.raw, owner);
+      if (!sessionIsCurrent(owner, generation) || restriction) return;
+      if (
+        cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)
+      ) {
+        continue;
+      }
+      if (needPreview) {
+        mediaArchiveQueue.enqueue(tm, item.id, true, owner, generation);
+      }
+      if (needOriginal) {
+        mediaArchiveQueue.enqueue(tm, item.id, false, owner, generation);
+      }
+    } catch { /* best-effort backfill */ }
+    await new Promise((r) => setTimeout(r, MEDIA_BACKFILL_STEP_MS));
+  }
+}
+
 onFullRound((owner, generation) => {
   void warmRecentChats(owner, generation).catch((e) =>
     console.error("[history] warm:", errorLine(e))
@@ -1596,6 +1768,9 @@ onFullRound((owner, generation) => {
       console.error("[index] sync:", errorLine(e))
     );
   }
+  void backfillArchivedMedia(owner, generation).catch((e) =>
+    console.error("[media] backfill:", errorLine(e))
+  );
 });
 
 // The block between the enil:pagenames markers is sliced out verbatim by

@@ -12,6 +12,7 @@
  * startLogin/logout/syncNow from here; nothing in this module reaches up.
  */
 import {
+  draftStore,
   linejsInit,
   retireClipboardStages,
   retirePanelMediaLane,
@@ -261,6 +262,9 @@ async function onLoggedIn(c: Client): Promise<void> {
   try {
     const profile = await c.getMyProfile();
     setMe({ mid: profile.mid, displayName: profile.displayName });
+    if (draftStore.bindOwner(String(profile.mid))) {
+      await draftStore.save().catch(() => {});
+    }
     nameCache.set(String(profile.mid), String(profile.displayName ?? "我"));
     capMap(nameCache, NAME_CACHE_MAX);
     noteAvatar(String(profile.mid), profile);
@@ -681,6 +685,9 @@ async function logoutClaimed(
   // deliberately does not reset -- a seq that went backwards inside one bootId
   // is the one thing the panel cannot make sense of.
   clearEvents();
+  if (revokeCredentials && publishIdle && draftStore.clearAll()) {
+    await draftStore.save().catch(() => {});
+  }
   replySources.clear();
   reactionsByMessage.clear();
   readRanges.clear();

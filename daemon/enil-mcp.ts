@@ -21,6 +21,7 @@ import {
   listChatsLocal,
   policyFromEnv,
   profilePaths,
+  rateLimitStatePath,
   resolveProfile,
   sendSocketCommand,
 } from "./ctl-core.ts";
@@ -310,10 +311,17 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
 
 export function createMcpHandler(deps: McpDeps) {
   const sendCmd = deps.sendCommand ?? sendSocketCommand;
-  const rateLimiter = createSendRateLimiter(
-    deps.policy.rateLimitPerMin,
-    deps.now,
-  );
+  const limiters = new Map<string, ReturnType<typeof createSendRateLimiter>>();
+  function limiterFor(profile: string) {
+    let limiter = limiters.get(profile);
+    if (!limiter) {
+      limiter = createSendRateLimiter(deps.policy.rateLimitPerMin, deps.now, {
+        statePath: rateLimitStatePath(deps.baseDir, profile),
+      });
+      limiters.set(profile, limiter);
+    }
+    return limiter;
+  }
 
   async function callTool(
     name: string,
@@ -443,7 +451,7 @@ export function createMcpHandler(deps: McpDeps) {
         } else if (name === "send_message") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "send_message", chat);
-          rateLimiter.consume("send_message");
+          limiterFor(profile).consume("send_message");
           const replyTo = typeof args.replyTo === "string" ? args.replyTo : "";
           const payload = replyTo
             ? {
@@ -461,7 +469,7 @@ export function createMcpHandler(deps: McpDeps) {
         } else if (name === "send_file") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "send_file", chat);
-          rateLimiter.consume("send_file");
+          limiterFor(profile).consume("send_file");
           result = await sendCmd(sock, {
             cmd: "sendFile",
             chat,

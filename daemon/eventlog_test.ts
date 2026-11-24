@@ -351,9 +351,9 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     }
     assertEquals(JSON.parse(fakeWs.sent.at(-1)!).event.seq, 6);
 
-    // Allowed command dispatches over localBus; disallowed & clipboard rejected.
+    // Allowed command dispatches over localBus; disallowed, removed & clipboard rejected.
     fakeWs.onmessage?.({
-      data: JSON.stringify({ id: "r1", cmd: "events", sinceSeq: 5 }),
+      data: JSON.stringify({ id: "r1", cmd: "draftsList" }),
     });
     fakeWs.onmessage?.({
       data: JSON.stringify({
@@ -362,15 +362,32 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
         chat: "c1",
       }),
     });
+    fakeWs.onmessage?.({
+      data: JSON.stringify({
+        id: "r3",
+        cmd: "draftSuggest",
+        chat: "c1",
+        text: "x",
+      }),
+    });
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "r4", cmd: "recalled" }),
+    });
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "r5", cmd: "events", sinceSeq: 0 }),
+    });
     await new Promise((r) => setTimeout(r, 20));
     assertEquals(dispatched.length, 1);
-    assertEquals(dispatched[0].cmd, "events");
-    assertEquals(
-      fakeWs.sent.some((s) =>
-        s.includes('"id":"r2"') && s.includes('"ok":false')
-      ),
-      true,
-    );
+    assertEquals(dispatched[0].cmd, "draftsList");
+    for (const id of ["r2", "r3", "r4", "r5"]) {
+      assertEquals(
+        fakeWs.sent.some((s) =>
+          s.includes(`"id":"${id}"`) && s.includes('"ok":false')
+        ),
+        true,
+        `expected ${id} to be refused`,
+      );
+    }
 
     fakeWs.onclose?.();
     assertEquals(released, true);
@@ -380,6 +397,41 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     uploads.close();
   } finally {
     Deno.upgradeWebSocket = origUpgrade;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("createEventLog checkpoints and truncates oversized WAL on close", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-eventlog-wal-" });
+  const dbPath = `${dir}/eventlog.db`;
+  try {
+    const log = createEventLog(dbPath);
+    const bigText = "w".repeat(16_000);
+    for (let i = 1; i <= 120; i++) {
+      log.record({
+        seq: i,
+        at: 1_700_000_000_000 + i,
+        kind: "message",
+        chat: "c1",
+        message: {
+          id: String(i),
+          chat: "c1",
+          from: "u2",
+          fromName: "Mei",
+          text: bigText,
+          time: 1_700_000_000_000 + i,
+          contentType: "NONE",
+          decryptFailed: false,
+          hasMedia: false,
+          unsent: false,
+          mediaState: "ok",
+        },
+      });
+    }
+    log.close();
+    const walStat = await Deno.stat(`${dbPath}-wal`).catch(() => null);
+    assert(walStat === null || walStat.size === 0);
+  } finally {
     await Deno.remove(dir, { recursive: true });
   }
 });

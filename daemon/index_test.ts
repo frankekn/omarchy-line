@@ -355,3 +355,100 @@ Deno.test("searchArgs validates new filters and preserves 4-key plain output", (
   });
   assertEquals(searchArgs({ since: -5 }), { error: "since 不對" });
 });
+
+Deno.test("createMessageIndex preserves index.db on readonly and lock errors, rebuilds on broken schema, and checkpoints WAL", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const store = createMessageStore(messagesDir);
+    store.append(ME, A, [msg(1, "durable row")]);
+    await store.flush();
+
+    const initial = createMessageIndex(dbPath);
+    try {
+      await initial.syncAccount(ME, messagesDir);
+      assertEquals(
+        initial.search(ME, args("durable"), () => false).hits.length,
+        1,
+      );
+    } finally {
+      initial.close();
+    }
+
+    // 1. Read-only DB fails search/sync without deleting index.db.
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await Deno.chmod(`${dbPath}${suffix}`, 0o400).catch(() => {});
+    }
+    const ro = createMessageIndex(dbPath);
+    try {
+      let threw = false;
+      try {
+        await ro.syncAccount(ME, messagesDir);
+      } catch {
+        threw = true;
+      }
+      assert(threw);
+    } finally {
+      ro.close();
+    }
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await Deno.chmod(`${dbPath}${suffix}`, 0o600).catch(() => {});
+    }
+    assert((await Deno.stat(dbPath)).size > 0);
+
+    // 2. Exclusive lock failure preserves index.db.
+    const blocker = new DatabaseSync(dbPath);
+    const duringLock = createMessageIndex(dbPath, { busyTimeoutMs: 20 });
+    try {
+      blocker.exec("BEGIN EXCLUSIVE");
+      let threw = false;
+      try {
+        await duringLock.syncAccount(ME, messagesDir);
+      } catch {
+        threw = true;
+      } finally {
+        blocker.exec("ROLLBACK");
+      }
+      assert(threw);
+    } finally {
+      duringLock.close();
+      blocker.close();
+    }
+
+    const reopened = createMessageIndex(dbPath);
+    try {
+      assertEquals(
+        reopened.search(ME, args("durable"), () => false).hits.map((h) => h.id),
+        ["1"],
+      );
+    } finally {
+      reopened.close();
+    }
+
+    // 3. Schema-broken DB with version=1 rebuilds cleanly.
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await Deno.remove(`${dbPath}${suffix}`).catch(() => {});
+    }
+    const broken = new DatabaseSync(dbPath);
+    try {
+      broken.exec(
+        "CREATE TABLE indexed_files (my_mid TEXT); " +
+          "CREATE TABLE messages (id TEXT); " +
+          "PRAGMA user_version = 1;",
+      );
+    } finally {
+      broken.close();
+    }
+    const rebuilt = createMessageIndex(dbPath);
+    try {
+      await rebuilt.syncAccount(ME, messagesDir);
+      assertEquals(
+        rebuilt.search(ME, args("durable"), () => false).hits.map((h) => h.id),
+        ["1"],
+      );
+    } finally {
+      rebuilt.close();
+    }
+    const walStat = await Deno.stat(`${dbPath}-wal`).catch(() => null);
+    assert(walStat === null || walStat.size === 0);
+  });
+});
