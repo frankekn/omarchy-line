@@ -171,71 +171,6 @@ export function downloadAlbumPhotoBytes(
   if (prefix !== "album/a" && prefix !== "album/v") {
     return Promise.reject(new Error("不支援的相簿媒體類型"));
   }
-  const base = owner.base as unknown as {
-    fetch?: typeof fetch;
-    endpoint?: string;
-    config?: { timeout?: number };
-    request?: {
-      getHeader?: (method: "GET" | "POST") => Record<string, string>;
-    };
-    moa: {
-      getAlbumChannelToken?: () => Promise<string>;
-      downloadPhoto: Client["base"]["moa"]["downloadPhoto"];
-    };
-  };
-  if (
-    options.signal &&
-    typeof base.fetch === "function" &&
-    typeof base.moa.getAlbumChannelToken === "function" &&
-    typeof base.request?.getHeader === "function" &&
-    typeof base.endpoint === "string" &&
-    base.endpoint
-  ) {
-    const signal = options.signal;
-    return withMoaTokenRetry(
-      owner,
-      async () => {
-        throwIfAborted(signal);
-        const token = await base.moa.getAlbumChannelToken!();
-        throwIfAborted(signal);
-        const headers: Record<string, string> = {
-          ...base.request!.getHeader!("GET"),
-          "X-Line-ChannelToken": token,
-          "X-Line-Album": String(options.albumId),
-          "X-Line-Mid": options.chatId,
-        };
-        const url = `https://${base.endpoint}/oa/r/${prefix}/${
-          encodeURIComponent(options.oid)
-        }`;
-        const rawTimeout = base.config?.timeout;
-        const timeoutMs =
-          typeof rawTimeout === "number" && Number.isFinite(rawTimeout) &&
-            rawTimeout > 0
-            ? rawTimeout
-            : 30_000;
-        const combined = AbortSignal.any([
-          AbortSignal.timeout(timeoutMs),
-          signal,
-        ]);
-        const res = await base.fetch!(url, {
-          method: "POST",
-          headers,
-          body: new Uint8Array(),
-          signal: combined,
-        });
-        if (!res.ok) {
-          throw Object.assign(
-            new Error(`OBS ${options.oid} HTTP ${res.status}`),
-            { info: { status: res.status } },
-          );
-        }
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        throwIfAborted(signal);
-        return bytes;
-      },
-      signal,
-    );
-  }
   return withMoaTokenRetry(
     owner,
     async () => {
@@ -245,6 +180,7 @@ export function downloadAlbumPhotoBytes(
         albumId: options.albumId,
         oid: options.oid,
         prefix,
+        signal: options.signal,
       });
       throwIfAborted(options.signal);
       return bytes;

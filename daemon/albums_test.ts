@@ -340,12 +340,12 @@ Deno.test("albums: listChatAlbums fetches past 10 pages and supports cursor cont
   }
 });
 
-Deno.test("albums: downloadAlbumPhotoBytes forwards AbortSignal to fetch and retries 401 without masking abort", async () => {
+Deno.test("albums: downloadAlbumPhotoBytes forwards AbortSignal to moa.downloadPhoto and retries 401 without masking abort", async () => {
   clearAlbumCache();
   liftRestriction();
   let token = "tok-old";
   let tokenClears = 0;
-  let fetchCalls = 0;
+  let downloadCalls = 0;
   let sawAbort = false;
   let fail401Once = true;
   let notifyInFlight: (() => void) | null = null;
@@ -353,62 +353,51 @@ Deno.test("albums: downloadAlbumPhotoBytes forwards AbortSignal to fetch and ret
     notifyInFlight = resolve;
   });
 
-  const owner = {
-    base: {
-      endpoint: "example.invalid",
-      config: { timeout: 5_000 },
-      request: {
-        getHeader: () => ({ "X-Line-Access": "auth" }),
-      },
-      fetch: (_url: string, init?: RequestInit) => {
-        fetchCalls++;
-        const hdrs = (init?.headers ?? {}) as Record<string, string>;
-        if (hdrs["X-Line-Album"] !== "101" || hdrs["X-Line-Mid"] !== CHAT_A) {
-          throw new Error("missing album headers");
-        }
-        if (fail401Once) {
-          fail401Once = false;
-          return Promise.resolve(new Response("unauthorized", { status: 401 }));
-        }
-        if (hdrs["X-Line-ChannelToken"] === "tok-new" && fetchCalls === 2) {
-          return Promise.resolve(
-            new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
-          );
-        }
-        notifyInFlight?.();
-        return new Promise<Response>((_resolve, reject) => {
-          const sig = init?.signal;
-          const onAbort = () => {
-            sawAbort = true;
-            reject(
-              sig?.reason instanceof Error
-                ? sig.reason
-                : new DOMException("Aborted", "AbortError"),
-            );
-          };
-          if (sig?.aborted) {
-            onAbort();
-          } else {
-            sig?.addEventListener("abort", onAbort, { once: true });
-          }
-        });
-      },
-      moa: {
-        getAlbumChannelToken: () => Promise.resolve(token),
-        clearAlbumChannelToken: () => {
-          tokenClears++;
-          token = "tok-new";
-        },
-        downloadPhoto: () => {
-          throw new Error("should use base.fetch when AbortSignal is provided");
-        },
-      },
-      push: {
-        initializeConn: () => Promise.resolve(),
-        conns: [],
-      },
+  const owner = fakeClient({
+    clearAlbumChannelToken: () => {
+      tokenClears++;
+      token = "tok-new";
     },
-  } as unknown as Client;
+    downloadPhoto: (opts: {
+      chatId: string;
+      albumId: string;
+      oid: string;
+      prefix?: "album/a" | "album/v";
+      signal?: AbortSignal;
+    }) => {
+      downloadCalls++;
+      assertEquals(opts.chatId, CHAT_A);
+      assertEquals(opts.albumId, "101");
+      assertEquals(opts.oid, "oid-alpha-1");
+      assertEquals(opts.prefix, "album/a");
+      if (fail401Once) {
+        fail401Once = false;
+        return Promise.reject(
+          Object.assign(new Error("OBS HTTP 401"), { info: { status: 401 } }),
+        );
+      }
+      if (token === "tok-new" && downloadCalls === 2) {
+        return Promise.resolve(new Uint8Array([1, 2, 3, 4]));
+      }
+      notifyInFlight?.();
+      return new Promise<Uint8Array>((_resolve, reject) => {
+        const sig = opts.signal;
+        const onAbort = () => {
+          sawAbort = true;
+          reject(
+            sig?.reason instanceof Error
+              ? sig.reason
+              : new DOMException("Aborted", "AbortError"),
+          );
+        };
+        if (sig?.aborted) {
+          onAbort();
+        } else {
+          sig?.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+    },
+  });
 
   try {
     const okController = new AbortController();
@@ -421,23 +410,27 @@ Deno.test("albums: downloadAlbumPhotoBytes forwards AbortSignal to fetch and ret
     });
     assertEquals(bytes, new Uint8Array([1, 2, 3, 4]));
     assertEquals(tokenClears, 1);
-    assertEquals(fetchCalls, 2);
+    assertEquals(downloadCalls, 2);
 
-    // Pre-fetch abort stops after token lookup before starting fetch.
+    // Pre-aborted signal rejects before calling moa.downloadPhoto.
     const preController = new AbortController();
-    const prePending = downloadAlbumPhotoBytes(owner, {
-      chatId: CHAT_A,
-      albumId: "101",
-      oid: "oid-alpha-1",
-      prefix: "album/a",
-      signal: preController.signal,
-    });
     preController.abort(new DOMException("Cancelled early", "AbortError"));
-    await assertRejects(() => prePending, DOMException, "Cancelled early");
-    assertEquals(fetchCalls, 2);
+    await assertRejects(
+      () =>
+        downloadAlbumPhotoBytes(owner, {
+          chatId: CHAT_A,
+          albumId: "101",
+          oid: "oid-alpha-1",
+          prefix: "album/a",
+          signal: preController.signal,
+        }),
+      DOMException,
+      "Cancelled early",
+    );
+    assertEquals(downloadCalls, 2);
     assertEquals(tokenClears, 1);
 
-    // Mid-fetch abort cancels the underlying base.fetch call directly.
+    // Mid-flight abort propagates to moa.downloadPhoto's signal without retrying.
     const abortController = new AbortController();
     const pending = downloadAlbumPhotoBytes(owner, {
       chatId: CHAT_A,
@@ -451,40 +444,27 @@ Deno.test("albums: downloadAlbumPhotoBytes forwards AbortSignal to fetch and ret
     await assertRejects(() => pending, DOMException, "Cancelled");
     assertEquals(sawAbort, true);
     assertEquals(tokenClears, 1);
-    assertEquals(fetchCalls, 3);
+    assertEquals(downloadCalls, 3);
   } finally {
     clearAlbumCache();
     liftRestriction();
   }
 });
 
-Deno.test("albums: downloadAlbumPhotoBytes halts for restriction even when aborted mid-token-fetch", async () => {
+Deno.test("albums: downloadAlbumPhotoBytes halts for restriction even when aborted during request", async () => {
   clearAlbumCache();
   liftRestriction();
-  let releaseToken!: (err: Error) => void;
+  let releaseDownload!: (err: Error) => void;
   let calls = 0;
-  const owner = {
-    base: {
-      endpoint: "example.invalid",
-      config: { timeout: 5_000 },
-      request: { getHeader: () => ({}) },
-      fetch: () => Promise.resolve(new Response("unused", { status: 200 })),
-      moa: {
-        getAlbumChannelToken: () => {
-          calls++;
-          return new Promise<string>((_resolve, reject) => {
-            releaseToken = reject;
-          });
-        },
-        clearAlbumChannelToken: () => {},
-        downloadPhoto: () => Promise.resolve(new Uint8Array()),
-      },
-      push: {
-        initializeConn: () => Promise.resolve(),
-        conns: [],
-      },
+  const owner = fakeClient({
+    clearAlbumChannelToken: () => {},
+    downloadPhoto: () => {
+      calls++;
+      return new Promise<Uint8Array>((_resolve, reject) => {
+        releaseDownload = reject;
+      });
     },
-  } as unknown as Client;
+  });
 
   const controller = new AbortController();
   const job = downloadAlbumPhotoBytes(owner, {
@@ -496,7 +476,7 @@ Deno.test("albums: downloadAlbumPhotoBytes halts for restriction even when abort
   });
   try {
     controller.abort(new DOMException("Cancelled", "AbortError"));
-    releaseToken(new Error("EXCESSIVE_ACCESS"));
+    releaseDownload(new Error("EXCESSIVE_ACCESS"));
     await assertRejects(() => job, Error, "EXCESSIVE_ACCESS");
     assertEquals(calls, 1);
     await assertRejects(
