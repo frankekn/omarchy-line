@@ -373,7 +373,7 @@ Deno.test("albums: downloadAlbumPhotoBytes forwards AbortSignal to moa.downloadP
       if (fail401Once) {
         fail401Once = false;
         return Promise.reject(
-          Object.assign(new Error("OBS HTTP 401"), { info: { status: 401 } }),
+          Object.assign(new Error("token rejected"), { data: { status: 401 } }),
         );
       }
       if (token === "tok-new" && downloadCalls === 2) {

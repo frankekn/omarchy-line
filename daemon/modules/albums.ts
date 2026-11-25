@@ -91,6 +91,11 @@ export function albumPhotoCachePath(
 
 function isAlbumTokenAuthError(err: unknown): boolean {
   if (err && typeof err === "object") {
+    const data = (err as { data?: unknown }).data;
+    if (data && typeof data === "object") {
+      const status = (data as { status?: unknown }).status;
+      if (status === 401 || status === 403) return true;
+    }
     const info = (err as { info?: unknown }).info;
     if (info && typeof info === "object") {
       const status = (info as { status?: unknown }).status;
