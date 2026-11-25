@@ -196,13 +196,15 @@ function applyUnsend(list, id) {
 
 // 自己傳的訊息底下那行小字。什麼都不知道的時候契約是「整個欄位不存在」，
 // 那就什麼都不畫 —— 不能把「不知道」畫成「沒人讀」。
-function readText(m, myMid, tr) {
+function readText(m, myMid, tr, chatMid) {
   if (!m || m.failed === true || String(m.from || "") !== myMid) return ""
   var r = m.readBy
   if (!r) return ""
   var n = Number(r.count || 0)
   if (!(n > 0)) return ""
-  return r.all === true ? tr("read.all") : tr("read.n", n)
+  var mid = String(chatMid !== undefined && chatMid !== null ? chatMid : (m.chat || ""))
+  var isDirect = mid.indexOf("u") === 0
+  return (r.all === true && isDirect) ? tr("read.all") : tr("read.n", n)
 }
 
 // LINE 那六個表情的圖是它自己的素材，這裡挑意思最接近的 emoji —— 名字

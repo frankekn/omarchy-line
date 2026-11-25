@@ -4056,7 +4056,12 @@ Panel {
   }
 
   function readText(m) {
-    return EventLog.readText(m, root.myMid, tr)
+    return EventLog.readText(
+      m,
+      root.myMid,
+      tr,
+      root.activeChat ? root.activeChat.mid : "",
+    )
   }
 
   function reactionEmoji(type) {

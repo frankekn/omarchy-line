@@ -9268,7 +9268,7 @@ ok(
 );
 
 group("(t5) 已讀 is drawn only for what is actually known");
-e = makeEnv({});
+e = makeEnv({ activeChat: { mid: "u" + "1".repeat(32) } });
 ok(
   e.readText(MSG("m1", "ME", "a", { readBy: { count: 1, all: true } })) ===
     "已讀",
@@ -9278,6 +9278,19 @@ ok(
   e.readText(MSG("m1", "ME", "a", { readBy: { count: 3, all: false } })) ===
     "已讀 3",
   "group style",
+);
+const grpRead = makeEnv({ activeChat: { mid: "c" + "1".repeat(32) } });
+ok(
+  grpRead.readText(
+    MSG("m1", "ME", "a", { readBy: { count: 3, all: true } }),
+  ) === "已讀 3",
+  "groups still keep the count once everyone has read",
+);
+ok(
+  grpRead.readText(
+    MSG("m1", "ME", "a", { readBy: { count: 3, all: false } }),
+  ) === "已讀 3",
+  "partial group read keeps the count",
 );
 ok(
   e.readText(MSG("m1", "ME", "a")) === "",
