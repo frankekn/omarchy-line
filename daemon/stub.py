@@ -287,6 +287,8 @@ hidden = set()
 # same way as `hidden` here.
 pinned = set()
 muted = set()
+deleted_chats = {}
+deleted_msg_seqs = {}
 login_timer = None
 event_seq = 0
 wanted_seq = 0
@@ -657,6 +659,9 @@ def refresh_chat_summary(mid):
                 # Rendered verbatim as a label (Panel.qml:706), never compared
                 # against myMid -- so this is a display name, not a mid.
                 c["lastFrom"] = last["fromName"]
+            else:
+                c["lastText"] = ""
+                c["lastFrom"] = ""
             after = (c.get("lastText"), c.get("lastTime"), c.get("lastFrom"))
             if after != before:
                 state["chatsRevision"] = int(state.get("chatsRevision") or 0) + 1
@@ -1875,6 +1880,67 @@ def handle(req):
         write_state()
         return {"ok": True}
 
+    if cmd == "deleteChat":
+        raw_mid = req.get("chat")
+        mid = "" if raw_mid is None else str(raw_mid)
+        if not mid:
+            return {"ok": False, "error": "沒有指定是哪一間聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+            return {"ok": False, "error": "不支援的聊天室"}
+        with lock:
+            existing = next((c for c in state["chats"] if c["mid"] == mid), None)
+            state["chats"] = [c for c in state["chats"] if c["mid"] != mid]
+            old_msgs = messages.pop(mid, [])
+            deleted_msg_seqs[mid] = max(
+                deleted_msg_seqs.get(mid, 0),
+                len(old_msgs),
+            )
+            if existing:
+                deleted_chats[mid] = {
+                    "mid": mid,
+                    "name": existing.get("name", mid),
+                    **({"avatarPath": existing["avatarPath"]}
+                       if "avatarPath" in existing else {}),
+                }
+            hidden.discard(mid)
+            pinned.discard(mid)
+            muted.discard(mid)
+            state["chatsRevision"] = int(state.get("chatsRevision") or 0) + 1
+        push_event("deleteChat", mid)
+        write_state()
+        return {"ok": True}
+
+    if cmd == "deleteMessage":
+        raw_mid = req.get("chat")
+        mid = "" if raw_mid is None else str(raw_mid)
+        message_id = str(req.get("messageId") or "").strip()
+        if not mid:
+            return {"ok": False, "error": "沒有指定是哪一間聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+            return {"ok": False, "error": "不支援的聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", message_id):
+            return {"ok": False, "error": "訊息 id 不對"}
+        with lock:
+            msgs = messages.get(mid)
+            if not msgs:
+                return {"ok": False, "error": "找不到這則訊息"}
+            idx = next(
+                (i for i, m in enumerate(msgs) if m["id"] == message_id),
+                -1,
+            )
+            if idx < 0:
+                return {"ok": False, "error": "找不到這則訊息"}
+            deleted_msg_seqs[mid] = max(
+                deleted_msg_seqs.get(mid, 0),
+                len(msgs),
+            )
+            msgs.pop(idx)
+            reactors.pop(message_id, None)
+            refresh_chat_summary(mid)
+        push_event("deleteMessage", mid, messageId=message_id)
+        write_state()
+        return {"ok": True}
+
     if cmd == "sendFile":
         mid, path = req.get("chat") or "", req.get("path") or ""
         refused = file_target_error(mid)
@@ -2241,14 +2307,29 @@ def handle(req):
             mid = req.get("chat") or ""
             with lock:
                 if mid not in messages:
-                    return {"ok": False, "error": "unknown chat"}
+                    tpl = deleted_chats.pop(mid, None)
+                    if not tpl:
+                        return {"ok": False, "error": "unknown chat"}
+                    state["chats"].append({
+                        **tpl,
+                        "unread": 0,
+                        "lastText": "",
+                        "lastTime": 0,
+                        "lastFrom": "",
+                    })
+                    messages[mid] = []
                 extra = {}
                 # Raw on purpose, unlike the send path's normalize_mentions:
                 # web tests mention stub chat mids such as "ustub-alice",
                 # which MENTION_MID would drop, to open a chat in the list.
                 if isinstance(req.get("mentions"), list):
                     extra["mentions"] = req["mentions"]
-                message = msg(mid, len(messages[mid]) + 1, "ustub-peer",
+                seq_num = max(
+                    len(messages[mid]),
+                    deleted_msg_seqs.get(mid, 0),
+                ) + 1
+                deleted_msg_seqs[mid] = seq_num
+                message = msg(mid, seq_num, "ustub-peer",
                               "STUB Peer", req["text"], 0, **extra)
                 messages[mid].append(message)
                 for row in state["chats"]:

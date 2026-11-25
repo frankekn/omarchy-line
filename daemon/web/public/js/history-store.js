@@ -112,8 +112,9 @@ export function makeHistoryStore({
   function applyCachedTransform(account, chat, source, transform) {
     if (!Array.isArray(source) || !source.length) return null;
     const next = transform(source);
-    if (!Array.isArray(next) || !next.length) return null;
+    if (!Array.isArray(next)) return null;
     cache.set(account, chat, next);
+    if (!next.length) return [];
     return cache.get(account, chat) || next;
   }
 
@@ -229,6 +230,17 @@ export function makeHistoryStore({
     );
   }
 
+  function removeChat(account, chat) {
+    if (!account || !chat) return Promise.resolve();
+    const key = keyFor(account, chat);
+    bumpChatEpoch(key);
+    hydratingReads.delete(key);
+    pendingProjections.delete(key);
+    readerCounts.delete(key);
+    cache.set(account, chat, []);
+    return enqueueWrite(account, chat, key, globalEpoch, chatEpoch(key), []);
+  }
+
   function clear() {
     globalEpoch++;
     chatEpochs.clear();
@@ -246,6 +258,7 @@ export function makeHistoryStore({
     applyEvent,
     replace,
     clearMediaPath,
+    removeChat,
     clear,
   };
 }

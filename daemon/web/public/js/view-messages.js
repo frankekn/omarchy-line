@@ -487,6 +487,15 @@ export function createMessagesView(ctx) {
         });
         actions.append(unsend);
       }
+      const remove = messageAction("deleteMessage", "trash");
+      remove.addEventListener("click", () => {
+        if (confirm(t("confirmDeleteMessage"))) {
+          command("deleteMessage", { chat, messageId: String(message.id) })
+            .then(() => ctx.toast(t("messageDeleted"), true))
+            .catch(displayError);
+        }
+      });
+      actions.append(remove);
       const more = el("button", "message-more");
       more.type = "button";
       more.title = t("messageActions");

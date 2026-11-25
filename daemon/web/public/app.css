@@ -2720,3 +2720,6 @@ button.mention:hover {
   max-height: 62vh;
   object-fit: contain;
 }
+.danger-text {
+  color: var(--danger);
+}

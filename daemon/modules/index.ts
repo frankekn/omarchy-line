@@ -189,6 +189,7 @@ function parseLine(line: string): Json | null {
 function mergeFileLines(text: string): Map<string, Json> {
   const recs = new Map<string, Json>();
   const unsentIds = new Set<string>();
+  const deletedIds = new Set<string>();
   for (const raw of text.split("\n")) {
     const t = raw.trim();
     if (!t) continue;
@@ -198,6 +199,12 @@ function mergeFileLines(text: string): Map<string, Json> {
     if (idRaw === undefined || idRaw === null) continue;
     const id = String(idRaw);
     if (!id) continue;
+    if (line._deleted === true) {
+      deletedIds.add(id);
+      recs.delete(id);
+      continue;
+    }
+    if (deletedIds.has(id)) continue;
     const lineMeta =
       line.contentMetadata && typeof line.contentMetadata === "object"
         ? line.contentMetadata as Json
@@ -381,6 +388,8 @@ export interface MessageIndex {
     chatMid: string,
     id: string,
   ): Record<string, unknown> | null;
+  deleteMessage(myMid: string, chatMid: string, id: string): void;
+  deleteChat(myMid: string, chatMid: string): void;
   close(): void;
 }
 
@@ -556,7 +565,46 @@ export function createMessageIndex(
       });
       noteWriteForCheckpoint(database);
     },
+    onDeleteMessage(myMid, chat, id) {
+      deleteMessage(myMid, chat, id);
+    },
+    onDeleteChat(myMid, chat) {
+      deleteChat(myMid, chat);
+    },
   };
+
+  function deleteMessage(myMid: string, chatMid: string, id: string): void {
+    if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chatMid) || !id) return;
+    try {
+      const database = ensureDb();
+      runInTransaction(database, () => {
+        database.prepare(
+          "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? AND id = ?",
+        ).run(myMid, chatMid, id);
+      });
+      noteWriteForCheckpoint(database);
+    } catch (err) {
+      resetDbOnFailure(err);
+    }
+  }
+
+  function deleteChat(myMid: string, chatMid: string): void {
+    if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chatMid)) return;
+    try {
+      const database = ensureDb();
+      runInTransaction(database, () => {
+        database.prepare(
+          "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ?",
+        ).run(myMid, chatMid);
+        database.prepare(
+          "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
+        ).run(myMid, chatMid);
+      });
+      noteWriteForCheckpoint(database);
+    } catch (err) {
+      resetDbOnFailure(err);
+    }
+  }
 
   async function syncAccount(
     myMid: string,
@@ -929,6 +977,8 @@ export function createMessageIndex(
     search,
     listRecalled,
     getMessageRow,
+    deleteMessage,
+    deleteChat,
     close,
   };
 }

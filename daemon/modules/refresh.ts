@@ -9,6 +9,7 @@ import {
   CHAT_LIMIT,
   DECRYPT_WIDTH,
   INCREMENTAL_REFRESH,
+  localDeletes,
   REFRESH_RETRY_MS,
   timings,
 } from "./env.ts";
@@ -23,6 +24,7 @@ import {
   chatSummaryStore,
   chatSummaryVersions,
   dirtyMids,
+  me,
   noteRefreshFailed,
   noteRefreshOk,
   setChatListHealth,
@@ -118,6 +120,35 @@ async function refreshChats(waitForCurrent = false): Promise<boolean> {
   }
 }
 
+function isLocallyDeletedChat(
+  chatMid: string,
+  lastMessageId: string,
+  lastTime: number,
+): boolean {
+  const myMid = String(me.mid ?? "");
+  if (!myMid) return false;
+  const { hidden, revived } = localDeletes.isChatHiddenFromList(
+    myMid,
+    chatMid,
+    {
+      lastId: lastMessageId || undefined,
+      lastTime,
+    },
+  );
+  if (revived) void localDeletes.save();
+  return hidden;
+}
+
+function isLocallyDeletedMessage(
+  chatMid: string,
+  messageId: string,
+  createdTime: number,
+): boolean {
+  const myMid = String(me.mid ?? "");
+  if (!myMid || !messageId) return false;
+  return localDeletes.isMessageHidden(myMid, chatMid, messageId, createdTime);
+}
+
 /**
  * One actual round: one getMessageBoxes, and one state.json write when the
  * round changed something the panel shows.
@@ -184,6 +215,8 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
       const last = box.lastMessages?.[0];
       const boxId = String(box.id);
       const lastMessageId = String(last?.id ?? "");
+      const lastTimeRaw = Number(last?.createdTime ?? 0);
+      if (isLocallyDeletedChat(boxId, lastMessageId, lastTimeRaw)) continue;
       if (lastMessageId) nextSummaryMessageIds.set(boxId, lastMessageId);
       const unread = Number(box.unreadCount ?? 0);
       if (box.lastDeliveredMessageId) {
@@ -201,7 +234,10 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
       const hit = cacheable
         ? chatSummaryStore.summaryCache.get(boxId)
         : undefined;
-      if (hit && hit.lastMessageId === lastMessageId) {
+      if (
+        hit && hit.lastMessageId === lastMessageId &&
+        !(last && isLocallyDeletedMessage(boxId, lastMessageId, lastTimeRaw))
+      ) {
         // Never mutate the currently published row. Apart from making a
         // heartbeat look like a data change to QML, it made change detection
         // compare the new list against objects it had already modified.
@@ -239,27 +275,38 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
         let decryptFailed = false;
         if (last) {
           lastTime = Number(last.createdTime ?? 0);
-          // The preview line says who spoke last, and for ourselves the panel
-          // expects the literal 我 -- resolveName deliberately keeps returning
-          // our display name, which the conversation view needs.
-          lastFrom = isMe(String(last.from ?? ""))
-            ? "我"
-            : await resolveName(String(last.from ?? ""), c, generation);
-          try {
-            const tm = await c.base.e2ee.decryptE2EEMessage(last)
-              .catch(() => {
-                decryptFailed = true;
-                return last;
-              });
-            lastText = previewText(
-              tm.text ?? "",
-              last,
-              await e2eeFilePayload(last, c, generation),
-              isMe(String(last.from ?? "")),
-            );
-          } catch {
-            decryptFailed = true;
-            lastText = "[E2EE 解密失敗]";
+          if (
+            isLocallyDeletedMessage(
+              boxId,
+              String(last.id ?? ""),
+              lastTime,
+            )
+          ) {
+            lastText = "";
+            lastFrom = "";
+          } else {
+            // The preview line says who spoke last, and for ourselves the panel
+            // expects the literal 我 -- resolveName deliberately keeps returning
+            // our display name, which the conversation view needs.
+            lastFrom = isMe(String(last.from ?? ""))
+              ? "我"
+              : await resolveName(String(last.from ?? ""), c, generation);
+            try {
+              const tm = await c.base.e2ee.decryptE2EEMessage(last)
+                .catch(() => {
+                  decryptFailed = true;
+                  return last;
+                });
+              lastText = previewText(
+                tm.text ?? "",
+                last,
+                await e2eeFilePayload(last, c, generation),
+                isMe(String(last.from ?? "")),
+              );
+            } catch {
+              decryptFailed = true;
+              lastText = "[E2EE 解密失敗]";
+            }
           }
         }
         const chat: PluginChat = {
@@ -389,7 +436,14 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     }
     // Replace rather than merge: boxes that dropped out of the list must not
     // keep an entry forever.
-    const sorted = next.sort((a, b) => b.lastTime - a.lastTime);
+    const visible = next.filter((row) =>
+      !isLocallyDeletedChat(
+        row.mid,
+        nextSummaryMessageIds.get(row.mid) ?? "",
+        row.lastTime,
+      )
+    );
+    const sorted = visible.sort((a, b) => b.lastTime - a.lastTime);
     const nextListHealth = {
       complete: boxes.hasNext !== true,
       loaded: sorted.length,
@@ -611,33 +665,43 @@ async function runIncrementalRefresh(
         }
         fetched++;
         const last = (Array.isArray(messages) ? messages : [])[0] ?? null;
+        const lastId = String(last?.id ?? "");
+        const lastCreated = Number(last?.createdTime ?? 0);
+        if (isLocallyDeletedChat(mid, lastId, lastCreated)) {
+          return { mid, chat: null, messageId: "", pending: 0 };
+        }
         // The full round's miss path, on one message.
         let lastText = "";
         let lastFrom = "";
         let lastTime = 0;
         let decryptFailed = false;
         if (last) {
-          lastTime = Number(last.createdTime ?? 0);
-          // Same rule as the miss path: for ourselves the panel expects the
-          // literal 我.
-          lastFrom = isMe(String(last.from ?? ""))
-            ? "我"
-            : await resolveName(String(last.from ?? ""), c, generation);
-          try {
-            const tm = await c.base.e2ee.decryptE2EEMessage(last)
-              .catch(() => {
-                decryptFailed = true;
-                return last;
-              });
-            lastText = previewText(
-              tm.text ?? "",
-              last,
-              await e2eeFilePayload(last, c, generation),
-              isMe(String(last.from ?? "")),
-            );
-          } catch {
-            decryptFailed = true;
-            lastText = "[E2EE 解密失敗]";
+          lastTime = lastCreated;
+          if (isLocallyDeletedMessage(mid, lastId, lastTime)) {
+            lastText = "";
+            lastFrom = "";
+          } else {
+            // Same rule as the miss path: for ourselves the panel expects the
+            // literal 我.
+            lastFrom = isMe(String(last.from ?? ""))
+              ? "我"
+              : await resolveName(String(last.from ?? ""), c, generation);
+            try {
+              const tm = await c.base.e2ee.decryptE2EEMessage(last)
+                .catch(() => {
+                  decryptFailed = true;
+                  return last;
+                });
+              lastText = previewText(
+                tm.text ?? "",
+                last,
+                await e2eeFilePayload(last, c, generation),
+                isMe(String(last.from ?? "")),
+              );
+            } catch {
+              decryptFailed = true;
+              lastText = "[E2EE 解密失敗]";
+            }
           }
           if (decryptFailed) {
             // Caching the fallback text would freeze it until a newer
@@ -702,6 +766,9 @@ async function runIncrementalRefresh(
     let changed = 0;
     for (const item of built) {
       if (!item.chat) continue;
+      if (isLocallyDeletedChat(item.mid, item.messageId, item.chat.lastTime)) {
+        continue;
+      }
       const at = rows.findIndex((row) => row.mid === item.mid);
       const existing = at >= 0 ? rows[at] : undefined;
       // A push landing while this fetch was in flight may already show a

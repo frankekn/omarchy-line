@@ -14,6 +14,7 @@
  */
 import { pooledMap } from "../pool.ts";
 import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
+import { idCompare } from "./deletes.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
   PANEL_COMMAND_BUSY_TEXT,
@@ -51,6 +52,7 @@ import {
   eventLog,
   expireClipboardStage,
   imageCache,
+  localDeletes,
   MEDIA_AUTO_DOWNLOAD_MODE,
   MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   MEDIA_DIR,
@@ -74,16 +76,19 @@ import {
   midKind,
   nameCache,
   rawsById,
+  reactionsByMessage,
   readRanges,
   rememberGoneMedia,
   rememberPaginationCursor,
   rememberRaw,
+  replySources,
   unsentBeforePublication,
 } from "./caches.ts";
 import {
   cachedMediaPath,
   cacheMedia,
   hydrateLocalMediaState,
+  pushedPreviewText,
   toPluginMessage,
 } from "./messages.ts";
 import {
@@ -469,6 +474,21 @@ function parseEventQuery(req: Json): EventQuery | { error: string } {
 
 const approvingDrafts = new Set<string>();
 
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+async function removeCachedMessageMedia(messageId: string): Promise<void> {
+  if (!SAFE_ID_RE.test(messageId)) return;
+  const targets = [
+    `${MEDIA_DIR}/${messageId}`,
+    `${MEDIA_DIR}/${messageId}.thumb.jpg`,
+    `${MEDIA_DIR}/${messageId}.web.jpg`,
+    `${MEDIA_DIR}/${messageId}-preview`,
+    `${MEDIA_DIR}/${messageId}-preview.thumb.jpg`,
+    `${MEDIA_DIR}/${messageId}-preview.web.jpg`,
+  ];
+  await Promise.all(targets.map((p) => Deno.remove(p).catch(() => {})));
+}
+
 async function handle(
   req: Json,
   signal?: AbortSignal,
@@ -757,6 +777,10 @@ async function handle(
         ? loadReadRange(chatMid, owner, generation)
         : null;
 
+    if (before && localDeletes.isMessageHidden(myMid, chatMid, before)) {
+      return { ok: true, data: [] };
+    }
+
     let out: PluginMessage[] | null = null;
     let pageRaws: unknown[] | null = null;
     // The local store answers first: an open or a page-back it covers never
@@ -829,10 +853,13 @@ async function handle(
         // open from the store finds already done.
         let records: unknown[] = raws;
         if (raws.length) {
-          rememberPaginationCursor(chatMid, String(raws[0].id ?? ""));
           records = messageStore.append(myMid, chatMid, raws);
+          if (records.length) {
+            const first = records[0] as Json;
+            rememberPaginationCursor(chatMid, String(first.id ?? ""));
+          }
         }
-        pageRaws = raws;
+        pageRaws = records;
         out = await convertHistoryPage(records, chatMid, owner, generation);
         if (out === null) return { ok: false, error: "尚未登入" };
       }
@@ -955,6 +982,9 @@ async function handle(
       replyTo,
       requestId,
     ));
+    if (localDeletes.reviveChat(String(me.mid ?? ""), to)) {
+      void localDeletes.save();
+    }
     if (sessionIsCurrent(owner, generation)) refreshChat(to);
     return { ok: true };
   }
@@ -995,6 +1025,9 @@ async function handle(
       approvingDrafts.delete(approvalKey);
     }
     pushEvent({ kind: "draft", chat, draftAction: "approve", draftId });
+    if (localDeletes.reviveChat(String(me.mid ?? ""), chat)) {
+      void localDeletes.save();
+    }
     if (sessionIsCurrent(owner, generation)) refreshChat(chat);
     return {
       ok: true,
@@ -1033,8 +1066,12 @@ async function handle(
       return owner.base.talk.sendMessage(args);
     }, requestId);
     // No local event, same as `send`: LINE pushes our own sticker back down.
-    if (res.ok && sessionIsCurrent(owner, generation)) {
-      refreshChat(String(req.chat ?? ""));
+    if (res.ok) {
+      const to = String(req.chat ?? "");
+      if (to && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
+        void localDeletes.save();
+      }
+      if (sessionIsCurrent(owner, generation)) refreshChat(to);
     }
     return res;
   }
@@ -1086,13 +1123,18 @@ async function handle(
   }
 
   if (cmd === "sendFile") {
-    return await sendFilePath(
-      String(req.chat ?? ""),
+    const to = String(req.chat ?? "");
+    const res = await sendFilePath(
+      to,
       String(req.path ?? ""),
       owner,
       generation,
       requestId,
     );
+    if (res.ok && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
+      void localDeletes.save();
+    }
+    return res;
   }
 
   if (cmd === "probeClipboardImage") {
@@ -1147,7 +1189,7 @@ async function handle(
       }
     }
     try {
-      return await sendClipboardImageRequest(
+      const res = await sendClipboardImageRequest(
         MEDIA_DIR,
         stage,
         crypto.randomUUID(),
@@ -1162,6 +1204,10 @@ async function handle(
             filename,
           ),
       );
+      if (res.ok && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
+        void localDeletes.save();
+      }
+      return res;
     } finally {
       if (stage) clipboardStageSessions.delete(stage);
     }
@@ -1343,6 +1389,152 @@ async function handle(
     } catch (e) {
       return { ok: false, error: refusalText(e) };
     }
+  }
+
+  if (cmd === "deleteChat") {
+    const chat = String(req.chat ?? "");
+    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    const myMid = String(me.mid ?? "");
+    if (!myMid) return { ok: false, error: "尚未登入" };
+    const existingRow = chats.find((r) => r.mid === chat);
+    const tailRows = await messageStore.tail(myMid, chat, 1);
+    if (!sessionIsCurrent(owner, generation)) {
+      return { ok: false, error: "尚未登入" };
+    }
+    const candidates = [
+      chatSummaryStore.chatSummaryMessageIds.get(chat),
+      cursors.get(`box:${chat}`)?.messageId.toString(),
+      tailRows?.length ? String(tailRows[0].id ?? "") : undefined,
+    ].filter((v): v is string => Boolean(v && SAFE_ID_RE.test(v)));
+    let lastId: string | undefined;
+    for (const cand of candidates) {
+      if (!lastId || idCompare(cand, lastId) > 0) lastId = cand;
+    }
+    const deletedAt = Math.max(Date.now(), Number(existingRow?.lastTime ?? 0));
+    localDeletes.deleteChat(myMid, chat, { deletedAt, lastId });
+    await localDeletes.save();
+    const deletedIds = await messageStore.deleteChat(myMid, chat);
+    if (!sessionIsCurrent(owner, generation)) {
+      return { ok: false, error: "尚未登入" };
+    }
+    await pooledMap(deletedIds, 8, (id) => removeCachedMessageMedia(id));
+    await Deno.remove(`${MEDIA_DIR}/albums/${chat}`, { recursive: true })
+      .catch(() => {});
+    const chatDrafts = draftStore.list(chat);
+    let draftDirty = draftStore.clearDraft(chat);
+    for (const s of chatDrafts.suggestions) {
+      if (draftStore.dismiss(chat, s.id)) draftDirty = true;
+    }
+    if (draftDirty) await draftStore.save();
+    if (setHidden(chat, false)) await saveHidden();
+    if (pinnedChats.set(chat, false)) await pinnedChats.save();
+    if (mutedChats.set(chat, false)) await mutedChats.save();
+    for (const [k, v] of cursors) {
+      if (k === `box:${chat}` || v.chat === chat) cursors.delete(k);
+    }
+    readRanges.delete(chat);
+    chatSummaryStore.summaryCache.delete(chat);
+    chatSummaryStore.chatSummaryMessageIds.delete(chat);
+    dirtyMids.delete(chat);
+    publishedHistory.delete(chat);
+    for (const id of deletedIds) {
+      rawsById.delete(id);
+      replySources.delete(id);
+      reactionsByMessage.delete(id);
+    }
+    setChats(chats.filter((r) => r.mid !== chat));
+    bumpChatsRevision();
+    await writeState();
+    pushEvent({ kind: "deleteChat", chat });
+    return { ok: true };
+  }
+
+  if (cmd === "deleteMessage") {
+    const chat = String(req.chat ?? "");
+    const messageId = String(req.messageId ?? "").trim();
+    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    if (!SAFE_ID_RE.test(messageId)) {
+      return { ok: false, error: "訊息 id 不對" };
+    }
+    const myMid = String(me.mid ?? "");
+    if (!myMid) return { ok: false, error: "尚未登入" };
+    const currentSummaryId = chatSummaryStore.chatSummaryMessageIds.get(chat);
+    localDeletes.deleteMessage(myMid, chat, messageId);
+    await localDeletes.save();
+    messageStore.deleteMessage(myMid, chat, messageId);
+    await removeCachedMessageMedia(messageId);
+    cursors.delete(messageId);
+    rawsById.delete(messageId);
+    replySources.delete(messageId);
+    reactionsByMessage.delete(messageId);
+    publishedHistory.delete(chat);
+    chatSummaryStore.summaryCache.delete(chat);
+    if (
+      chats.some((r) => r.mid === chat) &&
+      (!currentSummaryId || currentSummaryId === messageId)
+    ) {
+      const prevRows = await messageStore.tail(myMid, chat, 1);
+      if (!sessionIsCurrent(owner, generation)) {
+        return { ok: false, error: "尚未登入" };
+      }
+      const prev = prevRows && prevRows.length ? prevRows[0] : null;
+      const prevId = prev ? String(prev.id ?? "") : "";
+      if (prevId) {
+        chatSummaryStore.chatSummaryMessageIds.set(chat, prevId);
+      } else {
+        chatSummaryStore.chatSummaryMessageIds.delete(chat);
+      }
+      let lastText = "";
+      let lastFrom = "";
+      let lastTime: number | null = null;
+      if (prev) {
+        try {
+          const tm = await wrap(prev as unknown as TalkMsg["raw"], owner);
+          if (!sessionIsCurrent(owner, generation)) {
+            return { ok: false, error: "尚未登入" };
+          }
+          const pm = await toPluginMessage(
+            tm,
+            chat,
+            false,
+            owner,
+            generation,
+            true,
+          );
+          if (!sessionIsCurrent(owner, generation)) {
+            return { ok: false, error: "尚未登入" };
+          }
+          lastText = pushedPreviewText(
+            pm,
+            prev as unknown as TalkMsg["raw"],
+            isMe(pm.from),
+          );
+          lastTime = pm.time;
+          lastFrom = isMe(pm.from) ? "我" : pm.fromName;
+        } catch {
+          lastText = "";
+          lastFrom = "";
+        }
+      }
+      const liveAt = chats.findIndex((r) => r.mid === chat);
+      if (liveAt >= 0) {
+        const rows = chats.slice();
+        rows[liveAt] = {
+          ...rows[liveAt],
+          lastText,
+          lastTime: lastTime ?? rows[liveAt].lastTime,
+          lastFrom,
+        };
+        const updated = rows[liveAt];
+        setChats(rows.sort((a, b) => b.lastTime - a.lastTime));
+        bumpChatsRevision(updated);
+        await writeState();
+      }
+    }
+    pushEvent({ kind: "deleteMessage", chat, messageId });
+    return { ok: true };
   }
 
   return { ok: false, error: `unknown cmd: ${cmd}` };

@@ -176,6 +176,8 @@ interface PluginEvent {
     | "read"
     | "reaction"
     | "unsend"
+    | "deleteChat"
+    | "deleteMessage"
     | "edit"
     | "history"
     | "draft";
@@ -191,7 +193,7 @@ interface PluginEvent {
   /** kind=read: who read, and the newest message id they have read. */
   by?: string;
   upTo?: string;
-  /** kind=reaction|unsend. */
+  /** kind=reaction|unsend|deleteMessage. */
   messageId?: string;
   /** kind=reaction: the full new list, not the delta. */
   reactions?: PluginReaction[];

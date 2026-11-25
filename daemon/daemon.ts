@@ -21,6 +21,7 @@ import {
   EVENTS_PATH,
   HEARTBEAT_MS,
   IMAGE_DIR,
+  localDeletes,
   LOCK_PATH,
   MEDIA_DIR,
   MEDIA_RETENTION_MAX_AGE_MS,
@@ -134,6 +135,7 @@ async function main() {
   await pinnedChats.load();
   await mutedChats.load();
   await draftStore.load();
+  await localDeletes.load();
   await Deno.chmod(STATE_DIR, 0o700).catch(() => {});
   await Deno.chmod(STORAGE_PATH, 0o600).catch(() => {});
   try {

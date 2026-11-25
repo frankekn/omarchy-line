@@ -39,6 +39,7 @@ import {
   toPluginMessage,
 } from "./messages.ts";
 import {
+  localDeletes,
   MEDIA_AUTO_DOWNLOAD_MODE,
   MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   messageStore,
@@ -227,10 +228,17 @@ async function onIncomingMessage(
       replySources.delete(message.id);
       return;
     }
+    const myMid = String(me.mid ?? "");
+    if (localDeletes.isMessageHidden(myMid, chat, message.id, message.time)) {
+      return;
+    }
+    if (localDeletes.reviveChat(myMid, chat)) {
+      void localDeletes.save();
+    }
     finalizeMessageState(message, raw, chat);
     // The persistent store sees everything the wire hands us: this message
     // now answers locally instead of paying a round trip on the next open.
-    messageStore.append(String(me.mid ?? ""), chat, [raw]);
+    messageStore.append(myMid, chat, [raw]);
     const pushedCursor = cursors.get(message.id);
     if (pushedCursor) rememberBoxCursor(chat, pushedCursor);
     // Push already tells us enough to update the visible summary immediately.

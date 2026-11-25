@@ -60,6 +60,8 @@ const ALLOWED_CMDS = new Set([
   "albumPhoto",
   "albumPhotos",
   "albumsList",
+  "deleteChat",
+  "deleteMessage",
   "download",
   "draftApprove",
   "draftClear",

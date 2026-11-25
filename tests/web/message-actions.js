@@ -295,7 +295,7 @@ export async function messageActions(h) {
   const menu = page.getByRole("menu", { name: "Message actions" });
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
   await page.keyboard.press("End");
-  assert.equal(await menu.locator(":focus").textContent(), "Forward");
+  assert.equal(await menu.locator(":focus").textContent(), "Delete");
   await page.keyboard.press("Home");
   await page.keyboard.press("ArrowDown");
   assert.equal(await menu.locator(":focus").textContent(), "React");

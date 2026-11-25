@@ -388,6 +388,15 @@ export function createChatsView(ctx) {
     closeChatOptions();
     if (model.active) ctx.openAlbums?.(model.active);
   });
+  $("delete-chat")?.addEventListener("click", () => {
+    closeChatOptions();
+    const chat = model.active;
+    if (!chat) return;
+    if (!confirm(t("confirmDeleteChat"))) return;
+    ctx.command("deleteChat", { chat })
+      .then(() => ctx.toast?.(t("chatDeleted"), true))
+      .catch(ctx.displayError);
+  });
   $("back").addEventListener("click", () => ctx.backToList());
   for (
     const type of [

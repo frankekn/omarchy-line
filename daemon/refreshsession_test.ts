@@ -100,6 +100,12 @@ const { chatSummaryVersions } = chatSummaryStore;
 let chats: PluginChat[] = [{ mid: "old" }];
 let chatsRevision = 0;
 let chatListHealth: { complete: boolean; loaded: number } | null = null;
+function isLocallyDeletedChat() {
+  return false;
+}
+function isLocallyDeletedMessage() {
+  return false;
+}
 // The real rounds reassign the published list through these accessors since
 // the state module split; each wraps exactly the assignment it replaced.
 function setChats(next: PluginChat[]) {

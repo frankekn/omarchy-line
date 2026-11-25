@@ -265,6 +265,8 @@ full-page history refetch.
 | `read` | `by` (reader's mid), `upTo` (newest message id they read) | the other side read, or you read on another device |
 | `reaction` | `messageId`, `reactions` (**the whole new list**, not a delta) | someone adds, swaps or undoes a reaction |
 | `unsend` | `messageId` | someone unsends (you or them) |
+| `deleteChat` | `chat` | a chat's local history and list entry are deleted locally |
+| `deleteMessage` | `chat`, `messageId` | a single message is deleted locally |
 | `edit` | `message` (the full post-edit message) | a message is edited |
 | `history` | `messages` (the rows of a revalidated page that are new or changed) | the local store answered a stale page first and the reconcile found differences. Merge by id and keep rows it does not mention. Each one is its own ring entry on its own seq |
 
@@ -288,6 +290,8 @@ Socket commands (one JSON line per request, replies
 | `reply` | `chat`, `text`, `replyTo` (message id), `mentions?`, `requestId?` | none |
 | `react` | `chat`, `messageId`, `type` | none |
 | `unsend` | `chat`, `messageId` | none |
+| `deleteChat` | `chat` | none (local-only: wipes local JSONL/`index.db`/drafts/cached media & removes from list until a new message arrives) |
+| `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE) |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`, name-sorted |
 | `sendFile` | `chat`, `path`, `requestId?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }` (refusal when nothing sendable is on the clipboard) |

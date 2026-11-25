@@ -68,7 +68,7 @@ WANTED_TYPES = {"chat": str, "at": int, "seq": int}
 # README 契約: the chat list's freshness. `reason` only exists while failing.
 REFRESH_TYPES = {"at": int, "failures": int}
 MEDIA_STATES = ("ok", "unsent", "expired")
-EVENT_KINDS = ("message", "read", "reaction", "unsend")
+EVENT_KINDS = ("message", "read", "reaction", "unsend", "deleteChat", "deleteMessage")
 # stub.py's REACTION_PICKABLE; the daemon builds the same list off LINE's enum.
 REACTIONS = ("UNDO", "NICE", "LOVE", "FUN", "AMAZING", "SAD", "OMG")
 # Any absolute https url exercises the same path; nothing is fetched.
@@ -2629,6 +2629,41 @@ class AlbumTest(unittest.TestCase):
             oid="../bad",
         )
         self.assertEqual(False, bad_oid["ok"])
+
+
+class DeleteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Stub("--fixture", "default")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.close()
+
+    def test_delete_message_chat_and_revive(self):
+        before = self.s.call(cmd="history", chat="cstub-family", count=50)["data"]
+        target_id = before[0]["id"]
+        bad = self.s.call(cmd="deleteMessage", chat="cstub-family", messageId="../bad")
+        self.assertEqual(False, bad["ok"])
+
+        removed = self.s.call(cmd="deleteMessage", chat="cstub-family", messageId=target_id)
+        self.assertTrue(removed["ok"], removed)
+        after = self.s.call(cmd="history", chat="cstub-family", count=50)["data"]
+        self.assertNotIn(target_id, [m["id"] for m in after])
+
+        deleted_chat = self.s.call(cmd="deleteChat", chat="cstub-family")
+        self.assertTrue(deleted_chat["ok"], deleted_chat)
+        empty_hist = self.s.call(cmd="history", chat="cstub-family", count=50)["data"]
+        self.assertEqual([], empty_hist)
+        state = json.loads(open(os.path.join(self.s.state_dir, "state.json")).read())
+        self.assertNotIn("cstub-family", [c["mid"] for c in state["chats"]])
+
+        poked = self.s.call(cmd="poke", chat="cstub-family", text="revive message")
+        self.assertTrue(poked["ok"], poked)
+        revived_hist = self.s.call(cmd="history", chat="cstub-family", count=50)["data"]
+        self.assertEqual(["revive message"], [m["text"] for m in revived_hist])
+        state_after = json.loads(open(os.path.join(self.s.state_dir, "state.json")).read())
+        self.assertIn("cstub-family", [c["mid"] for c in state_after["chats"]])
 
 
 if __name__ == "__main__":

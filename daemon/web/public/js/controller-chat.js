@@ -501,6 +501,9 @@ export function createChatController(ctx) {
       if (generation === previewGeneration) model.previewPending.delete(id);
     });
   }
+  function removeChatCache(chat) {
+    return historyStore.removeChat(model.account, chat);
+  }
   return {
     markCurrentRead,
     closeChat,
@@ -512,5 +515,6 @@ export function createChatController(ctx) {
     requestPreview,
     cacheHistoryEvent,
     clearHistoryCache,
+    removeChatCache,
   };
 }

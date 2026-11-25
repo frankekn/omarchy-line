@@ -196,6 +196,12 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
     next[index] = event.message;
     return next;
   }
+  if (event.kind === "deleteMessage" && event.messageId) {
+    return rows.filter((m) => String(m.id) !== String(event.messageId));
+  }
+  if (event.kind === "deleteChat") {
+    return [];
+  }
   if (event.kind === "reaction") {
     return rows.map((m) =>
       String(m.id) === String(event.messageId)

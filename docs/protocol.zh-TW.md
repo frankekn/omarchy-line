@@ -216,6 +216,8 @@ LINE 的 op 50（`NOTIFIED_RECEIVED_CALL`）會把 1:1 來電寫進這裡，op �
 | `read` | `by`（讀的人 mid）、`upTo`（他讀到的最新訊息 id） | 對方已讀，或自己在別的裝置上讀了 |
 | `reaction` | `messageId`、`reactions`（**整串新的**，不是差異） | 有人加、換或收回表情 |
 | `unsend` | `messageId` | 有人收回訊息（自己或對方） |
+| `deleteChat` | `chat` | 在本機刪除該聊天室紀錄並自清單移除 |
+| `deleteMessage` | `chat`, `messageId` | 在本機刪除單則訊息 |
 | `edit` | `message`（編輯後的完整訊息） | 訊息被編輯 |
 | `history` | `messages`（重新驗證過的那一頁裡，新出現或有變動的訊息） | 本機的訊息庫先回了舊頁、對帳後發現不同。依 id 合併，沒提到的訊息保留。每一筆都是環裡獨立的一筆，有自己的 seq |
 
@@ -236,6 +238,8 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?}`）：
 | `reply` | `chat`, `text`, `replyTo`（要回覆的訊息 id）, `mentions?`, `requestId?` | 無 |
 | `react` | `chat`, `messageId`, `type` | 無 |
 | `unsend` | `chat`, `messageId` | 無 |
+| `deleteChat` | `chat` | 無（僅本機：清除本機 JSONL／`index.db`／草稿／媒體快取並自清單移除，直到收到新訊息） |
+| `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回） |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`，照名字排序 |
 | `sendFile` | `chat`, `path`, `requestId?` | 無（檔案太大或聊天室不支援時回拒絕訊息，見 [usage.zh-TW.md](usage.zh-TW.md#傳檔案與圖片)） |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }`（沒有可送圖片時回中文拒絕） |

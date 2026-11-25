@@ -56,6 +56,8 @@ export const PANEL_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
   "discardClipboardImage",
   "react",
   "unsend",
+  "deleteChat",
+  "deleteMessage",
   "probeClipboardImage",
   "markRead",
 ]);

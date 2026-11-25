@@ -165,6 +165,18 @@ const strings = {
   unsend: ["收回", "Unsend"],
   confirmUnsend: ["確定要收回這則訊息？", "Unsend this message?"],
   unsent: ["已收回訊息", "Message unsent"],
+  deleteChat: ["刪除聊天室", "Delete chat"],
+  confirmDeleteChat: [
+    "確定要刪除這個聊天室的本機紀錄？（僅刪除本機紀錄並自清單移除，收到新訊息時會再顯示，不會影響 LINE 伺服器或其他裝置）",
+    "Delete local history for this chat? (Only clears local history and removes it from the list until a new message arrives; LINE servers and other devices are not affected.)",
+  ],
+  chatDeleted: ["已刪除聊天室紀錄", "Chat history deleted locally"],
+  deleteMessage: ["刪除", "Delete"],
+  confirmDeleteMessage: [
+    "確定要在本機刪除這則訊息？（不會收回或影響其他裝置）",
+    "Delete this message locally? (Will not unsend or affect other devices.)",
+  ],
+  messageDeleted: ["已在本機刪除訊息", "Message deleted locally"],
   decryptFailed: ["無法解密這則訊息", "Unable to decrypt this message"],
   message: ["訊息", "Message"],
   systemEvent: ["尚未支援的聊天室事件", "Unsupported chat event"],

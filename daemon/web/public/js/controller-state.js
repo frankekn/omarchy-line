@@ -309,6 +309,13 @@ export function createStateController(ctx) {
       return;
     }
     const chat = String(event.chat || "");
+    if (event.kind === "deleteChat" && chat) {
+      ctx.removeChatCache?.(chat);
+      model.chats = model.chats.filter((row) => String(row.mid) !== chat);
+      ctx.renderChats();
+      if (model.active === chat) ctx.closeChat();
+      return;
+    }
     if (event.kind === "message") ctx.messageSound(chat, event.message);
     if (
       event.kind === "message" && event.message?.requestId &&
@@ -342,6 +349,13 @@ export function createStateController(ctx) {
     applyEvent(event);
   }
   function applyEvent(event, render = true) {
+    if (event.kind === "deleteMessage" && event.messageId) {
+      const deletedId = String(event.messageId);
+      closeReactionPicker(deletedId);
+      if (model.reply && String(model.reply.id) === deletedId) {
+        ctx.cancelReply?.();
+      }
+    }
     model.messages = projectEvent(
       model.messages,
       event,

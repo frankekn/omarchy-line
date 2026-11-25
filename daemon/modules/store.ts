@@ -201,15 +201,24 @@ function unsentMetaFlags(meta: unknown): boolean {
 function mergeInto(recs: Map<string, Json>, line: Json): {
   id: string;
   full: boolean;
+  deleted?: boolean;
 } {
   const id = messageIdOf(line);
   if (!id) return { id, full: false };
+  if (line._deleted === true) {
+    recs.set(id, { chatMid: line.chatMid, id, _deleted: true });
+    return { id, full: false, deleted: true };
+  }
+  const prior = recs.get(id);
+  if (prior?._deleted === true) {
+    return { id, full: false, deleted: true };
+  }
   const lineMeta =
     line.contentMetadata && typeof line.contentMetadata === "object"
       ? line.contentMetadata as Json
       : {};
   if (line._unsent === true || unsentMetaFlags(lineMeta)) {
-    const base = recs.get(id) ?? { id };
+    const base = prior ?? { id };
     const meta = {
       ...((base.contentMetadata ?? {}) as Json),
       ...lineMeta,
@@ -221,7 +230,7 @@ function mergeInto(recs: Map<string, Json>, line: Json): {
     return { id, full: !isStub };
   }
   if (Array.isArray(line._reactions)) {
-    const base = recs.get(id);
+    const base = prior;
     if (base) recs.set(id, { ...base, reactions: line._reactions });
     return { id, full: false };
   }
@@ -229,7 +238,7 @@ function mergeInto(recs: Map<string, Json>, line: Json): {
     // Only onto the version it was decrypted from: a plaintext that raced an
     // edit, or that the file still holds from before one, never attaches to
     // the new version (on disk it is dead weight until the next compaction).
-    const base = recs.get(id);
+    const base = prior;
     if (
       base && typeof line._of === "string" && line._of &&
       line._of === sealedVersion(base)
@@ -240,7 +249,6 @@ function mergeInto(recs: Map<string, Json>, line: Json): {
   }
   // A full wire struct: edits arrive the same shape as first delivery,
   // but an already-recalled id must never resurrect across a late re-fetch.
-  const prior = recs.get(id);
   const wasUnsent = Boolean(
     prior && (prior._unsent === true || unsentMetaFlags(prior.contentMetadata)),
   );
@@ -270,8 +278,16 @@ function applyLine(
   line: Json,
   indexMax: number = STORE_INDEX_MAX,
 ): void {
-  const { id, full } = mergeInto(recs, line);
-  if (!id || !full || seen.has(id)) return;
+  const { id, full, deleted } = mergeInto(recs, line);
+  if (!id) return;
+  if (deleted) {
+    if (seen.delete(id)) {
+      const at = order.indexOf(id);
+      if (at >= 0) order.splice(at, 1);
+    }
+    return;
+  }
+  if (!full || seen.has(id)) return;
   seen.add(id);
   // Almost always the tail; insert sorted so an out-of-order page fetch
   // cannot wedge an old message behind newer ones.
@@ -358,6 +374,10 @@ export interface MessageStore {
     anchorId: string,
     count: number,
   ): Promise<Json[] | null>;
+  /** Record a local-only deletion tombstone; never resurfaces. */
+  deleteMessage(myMid: string, chat: string, id: string): void;
+  /** Remove an entire chat's JSONL file and in-memory index, returning known ids. */
+  deleteChat(myMid: string, chat: string): Promise<string[]>;
   /** Force every pending append to disk (tests and shutdown). */
   flush(): Promise<void>;
 }
@@ -366,6 +386,8 @@ export interface MessageStoreObserver {
   onAppend?(myMid: string, chat: string, records: Json[]): void;
   onPlain?(myMid: string, chat: string, id: string, fields: Json): void;
   onTombstone?(myMid: string, chat: string, id: string): void;
+  onDeleteMessage?(myMid: string, chat: string, id: string): void;
+  onDeleteChat?(myMid: string, chat: string): void;
 }
 
 export interface MessageStoreOptions {
@@ -375,6 +397,8 @@ export interface MessageStoreOptions {
   compactRatio?: number;
   /** Optional incremental index observer notified on mutations. */
   onWrite?: MessageStoreObserver;
+  /** Optional predicate to filter locally deleted or pre-cutoff records. */
+  shouldKeep?: (myMid: string, chat: string, record: Json) => boolean;
 }
 
 /** One plain path segment: no separator, no dot-dot, nothing empty. */
@@ -506,7 +530,13 @@ export function createMessageStore(
       for (const id of recs.keys()) {
         if (seen.has(id)) continue;
         const rec = recs.get(id)!;
-        body.push(safeLine({ chatMid: rec.chatMid, id, _unsent: true }) + "\n");
+        body.push(
+          safeLine({
+            chatMid: rec.chatMid,
+            id,
+            ...(rec._deleted === true ? { _deleted: true } : { _unsent: true }),
+          }) + "\n",
+        );
       }
       const tmp = `${f.path}.tmp`;
       await Deno.writeTextFile(tmp, body.join(""), { mode: 0o600 });
@@ -596,6 +626,15 @@ export function createMessageStore(
     enqueue(f, line);
   }
 
+  function visibleRecord(
+    myMid: string,
+    chat: string,
+    rec: Json | undefined,
+  ): boolean {
+    if (!rec || rec._deleted === true) return false;
+    return !opts.shouldKeep || opts.shouldKeep(myMid, chat, rec);
+  }
+
   return {
     append(myMid, chat, raws) {
       const validTarget = storable(myMid, chat);
@@ -604,18 +643,21 @@ export function createMessageStore(
       const written: Json[] = [];
       for (const raw of raws) {
         const line: Json = { chatMid: chat, ...(raw as Json) };
+        if (opts.shouldKeep && !opts.shouldKeep(myMid, chat, line)) continue;
+        const id = messageIdOf(line);
+        const loadedRec = f?.loaded && id ? f.recs.get(id) : undefined;
+        if (loadedRec?._deleted === true) continue;
         // A head-page revalidation re-sends the page it just served, almost
         // always unchanged. Writing it again would grow the file by a page
         // per open and swap every record for an equal new object -- which is
         // what the decrypted-message cache is keyed by. Overlay keys (the
         // kept plaintext above all) are the store's own, not LINE's.
-        if (f?.loaded) {
-          const id = messageIdOf(line);
-          const prev = id ? f.recs.get(id) : undefined;
-          if (prev && comparableLine(stripped(prev)) === comparableLine(line)) {
-            out.push(prev);
-            continue;
-          }
+        if (
+          loadedRec &&
+          comparableLine(stripped(loadedRec)) === comparableLine(line)
+        ) {
+          out.push(loadedRec);
+          continue;
         }
         appendLine(myMid, chat, line);
         out.push(line);
@@ -658,15 +700,22 @@ export function createMessageStore(
       if (!storable(myMid, chat) || !id) return null;
       const f = fileFor(myMid, chat);
       await openFile(f);
-      return f.recs.get(id) ?? null;
+      const rec = f.recs.get(id);
+      return visibleRecord(myMid, chat, rec) ? rec! : null;
     },
     async tail(myMid, chat, count) {
       if (!storable(myMid, chat)) return null;
       const f = fileFor(myMid, chat);
       await openFile(f);
       if (!f.order.length) return null;
-      const ids = f.order.slice(-Math.max(1, count));
-      return ids.map((id) => f.recs.get(id)).filter((r): r is Json => !!r);
+      const want = Math.max(1, count);
+      const picked: Json[] = [];
+      for (let i = f.order.length - 1; i >= 0 && picked.length < want; i--) {
+        const rec = f.recs.get(f.order[i]);
+        if (visibleRecord(myMid, chat, rec)) picked.push(rec!);
+      }
+      if (!picked.length) return null;
+      return picked.reverse();
     },
     async pageBefore(myMid, chat, anchorId, count) {
       if (!storable(myMid, chat)) return null;
@@ -674,8 +723,64 @@ export function createMessageStore(
       await openFile(f);
       const at = f.order.indexOf(anchorId);
       if (at < 0) return null;
-      const ids = f.order.slice(Math.max(0, at - Math.max(1, count)), at);
-      return ids.map((id) => f.recs.get(id)).filter((r): r is Json => !!r);
+      const want = Math.max(1, count);
+      const picked: Json[] = [];
+      for (let i = at - 1; i >= 0 && picked.length < want; i--) {
+        const rec = f.recs.get(f.order[i]);
+        if (visibleRecord(myMid, chat, rec)) picked.push(rec!);
+      }
+      return picked.reverse();
+    },
+    deleteMessage(myMid, chat, id) {
+      if (!storable(myMid, chat) || !id) return;
+      appendLine(myMid, chat, { chatMid: chat, id, _deleted: true });
+      if (opts.onWrite?.onDeleteMessage) {
+        try {
+          opts.onWrite.onDeleteMessage(myMid, chat, id);
+        } catch { /* index failures never break durable JSONL deletes */ }
+      }
+    },
+    async deleteChat(myMid, chat) {
+      if (!storable(myMid, chat)) return [];
+      const f = fileFor(myMid, chat);
+      if (f.timer !== null) {
+        clearTimeout(f.timer);
+        f.timer = null;
+      }
+      if (f.loading) await f.loading;
+      const ids = new Set<string>(f.recs.keys());
+      for (const rawLine of f.pending) {
+        const parsed = parseLine(rawLine.trim());
+        const id = parsed ? messageIdOf(parsed) : "";
+        if (id) ids.add(id);
+      }
+      f.pending = [];
+      f.order = [];
+      f.seen.clear();
+      f.recs.clear();
+      f.loaded = true;
+      await queueWork(f, async () => {
+        try {
+          const text = await Deno.readTextFile(f.path);
+          for (const line of text.split("\n")) {
+            const t = line.trim();
+            if (!t) continue;
+            const parsed = parseLine(t);
+            const id = parsed ? messageIdOf(parsed) : "";
+            if (id) ids.add(id);
+          }
+        } catch { /* file may not exist yet */ }
+        await Deno.remove(f.path).catch(() => {});
+        await Deno.remove(`${f.path}.tmp`).catch(() => {});
+        f.diskLines = 0;
+      });
+      if (files.get(f.key) === f) files.delete(f.key);
+      if (opts.onWrite?.onDeleteChat) {
+        try {
+          opts.onWrite.onDeleteChat(myMid, chat);
+        } catch { /* index failures never break local deletes */ }
+      }
+      return [...ids];
     },
     async flush() {
       for (const f of files.values()) {

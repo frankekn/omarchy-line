@@ -7456,3 +7456,50 @@ Deno.test("loadHistory queries daemon for mention-opened newChat with no chat ro
   );
   assertEquals(model.noOlder, false);
 });
+
+Deno.test("deleteMessage and deleteChat events update messages and delete persistent history entries", async () => {
+  const { applyEvent } = await import("./public/js/protocol.js");
+  const { makeHistoryStore } = await import("./public/js/history-store.js");
+  const rows = [
+    { id: "1", from: "u-peer", text: "keep", time: 1000 },
+    { id: "2", from: "u-me", text: "drop", time: 2000 },
+  ];
+  const afterSingle = applyEvent(
+    rows,
+    { kind: "deleteMessage", chat: "c1", messageId: "2" },
+    "u-me",
+  );
+  assertEquals(afterSingle.map((r: { id: string }) => r.id), ["1"]);
+  assertEquals(
+    applyEvent(afterSingle, { kind: "deleteChat", chat: "c1" }, "u-me"),
+    [],
+  );
+
+  const saved: Array<{ chat: string; rows: Array<Record<string, unknown>> }> =
+    [];
+  const store = makeHistoryStore({
+    loadCachedHistory: () => Promise.resolve(rows),
+    saveCachedHistory: (
+      _account: string,
+      chat: string,
+      nextRows: Array<Record<string, unknown>>,
+    ) => {
+      saved.push({ chat, rows: nextRows.slice() });
+      return Promise.resolve();
+    },
+  });
+  await store.applyEvent("u-me", "c1", {
+    kind: "deleteMessage",
+    chat: "c1",
+    messageId: "2",
+  });
+  await store.applyEvent("u-me", "c1", {
+    kind: "deleteMessage",
+    chat: "c1",
+    messageId: "1",
+  });
+  assertEquals(saved.at(-1), { chat: "c1", rows: [] });
+  await store.replace("u-me", "c2", rows);
+  await store.removeChat("u-me", "c2");
+  assertEquals(saved.at(-1), { chat: "c2", rows: [] });
+});

@@ -16,6 +16,7 @@ import { parseProfileName, profileStateDir } from "../profiles.ts";
 import { LatencyTracker, SizeTracker, WorkLane } from "../runtime.ts";
 import { errorLine } from "./text.ts";
 import { createDraftStore } from "./drafts.ts";
+import { createLocalDeletes } from "./deletes.ts";
 import { createEventLog } from "./eventlog.ts";
 import { createMessageIndex } from "./index.ts";
 import { createMessageStore } from "./store.ts";
@@ -72,6 +73,8 @@ const NAMES_PATH = `${STATE_DIR}/names.json`;
 const STORAGE_PATH = `${STATE_DIR}/storage.json`;
 const INDEX_PATH = `${STATE_DIR}/index.db`;
 const messageIndex = createMessageIndex(INDEX_PATH);
+const DELETES_PATH = `${STATE_DIR}/deleted.json`;
+const localDeletes = createLocalDeletes(DELETES_PATH);
 /**
  * One JSONL file per chat under messages/<myMid>/ -- the persistent message
  * store that lets history, paging and media previews answer locally instead
@@ -79,6 +82,13 @@ const messageIndex = createMessageIndex(INDEX_PATH);
  */
 const messageStore = createMessageStore(`${STATE_DIR}/messages`, {
   onWrite: messageIndex.storeObserver,
+  shouldKeep: (myMid, chat, rec) =>
+    !localDeletes.isMessageHidden(
+      myMid,
+      chat,
+      String(rec.id ?? ""),
+      Number(rec.createdTime ?? 0),
+    ),
 });
 // Which conversations this machine keeps out of the list. Ours alone: LINE's
 // updateChat has no attribute for it, so there is nowhere to put it server
@@ -361,6 +371,7 @@ export {
   BOOT_ID,
   CHAT_LIMIT,
   DECRYPT_WIDTH,
+  DELETES_PATH,
   DEVICE,
   DRAFTS_PATH,
   draftStore,
@@ -376,6 +387,7 @@ export {
   LEGY,
   legyMode,
   linejsInit,
+  localDeletes,
   LOCK_PATH,
   MEDIA_AUTO_DOWNLOAD_MODE,
   MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,

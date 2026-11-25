@@ -30,8 +30,10 @@ import { sendScroll } from "./send-scroll.js";
 import { lightboxFit } from "./lightbox-fit.js";
 import { lightboxDismiss } from "./lightbox-dismiss.js";
 import { albums } from "./albums.js";
+import { deletes } from "./deletes.js";
 
 const suites = {
+  deletes,
   albums,
   "lightbox-fit": lightboxFit,
   "lightbox-dismiss": lightboxDismiss,
