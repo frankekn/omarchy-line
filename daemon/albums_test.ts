@@ -456,3 +456,61 @@ Deno.test("albums: downloadAlbumPhotoBytes forwards AbortSignal to fetch and ret
     liftRestriction();
   }
 });
+
+Deno.test("albums: downloadAlbumPhotoBytes halts for restriction even when aborted mid-token-fetch", async () => {
+  clearAlbumCache();
+  liftRestriction();
+  let releaseToken!: (err: Error) => void;
+  let calls = 0;
+  const owner = {
+    base: {
+      endpoint: "example.invalid",
+      config: { timeout: 5_000 },
+      request: { getHeader: () => ({}) },
+      fetch: () => Promise.resolve(new Response("unused", { status: 200 })),
+      moa: {
+        getAlbumChannelToken: () => {
+          calls++;
+          return new Promise<string>((_resolve, reject) => {
+            releaseToken = reject;
+          });
+        },
+        clearAlbumChannelToken: () => {},
+        downloadPhoto: () => Promise.resolve(new Uint8Array()),
+      },
+      push: {
+        initializeConn: () => Promise.resolve(),
+        conns: [],
+      },
+    },
+  } as unknown as Client;
+
+  const controller = new AbortController();
+  const job = downloadAlbumPhotoBytes(owner, {
+    chatId: CHAT_A,
+    albumId: "101",
+    oid: "oid-alpha-1",
+    prefix: "album/a",
+    signal: controller.signal,
+  });
+  try {
+    controller.abort(new DOMException("Cancelled", "AbortError"));
+    releaseToken(new Error("EXCESSIVE_ACCESS"));
+    await assertRejects(() => job, Error, "EXCESSIVE_ACCESS");
+    assertEquals(calls, 1);
+    await assertRejects(
+      () =>
+        downloadAlbumPhotoBytes(owner, {
+          chatId: CHAT_A,
+          albumId: "101",
+          oid: "oid-alpha-1",
+        }),
+      Error,
+      "限制",
+    );
+    assertEquals(calls, 1);
+  } finally {
+    clearAlbumCache();
+    liftRestriction();
+  }
+});

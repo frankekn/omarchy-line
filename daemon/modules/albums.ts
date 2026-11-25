@@ -123,11 +123,11 @@ export async function withMoaTokenRetry<T>(
   try {
     return await fn();
   } catch (err) {
-    if (signal?.aborted) throw err;
     if (classifyLoginError(err) === "restricted") {
       haltForRestriction(err);
       throw err;
     }
+    if (signal?.aborted) throw err;
     if (!isAlbumTokenAuthError(err)) throw err;
     owner.base.moa.clearAlbumChannelToken();
     throwIfAborted(signal);
@@ -135,7 +135,7 @@ export async function withMoaTokenRetry<T>(
     try {
       return await fn();
     } catch (retryErr) {
-      if (!signal?.aborted && classifyLoginError(retryErr) === "restricted") {
+      if (classifyLoginError(retryErr) === "restricted") {
         haltForRestriction(retryErr);
       }
       throw retryErr;
