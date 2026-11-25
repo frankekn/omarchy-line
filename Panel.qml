@@ -748,6 +748,8 @@ Panel {
           root.loadHistory(root.activeChat.mid, root.viewingChat())
         }
       }
+    } else if (evs.live && !evs.reload && evs.list.length > 0) {
+      root.applyEvents(evs.list)
     }
   }
 
@@ -3003,6 +3005,14 @@ Panel {
         root.notice = res.error ? trErr(String(res.error)) : tr(cmd === "hide" ? "err.hide" : "err.unhide")
         return
       }
+      if (cmd === "deleteChat") {
+        root.notice = res.error ? trErr(String(res.error)) : tr("err.deleteChat")
+        return
+      }
+      if (cmd === "deleteMessage") {
+        root.notice = res.error ? trErr(String(res.error)) : tr("err.deleteMessage")
+        return
+      }
       // 失敗的是別間聊天室的請求：現在這間的輸入框、提示、轉圈都不能動，
       // 不然 A 送失敗的那句話會掉進 B 的框裡，還跳一條 B 根本沒做的錯誤。
       // 樂觀那顆還是照 id 拿掉（不在現在這份清單裡就等於沒事）。
@@ -3980,17 +3990,53 @@ Panel {
   // 不必也不該從事件重算。
   function applyEvents(list) {
     var evs = Array.isArray(list) ? list : []
-    if (!root.activeChat || evs.length === 0) return
-    var mid = String(root.activeChat.mid || "")
+    if (evs.length === 0) return
+    var mid = root.activeChat ? String(root.activeChat.mid || "") : ""
     var next = root.messages
+    var activeDeleted = false
+    var deletedMessage = false
     // 這批裡最新的一則對方訊息：id 給 markRead 當 upTo，時間用來比誰比較新。
     // 照 seq 走通常就是照時間走，但補進來的舊訊息不能把 upTo 往回拉。
     var incoming = ""
     var incomingTime = -Infinity
     for (var i = 0; i < evs.length; i++) {
       var ev = evs[i]
-      if (!ev || String(ev.chat || "") !== mid) continue
+      var evChat = ev ? String(ev.chat || "") : ""
+      if (!ev || evChat.length === 0) continue
+      if (ev.kind === "deleteChat") {
+        root.forgetHistoryCache(evChat)
+        if (mid && evChat === mid) {
+          next = []
+          activeDeleted = true
+          incoming = ""
+          incomingTime = -Infinity
+          root.replyTarget = null
+          root.lightbox = null
+        }
+        continue
+      }
+      if (ev.kind === "deleteMessage") {
+        if (!mid || evChat !== mid) {
+          root.forgetHistoryCache(evChat)
+          continue
+        }
+        var afterDel = root.applyDeleteMessage(next, ev.messageId)
+        if (afterDel !== next) {
+          next = afterDel
+          deletedMessage = true
+        }
+        var delId = String(ev.messageId || "")
+        if (delId.length > 0 && root.replyTarget && String(root.replyTarget.id || "") === delId) {
+          root.replyTarget = null
+        }
+        if (delId.length > 0 && root.lightbox && String(root.lightbox.id || "") === delId) {
+          root.lightbox = null
+        }
+        continue
+      }
+      if (!mid || evChat !== mid) continue
       if (ev.kind === "message") {
+        if (activeDeleted) activeDeleted = false
         var was = next
         var em = ev.message || {}
         next = root.mergeMessage(next, ev.message)
@@ -4006,9 +4052,15 @@ Panel {
       else if (ev.kind === "edit") next = root.applyEdit(next, ev.message)
       else if (ev.kind === "history") next = root.applyHistory(next, ev.messages)
     }
-    // 下面四支沒改到東西時原封不動回傳同一份，所以參考沒變就是這一輪什麼都沒發生。
+    if (activeDeleted) {
+      root.clearDeletedActiveChat(mid)
+      return
+    }
+    if (!mid) return
+    // 下面幾支沒改到東西時原封不動回傳同一份，所以參考沒變就是這一輪什麼都沒發生。
     // 照樣呼叫 setMessages 的話，每一次心跳都會把捲動位置重算一遍。
     if (next === root.messages) return
+    if (deletedMessage && next.length === 0) root.forgetHistoryCache(mid)
     root.setMessages(root.withDay(next))
     root.reconcileAmbiguous(mid, root.messages)
     // 標已讀本來是搭「重抓整頁」順便做的（history 的 markRead）。整頁不抓了，這件事
@@ -4053,6 +4105,39 @@ Panel {
 
   function applyUnsend(list, id) {
     return EventLog.applyUnsend(list, id)
+  }
+
+  function applyDeleteMessage(list, id) {
+    return EventLog.applyDeleteMessage(list, id)
+  }
+
+  function forgetHistoryCache(mid) {
+    var key = String(mid || "")
+    if (key.length === 0 || !root.historyCache || !(key in root.historyCache)) return
+    var next = {}
+    for (var k in root.historyCache) {
+      if (k === key) continue
+      next[k] = root.historyCache[k]
+    }
+    root.historyCache = next
+  }
+
+  function clearDeletedActiveChat(mid) {
+    var key = String(mid || "")
+    root.forgetHistoryCache(key)
+    if (!root.activeChat || String(root.activeChat.mid || "") !== key) return
+    root.historyGen++
+    root.lightbox = null
+    root.replyTarget = null
+    root.mentionPicks = []
+    if (root.setStickerOpen) root.setStickerOpen(false)
+    root.loading = false
+    root.loadingOlder = false
+    root.unreadMarkCount = 0
+    root.unreadMarkId = ""
+    root.activeChat = null
+    root.setMessages([], true)
+    root.view = "list"
   }
 
   function readText(m) {
@@ -4717,6 +4802,9 @@ Panel {
       items.push({ action: "reply", label: tr("reply") })
       if (String(m.from || "") === root.myMid) items.push({ action: "unsend", label: tr("ctx.unsend") })
     }
+    if (m && m.pending !== true && String(m.id || "").length > 0) {
+      items.push({ action: "deleteMessage", label: tr("ctx.deleteMessage") })
+    }
     return items
   }
 
@@ -4738,9 +4826,22 @@ Panel {
     else if (action === "open") root.openLink(msgMenu.link)
     else if (action === "reply") root.startReply(msgMenu.msg)
     else if (action === "unsend") root.unsendMessage(msgMenu.msg)
+    else if (action === "deleteMessage") root.deleteMessageLocal(msgMenu.msg)
     else if (action === "hide") root.setChatHidden(msgMenu.chat, true)
     else if (action === "unhide") root.setChatHidden(msgMenu.chat, false)
+    else if (action === "deleteChat") root.deleteChatLocal(msgMenu.chat)
     msgMenu.close()
+  }
+
+  function deleteMessageLocal(m) {
+    if (!m || m.pending === true || String(m.id || "").length === 0 || !root.activeChat) return
+    root.request("deleteMessage", { chat: root.activeChat.mid, messageId: String(m.id) })
+  }
+
+  function deleteChatLocal(c) {
+    var mid = c ? String(c.mid || "") : ""
+    if (mid.length === 0) return
+    root.request("deleteChat", { chat: mid })
   }
 
   // 隱藏／取消隱藏交給 daemon（它記在 hidden.json，是這台機器上的偏好，不上傳

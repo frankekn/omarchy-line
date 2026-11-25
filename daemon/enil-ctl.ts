@@ -25,6 +25,11 @@
  *   enil-ctl.ts [--profile <name>] reply <chat> <messageId> <text>
  *   enil-ctl.ts [--profile <name>] send-file <chat> <path>
  *   enil-ctl.ts [--profile <name>] download <chat> <messageId>
+ *   enil-ctl.ts [--profile <name>] albums <chat> [--refresh] [--cursor <cursor>]
+ *   enil-ctl.ts [--profile <name>] album-photos <chat> <albumId> [--cursor <cursor>] [--limit <N>]
+ *   enil-ctl.ts [--profile <name>] album-photo <chat> <albumId> <oid> [--video]
+ *   enil-ctl.ts [--profile <name>] delete-message <chat> <messageId>
+ *   enil-ctl.ts [--profile <name>] delete-chat <chat>
  *   enil-ctl.ts [--profile <name>] raw '<json>'
  */
 import {
@@ -138,7 +143,7 @@ async function main(): Promise<void> {
 
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.error(
-      "Usage: enil [--profile <name>] <profiles|state|chats|history|search|events|watch|drafts|recalled|send|reply|send-file|download|login|raw> ...",
+      "Usage: enil [--profile <name>] <profiles|state|chats|history|search|events|watch|drafts|recalled|albums|album-photos|album-photo|send|reply|send-file|download|delete-message|delete-chat|login|raw> ...",
     );
     Deno.exit(cmd ? 0 : 2);
   }
@@ -510,6 +515,70 @@ async function main(): Promise<void> {
       { cmd: "download", chat, messageId },
       180_000,
     );
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "albums") {
+    const chat = rest[1] ?? "";
+    const payload: Record<string, unknown> = { cmd: "albumsList", chat };
+    for (let i = 2; i < rest.length; i++) {
+      if (rest[i] === "--refresh") payload.refresh = true;
+      else if (rest[i] === "--cursor") payload.cursor = rest[++i] ?? "";
+    }
+    const res = await sendSocketCommand(sock, payload);
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "album-photos") {
+    const chat = rest[1] ?? "";
+    const albumId = rest[2] ?? "";
+    const payload: Record<string, unknown> = {
+      cmd: "albumPhotos",
+      chat,
+      albumId,
+    };
+    for (let i = 3; i < rest.length; i++) {
+      if (rest[i] === "--cursor") payload.cursor = rest[++i] ?? "";
+      else if (rest[i] === "--limit" || rest[i] === "-n") {
+        payload.limit = Number(rest[++i]);
+      }
+    }
+    const res = await sendSocketCommand(sock, payload);
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "album-photo") {
+    const chat = rest[1] ?? "";
+    const albumId = rest[2] ?? "";
+    const oid = rest[3] ?? "";
+    const sid = rest.includes("--video") ? "v" : "a";
+    const res = await sendSocketCommand(
+      sock,
+      { cmd: "albumPhoto", chat, albumId, oid, sid },
+      180_000,
+    );
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "delete-message") {
+    const chat = rest[1] ?? "";
+    assertCanSend(policy, "delete-message", chat);
+    const messageId = rest[2] ?? "";
+    const res = await sendSocketCommand(sock, {
+      cmd: "deleteMessage",
+      chat,
+      messageId,
+    });
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "delete-chat") {
+    const chat = rest[1] ?? "";
+    assertCanSend(policy, "delete-chat", chat);
+    const res = await sendSocketCommand(sock, {
+      cmd: "deleteChat",
+      chat,
+    });
     printJson(res);
     Deno.exit(res.ok ? 0 : 1);
   }

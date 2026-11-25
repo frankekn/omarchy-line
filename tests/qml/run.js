@@ -322,6 +322,9 @@ const B = {
   applyRead: body("  function applyRead(list, upTo, by) {"),
   applyReaction: body("  function applyReaction(list, id, rows) {"),
   applyUnsend: body("  function applyUnsend(list, id) {"),
+  applyDeleteMessage: body("  function applyDeleteMessage(list, id) {"),
+  forgetHistoryCache: body("  function forgetHistoryCache(mid) {"),
+  clearDeletedActiveChat: body("  function clearDeletedActiveChat(mid) {"),
   applyEdit: body("  function applyEdit(list, m) {"),
   applyHistory: body("  function applyHistory(list, fresh) {"),
   readText: body("  function readText(m) {"),
@@ -330,6 +333,8 @@ const B = {
   canActOn: body("  function canActOn(m) {"),
   toggleReaction: body("  function toggleReaction(m, type) {"),
   unsendMessage: body("  function unsendMessage(m) {"),
+  deleteMessageLocal: body("  function deleteMessageLocal(m) {"),
+  deleteChatLocal: body("  function deleteChatLocal(c) {"),
   startReply: body("  function startReply(m) {"),
   quoteText: body("  function quoteText(r) {"),
   scrollToMessage: body("  function scrollToMessage(id) {"),
@@ -1038,6 +1043,15 @@ function makeEnv(opts) {
     applyUnsend(l, id) {
       return api.applyUnsend(l, id);
     },
+    applyDeleteMessage(l, id) {
+      return api.applyDeleteMessage(l, id);
+    },
+    forgetHistoryCache(mid) {
+      api.forgetHistoryCache(mid);
+    },
+    clearDeletedActiveChat(mid) {
+      api.clearDeletedActiveChat(mid);
+    },
     readText(m) {
       return api.readText(m);
     },
@@ -1055,6 +1069,12 @@ function makeEnv(opts) {
     },
     unsendMessage(m) {
       api.unsendMessage(m);
+    },
+    deleteMessageLocal(m) {
+      api.deleteMessageLocal(m);
+    },
+    deleteChatLocal(c) {
+      api.deleteChatLocal(c);
     },
     startReply(m) {
       api.startReply(m);
@@ -1093,6 +1113,9 @@ function makeEnv(opts) {
     applyRead(l, u, by) { return api.applyRead(l, u, by); },
     applyReaction(l, id, rows) { return api.applyReaction(l, id, rows); },
     applyUnsend(l, id) { return api.applyUnsend(l, id); },
+    applyDeleteMessage(l, id) { return api.applyDeleteMessage(l, id); },
+    forgetHistoryCache(mid) { api.forgetHistoryCache(mid); },
+    clearDeletedActiveChat(mid) { api.clearDeletedActiveChat(mid); },
     applyEdit(l, m) { return api.applyEdit(l, m); },
     applyHistory(l, fresh) { return api.applyHistory(l, fresh); },
     readText(m) { return api.readText(m); },
@@ -1101,6 +1124,8 @@ function makeEnv(opts) {
     canActOn(m) { return api.canActOn(m); },
     toggleReaction(m, t) { api.toggleReaction(m, t); },
     unsendMessage(m) { api.unsendMessage(m); },
+    deleteMessageLocal(m) { api.deleteMessageLocal(m); },
+    deleteChatLocal(c) { api.deleteChatLocal(c); },
     startReply(m) { api.startReply(m); },
     quoteText(r) { return api.quoteText(r); },
     // /file with no path opens the picker; the tests only care that it was hit.
@@ -1715,6 +1740,9 @@ function makeEnv(opts) {
   const fApplyRead = mk("applyRead", ["list", "upTo", "by"]);
   const fApplyReaction = mk("applyReaction", ["list", "id", "rows"]);
   const fApplyUnsend = mk("applyUnsend", ["list", "id"]);
+  const fApplyDeleteMessage = mk("applyDeleteMessage", ["list", "id"]);
+  const fForgetHistoryCache = mk("forgetHistoryCache", ["mid"]);
+  const fClearDeletedActiveChat = mk("clearDeletedActiveChat", ["mid"]);
   const fApplyEdit = mk("applyEdit", ["list", "m"]);
   const fApplyHistory = mk("applyHistory", ["list", "fresh"]);
   const fOnPushedEvent = mk("onPushedEvent", ["res"]);
@@ -1727,6 +1755,8 @@ function makeEnv(opts) {
   const fCanActOn = mk("canActOn", ["m"]);
   const fToggleReaction = mk("toggleReaction", ["m", "type"]);
   const fUnsendMessage = mk("unsendMessage", ["m"]);
+  const fDeleteMessageLocal = mk("deleteMessageLocal", ["m"]);
+  const fDeleteChatLocal = mk("deleteChatLocal", ["c"]);
   const fStartReply = mk("startReply", ["m"]);
   const fQuoteText = mk("quoteText", ["r"]);
   const fScrollTo = mk("scrollToMessage", ["id"]);
@@ -2013,6 +2043,11 @@ function makeEnv(opts) {
     applyReaction: (l, id, rows) =>
       q((...a) => fApplyReaction(...a, l, id, rows)),
     applyUnsend: (l, id) => q((...a) => fApplyUnsend(...a, l, id)),
+    applyDeleteMessage: (l, id) =>
+      q((...a) => fApplyDeleteMessage(...a, l, id)),
+    forgetHistoryCache: (mid) => q((...a) => fForgetHistoryCache(...a, mid)),
+    clearDeletedActiveChat: (mid) =>
+      q((...a) => fClearDeletedActiveChat(...a, mid)),
     applyEdit: (l, m) => q((...a) => fApplyEdit(...a, l, m)),
     applyHistory: (l, fresh) => q((...a) => fApplyHistory(...a, l, fresh)),
     onPushedEvent: (r) => q((...a) => fOnPushedEvent(...a, r)),
@@ -2025,6 +2060,8 @@ function makeEnv(opts) {
     canActOn: (m) => q((...a) => fCanActOn(...a, m)),
     toggleReaction: (m, t) => q((...a) => fToggleReaction(...a, m, t)),
     unsendMessage: (m) => q((...a) => fUnsendMessage(...a, m)),
+    deleteMessageLocal: (m) => q((...a) => fDeleteMessageLocal(...a, m)),
+    deleteChatLocal: (c) => q((...a) => fDeleteChatLocal(...a, c)),
     startReply: (m) => q((...a) => fStartReply(...a, m)),
     quoteText: (r) => q((...a) => fQuoteText(...a, r)),
     scrollToMessage: (id) => q((...a) => fScrollTo(...a, id)),
@@ -9716,22 +9753,21 @@ e = makeEnv({ activeChat: { mid: "C1" } });
 const mine49 = MSG("m1", "ME", "oops");
 ok(
   JSON.stringify(e.messageMenuItems("", mine49).map((i) => i.action)) ===
-    JSON.stringify(["body", "reply", "unsend"]),
-  "our own message offers 回覆 and 收回",
+    JSON.stringify(["body", "reply", "unsend", "deleteMessage"]),
+  "our own message offers 回覆, 收回, and 本機刪除",
 );
 ok(
   JSON.stringify(
     e.messageMenuItems("", MSG("m1", "THEM", "x")).map((i) => i.action),
   ) ===
-    JSON.stringify(["body", "reply"]),
-  "somebody else's offers 回覆 alone -- the daemon would refuse the recall anyway, " +
-    "and an option that always fails is worse than no option",
+    JSON.stringify(["body", "reply", "deleteMessage"]),
+  "somebody else's offers 回覆 and 本機刪除 alone -- unsend stays hidden",
 );
 ok(
   JSON.stringify(
     e.messageMenuItems("https://a.example/x", mine49).map((i) => i.action),
   ) ===
-    JSON.stringify(["body", "link", "open", "reply", "unsend"]),
+    JSON.stringify(["body", "link", "open", "reply", "unsend", "deleteMessage"]),
   "the link items keep their place at the top",
 );
 ok(
@@ -9740,8 +9776,8 @@ ok(
       i.action
     ),
   ) ===
-    JSON.stringify(["body"]),
-  "a message already recalled has nothing left to recall",
+    JSON.stringify(["body", "deleteMessage"]),
+  "a message already recalled still allows local delete without offering unsend",
 );
 ok(
   JSON.stringify(e.messageMenuItems("").map((i) => i.action)) ===
@@ -12553,17 +12589,20 @@ ok(
 
 group("(x4) right-click offers the one action the row is not already in");
 ok(
-  chatMenuItems(HID[0]).length === 1 &&
-    chatMenuItems(HID[0])[0].label === "隱藏聊天",
-  "a visible row offers 隱藏聊天",
+  chatMenuItems(HID[0]).length === 2 &&
+    chatMenuItems(HID[0])[0].label === "隱藏聊天" &&
+    chatMenuItems(HID[0])[1].action === "deleteChat",
+  "a visible row offers 隱藏聊天 and 刪除聊天室（僅本機）",
 );
 ok(
-  chatMenuItems(HID[2])[0].label === "取消隱藏" &&
-    chatMenuItems(HID[2])[0].action === "unhide",
-  "a hidden one offers 取消隱藏 instead -- never both, so the label is also the state",
+  chatMenuItems(HID[2]).length === 2 &&
+    chatMenuItems(HID[2])[0].label === "取消隱藏" &&
+    chatMenuItems(HID[2])[0].action === "unhide" &&
+    chatMenuItems(HID[2])[1].action === "deleteChat",
+  "a hidden one offers 取消隱藏 and 刪除聊天室（僅本機）",
 );
 ok(
-  chatMenuItems(null)[0].action === "hide",
+  chatMenuItems(null).length === 1 && chatMenuItems(null)[0].action === "hide",
   "and nothing selected falls back to the hide side rather than throwing",
 );
 ok(
@@ -17535,6 +17574,86 @@ console.log("\n-- history deltas replayed from the ring keep later events");
   const x = rows.find((m) => m.id === "X");
   ok(rows.length === 2 && x && x.unsent === true && rows[1].id === "Y",
      "an unsend between two deltas survives the later delta: " + JSON.stringify(rows));
+}
+
+console.log("\n-- (u-del) local delete events and QML context menu actions");
+{
+  const seed = [MSG("m1", "THEM", "first"), MSG("m2", "ME", "second")];
+  ok(
+    EventLog.applyDeleteMessage(seed, "missing") === seed,
+    "applyDeleteMessage keeps array identity when id is absent",
+  );
+  const dropped = EventLog.applyDeleteMessage(seed, "m1");
+  ok(
+    dropped.length === 1 && dropped[0].id === "m2",
+    "applyDeleteMessage removes only the deleted message",
+  );
+
+  const env = makeEnv({ activeChat: { mid: "C1" } });
+  env.root.view = "chat";
+  env.root.messages = [MSG("m1", "THEM", "first"), MSG("m2", "ME", "second")];
+  env.root.replyTarget = { id: "m1", fromName: "THEM", text: "first" };
+  env.root.lightbox = { id: "m1", source: "file:///a", name: "a", index: 0 };
+  env.root.historyCache = {
+    C1: { at: 1, messages: env.root.messages },
+    C2: { at: 2, messages: [MSG("c2-1", "THEM", "other")] },
+  };
+
+  // deleteMessage for cached background chat invalidates its historyCache entry.
+  env.applyEvents([{ seq: 10, kind: "deleteMessage", chat: "C2", messageId: "c2-1" }]);
+  ok(
+    !("C2" in env.root.historyCache) && env.root.messages.length === 2,
+    "non-active deleteMessage evicts C2 historyCache without touching C1",
+  );
+
+  // deleteMessage for active chat drops bubble and clears matching replyTarget/lightbox.
+  env.applyEvents([{ seq: 11, kind: "deleteMessage", chat: "C1", messageId: "m1" }]);
+  ok(
+    env.root.messages.length === 1 &&
+      env.root.messages[0].id === "m2" &&
+      env.root.replyTarget === null &&
+      env.root.lightbox === null,
+    "active deleteMessage removes bubble and clears replyTarget/lightbox",
+  );
+
+  // deleteMessageLocal / deleteChatLocal send exact commands and handle errors.
+  env.msgMenu.msg = env.root.messages[0];
+  env.runMenuAction("deleteMessage");
+  const delMsgFrame = env.sent.pop();
+  ok(
+    delMsgFrame.cmd === "deleteMessage" &&
+      delMsgFrame.chat === "C1" &&
+      delMsgFrame.messageId === "m2",
+    "menu deleteMessage sends deleteMessage frame",
+  );
+
+  env.msgMenu.msg = null;
+  env.msgMenu.chat = { mid: "C2" };
+  env.runMenuAction("deleteChat");
+  const delChatFrame = env.sent.pop();
+  ok(
+    delChatFrame.cmd === "deleteChat" && delChatFrame.chat === "C2",
+    "chat menu deleteChat sends deleteChat frame",
+  );
+
+  // Refusals surface on root.notice even when viewing the list.
+  const delErrEnv = makeEnv({ view: "list", activeChat: null });
+  delErrEnv.root.pending[9] = { cmd: "deleteChat", msgId: "", text: "", chat: "C2" };
+  delErrEnv.onReply(JSON.stringify({ id: 9, ok: false }));
+  ok(
+    delErrEnv.root.notice === "刪除聊天室失敗",
+    "deleteChat failure shows notice while on list",
+  );
+
+  // deleteChat event for active chat clears cache, resets activeChat/messages, returns to list.
+  env.applyEvents([{ seq: 12, kind: "deleteChat", chat: "C1" }]);
+  ok(
+    !("C1" in env.root.historyCache) &&
+      env.root.activeChat === null &&
+      env.root.messages.length === 0 &&
+      env.root.view === "list",
+    "active deleteChat clears historyCache, activeChat, messages, and view",
+  );
 }
 
 require("./supervisor.js");

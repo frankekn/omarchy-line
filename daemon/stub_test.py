@@ -2622,6 +2622,8 @@ class AlbumTest(unittest.TestCase):
     def test_album_rejects_invalid_ids(self):
         bad_album = self.s.call(cmd="albumPhotos", chat="cstub-family", albumId="../101")
         self.assertEqual(False, bad_album["ok"])
+        bad_cursor = self.s.call(cmd="albumsList", chat="cstub-family", cursor="x" * 513)
+        self.assertEqual(False, bad_cursor["ok"])
         bad_oid = self.s.call(
             cmd="albumPhoto",
             chat="cstub-family",

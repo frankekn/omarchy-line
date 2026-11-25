@@ -56,14 +56,23 @@ enil-ctl --profile stella send-file <chatMid> /abs/path/to/image.jpg
 
 # Download & decrypt an attachment to local cache
 enil-ctl --profile stella download <chatMid> <messageId>
+
+# List chat albums, list items in an album, or cache an album photo/video
+enil-ctl --profile stella albums <chatMid> [--refresh] [--cursor <c>]
+enil-ctl --profile stella album-photos <chatMid> <albumId> [--cursor <c>] [--limit 50]
+enil-ctl --profile stella album-photo <chatMid> <albumId> <oid> [--video]
+
+# Delete locally (daemon storage/index/cache only; never unsends or deletes on LINE)
+enil-ctl --profile stella delete-message <chatMid> <messageId>
+enil-ctl --profile stella delete-chat <chatMid>
 ```
 
 ## Guardrails (Environment Variables)
 
 - `ENIL_PROFILE=<name>`: default profile when `--profile` is omitted.
 - `ENIL_LOCK_PROFILE=<name>`: hard-lock to one profile; refuses overrides to any other profile.
-- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `drafts set/suggest/approve`, `login`, profile edits).
-- `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
+- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `delete-message`, `delete-chat`, `drafts set/suggest/approve`, `login`, profile edits).
+- `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `delete-message` / `delete-chat` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
 - `ENIL_ALLOW_CHATS=<mid1,mid2>`: restrict writes and draft actions to listed chat mids (fail-closed on unlisted chats).
 - `ENIL_AGENT_RATE_LIMIT=<N>`: maximum outbound sends per 60-second rolling window (`0` disables client-side throttling).
 
@@ -72,8 +81,8 @@ Daemon-wide read-receipt policy (configured on `enil` itself):
 
 ## MCP Server (`daemon/enil-mcp.ts`)
 
-Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`.
-Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`.
+Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`, `list_albums`, `list_album_photos`, `download_album_photo`.
+Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`, `delete_message`, `delete_chat`.
 
 ```json
 {

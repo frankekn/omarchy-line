@@ -13,11 +13,15 @@
 import type { Client } from "@evex/linejs";
 import { WorkLane } from "../runtime.ts";
 import { nameCache } from "./caches.ts";
-import { MEDIA_DIR } from "./env.ts";
+import {
+  MEDIA_DIR,
+  MEDIA_RETENTION_MAX_AGE_MS,
+  MEDIA_RETENTION_MAX_BYTES,
+} from "./env.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { isChatMid, me } from "./state.ts";
-import { classifyLoginError, RESTRICTED_TEXT } from "./text.ts";
+import { classifyLoginError, errorLine, RESTRICTED_TEXT } from "./text.ts";
 import type { PluginAlbum, PluginAlbumPhoto } from "./types.ts";
 
 const ALBUMS_DIR = `${MEDIA_DIR}/albums`;
@@ -529,4 +533,104 @@ export async function cacheAlbumPhoto(
   });
   pendingAlbumPhotos.set(path, job);
   return await job;
+}
+
+/**
+ * Evicts aged-out or over-quota cached album items across the fixed
+ * `<albumsDir>/<chatMid>/<albumId>/<oid>` hierarchy without following symlinks.
+ */
+export async function sweepAlbumMedia(
+  albumsDir = ALBUMS_DIR,
+  now = Date.now(),
+  maxAgeMs = MEDIA_RETENTION_MAX_AGE_MS,
+  maxBytes = MEDIA_RETENTION_MAX_BYTES,
+): Promise<{ removed: number; freed: number; kept: number; bytes: number }> {
+  const files: {
+    path: string;
+    albumDir: string;
+    chatDir: string;
+    mtime: number;
+    size: number;
+  }[] = [];
+  try {
+    for await (const chatEntry of Deno.readDir(albumsDir)) {
+      if (!chatEntry.isDirectory || chatEntry.isSymlink) continue;
+      const chatDir = `${albumsDir}/${chatEntry.name}`;
+      let albumEntries: Deno.DirEntry[];
+      try {
+        albumEntries = [];
+        for await (const ae of Deno.readDir(chatDir)) albumEntries.push(ae);
+      } catch {
+        continue;
+      }
+      for (const albumEntry of albumEntries) {
+        if (!albumEntry.isDirectory || albumEntry.isSymlink) continue;
+        const albumDir = `${chatDir}/${albumEntry.name}`;
+        let itemEntries: Deno.DirEntry[];
+        try {
+          itemEntries = [];
+          for await (const ie of Deno.readDir(albumDir)) itemEntries.push(ie);
+        } catch {
+          continue;
+        }
+        for (const itemEntry of itemEntries) {
+          if (
+            !itemEntry.isFile ||
+            itemEntry.isSymlink ||
+            itemEntry.name.includes(".tmp-")
+          ) {
+            continue;
+          }
+          const path = `${albumDir}/${itemEntry.name}`;
+          try {
+            const st = await Deno.lstat(path);
+            if (!st.isFile) continue;
+            files.push({
+              path,
+              albumDir,
+              chatDir,
+              mtime: st.mtime?.getTime() ?? now,
+              size: st.size,
+            });
+          } catch { /* raced with download or deleteChat */ }
+        }
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof Deno.errors.NotFound)) {
+      console.error("[media] albums-sweep:", errorLine(e));
+    }
+    return { removed: 0, freed: 0, kept: 0, bytes: 0 };
+  }
+
+  files.sort((a, b) => a.mtime - b.mtime);
+  let total = files.reduce((n, f) => n + f.size, 0);
+  let removed = 0;
+  let freed = 0;
+  const touchedAlbums = new Set<string>();
+  const touchedChats = new Set<string>();
+  for (const f of files) {
+    const aged = now - f.mtime > maxAgeMs;
+    if (!aged && total <= maxBytes) break;
+    try {
+      await Deno.remove(f.path);
+      removed++;
+      freed += f.size;
+      total -= f.size;
+      touchedAlbums.add(f.albumDir);
+      touchedChats.add(f.chatDir);
+    } catch { /* already gone */ }
+  }
+  for (const albumDir of touchedAlbums) {
+    await Deno.remove(albumDir).catch(() => {});
+  }
+  for (const chatDir of touchedChats) {
+    await Deno.remove(chatDir).catch(() => {});
+  }
+  const kept = files.length - removed;
+  console.log(
+    `[media] albums: removed ${removed} (${(freed / 1e6).toFixed(1)} MB), ` +
+      `kept ${kept} (${(total / 1e6).toFixed(1)} MB)`,
+  );
+  return { removed, freed, kept, bytes: total };
 }

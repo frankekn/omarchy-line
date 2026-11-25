@@ -2202,6 +2202,11 @@ def handle(req):
             return {"ok": False, "error": "沒有指定是哪一間聊天室"}
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
             return {"ok": False, "error": "不支援的聊天室"}
+        raw_cursor = req.get("cursor")
+        if raw_cursor is not None and (
+            not isinstance(raw_cursor, str) or len(raw_cursor.strip()) > 512
+        ):
+            return {"ok": False, "error": "無效的分頁游標"}
         with lock:
             rows = list(albums.get(mid, []))
         return {"ok": True, "data": {"albums": rows}}

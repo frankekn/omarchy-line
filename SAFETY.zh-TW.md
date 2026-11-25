@@ -94,7 +94,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的可重建 SQLite + FTS5 搜尋索引（含解密後的 Letter Sealing 明文），權限同為 `0600`，不另加密。 |
 | `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |
 | `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音與影片；可選設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB` 限制影片大小）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
-| `media/albums/` | 使用者檢視相簿或相簿預覽時透過 LINE Moa（`channelId: 1375220249`）即時下載的相簿照片／影片，以權限 `0600` 原子儲存在 `media/albums/<chatMid>/<albumId>/<oid>`（遇限流／封鎖訊號同規立即停止）。 |
+| `media/albums/` | 使用者檢視相簿或相簿預覽時透過 LINE Moa（`channelId: 1375220249`）即時下載的相簿照片／影片，以權限 `0600` 原子儲存在 `media/albums/<chatMid>/<albumId>/<oid>`，並受 `ENIL_MEDIA_MAX_AGE_DAYS`／`ENIL_MEDIA_MAX_MB` 保留策略控管（遇限流／封鎖訊號同規立即停止）。 |
 | `media/avatars/` | 大頭貼。 |
 | `media/web-uploads/` | 從網頁版上傳的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |
 | `media/public-images/` | 貼圖與 FLEX 圖片。 |
@@ -137,7 +137,7 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
   `ENIL_ALLOW_CHATS`、`ENIL_AGENT_RATE_LIMIT`，以及僅限本機迴路的 `--webhook`
   位址（`127.0.0.1`、`localhost`、`[::1]`）。
 
-`media/` 預設永久保留已歸檔的媒體（`ENIL_MEDIA_MAX_AGE_DAYS=0`、
+`media/`（包含 `media/albums/`）預設永久保留已歸檔的媒體（`ENIL_MEDIA_MAX_AGE_DAYS=0`、
 `ENIL_MEDIA_MAX_MB=0`），已存在磁碟上的檔案即使超過 LINE 伺服器的 7 天保留期
 仍可開啟；設定大於 0 的天數或容量上限即可恢復自動從最舊檔案開始清理。
 除了即時推播與打開過的聊天室外，daemon 也會在登入後於背景低速補抓
@@ -165,15 +165,15 @@ daemon 刪掉，不管送出成功或失敗。
   `~/Library/Logs/enil/` 和它的 state 目錄。請清除各裝置的網站資料和瀏覽器快取，
   並在手機 LINE 的已登入裝置清單裡移除這台裝置。
 - **只想清掉訊息歷史**，要先停掉 daemon。daemon 會把最近的聊天室留在記憶體裡，可能會
-  再寫回去。在 Omarchy 使用預設 state 目錄時：
+  再寫回去。在 Omarchy 使用預設 state 目錄時（若之前曾本機刪除聊天室或訊息，一併移除 `deleted.json` 才能重新向 LINE 拉回歷史紀錄）：
 
   ```bash
   systemctl --user stop enil
-  rm -rf ~/.local/state/enil/messages ~/.local/state/enil/index.db* ~/.local/state/enil/eventlog.db*
+  rm -rf ~/.local/state/enil/messages ~/.local/state/enil/index.db* ~/.local/state/enil/eventlog.db* ~/.local/state/enil/deleted.json
   systemctl --user start enil
   ```
 
   在 Mac 上，先依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行) 停止
-  launchd agent，刪除它的 state 目錄中的 `messages/`、`index.db*` 和
-  `eventlog.db*`，再重新執行 bootstrap 和 kickstart。daemon 會重新跟 LINE
+  launchd agent，刪除它的 state 目錄中的 `messages/`、`index.db*`、`eventlog.db*` 和
+  `deleted.json`，再重新執行 bootstrap 和 kickstart。daemon 會重新跟 LINE
   抓歷史紀錄，從頭建立新的本機副本。

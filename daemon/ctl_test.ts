@@ -158,6 +158,9 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
         "list_drafts",
         "get_recalled",
         "download_media",
+        "list_albums",
+        "list_album_photos",
+        "download_album_photo",
       ],
     );
 
@@ -357,6 +360,9 @@ Deno.test("MCP handler enforces draftOnly, allowChats, and rateLimitPerMin guard
         "list_drafts",
         "get_recalled",
         "download_media",
+        "list_albums",
+        "list_album_photos",
+        "download_album_photo",
         "suggest_draft",
       ],
     );
@@ -423,6 +429,130 @@ Deno.test("MCP handler enforces draftOnly, allowChats, and rateLimitPerMin guard
     });
     assertEquals(
       (blockedSendInDraftMode?.result as { isError?: boolean }).isError,
+      true,
+    );
+
+    const blockedDeleteInDraftMode = await draftOnlyHandle({
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: {
+        name: "delete_message",
+        arguments: { chat: "u1", messageId: "m1" },
+      },
+    });
+    assertEquals(
+      (blockedDeleteInDraftMode?.result as { isError?: boolean }).isError,
+      true,
+    );
+
+    // Read-only album tools succeed even in draftOnly mode.
+    await draftOnlyHandle({
+      jsonrpc: "2.0",
+      id: 32,
+      method: "tools/call",
+      params: {
+        name: "list_albums",
+        arguments: { chat: "u1", refresh: true, cursor: "c-next" },
+      },
+    });
+    assertEquals(calls[1], {
+      cmd: "albumsList",
+      chat: "u1",
+      refresh: true,
+      cursor: "c-next",
+    });
+
+    await draftOnlyHandle({
+      jsonrpc: "2.0",
+      id: 33,
+      method: "tools/call",
+      params: {
+        name: "list_album_photos",
+        arguments: { chat: "u1", albumId: "101", cursor: "p-next", limit: 25 },
+      },
+    });
+    assertEquals(calls[2], {
+      cmd: "albumPhotos",
+      chat: "u1",
+      albumId: "101",
+      cursor: "p-next",
+      limit: 25,
+    });
+
+    await draftOnlyHandle({
+      jsonrpc: "2.0",
+      id: 34,
+      method: "tools/call",
+      params: {
+        name: "download_album_photo",
+        arguments: {
+          chat: "u1",
+          albumId: "101",
+          oid: "oid-1",
+          sid: "v",
+        },
+      },
+    });
+    assertEquals(calls[3], {
+      cmd: "albumPhoto",
+      chat: "u1",
+      albumId: "101",
+      oid: "oid-1",
+      sid: "v",
+    });
+
+    // Guarded delete_message / delete_chat forward exact payloads and honor allowChats.
+    const writeCalls: Record<string, unknown>[] = [];
+    const writeHandle = createMcpHandler({
+      baseDir: base,
+      policy: {
+        lockedProfile: "stella",
+        readOnly: false,
+        draftOnly: false,
+        allowChats: ["u1"],
+        rateLimitPerMin: 0,
+      },
+      sendCommand: (_sock, payload) => {
+        writeCalls.push(payload);
+        return Promise.resolve({ ok: true });
+      },
+    });
+    assertEquals(
+      ((await writeHandle({
+        jsonrpc: "2.0",
+        id: 35,
+        method: "tools/call",
+        params: {
+          name: "delete_message",
+          arguments: { chat: "u1", messageId: "m1" },
+        },
+      }))?.result as { isError?: boolean }).isError,
+      undefined,
+    );
+    assertEquals(
+      ((await writeHandle({
+        jsonrpc: "2.0",
+        id: 36,
+        method: "tools/call",
+        params: {
+          name: "delete_chat",
+          arguments: { chat: "u1" },
+        },
+      }))?.result as { isError?: boolean }).isError,
+      undefined,
+    );
+    assertEquals(writeCalls, [
+      { cmd: "deleteMessage", chat: "u1", messageId: "m1" },
+      { cmd: "deleteChat", chat: "u1" },
+    ]);
+    assertEquals(
+      ((await writeHandle({
+        jsonrpc: "2.0",
+        id: 37,
+        method: "tools/call",
+        params: { name: "delete_chat", arguments: { chat: "u2" } },
+      }))?.result as { isError?: boolean }).isError,
       true,
     );
 

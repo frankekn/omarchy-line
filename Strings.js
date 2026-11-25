@@ -78,8 +78,10 @@ var STRINGS = {
   "ctx.copyLink":      { zh: "複製連結", en: "Copy link" },
   "ctx.openLink":      { zh: "開啟連結", en: "Open link" },
   "ctx.unsend":        { zh: "收回", en: "Unsend" },
+  "ctx.deleteMessage": { zh: "本機刪除", en: "Delete locally" },
   "menu.hide":         { zh: "隱藏聊天", en: "Hide chat" },
   "menu.unhide":       { zh: "取消隱藏", en: "Unhide" },
+  "menu.deleteChat":   { zh: "刪除聊天室（僅本機）", en: "Delete chat (local)" },
   "copy.noWlcopy":     { zh: "複製失敗：系統裡找不到 wl-copy",
                          en: "Copy failed: wl-copy not found" },
   "link.bad":          { zh: "這個連結打不開", en: "Can't open this link" },
@@ -185,6 +187,8 @@ var STRINGS = {
   "err.download":        { zh: "下載失敗", en: "Download failed" },
   "err.hide":            { zh: "隱藏失敗", en: "Hide failed" },
   "err.unhide":          { zh: "取消隱藏失敗", en: "Unhide failed" },
+  "err.deleteMessage":   { zh: "刪除訊息失敗", en: "Delete message failed" },
+  "err.deleteChat":      { zh: "刪除聊天室失敗", en: "Delete chat failed" },
   "err.generic":         { zh: "失敗", en: "Failed" },
 
   // EventLog.js

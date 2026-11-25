@@ -194,6 +194,23 @@ function applyUnsend(list, id) {
   return list
 }
 
+function applyDeleteMessage(list, id) {
+  if (!Array.isArray(list)) return list
+  var target = String(id || "")
+  if (target.length === 0) return list
+  var found = false
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && String(list[i].id || "") === target) {
+      found = true
+      break
+    }
+  }
+  if (!found) return list
+  return list.filter(function(m) {
+    return !m || String(m.id || "") !== target
+  })
+}
+
 // 自己傳的訊息底下那行小字。什麼都不知道的時候契約是「整個欄位不存在」，
 // 那就什麼都不畫 —— 不能把「不知道」畫成「沒人讀」。
 function readText(m, myMid, tr, chatMid) {

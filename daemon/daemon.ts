@@ -45,6 +45,7 @@ import {
   ProfileManager,
 } from "./profiles.ts";
 import { loadAvatarIndex, sweepAvatars } from "./modules/avatars.ts";
+import { sweepAlbumMedia } from "./modules/albums.ts";
 import { errorLine } from "./modules/text.ts";
 import {
   hydrateEventLog,
@@ -252,6 +253,12 @@ async function main() {
   const sweep = () => {
     sweepMedia(
       MEDIA_DIR,
+      Date.now(),
+      MEDIA_RETENTION_MAX_AGE_MS,
+      MEDIA_RETENTION_MAX_BYTES,
+    ).catch(() => {});
+    sweepAlbumMedia(
+      undefined,
       Date.now(),
       MEDIA_RETENTION_MAX_AGE_MS,
       MEDIA_RETENTION_MAX_BYTES,

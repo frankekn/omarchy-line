@@ -9,10 +9,57 @@ export async function albums(h) {
   const context = await h.context({ locale: "zh-TW" });
   const page = await context.newPage();
   const histories = new Set();
+  let paginateMode = false;
+  const albumCursors = [];
   await tapSocket(page, {
     client(frame, { socket }) {
       if (frame.cmd === "history" && frame.chat === CHAT && !frame.before) {
         histories.add(frame.id);
+      }
+      if (paginateMode && frame.cmd === "albumsList" && frame.chat === CHAT) {
+        const cur = frame.cursor ?? null;
+        albumCursors.push(cur);
+        if (!cur) {
+          socket.send(JSON.stringify({
+            id: frame.id,
+            ok: true,
+            data: { albums: [], hasMore: true, nextCursor: "page-2" },
+          }));
+        } else if (cur === "page-2") {
+          socket.send(JSON.stringify({
+            id: frame.id,
+            ok: true,
+            data: {
+              albums: [{
+                albumId: "201",
+                chatId: CHAT,
+                title: "STUB 續載相簿",
+                photoCount: 3,
+                createTime: 1700000100000,
+                updateTime: 1700000200000,
+              }],
+              hasMore: true,
+              nextCursor: "page-3",
+            },
+          }));
+        } else {
+          socket.send(JSON.stringify({
+            id: frame.id,
+            ok: true,
+            data: {
+              albums: [{
+                albumId: "202",
+                chatId: CHAT,
+                title: "STUB 更早相簿",
+                photoCount: 1,
+                createTime: 1700000050000,
+                updateTime: 1700000050000,
+              }],
+              hasMore: false,
+            },
+          }));
+        }
+        return false;
       }
       if (
         frame.cmd === "preview" && frame.chat === CHAT &&
@@ -124,4 +171,32 @@ export async function albums(h) {
   await page.locator("#album-close").click();
   await dialog.waitFor({ state: "hidden" });
   h.step("album-open-from-chat-options");
+
+  paginateMode = true;
+  await page.locator("#chat-options > summary").click();
+  await page.locator("#chat-albums").click();
+  await dialog.waitFor();
+  await page.locator("#album-status").waitFor();
+  assert.ok(
+    (await page.locator("#album-status").textContent())?.includes(
+      "目前載入的頁面中沒有這個聊天室的相簿",
+    ),
+  );
+  const listMore = page.locator("#album-list-more");
+  await listMore.waitFor({ state: "visible" });
+  await listMore.click();
+  await page.locator("#album-list .album-card", { hasText: "STUB 續載相簿" })
+    .waitFor();
+  await listMore.waitFor({ state: "visible" });
+  await listMore.click();
+  await page.locator("#album-list .album-card", { hasText: "STUB 更早相簿" })
+    .waitFor();
+  await listMore.waitFor({ state: "hidden" });
+  const pagedTitles = await page.locator("#album-list .album-card-title")
+    .allTextContents();
+  assert.deepEqual(pagedTitles, ["STUB 續載相簿", "STUB 更早相簿"]);
+  assert.deepEqual(albumCursors, [null, "page-2", "page-3"]);
+  await page.locator("#album-close").click();
+  await dialog.waitFor({ state: "hidden" });
+  h.step("album-list-pagination");
 }

@@ -613,9 +613,13 @@ function avatarInitial(text) {
 // 清單那一列的右鍵選單。二選一：同一列不會同時給兩個相反的動作，
 // 看到哪一個就代表現在是哪一種狀態。
 function chatMenuItems(c, tr) {
-  return [c && c.hidden
+  var items = [c && c.hidden
           ? { action: "unhide", label: tr("menu.unhide") }
           : { action: "hide", label: tr("menu.hide") }]
+  if (c && String(c.mid || "").length > 0) {
+    items.push({ action: "deleteChat", label: tr("menu.deleteChat") })
+  }
+  return items
 }
 
 // 兩欄時清單那半邊有多寬。上限照字級縮放 —— TUI 的左欄是固定 34 個字寬，字放大

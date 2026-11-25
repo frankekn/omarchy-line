@@ -122,7 +122,7 @@ store.
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite + FTS5 search index built from `messages/` (including decrypted Letter Sealing text). Same permissions (`0600`) and plaintext trade-off as `messages/`. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
 | `media/` | Archived images, files, audio, and videos (all incoming media automatically downloaded by default; optional video cap via `ENIL_MEDIA_MAX_MB` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
-| `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600`. |
+| `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600` and governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`. |
 | `media/avatars/` | Profile pictures. |
 | `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |
 | `media/public-images/` | Stickers and FLEX images. |
@@ -172,7 +172,7 @@ How messages are stored:
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`
   targets (`127.0.0.1`, `localhost`, `[::1]`).
 
-The daemon keeps files in `media/` permanently by default
+The daemon keeps files in `media/` (including `media/albums/`) permanently by default
 (`ENIL_MEDIA_MAX_AGE_DAYS=0`, `ENIL_MEDIA_MAX_MB=0`), and files already saved on
 disk remain openable even after LINE's 7-day server expiry. Setting positive
 limits re-enables oldest-first cleanup. In addition to auto-downloading incoming
@@ -209,16 +209,17 @@ session keys able to fetch it.
   of logged-in devices in LINE on your phone.
 - **To drop only the message history**, stop the daemon first. The daemon
   keeps recent chats in memory and may write them back. On Omarchy with the
-  default state directory:
+  default state directory (include `deleted.json` too if you previously deleted
+  chats or messages locally and want LINE history re-fetched cleanly):
 
   ```bash
   systemctl --user stop enil
-  rm -rf ~/.local/state/enil/messages ~/.local/state/enil/index.db* ~/.local/state/enil/eventlog.db*
+  rm -rf ~/.local/state/enil/messages ~/.local/state/enil/index.db* ~/.local/state/enil/eventlog.db* ~/.local/state/enil/deleted.json
   systemctl --user start enil
   ```
 
   On a Mac, stop the launchd agent as described in
   [docs/web.md](docs/web.md#run-it-on-a-mac), remove `messages/`,
-  `index.db*`, and `eventlog.db*` from its state directory, then bootstrap and
+  `index.db*`, `eventlog.db*`, and `deleted.json` from its state directory, then bootstrap and
   kickstart the agent again. The daemon fetches history from LINE again and
   starts a new local copy.

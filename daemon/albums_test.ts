@@ -7,6 +7,7 @@ import {
   downloadAlbumPhotoBytes,
   listAlbumPhotos,
   listChatAlbums,
+  sweepAlbumMedia,
 } from "./modules/albums.ts";
 import { liftRestriction } from "./modules/restriction.ts";
 import { setClient } from "./modules/session.ts";
@@ -512,5 +513,94 @@ Deno.test("albums: downloadAlbumPhotoBytes halts for restriction even when abort
   } finally {
     clearAlbumCache();
     liftRestriction();
+  }
+});
+
+Deno.test("albums: sweepAlbumMedia evicts oldest items, prunes empty subdirs, and ignores symlinks", async () => {
+  const missing = await sweepAlbumMedia("/nonexistent/enil-albums-none");
+  assertEquals(missing, { removed: 0, freed: 0, kept: 0, bytes: 0 });
+
+  const dir = await Deno.makeTempDir({ prefix: "enil-albums-sweep-" });
+  const outside = await Deno.makeTempDir({ prefix: "enil-albums-outside-" });
+  const DAY = 24 * 60 * 60 * 1000;
+  const NOW = 1_700_000_000_000;
+  async function putItem(
+    chat: string,
+    album: string,
+    oid: string,
+    size: number,
+    ageMs: number,
+  ): Promise<string> {
+    const albumDir = `${dir}/${chat}/${album}`;
+    await Deno.mkdir(albumDir, { recursive: true });
+    const p = `${albumDir}/${oid}`;
+    await Deno.writeFile(p, new Uint8Array(size));
+    const t = new Date(NOW - ageMs);
+    await Deno.utime(p, t, t);
+    return p;
+  }
+
+  try {
+    await Deno.writeFile(`${outside}/secret`, new Uint8Array(32));
+    const agedFile = await putItem(
+      CHAT_A,
+      "101",
+      "oid-aged-item",
+      10,
+      20 * DAY,
+    );
+    const oldWithinAge = await putItem(
+      CHAT_B,
+      "201",
+      "oid-older-item",
+      15,
+      5 * DAY,
+    );
+    const freshItem = await putItem(
+      CHAT_B,
+      "202",
+      "oid-fresh-item",
+      20,
+      1 * DAY,
+    );
+    await Deno.symlink(
+      `${outside}/secret`,
+      `${dir}/${CHAT_B}/202/oid-symlink-item`,
+    );
+    await Deno.symlink(outside, `${dir}/symlink-chat`);
+    const tmpStaging = await putItem(
+      CHAT_B,
+      "202",
+      "oid-staging-1.tmp-in-flight",
+      100,
+      30 * DAY,
+    );
+
+    // Infinity/Infinity preserves everything without following symlinks.
+    const preserved = await sweepAlbumMedia(dir, NOW, Infinity, Infinity);
+    assertEquals(preserved, { removed: 0, freed: 0, kept: 3, bytes: 45 });
+
+    // 14-day maxAge + 25-byte cap removes aged item (pruning CHAT_A/101 & CHAT_A)
+    // and oldest within-age item (pruning CHAT_B/201), keeping freshItem (20B)
+    // while ignoring active .tmp- staging files.
+    const swept = await sweepAlbumMedia(dir, NOW, 14 * DAY, 25);
+    assertEquals(swept, { removed: 2, freed: 25, kept: 1, bytes: 20 });
+    assertEquals((await Deno.stat(tmpStaging)).size, 100);
+
+    await assertRejects(() => Deno.stat(agedFile), Deno.errors.NotFound);
+    await assertRejects(
+      () => Deno.stat(`${dir}/${CHAT_A}`),
+      Deno.errors.NotFound,
+    );
+    await assertRejects(() => Deno.stat(oldWithinAge), Deno.errors.NotFound);
+    await assertRejects(
+      () => Deno.stat(`${dir}/${CHAT_B}/201`),
+      Deno.errors.NotFound,
+    );
+    assertEquals((await Deno.stat(freshItem)).size, 20);
+    assertEquals((await Deno.stat(`${outside}/secret`)).size, 32);
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+    await Deno.remove(outside, { recursive: true }).catch(() => {});
   }
 });

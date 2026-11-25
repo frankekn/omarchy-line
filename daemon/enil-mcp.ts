@@ -240,6 +240,69 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
         },
       },
     },
+    {
+      name: "list_albums",
+      description:
+        "List LINE chat albums via MoaService (zero read receipt impact; returns albums and pagination cursor if truncated).",
+      inputSchema: {
+        type: "object",
+        required: ["chat"],
+        properties: {
+          ...profileProp(locked),
+          chat: { type: "string", description: "Chat mid." },
+          refresh: {
+            type: "boolean",
+            description: "Bypass the 30s album list cache.",
+          },
+          cursor: {
+            type: "string",
+            description:
+              "Optional pagination cursor from previous list_albums call.",
+          },
+        },
+      },
+    },
+    {
+      name: "list_album_photos",
+      description: "List photos and videos inside a LINE chat album.",
+      inputSchema: {
+        type: "object",
+        required: ["chat", "albumId"],
+        properties: {
+          ...profileProp(locked),
+          chat: { type: "string", description: "Chat mid." },
+          albumId: { type: "string", description: "Album identifier." },
+          cursor: {
+            type: "string",
+            description: "Optional pagination cursor from previous call.",
+          },
+          limit: {
+            type: "integer",
+            description: "Max items per page (up to 100).",
+          },
+        },
+      },
+    },
+    {
+      name: "download_album_photo",
+      description:
+        "Download an album photo or video to local cache and return its file path.",
+      inputSchema: {
+        type: "object",
+        required: ["chat", "albumId", "oid"],
+        properties: {
+          ...profileProp(locked),
+          chat: { type: "string", description: "Chat mid." },
+          albumId: { type: "string", description: "Album identifier." },
+          oid: { type: "string", description: "Album object id (oid)." },
+          sid: {
+            type: "string",
+            enum: ["a", "v"],
+            description: "Media type ('a' image, 'v' video; defaults to 'a').",
+          },
+        },
+      },
+    },
   );
   if (!policy.readOnly) {
     tools.push({
@@ -300,6 +363,33 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
                 type: "string",
                 description: "Absolute local path of the file to send.",
               },
+            },
+          },
+        },
+        {
+          name: "delete_message",
+          description:
+            "Delete one message locally from daemon storage/index/cache (does NOT unsend on LINE).",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "messageId"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              messageId: { type: "string", description: "Message id." },
+            },
+          },
+        },
+        {
+          name: "delete_chat",
+          description:
+            "Delete a chat locally from daemon storage/index/drafts/media cache and remove it from list until newer messages arrive (does NOT delete on LINE).",
+          inputSchema: {
+            type: "object",
+            required: ["chat"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
             },
           },
         },
@@ -432,6 +522,35 @@ export function createMcpHandler(deps: McpDeps) {
             chat: String(args.chat ?? ""),
             messageId: String(args.messageId ?? ""),
           }, 180_000);
+        } else if (name === "list_albums") {
+          const payload: Record<string, unknown> = {
+            cmd: "albumsList",
+            chat: String(args.chat ?? ""),
+          };
+          if (args.refresh === true) payload.refresh = true;
+          if (typeof args.cursor === "string" && args.cursor !== "") {
+            payload.cursor = args.cursor;
+          }
+          result = await sendCmd(sock, payload);
+        } else if (name === "list_album_photos") {
+          const payload: Record<string, unknown> = {
+            cmd: "albumPhotos",
+            chat: String(args.chat ?? ""),
+            albumId: String(args.albumId ?? ""),
+          };
+          if (typeof args.cursor === "string" && args.cursor !== "") {
+            payload.cursor = args.cursor;
+          }
+          if (typeof args.limit === "number") payload.limit = args.limit;
+          result = await sendCmd(sock, payload);
+        } else if (name === "download_album_photo") {
+          result = await sendCmd(sock, {
+            cmd: "albumPhoto",
+            chat: String(args.chat ?? ""),
+            albumId: String(args.albumId ?? ""),
+            oid: String(args.oid ?? ""),
+            sid: args.sid === "v" ? "v" : "a",
+          }, 180_000);
         } else if (name === "suggest_draft") {
           const chat = String(args.chat ?? "");
           assertCanDraft(deps.policy, "suggest_draft", chat);
@@ -475,6 +594,21 @@ export function createMcpHandler(deps: McpDeps) {
             chat,
             path: String(args.path ?? ""),
           }, 180_000);
+        } else if (name === "delete_message") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "delete_message", chat);
+          result = await sendCmd(sock, {
+            cmd: "deleteMessage",
+            chat,
+            messageId: String(args.messageId ?? ""),
+          });
+        } else if (name === "delete_chat") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "delete_chat", chat);
+          result = await sendCmd(sock, {
+            cmd: "deleteChat",
+            chat,
+          });
         } else {
           throw new Error(`Unknown tool: ${name}`);
         }
