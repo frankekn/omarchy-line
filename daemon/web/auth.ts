@@ -49,19 +49,32 @@ function cookieValue(req: Request, name: string): string | null {
  * When it does, it must be this page's own; otherwise any site the user visits
  * could open the socket with the user's cookie. A client that sends no Origin
  * is not a browser and has no cookie to borrow.
+ *
+ * Over HTTP/2, browsers send `:authority` instead of `Host`, so Deno populates
+ * `req.url` from `:authority` and leaves `req.headers.get("host")` null. When
+ * a `Host` header is present it must still agree with the request URL.
  */
 export function originAllowed(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (origin === null) return true;
   const host = req.headers.get("host");
-  if (!host) return false;
+  if (host === "") return false;
   try {
     const target = new URL(req.url);
+    if (target.protocol !== "http:" && target.protocol !== "https:") {
+      return false;
+    }
     const from = new URL(origin);
+    if (from.origin !== target.origin || from.href !== `${from.origin}/`) {
+      return false;
+    }
+    // HTTP/2: :authority already became req.url, and handle() bound it to
+    // the allowed host (421) before calling us.
+    if (host === null) return true;
     const header = new URL(`${target.protocol}//${host}`);
-    return from.origin === target.origin && from.href === `${from.origin}/` &&
-      header.host === target.host && !header.username && !header.password &&
-      header.pathname === "/" && !header.search && !header.hash;
+    return header.host === target.host && !header.username &&
+      !header.password && header.pathname === "/" && !header.search &&
+      !header.hash;
   } catch {
     return false;
   }

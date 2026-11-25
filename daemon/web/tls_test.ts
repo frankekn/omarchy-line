@@ -7,6 +7,7 @@ import {
   type TailscaleRunner,
 } from "./tls.ts";
 import { createWeb, startTailscaleHttps } from "./server.ts";
+import { base64urlEncode } from "./push-crypto.ts";
 
 const FAKE_CERT =
   "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
@@ -398,6 +399,135 @@ Deno.test("startTailscaleHttps retries initial failure, rotates live cert, and c
     assertEquals(certCalls, callsAtStop);
   } finally {
     stop();
+    web.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("TLS HTTPS HTTP/2 POST requests without Host header pass originAllowed and complete Web Push subscribe/status", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-https-h2-" });
+  const stateDir = `${dir}/state`;
+  await Deno.mkdir(`${stateDir}/media`, { recursive: true });
+  await Deno.writeTextFile(
+    `${stateDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  const pair = await testCertPair(dir, "h2");
+  const web = await createWeb({
+    addr: "127.0.0.1:3440",
+    key: "test-key-0123456789abcdef",
+    stateDir,
+    log: () => {},
+  });
+  let expectedHost = "";
+  let sawHttp2PostWithoutHost = false;
+  const server = Deno.serve(
+    {
+      hostname: "127.0.0.1",
+      port: 0,
+      cert: pair.cert,
+      key: pair.key,
+      onListen: () => {},
+    },
+    (req, info) => {
+      if (req.method === "POST" && req.headers.get("host") === null) {
+        sawHttp2PostWithoutHost = true;
+      }
+      return web.handle(req, info.remoteAddr.hostname, expectedHost);
+    },
+  );
+  expectedHost = `127.0.0.1:${server.addr.port}`;
+  const baseUrl = `https://${expectedHost}`;
+  const client = Deno.createHttpClient({ caCerts: [pair.ca] });
+  try {
+    const signin = await fetch(`${baseUrl}/api/signin`, {
+      method: "POST",
+      client,
+      headers: {
+        origin: baseUrl,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ key: web.key }),
+    });
+    assertEquals(signin.status, 204);
+    const authCookie = (signin.headers.get("set-cookie") ?? "").split(";")[0];
+    assert(authCookie.startsWith("enil_web="));
+    await signin.body?.cancel();
+
+    const keyRes = await fetch(`${baseUrl}/api/push/key`, {
+      client,
+      headers: { cookie: authCookie, origin: baseUrl },
+    });
+    assertEquals(keyRes.status, 200);
+    const { publicKey } = await keyRes.json();
+    assert(typeof publicKey === "string" && publicKey.length > 80);
+
+    const ecdh = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"],
+    );
+    const p256dh = base64urlEncode(
+      new Uint8Array(await crypto.subtle.exportKey("raw", ecdh.publicKey)),
+    );
+    const auth = base64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
+    const endpoint = "https://fcm.googleapis.com/fcm/send/h2-live-test";
+
+    const subRes = await fetch(`${baseUrl}/api/push/subscribe`, {
+      method: "POST",
+      client,
+      headers: {
+        cookie: authCookie,
+        origin: baseUrl,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        endpoint,
+        keys: { p256dh, auth },
+        profile: "default",
+      }),
+    });
+    assertEquals(subRes.status, 200);
+    const subSetCookie = subRes.headers.get("set-cookie") ?? "";
+    assert(subSetCookie.includes("enil_push="));
+    assert(subSetCookie.includes("Secure"));
+    assertEquals(await subRes.json(), { ok: true });
+
+    const pushCookie = subSetCookie.split(";")[0];
+    const statusRes = await fetch(`${baseUrl}/api/push/status`, {
+      method: "POST",
+      client,
+      headers: {
+        cookie: `${authCookie}; ${pushCookie}`,
+        origin: baseUrl,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ endpoint, profile: "default" }),
+    });
+    assertEquals(statusRes.status, 200);
+    assertEquals(await statusRes.json(), {
+      subscribed: true,
+      hidePreview: false,
+      publicKey,
+    });
+
+    const crossRes = await fetch(`${baseUrl}/api/push/subscribe`, {
+      method: "POST",
+      client,
+      headers: {
+        cookie: authCookie,
+        origin: "https://evil.example",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    assertEquals(crossRes.status, 403);
+    await crossRes.body?.cancel();
+
+    assertEquals(sawHttp2PostWithoutHost, true);
+  } finally {
+    client.close();
+    await server.shutdown();
     web.close();
     await Deno.remove(dir, { recursive: true });
   }
