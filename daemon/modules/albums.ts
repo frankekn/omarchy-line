@@ -24,7 +24,13 @@ const ALBUMS_DIR = `${MEDIA_DIR}/albums`;
 const ALBUM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ALBUM_OID_RE = /^[A-Za-z0-9_=-]{8,256}$/;
 const ALBUM_LIST_CACHE_MS = 30_000;
-const ALBUM_LIST_MAX_PAGES = 10;
+const ALBUM_LIST_PAGE_BUDGET = 100;
+
+export interface ChatAlbumsPage {
+  albums: PluginAlbum[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
 
 const albumPhotoLane = new WorkLane(4, 120, 1);
 const pendingAlbumPhotos = new Map<string, Promise<{ path: string }>>();
@@ -34,8 +40,15 @@ let albumListCache: {
   generation: number;
   fetchedAt: number;
   albums: PluginAlbum[];
+  nextCursor: string | null;
+  seenCursors: Set<string>;
 } | null = null;
-let albumListInflight: Promise<PluginAlbum[]> | null = null;
+let albumListInflight: {
+  myMid: string;
+  generation: number;
+  cursor: string;
+  promise: Promise<{ albums: PluginAlbum[]; nextCursor: string | null }>;
+} | null = null;
 
 /** Clears cached album list state (called on logout or session switch). */
 export function clearAlbumCache(): void {
@@ -86,6 +99,16 @@ function isAlbumTokenAuthError(err: unknown): boolean {
   return /\bHTTP (?:401|403)\b/i.test(msg);
 }
 
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException("Aborted", "AbortError");
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError(signal);
+}
+
 /**
  * Executes a Moa call while honoring restriction halts and refreshing an
  * expired Moa channel token once on HTTP 401/403.
@@ -93,22 +116,26 @@ function isAlbumTokenAuthError(err: unknown): boolean {
 export async function withMoaTokenRetry<T>(
   owner: Client,
   fn: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
+  throwIfAborted(signal);
   if (restriction) throw new Error(RESTRICTED_TEXT);
   try {
     return await fn();
   } catch (err) {
+    if (signal?.aborted) throw err;
     if (classifyLoginError(err) === "restricted") {
       haltForRestriction(err);
       throw err;
     }
     if (!isAlbumTokenAuthError(err)) throw err;
     owner.base.moa.clearAlbumChannelToken();
+    throwIfAborted(signal);
     if (restriction) throw new Error(RESTRICTED_TEXT);
     try {
       return await fn();
     } catch (retryErr) {
-      if (classifyLoginError(retryErr) === "restricted") {
+      if (!signal?.aborted && classifyLoginError(retryErr) === "restricted") {
         haltForRestriction(retryErr);
       }
       throw retryErr;
@@ -124,6 +151,7 @@ export function downloadAlbumPhotoBytes(
     albumId: string;
     oid: string;
     prefix?: "album/a" | "album/v";
+    signal?: AbortSignal;
   },
 ): Promise<Uint8Array> {
   if (!isChatMid(options.chatId)) {
@@ -135,41 +163,167 @@ export function downloadAlbumPhotoBytes(
   if (!ALBUM_OID_RE.test(options.oid)) {
     return Promise.reject(new Error("無效的相簿媒體識別碼"));
   }
+  const prefix = options.prefix ?? "album/a";
+  if (prefix !== "album/a" && prefix !== "album/v") {
+    return Promise.reject(new Error("不支援的相簿媒體類型"));
+  }
+  const base = owner.base as unknown as {
+    fetch?: typeof fetch;
+    endpoint?: string;
+    config?: { timeout?: number };
+    request?: {
+      getHeader?: (method: "GET" | "POST") => Record<string, string>;
+    };
+    moa: {
+      getAlbumChannelToken?: () => Promise<string>;
+      downloadPhoto: Client["base"]["moa"]["downloadPhoto"];
+    };
+  };
+  if (
+    options.signal &&
+    typeof base.fetch === "function" &&
+    typeof base.moa.getAlbumChannelToken === "function" &&
+    typeof base.request?.getHeader === "function" &&
+    typeof base.endpoint === "string" &&
+    base.endpoint
+  ) {
+    const signal = options.signal;
+    return withMoaTokenRetry(
+      owner,
+      async () => {
+        throwIfAborted(signal);
+        const token = await base.moa.getAlbumChannelToken!();
+        throwIfAborted(signal);
+        const headers: Record<string, string> = {
+          ...base.request!.getHeader!("GET"),
+          "X-Line-ChannelToken": token,
+          "X-Line-Album": String(options.albumId),
+          "X-Line-Mid": options.chatId,
+        };
+        const url = `https://${base.endpoint}/oa/r/${prefix}/${
+          encodeURIComponent(options.oid)
+        }`;
+        const rawTimeout = base.config?.timeout;
+        const timeoutMs =
+          typeof rawTimeout === "number" && Number.isFinite(rawTimeout) &&
+            rawTimeout > 0
+            ? rawTimeout
+            : 30_000;
+        const combined = AbortSignal.any([
+          AbortSignal.timeout(timeoutMs),
+          signal,
+        ]);
+        const res = await base.fetch!(url, {
+          method: "POST",
+          headers,
+          body: new Uint8Array(),
+          signal: combined,
+        });
+        if (!res.ok) {
+          throw Object.assign(
+            new Error(`OBS ${options.oid} HTTP ${res.status}`),
+            { info: { status: res.status } },
+          );
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        throwIfAborted(signal);
+        return bytes;
+      },
+      signal,
+    );
+  }
   return withMoaTokenRetry(
     owner,
-    () => owner.base.moa.downloadPhoto(options),
+    async () => {
+      throwIfAborted(options.signal);
+      const bytes = await owner.base.moa.downloadPhoto({
+        chatId: options.chatId,
+        albumId: options.albumId,
+        oid: options.oid,
+        prefix,
+      });
+      throwIfAborted(options.signal);
+      return bytes;
+    },
+    options.signal,
   );
 }
 
-/** Lists all albums belonging to `chatMid` via Moa, sorted newest first. */
+/** Lists albums belonging to `chatMid` via Moa, sorted newest first. */
 export async function listChatAlbums(
   owner: Client,
   generation: number,
   chatMid: string,
-  opts: { refresh?: boolean; now?: () => number } = {},
-): Promise<PluginAlbum[]> {
+  opts: {
+    refresh?: boolean;
+    cursor?: string;
+    maxPages?: number;
+    now?: () => number;
+  } = {},
+): Promise<ChatAlbumsPage> {
   if (!isChatMid(chatMid)) throw new Error("不支援的聊天室");
   const now = opts.now ?? (() => Date.now());
   const myMid = String(me.mid ?? "");
+  const startCursor = typeof opts.cursor === "string" ? opts.cursor.trim() : "";
+  if (startCursor.length > 512) {
+    throw new Error("無效的分頁游標");
+  }
+  const pageBudget = typeof opts.maxPages === "number" &&
+      Number.isInteger(opts.maxPages) &&
+      opts.maxPages > 0
+    ? Math.min(ALBUM_LIST_PAGE_BUDGET, opts.maxPages)
+    : ALBUM_LIST_PAGE_BUDGET;
+
   if (
     !opts.refresh &&
+    !startCursor &&
     albumListCache &&
     albumListCache.myMid === myMid &&
     albumListCache.generation === generation &&
     now() - albumListCache.fetchedAt < ALBUM_LIST_CACHE_MS
   ) {
-    return albumListCache.albums.filter((a) => a.chatId === chatMid);
+    return {
+      albums: albumListCache.albums.filter((a) => a.chatId === chatMid),
+      hasMore: Boolean(albumListCache.nextCursor),
+      nextCursor: albumListCache.nextCursor,
+    };
   }
 
-  let all: PluginAlbum[];
-  if (!opts.refresh && albumListInflight) {
-    all = await albumListInflight;
+  let batch: { albums: PluginAlbum[]; nextCursor: string | null };
+  if (
+    !opts.refresh &&
+    albumListInflight &&
+    albumListInflight.myMid === myMid &&
+    albumListInflight.generation === generation &&
+    albumListInflight.cursor === startCursor
+  ) {
+    batch = await albumListInflight.promise;
   } else {
-    const fetchAll = (async (): Promise<PluginAlbum[]> => {
-      const collected: PluginAlbum[] = [];
-      let cursor = "";
-      const seenCursors = new Set<string>();
-      for (let page = 0; page < ALBUM_LIST_MAX_PAGES; page++) {
+    const continuingCache = Boolean(
+      !opts.refresh &&
+        startCursor &&
+        albumListCache &&
+        albumListCache.myMid === myMid &&
+        albumListCache.generation === generation &&
+        albumListCache.nextCursor === startCursor,
+    );
+    const byKey = new Map<string, PluginAlbum>();
+    if (continuingCache && albumListCache) {
+      for (const a of albumListCache.albums) {
+        byKey.set(`${a.chatId}\0${a.albumId}`, a);
+      }
+    }
+    const seenCursors = new Set<string>(
+      continuingCache && albumListCache ? albumListCache.seenCursors : [],
+    );
+    if (startCursor) seenCursors.add(startCursor);
+
+    const job = (async (): Promise<
+      { albums: PluginAlbum[]; nextCursor: string | null }
+    > => {
+      let cursor = startCursor;
+      let nextCursor: string | null = null;
+      for (let page = 0; page < pageBudget; page++) {
         if (!sessionIsCurrent(owner, generation)) {
           throw new Error("尚未登入");
         }
@@ -187,7 +341,7 @@ export async function listChatAlbums(
           const rowChatId = String(item.chatId ?? "");
           if (!ALBUM_ID_RE.test(albumId) || !isChatMid(rowChatId)) continue;
           const rawCount = Number(item.photoCount ?? 0);
-          collected.push({
+          byKey.set(`${rowChatId}\0${albumId}`, {
             albumId,
             chatId: rowChatId,
             title: String(item.title ?? ""),
@@ -203,32 +357,48 @@ export async function listChatAlbums(
           });
         }
         const next = String(result?.nextCursor ?? result?.cursor ?? "");
-        if (!next || seenCursors.has(next)) break;
-        if (result?.hasMore === false) break;
+        if (!next || seenCursors.has(next) || result?.hasMore === false) {
+          nextCursor = null;
+          break;
+        }
+        if (page + 1 >= pageBudget) {
+          nextCursor = next;
+          break;
+        }
         seenCursors.add(next);
         cursor = next;
       }
-      collected.sort((a, b) =>
+      const albums = [...byKey.values()].sort((a, b) =>
         (b.updateTime || b.createTime) - (a.updateTime || a.createTime)
       );
-      if (sessionIsCurrent(owner, generation)) {
+      if (
+        sessionIsCurrent(owner, generation) &&
+        (!startCursor || continuingCache)
+      ) {
         albumListCache = {
           myMid,
           generation,
           fetchedAt: now(),
-          albums: collected,
+          albums,
+          nextCursor,
+          seenCursors,
         };
       }
-      return collected;
+      return { albums, nextCursor };
     })();
-    albumListInflight = fetchAll;
+    const tracked = { myMid, generation, cursor: startCursor, promise: job };
+    albumListInflight = tracked;
     try {
-      all = await fetchAll;
+      batch = await job;
     } finally {
-      if (albumListInflight === fetchAll) albumListInflight = null;
+      if (albumListInflight === tracked) albumListInflight = null;
     }
   }
-  return all.filter((a) => a.chatId === chatMid);
+  return {
+    albums: batch.albums.filter((a) => a.chatId === chatMid),
+    hasMore: Boolean(batch.nextCursor),
+    nextCursor: batch.nextCursor,
+  };
 }
 
 /** Lists one page of photos/videos inside `albumId` for `chatMid`. */

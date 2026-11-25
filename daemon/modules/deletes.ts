@@ -62,6 +62,12 @@ export interface LocalDeletesStore {
     messageId: string,
     createdTime?: number,
   ): boolean;
+  isBeforeChatCutoff(
+    myMid: string,
+    chat: string,
+    messageId: string,
+    createdTime?: number,
+  ): boolean;
   isChatHiddenFromList(
     myMid: string,
     chat: string,
@@ -122,6 +128,19 @@ export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
     if (!validA) return validB;
     if (!validB) return validA;
     return idCompare(validA, validB) >= 0 ? validA : validB;
+  }
+
+  function isAtOrBeforeChatCutoff(
+    entry: DeletedChatEntry | undefined,
+    messageId: string,
+    createdTime?: number,
+  ): boolean {
+    if (!entry) return false;
+    if (entry.lastId && messageId) {
+      return idCompare(messageId, entry.lastId) <= 0;
+    }
+    return typeof createdTime === "number" && createdTime > 0 &&
+      createdTime <= entry.deletedAt;
   }
 
   return {
@@ -279,13 +298,21 @@ export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
       const bucket = bucketFor(myMid, false);
       if (!bucket) return false;
       if (messageId && bucket.messages.get(chat)?.has(messageId)) return true;
-      const entry = bucket.chats.get(chat);
-      if (!entry) return false;
-      if (entry.lastId && messageId) {
-        return idCompare(messageId, entry.lastId) <= 0;
-      }
-      return typeof createdTime === "number" && createdTime > 0 &&
-        createdTime <= entry.deletedAt;
+      return isAtOrBeforeChatCutoff(
+        bucket.chats.get(chat),
+        messageId,
+        createdTime,
+      );
+    },
+
+    isBeforeChatCutoff(myMid, chat, messageId, createdTime) {
+      const bucket = bucketFor(myMid, false);
+      if (!bucket) return false;
+      return isAtOrBeforeChatCutoff(
+        bucket.chats.get(chat),
+        messageId,
+        createdTime,
+      );
     },
 
     isChatHiddenFromList(myMid, chat, latest) {

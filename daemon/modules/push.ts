@@ -129,7 +129,11 @@ export const mediaArchiveQueue = createMediaArchiveQueue<Client, TalkMsg>({
   isRestricted: () => restriction !== null,
   isSessionCurrent: sessionIsCurrent,
   isRecalled: (id) =>
-    Boolean(cursors.get(id)?.unsent || unsentBeforePublication.has(id)),
+    Boolean(
+      cursors.get(id)?.unsent ||
+        cursors.get(id)?.deleted ||
+        unsentBeforePublication.has(id),
+    ),
   fetchMedia: (tm, id, preview) => cacheMedia(tm, id, preview, false),
   classifyError: classifyLoginError,
   onRestricted: haltForRestriction,

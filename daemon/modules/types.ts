@@ -217,6 +217,7 @@ interface MessageCursor {
   messageId: bigint;
   deliveredTime: bigint;
   unsent?: boolean;
+  deleted?: boolean;
   expiresAt?: number;
   /** `download`/`preview` check local image originals vs thumbnails by type. */
   contentType?: string;

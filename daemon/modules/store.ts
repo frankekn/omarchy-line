@@ -721,14 +721,23 @@ export function createMessageStore(
       if (!storable(myMid, chat)) return null;
       const f = fileFor(myMid, chat);
       await openFile(f);
-      const at = f.order.indexOf(anchorId);
-      if (at < 0) return null;
+      let at = f.order.indexOf(anchorId);
+      let deletedAnchor = false;
+      if (at < 0) {
+        if (f.recs.get(anchorId)?._deleted !== true) return null;
+        deletedAnchor = true;
+        at = 0;
+        while (at < f.order.length && idCompare(f.order[at], anchorId) < 0) {
+          at++;
+        }
+      }
       const want = Math.max(1, count);
       const picked: Json[] = [];
       for (let i = at - 1; i >= 0 && picked.length < want; i--) {
         const rec = f.recs.get(f.order[i]);
         if (visibleRecord(myMid, chat, rec)) picked.push(rec!);
       }
+      if (deletedAnchor && !picked.length) return null;
       return picked.reverse();
     },
     deleteMessage(myMid, chat, id) {

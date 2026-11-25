@@ -247,7 +247,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?}`）：
 | `discardClipboardImage` | `stage` | 無（探測成功、但第二階段請求無法排入 socket 時釋放暫存） |
 | `download` | `chat`, `messageId` | `{ "path": "…" }`（原檔，非縮圖） |
 | `preview` | `chat`, `messageId` | `{ "path": "…" }`（畫面上可見圖片的本機縮圖） |
-| `albumsList` | `chat`, `refresh?` | `{ "albums": [ … ] }`（從 MoaService 取得該聊天室的相簿清單，快取 30 秒） |
+| `albumsList` | `chat`, `refresh?`, `cursor?` | `{ "albums": [ … ], "hasMore"?: true, "nextCursor"?: "…" }`（從 MoaService 取得該聊天室的相簿清單，快取 30 秒） |
 | `albumPhotos` | `chat`, `albumId`, `cursor?`, `limit?` | `{ albumId, photos, nextCursor }` |
 | `albumPhoto` | `chat`, `albumId`, `oid`, `sid?`（`"a"` \| `"v"`） | `{ "path": "…" }`（存放在 `media/albums/` 的本機快取路徑） |
 | `image` | `url`（`https://` 的公開圖片） | `{ "path": "…" }`（本機快取檔） |

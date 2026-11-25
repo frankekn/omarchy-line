@@ -299,7 +299,7 @@ Socket commands (one JSON line per request, replies
 | `discardClipboardImage` | `stage` | none (releases the stage when the probe succeeded but phase two can't be queued) |
 | `download` | `chat`, `messageId` | `{ "path": "…" }` (original file, not a thumbnail) |
 | `preview` | `chat`, `messageId` | `{ "path": "…" }` (local thumbnail for on-screen images) |
-| `albumsList` | `chat`, `refresh?` | `{ "albums": [ … ] }` (chat albums from MoaService, cached 30 s) |
+| `albumsList` | `chat`, `refresh?`, `cursor?` | `{ "albums": [ … ], "hasMore"?: true, "nextCursor"?: "…" }` (chat albums from MoaService, cached 30 s) |
 | `albumPhotos` | `chat`, `albumId`, `cursor?`, `limit?` | `{ albumId, photos, nextCursor }` |
 | `albumPhoto` | `chat`, `albumId`, `oid`, `sid?` (`"a"` \| `"v"`) | `{ "path": "…" }` (local cached file under `media/albums/`) |
 | `image` | `url` (a public `https://` image) | `{ "path": "…" }` (local cache file) |

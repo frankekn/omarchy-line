@@ -10,6 +10,7 @@ export function createAlbumsView(ctx) {
   const closeBtn = $("album-close");
   const statusEl = $("album-status");
   const listEl = $("album-list");
+  const listMoreBtn = $("album-list-more");
   const photosEl = $("album-photos");
   const moreBtn = $("album-more");
   const photoViewEl = $("album-photo-view");
@@ -23,6 +24,7 @@ export function createAlbumsView(ctx) {
   let activeChat = "";
   let activeAlbum = null; // { albumId, title }
   let albums = [];
+  let albumsNextCursor = null;
   let photos = [];
   let nextCursor = null;
   let activePhotoIndex = -1;
@@ -85,6 +87,9 @@ export function createAlbumsView(ctx) {
   function showMode(nextMode) {
     mode = nextMode;
     listEl.hidden = mode !== "albums";
+    if (listMoreBtn) {
+      listMoreBtn.hidden = mode !== "albums" || !albumsNextCursor;
+    }
     photosEl.hidden = mode !== "photos";
     moreBtn.hidden = mode !== "photos" || !nextCursor;
     photoViewEl.hidden = mode !== "detail";
@@ -157,8 +162,11 @@ export function createAlbumsView(ctx) {
 
   function renderAlbums() {
     listEl.replaceChildren();
+    if (listMoreBtn) {
+      listMoreBtn.hidden = mode !== "albums" || !albumsNextCursor;
+    }
     if (!albums.length) {
-      setStatus(t("noAlbums"));
+      setStatus(albumsNextCursor ? t("noAlbumsLoadedYet") : t("noAlbums"));
       return;
     }
     setStatus("");
@@ -230,26 +238,51 @@ export function createAlbumsView(ctx) {
     moreBtn.hidden = mode !== "photos" || !nextCursor;
   }
 
-  async function loadAlbumsList(chat, refresh = false) {
+  async function loadAlbumsList(chat, refresh = false, cursor = null) {
     const run = ++generation;
     clearAlbumGridQueue();
     tileObserver?.disconnect();
     activeChat = chat;
     activeAlbum = null;
-    albums = [];
     photos = [];
     nextCursor = null;
-    showMode("albums");
-    setStatus(t("loading"));
-    listEl.replaceChildren();
+    if (!cursor) {
+      albums = [];
+      albumsNextCursor = null;
+      showMode("albums");
+      setStatus(t("loading"));
+      listEl.replaceChildren();
+    } else if (listMoreBtn) {
+      listMoreBtn.disabled = true;
+    }
     try {
-      const data = await ctx.command("albumsList", { chat, refresh });
+      const data = await ctx.command("albumsList", {
+        chat,
+        refresh,
+        ...(cursor ? { cursor } : {}),
+      });
       if (run !== generation || !dialog.open || activeChat !== chat) return;
-      albums = Array.isArray(data?.albums) ? data.albums : [];
+      const incoming = Array.isArray(data?.albums) ? data.albums : [];
+      if (cursor) {
+        const merged = new Map(albums.map((a) => [a.albumId, a]));
+        for (const a of incoming) merged.set(a.albumId, a);
+        albums = [...merged.values()].sort((a, b) =>
+          (b.updateTime || b.createTime || 0) -
+          (a.updateTime || a.createTime || 0)
+        );
+      } else {
+        albums = incoming;
+      }
+      albumsNextCursor =
+        data?.hasMore && typeof data?.nextCursor === "string" && data.nextCursor
+          ? data.nextCursor
+          : null;
       renderAlbums();
     } catch (error) {
       if (run !== generation || !dialog.open) return;
       setStatus(error?.message || t("albumUnavailable"));
+    } finally {
+      if (listMoreBtn) listMoreBtn.disabled = false;
     }
   }
 
@@ -396,6 +429,11 @@ export function createAlbumsView(ctx) {
   moreBtn.addEventListener("click", () => {
     if (activeChat && activeAlbum && nextCursor) {
       loadPhotos(activeChat, activeAlbum.albumId, activeAlbum.title, true);
+    }
+  });
+  listMoreBtn?.addEventListener("click", () => {
+    if (activeChat && albumsNextCursor) {
+      loadAlbumsList(activeChat, false, albumsNextCursor);
     }
   });
   closeBtn.addEventListener("click", () => closeAlbums());

@@ -374,6 +374,7 @@ async function postPreviewBlob(
       albumId: albumSrc.albumId,
       oid: albumSrc.oid,
       prefix: albumSrc.prefix,
+      signal,
     });
     return new Blob([bytes.slice()]);
   }

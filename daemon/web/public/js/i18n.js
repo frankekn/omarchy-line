@@ -198,8 +198,13 @@ const strings = {
   albums: ["相簿", "Albums"],
   viewAlbum: ["瀏覽相簿", "View album"],
   noAlbums: ["這個聊天室還沒有相簿。", "No albums in this chat yet."],
+  noAlbumsLoadedYet: [
+    "目前載入的頁面中沒有這個聊天室的相簿，可繼續載入更多。",
+    "No albums for this chat in loaded pages yet — load more to continue.",
+  ],
   noAlbumPhotos: ["這本相簿還沒有照片。", "No photos in this album yet."],
   albumPhotoCount: ["{count} 個項目", "{count} items"],
+  albumLoadMoreAlbums: ["載入更多相簿", "Load more albums"],
   albumLoadMore: ["載入更多照片", "Load more photos"],
   albumVideo: ["影片", "Video"],
   albumBack: ["返回相簿列表", "Back to albums"],

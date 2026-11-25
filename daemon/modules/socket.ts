@@ -777,7 +777,14 @@ async function handle(
         ? loadReadRange(chatMid, owner, generation)
         : null;
 
-    if (before && localDeletes.isMessageHidden(myMid, chatMid, before)) {
+    const beforeCursor = before ? cursors.get(before) : undefined;
+    const beforeTime = beforeCursor && beforeCursor.chat === chatMid
+      ? Number(beforeCursor.deliveredTime)
+      : undefined;
+    if (
+      before &&
+      localDeletes.isBeforeChatCutoff(myMid, chatMid, before, beforeTime)
+    ) {
       return { ok: true, data: [] };
     }
 
@@ -1099,7 +1106,9 @@ async function handle(
   if (cmd === "unsend") {
     const messageId = String(req.messageId ?? "");
     const cursor = cursors.get(messageId);
-    if (!cursor) return { ok: false, error: "訊息不在快取裡" };
+    if (!cursor || cursor.deleted) {
+      return { ok: false, error: "訊息不在快取裡" };
+    }
     // TalkMessage.unsend refuses this as well (client/features/message/talk.ts
     // :154), but only once it holds a TalkMessage -- which costs the fetch
     // that builds one. The sender is already on the cursor.
@@ -1219,7 +1228,9 @@ async function handle(
     if (!c) return { ok: false, error: "尚未登入" };
     const id = String(req.messageId ?? "");
     const cursor = cursors.get(id);
-    if (!cursor) return { ok: false, error: "訊息不在快取裡" };
+    if (!cursor || cursor.deleted) {
+      return { ok: false, error: "訊息不在快取裡" };
+    }
     if (cursor.chat !== String(req.chat ?? "")) {
       return { ok: false, error: "訊息不在這個聊天室" };
     }
@@ -1250,6 +1261,7 @@ async function handle(
       haltForRestriction(cached.error);
     }
     const current = cursors.get(id) ?? cursor;
+    if (current.deleted) return { ok: false, error: "訊息不在快取裡" };
     if (!!current.unsent || unsentBeforePublication.has(id)) {
       return { ok: false, error: UNSENT_ERROR };
     }
@@ -1264,7 +1276,9 @@ async function handle(
     if (!c) return { ok: false, error: "尚未登入" };
     const id = String(req.messageId ?? "");
     const cursor = cursors.get(id);
-    if (!cursor) return { ok: false, error: "訊息不在快取裡" };
+    if (!cursor || cursor.deleted) {
+      return { ok: false, error: "訊息不在快取裡" };
+    }
     if (cursor.chat !== String(req.chat ?? "")) {
       return { ok: false, error: "訊息不在這個聊天室" };
     }
@@ -1320,7 +1334,9 @@ async function handle(
       return { ok: false, error: "尚未登入" };
     }
     const current = cursors.get(id) ?? cursor;
-    if (!!current.unsent || unsentBeforePublication.has(id)) {
+    if (
+      !!current.unsent || !!current.deleted || unsentBeforePublication.has(id)
+    ) {
       return { ok: false, error: "縮圖不可用" };
     }
     return "path" in cached
@@ -1332,14 +1348,29 @@ async function handle(
     const chat = String(req.chat ?? "");
     if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
     if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    const cursor = typeof req.cursor === "string" && req.cursor.trim()
+      ? req.cursor.trim()
+      : undefined;
+    if (cursor && cursor.length > 512) {
+      return { ok: false, error: "無效的分頁游標" };
+    }
     try {
-      const albums = await listChatAlbums(owner, generation, chat, {
+      const page = await listChatAlbums(owner, generation, chat, {
         refresh: req.refresh === true,
+        cursor,
       });
       if (!sessionIsCurrent(owner, generation)) {
         return { ok: false, error: "尚未登入" };
       }
-      return { ok: true, data: { albums } };
+      return {
+        ok: true,
+        data: {
+          albums: page.albums,
+          ...(page.hasMore && page.nextCursor
+            ? { hasMore: true, nextCursor: page.nextCursor }
+            : {}),
+        },
+      };
     } catch (e) {
       return { ok: false, error: refusalText(e) };
     }
@@ -1465,7 +1496,10 @@ async function handle(
     await localDeletes.save();
     messageStore.deleteMessage(myMid, chat, messageId);
     await removeCachedMessageMedia(messageId);
-    cursors.delete(messageId);
+    const prevCursor = cursors.get(messageId);
+    if (prevCursor && prevCursor.chat === chat) {
+      cursors.set(messageId, { ...prevCursor, deleted: true });
+    }
     rawsById.delete(messageId);
     replySources.delete(messageId);
     reactionsByMessage.delete(messageId);
@@ -1794,14 +1828,18 @@ function warmPagePreviews(
             isE2eeRaw(item.raw) && hasCachedPreview);
         if (!needPreview && !needOriginal) continue;
         if (
-          cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)
+          cursors.get(item.id)?.unsent ||
+          cursors.get(item.id)?.deleted ||
+          unsentBeforePublication.has(item.id)
         ) {
           continue;
         }
         const tm = await wrap(item.raw, owner);
         if (!sessionIsCurrent(owner, generation) || restriction) return;
         if (
-          cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)
+          cursors.get(item.id)?.unsent ||
+          cursors.get(item.id)?.deleted ||
+          unsentBeforePublication.has(item.id)
         ) {
           continue;
         }
@@ -1930,7 +1968,11 @@ async function backfillArchivedMedia(
         now,
       );
       if (mediaState !== "ok") continue;
-      if (cursors.get(id)?.unsent || unsentBeforePublication.has(id)) continue;
+      if (
+        cursors.get(id)?.unsent ||
+        cursors.get(id)?.deleted ||
+        unsentBeforePublication.has(id)
+      ) continue;
 
       const contentType = String(raw.contentType ?? "NONE");
       const previewable = previewableMessage(raw);
@@ -1982,7 +2024,11 @@ async function backfillArchivedMedia(
       if (!sessionIsCurrent(owner, generation) || restriction) return;
     }
     if (!sessionIsCurrent(owner, generation) || restriction) return;
-    if (cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)) {
+    if (
+      cursors.get(item.id)?.unsent ||
+      cursors.get(item.id)?.deleted ||
+      unsentBeforePublication.has(item.id)
+    ) {
       continue;
     }
     const meta = (item.raw.contentMetadata ?? {}) as Json;
@@ -2011,7 +2057,9 @@ async function backfillArchivedMedia(
       const tm = await wrap(item.raw, owner);
       if (!sessionIsCurrent(owner, generation) || restriction) return;
       if (
-        cursors.get(item.id)?.unsent || unsentBeforePublication.has(item.id)
+        cursors.get(item.id)?.unsent ||
+        cursors.get(item.id)?.deleted ||
+        unsentBeforePublication.has(item.id)
       ) {
         continue;
       }
