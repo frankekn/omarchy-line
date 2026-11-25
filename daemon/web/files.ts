@@ -515,7 +515,9 @@ async function ensureCachedJpeg(
   const slash = real.lastIndexOf("/");
   const parent = real.slice(0, slash);
   if (
-    (parent !== realMedia && parent !== `${realMedia}/public-images`) ||
+    (parent !== realMedia &&
+      parent !== `${realMedia}/public-images` &&
+      !parent.startsWith(`${realMedia}/albums/`)) ||
     real.endsWith(".web.jpg") || real.endsWith(".thumb.jpg")
   ) return null;
   const cachePath = `${real}${suffix}`;

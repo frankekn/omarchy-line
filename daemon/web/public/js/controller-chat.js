@@ -150,6 +150,7 @@ export function createChatController(ctx) {
     model.historyEvents = [];
     clearTransientMediaState();
     ctx.closeStickerPicker();
+    ctx.closeAlbums?.();
     ctx.setMentionOpen(false);
     ctx.hideChat();
     ctx.renderSuggestions?.();
@@ -239,6 +240,7 @@ export function createChatController(ctx) {
     model.membersError = "";
     model.readerCount = chat.startsWith("u") ? 1 : 0;
     ctx.closeStickerPicker();
+    ctx.closeAlbums?.();
     ctx.showChat();
     ctx.reportFocus();
     clearChatNotifications(chat);

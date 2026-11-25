@@ -2588,5 +2588,48 @@ class PreviewTest(unittest.TestCase):
             contentType="NONE", decryptFailed=True, text="x"))
 
 
+class AlbumTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Stub("--fixture", "default")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.close()
+
+    def test_album_list_photos_and_download(self):
+        listed = self.s.call(cmd="albumsList", chat="cstub-family")
+        self.assertTrue(listed["ok"], listed)
+        albums = listed["data"]["albums"]
+        self.assertEqual(2, len(albums))
+        self.assertEqual("101", albums[0]["albumId"])
+
+        photos_res = self.s.call(cmd="albumPhotos", chat="cstub-family", albumId="101")
+        self.assertTrue(photos_res["ok"], photos_res)
+        photos = photos_res["data"]["photos"]
+        self.assertEqual(2, len(photos))
+
+        cached = self.s.call(
+            cmd="albumPhoto",
+            chat="cstub-family",
+            albumId="101",
+            oid=photos[0]["oid"],
+            sid=photos[0]["sid"],
+        )
+        self.assertTrue(cached["ok"], cached)
+        self.assertTrue(os.path.exists(cached["data"]["path"]))
+
+    def test_album_rejects_invalid_ids(self):
+        bad_album = self.s.call(cmd="albumPhotos", chat="cstub-family", albumId="../101")
+        self.assertEqual(False, bad_album["ok"])
+        bad_oid = self.s.call(
+            cmd="albumPhoto",
+            chat="cstub-family",
+            albumId="101",
+            oid="../bad",
+        )
+        self.assertEqual(False, bad_oid["ok"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -13,6 +13,7 @@
  * graph closes one-way into main().
  */
 import { pooledMap } from "../pool.ts";
+import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
   PANEL_COMMAND_BUSY_TEXT,
@@ -1279,6 +1280,69 @@ async function handle(
     return "path" in cached
       ? { ok: true, data: { path: cached.path } }
       : { ok: false, error: "縮圖下載失敗" };
+  }
+
+  if (cmd === "albumsList") {
+    const chat = String(req.chat ?? "");
+    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    try {
+      const albums = await listChatAlbums(owner, generation, chat, {
+        refresh: req.refresh === true,
+      });
+      if (!sessionIsCurrent(owner, generation)) {
+        return { ok: false, error: "尚未登入" };
+      }
+      return { ok: true, data: { albums } };
+    } catch (e) {
+      return { ok: false, error: refusalText(e) };
+    }
+  }
+
+  if (cmd === "albumPhotos") {
+    const chat = String(req.chat ?? "");
+    const albumId = String(req.albumId ?? "");
+    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    const cursor = typeof req.cursor === "string" ? req.cursor : undefined;
+    const limit = typeof req.limit === "number" ? req.limit : undefined;
+    try {
+      const data = await listAlbumPhotos(owner, generation, chat, albumId, {
+        cursor,
+        limit,
+      });
+      if (!sessionIsCurrent(owner, generation)) {
+        return { ok: false, error: "尚未登入" };
+      }
+      return { ok: true, data };
+    } catch (e) {
+      return { ok: false, error: refusalText(e) };
+    }
+  }
+
+  if (cmd === "albumPhoto") {
+    const chat = String(req.chat ?? "");
+    const albumId = String(req.albumId ?? "");
+    const oid = String(req.oid ?? "");
+    const sid = req.sid === "v" ? "v" : "a";
+    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
+    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+    try {
+      const cached = await cacheAlbumPhoto(
+        owner,
+        generation,
+        chat,
+        albumId,
+        oid,
+        sid,
+      );
+      if (!sessionIsCurrent(owner, generation)) {
+        return { ok: false, error: "尚未登入" };
+      }
+      return { ok: true, data: cached };
+    } catch (e) {
+      return { ok: false, error: refusalText(e) };
+    }
   }
 
   return { ok: false, error: `unknown cmd: ${cmd}` };

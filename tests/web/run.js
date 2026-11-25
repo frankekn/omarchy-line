@@ -29,8 +29,10 @@ import { chatEvents } from "./chat-events.js";
 import { sendScroll } from "./send-scroll.js";
 import { lightboxFit } from "./lightbox-fit.js";
 import { lightboxDismiss } from "./lightbox-dismiss.js";
+import { albums } from "./albums.js";
 
 const suites = {
+  albums,
   "lightbox-fit": lightboxFit,
   "lightbox-dismiss": lightboxDismiss,
   main,

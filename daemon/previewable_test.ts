@@ -6,12 +6,16 @@ interface PreviewableModule {
   postPreviewSource(
     meta: Record<string, unknown>,
   ): { svc: string; sid: string; oid: string } | null;
+  albumPreviewSource(
+    meta: Record<string, unknown>,
+  ): { albumId: string; oid: string; prefix: "album/a" } | null;
+  albumIdFromMeta(meta: Record<string, unknown>): string | undefined;
 }
 
 async function module(): Promise<PreviewableModule> {
   return await loadBlock(
     "previewable",
-    "export { postPreviewSource, previewableMessage };",
+    "export { albumIdFromMeta, albumPreviewSource, postPreviewSource, previewableMessage };",
   ) as unknown as PreviewableModule;
 }
 
@@ -68,9 +72,9 @@ function post(medias: unknown, extra: Record<string, unknown> = {}) {
   };
 }
 
-Deno.test("a note post's first picture is previewable; an album's is not", async () => {
+Deno.test("note and album posts with valid metadata are previewable; invalid shapes are rejected", async () => {
   const m = await module();
-  // Shapes seen on the production store; album objects answer 403 on OBS.
+  // Shapes seen on the production store.
   for (const [svc, sid] of [["privnote", "post"], ["scrap", "s"]]) {
     assertEquals(
       m.previewableMessage(post([{ svc, sid, mediaOid: OID, mediaType: "I" }])),
@@ -80,12 +84,50 @@ Deno.test("a note post's first picture is previewable; an album's is not", async
   }
   assertEquals(
     m.previewableMessage(
+      post([{ svc: "album", sid: "a", mediaOid: OID, mediaType: "I" }], {
+        serviceType: "AB",
+        postEndUrl:
+          "https://line.me/R/group/home/albums/album?homeId=c1&albumId=3",
+      }),
+    ),
+    true,
+  );
+  // Missing or invalid albumId stays non-previewable.
+  assertEquals(
+    m.previewableMessage(
+      post([{ svc: "album", sid: "a", mediaOid: OID, mediaType: "I" }], {
+        serviceType: "AB",
+      }),
+    ),
+    false,
+  );
+  assertEquals(
+    m.previewableMessage(
+      post([{ svc: "album", sid: "v", mediaOid: OID, mediaType: "I" }], {
+        serviceType: "AB",
+        albumId: "3",
+      }),
+    ),
+    false,
+  );
+  assertEquals(
+    m.previewableMessage(
+      post([{ svc: "album", sid: "a", mediaOid: OID, mediaType: "I" }], {
+        serviceType: "AB",
+        albumId: "../bad",
+      }),
+    ),
+    false,
+  );
+  // Note post cannot borrow svc="album".
+  assertEquals(
+    m.previewableMessage(
       post([{ svc: "album", sid: "a", mediaOid: OID, mediaType: "I" }]),
     ),
     false,
   );
   assertEquals(m.previewableMessage(post([])), false);
-  // A picture on a post the clients do not draw is not fetched.
+  // Note posts with privnote/post or scrap/s match GB and NT; album posts reject privnote.
   const note = [{
     svc: "privnote",
     sid: "post",

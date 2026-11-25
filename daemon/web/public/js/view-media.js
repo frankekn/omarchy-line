@@ -604,6 +604,17 @@ export function createMediaView(ctx) {
         if (!failed) previewObserver.observe(placeholder);
       }
     }
+    if (message.postEvent.kind === "album") {
+      const openBtn = el("button", "post-action-button", t("viewAlbum"));
+      openBtn.type = "button";
+      openBtn.addEventListener("click", () => {
+        ctx.openAlbums?.(chat, {
+          albumId: message.postEvent.albumId,
+          title: message.postEvent.album,
+        });
+      });
+      bubble.append(openBtn);
+    }
     const url = lineUrl(message.postEvent.url);
     if (url) {
       const link = el("a", "post-link", t("openInLine"));

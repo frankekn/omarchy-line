@@ -243,6 +243,9 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?}`）：
 | `discardClipboardImage` | `stage` | 無（探測成功、但第二階段請求無法排入 socket 時釋放暫存） |
 | `download` | `chat`, `messageId` | `{ "path": "…" }`（原檔，非縮圖） |
 | `preview` | `chat`, `messageId` | `{ "path": "…" }`（畫面上可見圖片的本機縮圖） |
+| `albumsList` | `chat`, `refresh?` | `{ "albums": [ … ] }`（從 MoaService 取得該聊天室的相簿清單，快取 30 秒） |
+| `albumPhotos` | `chat`, `albumId`, `cursor?`, `limit?` | `{ albumId, photos, nextCursor }` |
+| `albumPhoto` | `chat`, `albumId`, `oid`, `sid?`（`"a"` \| `"v"`） | `{ "path": "…" }`（存放在 `media/albums/` 的本機快取路徑） |
 | `image` | `url`（`https://` 的公開圖片） | `{ "path": "…" }`（本機快取檔） |
 | `stickers` | `refresh?` | `{ "packages": [ … ] }`，見下 |
 | `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `requestId?` | 無 |
@@ -548,7 +551,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `flexImages` | string[] | 同上，只收絕對 `https://` 圖片 |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
 | `fileName` | string | metadata 有 `FILE_NAME` |
-| `postEvent` | object | 解得出來的 `POSTNOTIFICATION`：`{kind: "album", album, count}`（`count` 為 0 表示 LINE 沒給數量，只是更新了相簿）或 `{kind: "note", text}`（`text` 可能是空字串）。從 `contentMetadata` 的 `serviceType` AB／GB／NT 解出；`text` 是中文 fallback。可能帶 `url`：在 LINE app 打開這篇貼文的 `https://line.me/R/…` 連結（`line://` 會改寫成這個形式，其他網址一律丟掉）。記事本貼文的第一張圖在 `privnote/post` 或 `scrap/s` 時會標 `previewable`，`preview` 拿到的是 OBS 的 480 寬縮圖；相簿的圖拿不到（OBS 回 403） |
+| `postEvent` | object | 解得出來的 `POSTNOTIFICATION`：`{kind: "album", album, count, albumId?}`（`count` 為 0 表示 LINE 沒給數量，只是更新了相簿）或 `{kind: "note", text}`（`text` 可能是空字串）。從 `contentMetadata` 的 `serviceType` AB／GB／NT 解出；`text` 是中文 fallback。可能帶 `url`：在 LINE app 打開這篇貼文的 `https://line.me/R/…` 連結（`line://` 會改寫成這個形式，其他網址一律丟掉）。記事本貼文的第一張圖在 `privnote/post` 或 `scrap/s` 時會標 `previewable`，`preview` 拿到的是 OBS 的 480 寬縮圖；帶有有效 `albumId` 與 `album/a` 預覽圖的相簿通知也會標為 `previewable` 並改由 MoaService 取得。 |
 | `fileSize` | number | metadata 有 `FILE_SIZE` |
 | `audioMs` | number | `AUDIO` 且 metadata 有正數的 `AUDLEN` 或 `DURATION`；ms |
 | `location` | object | `LOCATION` 且位置有效，含 E2EE；`{ title, address, latitude, longitude }`，沒有的欄位是空字串 |

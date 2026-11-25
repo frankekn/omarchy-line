@@ -121,7 +121,8 @@ store.
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. It is never cleaned up automatically. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite + FTS5 search index built from `messages/` (including decrypted Letter Sealing text). Same permissions (`0600`) and plaintext trade-off as `messages/`. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
-| `media/` | Archived images, files, audio, and videos (all incoming media automatically downloaded by default; optional video cap via `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`), thumbnails, and `clipboard-*` images waiting to be sent. |
+| `media/` | Archived images, files, audio, and videos (all incoming media automatically downloaded by default; optional video cap via `ENIL_MEDIA_MAX_MB` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
+| `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600`. |
 | `media/avatars/` | Profile pictures. |
 | `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |
 | `media/public-images/` | Stickers and FLEX images. |

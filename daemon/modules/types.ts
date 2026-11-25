@@ -33,8 +33,38 @@ interface PluginChat {
 
 /** What a post notification is about: an album update or a note post. */
 type PluginPostEvent =
-  | { kind: "album"; album: string; count: number; url?: string }
+  | {
+    kind: "album";
+    album: string;
+    count: number;
+    albumId?: string;
+    url?: string;
+  }
   | { kind: "note"; text: string; url?: string };
+
+/** One album entry returned by LINE Moa (`albumsList`). */
+interface PluginAlbum {
+  albumId: string;
+  chatId: string;
+  title: string;
+  photoCount: number;
+  createTime: number;
+  updateTime: number;
+}
+
+/** One photo/video item inside a LINE chat album (`albumPhotos`). */
+interface PluginAlbumPhoto {
+  id: string;
+  oid: string;
+  sid: "a" | "v";
+  isVideo: boolean;
+  width?: number;
+  height?: number;
+  shotTime: number;
+  ownerMid?: string;
+  ownerName?: string;
+  localPath?: string;
+}
 
 interface PluginMessage {
   id: string;
@@ -198,6 +228,8 @@ export type {
   Json,
   MediaState,
   MessageCursor,
+  PluginAlbum,
+  PluginAlbumPhoto,
   PluginChat,
   PluginEvent,
   PluginLocation,

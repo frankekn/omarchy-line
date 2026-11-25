@@ -93,7 +93,8 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。不會自動清理。 |
 | `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的可重建 SQLite + FTS5 搜尋索引（含解密後的 Letter Sealing 明文），權限同為 `0600`，不另加密。 |
 | `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |
-| `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音與影片；可選設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB` 限制影片大小）、縮圖，以及等著送出的 `clipboard-*` 圖片。 |
+| `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音與影片；可選設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB` 限制影片大小）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
+| `media/albums/` | 使用者檢視相簿或相簿預覽時透過 LINE Moa（`channelId: 1375220249`）即時下載的相簿照片／影片，以權限 `0600` 原子儲存在 `media/albums/<chatMid>/<albumId>/<oid>`（遇限流／封鎖訊號同規立即停止）。 |
 | `media/avatars/` | 大頭貼。 |
 | `media/web-uploads/` | 從網頁版上傳的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |
 | `media/public-images/` | 貼圖與 FLEX 圖片。 |

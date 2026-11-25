@@ -57,6 +57,9 @@ const CLOSE_INBOUND_OVERLOAD = 4004;
  * browser until it is added here.
  */
 const ALLOWED_CMDS = new Set([
+  "albumPhoto",
+  "albumPhotos",
+  "albumsList",
   "download",
   "draftApprove",
   "draftClear",

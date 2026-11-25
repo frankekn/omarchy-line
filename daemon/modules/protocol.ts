@@ -34,11 +34,40 @@ function panelRequestId(req: Json): string {
 // enil:requestid-end
 
 // enil:previewable-begin
+const ALBUM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const POST_OID_RE = /^[A-Za-z0-9_=-]{8,256}$/;
+
 /**
- * Where a POSTNOTIFICATION's first preview picture lives on OBS. Only the
+ * Extracts and validates the albumId from `contentMetadata.albumId` or its
+ * `postEndUrl` (`albumId=<id>`), returning undefined for missing or unsafe ids.
+ */
+function albumIdFromMeta(meta: Record<string, unknown>): string | undefined {
+  const direct = meta.albumId;
+  if (typeof direct === "string" || typeof direct === "number") {
+    const id = String(direct).trim();
+    if (ALBUM_ID_RE.test(id)) return id;
+  }
+  const rawUrl = meta.postEndUrl;
+  if (typeof rawUrl !== "string" || rawUrl.length > 1024) return undefined;
+  try {
+    const url = new URL(rawUrl);
+    if (
+      url.protocol !== "line:" &&
+      !(url.protocol === "https:" && url.host === "line.me")
+    ) {
+      return undefined;
+    }
+    const id = url.searchParams.get("albumId") ?? "";
+    return ALBUM_ID_RE.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where a note POSTNOTIFICATION's first preview picture lives on OBS. Only the
  * note services: their objects download with the session's own headers,
- * while album objects answer 403. The oid becomes a URL path segment, so it
- * must be plain base64url-ish text.
+ * while album objects use Moa channel tokens (`albumPreviewSource`).
  */
 function postPreviewSource(meta: Record<string, unknown>): {
   svc: string;
@@ -57,12 +86,37 @@ function postPreviewSource(meta: Record<string, unknown>): {
   const allowed = (svc === "privnote" && sid === "post") ||
     (svc === "scrap" && sid === "s");
   if (!allowed || mediaType !== "I") return null;
-  if (
-    typeof mediaOid !== "string" || !/^[A-Za-z0-9_=-]{8,256}$/.test(mediaOid)
-  ) {
+  if (typeof mediaOid !== "string" || !POST_OID_RE.test(mediaOid)) {
     return null;
   }
   return { svc: svc as string, sid: sid as string, oid: mediaOid };
+}
+
+/**
+ * Where an album POSTNOTIFICATION's first preview picture lives on Moa/OBS.
+ * Requires a valid albumId and an image item with svc="album" and sid="a".
+ */
+function albumPreviewSource(meta: Record<string, unknown>): {
+  albumId: string;
+  oid: string;
+  prefix: "album/a";
+} | null {
+  const albumId = albumIdFromMeta(meta);
+  if (!albumId) return null;
+  let medias: unknown;
+  try {
+    medias = JSON.parse(String(meta.previewMedias ?? "[]"));
+  } catch {
+    return null;
+  }
+  const first = Array.isArray(medias) ? medias[0] : null;
+  if (!first || typeof first !== "object") return null;
+  const { svc, sid, mediaOid, mediaType } = first as Record<string, unknown>;
+  if (svc !== "album" || sid !== "a" || mediaType !== "I") return null;
+  if (typeof mediaOid !== "string" || !POST_OID_RE.test(mediaOid)) {
+    return null;
+  }
+  return { albumId, oid: mediaOid, prefix: "album/a" };
 }
 
 /** A thumbnail request that cannot turn into a full encrypted video download. */
@@ -80,11 +134,16 @@ function previewableMessage(raw: unknown): boolean {
         typeof message.contentMetadata === "object"
       ? message.contentMetadata as Record<string, unknown>
       : {};
-    // Only the note posts the clients draw (messages.ts postNotificationEvent);
-    // fetching any other one's picture would be bytes nobody shows.
+    // Only the note and album posts the clients draw: fetching any other
+    // notification's picture would pull bytes nobody shows.
     const service = String(meta.serviceType ?? "");
-    return (service === "GB" || service === "NT") &&
-      postPreviewSource(meta) !== null;
+    if (service === "GB" || service === "NT") {
+      return postPreviewSource(meta) !== null;
+    }
+    if (service === "AB") {
+      return albumPreviewSource(meta) !== null;
+    }
+    return false;
   }
   if (kind !== "VIDEO") return false;
   const meta = message.contentMetadata &&
@@ -633,6 +692,8 @@ function historyDelta(
 }
 
 export {
+  albumIdFromMeta,
+  albumPreviewSource,
   applyQueuedReactions,
   applyReaction,
   asMessageId,

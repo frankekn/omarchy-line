@@ -275,6 +275,8 @@ messages = {}             # chat mid -> [message, ...]
 preview_sources = {}      # message id -> lazy IMAGE/VIDEO thumbnail
 download_sources = {}     # message id -> original IMAGE payload
 members = {}              # chat mid -> [{mid, name}, ...], sorted by name
+albums = {}               # chat mid -> [album, ...]
+album_photos = {}         # (chat mid, albumId) -> [photo, ...]
 reactors = {}             # message id -> {reactor mid: reaction type}
 # Chat mids the user has taken off the list. The daemon keeps this in
 # hidden.json; the stub is thrown away with its state dir, so a set is the
@@ -796,6 +798,55 @@ def fixture_default():
     # panel drives (pick -> send -> render) is the real one.
     members["cstub-family"] = stub_members(["STUB 媽", "STUB 妹", "STUB 爸"])
     members["cstub-work"] = stub_members(["STUB CI", "STUB Dana", "STUB Eve"])
+    albums["cstub-family"] = [
+        {
+            "albumId": "101",
+            "chatId": "cstub-family",
+            "title": "STUB 家庭出遊",
+            "photoCount": 2,
+            "createTime": int((time.time() - 3600) * 1000),
+            "updateTime": int((time.time() - 1800) * 1000),
+        },
+        {
+            "albumId": "102",
+            "chatId": "cstub-family",
+            "title": "STUB 聚餐",
+            "photoCount": 1,
+            "createTime": int((time.time() - 7200) * 1000),
+            "updateTime": int((time.time() - 7200) * 1000),
+        },
+    ]
+    album_photos[("cstub-family", "101")] = [
+        {
+            "id": "stub-p-1",
+            "oid": "stub-album-101-p1",
+            "sid": "a",
+            "isVideo": False,
+            "width": 320,
+            "height": 240,
+            "shotTime": int((time.time() - 1800) * 1000),
+        },
+        {
+            "id": "stub-p-2",
+            "oid": "stub-album-101-p2",
+            "sid": "a",
+            "isVideo": False,
+            "width": 320,
+            "height": 240,
+            "shotTime": int((time.time() - 1700) * 1000),
+        },
+    ]
+    album_photos[("cstub-family", "102")] = [
+        {
+            "id": "stub-p-3",
+            "oid": "stub-album-102-p1",
+            "sid": "a",
+            "isVideo": False,
+            "width": 320,
+            "height": 240,
+            "shotTime": int((time.time() - 7200) * 1000),
+        },
+    ]
     # rstub-lunch deliberately has none: the daemon cannot get a member list
     # out of a room, and the panel has to survive that refusal.
 
@@ -1183,6 +1234,8 @@ def seed(fixture, logged_out):
     preview_sources.clear()
     download_sources.clear()
     members.clear()
+    albums.clear()
+    album_photos.clear()
     reactors.clear()
     AVATAR_FILES.clear()
     retire_clipboard_stages()
@@ -2076,6 +2129,58 @@ def handle(req):
                     with open(p, "w", encoding="utf-8") as f:
                         f.write("stub payload for %s\n" % wanted)
             return {"ok": True, "data": {"path": p}}
+
+    if cmd == "albumsList":
+        mid = str(req.get("chat") or "")
+        if not mid:
+            return {"ok": False, "error": "沒有指定是哪一間聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+            return {"ok": False, "error": "不支援的聊天室"}
+        with lock:
+            rows = list(albums.get(mid, []))
+        return {"ok": True, "data": {"albums": rows}}
+
+    if cmd == "albumPhotos":
+        mid = str(req.get("chat") or "")
+        album_id = str(req.get("albumId") or "")
+        if not mid:
+            return {"ok": False, "error": "沒有指定是哪一間聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+            return {"ok": False, "error": "不支援的聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", album_id):
+            return {"ok": False, "error": "無效的相簿識別碼"}
+        with lock:
+            rows = [dict(p) for p in album_photos.get((mid, album_id), [])]
+        for p in rows:
+            cache_path = os.path.join(MEDIA_DIR, "albums", mid, album_id, p["oid"])
+            if os.path.exists(cache_path):
+                p["localPath"] = cache_path
+        return {
+            "ok": True,
+            "data": {"albumId": album_id, "photos": rows, "nextCursor": None},
+        }
+
+    if cmd == "albumPhoto":
+        mid = str(req.get("chat") or "")
+        album_id = str(req.get("albumId") or "")
+        oid = str(req.get("oid") or "")
+        if not mid:
+            return {"ok": False, "error": "沒有指定是哪一間聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+            return {"ok": False, "error": "不支援的聊天室"}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", album_id):
+            return {"ok": False, "error": "無效的相簿識別碼"}
+        if not re.fullmatch(r"[A-Za-z0-9_=-]{8,256}", oid):
+            return {"ok": False, "error": "無效的相簿媒體識別碼"}
+        target_dir = os.path.join(MEDIA_DIR, "albums", mid, album_id)
+        path = os.path.join(target_dir, oid)
+        if not os.path.exists(path):
+            os.makedirs(target_dir, exist_ok=True)
+            seed_byte = sum(ord(c) for c in oid) % 256
+            part = "%s.%d.part" % (path, threading.get_ident())
+            write_thumb_png(part, seed_byte, w=320, h=240)
+            os.replace(part, path)
+        return {"ok": True, "data": {"path": path}}
 
     if cmd == "image":
         # No network here, so the picture is drawn rather than fetched: what

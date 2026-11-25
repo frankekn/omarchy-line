@@ -6,6 +6,7 @@ export const PANEL_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
   "image",
   "preview",
   "download",
+  "albumPhoto",
 ]);
 export const PANEL_SESSION_INDEPENDENT_COMMANDS: ReadonlySet<string> = new Set([
   "ping",

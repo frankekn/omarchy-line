@@ -53,6 +53,7 @@
     <link rel="modulepreload" href="/js/view-message-menu.js">
     <link rel="modulepreload" href="/js/view-search.js">
     <link rel="modulepreload" href="/js/view-profiles.js">
+    <link rel="modulepreload" href="/js/view-albums.js">
     <script type="module" src="/js/app.js"></script>
   </head>
   <body>
@@ -214,7 +215,7 @@
           </div>
           <div id="chat-view" class="chat-view" hidden>
             <header
-              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h1 id="active-name"></h1><span id="active-subtitle" class="muted"></span></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button></div></details></div></header>
+              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h1 id="active-name"></h1><span id="active-subtitle" class="muted"></span></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button></div></details></div></header>
             <div id="messages" class="messages" role="log" aria-live="polite"
               aria-relevant="additions text" aria-labelledby="active-name"
               tabindex="0"></div>
@@ -427,6 +428,42 @@
       <p id="lightbox-error" role="alert" data-i18n="mediaFailed" hidden></p>
       <div id="lightbox-stage" class="lightbox-stage">
         <img id="lightbox-image" alt="" draggable="false">
+      </div>
+    </dialog>
+    <dialog id="album-dialog" class="settings album-dialog"
+      aria-labelledby="album-dialog-title">
+      <div class="settings-header">
+        <button id="album-back" class="icon-button" type="button"
+          data-i18n-title="albumBack" aria-label="返回相簿列表" hidden></button>
+        <h2 id="album-dialog-title" data-i18n="albums">相簿</h2>
+        <button id="album-refresh" class="text-button" type="button"
+          data-i18n="refresh">重新整理</button>
+        <button id="album-close" class="icon-button" type="button"
+          data-i18n-title="close" aria-label="關閉"></button>
+      </div>
+      <div class="album-body">
+        <p id="album-status" class="album-status muted" role="status"
+          hidden></p>
+        <div id="album-list" class="album-list"></div>
+        <div id="album-photos" class="album-grid" hidden></div>
+        <button id="album-more" class="secondary album-more" type="button"
+          data-i18n="albumLoadMore" hidden>載入更多照片</button>
+        <div id="album-photo-view" class="album-photo-view" hidden>
+          <div class="album-photo-toolbar">
+            <button id="album-photo-back" class="icon-button" type="button"
+              data-i18n-title="back" aria-label="返回"></button>
+            <button id="album-photo-prev" class="icon-button" type="button"
+              data-i18n-title="previousImage"
+              aria-label="上一張"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+            <span id="album-photo-counter" class="album-photo-counter"></span>
+            <button id="album-photo-next" class="icon-button" type="button"
+              data-i18n-title="nextImage"
+              aria-label="下一張"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+            <a id="album-photo-download" class="secondary album-photo-download"
+              download hidden data-i18n="downloadPhoto">下載</a>
+          </div>
+          <div id="album-photo-stage" class="album-photo-stage"></div>
+        </div>
       </div>
     </dialog>
   </body>

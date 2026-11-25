@@ -13,7 +13,7 @@ interface FileClient {
 
 const PRELUDE = `
 type Json = Record<string, unknown>;
-type PluginPostEvent = { kind: "album"; album: string; count: number; url?: string } | { kind: "note"; text: string; url?: string };
+type PluginPostEvent = { kind: "album"; album: string; count: number; albumId?: string; url?: string } | { kind: "note"; text: string; url?: string };
 export { applyPostNotification, callText, fileNameOf, PREVIEW_LABEL, isSystemEventName, postNotificationText, postOpenUrl, previewText, pushedPreviewText };
 `;
 
@@ -473,6 +473,23 @@ Deno.test("only a bare post notification is decoded onto the message", async () 
   m.applyPostNotification(bare, meta);
   assertEquals(bare.text, "新增了 2 個項目到相簿「家庭」");
   assertEquals(bare.postEvent, { kind: "album", album: "家庭", count: 2 });
+  const withAlbumId: Json = {
+    contentType: "POSTNOTIFICATION",
+    text: "POSTNOTIFICATION",
+  };
+  m.applyPostNotification(withAlbumId, {
+    ...meta,
+    postEndUrl:
+      "line://group/home/albums/album?homeId=c1&albumId=3&albumIdV2=x",
+  });
+  assertEquals(withAlbumId.postEvent, {
+    kind: "album",
+    album: "家庭",
+    count: 2,
+    albumId: "3",
+    url:
+      "https://line.me/R/group/home/albums/album?homeId=c1&albumId=3&albumIdV2=x",
+  });
   for (
     const kept of [
       { contentType: "POSTNOTIFICATION", text: "已收回訊息", unsent: true },

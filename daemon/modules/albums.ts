@@ -1,0 +1,362 @@
+/**
+ * LINE Album (`MoaService`) client integration and local disk cache.
+ *
+ * Fetches chat albums, photo lists, and image/video bytes on demand via
+ * `client.base.moa` (channel `1375220249`), respecting restriction halts and
+ * refreshing expired album channel tokens once per request. Downloaded items are
+ * cached atomically under `${MEDIA_DIR}/albums/<chatMid>/<albumId>/<oid>` with
+ * mode `0600`.
+ *
+ * Dependency direction: sits alongside messages.ts/avatars.ts; imports only
+ * runtime/env/state/session/restriction/text/names/types.
+ */
+import type { Client } from "@evex/linejs";
+import { WorkLane } from "../runtime.ts";
+import { nameCache } from "./caches.ts";
+import { MEDIA_DIR } from "./env.ts";
+import { haltForRestriction, restriction } from "./restriction.ts";
+import { sessionIsCurrent } from "./session.ts";
+import { isChatMid, me } from "./state.ts";
+import { classifyLoginError, RESTRICTED_TEXT } from "./text.ts";
+import type { PluginAlbum, PluginAlbumPhoto } from "./types.ts";
+
+const ALBUMS_DIR = `${MEDIA_DIR}/albums`;
+const ALBUM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ALBUM_OID_RE = /^[A-Za-z0-9_=-]{8,256}$/;
+const ALBUM_LIST_CACHE_MS = 30_000;
+const ALBUM_LIST_MAX_PAGES = 10;
+
+const albumPhotoLane = new WorkLane(4, 120, 1);
+const pendingAlbumPhotos = new Map<string, Promise<{ path: string }>>();
+
+let albumListCache: {
+  myMid: string;
+  generation: number;
+  fetchedAt: number;
+  albums: PluginAlbum[];
+} | null = null;
+let albumListInflight: Promise<PluginAlbum[]> | null = null;
+
+/** Clears cached album list state (called on logout or session switch). */
+export function clearAlbumCache(): void {
+  albumListCache = null;
+  albumListInflight = null;
+}
+
+/** Validates an album identifier for safe Moa/path use. */
+export function isValidAlbumId(albumId: string): boolean {
+  return ALBUM_ID_RE.test(albumId);
+}
+
+/** Validates an album media object id (`oid`). */
+export function isValidAlbumOid(oid: string): boolean {
+  return ALBUM_OID_RE.test(oid);
+}
+
+/** Returns the local cache path for an album photo or video. */
+export function albumPhotoCachePath(
+  chatMid: string,
+  albumId: string,
+  oid: string,
+  albumsDir = ALBUMS_DIR,
+): string {
+  if (!isChatMid(chatMid)) {
+    throw new Error("不支援的聊天室");
+  }
+  if (!ALBUM_ID_RE.test(albumId)) {
+    throw new Error("無效的相簿識別碼");
+  }
+  if (!ALBUM_OID_RE.test(oid)) {
+    throw new Error("無效的相簿媒體識別碼");
+  }
+  return `${albumsDir}/${chatMid}/${albumId}/${oid}`;
+}
+
+function isAlbumTokenAuthError(err: unknown): boolean {
+  if (err && typeof err === "object") {
+    const info = (err as { info?: unknown }).info;
+    if (info && typeof info === "object") {
+      const status = (info as { status?: unknown }).status;
+      if (status === 401 || status === 403) return true;
+    }
+    const status = (err as { status?: unknown }).status;
+    if (status === 401 || status === 403) return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\bHTTP (?:401|403)\b/i.test(msg);
+}
+
+/**
+ * Executes a Moa call while honoring restriction halts and refreshing an
+ * expired Moa channel token once on HTTP 401/403.
+ */
+export async function withMoaTokenRetry<T>(
+  owner: Client,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (restriction) throw new Error(RESTRICTED_TEXT);
+  try {
+    return await fn();
+  } catch (err) {
+    if (classifyLoginError(err) === "restricted") {
+      haltForRestriction(err);
+      throw err;
+    }
+    if (!isAlbumTokenAuthError(err)) throw err;
+    owner.base.moa.clearAlbumChannelToken();
+    if (restriction) throw new Error(RESTRICTED_TEXT);
+    try {
+      return await fn();
+    } catch (retryErr) {
+      if (classifyLoginError(retryErr) === "restricted") {
+        haltForRestriction(retryErr);
+      }
+      throw retryErr;
+    }
+  }
+}
+
+/** Downloads raw bytes for an album photo (`album/a`) or video (`album/v`). */
+export function downloadAlbumPhotoBytes(
+  owner: Client,
+  options: {
+    chatId: string;
+    albumId: string;
+    oid: string;
+    prefix?: "album/a" | "album/v";
+  },
+): Promise<Uint8Array> {
+  if (!isChatMid(options.chatId)) {
+    return Promise.reject(new Error("不支援的聊天室"));
+  }
+  if (!ALBUM_ID_RE.test(options.albumId)) {
+    return Promise.reject(new Error("無效的相簿識別碼"));
+  }
+  if (!ALBUM_OID_RE.test(options.oid)) {
+    return Promise.reject(new Error("無效的相簿媒體識別碼"));
+  }
+  return withMoaTokenRetry(
+    owner,
+    () => owner.base.moa.downloadPhoto(options),
+  );
+}
+
+/** Lists all albums belonging to `chatMid` via Moa, sorted newest first. */
+export async function listChatAlbums(
+  owner: Client,
+  generation: number,
+  chatMid: string,
+  opts: { refresh?: boolean; now?: () => number } = {},
+): Promise<PluginAlbum[]> {
+  if (!isChatMid(chatMid)) throw new Error("不支援的聊天室");
+  const now = opts.now ?? (() => Date.now());
+  const myMid = String(me.mid ?? "");
+  if (
+    !opts.refresh &&
+    albumListCache &&
+    albumListCache.myMid === myMid &&
+    albumListCache.generation === generation &&
+    now() - albumListCache.fetchedAt < ALBUM_LIST_CACHE_MS
+  ) {
+    return albumListCache.albums.filter((a) => a.chatId === chatMid);
+  }
+
+  let all: PluginAlbum[];
+  if (!opts.refresh && albumListInflight) {
+    all = await albumListInflight;
+  } else {
+    const fetchAll = (async (): Promise<PluginAlbum[]> => {
+      const collected: PluginAlbum[] = [];
+      let cursor = "";
+      const seenCursors = new Set<string>();
+      for (let page = 0; page < ALBUM_LIST_MAX_PAGES; page++) {
+        if (!sessionIsCurrent(owner, generation)) {
+          throw new Error("尚未登入");
+        }
+        const res = await withMoaTokenRetry(
+          owner,
+          () => owner.base.moa.getAlbums({ cursor }),
+        );
+        if (!sessionIsCurrent(owner, generation)) {
+          throw new Error("尚未登入");
+        }
+        const result = res.result;
+        const rows = Array.isArray(result?.albums) ? result.albums : [];
+        for (const item of rows) {
+          const albumId = String(item.albumId ?? "");
+          const rowChatId = String(item.chatId ?? "");
+          if (!ALBUM_ID_RE.test(albumId) || !isChatMid(rowChatId)) continue;
+          const rawCount = Number(item.photoCount ?? 0);
+          collected.push({
+            albumId,
+            chatId: rowChatId,
+            title: String(item.title ?? ""),
+            photoCount: Number.isFinite(rawCount) && rawCount >= 0
+              ? Math.trunc(rawCount)
+              : 0,
+            createTime: Number.isFinite(item.createTime)
+              ? Number(item.createTime)
+              : 0,
+            updateTime: Number.isFinite(item.updateTime)
+              ? Number(item.updateTime)
+              : 0,
+          });
+        }
+        const next = String(result?.nextCursor ?? result?.cursor ?? "");
+        if (!next || seenCursors.has(next)) break;
+        if (result?.hasMore === false) break;
+        seenCursors.add(next);
+        cursor = next;
+      }
+      collected.sort((a, b) =>
+        (b.updateTime || b.createTime) - (a.updateTime || a.createTime)
+      );
+      if (sessionIsCurrent(owner, generation)) {
+        albumListCache = {
+          myMid,
+          generation,
+          fetchedAt: now(),
+          albums: collected,
+        };
+      }
+      return collected;
+    })();
+    albumListInflight = fetchAll;
+    try {
+      all = await fetchAll;
+    } finally {
+      if (albumListInflight === fetchAll) albumListInflight = null;
+    }
+  }
+  return all.filter((a) => a.chatId === chatMid);
+}
+
+/** Lists one page of photos/videos inside `albumId` for `chatMid`. */
+export async function listAlbumPhotos(
+  owner: Client,
+  generation: number,
+  chatMid: string,
+  albumId: string,
+  opts: { cursor?: string; limit?: number; albumsDir?: string } = {},
+): Promise<{
+  albumId: string;
+  photos: PluginAlbumPhoto[];
+  nextCursor: string | null;
+}> {
+  if (!isChatMid(chatMid)) throw new Error("不支援的聊天室");
+  if (!ALBUM_ID_RE.test(albumId)) throw new Error("無效的相簿識別碼");
+  if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
+
+  const requestedLimit = Number(opts.limit);
+  const pageSize = Number.isInteger(requestedLimit) && requestedLimit > 0
+    ? Math.min(100, requestedLimit)
+    : 60;
+  const cursor = typeof opts.cursor === "string" ? opts.cursor : "";
+  const albumsDir = opts.albumsDir ?? ALBUMS_DIR;
+
+  const res = await withMoaTokenRetry(
+    owner,
+    () =>
+      owner.base.moa.getPhotos({
+        chatId: chatMid,
+        albumId,
+        cursor,
+        pageSize,
+      }),
+  );
+  if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
+
+  const rawPhotos = Array.isArray(res.result?.photos) ? res.result.photos : [];
+  const photos: PluginAlbumPhoto[] = [];
+  for (const raw of rawPhotos) {
+    const oid = String(raw.obsResourceId?.oid ?? raw.oid ?? "");
+    if (!ALBUM_OID_RE.test(oid)) continue;
+    const sid: "a" | "v" = raw.obsResourceId?.sid === "v" ||
+        String(raw.resourceType ?? "").toUpperCase() === "VIDEO"
+      ? "v"
+      : "a";
+    const id = String(raw.id ?? raw.photoId ?? oid);
+    const ownerMid = typeof raw.ownerMid === "string"
+      ? raw.ownerMid
+      : typeof raw.createUserMid === "string"
+      ? raw.createUserMid
+      : undefined;
+    const ownerName = ownerMid ? nameCache.get(ownerMid) : undefined;
+    const cachePath = albumPhotoCachePath(chatMid, albumId, oid, albumsDir);
+    let localPath: string | undefined;
+    try {
+      const st = await Deno.stat(cachePath);
+      if (st.isFile && st.size > 0) localPath = cachePath;
+    } catch { /* not cached yet */ }
+    photos.push({
+      id,
+      oid,
+      sid,
+      isVideo: sid === "v",
+      ...(typeof raw.width === "number" && raw.width > 0
+        ? { width: raw.width }
+        : {}),
+      ...(typeof raw.height === "number" && raw.height > 0
+        ? { height: raw.height }
+        : {}),
+      shotTime: Number.isFinite(raw.shotTime) ? Number(raw.shotTime) : 0,
+      ...(ownerMid ? { ownerMid } : {}),
+      ...(ownerName ? { ownerName } : {}),
+      ...(localPath ? { localPath } : {}),
+    });
+  }
+  const next = typeof res.result?.nextCursor === "string" &&
+      res.result.nextCursor
+    ? res.result.nextCursor
+    : null;
+  return { albumId, photos, nextCursor: next };
+}
+
+/** Downloads and atomically caches an album photo/video to local storage. */
+export async function cacheAlbumPhoto(
+  owner: Client,
+  generation: number,
+  chatMid: string,
+  albumId: string,
+  oid: string,
+  sid: "a" | "v" = "a",
+  opts: { albumsDir?: string } = {},
+): Promise<{ path: string }> {
+  const path = albumPhotoCachePath(chatMid, albumId, oid, opts.albumsDir);
+  if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
+
+  try {
+    const st = await Deno.stat(path);
+    if (st.isFile && st.size > 0) return { path };
+  } catch { /* cache miss */ }
+
+  const inflight = pendingAlbumPhotos.get(path);
+  if (inflight) return await inflight;
+
+  const job = albumPhotoLane.run(async () => {
+    if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
+    const bytes = await downloadAlbumPhotoBytes(owner, {
+      chatId: chatMid,
+      albumId,
+      oid,
+      prefix: sid === "v" ? "album/v" : "album/a",
+    });
+    if (!bytes.byteLength) throw new Error("empty album media response");
+    const dir = path.slice(0, path.lastIndexOf("/"));
+    await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${path}.tmp-${crypto.randomUUID()}`;
+    try {
+      await Deno.writeFile(tmp, bytes, { mode: 0o600 });
+      await Deno.chmod(tmp, 0o600).catch(() => {});
+      await Deno.rename(tmp, path);
+    } catch (e) {
+      await Deno.remove(tmp).catch(() => {});
+      throw e;
+    }
+    return { path };
+  }).finally(() => {
+    if (pendingAlbumPhotos.get(path) === job) pendingAlbumPhotos.delete(path);
+  });
+  pendingAlbumPhotos.set(path, job);
+  return await job;
+}

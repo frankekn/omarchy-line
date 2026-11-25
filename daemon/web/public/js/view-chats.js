@@ -384,6 +384,10 @@ export function createChatsView(ctx) {
     closeChatOptions();
     ctx.markCurrentRead(true);
   });
+  $("chat-albums")?.addEventListener("click", () => {
+    closeChatOptions();
+    if (model.active) ctx.openAlbums?.(model.active);
+  });
   $("back").addEventListener("click", () => ctx.backToList());
   for (
     const type of [

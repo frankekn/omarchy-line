@@ -27,7 +27,8 @@ import {
   REPLY_TEXT_MAX,
   replySources,
 } from "./caches.ts";
-import { me } from "./state.ts";
+import { isChatMid, me } from "./state.ts";
+import { downloadAlbumPhotoBytes } from "./albums.ts";
 import { resolveName } from "./names.ts";
 import { avatarNow } from "./avatars.ts";
 import {
@@ -41,7 +42,9 @@ import {
   unsentOf,
 } from "./text.ts";
 import {
+  albumPreviewSource,
   applyQueuedReactions,
+  chatMidOf,
   messageRequestId,
   parseMentionMeta,
   postPreviewSource,
@@ -345,16 +348,37 @@ function collectFlexImages(node: unknown, acc: string[] = []): string[] {
 
 /**
  * A post notification's preview: the 480-wide rendition of its first note
- * picture, straight from OBS with the session's headers. getData has no
- * path for it -- the picture is not the message's own object.
+ * picture from OBS, or an album notification's preview image via MoaService.
  */
 async function postPreviewBlob(
   raw: TalkMsg["raw"],
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const source = postPreviewSource((raw.contentMetadata ?? {}) as Json);
   const c = client;
-  if (!source || !c) throw new Error("post preview unavailable");
+  if (!c) throw new Error("post preview unavailable");
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Aborted", "AbortError");
+  }
+  const meta = (raw.contentMetadata ?? {}) as Json;
+  if (String(meta.serviceType ?? "") === "AB") {
+    const albumSrc = albumPreviewSource(meta);
+    const metaChat = typeof meta.chatId === "string" && isChatMid(meta.chatId)
+      ? meta.chatId
+      : "";
+    const chatId = metaChat || chatMidOf(raw, String(me.mid ?? ""));
+    if (!albumSrc || !chatId) throw new Error("post preview unavailable");
+    const bytes = await downloadAlbumPhotoBytes(c, {
+      chatId,
+      albumId: albumSrc.albumId,
+      oid: albumSrc.oid,
+      prefix: albumSrc.prefix,
+    });
+    return new Blob([bytes.slice()]);
+  }
+  const source = postPreviewSource(meta);
+  if (!source) throw new Error("post preview unavailable");
   return await c.base.obs.downloadObjectForService({
     obsPath: `${source.svc}/${source.sid}`,
     oid: `${source.oid}/w480`,
@@ -633,10 +657,23 @@ function postNotificationEvent(meta: Json): PluginPostEvent | null {
     const album = postField(meta.albumName, 60);
     if (!album) return null;
     const count = Number(meta.mediaCount);
+    let rawAlbumId = "";
+    if (typeof meta.albumId === "string" || typeof meta.albumId === "number") {
+      rawAlbumId = String(meta.albumId).trim();
+    }
+    if (!rawAlbumId && url) {
+      try {
+        rawAlbumId = new URL(url).searchParams.get("albumId") ?? "";
+      } catch { /* ignore */ }
+    }
+    const albumId = /^[A-Za-z0-9_-]{1,64}$/.test(rawAlbumId)
+      ? rawAlbumId
+      : undefined;
     return {
       kind: "album",
       album,
       count: Number.isSafeInteger(count) && count > 0 ? count : 0,
+      ...(albumId ? { albumId } : {}),
       ...link,
     };
   }

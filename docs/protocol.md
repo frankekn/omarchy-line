@@ -295,6 +295,9 @@ Socket commands (one JSON line per request, replies
 | `discardClipboardImage` | `stage` | none (releases the stage when the probe succeeded but phase two can't be queued) |
 | `download` | `chat`, `messageId` | `{ "path": "…" }` (original file, not a thumbnail) |
 | `preview` | `chat`, `messageId` | `{ "path": "…" }` (local thumbnail for on-screen images) |
+| `albumsList` | `chat`, `refresh?` | `{ "albums": [ … ] }` (chat albums from MoaService, cached 30 s) |
+| `albumPhotos` | `chat`, `albumId`, `cursor?`, `limit?` | `{ albumId, photos, nextCursor }` |
+| `albumPhoto` | `chat`, `albumId`, `oid`, `sid?` (`"a"` \| `"v"`) | `{ "path": "…" }` (local cached file under `media/albums/`) |
 | `image` | `url` (a public `https://` image) | `{ "path": "…" }` (local cache file) |
 | `stickers` | `refresh?` | `{ "packages": [ … ] }`, see below |
 | `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `requestId?` | none |
@@ -666,7 +669,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `time` | number | always, ms |
 | `contentType` | string | always; `NONE`/`IMAGE`/`VIDEO`/`STICKER`/`FLEX`… |
 | `chatEvent` | object | optional decoded event: `{kind: "announcement", actor: string}`; `actor` is a display name, or empty when unavailable. Currently decodes `CHATEVENT` / `C_MA` with one valid member argument; `text` contains a Chinese fallback for clients without event localization. |
-| `postEvent` | object | optional decoded `POSTNOTIFICATION`: `{kind: "album", album: string, count: number}` (count 0 when LINE gave none: the album was updated) or `{kind: "note", text: string}` (`text` may be empty). Decoded from `contentMetadata` `serviceType` AB / GB / NT. `text` holds a Chinese fallback line. Optional `url`: a `https://line.me/R/…` link that opens the post in the LINE app (`line://` links are rewritten to that form; anything else is dropped). A note post whose first picture lives in `privnote/post` or `scrap/s` is `previewable`; its `preview` is the 480-wide rendition from OBS. Album pictures are not (OBS answers 403). |
+| `postEvent` | object | optional decoded `POSTNOTIFICATION`: `{kind: "album", album: string, count: number, albumId?: string}` (count 0 when LINE gave none: the album was updated) or `{kind: "note", text: string}` (`text` may be empty). Decoded from `contentMetadata` `serviceType` AB / GB / NT. `text` holds a Chinese fallback line. Optional `url`: a `https://line.me/R/…` link that opens the post in the LINE app (`line://` links are rewritten to that form; anything else is dropped). A note post whose first picture lives in `privnote/post` or `scrap/s` is `previewable`; its `preview` is the 480-wide rendition from OBS. Album notifications with a valid `albumId` and `album/a` preview item are also `previewable` via MoaService. |
 | `decryptFailed` | boolean | always; `true` when E2EE couldn't be decrypted |
 | `hasMedia` | boolean | always; unsent messages are always `false` |
 | `unsent` | boolean | always; `true` on messages the other side unsent, `text` is "已收回訊息" |

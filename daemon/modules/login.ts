@@ -23,6 +23,7 @@ import { type Client, loginWithAuthToken, loginWithQR } from "@evex/linejs";
 import type { Json, TalkMsg } from "./types.ts";
 import QRCode from "qrcode";
 import { SessionStore } from "../sessionstore.ts";
+import { clearAlbumCache } from "./albums.ts";
 import {
   blockStateWrites,
   bumpChatsRevision,
@@ -680,6 +681,7 @@ async function logoutClaimed(
   // A different account owns different packages, and the picker is the one
   // place that would show the previous one's.
   resetStickerCache();
+  clearAlbumCache();
   // The ring is this session's history; replaying it into the next account
   // would hand it messages, reactions and 已讀 that are not its own. `eventSeq`
   // deliberately does not reset -- a seq that went backwards inside one bootId
