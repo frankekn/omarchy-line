@@ -1636,12 +1636,17 @@ def handle(req):
         return search_messages(req)
 
     if cmd == "history":
-        mid = req.get("chat")
+        raw_mid = req.get("chat")
+        mid = "" if raw_mid is None else str(raw_mid)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+            return {"ok": False, "error": "不支援的聊天室"}
+        before = req.get("before")
         with lock:
             if mid not in messages:
+                if not before:
+                    return {"ok": True, "data": []}
                 return {"ok": False, "error": "沒有這個聊天室的游標"}
             msgs = list(messages[mid])
-            before = req.get("before")
             if before:
                 idx = next((i for i, m in enumerate(msgs) if m["id"] == before), 0)
                 msgs = msgs[:idx]            # empty once the top is reached

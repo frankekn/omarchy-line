@@ -4,11 +4,13 @@ import { assert, tapSocket, until } from "./harness.js";
 export async function mentions(h) {
   const context = await h.context({ locale: "zh-TW", colorScheme: "dark" });
   const page = await context.newPage();
-  // A person with no chat row yet: the stub has no such chat, so answer here.
+  // A person with no chat row yet: the stub has no such chat, so intercept sends.
   let newPeer = "";
   const tap = await tapSocket(page, {
     client(frame, { socket }) {
-      if (!newPeer || frame.chat !== newPeer) return true;
+      if (!newPeer || frame.chat !== newPeer || frame.cmd !== "send") {
+        return true;
+      }
       socket.send(JSON.stringify({ id: frame.id, ok: true }));
       return false;
     },
@@ -80,11 +82,23 @@ export async function mentions(h) {
     .waitFor();
   assert.equal(await page.locator("#active-subtitle").textContent(), "聊天室");
   assert.equal(await page.locator("#chat-options").isVisible(), false);
-  // The real daemon refuses history for a chat it has no cursor for.
-  assert.equal(
-    tap.sent.some((m) => m.cmd === "history" && m.chat === newPeer),
-    false,
+  // Clicking a mention with no chat row still queries history; the daemon/stub
+  // answers an empty page (no error toast) when there is no cursor or store.
+  await until(
+    () => tap.sent.some((m) => m.cmd === "history" && m.chat === newPeer),
+    "history requested for mention-opened chat",
   );
+  const historyReq = tap.sent.find((m) =>
+    m.cmd === "history" && m.chat === newPeer
+  );
+  await until(
+    () => tap.received.some((m) => m.id === historyReq.id),
+    "empty history reply for mention-opened chat",
+  );
+  const historyRes = tap.received.find((m) => m.id === historyReq.id);
+  assert.equal(historyRes.ok, true);
+  assert.deepEqual(historyRes.data, []);
+  assert.equal(await page.locator("#toast").isVisible(), false);
   await input.fill("第一則");
   await page.getByRole("button", { name: "送出", exact: true }).click();
   await until(

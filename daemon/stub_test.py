@@ -1399,12 +1399,24 @@ class ContractTest(unittest.TestCase):
             self.assertEqual("訊息不在這個聊天室", wrong["error"])
 
     def test_errors_are_ok_false_with_a_string(self):
-        for req in (dict(cmd="wat"), dict(cmd="history", chat="nope"),
+        for req in (dict(cmd="wat"), dict(cmd="history", chat="../nope"),
+                    dict(cmd="history", chat="nope", before="m0"),
                     dict(cmd="download", chat="x", messageId="nope")):
             res = self.s.call(**req)
             self.assertEqual(False, res["ok"], req)
             self.assertIsInstance(res["error"], str)
             self.assertNotIn("data", res)
+
+    def test_history_for_unknown_chat_answers_empty_page(self):
+        res = self.s.call(cmd="history", chat="ustub-nobody")
+        self.assertEqual({"ok": True, "data": []},
+                         {"ok": res.get("ok"), "data": res.get("data")})
+        paged = self.s.call(cmd="history", chat="ustub-nobody", before="m1")
+        self.assertEqual(False, paged["ok"])
+        self.assertEqual("沒有這個聊天室的游標", paged["error"])
+        bad = self.s.call(cmd="history", chat="../bad")
+        self.assertEqual(False, bad["ok"])
+        self.assertEqual("不支援的聊天室", bad["error"])
 
     def test_sync_answers_the_chat_count_and_the_link(self):
         before = int(time.time() * 1000)

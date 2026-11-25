@@ -7378,3 +7378,81 @@ Deno.test("composer controller retries failed shared-draft draftSet and draftCle
   await new Promise((r) => setTimeout(r, 10));
   assertEquals(attempts.at(-1), { cmd: "draftClear", ok: true });
 });
+
+Deno.test("loadHistory queries daemon for mention-opened newChat with no chat row, rendering stored rows or empty page", async () => {
+  const model = createModel();
+  model.account = "u-me";
+  model.chats = [];
+  const commands: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const errors: unknown[] = [];
+  const noop = () => {};
+  const replies: Record<string, Array<Record<string, unknown>>> = {
+    "u-new": [],
+    "u-stored": [{ id: "50", from: "u-stored", text: "hi", time: 1000 }],
+  };
+
+  const chat = createChatController({
+    model,
+    t: (k: string) => k,
+    command: (cmd: string, args: Record<string, unknown> = {}) => {
+      commands.push({ cmd, args });
+      if (cmd === "history") {
+        return Promise.resolve(replies[String(args.chat ?? "")] ?? []);
+      }
+      return Promise.resolve({});
+    },
+    renderMessages: noop,
+    renderActiveHeader: noop,
+    renderChats: noop,
+    showChat: noop,
+    hideChat: noop,
+    resetComposerUi: noop,
+    closeStickerPicker: noop,
+    setMentionOpen: noop,
+    updateMentionPicker: noop,
+    reportFocus: noop,
+    displayError: (e: unknown) => errors.push(e),
+    updatePreviewRow: noop,
+    visiblePreviewIds: () => new Set(),
+    deferPreview: noop,
+    isViewingChat: () => false,
+    reconcilePending: () => [],
+    applyEvent: noop,
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    saveComposer: noop,
+    restoreComposer: noop,
+    focusComposer: noop,
+    autoReadEnabled: () => false,
+  });
+
+  const newChatModel = model as {
+    newChat: { mid: string; name: string } | null;
+  };
+  newChatModel.newChat = { mid: "u-new", name: "New Peer" };
+  chat.openChat("u-new");
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assertEquals(
+    commands.filter((c) => c.cmd === "history" && c.args.chat === "u-new")
+      .length,
+    1,
+  );
+  assertEquals(errors, []);
+  assertEquals(model.messages, []);
+  assertEquals(model.noOlder, true);
+
+  newChatModel.newChat = { mid: "u-stored", name: "Stored Peer" };
+  chat.openChat("u-stored");
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assertEquals(
+    commands.filter((c) => c.cmd === "history" && c.args.chat === "u-stored")
+      .length,
+    1,
+  );
+  assertEquals(errors, []);
+  assertEquals(
+    (model.messages as Array<{ id?: string }>).map((m) => m.id),
+    ["50"],
+  );
+  assertEquals(model.noOlder, false);
+});

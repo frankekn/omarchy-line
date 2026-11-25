@@ -268,3 +268,99 @@ Deno.test("a slower open's republish neither repeats nor rolls back a newer page
   assertEquals(m.events[0].messages[1].text, "edited");
   assertEquals(m.errors, []);
 });
+
+Deno.test("history answers empty page without LINE RPCs when chat has no cursor and no stored rows", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-history-empty-" });
+  const daemonDir = new URL(".", import.meta.url).pathname;
+  const peerEmpty = "u" + "0".repeat(31) + "7";
+  const peerStored = "u" + "0".repeat(31) + "8";
+  const script = `
+    import type { Client } from "@evex/linejs";
+    import { eventLog, messageIndex, messageStore, STATE_DIR } from "./modules/env.ts";
+    import { setClient } from "./modules/session.ts";
+    import { setMe } from "./modules/state.ts";
+    import { handle } from "./modules/socket.ts";
+
+    await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+    setMe({ mid: "${ME}", displayName: "Me" });
+    let readRangeCalls = 0;
+    let fetchCalls = 0;
+    const fakeClient = {
+      base: {
+        talk: {
+          getMessageReadRange: async () => {
+            readRangeCalls++;
+            return [];
+          },
+          getPreviousMessagesV2WithRequest: async () => {
+            fetchCalls++;
+            return [];
+          },
+          getContactsV2: async () => [],
+        },
+      },
+    } as unknown as Client;
+    setClient(fakeClient);
+
+    const emptyRes = await handle({ cmd: "history", chat: "${peerEmpty}" });
+    const afterEmptyRange = readRangeCalls;
+    const afterEmptyFetch = fetchCalls;
+
+    const beforeRes = await handle({ cmd: "history", chat: "${peerEmpty}", before: "100" });
+    const afterBeforeRange = readRangeCalls;
+    const afterBeforeFetch = fetchCalls;
+
+    messageStore.append("${ME}", "${peerStored}", [{
+      id: "101",
+      from: "${ME}",
+      to: "${peerStored}",
+      createdTime: 1700000000000,
+      contentType: "NONE",
+      text: "saved",
+    }]);
+    await messageStore.flush();
+    const storedRes = await handle({ cmd: "history", chat: "${peerStored}" });
+    const badRes = await handle({ cmd: "history", chat: "../bad" });
+
+    setClient(null);
+    eventLog.close();
+    messageIndex.close();
+    console.log(JSON.stringify({
+      emptyRes,
+      afterEmptyRange,
+      afterEmptyFetch,
+      beforeRes,
+      afterBeforeRange,
+      afterBeforeFetch,
+      storedOk: storedRes.ok,
+      storedIds: Array.isArray(storedRes.data) ? storedRes.data.map((m) => (m as { id?: string }).id) : [],
+      badRes,
+    }));
+  `;
+  try {
+    const out = await new Deno.Command(Deno.execPath(), {
+      cwd: daemonDir,
+      args: ["eval", "--config=deno.json", script],
+      env: { ...Deno.env.toObject(), XDG_STATE_HOME: dir },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const stderr = new TextDecoder().decode(out.stderr);
+    const stdout = new TextDecoder().decode(out.stdout).trim();
+    assertEquals(out.success, true, stderr);
+    const lastLine = stdout.split("\n").pop() ?? "";
+    assertEquals(JSON.parse(lastLine), {
+      emptyRes: { ok: true, data: [] },
+      afterEmptyRange: 0,
+      afterEmptyFetch: 0,
+      beforeRes: { ok: false, error: "沒有這個聊天室的游標" },
+      afterBeforeRange: 0,
+      afterBeforeFetch: 0,
+      storedOk: true,
+      storedIds: ["101"],
+      badRes: { ok: false, error: "不支援的聊天室" },
+    });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

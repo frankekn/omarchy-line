@@ -750,9 +750,11 @@ async function handle(
     // and the background revalidation waits for the range instead, pushing a
     // `history` event when 已讀 moved. Every other path awaits it before it
     // converts, overlapped with its own fetch.
-    const readRangeLoad = !before || !readRanges.has(chatMid)
-      ? loadReadRange(chatMid, owner, generation)
-      : null;
+    let readRangeLoad: Promise<void> | null = null;
+    const startReadRange = (): Promise<void> | null =>
+      !before || !readRanges.has(chatMid)
+        ? loadReadRange(chatMid, owner, generation)
+        : null;
 
     let out: PluginMessage[] | null = null;
     let pageRaws: unknown[] | null = null;
@@ -769,6 +771,7 @@ async function handle(
       );
       if (stored && stored.length) {
         pageRaws = stored;
+        readRangeLoad = startReadRange();
         await readRangeLoad;
         out = await convertHistoryPage(stored, chatMid, owner, generation);
       }
@@ -776,6 +779,7 @@ async function handle(
       const tail = await messageStore.tail(myMid, chatMid, count);
       if (tail && tail.length) {
         pageRaws = tail;
+        readRangeLoad = startReadRange();
         out = await convertHistoryPage(tail, chatMid, owner, generation);
         void revalidateHistory(
           chatMid,
@@ -792,37 +796,45 @@ async function handle(
     if (out === null) {
       const end = before ? cursors.get(before) : cursors.get(`box:${chatMid}`);
       if (!end || end.chat !== chatMid) {
-        return { ok: false, error: "沒有這個聊天室的游標" };
-      }
-      const [raws] = await Promise.all([
-        owner.base.talk.getPreviousMessagesV2WithRequest({
-          request: {
-            messageBoxId: chatMid,
-            endMessageId: {
-              messageId: end.messageId,
-              deliveredTime: end.deliveredTime,
+        // A chat opened before any cursor or stored rows exist (e.g. from a
+        // @mention) has no head history yet; page-back still requires a cursor.
+        if (!before) {
+          out = [];
+        } else {
+          return { ok: false, error: "沒有這個聊天室的游標" };
+        }
+      } else {
+        readRangeLoad = startReadRange();
+        const [raws] = await Promise.all([
+          owner.base.talk.getPreviousMessagesV2WithRequest({
+            request: {
+              messageBoxId: chatMid,
+              endMessageId: {
+                messageId: end.messageId,
+                deliveredTime: end.deliveredTime,
+              },
+              messagesCount: count,
             },
-            messagesCount: count,
-          },
-        }),
-        readRangeLoad,
-      ]);
-      if (!sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
+          }),
+          readRangeLoad,
+        ]);
+        if (!sessionIsCurrent(owner, generation)) {
+          return { ok: false, error: "尚未登入" };
+        }
+        // LINE returns newest-first; the store and the panel both want
+        // oldest-first.
+        raws.reverse();
+        // The store's own records, so what is decrypted here is what the next
+        // open from the store finds already done.
+        let records: unknown[] = raws;
+        if (raws.length) {
+          rememberPaginationCursor(chatMid, String(raws[0].id ?? ""));
+          records = messageStore.append(myMid, chatMid, raws);
+        }
+        pageRaws = raws;
+        out = await convertHistoryPage(records, chatMid, owner, generation);
+        if (out === null) return { ok: false, error: "尚未登入" };
       }
-      // LINE returns newest-first; the store and the panel both want
-      // oldest-first.
-      raws.reverse();
-      // The store's own records, so what is decrypted here is what the next
-      // open from the store finds already done.
-      let records: unknown[] = raws;
-      if (raws.length) {
-        rememberPaginationCursor(chatMid, String(raws[0].id ?? ""));
-        records = messageStore.append(myMid, chatMid, raws);
-      }
-      pageRaws = raws;
-      out = await convertHistoryPage(records, chatMid, owner, generation);
-      if (out === null) return { ok: false, error: "尚未登入" };
     }
 
     // Behind the answer, like the thumbnails: the page is what the reader is
