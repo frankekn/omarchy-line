@@ -26,6 +26,7 @@ import {
 } from "../panelserver.ts";
 import type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
 import { handleDraftCommand } from "./draftcommands.ts";
+import { type EventPushFilter, handleEventCommand } from "./eventcommands.ts";
 import {
   handleProfileCommand,
   type ProfileCommandManager,
@@ -416,65 +417,9 @@ export function setProfileManager(manager: ProfileCommandManager | null): void {
   profileManager = manager;
 }
 
-interface PushFilter {
-  chat?: string;
-  kinds?: ReadonlySet<string>;
-  includeChats: boolean;
-}
-
 interface PushEntry {
   send: (line: string) => void;
-  filter: PushFilter | null;
-}
-
-interface EventQuery {
-  sinceSeq: number;
-  limit: number;
-  chat?: string;
-  kinds?: string[];
-  includeChats: boolean;
-}
-
-function parseEventQuery(req: Json): EventQuery | { error: string } {
-  const rawSince = req.sinceSeq ?? 0;
-  const sinceSeq = typeof rawSince === "number"
-    ? rawSince
-    : typeof rawSince === "string" && /^\d{1,15}$/.test(rawSince)
-    ? Number(rawSince)
-    : NaN;
-  if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) {
-    return { error: "sinceSeq 不對" };
-  }
-  const rawLimit = req.limit ?? 200;
-  const limitNum = typeof rawLimit === "number" && Number.isFinite(rawLimit)
-    ? Math.trunc(rawLimit)
-    : 200;
-  const limit = Math.max(1, Math.min(1_000, limitNum));
-  let chat: string | undefined;
-  if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
-    const mid = String(req.chat);
-    if (!isChatMid(mid)) return { error: "不支援的聊天室" };
-    chat = mid;
-  }
-  let kinds: string[] | undefined;
-  if (req.kinds !== undefined && req.kinds !== null) {
-    if (!Array.isArray(req.kinds)) return { error: "kinds 不對" };
-    const list: string[] = [];
-    for (const item of req.kinds) {
-      if (typeof item !== "string" || !/^[a-z]{1,32}$/.test(item)) {
-        return { error: "kinds 不對" };
-      }
-      list.push(item);
-    }
-    if (list.length) kinds = list;
-  }
-  return {
-    sinceSeq,
-    limit,
-    chat,
-    kinds,
-    includeChats: req.includeChats === true,
-  };
+  filter: EventPushFilter | null;
 }
 
 const approvingDrafts = new Set<string>();
@@ -497,7 +442,7 @@ async function removeCachedMessageMedia(messageId: string): Promise<void> {
 async function handle(
   req: Json,
   signal?: AbortSignal,
-  setFilter?: (filter: PushFilter | null) => void,
+  setFilter?: (filter: EventPushFilter | null) => void,
 ): Promise<Json> {
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const cmd = String(req.cmd ?? "");
@@ -592,28 +537,13 @@ async function handle(
   const owner = client;
   const generation = sessionGeneration;
 
-  if (cmd === "events" || cmd === "subscribe") {
-    const q = parseEventQuery(req);
-    if ("error" in q) return { ok: false, error: q.error };
-    let page: ReturnType<typeof eventLog.since>;
-    try {
-      page = eventLog.since(q.sinceSeq, {
-        limit: q.limit,
-        chat: q.chat,
-        kinds: q.kinds,
-      });
-    } catch (e) {
-      return { ok: false, error: errorLine(e) };
-    }
-    if (cmd === "subscribe" && setFilter) {
-      setFilter({
-        chat: q.chat,
-        kinds: q.kinds ? new Set(q.kinds) : undefined,
-        includeChats: q.includeChats,
-      });
-    }
-    return { ok: true, data: { ...page, bootId: BOOT_ID } };
-  }
+  const eventReply = handleEventCommand(req, {
+    eventLog,
+    bootId: BOOT_ID,
+    isChatMid,
+    setFilter,
+  });
+  if (eventReply) return await eventReply;
 
   const draftReply = handleDraftCommand(
     req,

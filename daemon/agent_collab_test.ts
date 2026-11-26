@@ -520,8 +520,13 @@ Deno.test("socket.ts gates events and draft dispatch behind logged-in client che
     'if (!client) return { ok: false, error: "尚未登入" };',
   );
   assert(authGateAt > 0);
-  const eventsAt = src.indexOf('if (cmd === "events" || cmd === "subscribe")');
-  assert(eventsAt > authGateAt, "events must come after !client gate");
+  const eventDispatchAt = src.indexOf(
+    "const eventReply = handleEventCommand(",
+  );
+  assert(
+    eventDispatchAt > authGateAt,
+    "event commands must come after !client gate",
+  );
   const draftDispatchAt = src.indexOf(
     "const draftReply = handleDraftCommand(",
   );
