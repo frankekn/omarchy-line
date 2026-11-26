@@ -31,6 +31,7 @@ import {
   handleProfileCommand,
   type ProfileCommandManager,
 } from "./profilecommands.ts";
+import { handleQueryCommand } from "./querycommands.ts";
 import {
   classifyLoginError,
   downloadErrorText,
@@ -161,92 +162,6 @@ import {
   stickerPackages,
 } from "./stickers.ts";
 import { loginOperation, logout, startLogin, syncNow } from "./login.ts";
-import { searchArgs, searchMessages } from "./search.ts";
-
-// enil:search-begin
-/**
- * One store scan at a time: a second search waits for the first instead of
- * doubling the disk and CPU work. Each scan has its own 2 s budget, so the
- * wait is bounded too.
- */
-let searchQueue: Promise<unknown> = Promise.resolve();
-
-async function runSearch(req: Json): Promise<Json> {
-  const args = searchArgs(req);
-  if ("error" in args) return { ok: false, error: args.error };
-  const myMid = String(me.mid ?? "");
-  const run = searchQueue.then(async () => {
-    // Appends coalesce for 150 ms; a message that just arrived is findable.
-    await messageStore.flush();
-    try {
-      await messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`);
-      return messageIndex.search(myMid, args, isHidden);
-    } catch (e) {
-      console.error("[index] search fallback:", errorLine(e));
-      return await searchMessages({
-        root: `${STATE_DIR}/messages`,
-        myMid,
-        order: chats.map((c) => c.mid),
-        isHidden,
-      }, args);
-    }
-  });
-  searchQueue = run.catch(() => {});
-  const result = await run;
-  return {
-    ok: true,
-    data: {
-      results: result.hits.map((hit) => {
-        const name = nameCache.get(hit.from);
-        return name ? { ...hit, fromName: name } : hit;
-      }),
-      partial: result.partial,
-      more: result.more,
-      scanned: result.scanned,
-    },
-  };
-}
-// enil:search-end
-
-async function runRecalled(req: Json): Promise<Json> {
-  let chat: string | undefined;
-  if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
-    const mid = String(req.chat);
-    if (!isChatMid(mid)) return { ok: false, error: "不支援的聊天室" };
-    chat = mid;
-  }
-  let messageId: string | undefined;
-  if (
-    req.messageId !== undefined && req.messageId !== null &&
-    req.messageId !== ""
-  ) {
-    const id = String(req.messageId);
-    if (!/^\d{1,30}$/.test(id)) return { ok: false, error: "訊息 id 不對" };
-    messageId = id;
-  }
-  const rawLimit = req.limit ?? 30;
-  const limitNum = typeof rawLimit === "number" && Number.isFinite(rawLimit)
-    ? Math.trunc(rawLimit)
-    : 30;
-  const limit = Math.max(1, Math.min(100, limitNum));
-  const myMid = String(me.mid ?? "");
-  const run = searchQueue.then(async () => {
-    await messageStore.flush();
-    await messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`);
-    return messageIndex.listRecalled(myMid, { chat, messageId, limit });
-  });
-  searchQueue = run.catch(() => {});
-  const rows = await run;
-  return {
-    ok: true,
-    data: {
-      results: rows.map((row) => {
-        const name = nameCache.get(row.from);
-        return name ? { ...row, fromName: name } : row;
-      }),
-    },
-  };
-}
 // enil:histcount-begin
 /** What `count` means when the caller did not say. */
 const HISTORY_COUNT = 30;
@@ -570,8 +485,17 @@ async function handle(
   }
 
   // Local only: it reads the message store and never asks LINE.
-  if (cmd === "search") return await runSearch(req);
-  if (cmd === "recalled") return await runRecalled(req);
+  const queryReply = handleQueryCommand(req, {
+    messageStore,
+    messageIndex,
+    messagesRoot: `${STATE_DIR}/messages`,
+    myMid: () => String(me.mid ?? ""),
+    chatOrder: () => chats.map((c) => c.mid),
+    isChatMid,
+    isHidden,
+    nameOf: (mid) => nameCache.get(mid),
+  });
+  if (queryReply) return await queryReply;
 
   if (cmd === "history") {
     const chatMid = String(req.chat ?? "");
