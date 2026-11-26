@@ -1,66 +1,23 @@
 import { TextLineStream } from "@std/streams/text-line-stream";
+import {
+  BRIDGE_BACKGROUND_COMMANDS,
+  BRIDGE_COMMAND_BUSY_TEXT,
+  BRIDGE_MEDIA_BUSY_TEXT,
+  BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_MESSAGE_COMMANDS,
+  BRIDGE_MUTATION_COMMANDS,
+  BRIDGE_ORDINARY_QUEUE_MAX,
+  BRIDGE_SESSION_INDEPENDENT_COMMANDS,
+  bridgeMustAdmitRequest,
+} from "./bridge-contract.ts";
 
 export type JsonReply = Record<string, unknown>;
 
-export const PANEL_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
-  "image",
-  "preview",
-  "download",
-  "albumPhoto",
-]);
-export const PANEL_SESSION_INDEPENDENT_COMMANDS: ReadonlySet<string> = new Set([
-  "ping",
-  "login",
-  "sync",
-  "hide",
-  "unhide",
-  "pin",
-  "unpin",
-  "mute",
-  "unmute",
-  "discardClipboardImage",
-  "events",
-  "subscribe",
-  "draftsList",
-  "draftSet",
-  "draftClear",
-  "draftSuggest",
-  "draftDismiss",
-  "profilesList",
-  "profilesAdd",
-  "profilesRemove",
-  "profilesStart",
-  "profilesStop",
-]);
-export const PANEL_MESSAGE_COMMANDS: ReadonlySet<string> = new Set([
-  "send",
-  "reply",
-  "draftApprove",
-  "sendSticker",
-  "sendFile",
-  "sendClipboardImage",
-]);
-export const PANEL_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
-  "login",
-  "logout",
-  "hide",
-  "unhide",
-  "pin",
-  "unpin",
-  "mute",
-  "unmute",
-  "draftSet",
-  "draftClear",
-  "draftSuggest",
-  "draftDismiss",
-  "discardClipboardImage",
-  "react",
-  "unsend",
-  "deleteChat",
-  "deleteMessage",
-  "probeClipboardImage",
-  "markRead",
-]);
+export const PANEL_BACKGROUND_COMMANDS = BRIDGE_BACKGROUND_COMMANDS;
+export const PANEL_SESSION_INDEPENDENT_COMMANDS =
+  BRIDGE_SESSION_INDEPENDENT_COMMANDS;
+export const PANEL_MESSAGE_COMMANDS = BRIDGE_MESSAGE_COMMANDS;
+export const PANEL_MUTATION_COMMANDS = BRIDGE_MUTATION_COMMANDS;
 
 /**
  * Whether an ordinary request carries a side effect, so an overflowing queue
@@ -70,14 +27,12 @@ export const PANEL_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
  * dispatch_test.ts so the suite drives the predicate the daemon runs.
  */
 export function panelMustAdmitRequest(req: JsonReply): boolean {
-  const cmd = String(req.cmd ?? "");
-  return PANEL_MUTATION_COMMANDS.has(cmd) ||
-    (cmd === "history" && req.markRead === true);
+  return bridgeMustAdmitRequest(req);
 }
-export const PANEL_ORDINARY_QUEUE_MAX = 64;
-export const PANEL_MEDIA_QUEUE_MAX = 16;
-export const PANEL_MEDIA_BUSY_TEXT = "媒體請求過多，請稍後再試";
-export const PANEL_COMMAND_BUSY_TEXT = "請求過多，請稍後再試";
+export const PANEL_ORDINARY_QUEUE_MAX = BRIDGE_ORDINARY_QUEUE_MAX;
+export const PANEL_MEDIA_QUEUE_MAX = BRIDGE_MEDIA_QUEUE_MAX;
+export const PANEL_MEDIA_BUSY_TEXT = BRIDGE_MEDIA_BUSY_TEXT;
+export const PANEL_COMMAND_BUSY_TEXT = BRIDGE_COMMAND_BUSY_TEXT;
 export const PANEL_WRITE_TIMEOUT_MS = 5_000;
 export const PANEL_OVERLOAD_WAIT_TIMEOUT_MS = 5_000;
 /**

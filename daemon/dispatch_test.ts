@@ -13,7 +13,24 @@ import {
   panelMustAdmitRequest,
   servePanelConnection,
 } from "./panelserver.ts";
+import {
+  BRIDGE_BACKGROUND_COMMANDS,
+  BRIDGE_MEDIA_BUSY_TEXT,
+  BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_ORDINARY_QUEUE_MAX,
+} from "./bridge-contract.ts";
 import { LatencyTracker, WorkLane } from "./runtime.ts";
+
+Deno.test("panel and embedded bridge share admission policy", () => {
+  assertEquals(
+    [...PANEL_BACKGROUND_COMMANDS],
+    [...BRIDGE_BACKGROUND_COMMANDS],
+  );
+  assertEquals(PANEL_MEDIA_QUEUE_MAX, BRIDGE_MEDIA_QUEUE_MAX);
+  assertEquals(PANEL_ORDINARY_QUEUE_MAX, BRIDGE_ORDINARY_QUEUE_MAX);
+  assertEquals(PANEL_MEDIA_BUSY_TEXT, BRIDGE_MEDIA_BUSY_TEXT);
+  assert(PANEL_BACKGROUND_COMMANDS.has("albumPhoto"));
+});
 
 Deno.test("logout retires media slots before awaiting cleanup", async () => {
   const source = await Deno.readTextFile(

@@ -15,6 +15,10 @@ import {
 } from "./files.ts";
 import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
+import {
+  BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_ORDINARY_QUEUE_MAX,
+} from "../bridge-contract.ts";
 
 const KEY = "test-key-0123456789abcdef";
 const TEST_PORT = Number(Deno.env.get("ENIL_WEB_TEST_PORT") ?? "0");
@@ -1440,7 +1444,9 @@ Deno.test("the bridge bounds frames and the queue behind a slow daemon", async (
       const slow = await open();
       const slowClosed = new Promise<CloseEvent>((r) => slow.onclose = r);
       const frame = JSON.stringify({ cmd: "history" });
-      for (let i = 0; i < 129; i++) slow.send(frame);
+      const acceptedFrames = BRIDGE_ORDINARY_QUEUE_MAX +
+        BRIDGE_MEDIA_QUEUE_MAX;
+      for (let i = 0; i < acceptedFrames + 1; i++) slow.send(frame);
       assertEquals((await slowClosed).code, 4004);
     } finally {
       release();

@@ -1,11 +1,12 @@
 /**
- * The type-only contract between the daemon's command bus and the Web
- * adapter.
+ * The dependency-free transport contract between the daemon's command bus
+ * and the Web adapter.
  *
- * This file deliberately has no imports.  The Web server can run against a
+ * This file deliberately has no imports. The Web server can run against a
  * stub or a Unix socket without importing daemon modules, while the daemon
  * socket implementation can satisfy the in-process bus without depending on
- * Web adapter implementation.
+ * Web adapter implementation. Runtime policy lives here too so the two
+ * transports cannot drift on admission semantics.
  */
 
 /** Where a Web page's event cursor stands. */
@@ -20,9 +21,89 @@ export interface LocalBridgeBus {
   dispatch(
     req: Record<string, unknown>,
     signal?: AbortSignal,
+    requestValid?: () => boolean,
   ): Promise<Record<string, unknown>>;
+  captureValidity?(): () => boolean;
   subscribe(send: (line: string) => void): () => void;
   eventsFrame(cursor: EventsCursor | null): string | null;
   streamId?(): string;
   onConnect?(): () => void;
+}
+
+export const BRIDGE_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
+  "image",
+  "preview",
+  "download",
+  "albumPhoto",
+]);
+
+export const BRIDGE_SESSION_INDEPENDENT_COMMANDS: ReadonlySet<string> = new Set(
+  [
+    "ping",
+    "login",
+    "sync",
+    "hide",
+    "unhide",
+    "pin",
+    "unpin",
+    "mute",
+    "unmute",
+    "discardClipboardImage",
+    "events",
+    "subscribe",
+    "draftsList",
+    "draftSet",
+    "draftClear",
+    "draftSuggest",
+    "draftDismiss",
+    "profilesList",
+    "profilesAdd",
+    "profilesRemove",
+    "profilesStart",
+    "profilesStop",
+  ],
+);
+
+export const BRIDGE_MESSAGE_COMMANDS: ReadonlySet<string> = new Set([
+  "send",
+  "reply",
+  "draftApprove",
+  "sendSticker",
+  "sendFile",
+  "sendClipboardImage",
+]);
+
+export const BRIDGE_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
+  "login",
+  "logout",
+  "hide",
+  "unhide",
+  "pin",
+  "unpin",
+  "mute",
+  "unmute",
+  "draftSet",
+  "draftClear",
+  "draftSuggest",
+  "draftDismiss",
+  "discardClipboardImage",
+  "react",
+  "unsend",
+  "deleteChat",
+  "deleteMessage",
+  "probeClipboardImage",
+  "markRead",
+]);
+
+export const BRIDGE_ORDINARY_QUEUE_MAX = 64;
+export const BRIDGE_MEDIA_QUEUE_MAX = 16;
+export const BRIDGE_MEDIA_BUSY_TEXT = "媒體請求過多，請稍後再試";
+export const BRIDGE_COMMAND_BUSY_TEXT = "請求過多，請稍後再試";
+
+export function bridgeMustAdmitRequest(
+  req: Record<string, unknown>,
+): boolean {
+  const cmd = String(req.cmd ?? "");
+  return BRIDGE_MUTATION_COMMANDS.has(cmd) ||
+    (cmd === "history" && req.markRead === true);
 }

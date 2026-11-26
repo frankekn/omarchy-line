@@ -23,8 +23,9 @@ network loss. The exact file formats and socket commands are in
   shared infrastructure and adapters; and `daemon/web/` is a self-contained
   Web adapter. The dependency rule is stated as `importer → dependency`, not
   as an up/down directory rule. `daemon/bridge-contract.ts` contains the
-  dependency-free type contract between the daemon's in-process bus and the Web
-  adapter. LINE's refresh token rotates on every login, so only one process may
+  dependency-free bridge contract between the daemon's in-process bus and the
+  Web adapter, including shared command admission policy. LINE's refresh token
+  rotates on every login, so only one process may
   hold the session at a time. The daemon takes an advisory lock on
   `~/.local/state/enil/lock` through Deno's `FsFile.tryLock` at startup, and a
   second daemon on the same state directory exits instead of sharing the
@@ -61,8 +62,8 @@ The web page ([web.md](web.md)) is one more client of the daemon, not a third
 session owner. When `ENIL_WEB_ADDR` is set, the daemon also serves
 `daemon/web/`. The default profile uses the in-process bridge bus; standalone
 servers and named child profiles use the profile's Unix socket. Both paths
-share the command and reply contract, but their queue and event catch-up
-paths are intentionally separate: the in-process bus can read the durable
+share the command, reply, session-capture, and queue-admission contract. Their
+event catch-up paths remain separate: the in-process bus can read the durable
 SQLite event log, while the socket bridge reads `events.json`. After an
 atomic `state.json` write, the embedded daemon immediately notifies a shared
 feed; standalone servers use a 500 ms poll for external file changes.

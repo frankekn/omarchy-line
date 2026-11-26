@@ -19,8 +19,9 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
   根目錄的 leaf 模組提供共用基礎設施與 adapter，而 `daemon/web/` 是自成一體的
   Web adapter。依賴方向一律寫成「importer → dependency」，不使用目錄上下來描述。
   `daemon/bridge-contract.ts` 放 daemon in-process bus 與 Web adapter 之間、沒有依賴的
-  型別契約。LINE 的 refresh token 每次登入都會換，所以同一時間只能有一個 process
-  持有 session。daemon 啟動時會對 `~/.local/state/enil/lock` 透過 Deno 的
+  bridge 契約，也放共用的指令 admission policy。LINE 的 refresh token 每次登入都會換，
+  所以同一時間只能有一個 process 持有 session。daemon 啟動時會對
+  `~/.local/state/enil/lock` 透過 Deno 的
   `FsFile.tryLock` 取得 advisory lock，同一個 state 目錄上的第二個 daemon 會直接
   結束，不會共用 session。這不需要 `flock` 指令。
 
@@ -51,9 +52,9 @@ daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）保存四項 s
 網頁版（[web.zh-TW.md](web.zh-TW.md)）是 daemon 的另一個 client，不是第三個
 session 擁有者。有設 `ENIL_WEB_ADDR` 時，daemon 會同時提供 `daemon/web/`。
 default profile 使用 in-process bridge bus；獨立 server 和 named child profile 則使用
-各自 profile 的 unix socket。兩條路共用指令和回應契約，但 queue 與事件回補路徑
-刻意分開：in-process bus 可以讀持久的 SQLite event log，socket bridge 讀
-`events.json`。daemon 原子寫入 `state.json` 後，內嵌模式會立刻通知共用的 feed；
+各自 profile 的 unix socket。兩條路共用指令、回應、session 擷取時機與 queue admission
+契約；事件回補路徑則分開：in-process bus 可以讀持久的 SQLite event log，socket bridge
+讀 `events.json`。daemon 原子寫入 `state.json` 後，內嵌模式會立刻通知共用的 feed；
 獨立 server 則每 500 毫秒輪詢外部檔案變動。中間的快照可能略過。協商 state-delta
 子協定的網頁，對大型聊天清單會在 patch 較小時使用帶版本的聊天列差異；舊版網頁
 仍收到完整快照。每條連線先收到完整快照，patch 沒有對應基礎時重新連線。bridge

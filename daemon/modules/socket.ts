@@ -18,7 +18,7 @@ import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
 import { idCompare } from "./deletes.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
-  PANEL_COMMAND_BUSY_TEXT,
+  PANEL_MEDIA_BUSY_TEXT,
   PANEL_MESSAGE_COMMANDS,
   PANEL_SESSION_INDEPENDENT_COMMANDS,
   panelMustAdmitRequest,
@@ -2181,13 +2181,16 @@ async function servePanel(
 }
 
 export function createLocalBridgeBus(): LocalBridgeBus {
+  const captureValidity = (): () => boolean => {
+    const acceptedClient = client;
+    const acceptedGeneration = sessionGeneration;
+    return () =>
+      acceptedClient === client && acceptedGeneration === sessionGeneration;
+  };
   return {
-    async dispatch(req, signal) {
+    async dispatch(req, signal, requestValid) {
       const cmd = String(req.cmd ?? "");
-      const acceptedClient = client;
-      const acceptedGeneration = sessionGeneration;
-      const valid = () =>
-        acceptedClient === client && acceptedGeneration === sessionGeneration;
+      const valid = requestValid ?? captureValidity();
       const isBg = PANEL_BACKGROUND_COMMANDS.has(cmd);
       const run = async (runSignal?: AbortSignal): Promise<Json> => {
         if (
@@ -2229,12 +2232,13 @@ export function createLocalBridgeBus(): LocalBridgeBus {
           cmd === "image",
         );
         if (queued === null) {
-          return { id: req.id, ok: false, error: PANEL_COMMAND_BUSY_TEXT };
+          return { id: req.id, ok: false, error: PANEL_MEDIA_BUSY_TEXT };
         }
         return await queued;
       }
       return await run(undefined);
     },
+    captureValidity,
     subscribe(send) {
       const entry: PushEntry = { send, filter: null };
       panelPushers.add(entry);
