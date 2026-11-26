@@ -18,7 +18,8 @@
  * and a second sendFile of the same upload.
  *
  * Dependency direction: imports ./files.ts for the upload check and the
- * neutral type-only bridge contract.  It does not import daemon modules.
+ * import-free neutral bridge contract (shared types and admission policy).
+ * It does not import daemon modules.
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import type { Uploads } from "./files.ts";

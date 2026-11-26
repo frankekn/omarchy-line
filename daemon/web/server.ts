@@ -31,9 +31,10 @@
  * running daemon or stub.py: `deno run -A web/server.ts`.
  *
  * Dependency direction: imports ./auth.ts, ./bridge.ts, ./files.ts,
- * ./http.ts, ./notices.ts and ./push.ts.  The bridge imports only a
- * type-only neutral contract from the daemon root; no daemon implementation
- * or LINE vendor code is reachable, so it runs alone.
+ * ./http.ts, ./notices.ts and ./push.ts.  The bridge imports only the
+ * import-free neutral contract from the daemon root (shared types and
+ * admission policy); no daemon implementation or LINE vendor code is
+ * reachable, so it runs alone.
  */
 import { originAllowed, usableKey, WebAuth } from "./auth.ts";
 import {

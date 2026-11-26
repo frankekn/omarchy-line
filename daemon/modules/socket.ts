@@ -10,8 +10,8 @@
  * it (login for startLogin/logout/syncNow, refresh, messages, media-send,
  * stickers, push, names, caches, state, session, notify, notices, env, text,
  * protocol, panelserver) and nothing imports from it, so the dependency
- * graph closes one-way into main().  The in-process Web bus contract is a
- * neutral type-only leaf; this module does not depend on Web adapter code.
+ * graph closes one-way into main().  The in-process Web bus contract is an
+ * import-free neutral leaf; this module does not depend on Web adapter code.
  */
 import { pooledMap } from "../pool.ts";
 import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
