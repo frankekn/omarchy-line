@@ -512,7 +512,7 @@ Deno.test("createSendRateLimiter fails closed when persisted state is corrupt, m
   }
 });
 
-Deno.test("socket.ts gates events and draft commands behind logged-in client check", async () => {
+Deno.test("socket.ts gates events and draft dispatch behind logged-in client check", async () => {
   const src = await Deno.readTextFile(
     new URL("./modules/socket.ts", import.meta.url),
   );
@@ -520,19 +520,15 @@ Deno.test("socket.ts gates events and draft commands behind logged-in client che
     'if (!client) return { ok: false, error: "尚未登入" };',
   );
   assert(authGateAt > 0);
-  for (
-    const marker of [
-      'if (cmd === "events" || cmd === "subscribe")',
-      'if (cmd === "draftsList")',
-      'if (cmd === "draftSet")',
-      'if (cmd === "draftClear")',
-      'if (cmd === "draftSuggest")',
-      'if (cmd === "draftDismiss")',
-    ]
-  ) {
-    const at = src.indexOf(marker);
-    assert(at > authGateAt, `${marker} must come after !client gate`);
-  }
+  const eventsAt = src.indexOf('if (cmd === "events" || cmd === "subscribe")');
+  assert(eventsAt > authGateAt, "events must come after !client gate");
+  const draftDispatchAt = src.indexOf(
+    "const draftReply = handleDraftCommand(",
+  );
+  assert(
+    draftDispatchAt > authGateAt,
+    "draft commands must come after !client gate",
+  );
 });
 
 Deno.test("logoutClaimed preserves persisted drafts on transient failure and clears on terminal logout", async () => {

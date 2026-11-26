@@ -25,6 +25,7 @@ import {
   servePanelConnection,
 } from "../panelserver.ts";
 import type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
+import { handleDraftCommand } from "./draftcommands.ts";
 import {
   handleProfileCommand,
   type ProfileCommandManager,
@@ -614,76 +615,13 @@ async function handle(
     return { ok: true, data: { ...page, bootId: BOOT_ID } };
   }
 
-  if (cmd === "draftsList") {
-    let chat: string | undefined;
-    if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
-      const mid = String(req.chat);
-      if (!isChatMid(mid)) return { ok: false, error: "不支援的聊天室" };
-      chat = mid;
-    }
-    return { ok: true, data: draftStore.list(chat) };
-  }
-
-  if (cmd === "draftSet") {
-    const chat = String(req.chat ?? "");
-    const replyTo = typeof req.replyTo === "string" ? req.replyTo : undefined;
-    const source = req.source === "agent" ? "agent" : "human";
-    const saved = draftStore.setDraft(chat, String(req.text ?? ""), {
-      replyTo,
-      source,
-    });
-    if (saved && "error" in saved) return { ok: false, error: saved.error };
-    await draftStore.save();
-    pushEvent({
-      kind: "draft",
-      chat,
-      draftAction: saved ? "set" : "clear",
-      ...(saved ? { draft: saved } : {}),
-    });
-    return { ok: true, data: { draft: saved } };
-  }
-
-  if (cmd === "draftClear") {
-    const chat = String(req.chat ?? "");
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    const cleared = draftStore.clearDraft(chat);
-    if (cleared) {
-      await draftStore.save();
-      pushEvent({ kind: "draft", chat, draftAction: "clear" });
-    }
-    return { ok: true, data: { cleared } };
-  }
-
-  if (cmd === "draftSuggest") {
-    const suggestion = draftStore.suggest({
-      chat: String(req.chat ?? ""),
-      text: String(req.text ?? ""),
-      replyTo: typeof req.replyTo === "string" ? req.replyTo : undefined,
-      note: typeof req.note === "string" ? req.note : undefined,
-      by: typeof req.by === "string" ? req.by : undefined,
-    });
-    if ("error" in suggestion) return { ok: false, error: suggestion.error };
-    await draftStore.save();
-    pushEvent({
-      kind: "draft",
-      chat: suggestion.chat,
-      draftAction: "suggest",
-      draftId: suggestion.id,
-      suggestion,
-    });
-    return { ok: true, data: { suggestion } };
-  }
-
-  if (cmd === "draftDismiss") {
-    const chat = String(req.chat ?? "");
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    const draftId = String(req.draftId ?? "");
-    const dismissed = draftStore.dismiss(chat, draftId);
-    if (!dismissed) return { ok: false, error: "找不到這個建議草稿" };
-    await draftStore.save();
-    pushEvent({ kind: "draft", chat, draftAction: "dismiss", draftId });
-    return { ok: true, data: { dismissed } };
-  }
+  const draftReply = handleDraftCommand(
+    req,
+    draftStore,
+    isChatMid,
+    pushEvent,
+  );
+  if (draftReply) return await draftReply;
 
   if (cmd === "image") {
     try {
