@@ -467,6 +467,14 @@ Deno.test("only the page's own files are served", async () => {
       assertEquals(icon.headers.get("content-encoding"), null, src);
       await icon.body?.cancel();
     }
+    // The page font is self-hosted for the CSP and sent as stored.
+    const font = await web.handle(
+      get("/geist.woff2", { headers: { "accept-encoding": "br, gzip" } }),
+    );
+    assertEquals(font.status, 200);
+    assertEquals(font.headers.get("content-type"), "font/woff2");
+    assertEquals(font.headers.get("content-encoding"), null);
+    await font.body?.cancel();
     for (const path of ["/server.ts", "/js/../server.ts", "/js/a/b.js"]) {
       const res = await web.handle(get(path));
       await res.body?.cancel();

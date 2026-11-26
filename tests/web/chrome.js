@@ -99,8 +99,8 @@ async function desktop(h) {
   assert.equal(sidebar?.y, 0);
   h.step("no-top-bar-and-title");
 
-  // The list shortcuts and Sync are outlined buttons on one row, lined up
-  // with the search box.
+  // The list shortcuts and Sync are filled buttons on one row, lined up
+  // with the search box. On touch the fill is painted by ::before.
   await page.locator("#next-unread").waitFor();
   const header = await page.evaluate(() => {
     const box = (node) => node.getBoundingClientRect();
@@ -110,15 +110,17 @@ async function desktop(h) {
     ];
     const sync = document.getElementById("sync");
     return {
-      outlined: [...buttons, sync].every((node) =>
-        getComputedStyle(node).borderTopStyle === "solid"
+      filled: [...buttons, sync].every((node) =>
+        [getComputedStyle(node), getComputedStyle(node, "::before")].some(
+          (style) => style.backgroundColor !== "rgba(0, 0, 0, 0)",
+        )
       ),
       rows: new Set(buttons.map((node) => box(node).top)).size,
       left: box(buttons[0]).left - search.left,
       right: box(sync).right - search.right,
     };
   });
-  assert.deepEqual(header, { outlined: true, rows: 1, left: 0, right: 0 });
+  assert.deepEqual(header, { filled: true, rows: 1, left: 0, right: 0 });
   // The empty pane names the keys that get to a chat.
   assert.match(
     await page.locator("#empty-description").textContent(),

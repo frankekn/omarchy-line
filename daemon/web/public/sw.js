@@ -6,7 +6,7 @@ const CACHE_NAME = "enil-shell-v1";
 const MEDIA_CACHE_NAME = "enil-media-v1";
 const MEDIA_CACHE_MAX = 200;
 const SHELL_ASSET_RE =
-  /^\/(?:app\.css|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+  /^\/(?:app\.css|geist\.woff2|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const MEDIA_FILE_PATH_RE = /^(?:\/p\/[a-z0-9][a-z0-9_-]{0,31})?\/api\/file$/;
 const QR_BASENAME_RE = /^qr-.*\.png$/i;
 const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;

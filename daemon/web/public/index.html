@@ -5,7 +5,7 @@
     <meta name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="dark light">
-    <meta name="theme-color" content="#101411">
+    <meta name="theme-color" content="#181818">
     <script src="/js/boot.js"></script>
     <title>Line Web</title>
     <meta name="application-name" content="Line Web">
@@ -57,94 +57,149 @@
     <script type="module" src="/js/app.js"></script>
   </head>
   <body>
-    <!-- One stroke icon set, drawn like the gear and the pin and mute marks. -->
+    <!-- Reicon outline icons (MIT, see web/licenses/reicon-MIT.txt). Each
+         24-unit glyph sits in a padded viewBox, so a 24px icon box shows an
+         18px glyph; app.css sets the stroke. -->
     <svg class="icon-sprite" aria-hidden="true">
-      <symbol id="i-search" viewBox="0 0 16 16">
-        <circle cx="7" cy="7" r="4.5" />
-        <path d="m10.4 10.4 3.6 3.6" />
-      </symbol>
-      <symbol id="i-plus" viewBox="0 0 16 16">
-        <path d="M8 2.5v11M2.5 8h11" />
-      </symbol>
-      <symbol id="i-photo" viewBox="0 0 16 16">
-        <rect x="2.2" y="3" width="11.6" height="10" rx="1.6" />
-        <circle cx="5.8" cy="6.4" r="1" />
-        <path d="m3.5 11.4 3.2-3.2 2.2 2.2 1.8-1.8 2 2.8" />
-      </symbol>
-      <symbol id="i-minus" viewBox="0 0 16 16">
-        <path d="M2.5 8h11" />
-      </symbol>
-      <symbol id="i-close" viewBox="0 0 16 16">
-        <path d="m3.5 3.5 9 9m0-9-9 9" />
-      </symbol>
-      <symbol id="i-trash" viewBox="0 0 16 16">
+      <symbol id="i-search" viewBox="-1.333 -1.333 26.667 26.667">
         <path
-          d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 8.5h6.6l.7-8.5M6.5 7v4M9.5 7v4" />
+          d="M11.5 21C16.74 21 21 16.74 21 11.5C21 6.25 16.74 2 11.5 2C6.25 2 2 6.25 2 11.5C2 16.74 6.25 21 11.5 21Z" />
+        <path d="M22 22L20 20" />
       </symbol>
-      <symbol id="i-left" viewBox="0 0 16 16">
-        <path d="M13 8H3m4.5-4.5L3 8l4.5 4.5" />
+      <symbol id="i-plus" viewBox="-1.333 -1.333 26.667 26.667">
+        <path d="M6 12H18" />
+        <path d="M12 18V6" />
       </symbol>
-      <symbol id="i-right" viewBox="0 0 16 16">
-        <path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5" />
-      </symbol>
-      <symbol id="i-up" viewBox="0 0 16 16">
-        <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
-      </symbol>
-      <symbol id="i-sticker" viewBox="0 0 16 16">
-        <circle cx="8" cy="8" r="5.5" />
-        <path d="M5.7 9.4a3.2 3.2 0 0 0 4.6 0M6.2 6.2v.6m3.6-.6v.6" />
-      </symbol>
-      <symbol id="i-download" viewBox="0 0 16 16">
-        <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" />
-      </symbol>
-      <symbol id="i-copy" viewBox="0 0 16 16">
-        <rect x="5" y="5" width="8" height="8" rx="1.5" />
-        <path d="M10 3H4a1 1 0 0 0-1 1v6" />
-      </symbol>
-      <symbol id="i-reply" viewBox="0 0 16 16">
-        <path d="m6 3-4 4 4 4M2 7h6a5 5 0 0 1 5 5" />
-      </symbol>
-      <symbol id="i-forward" viewBox="0 0 16 16">
-        <path d="m10 3 4 4-4 4M14 7H8a5 5 0 0 0-5 5" />
-      </symbol>
-      <symbol id="i-unsend" viewBox="0 0 16 16">
-        <path d="M3 5h10M6 3h4M4 5l1 8h6l1-8M7 7v4M9 7v4" />
-      </symbol>
-      <symbol id="i-more" viewBox="0 0 16 16">
-        <path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.5" />
-      </symbol>
-      <symbol id="i-play" viewBox="0 0 16 16">
-        <path d="M5 3.5v9l7-4.5Z" />
-      </symbol>
-      <symbol id="i-call" viewBox="0 0 16 16">
+      <symbol id="i-photo" viewBox="-1.333 -1.333 26.667 26.667">
         <path
-          d="M4.5 2.5h2l1 3-1.5 1a8 8 0 0 0 3.5 3.5l1-1.5 3 1v2a1.5 1.5 0 0 1-1.5 1.5A10.5 10.5 0 0 1 3 4a1.5 1.5 0 0 1 1.5-1.5Z" />
+          d="M9 22H15C20 22 22 20 22 15V9C22 4 20 2 15 2H9C4 2 2 4 2 9V15C2 20 4 22 9 22Z" />
+        <path
+          d="M9 10C10.10 10 11 9.10 11 8C11 6.89 10.10 6 9 6C7.89 6 7 6.89 7 8C7 9.10 7.89 10 9 10Z" />
+        <path
+          d="M2.67 18.95L7.60 15.64C8.39 15.11 9.53 15.17 10.24 15.78L10.57 16.07C11.35 16.74 12.61 16.74 13.39 16.07L17.55 12.50C18.33 11.83 19.59 11.83 20.37 12.50L22 13.90" />
       </symbol>
-      <symbol id="i-profiles" viewBox="0 0 16 16">
-        <circle cx="6.2" cy="5.5" r="2.5" />
-        <path d="M2 13a4.2 4.2 0 0 1 8.4 0" />
-        <circle cx="11.3" cy="6.2" r="1.8" />
-        <path d="M11.2 9.5a3 3 0 0 1 2.8 3" />
+      <symbol id="i-minus" viewBox="-1.333 -1.333 26.667 26.667">
+        <path d="M6 12H18" />
+      </symbol>
+      <symbol id="i-close" viewBox="-1.333 -1.333 26.667 26.667">
+        <line x1="18.66" y1="5.33" x2="5.33" y2="18.66" />
+        <line x1="5.33" y1="5.33" x2="18.66" y2="18.66" />
+      </symbol>
+      <symbol id="i-trash" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M21 5.97C17.67 5.64 14.32 5.47 10.98 5.47C9 5.47 7.02 5.57 5.04 5.77L3 5.97" />
+        <path
+          d="M8.5 4.97L8.72 3.66C8.88 2.71 9 2 10.69 2H13.31C15 2 15.13 2.75 15.28 3.67L15.5 4.97" />
+        <path
+          d="M18.85 9.14L18.2 19.21C18.09 20.78 18 22 15.21 22H8.79C6.00 22 5.91 20.78 5.80 19.21L5.15 9.14" />
+        <path d="M10.33 16.5H13.66" />
+        <path d="M9.5 12.5H14.5" />
+      </symbol>
+      <symbol id="i-left" viewBox="-1.333 -1.333 26.667 26.667">
+        <path d="M9.57 5.92L3.5 11.99L9.57 18.06" />
+        <path d="M20.5 12H3.67" />
+      </symbol>
+      <symbol id="i-right" viewBox="-1.333 -1.333 26.667 26.667">
+        <path d="M14.43 5.92L20.50 11.99L14.43 18.06" />
+        <path d="M3.5 12H20.33" />
+      </symbol>
+      <symbol id="i-up" viewBox="-1.333 -1.333 26.667 26.667">
+        <path d="M18.07 9.57L12.00 3.5L5.93 9.57" />
+        <path d="M12 20.49V3.66" />
+      </symbol>
+      <symbol id="i-sticker" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M21.93 12.86C21.91 13.05 21.88 13.23 21.83 13.41C20.79 12.53 19.44 12 17.97 12C14.66 12 11.97 14.69 11.97 18C11.97 19.47 12.5 20.82 13.38 21.86C13.2 21.91 13.02 21.94 12.83 21.96C11.98 22.04 11.11 22 10.21 21.85C6.09 21.15 2.78 17.82 2.10 13.7C0.97 6.85 6.81 1.01 13.67 2.14C17.79 2.82 21.12 6.13 21.82 10.24C21.97 11.14 22.01 12.01 21.93 12.86Z" />
+        <path
+          d="M21.83 13.41C21.69 13.9 21.43 14.34 21.06 14.71L14.68 21.09C14.31 21.46 13.87 21.72 13.38 21.86C12.5 20.82 11.97 19.47 11.97 18C11.97 14.69 14.66 12 17.97 12C19.44 12 20.79 12.53 21.83 13.41Z" />
+      </symbol>
+      <symbol id="i-download" viewBox="-1.333 -1.333 26.667 26.667">
+        <path d="M9.31 11.67L11.87 14.23L14.43 11.67" />
+        <path d="M11.88 4V14.17" />
+        <path
+          d="M20 12.17C20 16.59 17 20.17 12 20.17C7 20.17 4 16.59 4 12.17" />
+      </symbol>
+      <symbol id="i-copy" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M16 12.9V17.1C16 20.6 14.6 22 11.1 22H6.9C3.4 22 2 20.6 2 17.1V12.9C2 9.4 3.4 8 6.9 8H11.1C14.6 8 16 9.4 16 12.9Z" />
+        <path
+          d="M22 6.9V11.1C22 14.6 20.6 16 17.1 16H16V12.9C16 9.4 14.6 8 11.1 8H8V6.9C8 3.4 9.4 2 12.9 2H17.1C20.6 2 22 3.4 22 6.9Z" />
+      </symbol>
+      <symbol id="i-reply" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M7.12 18.31H15.12C17.88 18.31 20.12 16.07 20.12 13.31C20.12 10.55 17.88 8.31 15.12 8.31H4.12" />
+        <path d="M6.43 10.80L3.87 8.24L6.43 5.68" />
+      </symbol>
+      <symbol id="i-forward" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M16.87 18.31H8.87C6.11 18.31 3.87 16.07 3.87 13.31C3.87 10.55 6.11 8.31 8.87 8.31H19.87" />
+        <path d="M17.57 10.80L20.13 8.24L17.57 5.68" />
+      </symbol>
+      <symbol id="i-unsend" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M22 7.42V13.42C22 14.92 21.5 16.17 20.62 17.05C19.75 17.92 18.5 18.42 17 18.42V20.55C17 21.35 16.11 21.84 15.45 21.4L11 18.42H8.88C8.96 18.12 9 17.81 9 17.49C9 16.47 8.61 15.54 7.97 14.83C7.25 14.01 6.18 13.49 5 13.49C3.88 13.49 2.86 13.96 2.13 14.71C2.04 14.31 2 13.87 2 13.42V7.42C2 4.42 4 2.42 7 2.42H17C20 2.42 22 4.42 22 7.42Z" />
+        <path
+          d="M9 17.5C9 17.82 8.96 18.13 8.88 18.43C8.79 18.83 8.63 19.22 8.42 19.56C7.73 20.72 6.46 21.5 5 21.5C3.97 21.5 3.04 21.11 2.34 20.47C2.04 20.21 1.77 19.9 1.57 19.56C1.20 18.96 1 18.25 1 17.5C1 16.42 1.43 15.43 2.13 14.71C2.86 13.96 3.88 13.5 5 13.5C6.18 13.5 7.25 14.01 7.97 14.83C8.61 15.54 9 16.48 9 17.5Z" />
+        <path d="M6.06 18.53L3.94 16.42" />
+        <path d="M6.04 16.46L3.92 18.56" />
+        <path d="M8.5 10.5H15.5" />
+      </symbol>
+      <symbol id="i-more" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M5 10C3.9 10 3 10.9 3 12C3 13.1 3.9 14 5 14C6.1 14 7 13.1 7 12C7 10.9 6.1 10 5 10Z" />
+        <path
+          d="M19 10C17.9 10 17 10.9 17 12C17 13.1 17.9 14 19 14C20.1 14 21 13.1 21 12C21 10.9 20.1 10 19 10Z" />
+        <path
+          d="M12 10C10.9 10 10 10.9 10 12C10 13.1 10.9 14 12 14C13.1 14 14 13.1 14 12C14 10.9 13.1 10 12 10Z" />
+      </symbol>
+      <symbol id="i-play" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M4 11.99V8.43C4 4.01 7.13 2.20 10.96 4.41L14.05 6.19L17.14 7.97C20.97 10.18 20.97 13.80 17.14 16.01L14.05 17.79L10.96 19.57C7.13 21.78 4 19.97 4 15.55V11.99Z" />
+      </symbol>
+      <symbol id="i-call" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M21.97 18.33C21.97 18.69 21.89 19.06 21.72 19.42C21.55 19.78 21.33 20.12 21.04 20.44C20.55 20.98 20.01 21.37 19.4 21.62C18.8 21.87 18.15 22 17.45 22C16.43 22 15.34 21.76 14.19 21.27C13.04 20.78 11.89 20.12 10.75 19.29C9.6 18.45 8.51 17.52 7.47 16.49C6.44 15.45 5.51 14.36 4.68 13.22C3.86 12.08 3.2 10.94 2.72 9.81C2.24 8.67 2 7.58 2 6.54C2 5.86 2.12 5.21 2.36 4.61C2.6 4 2.98 3.44 3.51 2.94C4.15 2.31 4.85 2 5.59 2C5.87 2 6.15 2.06 6.4 2.18C6.66 2.3 6.89 2.48 7.07 2.74L9.39 6.01C9.57 6.26 9.7 6.49 9.79 6.71C9.88 6.92 9.93 7.13 9.93 7.32C9.93 7.56 9.86 7.8 9.72 8.03C9.59 8.26 9.4 8.5 9.16 8.74L8.4 9.53C8.29 9.64 8.24 9.77 8.24 9.93C8.24 10.01 8.25 10.08 8.27 10.16C8.3 10.24 8.33 10.3 8.35 10.36C8.53 10.69 8.84 11.12 9.28 11.64C9.73 12.16 10.21 12.69 10.73 13.22C11.27 13.75 11.79 14.24 12.32 14.69C12.84 15.13 13.27 15.43 13.61 15.61C13.66 15.63 13.72 15.66 13.79 15.69C13.87 15.72 13.95 15.73 14.04 15.73C14.21 15.73 14.34 15.67 14.45 15.56L15.21 14.81C15.46 14.56 15.7 14.37 15.93 14.25C16.16 14.11 16.39 14.04 16.64 14.04C16.83 14.04 17.03 14.08 17.25 14.17C17.47 14.26 17.7 14.39 17.95 14.56L21.26 16.91C21.52 17.09 21.7 17.3 21.81 17.55C21.91 17.8 21.97 18.05 21.97 18.33Z" />
+      </symbol>
+      <symbol id="i-profiles" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M9.16 10.87C9.06 10.86 8.94 10.86 8.83 10.87C6.45 10.79 4.56 8.84 4.56 6.44C4.56 3.99 6.54 2 9.00 2C11.45 2 13.44 3.99 13.44 6.44C13.43 8.84 11.54 10.79 9.16 10.87Z" />
+        <path
+          d="M16.41 4C18.35 4 19.91 5.57 19.91 7.5C19.91 9.39 18.41 10.93 16.54 11C16.46 10.99 16.37 10.99 16.28 11" />
+        <path
+          d="M4.15 14.56C1.73 16.18 1.73 18.82 4.15 20.43C6.90 22.27 11.42 22.27 14.17 20.43C16.59 18.81 16.59 16.17 14.17 14.56C11.43 12.73 6.91 12.73 4.15 14.56Z" />
+        <path
+          d="M18.34 20C19.06 19.85 19.74 19.56 20.30 19.13C21.86 17.96 21.86 16.03 20.30 14.86C19.75 14.44 19.08 14.16 18.37 14" />
+      </symbol>
+      <symbol id="i-settings" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M12 15C13.65 15 15 13.65 15 12C15 10.34 13.65 9 12 9C10.34 9 9 10.34 9 12C9 13.65 10.34 15 12 15Z" />
+        <path
+          d="M2 12.87V11.11C2 10.07 2.85 9.21 3.9 9.21C5.71 9.21 6.45 7.93 5.54 6.36C5.02 5.46 5.33 4.29 6.24 3.77L7.97 2.78C8.76 2.31 9.78 2.59 10.25 3.38L10.36 3.57C11.26 5.14 12.74 5.14 13.65 3.57L13.76 3.38C14.23 2.59 15.25 2.31 16.04 2.78L17.77 3.77C18.68 4.29 18.99 5.46 18.47 6.36C17.56 7.93 18.3 9.21 20.11 9.21C21.15 9.21 22.01 10.06 22.01 11.11V12.87C22.01 13.91 21.16 14.77 20.11 14.77C18.3 14.77 17.56 16.05 18.47 17.62C18.99 18.53 18.68 19.69 17.77 20.21L16.04 21.20C15.25 21.67 14.23 21.39 13.76 20.60L13.65 20.41C12.75 18.84 11.27 18.84 10.36 20.41L10.25 20.60C9.78 21.39 8.76 21.67 7.97 21.20L6.24 20.21C5.33 19.69 5.02 18.52 5.54 17.62C6.45 16.05 5.71 14.77 3.9 14.77C2.85 14.77 2 13.91 2 12.87Z" />
+      </symbol>
+      <symbol id="i-pin" viewBox="-1.333 -1.333 26.667 26.667">
+        <line x1="12" y1="21.66" x2="12" y2="16.33" />
+        <path
+          d="M 19 16.33 c -0.11 -0.93 -0.42 -2.34 -1.29 -3.83 -0.44 -0.76 -0.93 -1.37 -1.37 -1.83 V 5 c 0 -1.47 -1.19 -2.66 -2.66 -2.66 h -3.33 c -1.47 0 -2.66 1.19 -2.66 2.66 v 5.66 c -0.43 0.46 -0.92 1.06 -1.37 1.83 -0.86 1.48 -1.17 2.90 -1.29 3.83 H 19 Z" />
+      </symbol>
+      <symbol id="i-mute" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M2 10.15V14.15C2 16.15 3 17.15 5 17.15H6.43C6.8 17.15 7.17 17.26 7.49 17.45L10.41 19.28C12.93 20.86 15 19.71 15 16.74V7.56C15 4.58 12.93 3.44 10.41 5.02L7.49 6.85C7.17 7.04 6.8 7.15 6.43 7.15H5C3 7.15 2 8.15 2 10.15Z" />
+        <path d="M22 14.11L18.04 10.15" />
+        <path d="M21.96 10.19L18 14.15" />
       </symbol>
     </svg>
     <main id="signin-screen" class="auth-screen" hidden>
       <section class="auth-card" aria-labelledby="signin-title">
         <h1 id="signin-title" data-i18n="signinTitle">連接你的 LINE</h1>
-        <p class="muted auth-intro"
-          data-i18n="signinIntro">這個裝置還沒登入。輸入 web key 開啟你的對話。</p>
         <form id="signin-form">
           <label for="web-key" data-i18n="webKey">Web key</label>
-          <p id="web-key-hint" class="auth-key-hint muted"
-            data-i18n="webKeyHint">每台裝置只需要輸入一次。</p>
           <input id="web-key" name="key" type="password"
-            autocomplete="current-password" aria-describedby="web-key-hint"
+            autocomplete="current-password"
             required autofocus>
           <p id="signin-error" class="form-error" role="alert" hidden></p>
           <button class="primary wide" type="submit"
             data-i18n="signin">登入</button>
         </form>
-        <p class="auth-foot"
-          data-i18n="signinFoot">你的對話，留在自己的網路裡。</p>
       </section>
     </main>
 
@@ -205,7 +260,7 @@
           <div id="chat-list" class="chat-list" role="region" aria-label="聊天"
             data-i18n-aria-label="chats" tabindex="0"></div>
           <div
-            class="sidebar-bottom"><div class="account"><span id="account-avatar" class="avatar account-avatar"></span><span><strong id="account-name"></strong><span id="connection" class="connection" role="status"><span class="status-dot"></span><span id="connection-text"></span></span></span></div><button id="profile-switcher-open" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="profile-switcher" data-i18n-title="switchProfile" aria-label="切換帳號" title="切換帳號"><svg class="icon" aria-hidden="true"><use href="#i-profiles"/></svg></button><button id="settings-open" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" data-i18n-title="settings" aria-label="設定" title="設定"><svg class="gear-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.96 6.13 14.86 6.61V9.39L12.96 9.87 12.83 10.19 13.83 11.87 11.87 13.83 10.19 12.83 9.87 12.96 9.39 14.86H6.61L6.13 12.96 5.81 12.83 4.13 13.83 2.17 11.87 3.17 10.19 3.04 9.87 1.14 9.39V6.61L3.04 6.13 3.17 5.81 2.17 4.13 4.13 2.17 5.81 3.17 6.13 3.04 6.61 1.14H9.39L9.87 3.04 10.19 3.17 11.87 2.17 13.83 4.13 12.83 5.81Z"/><circle cx="8" cy="8" r="2.2"/></svg></button></div>
+            class="sidebar-bottom"><div class="account"><span id="account-avatar" class="avatar account-avatar"></span><span><strong id="account-name"></strong><span id="connection" class="connection" role="status"><span class="status-dot"></span><span id="connection-text"></span></span></span></div><button id="profile-switcher-open" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="profile-switcher" data-i18n-title="switchProfile" aria-label="切換帳號" title="切換帳號"><svg class="icon" aria-hidden="true"><use href="#i-profiles"/></svg></button><button id="settings-open" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" data-i18n-title="settings" aria-label="設定" title="設定"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button></div>
         </aside>
         <div id="sidebar-resizer" class="sidebar-resizer" role="separator"
           aria-orientation="vertical" aria-controls="sidebar" tabindex="0"
@@ -245,8 +300,6 @@
               </div>
               <form id="composer"
                 class="composer"><div class="composer-tools"><button id="attach-photo" class="tool-button" type="button" data-i18n-title="attachPhoto" aria-label="相簿"><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg></button><button id="attach" class="tool-button" type="button" data-i18n-title="attach" aria-label="附加檔案"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="stickers" class="tool-button sticker-toggle" type="button" data-i18n-title="stickers" aria-label="貼圖"><svg class="icon" aria-hidden="true"><use href="#i-sticker"/></svg></button><input id="photo-input" type="file" accept="image/*,video/*" multiple hidden><input id="file-input" type="file" multiple hidden></div><label class="sr-only" for="message-input" data-i18n="messageLabel">訊息</label><textarea id="message-input" rows="1" data-placeholder="messagePlaceholder" placeholder="輸入訊息…"></textarea><button id="send" class="send-button" type="submit" data-i18n-title="send" aria-label="送出"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></form>
-              <div class="composer-hint"
-                data-i18n="composerHint">Enter 送出 · Shift + Enter 換行</div>
             </div>
           </div>
         </section>
@@ -254,7 +307,7 @@
       <!-- Shown only while the workspace is hidden: before the first state and
            on the LINE sign-in screen. -->
       <div
-        class="app-corner"><button id="corner-settings" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" data-i18n-title="settings" aria-label="設定" title="設定"><svg class="gear-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.96 6.13 14.86 6.61V9.39L12.96 9.87 12.83 10.19 13.83 11.87 11.87 13.83 10.19 12.83 9.87 12.96 9.39 14.86H6.61L6.13 12.96 5.81 12.83 4.13 13.83 2.17 11.87 3.17 10.19 3.04 9.87 1.14 9.39V6.61L3.04 6.13 3.17 5.81 2.17 4.13 4.13 2.17 5.81 3.17 6.13 3.04 6.61 1.14H9.39L9.87 3.04 10.19 3.17 11.87 2.17 13.83 4.13 12.83 5.81Z"/><circle cx="8" cy="8" r="2.2"/></svg></button><span id="corner-connection" class="connection" role="status"><span class="status-dot"></span><span id="corner-connection-text"></span></span></div>
+        class="app-corner"><button id="corner-settings" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" data-i18n-title="settings" aria-label="設定" title="設定"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button><span id="corner-connection" class="connection" role="status"><span class="status-dot"></span><span id="corner-connection-text"></span></span></div>
       <div id="toast" class="toast" role="alert" hidden></div>
     </main>
     <dialog id="settings" class="settings" aria-labelledby="settings-title">
@@ -265,16 +318,12 @@
           aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="settings-body">
-        <fieldset aria-describedby="interface-text-hint">
+        <fieldset>
           <legend data-i18n="textSize">介面字體</legend>
-          <p id="interface-text-hint" class="settings-hint"
-            data-i18n="interfaceTextHint">按鈕、選單、時間與狀態。</p>
           <div id="text-sizes" class="text-sizes"></div>
         </fieldset>
-        <fieldset aria-describedby="reading-text-hint">
+        <fieldset>
           <legend data-i18n="messageTextSize">閱讀字體</legend>
-          <p id="reading-text-hint" class="settings-hint"
-            data-i18n="readingTextHint">聊天室名稱、預覽、內文、引言與輸入框。</p>
           <div id="message-text-sizes" class="text-sizes"></div>
         </fieldset>
         <fieldset>

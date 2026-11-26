@@ -1,40 +1,53 @@
+/* Geist (OFL, see web/licenses/geist-OFL.txt). It has no CJK glyphs, so
+   Chinese falls through to the system CJK fonts. */
+@font-face {
+  font-family: "Geist";
+  src: url("/geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+/* Tokens and rules: DESIGN.md. The default palette is neutral, with one
+   accent for primary actions and key data. #6a6a6a keeps AA only on light
+   surfaces, so light surfaces stay at or above #ececee. */
 :root {
   color-scheme: dark;
-  --bg: #101411;
-  --panel: #171c19;
-  --panel2: #1c221e;
-  --hover: #242d26;
-  --line: #2c352e;
-  --text: #e5ebe4;
-  --muted: #a8b7aa;
-  --accent: #a8dd93;
-  --accent-ink: #11200f;
-  --bubble: #252d27;
-  --own: #304631;
-  --danger: #f29a91;
-  --warn: #e7c789;
-  --shadow: 0 4px 16px #0006;
+  --bg: #111111;
+  --panel: #181818;
+  --panel2: #212121;
+  --hover: #262626;
+  --line: #2e2e2e;
+  --text: #ededed;
+  --muted: #a1a1a1;
+  --accent: #4da3ff;
+  --accent-ink: #0a0a0a;
+  --bubble: #232323;
+  --own: #2e2e2e;
+  --danger: #ff8a80;
+  --warn: #e0b45c;
+  --shadow: 0 8px 24px #0006;
   --message-font-size: 14px;
-  font-family: ui-monospace,SFMono-Regular,Menlo,Consolas,"Noto Sans Mono",monospace;
+  font-family: "Geist","PingFang TC","Noto Sans TC","Noto Sans CJK TC",
+    "Microsoft JhengHei",system-ui,sans-serif;
   font-size: 14px;
 }
 @media (prefers-color-scheme:light) {
   :root {
     color-scheme: light;
-    --bg: #edf1eb;
-    --panel: #f9fbf7;
-    --panel2: #f1f5ef;
-    --hover: #e4ece1;
-    --line: #d7e0d4;
-    --text: #27342a;
-    --muted: #546658;
-    --accent: #3d7139;
-    --accent-ink: #fff;
-    --bubble: #e8eee6;
-    --own: #d9ecd3;
-    --danger: #a63b32;
-    --warn: #806020;
-    --shadow: 0 4px 16px #283c2828;
+    --bg: #f5f5f7;
+    --panel: #ffffff;
+    --panel2: #f5f5f7;
+    --hover: #efeff1;
+    --line: #e3e3e6;
+    --text: #181818;
+    --muted: #6a6a6a;
+    --accent: #0066cc;
+    --accent-ink: #ffffff;
+    --bubble: #ffffff;
+    --own: #ececee;
+    --danger: #b3261e;
+    --warn: #8a5a00;
+    --shadow: 0 8px 24px #00000014;
   }
 }
 * {
@@ -107,9 +120,9 @@ a:focus-visible {
 .primary,
 .secondary {
   border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 11px 16px;
-  font-weight: 700;
+  border-radius: 12px;
+  padding: 12px 24px;
+  font-weight: 600;
 }
 .primary {
   background: var(--accent);
@@ -120,7 +133,6 @@ a:focus-visible {
 }
 .secondary {
   background: var(--panel2);
-  border-color: var(--line);
 }
 .wide {
   width: 100%;
@@ -137,7 +149,7 @@ a:focus-visible {
 .text-button {
   color: var(--muted);
   padding: 8px;
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
 }
 .text-button:hover,
 .icon-button:hover,
@@ -157,6 +169,14 @@ a:focus-visible {
 .tool-button:hover {
   background: var(--hover);
 }
+/* The 24px icon box grows with the text size; the 36px button does not, so
+   at the largest sizes the icon shrinks to the button instead of overflowing
+   it (Settings at 320px and 200% text). */
+.icon-button .icon,
+.tool-button .icon {
+  max-width: 100%;
+  max-height: 100%;
+}
 /* Stroke icons from the sprite in index.html, drawn in currentColor. */
 .icon-sprite {
   position: absolute;
@@ -166,11 +186,11 @@ a:focus-visible {
 }
 .icon {
   flex: none;
-  width: calc(18rem / 14);
-  height: calc(18rem / 14);
+  width: calc(24rem / 14);
+  height: calc(24rem / 14);
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.4;
+  stroke-width: 1.667;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -183,53 +203,40 @@ a:focus-visible {
 }
 .auth-card {
   width: min(100%,420px);
-  padding: 32px;
+  padding: 48px;
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 24px;
 }
 .auth-card h1,
 .login-card h1 {
-  font-size: calc(22rem / 14);
+  font-size: calc(18rem / 14);
   letter-spacing: -.02em;
-  margin: 0 0 12px;
+  margin: 0 0 24px;
+  font-weight: 600;
 }
 .auth-intro {
-  line-height: 1.7;
-  margin: 0 0 32px;
+  line-height: 1.5;
+  margin: 0 0 24px;
 }
 .auth-card label {
   display: block;
-  margin: 0 0 9px;
-  font-size: calc(12rem / 14);
-  font-weight: 700;
-}
-.auth-key-hint {
-  margin: 0 0 12px;
-  font-size: calc(12rem / 14);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+  margin: 0 0 8px;
+  font-size: calc(14rem / 14);
+  font-weight: 500;
 }
 .auth-card input {
   width: 100%;
-  background: var(--bg);
-  border: 1px solid var(--line);
+  background: var(--panel2);
+  border: 1px solid transparent;
   color: var(--text);
-  border-radius: 8px;
-  padding: 13px;
-  margin-bottom: 16px;
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 24px;
 }
 .form-error {
   color: var(--danger);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   line-height: 1.5;
-}
-.auth-foot {
-  border-top: 1px solid var(--line);
-  padding-top: 22px;
-  margin: 30px 0 0;
-  color: var(--muted);
-  font-size: calc(11rem / 14);
 }
 .app {
   height: 100dvh;
@@ -241,14 +248,13 @@ a:focus-visible {
 .notices {
   flex: none;
   background: var(--panel2);
-  padding: 8px 24px;
-  border-bottom: 1px solid var(--line);
+  padding: 12px 24px;
   color: var(--warn);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   line-height: 1.6;
 }
 .notice + .notice {
-  margin-top: 3px;
+  margin-top: 4px;
 }
 .notice-action {
   display: block;
@@ -264,24 +270,21 @@ a:focus-visible {
 .notice-call {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
-  margin: 2px 0;
-  padding: 10px 14px;
+  margin: 4px 0;
+  padding: 12px 16px;
   border: 0;
   border-radius: 12px;
   background: var(--accent);
   color: var(--accent-ink);
   font: inherit;
-  font-size: calc(15rem / 14);
-  font-weight: 700;
+  font-size: calc(16rem / 14);
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
 }
 .notice-call .icon {
-  width: calc(20rem / 14);
-  height: calc(20rem / 14);
-  stroke-width: 1.6;
   animation: call-ring 1.2s ease-in-out infinite;
 }
 @keyframes call-ring {
@@ -318,8 +321,8 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--danger);
-  font-size: calc(11rem / 14);
+  color: var(--accent);
+  font-size: calc(12rem / 14);
 }
 .unread-divider::before {
   content: "";
@@ -338,13 +341,12 @@ a:focus-visible {
 .login-card {
   text-align: center;
   width: min(100%,420px);
-  padding: 38px;
+  padding: 48px;
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 24px;
 }
 .login-card .muted {
-  line-height: 1.7;
+  line-height: 1.5;
 }
 .login-card button {
   margin-top: 16px;
@@ -356,14 +358,14 @@ a:focus-visible {
   object-fit: contain;
   margin: 24px auto;
   background: white;
-  padding: 10px;
-  border-radius: 8px;
+  padding: 12px;
+  border-radius: 12px;
 }
 .login-pin {
-  font-size: calc(34rem / 14);
+  font-size: calc(32rem / 14);
   letter-spacing: .2em;
   color: var(--accent);
-  font-weight: 800;
+  font-weight: 600;
 }
 .workspace {
   display: flex;
@@ -378,7 +380,6 @@ a:focus-visible {
   flex: none;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--line);
   background: var(--panel);
 }
 /* Drag handle on the sidebar's right border; arrow keys move it too. */
@@ -399,36 +400,33 @@ a:focus-visible {
   outline: 0;
 }
 .sidebar-top {
-  padding: 12px 14px 8px;
+  padding: 20px 20px 12px;
 }
 .section-heading {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
 }
 .section-heading h1 {
-  font-size: calc(20rem / 14);
+  font-size: calc(18rem / 14);
   letter-spacing: -.02em;
   margin: 0;
+  font-weight: 600;
 }
 .count {
   color: var(--muted);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
 }
 .search-wrap {
   display: flex;
   align-items: center;
-  gap: 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-  padding: 0 11px;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel2);
+  padding: 0 12px;
   color: var(--muted);
-}
-.search-wrap .icon {
-  width: calc(16rem / 14);
-  height: calc(16rem / 14);
 }
 .search-wrap:focus-within {
   border-color: var(--accent);
@@ -440,8 +438,8 @@ a:focus-visible {
   border: 0;
   outline: 0;
   color: var(--text);
-  padding: 8px 0;
-  font-size: calc(12rem / 14);
+  padding: 12px 0;
+  font-size: calc(14rem / 14);
 }
 input::placeholder,
 textarea::placeholder {
@@ -449,7 +447,7 @@ textarea::placeholder {
 }
 .list-warning {
   color: var(--warn);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
   line-height: 1.5;
   margin: 12px 0 0;
 }
@@ -459,19 +457,19 @@ textarea::placeholder {
   overflow: auto;
   overscroll-behavior: contain;
   contain: layout paint;
-  padding: 0 6px;
+  padding: 0 8px;
 }
 .chat-row {
   width: 100%;
   display: flex;
   content-visibility: auto;
-  contain-intrinsic-size: auto 44px;
+  contain-intrinsic-size: auto 68px;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   text-align: left;
-  padding: 7px 8px;
+  padding: 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 12px;
   background: transparent;
 }
 .chat-row:hover,
@@ -480,17 +478,17 @@ textarea::placeholder {
   background: var(--hover);
 }
 .avatar {
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   flex: none;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #34483a;
-  color: #c6e3c3;
+  background: var(--line);
+  color: var(--text);
   overflow: hidden;
-  font-size: calc(16rem / 14);
-  font-weight: 700;
+  font-size: calc(18rem / 14);
+  font-weight: 600;
 }
 .avatar img {
   width: 100%;
@@ -509,17 +507,17 @@ textarea::placeholder {
   justify-content: space-between;
 }
 .row-top {
-  margin-bottom: 3px;
+  margin-bottom: 4px;
 }
 .row-name {
-  font-size: var(--message-font-size);
-  font-weight: 700;
+  font-size: calc(var(--message-font-size) * 16 / 14);
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .row-time {
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -528,29 +526,29 @@ textarea::placeholder {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: calc(var(--message-font-size) * 11 / 14);
+  font-size: var(--message-font-size);
 }
 .badge {
   flex: none;
-  min-width: 19px;
-  min-height: 19px;
+  min-width: 20px;
+  min-height: 20px;
   border-radius: 10px;
-  padding: 2px 5px;
+  padding: 0 4px;
   text-align: center;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: calc(11rem / 14);
-  font-weight: 800;
+  font-size: calc(12rem / 14);
+  font-weight: 600;
+  line-height: 20px;
 }
 .empty-list {
-  padding: 22px 12px;
+  padding: 24px 12px;
   color: var(--muted);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   line-height: 1.6;
 }
 .sidebar-bottom {
-  border-top: 1px solid var(--line);
-  padding: 6px 8px 6px 14px;
+  padding: 12px 12px 12px 20px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -559,7 +557,7 @@ textarea::placeholder {
 .account {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   flex: 1;
   min-width: 0;
   cursor: pointer;
@@ -568,10 +566,10 @@ textarea::placeholder {
   min-width: 0;
 }
 .account-avatar {
-  width: 35px;
-  height: 35px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  font-size: calc(13rem / 14);
+  font-size: calc(14rem / 14);
 }
 .account strong,
 .account small {
@@ -581,15 +579,16 @@ textarea::placeholder {
   white-space: nowrap;
 }
 .account strong {
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
+  font-weight: 600;
 }
 .account small {
   margin-top: 4px;
   color: var(--muted);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
 }
 .conversation {
-  --conversation-gutter: max(16px, calc((100% - 960px) / 2));
+  --conversation-gutter: max(24px, calc((100% - 960px) / 2));
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -604,21 +603,22 @@ textarea::placeholder {
   justify-content: center;
   text-align: center;
   color: var(--muted);
-  padding: 20px;
+  padding: 24px;
 }
 .empty-chat h2 {
   color: var(--text);
-  font-size: calc(16rem / 14);
+  font-size: calc(18rem / 14);
   margin: 0 0 8px;
+  font-weight: 600;
 }
 .empty-chat p {
-  font-size: calc(12rem / 14);
-  line-height: 1.6;
+  font-size: calc(14rem / 14);
+  line-height: 1.5;
 }
 .empty-chat kbd {
   font: inherit;
   color: var(--text);
-  font-weight: 700;
+  font-weight: 600;
 }
 .chat-view {
   height: 100%;
@@ -626,13 +626,12 @@ textarea::placeholder {
   flex-direction: column;
 }
 .chat-header {
-  min-height: 56px;
+  min-height: 64px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 16px;
+  gap: 12px;
+  padding: 8px 24px;
   background: var(--panel);
-  border-bottom: 1px solid var(--line);
   flex: none;
 }
 .chat-heading {
@@ -644,12 +643,17 @@ textarea::placeholder {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--message-font-size);
+  font-size: calc(var(--message-font-size) * 18 / 14);
+  font-weight: 600;
 }
 .chat-heading span {
-  display: block;
-  font-size: calc(11rem / 14);
-  margin-top: 2px;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .back {
   display: none;
@@ -659,15 +663,15 @@ textarea::placeholder {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 12px var(--conversation-gutter);
+  padding: 24px var(--conversation-gutter);
   scrollbar-color: var(--line) transparent;
 }
 .message-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 100px;
   display: flex;
-  margin: 0 0 8px;
-  gap: 9px;
+  margin: 0 0 12px;
+  gap: 8px;
   align-items: end;
 }
 /* Measure the newest rows and explicit jump targets before scrolling.
@@ -682,7 +686,7 @@ textarea::placeholder {
   justify-content: flex-end;
 }
 .message-row.continuation {
-  margin-top: -5px;
+  margin-top: -8px;
 }
 .message-row.unsent .message-column {
   display: flex;
@@ -697,16 +701,16 @@ textarea::placeholder {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   font-weight: 400;
 }
 .message-row.unsent .message-footer {
   flex-basis: 100%;
 }
 .message-row.unsent .bubble {
-  padding: 2px 0;
+  padding: 0;
   background: transparent;
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   font-style: normal;
 }
 /* Chat events read as a compact notice, rather than a spoken message. */
@@ -723,13 +727,21 @@ textarea::placeholder {
 }
 .message-row.event-notice .bubble {
   min-width: 0;
-  padding: 2px 0;
+  padding: 0;
   background: transparent;
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   font-style: normal;
 }
 .message-row.event-notice .message-meta {
   margin-top: 0;
+}
+.message-row.unsent .message-column,
+.message-row.event-notice .message-column {
+  padding-inline: 12px;
+}
+.message-row.unsent .message-meta,
+.message-row.event-notice .message-meta {
+  padding: 0;
 }
 /* Retain each message's author for assistive technology. */
 .message-row.continuation .sender {
@@ -749,22 +761,22 @@ textarea::placeholder {
 }
 .sender {
   color: var(--muted);
-  font-size: calc(11rem / 14);
-  font-weight: 600;
-  margin: 0 0 3px 2px;
+  font-size: calc(12rem / 14);
+  font-weight: 500;
+  margin: 0 0 4px 12px;
 }
 .bubble {
   position: relative;
   background: var(--bubble);
-  border-radius: 6px 6px 6px 2px;
-  padding: 6px 10px;
+  border-radius: 16px 16px 16px 8px;
+  padding: 8px 12px;
   overflow-wrap: anywhere;
   font-size: var(--message-font-size);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 .own .bubble {
   background: var(--own);
-  border-radius: 6px 6px 2px 6px;
+  border-radius: 16px 16px 8px 16px;
 }
 .bubble.system {
   color: var(--muted);
@@ -780,7 +792,7 @@ textarea::placeholder {
 }
 .mention {
   color: var(--accent);
-  font-weight: 700;
+  font-weight: 600;
 }
 button.mention {
   display: inline;
@@ -789,7 +801,7 @@ button.mention {
   padding: 0;
   border: 0;
   background: none;
-  font-weight: 700;
+  font-weight: 600;
 }
 button.mention:hover {
   text-decoration: underline;
@@ -801,10 +813,10 @@ button.mention:hover {
   border-left: 2px solid var(--accent);
   background: transparent;
   text-align: left;
-  padding: 2px 0 2px 9px;
-  margin-bottom: 9px;
+  padding: 0 0 0 8px;
+  margin-bottom: 8px;
   color: var(--muted);
-  font-size: calc(var(--message-font-size) * 11 / 14);
+  font-size: calc(var(--message-font-size) * 12 / 14);
   white-space: pre-wrap;
 }
 .quote-target .bubble {
@@ -826,11 +838,11 @@ button.mention:hover {
 .message-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  padding: 0 2px;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 0 12px;
   color: var(--muted);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
 }
 .own .message-meta {
   justify-content: flex-end;
@@ -866,7 +878,7 @@ button.mention:hover {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
   padding: 4px;
   cursor: pointer;
 }
@@ -877,11 +889,7 @@ button.mention:hover {
   width: 44px;
   height: 44px;
   padding: 4px;
-  border-radius: 6px;
-}
-.message-actions .icon {
-  width: 16px;
-  height: 16px;
+  border-radius: 12px;
 }
 .message-actions button:hover,
 .message-actions button:focus-visible {
@@ -915,49 +923,48 @@ button.mention:hover {
   position: fixed;
   inset: auto;
   margin: 0;
-  padding: 4px;
+  padding: 8px;
   min-width: 168px;
   max-width: calc(100vw - 16px);
   max-height: calc(100dvh - 16px);
   overflow-y: auto;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 16px;
   background: var(--panel);
   color: var(--text);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+  box-shadow: var(--shadow);
 }
 .message-menu-item {
   display: block;
   width: 100%;
   min-height: 44px;
-  padding: 8px 14px;
+  padding: 12px 16px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: start;
   cursor: pointer;
+  border-radius: 8px;
 }
 .message-menu-item:hover,
 .message-menu-item:focus-visible {
   background: var(--hover);
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 .reaction-picker {
   scroll-margin-block: 8px;
   display: flex;
   flex-wrap: wrap;
-  gap: 3px;
-  margin-top: 6px;
+  gap: 4px;
+  margin-top: 8px;
 }
 .reaction-picker button,
 .reaction-pill {
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 12px;
   background: var(--panel);
-  padding: 3px 7px;
-  font-size: calc(12rem / 14);
+  padding: 4px 8px;
+  font-size: calc(14rem / 14);
 }
 .reaction-pill.mine {
   border-color: var(--accent);
@@ -966,12 +973,13 @@ button.mention:hover {
   width: 1.2em;
   height: 1.2em;
   vertical-align: -0.25em;
+  stroke-width: 2.4;
 }
 .reactions {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 5px;
+  margin-top: 4px;
 }
 /* One fixed height before and after the picture loads, so a late thumbnail
    never pushes the conversation. The lightbox shows the whole picture. */
@@ -979,7 +987,7 @@ button.mention:hover {
   display: block;
   height: 240px;
   max-width: 100%;
-  border-radius: 8px;
+  border-radius: 12px;
   object-fit: contain;
   margin: 4px 0;
   cursor: pointer;
@@ -1002,7 +1010,7 @@ button.mention:hover {
   display: grid;
   place-items: center;
   color: var(--muted);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
 }
 /* Nothing will load into a failed box; old LINE pictures expire, and a
    long history can hold many. */
@@ -1019,11 +1027,11 @@ button.mention:hover {
 }
 .media-upload-progress {
   position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 10px;
-  height: 18px;
-  border-radius: 999px;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  height: 20px;
+  border-radius: 10px;
   background: rgba(0, 0, 0, 0.58);
   overflow: hidden;
   display: flex;
@@ -1042,13 +1050,13 @@ button.mention:hover {
   position: relative;
   z-index: 1;
   color: #fff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1;
 }
 .post-link {
   display: inline-block;
-  margin-top: 6px;
+  margin-top: 8px;
   color: var(--accent);
   font-weight: 600;
   text-decoration: none;
@@ -1060,19 +1068,12 @@ button.mention:hover {
 .file-card {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-width: 180px;
 }
 .file-icon {
   display: grid;
   color: var(--accent);
-}
-.file-icon .icon {
-  width: calc(20rem / 14);
-  height: calc(20rem / 14);
-}
-.send-button .icon {
-  stroke-width: 1.8;
 }
 .file-details {
   min-width: 0;
@@ -1080,8 +1081,9 @@ button.mention:hover {
 }
 .file-details strong {
   display: block;
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   overflow-wrap: anywhere;
+  font-weight: 500;
 }
 .file-details small {
   color: var(--muted);
@@ -1091,34 +1093,34 @@ button.mention:hover {
   border: 0;
   background: transparent;
   color: var(--accent);
-  font-size: calc(11rem / 14);
-  padding: 5px;
+  font-size: calc(12rem / 14);
+  padding: 4px;
   cursor: pointer;
 }
 .day-divider {
   font-weight: 500;
   text-align: center;
   color: var(--muted);
-  font-size: calc(11rem / 14);
-  margin: 12px 0;
+  font-size: calc(12rem / 14);
+  margin: 24px 0;
 }
 .loading-message {
   text-align: center;
   color: var(--muted);
-  font-size: calc(12rem / 14);
-  padding: 20px;
+  font-size: calc(14rem / 14);
+  padding: 24px;
 }
 .drop-overlay {
   position: absolute;
-  inset: 58px 16px 96px;
+  inset: 64px 24px 96px;
   z-index: 4;
   display: grid;
   place-items: center;
   border: 2px dashed var(--accent);
-  border-radius: 10px;
+  border-radius: 16px;
   background: color-mix(in srgb,var(--panel) 94%,transparent);
   color: var(--accent);
-  font-weight: 700;
+  font-weight: 600;
 }
 .message-navigation {
   position: relative;
@@ -1128,7 +1130,7 @@ button.mention:hover {
 }
 #jump-latest {
   position: absolute;
-  bottom: 12px;
+  bottom: 16px;
   right: var(--conversation-gutter);
   width: 44px;
   height: 44px;
@@ -1136,7 +1138,7 @@ button.mention:hover {
   border-radius: 50%;
   background: var(--panel);
   color: var(--text);
-  box-shadow: 0 3px 12px rgb(0 0 0 / 16%);
+  box-shadow: var(--shadow);
 }
 #jump-latest:hover {
   background: var(--hover);
@@ -1146,18 +1148,18 @@ button.mention:hover {
 }
 .composer-area {
   flex: none;
-  padding: 8px var(--conversation-gutter);
+  padding: 12px var(--conversation-gutter) 24px;
   background: var(--bg);
   position: relative;
 }
 .composer {
   display: flex;
   align-items: end;
-  gap: 6px;
+  gap: 4px;
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 5px;
+  border: 1px solid transparent;
+  border-radius: 24px;
+  padding: 4px;
 }
 .composer:focus-within {
   border-color: var(--accent);
@@ -1174,7 +1176,7 @@ button.mention:hover {
   color: var(--text);
   border: 0;
   outline: 0;
-  padding: 6px 0;
+  padding: 8px 0;
   font-size: var(--message-font-size);
   line-height: 1.4;
 }
@@ -1189,49 +1191,41 @@ button.mention:hover {
   height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   background: var(--accent);
   color: var(--accent-ink);
-}
-.composer-hint {
-  margin: 4px 4px 0;
-  text-align: right;
-  color: var(--muted);
-  font-size: calc(11rem / 14);
 }
 .reply-target {
   display: flex;
   align-items: center;
   justify-content: space-between;
   border-left: 2px solid var(--accent);
-  padding: 3px 4px 3px 10px;
-  margin-bottom: 9px;
+  padding: 4px 4px 4px 12px;
+  margin-bottom: 8px;
   color: var(--muted);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
   overflow-wrap: anywhere;
 }
 .draft-suggestions {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 9px;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .draft-suggestion {
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--panel);
-  padding: 8px 10px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .draft-suggestion-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  font-size: calc(11rem / 14);
+  gap: 8px;
+  font-size: calc(12rem / 14);
 }
 .draft-suggestion-badge {
   color: var(--accent);
@@ -1250,16 +1244,16 @@ button.mention:hover {
 .draft-suggestion-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 .draft-suggestion-actions button {
   min-height: 32px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
   background: var(--panel2);
   color: var(--text);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   cursor: pointer;
 }
 .draft-suggestion-actions button:hover {
@@ -1277,7 +1271,7 @@ button.mention:hover {
 }
 .upload-status {
   color: var(--accent);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
   margin: 0 0 8px;
 }
 .mention-picker {
@@ -1287,10 +1281,10 @@ button.mention:hover {
   width: min(320px, calc(100% - 40px));
   max-height: 220px;
   overflow: auto;
-  padding: 6px;
+  padding: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 16px;
   box-shadow: var(--shadow);
   z-index: 4;
 }
@@ -1298,8 +1292,8 @@ button.mention:hover {
   display: block;
   width: 100%;
   border: 0;
-  border-radius: 6px;
-  padding: 10px;
+  border-radius: 8px;
+  padding: 8px 12px;
   text-align: left;
   color: var(--text);
   background: transparent;
@@ -1314,10 +1308,10 @@ button.mention:hover {
 .mention-option.selected {
   color: var(--text);
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
-  font-weight: 700;
+  font-weight: 600;
 }
 .mention-error {
-  padding: 8px 10px;
+  padding: 8px 12px;
   color: var(--danger);
   overflow-wrap: anywhere;
 }
@@ -1331,7 +1325,7 @@ button.mention:hover {
   flex-direction: column;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 16px;
   box-shadow: var(--shadow);
   z-index: 3;
 }
@@ -1339,18 +1333,18 @@ button.mention:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
+  padding: 12px 16px;
 }
 .picker-header strong {
   flex: 1;
+  font-weight: 600;
 }
 .sticker-content {
   overflow: auto;
-  padding: 12px;
+  padding: 0 16px 16px;
 }
 .sticker-pack-title {
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
   color: var(--muted);
   margin: 12px 0;
 }
@@ -1364,7 +1358,7 @@ button.mention:hover {
   background: transparent;
   border: 0;
   border-radius: 8px;
-  padding: 5px;
+  padding: 4px;
 }
 .sticker-cell:hover {
   background: var(--hover);
@@ -1382,8 +1376,8 @@ button.mention:hover {
   max-width: min(400px,calc(100% - 48px));
   background: var(--panel2);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 12px 15px;
+  border-radius: 16px;
+  padding: 12px 16px;
   box-shadow: var(--shadow);
   color: var(--danger);
   overflow-wrap: anywhere;
@@ -1398,9 +1392,9 @@ button.mention:hover {
   max-height: none;
   margin: 0;
   border: 0;
-  background: #0b0e0d;
-  color: #f1f5f0;
-  padding: 20px;
+  background: #000;
+  color: #f5f5f5;
+  padding: 24px;
   overflow: hidden;
 }
 .lightbox::backdrop {
@@ -1428,19 +1422,19 @@ button.mention:hover {
   order: 2;
 }
 .lightbox-toolbar .icon-button {
-  color: #c8d6c8;
+  color: #d4d4d4;
 }
 .lightbox-toolbar .icon-button:hover {
-  background: #35483a;
+  background: #2a2a2a;
 }
 /* The lightbox stays dark in every theme, so its button does too. */
 .lightbox-toolbar .secondary {
-  color: #f1f5f0;
-  background: #1b221d;
-  border-color: #35483a;
+  color: #f5f5f5;
+  background: #1c1c1c;
+  border-color: transparent;
 }
 .lightbox-toolbar .secondary:hover {
-  background: #35483a;
+  background: #2a2a2a;
 }
 .lightbox-stage {
   flex: 1;
@@ -1483,7 +1477,7 @@ button.mention:hover {
     min-width: 44px;
     min-height: 44px;
     max-width: 100%;
-    padding: 10px 0;
+    padding: 12px 0;
     vertical-align: middle;
   }
   .media-image[role="button"] {
@@ -1502,7 +1496,7 @@ button.mention:hover {
     position: absolute;
     inset: 4px;
     z-index: -1;
-    border-radius: 8px;
+    border-radius: 50%;
     background: var(--accent);
   }
   .reaction-picker button,
@@ -1519,19 +1513,19 @@ button.mention:hover {
   .reaction-pill::before {
     content: "";
     position: absolute;
-    inset: 50% 3px auto;
-    height: 25px;
+    inset: 50% 4px auto;
+    height: 28px;
     transform: translateY(-50%);
     z-index: -1;
-    border: 1px solid var(--line);
-    border-radius: 12px;
+    border: 1px solid transparent;
+    border-radius: 14px;
     background: var(--panel);
   }
   .reaction-pill.mine::before {
     border-color: var(--accent);
   }
   .notices {
-    padding: 7px 15px;
+    padding: 8px 16px;
   }
   .workspace {
     position: relative;
@@ -1545,13 +1539,13 @@ button.mention:hover {
     display: none;
   }
   .sidebar-top {
-    padding: 12px 16px 8px;
+    padding: 16px 16px 12px;
   }
   .sidebar-bottom {
     padding: 8px 8px max(8px, env(safe-area-inset-bottom)) 16px;
   }
   .conversation {
-    --conversation-gutter: 12px;
+    --conversation-gutter: 16px;
     display: none;
     width: 100%;
   }
@@ -1564,7 +1558,10 @@ button.mention:hover {
   .chat-header {
     min-height: 56px;
     padding: 0 12px;
-    gap: 9px;
+    gap: 8px;
+  }
+  .chat-options-panel {
+    right: 12px;
   }
   .chat-header .avatar {
     width: 36px;
@@ -1575,26 +1572,24 @@ button.mention:hover {
     display: grid;
   }
   .messages {
-    padding: 12px;
+    padding: 16px var(--conversation-gutter);
   }
   .message-column {
     max-width: 85%;
   }
   .composer-area {
-    padding: 6px var(--conversation-gutter)
+    padding: 8px var(--conversation-gutter)
       max(8px,env(safe-area-inset-bottom));
   }
   .composer textarea {
     font-size: max(16px, var(--message-font-size));
   }
-  .composer-hint {
-    display: none;
-  }
   .drop-overlay {
-    inset: 58px 10px 80px;
+    inset: 56px 12px 80px;
   }
-  .auth-card {
-    padding: 30px;
+  .auth-card,
+  .login-card {
+    padding: 24px;
   }
   .lightbox {
     padding: 12px;
@@ -1615,7 +1610,7 @@ button.mention:hover {
     order: 1;
     flex: none;
     padding: 8px;
-    font-size: calc(12rem / 14);
+    font-size: calc(14rem / 14);
   }
   .lightbox-toolbar span {
     order: 1;
@@ -1627,7 +1622,7 @@ button.mention:hover {
     order: 1;
   }
   .chat-header .text-button {
-    font-size: calc(11rem / 14);
+    font-size: calc(12rem / 14);
   }
 }
 
@@ -1836,10 +1831,10 @@ button.mention:hover {
 .settings {
   width: min(26rem, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
+  border: 0;
   margin: auto;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 24px;
   background: var(--panel);
   color: var(--text);
   box-shadow: var(--shadow);
@@ -1853,12 +1848,12 @@ button.mention:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 8px 8px 20px;
-  border-bottom: 1px solid var(--line);
+  padding: 16px 16px 8px 24px;
 }
 .settings-header h2 {
   margin: 0;
-  font-size: calc(16rem / 14);
+  font-size: calc(18rem / 14);
+  font-weight: 600;
 }
 .settings-header .icon-button {
   min-width: 44px;
@@ -1866,8 +1861,8 @@ button.mention:hover {
 }
 .settings-body {
   display: grid;
-  gap: 20px;
-  padding: 16px 20px 20px;
+  gap: 24px;
+  padding: 8px 24px 24px;
 }
 .settings fieldset {
   margin: 0;
@@ -1878,30 +1873,33 @@ button.mention:hover {
 .settings legend {
   display: block;
   margin-bottom: 8px;
-  color: var(--muted);
-  font-size: calc(12rem / 14);
+  color: var(--text);
+  font-size: calc(14rem / 14);
+  font-weight: 600;
 }
 .settings-hint {
   margin: 0 0 8px;
   color: var(--muted);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   line-height: 1.5;
 }
 .text-sizes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(calc(52rem / 14), 1fr));
+  gap: 8px;
 }
+
 .text-sizes label {
   position: relative;
   display: grid;
   place-items: center;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   cursor: pointer;
+  background: var(--panel2);
 }
 /* Themes: equal cells, two per row in the dialog, one at 200% text. Match
    system takes a full row so the ten named themes fill five rows. */
@@ -1926,7 +1924,7 @@ button.mention:hover {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-ink);
-  font-weight: 700;
+  font-weight: 600;
 }
 .text-sizes label:has(input:focus-visible) {
   outline: 2px solid var(--accent);
@@ -1939,9 +1937,13 @@ button.mention:hover {
 .settings-toggle {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-height: 44px;
   cursor: pointer;
+}
+/* Adjacent toggles read as one list: 44px rows with no gap between them. */
+.settings-body > .settings-toggle + .settings-toggle {
+  margin-top: -24px;
 }
 .settings-toggle input {
   width: 20px;
@@ -1951,9 +1953,7 @@ button.mention:hover {
 }
 .push-settings {
   display: grid;
-  gap: 6px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  gap: 8px;
 }
 .push-settings[hidden],
 .push-actions[hidden],
@@ -1962,10 +1962,10 @@ button.mention:hover {
   display: none;
 }
 .push-settings h3 {
-  margin: 0 0 2px;
-  color: var(--muted);
-  font-size: calc(12rem / 14);
-  font-weight: 400;
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: calc(14rem / 14);
+  font-weight: 600;
 }
 .push-actions {
   display: flex;
@@ -1974,10 +1974,11 @@ button.mention:hover {
 }
 .push-actions .text-button {
   min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: calc(12rem / 14);
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: calc(14rem / 14);
+  background: var(--panel2);
 }
 .push-actions .text-button:hover:not(:disabled) {
   background: var(--hover);
@@ -1985,22 +1986,22 @@ button.mention:hover {
 /* Daemon status in the settings dialog. */
 .daemon-status h3 {
   margin: 0 0 8px;
-  color: var(--muted);
-  font-size: calc(12rem / 14);
-  font-weight: 400;
+  color: var(--text);
+  font-size: calc(14rem / 14);
+  font-weight: 600;
 }
 /* Label left, value right. A value too long for the rest of the row moves
    to its own line instead of breaking. */
 .daemon-status dl {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   margin: 0;
 }
 .daemon-status dl > div {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 2px 16px;
+  gap: 4px 16px;
 }
 .daemon-status dt {
   color: var(--muted);
@@ -2019,17 +2020,18 @@ button.mention:hover {
 .nav-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 12px;
 }
 .nav-actions .text-button,
 .chat-actions .text-button,
 .filter-unread-button,
 .sync-button {
-  padding: 6px 7px;
-  border: 1px solid var(--line);
+  padding: 4px 8px;
+  border: 1px solid transparent;
   border-radius: 8px;
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
+  background: var(--panel2);
 }
 .nav-actions .text-button:hover,
 .chat-actions .text-button:hover,
@@ -2041,25 +2043,27 @@ button.mention:hover {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: var(--accent);
-  font-weight: 700;
+  font-weight: 600;
 }
 @media (max-width:700px), (pointer:coarse) {
   /* The outline stays its desktop size inside the 44px touch target. The
      target's own 6px above the outline spaces the row from the search box,
      so the header is no taller than with the plain text buttons, and the
-     tighter spacing keeps one row at 320px and 150% text in zh-TW. */
+     tighter spacing keeps one row at 320px and 150% text in zh-TW (with the
+     4px padding below 360px). */
   .nav-actions {
     gap: 0 4px;
-    margin-top: 2px;
+    margin-top: 0;
   }
   .nav-actions .text-button,
   .chat-actions .text-button,
   .filter-unread-button,
   .sync-button {
-    padding-inline: 6px;
+    padding-inline: 8px;
     position: relative;
     isolation: isolate;
     border-color: transparent;
+    background: transparent;
   }
   .nav-actions .text-button:hover,
   .chat-actions .text-button:hover,
@@ -2074,10 +2078,10 @@ button.mention:hover {
   .sync-button::before {
     content: "";
     position: absolute;
-    inset: 6px 0;
+    inset: 8px 0;
     z-index: -1;
-    border: 1px solid var(--line);
     border-radius: 8px;
+    background: var(--panel2);
   }
   .nav-actions .text-button:hover::before,
   .chat-actions .text-button:hover::before,
@@ -2087,20 +2091,19 @@ button.mention:hover {
   }
   .filter-unread-button[aria-pressed="true"]::before {
     background: var(--accent);
-    border-color: var(--accent);
   }
 }
 .switcher {
   width: min(520px, calc(100vw - 24px));
   max-height: min(480px, calc(100dvh - 48px));
+  border: 0;
   margin: max(12px, 12dvh) auto auto;
   padding: 0;
   display: none;
   flex-direction: column;
   background: var(--panel);
   color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 24px;
   box-shadow: var(--shadow);
 }
 .switcher[open] {
@@ -2110,18 +2113,18 @@ button.mention:hover {
   background: #0007;
 }
 .switcher input {
-  margin: 8px;
-  padding: 10px 12px;
+  margin: 16px 16px 8px;
+  padding: 12px 16px;
   font: inherit;
   color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  background: var(--panel2);
+  border: 1px solid transparent;
+  border-radius: 12px;
 }
 .switcher-list {
   list-style: none;
   margin: 0;
-  padding: 0 6px 6px;
+  padding: 0 8px 8px;
   overflow: auto;
 }
 .switcher-option,
@@ -2130,8 +2133,8 @@ button.mention:hover {
   align-items: center;
   gap: 8px;
   min-height: 40px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
 }
 .switcher-option {
   cursor: pointer;
@@ -2144,7 +2147,7 @@ button.mention:hover {
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
 }
 .switcher-option[aria-selected="true"] .switcher-name {
-  font-weight: 700;
+  font-weight: 600;
 }
 .switcher-name {
   flex: 1;
@@ -2154,7 +2157,7 @@ button.mention:hover {
 .switcher-tag,
 .switcher-empty {
   color: var(--muted);
-  font-size: 0.85em;
+  font-size: calc(12rem / 14);
 }
 
 /* Compact chat header and native options disclosure. */
@@ -2163,16 +2166,11 @@ button.mention:hover {
   z-index: 2;
   flex-wrap: nowrap;
 }
-.chat-heading span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .chat-actions {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   margin-left: auto;
 }
 .chat-header .icon-button {
@@ -2194,23 +2192,26 @@ button.mention:hover {
 .chat-options-panel {
   position: absolute;
   top: calc(100% + 4px);
-  right: 12px;
+  right: 24px;
   display: grid;
-  gap: 2px;
+  gap: 0;
   width: max-content;
   max-width: calc(100% - 24px);
-  padding: 4px;
+  padding: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 16px;
+  box-shadow: var(--shadow);
 }
 .chat-options-panel .text-button {
   min-width: 120px;
   min-height: 44px;
-  padding: 8px 12px;
+  padding: 12px 16px;
   border: 0;
+  background: transparent;
   text-align: left;
   color: var(--text);
+  border-radius: 8px;
 }
 .chat-options-panel .text-button:hover {
   background: var(--hover);
@@ -2230,11 +2231,11 @@ button.mention:hover {
   display: none;
 }
 .row-mark-icon {
-  width: calc(12rem / 14);
-  height: calc(12rem / 14);
+  width: calc(16rem / 14);
+  height: calc(16rem / 14);
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.5;
+  stroke-width: 2.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -2244,7 +2245,6 @@ button.mention:hover {
 .badge.quiet {
   background: transparent;
   color: var(--muted);
-  box-shadow: inset 0 0 0 1px var(--line);
   font-weight: 600;
 }
 /* Message actions, voice and location. */
@@ -2267,42 +2267,43 @@ button.mention:hover {
 }
 .copy-dialog {
   width: min(480px, calc(100vw - 24px));
-  padding: 16px;
+  border: 0;
+  padding: 24px;
   background: var(--panel);
   color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 24px;
 }
 .copy-dialog::backdrop {
   background: #0007;
 }
 .action-dialog-title {
-  margin: 0 0 10px;
-  font-size: calc(16rem / 14);
+  margin: 0 0 16px;
+  font-size: calc(18rem / 14);
+  font-weight: 600;
 }
 .forward-dialog .action-dialog-title {
-  margin: 12px 12px 0;
+  margin: 24px 24px 0;
 }
 .copy-text {
   box-sizing: border-box;
   width: 100%;
-  padding: 10px 12px;
+  padding: 12px 16px;
   font: inherit;
   color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  background: var(--panel2);
+  border: 1px solid transparent;
+  border-radius: 12px;
   resize: vertical;
 }
 .action-dialog-buttons {
   display: flex;
   justify-content: flex-end;
-  margin-top: 10px;
+  margin-top: 16px;
 }
 .forward-preview {
-  margin: 6px 12px 0;
+  margin: 8px 24px 0;
   color: var(--muted);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -2318,11 +2319,11 @@ button.mention:hover {
   min-width: min(220px, 100%);
 }
 .voice-play {
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--panel2);
   color: var(--accent);
-  padding: 6px 10px;
+  padding: 8px 12px;
   cursor: pointer;
 }
 .voice-player {
@@ -2331,13 +2332,13 @@ button.mention:hover {
 }
 .voice-length {
   color: var(--muted);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
   font-variant-numeric: tabular-nums;
 }
 .location-card {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: min(200px, 100%);
 }
 .location-title {
@@ -2345,36 +2346,36 @@ button.mention:hover {
 }
 .location-address {
   color: var(--muted);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   overflow-wrap: anywhere;
 }
 .location-link {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 2px;
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
 }
 /* Full message search. Reuses the switcher dialog and list styles. */
 .message-search-scope {
-  margin: 0 12px 6px;
+  margin: 0 16px 8px;
   color: var(--muted);
-  font-size: 0.85em;
+  font-size: calc(12rem / 14);
 }
 .message-search-all {
   align-self: flex-start;
-  margin: 0 8px 6px;
+  margin: 0 8px 8px;
 }
 .search-option {
   flex-direction: column;
   align-items: stretch;
-  gap: 2px;
+  gap: 4px;
 }
 .search-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 0 8px;
   color: var(--muted);
-  font-size: 0.85em;
+  font-size: calc(12rem / 14);
 }
 .search-meta .switcher-name {
   flex: 1 1 8em;
@@ -2387,7 +2388,7 @@ button.mention:hover {
 .search-snippet mark {
   color: inherit;
   background: none;
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: underline 2px var(--accent);
   text-underline-offset: 2px;
 }
@@ -2401,15 +2402,15 @@ button.mention:hover {
    holds them instead. Leaving the page and signing out of LINE are in the
    settings dialog. */
 .account .connection {
-  margin-top: 3px;
+  margin-top: 4px;
 }
 .connection {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   color: var(--warn);
-  font-size: calc(11rem / 14);
+  font-size: calc(12rem / 14);
 }
 .connection.connected {
   color: var(--muted);
@@ -2422,28 +2423,20 @@ button.mention:hover {
 }
 .status-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--warn);
 }
 .connection.connected .status-dot {
   background: var(--accent);
 }
-.gear-icon {
-  width: calc(18rem / 14);
-  height: calc(18rem / 14);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.3;
-  stroke-linejoin: round;
-}
 .app-corner {
   flex: none;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 8px 20px max(8px, env(safe-area-inset-bottom)) 8px;
+  padding: 8px 24px max(8px, env(safe-area-inset-bottom)) 8px;
 }
 .workspace:not([hidden]) ~ .app-corner {
   display: none;
@@ -2451,14 +2444,12 @@ button.mention:hover {
 .settings-account {
   display: grid;
   gap: 12px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
 }
 .settings-account h3 {
   margin: 0;
-  color: var(--muted);
-  font-size: calc(12rem / 14);
-  font-weight: 400;
+  color: var(--text);
+  font-size: calc(14rem / 14);
+  font-weight: 600;
 }
 .settings-action {
   display: flex;
@@ -2470,19 +2461,19 @@ button.mention:hover {
   flex: 1 1 12em;
   margin: 0;
   color: var(--muted);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   line-height: 1.5;
 }
 .danger-button {
   flex: none;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: transparent;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel2);
   color: var(--danger);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   white-space: nowrap;
 }
 .danger-button:hover {
@@ -2497,22 +2488,22 @@ button.mention:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 8px;
 }
 .profile-list {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem;
+  gap: 4px;
 }
 .profile-pill {
   background: var(--panel2);
   color: var(--text);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 999px;
-  padding: 0.2rem 0.65rem;
+  padding: 4px 12px;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: calc(12rem / 14);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -2526,19 +2517,19 @@ button.mention:hover {
 }
 .profile-switcher-body {
   display: grid;
-  gap: 10px;
-  padding: 12px 16px 16px;
+  gap: 12px;
+  padding: 8px 24px 24px;
 }
 .quick-profile-list {
   display: grid;
-  gap: 6px;
+  gap: 8px;
 }
 .quick-profile-item {
   width: 100%;
   min-height: 44px;
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  padding: 12px 16px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   background: var(--panel2);
   color: var(--text);
   text-align: left;
@@ -2553,14 +2544,15 @@ button.mention:hover {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: var(--accent);
-  font-weight: 700;
+  font-weight: 600;
 }
 .quick-add-profile {
   justify-self: start;
   min-height: 44px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel2);
 }
 .quick-add-profile:hover {
   background: var(--hover);
@@ -2569,15 +2561,15 @@ button.mention:hover {
   display: inline-flex;
   align-items: center;
   min-height: 36px;
-  margin-top: 6px;
+  margin-top: 8px;
   margin-right: 8px;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
+  padding: 4px 12px;
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--panel2);
   color: var(--accent);
   font: inherit;
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   font-weight: 600;
   cursor: pointer;
 }
@@ -2602,7 +2594,7 @@ button.mention:hover {
 .album-body {
   display: grid;
   gap: 12px;
-  padding: 12px 16px 16px;
+  padding: 8px 24px 24px;
   overflow-y: auto;
   max-height: calc(85vh - 70px);
 }
@@ -2621,9 +2613,9 @@ button.mention:hover {
   gap: 4px;
   width: 100%;
   min-height: 44px;
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  padding: 12px 16px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   background: var(--panel2);
   color: var(--text);
   text-align: left;
@@ -2639,7 +2631,7 @@ button.mention:hover {
 }
 .album-card-meta {
   color: var(--muted);
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
 }
 .album-grid {
   display: grid;
@@ -2650,7 +2642,7 @@ button.mention:hover {
   position: relative;
   aspect-ratio: 1;
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--panel2);
   color: var(--muted);
@@ -2671,11 +2663,11 @@ button.mention:hover {
 }
 .album-tile-loading,
 .album-video-badge {
-  font-size: calc(12rem / 14);
+  font-size: calc(14rem / 14);
   padding: 4px 8px;
 }
 .album-video-badge {
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--bg);
   color: var(--text);
 }
@@ -2684,7 +2676,7 @@ button.mention:hover {
 }
 .album-photo-view {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 .album-photo-toolbar {
   display: flex;
@@ -2694,7 +2686,7 @@ button.mention:hover {
 }
 .album-photo-counter {
   color: var(--muted);
-  font-size: calc(13rem / 14);
+  font-size: calc(14rem / 14);
   margin-right: auto;
   font-variant-numeric: tabular-nums;
 }
@@ -2711,7 +2703,7 @@ button.mention:hover {
   min-height: 220px;
   max-height: 62vh;
   background: var(--bg);
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
 }
 .album-detail-image,
@@ -2722,4 +2714,28 @@ button.mention:hover {
 }
 .danger-text {
   color: var(--danger);
+}
+
+/* Secondary actions wait for a mouse. Touch never hides them, and keyboard
+   focus inside the group shows it. */
+@media (hover:hover) and (pointer:fine) {
+  /* No fade: a half-faded label fails contrast checks while it changes. */
+  .nav-actions {
+    opacity: 0;
+  }
+  .sidebar:hover .nav-actions,
+  .nav-actions:focus-within {
+    opacity: 1;
+  }
+}
+.message-menu-item:focus-visible {
+  outline-offset: -2px;
+}
+@media (max-width:360px) {
+  /* The fill is the ::before layer here, so the transparent border only
+     costs width. */
+  .nav-actions .text-button {
+    padding-inline: 4px;
+    border-width: 0;
+  }
 }

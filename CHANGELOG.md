@@ -33,6 +33,11 @@ Chen, so this project starts at 2.x.
   "Connecting to your LINE" and retries on its own instead of asking for the
   web key; it asks for the key only when the server says this device is not
   signed in.
+- The web page has a new neutral look: black, white and gray with one blue
+  accent, the Geist font, line icons from Reicon, larger spacing, and fewer
+  borders and hint texts. With a mouse, the shortcuts above the chat list
+  appear when the pointer is over the list or focus is in it. The named Omarchy themes are still available. See
+  [DESIGN.md](DESIGN.md).
 
 ### Fixed
 

@@ -34,6 +34,7 @@ Aligned with [CONTRIBUTING.md](CONTRIBUTING.md) and [SAFETY.md](SAFETY.md):
   import daemon modules. Value-level import cycles are forbidden; the
   type-only cycle among `modules/types.ts`, `protocol.ts`, and `text.ts` is
   intentional for slice tests.
+- **Web UI design**: changes to `daemon/web/public/` follow [DESIGN.md](DESIGN.md) (palette, type, 4px spacing, radius, icons, hover-reveal) and are checked with real browser screenshots.
 - **Bilingual docs**: every `.md` doc update requires updating its `.zh-TW.md` twin (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 - **No symlinks inside the plugin directory**: required by `omarchy plugin validate .` (`nodeModulesDir` stays `"none"` in `daemon/deno.json`).
 
