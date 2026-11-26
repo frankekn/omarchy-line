@@ -10,7 +10,8 @@
  * it (login for startLogin/logout/syncNow, refresh, messages, media-send,
  * stickers, push, names, caches, state, session, notify, notices, env, text,
  * protocol, panelserver) and nothing imports from it, so the dependency
- * graph closes one-way into main().
+ * graph closes one-way into main().  The in-process Web bus contract is a
+ * neutral type-only leaf; this module does not depend on Web adapter code.
  */
 import { pooledMap } from "../pool.ts";
 import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
@@ -23,7 +24,11 @@ import {
   panelMustAdmitRequest,
   servePanelConnection,
 } from "../panelserver.ts";
-import type { EventsCursor, LocalBridgeBus } from "../web/bridge.ts";
+import type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
+import {
+  handleProfileCommand,
+  type ProfileCommandManager,
+} from "./profilecommands.ts";
 import {
   classifyLoginError,
   downloadErrorText,
@@ -125,7 +130,6 @@ import {
   scheduleRefresh,
   setForceFullRefresh,
 } from "./refresh.ts";
-import type { ProfileManager } from "../profiles.ts";
 import { notePanelClosed, notePanelOpened } from "./notify.ts";
 import type { Client } from "@evex/linejs";
 import { TalkMessage } from "@evex/linejs";
@@ -404,10 +408,10 @@ async function markChatRead(
 }
 // enil:markread-end
 
-let profileManager: ProfileManager | null = null;
+let profileManager: ProfileCommandManager | null = null;
 
 /** Installed by daemon.ts on the default profile so local agents can manage child profiles over sock. */
-export function setProfileManager(manager: ProfileManager | null): void {
+export function setProfileManager(manager: ProfileCommandManager | null): void {
   profileManager = manager;
 }
 
@@ -501,60 +505,8 @@ async function handle(
   // Local event-loop health only: never contacts LINE or requires a session.
   if (cmd === "ping") return { ok: true };
 
-  if (cmd === "profilesList") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    return { ok: true, data: { profiles: await profileManager.list() } };
-  }
-  if (cmd === "profilesAdd") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      const profile = await profileManager.add(name);
-      return { ok: true, data: { profile } };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
-  if (cmd === "profilesRemove") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      await profileManager.remove(name, req.purge === true);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
-  if (cmd === "profilesStart") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      await profileManager.start(name);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
-  if (cmd === "profilesStop") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      await profileManager.stop(name);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
+  const profileReply = handleProfileCommand(req, profileManager);
+  if (profileReply) return await profileReply;
 
   if (cmd === "login") {
     if (client) return { ok: true };

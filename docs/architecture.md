@@ -18,9 +18,14 @@ network loss. The exact file formats and socket commands are in
   `Strings.js` holds the UI text in both languages. `Panel.qml` holds the
   state machine, the socket and `FileView` wiring, and the view.
 - **The daemon**, `enil`, is the half that logs in to LINE. It is a Deno
-  program: `daemon/daemon.ts` is the entry point and `daemon/modules/` holds
-  the rest. LINE's refresh token rotates on every login, so only one process
-  may hold the session at a time. The daemon takes an advisory lock on
+  program. `daemon/daemon.ts` is the composition root; `daemon/modules/`
+  contains the application and domain modules; root-level leaf modules provide
+  shared infrastructure and adapters; and `daemon/web/` is a self-contained
+  Web adapter. The dependency rule is stated as `importer → dependency`, not
+  as an up/down directory rule. `daemon/bridge-contract.ts` contains the
+  dependency-free type contract between the daemon's in-process bus and the Web
+  adapter. LINE's refresh token rotates on every login, so only one process may
+  hold the session at a time. The daemon takes an advisory lock on
   `~/.local/state/enil/lock` through Deno's `FsFile.tryLock` at startup, and a
   second daemon on the same state directory exits instead of sharing the
   session. The `flock` command is not needed.
@@ -32,14 +37,18 @@ vendored as a git submodule. [vendoring.md](vendoring.md) explains the fork.
 
 ## How the halves talk
 
-The daemon writes three things into `~/.local/state/enil/` (or
-`$XDG_STATE_HOME/enil/`), and the panel reads them:
+The daemon stores four state artifacts in `~/.local/state/enil/` (or
+`$XDG_STATE_HOME/enil/`), and the panel reads the relevant files and socket:
 
 - `state.json` holds the login state, the chat list, and unread counts. The
   daemon rewrites it in full and updates its `updatedAt` heartbeat every 30
   seconds.
 - `events.json` is a ring of the newest 200 live events: new messages, reads,
-  reactions, unsends, and edits.
+   reactions, unsends, and edits.
+- `eventlog.db` is the durable SQLite event log. The daemon restores the event
+  sequence and recent ring from it; the JSON ring remains the file-based
+  catch-up projection for the QML panel, standalone Web servers, and remote
+  proxy. The embedded Web bus can catch up from SQLite with its stream cursor.
 - `sock` is a unix socket. The panel sends one JSON request per line and gets
   one JSON reply per line. While the panel is connected, the daemon also
   pushes each new event over the socket, so new messages appear within a
@@ -48,20 +57,21 @@ The daemon writes three things into `~/.local/state/enil/` (or
 When `state.json`'s `updatedAt` has not moved for 3 minutes, the panel shows
 `DAEMON OFFLINE`.
 
-The web page ([web.md](web.md)) is one more reader of the same files, not a
-third half. When `ENIL_WEB_ADDR` is set, the daemon also serves
-`daemon/web/`. Each browser WebSocket gets its own connection to `sock`. After
-an atomic `state.json` write, the daemon immediately notifies a shared feed to
-read and forward the changed snapshot. While pages are connected, a 500 ms
-poll is the fallback for standalone web servers and external file changes;
-intermediate snapshots may be skipped. Large chat lists use versioned row
-patches when smaller for pages that negotiate the
-state-delta subprotocol; older pages continue to get full snapshots. Each
-connection starts with a full snapshot and reconnects if a patch has no
-matching base. The page also
-gets `events.json` once on connection to catch up. It gets the same
-replies and pushes as a panel, and the daemon's request handling does not know
-the page exists.
+The web page ([web.md](web.md)) is one more client of the daemon, not a third
+session owner. When `ENIL_WEB_ADDR` is set, the daemon also serves
+`daemon/web/`. The default profile uses the in-process bridge bus; standalone
+servers and named child profiles use the profile's Unix socket. Both paths
+share the command and reply contract, but their queue and event catch-up
+paths are intentionally separate: the in-process bus can read the durable
+SQLite event log, while the socket bridge reads `events.json`. After an
+atomic `state.json` write, the embedded daemon immediately notifies a shared
+feed; standalone servers use a 500 ms poll for external file changes.
+Intermediate snapshots may be skipped. Large chat lists use versioned row
+patches when smaller for pages that negotiate the state-delta subprotocol;
+older pages continue to get full snapshots. Each connection starts with a
+full snapshot and reconnects if a patch has no matching base. The bridge
+applies Web-specific allowlists, upload ownership, and clipboard restrictions
+before forwarding allowed commands.
 The bridge caps concurrent WebSockets at 32, refuses the daemon host's
 clipboard commands, and accepts `sendFile` paths only from web uploads.
 Each browser keeps its own drafts and unconfirmed sends in local storage.
@@ -510,4 +520,3 @@ replaced by `<mid>`, request bodies never written).
 carrying a path **go only to the panel, never the journal**: a missing
 `sendFile` shows the panel `File not found: <path>` (the user picked that path),
 while the journal line leaves the path out.
-

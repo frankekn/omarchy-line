@@ -1,10 +1,8 @@
 /**
- * The page's live channel: one browser WebSocket bridged to its own
- * connection on the daemon's unix socket, so the page gets exactly what a
- * panel gets (the same replies, the same push frames, the same ordering), plus
- * the two files a panel would watch: state.json whenever it changes, and
- * events.json once per connection to catch up: the whole ring for a page
- * that names no position, otherwise only what that page has not seen.
+ * The page's live channel: one browser WebSocket bridged either to the
+ * embedded daemon bus or to its own daemon Unix-socket connection.  Both
+ * paths use the same command/reply contract, while their queue and event
+ * catch-up policies are kept explicit below.
  *
  * Frames to the browser: daemon lines verbatim, and
  *   {"web":"state",...,"state":<state.json>} on connect and full updates
@@ -19,10 +17,16 @@
  * browser's), a sendFile whose path is not an upload this server stored,
  * and a second sendFile of the same upload.
  *
- * Dependency direction: imports ./files.ts for the upload check.
+ * Dependency direction: imports ./files.ts for the upload check and the
+ * neutral type-only bridge contract.  It does not import daemon modules.
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import type { Uploads } from "./files.ts";
+import type {
+  EventsCursor,
+  LocalBridgeBus as BridgeBusContract,
+} from "../bridge-contract.ts";
+export type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
 
 const STATE_POLL_MS = 500;
 const MIN_DELTA_STATE_BYTES = 20 * 1024;
@@ -375,13 +379,6 @@ export class StateFeed {
   }
 }
 
-/** Where a page's event ring stands: `tail` has seen no event yet. */
-export type EventsCursor = "tail" | {
-  boot: string;
-  seq: number;
-  streamId?: string;
-};
-
 /** The cursor from offered subprotocols; null keeps the legacy full ring. */
 export function eventsCursor(header: string | null): EventsCursor | null {
   let v1: EventsCursor | null = null;
@@ -456,17 +453,6 @@ export function eventsFrame(
   });
 }
 
-export interface LocalBridgeBus {
-  dispatch(
-    req: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<Record<string, unknown>>;
-  subscribe(send: (line: string) => void): () => void;
-  eventsFrame(cursor: EventsCursor | null): string | null;
-  streamId?(): string;
-  onConnect?(): () => void;
-}
-
 export interface BridgeDeps {
   sockPath: string;
   eventsPath: string;
@@ -478,7 +464,7 @@ export interface BridgeDeps {
   /** Optional hook reporting the chat currently focused in the browser tab. */
   onFocus?: (chat: string, endpoint: string) => void;
   /** Optional in-process daemon bus bypassing per-tab Unix sockets. */
-  localBus?: LocalBridgeBus;
+  localBus?: BridgeBusContract;
 }
 
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */
