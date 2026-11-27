@@ -432,6 +432,40 @@ function chatsStamped<T extends { mid: string }>(list: T[]): T[] {
 /** Chat categories (categories.ts); every row leaving the process is stamped. */
 const categoryStore = createCategoryStore(CATEGORIES_PATH, isChatMid);
 
+/**
+ * The official accounts (LINE bots) among the people this session looked up.
+ * LINE says so in the contact lookups names.ts already makes -- getContactV3's
+ * userType, getContactsV2's capableBuddy -- so no request goes out for it.
+ * Kept in names.json next to the name, and cleared with the names at logout.
+ */
+const officialMids = new Set<string>();
+
+/** A lookup's answer; a change republishes the list like a rename does. */
+function setOfficial(mid: string, official: boolean): void {
+  if (official === officialMids.has(mid)) return;
+  if (official) officialMids.add(mid);
+  else officialMids.delete(mid);
+  bumpChatsRevision();
+  scheduleStateWrite();
+}
+
+function clearOfficial(): void {
+  officialMids.clear();
+}
+
+/**
+ * Every flag a chat row carries from local state, stamped on copies and only
+ * when set: chatsStamped()'s hidden, pinned and muted, then `official` and
+ * `category`.
+ */
+function rowsStamped<T extends { mid: string }>(list: T[]): T[] {
+  const rows = categoryStamped(chatsStamped(list), categoryStore);
+  if (officialMids.size === 0) return rows;
+  return rows.map((c) =>
+    officialMids.has(c.mid) ? { ...c, official: true as const } : c
+  );
+}
+
 // enil:statepersist-begin
 let writing = Promise.resolve();
 let stateSink: ((snapshot?: string, state?: unknown) => void) | null = null;
@@ -504,11 +538,11 @@ function writeState(): Promise<void> {
     const categories = categoryStore.names();
     const stateObj = {
       ...stateSnapshot,
-      // Hidden, pinned and muted chats and categories are local preferences
-      // and may change while this snapshot waits behind an older disk write.
-      // Stamp the current sets at the serialization point so a queued write
-      // cannot restore an old preference for one state-file cycle.
-      chats: categoryStamped(chatsStamped(stateSnapshot.chats), categoryStore),
+      // Hidden, pinned and muted chats, categories and official accounts are
+      // local state and may change while this snapshot waits behind an older
+      // disk write. Stamp the current sets at the serialization point so a
+      // queued write cannot restore an old flag for one state-file cycle.
+      chats: rowsStamped(stateSnapshot.chats),
       ...(categories.length ? { categories } : {}),
       updatedAt: Date.now(),
       ...(Object.keys(timingSnapshot).length
@@ -788,15 +822,10 @@ function setChatSink(
 /** The panel invalidates its list rendering off this counter. */
 export function bumpChatsRevision(changed?: PluginChat): void {
   chatsRevision++;
-  // `hidden`, `pinned`, `muted` and `category` live on the serialized copy,
-  // not the stored row; stamp them before the row leaves the process or a
-  // hidden chat would resurface for a beat.
-  if (changed) {
-    chatSink?.(
-      categoryStamped(chatsStamped([changed]), categoryStore)[0],
-      chatsRevision,
-    );
-  }
+  // `hidden`, `pinned`, `muted`, `official` and `category` live on the
+  // serialized copy, not the stored row; stamp them before the row leaves the
+  // process or a hidden chat would resurface for a beat.
+  if (changed) chatSink?.(rowsStamped([changed])[0], chatsRevision);
 }
 
 /** Published together with chats. */
@@ -831,6 +860,7 @@ export {
   chatsStamped,
   chatSummaryStore,
   chatSummaryVersions,
+  clearOfficial,
   clearRefreshHealth,
   dirtyMids,
   events,
@@ -848,6 +878,7 @@ export {
   noteRefreshFailed,
   noteRefreshOk,
   noteStateWritten,
+  officialMids,
   pinnedChats,
   pushEvent,
   refreshHealthState,
@@ -860,6 +891,7 @@ export {
   setEventSink,
   setHidden,
   setLogin,
+  setOfficial,
   setOnRefreshRecovered,
   setRinging,
   setStateSink,

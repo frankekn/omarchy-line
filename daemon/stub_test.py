@@ -47,7 +47,7 @@ CHAT_TYPES = {
 # unless it is true -- an older panel build must not have to know the key.
 CHAT_OPTIONAL = {
     "avatarPath": str, "hidden": bool, "pinned": bool, "muted": bool,
-    "category": str,
+    "category": str, "official": bool,
 }
 # PluginMessage in daemon.ts: the always-present half, then the optional half.
 MSG_REQUIRED = {
@@ -1889,6 +1889,62 @@ class ChatPrefsTest(unittest.TestCase):
                 self.assertTrue(s.call(cmd=cmd, chat="cstub-family")["ok"])
         finally:
             s.close()
+
+
+class OfficialAccountTest(unittest.TestCase):
+    """`official: true`: the daemon's mark on 1:1 chats with an official account.
+
+    Only the `official` fixture has any; `default` stays free of them because
+    tests/web/categories.js pins a default list with no section in it.
+    """
+
+    OFFICIAL = {"ustub-oa-shop", "ustub-oa-bank"}
+
+    def rows(self, *args):
+        s = Stub(*args)
+        self.addCleanup(s.close)
+        return s, {c["mid"]: c for c in s.state()["chats"]}
+
+    def test_default_has_no_official_rows(self):
+        _, rows = self.rows("--fixture", "default")
+        for mid, c in rows.items():
+            self.assertNotIn("official", c, mid)
+
+    def test_only_u_rows_carry_the_key_and_only_as_true(self):
+        _, rows = self.rows("--fixture", "official")
+        marked = {mid for mid, c in rows.items() if "official" in c}
+        self.assertEqual(self.OFFICIAL, marked)
+        for mid in marked:
+            self.assertTrue(mid.startswith("u"), mid)
+            self.assertIs(True, rows[mid]["official"], mid)
+        # The group, the room and the ordinary 1:1 chats stay unmarked.
+        for mid in ("cstub-family", "cstub-work", "rstub-lunch",
+                    "ustub-alice", "ustub-notes"):
+            self.assertIn(mid, rows)
+            self.assertNotIn("official", rows[mid], mid)
+        for mid, c in rows.items():
+            if not mid.startswith("u"):
+                self.assertNotIn("official", c, mid)
+
+    def test_official_chats_are_ordinary_rows_with_history(self):
+        s, rows = self.rows("--fixture", "official")
+        for mid in self.OFFICIAL:
+            c = rows[mid]
+            self.assertLessEqual(set(CHAT_TYPES), set(c), mid)
+            self.assertTrue(c["lastText"], mid)
+            self.assertGreater(c["lastTime"], 0, mid)
+            self.assertTrue(s.call(cmd="history", chat=mid)["data"], mid)
+
+    def test_the_key_survives_pin_and_category_changes(self):
+        s, _ = self.rows("--fixture", "official")
+        shop = "ustub-oa-shop"
+        self.assertTrue(s.call(cmd="pin", chat=shop)["ok"])
+        self.assertTrue(
+            s.call(cmd="setCategory", chat=shop, category="常用")["ok"])
+        row = {c["mid"]: c for c in s.state()["chats"]}[shop]
+        self.assertIs(True, row["official"])
+        self.assertIs(True, row["pinned"])
+        self.assertEqual("常用", row["category"])
 
 
 class CategoriesTest(unittest.TestCase):

@@ -46,6 +46,8 @@ export interface ChatSummaryRow {
   pinned?: boolean;
   muted?: boolean;
   hidden?: boolean;
+  category?: string;
+  official?: boolean;
 }
 
 export type WatchFrame =

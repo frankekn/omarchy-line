@@ -82,6 +82,7 @@ const strings = {
   category: ["分類", "Category"],
   noCategory: ["不分類", "No category"],
   uncategorized: ["未分類", "Uncategorized"],
+  officialAccounts: ["官方帳號", "Official accounts"],
   newCategoryName: ["新分類名稱", "New category name"],
   categoryName: ["分類名稱", "Category name"],
   addCategory: ["新增", "Add"],

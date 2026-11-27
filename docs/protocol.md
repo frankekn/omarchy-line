@@ -26,7 +26,7 @@ Both sides live in `~/.local/state/enil/` (or `$XDG_STATE_HOME/enil`):
 | `media/avatars/` | avatar cache (**age-insensitive**, 20 MB cap, sweeps oldest first) |
 | `media/public-images/` | sticker and FLEX image cache (public CDN URLs, same sweep as `media/`) |
 | `avatars.json` | which mid's which avatar version was already handled, so a restart doesn't refetch (daemon-only) |
-| `names.json` | display names this account resolved, `{"v":1,"owner":"<my mid>","names":{"<mid>":["<name>",<savedAt ms>,"<picture token>"?]}}` (the token comes with the name lookup, so a restart that serves the name from here still has the avatar); read only by the same account; a kept name is served at once and confirmed with LINE in the background (one getContactsV2 / getChats batch) the first time a session shows it, and entries not shown for 90 days are dropped (atomic write, `chmod 600`, daemon-only, cap 5000) |
+| `names.json` | display names this account resolved, `{"v":1,"owner":"<my mid>","names":{"<mid>":["<name>",<savedAt ms>,"<picture token>"?,"official"?]}}` (the token comes with the name lookup, so a restart that serves the name from here still has the avatar; `"official"` marks an official account and then the token slot is `""` when there is none); read only by the same account; a kept name is served at once and confirmed with LINE in the background (one getContactsV2 / getChats batch) the first time a session shows it, and entries not shown for 90 days are dropped (atomic write, `chmod 600`, daemon-only, cap 5000) |
 | `hidden.json` | hidden-chat mids, `{"mids":[…]}` (atomic write, daemon-only, cap 1000) |
 | `pinned.json` | pinned-chat mids, same shape and rules as `hidden.json` |
 | `muted.json` | muted-chat mids, same shape and rules as `hidden.json` |
@@ -66,7 +66,9 @@ Both sides live in `~/.local/state/enil/` (or `$XDG_STATE_HOME/enil`):
       // optional, only on pinned / muted chats
       "pinned": true, "muted": true,
       // optional, only on chats in a category
-      "category": "工作" }
+      "category": "工作",
+      // optional, only on 1:1 chats with an official account
+      "official": true }
   ],
   // optional; category names in display order, absent when there are none
   "categories": ["工作", "家人"],
@@ -196,6 +198,15 @@ categories: the protocol has no call for those, so nothing is synced with
 the phone or the LINE desktop app. Names are 1–20 characters after trimming;
 `全部`, `好友`, `群組`, `社群`, `AI`, `官方帳號`, `一對一`, `釘選` and `★ 釘選` are
 reserved for clients' automatic sections.
+
+`official` follows the same rules too: present only on a 1:1 chat with an
+official account (a LINE bot: shops, banks, LINE's own AI), stamped at
+state-write time and on single-row pushes. The daemon learns it from the
+contact lookups it already makes for names (getContactV3 `userType` BOT,
+getContactsV2 `capableBuddy`), so it makes no request of its own for it, and
+keeps it in `names.json` with the name. It can appear or go away while the
+daemon runs; each change bumps `chatsRevision`. Clients put uncategorized
+official accounts in an automatic `官方帳號` section after the other chats.
 
 ## `wanted`: the chat opened from a notification
 

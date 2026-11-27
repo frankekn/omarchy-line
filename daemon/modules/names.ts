@@ -23,7 +23,7 @@ import {
   nameCacheEpoch,
 } from "./caches.ts";
 import { avatarTokens, noteAvatar } from "./avatars.ts";
-import { me } from "./state.ts";
+import { clearOfficial, me, officialMids, setOfficial } from "./state.ts";
 import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
 import type { Client } from "@evex/linejs";
 
@@ -75,7 +75,9 @@ function queueNamesSave(): void {
     const name = nameCache.get(mid);
     if (!name) continue;
     const token = avatarTokens.get(mid);
-    rows.set(mid, token ? { name, at, token } : { name, at });
+    const kept: KeptName = token ? { name, at, token } : { name, at };
+    if (officialMids.has(mid)) kept.official = true;
+    rows.set(mid, kept);
   }
   namesWriting = namesWriting.then(() => keptNames.save(owner, rows));
 }
@@ -94,12 +96,13 @@ export async function loadKeptNames(owner: string): Promise<void> {
   if (namesOwner !== owner) return;
   const kept = await keptNames.load(owner);
   if (namesOwner !== owner || String(me.mid ?? "") !== owner) return;
-  for (const [mid, { name, at, token }] of kept) {
+  for (const [mid, { name, at, token, official }] of kept) {
     if (nameCache.has(mid)) continue;
     nameCache.set(mid, name);
     nameSavedAt.set(mid, at);
     unconfirmed.add(mid);
     if (token && !avatarTokens.has(mid)) avatarTokens.set(mid, token);
+    if (official) setOfficial(mid, true);
   }
   capMap(nameCache, NAME_CACHE_MAX);
   capMap(nameSavedAt, NAME_CACHE_MAX);
@@ -125,6 +128,7 @@ export function forgetNames(): void {
     confirmTimer = null;
   }
   namesOwner = "";
+  clearOfficial();
 }
 
 /** Settles once every queued save is on disk (tests, shutdown). */
@@ -201,6 +205,9 @@ async function confirmKeptNames(): Promise<void> {
         const name = names?.contact?.displayNameOverridden ||
           names?.contact?.displayName || names?.displayName;
         if (name) settle(mid, String(name), entry?.contact, epochs[j]);
+        if ((nameCacheEpoch.get(mid) ?? 0) === epochs[j]) {
+          noteOfficial(mid, entry?.contact);
+        }
       });
     } catch (e) {
       console.error("[name] confirm:", errorLine(e));
@@ -233,6 +240,30 @@ async function confirmKeptNames(): Promise<void> {
   if (changed.length && live()) nameChangedListener?.(changed);
 }
 // enil:keptnames-end
+
+/**
+ * Whether a contact lookup's answer marks an official account (a LINE bot):
+ * getContactV3's userType (USER 1, BOT 2) or getContactsV2's capableBuddy.
+ * Undefined when the answer carries neither, so a sparse answer changes
+ * nothing.
+ */
+export function officialOf(
+  src: { userType?: unknown; capableBuddy?: unknown } | null | undefined,
+): boolean | undefined {
+  if (src?.userType !== undefined && src.userType !== null) {
+    return src.userType === 2 || src.userType === "BOT";
+  }
+  if (typeof src?.capableBuddy === "boolean") return src.capableBuddy;
+  return undefined;
+}
+
+function noteOfficial(
+  mid: string,
+  src: { userType?: unknown; capableBuddy?: unknown } | null | undefined,
+): void {
+  const official = officialOf(src);
+  if (official !== undefined) setOfficial(mid, official);
+}
 
 /**
  * A name lookup is cosmetic, so its failures are only logged -- except LINE
@@ -271,6 +302,7 @@ export async function resolveUserName(
     // is the only round trip that already asks for it, and the answer is
     // thrown away the moment the name is read out of it.
     noteAvatar(mid, raw.targetProfileDetail);
+    noteOfficial(mid, raw);
     // GetContactV3Response declares both fields; the annotation keeps them
     // optional the way the read guards expect, with no assertion.
     const rawNames: {
@@ -290,6 +322,7 @@ export async function resolveUserName(
     if (!sessionIsCurrent(owner, generation)) return mid;
     const entry = res?.contacts?.[mid];
     noteAvatar(mid, entry?.contact);
+    noteOfficial(mid, entry?.contact);
     // ContactEntry declares contact with both name fields; the wire sometimes
     // adds a top-level displayName the generated type omits, so the
     // annotation names it as optional instead of asserting the whole entry.
@@ -378,6 +411,7 @@ export async function warmNames(mids: string[]): Promise<void> {
         if ((nameCacheEpoch.get(mid) ?? 0) !== epochs.get(mid)) continue;
         const entry = res?.contacts?.[mid];
         noteAvatar(mid, entry?.contact);
+        noteOfficial(mid, entry?.contact);
         // Same annotated view as resolveUserName: ContactEntry plus the
         // sometimes-present top-level displayName, no assertion.
         const names: {

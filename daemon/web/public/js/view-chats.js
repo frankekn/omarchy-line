@@ -96,21 +96,24 @@ export function createChatsView(ctx) {
       marks,
     };
   }
-  // A section header: the category's name and its menu. Chats outside every
-  // category get the plain header, without a menu.
-  function sectionRecord(name) {
+  // A section header and, for a category, its menu. Uncategorized chats and
+  // the official accounts are automatic sections: a plain header, no menu.
+  function sectionRecord(label, category) {
     const node = el("div", "chat-section");
-    node.append(el("h2", "chat-section-name", name || t("uncategorized")));
-    if (name) {
+    node.append(el("h2", "chat-section-name", label));
+    if (category) {
       const menu = el("button", "icon-button chat-section-menu");
-      const label = t("categoryOptions").replace("{name}", name);
+      const text = t("categoryOptions").replace("{name}", category);
       menu.type = "button";
-      menu.title = label;
-      menu.setAttribute("aria-label", label);
+      menu.title = text;
+      menu.setAttribute("aria-label", text);
       menu.setAttribute("aria-haspopup", "menu");
       menu.setAttribute("aria-expanded", "false");
       menu.append(icon("more"));
-      menu.addEventListener("click", () => ctx.openCategoryMenu(menu, name));
+      menu.addEventListener(
+        "click",
+        () => ctx.openCategoryMenu(menu, category),
+      );
       node.append(menu);
     }
     return { node };
@@ -227,13 +230,29 @@ export function createChatsView(ctx) {
     for (const section of groups.sections) {
       if (filtering && !section.chats.length) continue;
       sections++;
-      desired.push({ key: `section:${section.name}`, section: section.name });
+      desired.push({
+        key: `section:${section.name}`,
+        section: section.name,
+        category: section.name,
+      });
       addRows(section.chats);
     }
-    if (sections && groups.rest.length) {
-      desired.push({ key: "control:uncategorized", section: "" });
+    // The uncategorized rows need their header whenever another section is
+    // drawn above or below them.
+    if ((sections || groups.official.length) && groups.rest.length) {
+      desired.push({
+        key: "control:uncategorized",
+        section: t("uncategorized"),
+      });
     }
     addRows(groups.rest);
+    if (groups.official.length) {
+      desired.push({
+        key: "control:official",
+        section: t("officialAccounts"),
+      });
+      addRows(groups.official);
+    }
     if (!rows.length) {
       desired.push({
         key: unreadOnly && !query.trim()
@@ -252,13 +271,13 @@ export function createChatsView(ctx) {
       records.delete(key);
     }
     const today = new Date().toDateString(), times = new Map();
-    for (const { key, chat, section } of desired) {
+    for (const { key, chat, section, category } of desired) {
       let record = records.get(key);
       if (!record) {
         record = chat
           ? chatRecord(chat)
           : section !== undefined
-          ? sectionRecord(section)
+          ? sectionRecord(section, category)
           : {
             node: el(
               "div",

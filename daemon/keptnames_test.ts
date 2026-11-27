@@ -15,6 +15,7 @@ interface Kept {
   name: string;
   at: number;
   token?: string;
+  official?: true;
 }
 interface Module {
   rememberName(mid: string, name: string): void;
@@ -34,14 +35,15 @@ interface Module {
   noteKeptNameUsed(mid: string): void;
   onNameChanged(listener: (mids: string[]) => void): void;
   asked: { contacts: string[][]; chats: string[][] };
-  lineSays: Map<string, { name: string; token?: string }>;
+  lineSays: Map<string, { name: string; token?: string; buddy?: boolean }>;
+  officialMids: Set<string>;
   restrict(): void;
   renameWhileAsking(mid: string): void;
   settle(): Promise<void>;
 }
 
 const PRELUDE = `
-type KeptName = { name: string; at: number; token?: string };
+type KeptName = { name: string; at: number; token?: string; official?: true };
 export const me: { mid?: string } = { mid: "ME" };
 export const nameCache = new Map<string, string>();
 export const avatarTokens = new Map<string, string>();
@@ -79,7 +81,13 @@ function createNameStore(_path: string) {
 }
 // What the confirmation reaches for.
 export const asked = { contacts: [] as string[][], chats: [] as string[][] };
-export const lineSays = new Map<string, { name: string; token?: string }>();
+export const lineSays = new Map<string, { name: string; token?: string; buddy?: boolean }>();
+export const officialMids = new Set<string>();
+function setOfficial(mid: string, on: boolean) { if (on) officialMids.add(mid); else officialMids.delete(mid); }
+function clearOfficial() { officialMids.clear(); }
+function noteOfficial(mid: string, src: { capableBuddy?: unknown } | undefined) {
+  if (typeof src?.capableBuddy === "boolean") setOfficial(mid, src.capableBuddy);
+}
 export let restriction: unknown = null;
 export function restrict() { restriction = { code: "ABUSE_BLOCK" }; }
 let renameDuringAsk: string | null = null;
@@ -105,7 +113,7 @@ export const owner = {
       const contacts: Record<string, unknown> = {};
       for (const mid of mids) {
         const a = answer(mid);
-        if (a) contacts[mid] = { contact: { displayName: a.name, picturePath: a.token } };
+        if (a) contacts[mid] = { contact: { displayName: a.name, picturePath: a.token, capableBuddy: a.buddy } };
       }
       return { contacts };
     },
@@ -172,6 +180,30 @@ Deno.test("the picture token travels with the name, both ways", async () => {
   n.onDisk.set("uB", { name: "Bob", at: 1, token: "tok-b" });
   await n.loadKeptNames("ME");
   assertEquals(n.avatarTokens.get("uB"), "tok-b");
+});
+
+Deno.test("the official mark travels with the name and is confirmed with it", async () => {
+  const m = await load();
+  m.officialMids.add("uS");
+  m.rememberName("uS", "Shop");
+  m.rememberName("uA", "Alice");
+  m.runTimers();
+  await m.namesSaved();
+  assertEquals(m.saves[0].rows.get("uS")?.official, true);
+  assertEquals(m.saves[0].rows.get("uA")?.official, undefined);
+  // A restart serves it from the file; the background confirmation then
+  // takes LINE's answer, which can take the mark away again.
+  const n = await loadBlock<Module>("keptnames", PRELUDE);
+  n.onDisk.set("uS", { name: "Shop", at: 1, official: true });
+  await n.loadKeptNames("ME");
+  assertEquals([...n.officialMids], ["uS"]);
+  n.lineSays.set("uS", { name: "Shop", buddy: false });
+  n.noteKeptNameUsed("uS");
+  n.runTimers();
+  await n.settle();
+  assertEquals([...n.officialMids], []);
+  n.forgetNames();
+  assertEquals(n.officialMids.size, 0);
 });
 
 Deno.test("login reads this account's names without overriding fresh ones", async () => {

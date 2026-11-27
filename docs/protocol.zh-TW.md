@@ -24,7 +24,7 @@
 | `media/avatars/` | 大頭貼快取（**不看時間**，只有 20 MB 上限，滿了先掃最舊的） |
 | `media/public-images/` | 貼圖與 FLEX 圖片快取（公開 CDN 網址，掃法跟 `media/` 同一套） |
 | `avatars.json` | 哪個 mid 的哪一版大頭貼已經處理過，重開不用重抓（daemon 專用） |
-| `names.json` | 這個帳號查過的顯示名稱，`{"v":1,"owner":"<我的 mid>","names":{"<mid>":["<名稱>",<存入時間 ms>,"<大頭貼 token>"?]}}`（token 是跟著查名字一起拿到的，重開後名字從這裡讀，大頭貼才不會不見）；只有同一個帳號會讀；存下來的名字直接拿來用，每次啟動後第一次被顯示時在背景跟 LINE 確認一次（一批 getContactsV2／getChats），90 天沒被顯示過的會被刪掉（原子寫入，`chmod 600`，daemon 專用，上限 5000） |
+| `names.json` | 這個帳號查過的顯示名稱，`{"v":1,"owner":"<我的 mid>","names":{"<mid>":["<名稱>",<存入時間 ms>,"<大頭貼 token>"?,"official"?]}}`（token 是跟著查名字一起拿到的，重開後名字從這裡讀，大頭貼才不會不見；`"official"` 代表官方帳號，這時沒有 token 的那格寫 `""`）；只有同一個帳號會讀；存下來的名字直接拿來用，每次啟動後第一次被顯示時在背景跟 LINE 確認一次（一批 getContactsV2／getChats），90 天沒被顯示過的會被刪掉（原子寫入，`chmod 600`，daemon 專用，上限 5000） |
 | `hidden.json` | 被隱藏的聊天室 mid，`{"mids":[…]}`（原子寫入，daemon 專用，上限 1000） |
 | `pinned.json` | 釘選的聊天室 mid，格式和規則同 `hidden.json` |
 | `muted.json` | 靜音的聊天室 mid，格式和規則同 `hidden.json` |
@@ -60,7 +60,9 @@
       // 選用，只有釘選／靜音的那幾間才有
       "pinned": true, "muted": true,
       // 選用，只有放進分類的那幾間才有
-      "category": "工作" }
+      "category": "工作",
+      // 選用，只有跟官方帳號的一對一聊天室才有
+      "official": true }
   ],
   // 選用；分類名稱，照顯示順序，沒有分類時整個欄位不存在
   "categories": ["工作", "家人"],
@@ -157,6 +159,12 @@ durable 草稿；可重試的暫態失敗（`network`／未分類，或還沒建
 不是 LINE 本身的「聊天室分類」：協定裡沒有那個功能的呼叫，所以不會跟手機或 LINE
 電腦版同步。名稱去掉頭尾空白後 1–20 個字；`全部`、`好友`、`群組`、`社群`、`AI`、
 `官方帳號`、`一對一`、`釘選`、`★ 釘選` 保留給 client 的自動分區。
+
+`official` 規則也一樣：只有跟官方帳號（LINE 機器人：店家、銀行、LINE 自己的 AI）的一對一
+聊天室才有，在寫 state 和推送單一列時蓋上。daemon 從本來就為了名字在做的聯絡人查詢得知
+（getContactV3 的 `userType` 是 BOT、getContactsV2 的 `capableBuddy`），不會為此另外發
+請求，並跟名字一起存在 `names.json`。daemon 執行中它可能出現或消失，每次變動都會遞增
+`chatsRevision`。client 會把沒有分類的官方帳號放進排在最後的自動分區 `官方帳號`。
 
 ## `wanted`：從通知點進來的聊天室
 

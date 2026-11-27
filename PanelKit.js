@@ -98,8 +98,8 @@ function wheelTargetY(originY, span, contentY, angleDeltaY, pixelDeltaY, basePx,
 
 // 清單排序：未讀在前、其餘照時間，最後才是隱藏的那幾間 —— state.chats 只照時間排，
 // 「未讀在前」一直是面板自己分的（每一堆內部維持原順序）。隱藏列只有搜尋有字時
-// 才進結果。categories 是 state.categories（daemon 排好的名字）：有的話再把整串
-// 照分類分段，見 groupByCategory。
+// 才進結果。categories 是 state.categories（daemon 排好的名字），再把整串照分類
+// 分段、沒分類的官方帳號另成一段，見 groupByCategory。
 function chatRows(all, query, up, categories) {
   if (!up) return []
   var q = String(query || "").trim().toLowerCase()
@@ -122,46 +122,56 @@ function chatRows(all, query, up, categories) {
 }
 
 // 一個分類一段，段落照 categories 的順序，段內維持傳進來的順序（未讀在前、隱藏殿後）；
-// 沒分類的照原順序接在最後。畫得出至少一個分類標題時，這一段也要有標題（「未分類」），
-// 不然它們看起來就像最後一個分類的成員；一個分類標題都沒有就維持今天的樣子，不加標題。
-// pinned 這裡不管：面板的清單從來不看它。
+// 沒分類的照原順序接在後面，再來是自動的「官方帳號」段（沒分類、官方帳號的列，
+// row.official；段內順序同沒分類那段）。已經分類的官方聊天室留在它的分類裡。
+// 畫得出至少一個分類標題或「官方帳號」標題時，沒分類那一段也要有標題（「未分類」），
+// 不然它們看起來就像前一段的成員；兩種標題都沒有就維持今天的樣子，不加標題。
+// pinned 這裡不管：面板的清單從來不看它，所以只有分了類的官方聊天室才不進「官方帳號」。
 // 分段靠 ListView 的 section，而 section.property 讀的是模型的欄位（同 withDay），
 // 所以段內每一列都複製一份、蓋上 section。名單之外的 category（推播 patch 比
 // state.categories 先到、舊檔）掛不到標題，當作沒分類。
-// 沒分類那段的 section 是 LOOSE_SECTION：含控制字元，daemon 不收這種分類名稱，
-// 不會跟任何真的分類撞名；標題畫「未分類」而且不開分類選單。
-// 完全沒有可畫的分類時原樣回傳，列的物件不換。
+// 兩段自動的 section 都用含控制字元的鍵（LOOSE_SECTION、OFFICIAL_SECTION）：daemon
+// 不收這種分類名稱，不會跟任何真的分類撞名；標題分別畫「未分類」「官方帳號」，
+// 而且都不開分類選單。
+// 完全沒有可畫的標題時原樣回傳，列的物件不換。
 var LOOSE_SECTION = "\u0001"
+var OFFICIAL_SECTION = "\u0002"
 
 function groupByCategory(rows, categories) {
   var names = Array.isArray(categories) ? categories : []
-  if (names.length === 0) return rows
   var buckets = []
   for (var i = 0; i < names.length; i++) buckets.push([])
   var loose = []
+  var official = []
   var drawn = false
   for (var j = 0; j < rows.length; j++) {
     var at = rows[j].category ? names.indexOf(String(rows[j].category)) : -1
-    if (at < 0) loose.push(rows[j])
-    else {
+    if (at >= 0) {
       buckets[at].push(Object.assign({}, rows[j], { section: names[at] }))
       drawn = true
+    } else if (rows[j].official) {
+      official.push(rows[j])
+    } else {
+      loose.push(rows[j])
     }
   }
-  if (!drawn) return rows
+  if (!drawn && official.length === 0) return rows
   var out = []
   for (var k = 0; k < buckets.length; k++) out = out.concat(buckets[k])
   for (var m = 0; m < loose.length; m++)
     out.push(Object.assign({}, loose[m], { section: LOOSE_SECTION }))
+  for (var n = 0; n < official.length; n++)
+    out.push(Object.assign({}, official[n], { section: OFFICIAL_SECTION }))
   return out
 }
 
-// 清單上現在畫得出標題的分類（有列才有標題），照清單由上而下。「未分類」不是分類。
+// 清單上現在畫得出標題的分類（有列才有標題），照清單由上而下。「未分類」和
+// 「官方帳號」不是分類。
 function shownCategories(rows) {
   var out = []
   for (var i = 0; i < rows.length; i++) {
     var s = rows[i].section ? String(rows[i].section) : ""
-    if (s.length > 0 && s !== LOOSE_SECTION && out.indexOf(s) < 0) out.push(s)
+    if (s.length > 0 && s !== LOOSE_SECTION && s !== OFFICIAL_SECTION && out.indexOf(s) < 0) out.push(s)
   }
   return out
 }

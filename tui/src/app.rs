@@ -274,7 +274,7 @@ impl App {
         self.spawn(|| Update::StickerPacks(client::stickers().map(|v| parse_packs(&v)).map_err(|e| format!("拿不到擁有的貼圖：{e}"))));
     }
 
-    /// 照分區排（VIP → 自己的分類 → 群組 → 一對一），區內維持最近活動的順序。
+    /// 照分區排（★ 釘選 → 分類 → 群組 → 一對一 → 官方帳號），區內維持最近活動的順序。
     /// 清單畫出來的順序就是 chats 的順序，所以分區一定是連續的。
     /// selected 是索引，排完要指回原本那個聊天室。
     fn sort_sections(&mut self) {

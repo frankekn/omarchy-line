@@ -55,6 +55,7 @@ const PanelKit = new Function(
     " recentPush, stickerGridHeight, stickerStatusText, nextPlacement," +
     " chatById, accountsWithAmbiguous, fileUrl, localPath, queueSetting," +
     " pendingSetting, groupByCategory, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
+    " OFFICIAL_SECTION," +
     " categoryPickItems, categoryMenuItems };",
 )();
 
@@ -12960,6 +12961,106 @@ ok(
   "「未分類」 / Uncategorized, same wording as the web page",
 );
 
+// Issue #84: rows with `official: true` that are in no listed category fall into an
+// automatic 「官方帳號」 section after 未分類. The panel never reads `pinned`, so only
+// a category keeps an official chat out of it.
+group("(x9b) uncategorised official accounts form the 「官方帳號」 section after 未分類");
+const OFFICIAL = PanelKit.OFFICIAL_SECTION;
+const OFFROWS = [
+  { mid: "uofa", name: "官方甲", unread: 0, official: true },
+  { mid: "ufree", name: "路人", unread: 0 },
+  { mid: "uofb", name: "官方乙", unread: 2, official: true },
+  { mid: "uofcat", name: "官方分類", unread: 0, official: true, category: "工作" },
+  { mid: "uofpin", name: "置頂官方", unread: 0, official: true, pinned: true },
+  { mid: "uofhid", name: "隱藏官方", unread: 5, official: true, hidden: true },
+  { mid: "uofstale", name: "官方舊", unread: 0, official: true, category: "已刪除" },
+  { mid: "cwork", name: "工作A", unread: 0, category: "工作" },
+];
+const offRows = chatRows(OFFROWS, "", true, ["工作"]);
+ok(
+  mids(offRows).join() === "uofcat,cwork,ufree,uofb,uofa,uofpin,uofstale",
+  "categories first, then 未分類, then 官方帳號 (same inner order as the uncategorised " +
+    "rows: unread first); hidden stays out: " + mids(offRows).join(),
+);
+ok(
+  offRows.map((c) => c.section || "").join("|") ===
+    ["工作", "工作", LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
+  "the official rows carry the 官方帳號 key and the plain uncategorised row keeps 未分類 " +
+    "as soon as a category or the 官方帳號 section is drawn",
+);
+ok(
+  offRows[0].mid === "uofcat" && offRows[0].section === "工作" &&
+    offRows.find((c) => c.mid === "uofpin").section === OFFICIAL,
+  "a categorised official chat stays in its category; the panel ignores `pinned`, so " +
+    "an uncategorised pinned official chat is in 官方帳號 all the same",
+);
+ok(
+  offRows.find((c) => c.mid === "uofstale").section === OFFICIAL,
+  "a category the daemon no longer lists does not keep an official chat out of 官方帳號",
+);
+ok(
+  OFFICIAL.length > 0 && /[\u0000-\u001f]/.test(OFFICIAL) && OFFICIAL !== LOOSE &&
+    CATNAMES.every((n) => n !== OFFICIAL),
+  "the 官方帳號 key is a control character too (the daemon refuses one in a category " +
+    "name) and differs from the 未分類 key, so nothing can collide with either",
+);
+ok(
+  OFFROWS.every((c) => c.section === undefined) && offRows[1] !== OFFROWS[7] &&
+    offRows[3] !== OFFROWS[2] && offRows[3].unread === 2 && offRows[3].official === true,
+  "the key is stamped on a copy: state.chats is never written to",
+);
+ok(
+  PanelKit.shownCategories(offRows).join() === "工作",
+  "neither 未分類 nor 官方帳號 is a category, so the move buttons never count them",
+);
+const offOnly = chatRows(OFFROWS, "", true, []);
+ok(
+  mids(offOnly).join() === "ufree,cwork,uofb,uofa,uofcat,uofpin,uofstale" &&
+    offOnly.map((c) => c.section).join("|") ===
+      [LOOSE, LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
+  "with no category at all the official section alone is enough to draw 未分類 above " +
+    "it, and a row whose category is not listed counts as uncategorised: " +
+    mids(offOnly).join(),
+);
+const offAlone = chatRows([OFFROWS[0]], "", true, []);
+ok(
+  offAlone.length === 1 && offAlone[0].section === OFFICIAL,
+  "no uncategorised non-official row means no 未分類 section, only 官方帳號",
+);
+ok(
+  mids(chatRows(OFFROWS.filter((c) => !c.official), "", true, ["工作"])).join() ===
+    "cwork,ufree" &&
+    chatRows(OFFROWS.filter((c) => !c.official), "", true, ["空的"])[0] ===
+      OFFROWS[1] &&
+    chatRows(OFFROWS.filter((c) => !c.official), "", true, []).every(
+      (c) => c.section === undefined),
+  "no official row means nothing new is drawn: 未分類 still needs a category",
+);
+const offHits = chatRows(OFFROWS, "官方", true, ["工作"]);
+ok(
+  mids(offHits).join() === "uofcat,uofb,uofa,uofpin,uofstale,uofhid" &&
+    offHits.map((c) => c.section).join("|") ===
+      ["工作", OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|") &&
+    offHits[5].hidden === true,
+  "search is unchanged: official hits stay in their section and a hidden one is at the " +
+    "tail of 官方帳號: " + mids(offHits).join(),
+);
+ok(
+  chatRows(OFFROWS, "官方乙", true, ["工作"]).map((c) => c.section).join() === OFFICIAL &&
+    chatRows(OFFROWS, "路人", true, ["工作"])[0] === OFFROWS[1],
+  "a search that only hits one kind of row draws only that kind's header (an " +
+    "uncategorised hit alone has no 未分類 header, as before)",
+);
+ok(
+  chatRows(OFFROWS, "", false, ["工作"]).length === 0,
+  "offline is still an empty list",
+);
+ok(
+  Strings.fmt("cat.official", "zh") === "官方帳號" &&
+    Strings.fmt("cat.official", "en") === "Official accounts",
+  "「官方帳號」 / Official accounts, same wording as the web page",
+);
+
 group("(x9a) the headers are the list's own sections and do not take a row number");
 ok(
   /section\.property: "section"/.test(flickBlock64) &&
@@ -12980,10 +13081,14 @@ ok(
 );
 ok(
   /readonly property bool loose: section === PanelKit\.LOOSE_SECTION/.test(flickBlock64) &&
-    /text: catHeader\.loose \? root\.tr\("cat\.uncategorized"\) : root\.oneLine\(catHeader\.section\)/
+    /readonly property bool official: section === PanelKit\.OFFICIAL_SECTION/.test(flickBlock64) &&
+    /readonly property bool automatic: loose \|\| official/.test(flickBlock64) &&
+    /text: catHeader\.loose \? root\.tr\("cat\.uncategorized"\)\s*: catHeader\.official \? root\.tr\("cat\.official"\) : root\.oneLine\(catHeader\.section\)/
       .test(flickBlock64) &&
-    /enabled: !catHeader\.loose/.test(flickBlock64),
-  "the uncategorised run's header reads 「未分類」 and, not being a category, opens no menu",
+    /enabled: !catHeader\.automatic/.test(flickBlock64) &&
+    /color: !catHeader\.automatic && catHover\.containsMouse/.test(flickBlock64),
+  "the uncategorised run's header reads 「未分類」 and the official run's 「官方帳號」; " +
+    "neither is a category, so neither opens the menu or highlights on hover",
 );
 ok(
   /readonly property var listModel: root\.chatRows\(root\.chats, root\.search, root\.online, root\.categoryNames\)/

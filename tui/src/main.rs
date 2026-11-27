@@ -263,7 +263,7 @@ struct CatPrompt {
 enum CatChoice {
     Existing(String),
     New(String),
-    /// 不分類：回到自動區（群組／一對一）。
+    /// 不分類：回到自動區（群組／一對一／官方帳號）。
     Clear,
 }
 

@@ -75,11 +75,15 @@ XDG_STATE_HOME=/tmp/enil-stub daemon/stub.py --logged-out
 XDG_STATE_HOME=/tmp/enil-stub daemon/stub.py --fixture busy
 ```
 
-`--fixture` 有六個：`default`（`u`／`c`／`r` 各一個以上的聊天室，訊息涵蓋純文字、
+`--fixture` 有七個：`default`（`u`／`c`／`r` 各一個以上的聊天室，訊息涵蓋純文字、
 多行、E2EE 解密失敗、圖片、影片、檔案、貼圖、FLEX、系統事件、自己發的、收回的、
 過期的檔案）、`empty`（空清單）、`busy`（200 個聊天室，看清單捲動與搜尋）、
 `notify`（就是 `default`，但開起來就已經有一筆 `wanted`，直接看「從通知點進來」
-長什麼樣），以及 `demo-en` 和 `demo-zh`（README 的截圖，見[截圖](#截圖)）。`history`
+長什麼樣）、`official`（`default` 加上兩個官方帳號的 1:1 聊天室 `ustub-oa-shop`、
+`ustub-oa-bank`，這兩列帶 `official: true`，可以看到「官方帳號」區段；沒放進 `default`，
+是因為沒釘選也沒分類的官方帳號聊天室會落進那個區段，而 `tests/web/categories.js`
+這類測試釘的是 `default` 那份沒有任何區段的清單；stub 只在這兩個 mid 上掛 `official`，
+而且都是 `u…` mid），以及 `demo-en` 和 `demo-zh`（README 的截圖，見[截圖](#截圖)）。`history`
 會照 `before` 翻頁，`markRead` 會清未讀，`send` 會回一則 echo（`mentions` 照 daemon
 那套驗過再掛回去），`sendFile` 對 `r…` 回跟 daemon 一樣的中文錯誤，`download` 對收回／
 過期的訊息也是。`members` 對群組回假名單、對 1:1 和 room 回跟 daemon 一樣的中文拒絕；

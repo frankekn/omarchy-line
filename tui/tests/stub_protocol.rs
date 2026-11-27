@@ -45,13 +45,13 @@ fn set_state_home(dir: &Path) {
     unsafe { std::env::set_var("XDG_STATE_HOME", dir) };
 }
 
-fn start_stub() -> Stub {
+fn start_stub(fixture: &str) -> Stub {
     // unix socket 路徑上限 108 bytes：放在 /tmp 底下，不用 cargo 的深目錄。
     let dir = PathBuf::from(format!("/tmp/enil-tui-it-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/stub.py");
-    let child = Command::new("python3").arg(script).env("XDG_STATE_HOME", &dir).spawn().expect("python3 跑不起來");
+    let child = Command::new("python3").arg(script).args(["--fixture", fixture]).env("XDG_STATE_HOME", &dir).spawn().expect("python3 跑不起來");
     set_state_home(&dir);
     let stub = Stub { child, dir };
     wait_for("stub 的 socket", || client::request(json!({ "cmd": "ping" })).is_ok());
@@ -67,7 +67,7 @@ fn chat_row(mid: &str) -> Value {
 
 #[test]
 fn client_speaks_the_daemon_protocol() {
-    let stub = start_stub();
+    let stub = start_stub("default");
     let state = client::read_state().unwrap();
     let me = state.pointer("/me/mid").and_then(Value::as_str).unwrap().to_string();
     let chats = model::parse_chats(state.get("chats").unwrap());
@@ -152,6 +152,17 @@ fn client_speaks_the_daemon_protocol() {
     // lastFrom 是顯示名稱（自己是「我」），不是 mid。
     assert_eq!(chat_row(&chat).get("lastFrom").and_then(Value::as_str), Some("我"));
 
+    drop(stub);
+
+    // official fixture：官方帳號的列帶 official，其餘不帶；解析後沿用 model::Chat 的 official。
+    let stub = start_stub("official");
+    let rows = client::read_state().unwrap();
+    let rows = rows.get("chats").and_then(Value::as_array).cloned().unwrap_or_default();
+    assert!(rows.iter().any(|r| r.get("official") == Some(&Value::Bool(true))), "official fixture 沒有官方聊天室");
+    assert!(rows.iter().all(|r| r.get("official").is_none() || r.get("official") == Some(&Value::Bool(true))), "official 只會是 true 或不存在");
+    let chats = model::parse_chats(&Value::Array(rows));
+    assert!(chats.iter().any(|c| c.official && c.mid.starts_with('u')));
+    assert!(chats.iter().any(|c| !c.official));
     drop(stub);
 
     // 請求寫出去之後才斷線：結果不明，不能當成失敗讓人重送。
