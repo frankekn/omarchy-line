@@ -19,9 +19,11 @@ import { RefreshHealthState } from "../refreshcontrol.ts";
 import type { RefreshFailureReason } from "../refreshcontrol.ts";
 import { createChatSummaryStore } from "../chatsummary.ts";
 import { writeAtomic } from "../atomicfile.ts";
+import { categoryStamped, createCategoryStore } from "./categories.ts";
 import { CHAT_LIMIT } from "./env.ts";
 import {
   BOOT_ID,
+  CATEGORIES_PATH,
   EVENTS_PATH,
   HIDDEN_PATH,
   MUTED_PATH,
@@ -427,6 +429,9 @@ function chatsStamped<T extends { mid: string }>(list: T[]): T[] {
 }
 // enil:chatprefs-end
 
+/** Chat categories (categories.ts); every row leaving the process is stamped. */
+const categoryStore = createCategoryStore(CATEGORIES_PATH, isChatMid);
+
 // enil:statepersist-begin
 let writing = Promise.resolve();
 let stateSink: ((snapshot?: string, state?: unknown) => void) | null = null;
@@ -496,13 +501,15 @@ function writeState(): Promise<void> {
     // is not knowable until the text below exists, so the block carries the
     // window as of the previous write and the new sample rides the next one.
     const sizeSnapshot = stateWriteBytes.snapshot();
+    const categories = categoryStore.names();
     const stateObj = {
       ...stateSnapshot,
-      // Hidden, pinned and muted chats are local preferences and may change
-      // while this snapshot waits behind an older disk write. Stamp the
-      // current sets at the serialization point so a queued write cannot
-      // restore an old preference for one state-file cycle.
-      chats: chatsStamped(stateSnapshot.chats),
+      // Hidden, pinned and muted chats and categories are local preferences
+      // and may change while this snapshot waits behind an older disk write.
+      // Stamp the current sets at the serialization point so a queued write
+      // cannot restore an old preference for one state-file cycle.
+      chats: categoryStamped(chatsStamped(stateSnapshot.chats), categoryStore),
+      ...(categories.length ? { categories } : {}),
       updatedAt: Date.now(),
       ...(Object.keys(timingSnapshot).length
         ? { timings: timingSnapshot }
@@ -781,10 +788,15 @@ function setChatSink(
 /** The panel invalidates its list rendering off this counter. */
 export function bumpChatsRevision(changed?: PluginChat): void {
   chatsRevision++;
-  // `hidden`, `pinned` and `muted` live on the serialized copy, not the
-  // stored row; stamp them before the row leaves the process or a hidden
-  // chat would resurface for a beat.
-  if (changed) chatSink?.(chatsStamped([changed])[0], chatsRevision);
+  // `hidden`, `pinned`, `muted` and `category` live on the serialized copy,
+  // not the stored row; stamp them before the row leaves the process or a
+  // hidden chat would resurface for a beat.
+  if (changed) {
+    chatSink?.(
+      categoryStamped(chatsStamped([changed]), categoryStore)[0],
+      chatsRevision,
+    );
+  }
 }
 
 /** Published together with chats. */
@@ -812,6 +824,7 @@ export function clearWanted(): void {
 export {
   blockStateWrites,
   cancelStateWrite,
+  categoryStore,
   chatListHealth,
   chats,
   chatsRevision,

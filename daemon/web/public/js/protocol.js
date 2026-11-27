@@ -60,12 +60,30 @@ export function applyChatPush(snapshot, row, revision, boot) {
   };
 }
 
-// Pinned chats lead, in recency order; then chats with unread messages that
-// are not muted; then the rest. Hidden chats appear only in a search.
-export function visibleChats(chats, query, unreadOnly = false, keepMid = "") {
+// The daemon's category names in display order; absent when there are none.
+export function categoryNames(state) {
+  return Array.isArray(state?.categories)
+    ? state.categories.filter((name) => typeof name === "string" && name)
+    : [];
+}
+
+// Pinned chats lead, in recency order; then one group per category, in the
+// daemon's order; then chats with unread messages that are not muted; then
+// the rest. Hidden chats appear only in a search, after everything else. A
+// pinned chat stays in the pinned group, and a chat whose category is not
+// listed counts as uncategorized.
+export function groupChats(
+  chats,
+  query,
+  unreadOnly = false,
+  keepMid = "",
+  categories = [],
+) {
   const search = String(query || "").trim().toLowerCase();
   const keep = String(keepMid || "");
   const pinned = [], unread = [], rest = [], hidden = [];
+  const sections = categories.map((name) => ({ name, chats: [] }));
+  const byName = new Map(sections.map((section) => [section.name, section]));
   for (const chat of chats) {
     if (
       unreadOnly && !(Number(chat.unread || 0) > 0) &&
@@ -77,14 +95,38 @@ export function visibleChats(chats, query, unreadOnly = false, keepMid = "") {
       }`.toLowerCase();
       if (!haystack.includes(search)) continue;
     }
+    const section = byName.get(chat.category);
     if (chat.hidden) hidden.push(chat);
     else if (chat.pinned) pinned.push(chat);
+    else if (section) section.chats.push(chat);
     else if (!chat.muted && Number(chat.unread || 0) > 0) unread.push(chat);
     else rest.push(chat);
   }
-  return search
-    ? pinned.concat(unread, rest, hidden)
-    : pinned.concat(unread, rest);
+  return {
+    pinned,
+    sections,
+    rest: search ? unread.concat(rest, hidden) : unread.concat(rest),
+  };
+}
+
+// The groups in display order, as one list.
+export function flattenGroups(groups) {
+  return groups.pinned.concat(
+    ...groups.sections.map((section) => section.chats),
+    groups.rest,
+  );
+}
+
+export function visibleChats(
+  chats,
+  query,
+  unreadOnly = false,
+  keepMid = "",
+  categories = [],
+) {
+  return flattenGroups(
+    groupChats(chats, query, unreadOnly, keepMid, categories),
+  );
 }
 
 export function compareMessages(a, b) {

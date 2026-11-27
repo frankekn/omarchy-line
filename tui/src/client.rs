@@ -211,6 +211,21 @@ pub fn set_pinned(chat: &str, pinned: bool) -> Result<Value, String> {
     request(json!({ "cmd": if pinned { "pin" } else { "unpin" }, "chat": chat }))
 }
 
+/// 把聊天室放進分類（沒有就建立），category 是 None = 不分類（daemon 的 categories.json：面板、網頁、TUI 同一份）。
+pub fn set_category(chat: &str, category: Option<&str>) -> Result<Value, String> {
+    set_category_call(chat, category).map_err(|e| e.to_string())
+}
+
+/// 同 set_category，但保留 Refused（daemon 確定不收）與 Unconfirmed／連不上的差別：搬家要靠它決定重不重試。
+pub fn set_category_call(chat: &str, category: Option<&str>) -> Result<Value, CallError> {
+    call(json!({ "cmd": "setCategory", "chat": chat, "category": category }), TIMEOUT)
+}
+
+/// daemon 現有的分類 { categories: [{ name, chats }] }，依顯示順序。
+pub fn categories() -> Result<Value, String> {
+    request(json!({ "cmd": "categories" }))
+}
+
 pub fn unsend(chat: &str, message_id: &str) -> Result<Value, String> {
     request(json!({ "cmd": "unsend", "chat": chat, "messageId": message_id }))
 }

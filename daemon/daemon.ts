@@ -48,6 +48,7 @@ import { loadAvatarIndex, sweepAvatars } from "./modules/avatars.ts";
 import { sweepAlbumMedia } from "./modules/albums.ts";
 import { errorLine } from "./modules/text.ts";
 import {
+  categoryStore,
   hydrateEventLog,
   loadHidden,
   login,
@@ -132,9 +133,11 @@ async function main() {
   // Before the first writeState(): a boot that published the list unstamped
   // would put every hidden row back on screen for one refresh.
   await loadHidden();
-  // Same reason: pinned and muted rows are stamped by the first write too.
+  // Same reason: pinned and muted rows and categories are stamped by the
+  // first write too.
   await pinnedChats.load();
   await mutedChats.load();
+  await categoryStore.load();
   await draftStore.load();
   await localDeletes.load();
   await Deno.chmod(STATE_DIR, 0o700).catch(() => {});

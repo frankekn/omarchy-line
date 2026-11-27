@@ -1,8 +1,8 @@
-//! TUI 自己的檔案：最近用過的貼圖、分類、收合狀態。
+//! TUI 自己的檔案：最近用過的貼圖、收合狀態（分類在 daemon，舊檔只在啟動時搬過去）。
 //!
 //! 放在 `$XDG_STATE_HOME/enil-tui/`，不放 daemon 的 `enil/`：那個目錄是 daemon 的
 //! （檔案表在 docs/protocol.md，`media/` 會被清），daemon 之後新增同名檔就會撞。
-//! 這份目錄不分帳號 —— 換帳號登入時分類還是同一份。
+//! 這份目錄不分帳號 —— 換帳號登入時收合狀態還是同一份。
 
 use std::fs;
 use std::io::{self, Write};
@@ -14,7 +14,7 @@ pub fn dir() -> PathBuf {
 }
 
 /// 整檔換掉：先寫同目錄的暫存檔再改名，寫到一半當掉也不會留下半個檔案。
-/// 目錄只給自己（0700），檔案 0600：分類裡有聊天室的 mid。
+/// 目錄只給自己（0700），檔案 0600。
 pub fn write_atomic(path: &Path, body: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "沒有上層目錄"))?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;

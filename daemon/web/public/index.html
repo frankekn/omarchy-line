@@ -54,6 +54,7 @@
     <link rel="modulepreload" href="/js/view-search.js">
     <link rel="modulepreload" href="/js/view-profiles.js">
     <link rel="modulepreload" href="/js/view-albums.js">
+    <link rel="modulepreload" href="/js/view-categories.js">
     <script type="module" src="/js/app.js"></script>
   </head>
   <body>
@@ -274,7 +275,7 @@
           </div>
           <div id="chat-view" class="chat-view" hidden>
             <header
-              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h1 id="active-name"></h1><span id="active-subtitle" class="muted"></span></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
+              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h1 id="active-name"></h1><span id="active-subtitle" class="muted"></span></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
             <div id="messages" class="messages" role="log" aria-live="polite"
               aria-relevant="additions text" aria-labelledby="active-name"
               tabindex="0"></div>
@@ -418,6 +419,27 @@
         <div id="quick-profile-list" class="quick-profile-list"></div>
         <button id="quick-add-profile" class="text-button quick-add-profile"
           type="button" data-i18n="addProfile">＋ 新增帳號</button>
+      </div>
+    </dialog>
+    <dialog id="category-dialog" class="settings category-dialog"
+      aria-labelledby="category-title">
+      <div class="settings-header">
+        <h2 id="category-title" data-i18n="category">分類</h2>
+        <button id="category-close" class="icon-button" type="button"
+          data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="category-body">
+        <div id="category-choices" class="category-choices" role="group"
+          aria-labelledby="category-title"></div>
+        <form id="category-form" class="category-form">
+          <label id="category-name-label" class="sr-only"
+            for="category-name">新分類名稱</label>
+          <input id="category-name" type="text" autocomplete="off"
+            spellcheck="false">
+          <button id="category-submit" class="primary"
+            type="submit">新增</button>
+        </form>
       </div>
     </dialog>
     <dialog id="switcher" class="switcher" aria-labelledby="switcher-title">

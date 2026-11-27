@@ -23,6 +23,15 @@ Chen, so this project starts at 2.x.
   or use the daemon machine's clipboard. See [docs/web.md](docs/web.md).
 - A launchd agent, `daemon/enil.plist`, for running the daemon and web page
   on macOS. See [docs/web.md](docs/web.md#run-it-on-a-mac).
+- Chat categories shared by the panel, the web page, the terminal client and
+  Agents. Sort chats into up to 10 named categories ("Work", "Family"), each
+  shown as its own section of the chat list; rename, reorder or delete them
+  from a section header. The daemon keeps them in `categories.json` and
+  answers the new `categories`, `setCategory`, `renameCategory`,
+  `deleteCategory` and `moveCategory` commands, also while logged out.
+  `enil-ctl` and `enil-mcp` can list them and, unless read-only, assign a
+  chat. They are not LINE's own chat categories: nothing is synced with the
+  phone or LINE desktop.
 
 ### Changed
 

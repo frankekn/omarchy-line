@@ -919,7 +919,8 @@ button.mention:hover {
 .chat-time {
   font-variant-numeric: tabular-nums;
 }
-.message-menu {
+.message-menu,
+.category-menu {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -934,7 +935,8 @@ button.mention:hover {
   color: var(--text);
   box-shadow: var(--shadow);
 }
-.message-menu-item {
+.message-menu-item,
+.category-menu-item {
   display: block;
   width: 100%;
   min-height: 44px;
@@ -948,7 +950,9 @@ button.mention:hover {
   border-radius: 8px;
 }
 .message-menu-item:hover,
-.message-menu-item:focus-visible {
+.message-menu-item:focus-visible,
+.category-menu-item:hover,
+.category-menu-item:focus-visible {
   background: var(--hover);
 }
 .reaction-picker {
@@ -2247,6 +2251,105 @@ button.mention:hover {
   color: var(--muted);
   font-weight: 600;
 }
+/* Chat categories: section headers in the list, and the picker dialog. */
+.chat-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 4px 0 12px;
+}
+.chat-section-name {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: calc(12rem / 14);
+  font-weight: 600;
+}
+.chat-section-menu {
+  flex: none;
+}
+@media (pointer:coarse) {
+  .chat-section {
+    padding: 0;
+  }
+  .chat-section-menu {
+    width: 44px;
+    height: 44px;
+  }
+}
+/* No fade: a half-faded button fails contrast checks while it changes. */
+@media (hover:hover) and (pointer:fine) {
+  .chat-section-menu {
+    opacity: 0;
+  }
+  .chat-section:hover .chat-section-menu,
+  .chat-section:focus-within .chat-section-menu,
+  .chat-section-menu[aria-expanded="true"] {
+    opacity: 1;
+  }
+}
+.category-dialog {
+  width: min(22rem, calc(100vw - 24px));
+}
+.category-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 24px 24px;
+}
+.category-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  max-height: 50dvh;
+  overflow-y: auto;
+}
+.category-choice {
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 16px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel2);
+  color: var(--text);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.category-choice:hover {
+  background: var(--hover);
+}
+.category-choice[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.category-form {
+  display: flex;
+  gap: 8px;
+}
+.category-form input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel2);
+  color: var(--text);
+}
+.category-form .primary {
+  flex: none;
+  min-height: 44px;
+  padding: 12px 16px;
+}
 /* Message actions, voice and location. */
 /* Keep exact time, delivery state and retry directly available. */
 .message-meta {
@@ -2728,7 +2831,8 @@ button.mention:hover {
     opacity: 1;
   }
 }
-.message-menu-item:focus-visible {
+.message-menu-item:focus-visible,
+.category-menu-item:focus-visible {
   outline-offset: -2px;
 }
 @media (max-width:360px) {

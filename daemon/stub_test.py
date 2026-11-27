@@ -37,7 +37,7 @@ STATE_KEYS = {"updatedAt", "bootId", "me", "login", "chats", "chatsRevision", "e
 # faked one), so it is not part of the shape a fresh state.json has.
 STATE_OPTIONAL = {
     "link": dict, "wanted": dict, "refresh": dict, "chatList": dict,
-    "timings": dict,
+    "timings": dict, "categories": list,
 }
 CHAT_TYPES = {
     "mid": str, "name": str, "unread": int,
@@ -47,6 +47,7 @@ CHAT_TYPES = {
 # unless it is true -- an older panel build must not have to know the key.
 CHAT_OPTIONAL = {
     "avatarPath": str, "hidden": bool, "pinned": bool, "muted": bool,
+    "category": str,
 }
 # PluginMessage in daemon.ts: the always-present half, then the optional half.
 MSG_REQUIRED = {
@@ -1886,6 +1887,166 @@ class ChatPrefsTest(unittest.TestCase):
         try:
             for cmd in ("pin", "unpin", "mute", "unmute"):
                 self.assertTrue(s.call(cmd=cmd, chat="cstub-family")["ok"])
+        finally:
+            s.close()
+
+
+class CategoriesTest(unittest.TestCase):
+    """`categories` and friends: shared chat categories, like categories.ts."""
+
+    def setUp(self):
+        self.s = Stub("--fixture", "default")
+        self.addCleanup(self.s.close)
+
+    def rows(self):
+        return {c["mid"]: c for c in self.s.state()["chats"]}
+
+    def ok(self, **req):
+        res = self.s.call(**req)
+        self.assertTrue(res["ok"], res)
+        return res
+
+    def err(self, error, **req):
+        res = self.s.call(**req)
+        self.assertEqual({"ok": False, "error": error, "id": res["id"]}, res)
+
+    def listed(self):
+        return self.ok(cmd="categories")["data"]["categories"]
+
+    def test_absent_until_one_exists(self):
+        st = self.s.state()
+        self.assertNotIn("categories", st)
+        self.assertEqual([], self.listed())
+        for c in st["chats"]:
+            self.assertNotIn("category", c)
+
+    def test_assign_move_clear(self):
+        self.ok(cmd="setCategory", chat="ustub-alice", category="  工作 ")
+        self.ok(cmd="setCategory", chat="cstub-family", category="家人")
+        st = self.s.state()
+        self.assertEqual(["工作", "家人"], st["categories"])
+        rows = self.rows()
+        self.assertEqual("工作", rows["ustub-alice"]["category"])
+        self.assertEqual("家人", rows["cstub-family"]["category"])
+        for mid, c in rows.items():
+            if mid not in ("ustub-alice", "cstub-family"):
+                self.assertNotIn("category", c, mid)
+        self.assertEqual(
+            [{"name": "工作", "chats": ["ustub-alice"]},
+             {"name": "家人", "chats": ["cstub-family"]}], self.listed())
+        # Moving into another category takes it out of the first, which stays.
+        self.ok(cmd="setCategory", chat="ustub-alice", category="家人")
+        self.assertEqual("家人", self.rows()["ustub-alice"]["category"])
+        self.assertEqual(
+            [{"name": "工作", "chats": []},
+             {"name": "家人", "chats": ["cstub-family", "ustub-alice"]}],
+            self.listed())
+        # Same category again changes nothing, not even the revision.
+        rev = self.s.state()["chatsRevision"]
+        self.ok(cmd="setCategory", chat="ustub-alice", category="家人")
+        self.assertEqual(rev, self.s.state()["chatsRevision"])
+        # Missing, null and blank all clear; clearing twice is fine.
+        self.ok(cmd="setCategory", chat="ustub-alice")
+        self.assertNotIn("category", self.rows()["ustub-alice"])
+        self.ok(cmd="setCategory", chat="cstub-family", category=None)
+        self.ok(cmd="setCategory", chat="cstub-family", category="  ")
+        self.assertNotIn("category", self.rows()["cstub-family"])
+        # An emptied category stays until it is deleted.
+        self.assertEqual(["工作", "家人"], self.s.state()["categories"])
+
+    def test_every_change_bumps_the_revision(self):
+        rev = self.s.state()["chatsRevision"]
+        self.ok(cmd="setCategory", chat="ustub-alice", category="工作")
+        self.assertEqual(rev + 1, self.s.state()["chatsRevision"])
+
+    def test_limits(self):
+        for i in range(10):
+            self.ok(cmd="setCategory", chat="ustub-alice", category="c%d" % i)
+        self.err("最多 10 個分類",
+                 cmd="setCategory", chat="ustub-alice", category="c10")
+        # An existing category is still reachable at the limit.
+        self.ok(cmd="setCategory", chat="ustub-alice", category="c0")
+        self.err("分類名稱最多 20 個字",
+                 cmd="setCategory", chat="ustub-alice", category="x" * 21)
+        # Exactly 20 code points is fine (renaming needs no new slot).
+        self.ok(cmd="renameCategory", name="c1", to="字" * 20)
+        self.err("分類名稱不能有控制字元",
+                 cmd="setCategory", chat="ustub-alice", category="a\tb")
+        self.err("分類名稱不能是空的",
+                 cmd="renameCategory", name="c0", to=" ")
+
+    def test_chats_per_category_limit(self):
+        for i in range(100):
+            self.ok(cmd="setCategory", chat="m%d" % i, category="工作")
+        self.err("「工作」已經有 100 間聊天室",
+                 cmd="setCategory", chat="m100", category="工作")
+        self.assertEqual(100, len(self.listed()[0]["chats"]))
+
+    def test_reserved_names(self):
+        for name in ("全部", "好友", "群組", "社群", "AI", "官方帳號",
+                     "一對一", "釘選", "★ 釘選", " 群組 "):
+            shown = name.strip()
+            self.err("「%s」是保留的分區名稱" % shown,
+                     cmd="setCategory", chat="ustub-alice", category=name)
+        self.ok(cmd="setCategory", chat="ustub-alice", category="工作")
+        self.err("「釘選」是保留的分區名稱",
+                 cmd="renameCategory", name="工作", to="釘選")
+        self.assertEqual(["工作"], self.s.state()["categories"])
+
+    def test_bad_ids(self):
+        self.err("沒有指定是哪一間聊天室", cmd="setCategory", category="工作")
+        self.err("不支援的聊天室",
+                 cmd="setCategory", chat="../c", category="工作")
+        self.assertEqual([], self.listed())
+
+    def test_rename_delete_move(self):
+        for name in ("甲", "乙", "丙"):
+            self.ok(cmd="setCategory", chat="ustub-alice", category=name)
+        self.err("沒有這個分類", cmd="renameCategory", name="丁", to="戊")
+        self.err("已經有「乙」這個分類",
+                 cmd="renameCategory", name="甲", to="乙")
+        self.ok(cmd="renameCategory", name="丙", to=" 工作 ")
+        # Renaming to itself is ok; the chat follows the new name.
+        self.ok(cmd="renameCategory", name="工作", to="工作")
+        self.assertEqual("工作", self.rows()["ustub-alice"]["category"])
+        self.assertEqual(["甲", "乙", "工作"], self.s.state()["categories"])
+        # Move: clamped both ways, order is the display order.
+        self.ok(cmd="moveCategory", name="工作", index=0)
+        self.assertEqual(["工作", "甲", "乙"], self.s.state()["categories"])
+        self.ok(cmd="moveCategory", name="工作", index=99)
+        self.assertEqual(["甲", "乙", "工作"], self.s.state()["categories"])
+        self.ok(cmd="moveCategory", name="工作", index=-5)
+        self.assertEqual(["工作", "甲", "乙"], self.s.state()["categories"])
+        self.err("沒有這個分類", cmd="moveCategory", name="丁", index=0)
+        for bad in ("1", 1.5, None, True):
+            self.err("index 必須是整數",
+                     cmd="moveCategory", name="工作", index=bad)
+        # Delete: its chats become uncategorized; a missing name is ok.
+        self.ok(cmd="deleteCategory", name="工作")
+        self.ok(cmd="deleteCategory", name="工作")
+        self.assertNotIn("category", self.rows()["ustub-alice"])
+        self.assertEqual(["甲", "乙"], self.s.state()["categories"])
+        self.ok(cmd="deleteCategory", name="甲")
+        self.ok(cmd="deleteCategory", name="乙")
+        self.assertNotIn("categories", self.s.state())
+
+    def test_delete_chat_forgets_its_category(self):
+        self.ok(cmd="setCategory", chat="ustub-alice", category="工作")
+        self.ok(cmd="deleteChat", chat="ustub-alice")
+        self.assertEqual([{"name": "工作", "chats": []}], self.listed())
+
+    def test_works_with_no_session(self):
+        s = Stub("--logged-out")
+        try:
+            for req in (
+                {"cmd": "setCategory", "chat": "cstub-family",
+                 "category": "家人"},
+                {"cmd": "renameCategory", "name": "家人", "to": "親戚"},
+                {"cmd": "moveCategory", "name": "親戚", "index": 0},
+                {"cmd": "categories"},
+                {"cmd": "deleteCategory", "name": "親戚"},
+            ):
+                self.assertTrue(s.call(**req)["ok"], req)
         finally:
             s.close()
 

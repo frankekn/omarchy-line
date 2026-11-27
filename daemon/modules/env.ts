@@ -98,6 +98,8 @@ const HIDDEN_PATH = `${STATE_DIR}/hidden.json`;
 // device that opens the web page shares them -- see the enil:chatprefs block.
 const PINNED_PATH = `${STATE_DIR}/pinned.json`;
 const MUTED_PATH = `${STATE_DIR}/muted.json`;
+// Chat categories: a daemon-side preference too -- see modules/categories.ts.
+const CATEGORIES_PATH = `${STATE_DIR}/categories.json`;
 const DRAFTS_PATH = `${STATE_DIR}/drafts.json`;
 const draftStore = createDraftStore(DRAFTS_PATH);
 
@@ -369,6 +371,7 @@ export {
   AVATAR_INDEX_PATH,
   BASE_STATE_DIR,
   BOOT_ID,
+  CATEGORIES_PATH,
   CHAT_LIMIT,
   DECRYPT_WIDTH,
   DELETES_PATH,

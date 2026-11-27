@@ -98,8 +98,9 @@ function wheelTargetY(originY, span, contentY, angleDeltaY, pixelDeltaY, basePx,
 
 // 清單排序：未讀在前、其餘照時間，最後才是隱藏的那幾間 —— state.chats 只照時間排，
 // 「未讀在前」一直是面板自己分的（每一堆內部維持原順序）。隱藏列只有搜尋有字時
-// 才進結果。
-function chatRows(all, query, up) {
+// 才進結果。categories 是 state.categories（daemon 排好的名字）：有的話再把整串
+// 照分類分段，見 groupByCategory。
+function chatRows(all, query, up, categories) {
   if (!up) return []
   var q = String(query || "").trim().toLowerCase()
   // lastText / lastFrom 是選填欄位，舊 state.json 沒有；用 || "" 避免 "undefined" 誤中。
@@ -117,7 +118,64 @@ function chatRows(all, query, up) {
     else if (Number(c.unread || 0) > 0) unread.push(c)
     else rest.push(c)
   }
-  return q.length === 0 ? unread.concat(rest) : unread.concat(rest, hid)
+  return groupByCategory(q.length === 0 ? unread.concat(rest) : unread.concat(rest, hid), categories)
+}
+
+// 一個分類一段，段落照 categories 的順序，段內維持傳進來的順序（未讀在前、隱藏殿後）；
+// 沒分類的照原順序接在最後。畫得出至少一個分類標題時，這一段也要有標題（「未分類」），
+// 不然它們看起來就像最後一個分類的成員；一個分類標題都沒有就維持今天的樣子，不加標題。
+// pinned 這裡不管：面板的清單從來不看它。
+// 分段靠 ListView 的 section，而 section.property 讀的是模型的欄位（同 withDay），
+// 所以段內每一列都複製一份、蓋上 section。名單之外的 category（推播 patch 比
+// state.categories 先到、舊檔）掛不到標題，當作沒分類。
+// 沒分類那段的 section 是 LOOSE_SECTION：含控制字元，daemon 不收這種分類名稱，
+// 不會跟任何真的分類撞名；標題畫「未分類」而且不開分類選單。
+// 完全沒有可畫的分類時原樣回傳，列的物件不換。
+var LOOSE_SECTION = "\u0001"
+
+function groupByCategory(rows, categories) {
+  var names = Array.isArray(categories) ? categories : []
+  if (names.length === 0) return rows
+  var buckets = []
+  for (var i = 0; i < names.length; i++) buckets.push([])
+  var loose = []
+  var drawn = false
+  for (var j = 0; j < rows.length; j++) {
+    var at = rows[j].category ? names.indexOf(String(rows[j].category)) : -1
+    if (at < 0) loose.push(rows[j])
+    else {
+      buckets[at].push(Object.assign({}, rows[j], { section: names[at] }))
+      drawn = true
+    }
+  }
+  if (!drawn) return rows
+  var out = []
+  for (var k = 0; k < buckets.length; k++) out = out.concat(buckets[k])
+  for (var m = 0; m < loose.length; m++)
+    out.push(Object.assign({}, loose[m], { section: LOOSE_SECTION }))
+  return out
+}
+
+// 清單上現在畫得出標題的分類（有列才有標題），照清單由上而下。「未分類」不是分類。
+function shownCategories(rows) {
+  var out = []
+  for (var i = 0; i < rows.length; i++) {
+    var s = rows[i].section ? String(rows[i].section) : ""
+    if (s.length > 0 && s !== LOOSE_SECTION && out.indexOf(s) < 0) out.push(s)
+  }
+  return out
+}
+
+// 標題選單的上移／下移要送給 moveCategory 的 index。畫不出來的分類（空的、搜尋沒
+// 命中）不算一步 —— 照 ±1 搬的話，隔壁是個看不見的分類，按了畫面毫無動靜。
+// 往上：搬到上一個看得見的分類的位置；往下：搬到下一個看得見的分類的位置
+// （daemon 先拿掉再插入，所以最後剛好貼在它的下面）。-1 = 已經到頭。
+function categoryMoveTarget(name, categories, shown, dir) {
+  var names = Array.isArray(categories) ? categories : []
+  var seen = Array.isArray(shown) ? shown : []
+  var at = seen.indexOf(name)
+  if (at < 0 || at + dir < 0 || at + dir >= seen.length) return -1
+  return names.indexOf(seen[at + dir])
 }
 
 // 清單那一列的第二行。隱藏的聊天只有在搜尋結果裡才看得到，所以那一列得自己
@@ -610,15 +668,42 @@ function avatarInitial(text) {
   return s.charAt(0).toUpperCase()
 }
 
-// 清單那一列的右鍵選單。二選一：同一列不會同時給兩個相反的動作，
-// 看到哪一個就代表現在是哪一種狀態。
+// 清單那一列的右鍵選單。隱藏二選一：同一列不會同時給兩個相反的動作，
+// 看到哪一個就代表現在是哪一種狀態。分類是子選單（submenu），點下去換成挑分類那一頁。
 function chatMenuItems(c, tr) {
   var items = [c && c.hidden
           ? { action: "unhide", label: tr("menu.unhide") }
           : { action: "hide", label: tr("menu.hide") }]
   if (c && String(c.mid || "").length > 0) {
+    items.push({ action: "category", label: tr("menu.category"), submenu: true })
     items.push({ action: "deleteChat", label: tr("menu.deleteChat") })
   }
+  return items
+}
+
+// 子選單：現有的分類（目前這個打勾）、新增、不分類（沒分類時打勾）。打勾放在字尾，
+// 左邊的字對齊就不必量欄寬。分類不在名單裡的列（見 groupByCategory）算沒分類。
+function categoryPickItems(c, categories, tr) {
+  var names = Array.isArray(categories) ? categories : []
+  var cur = c && c.category && names.indexOf(String(c.category)) >= 0 ? String(c.category) : ""
+  var items = []
+  for (var i = 0; i < names.length; i++)
+    items.push({ action: "setCategory", category: names[i],
+                 label: names[i] + (names[i] === cur ? " ✓" : "") })
+  items.push({ action: "newCategory", label: tr("menu.newCategory") })
+  items.push({ action: "setCategory", category: "",
+               label: tr("menu.noCategory") + (cur === "" ? " ✓" : "") })
+  return items
+}
+
+// 分類標題的右鍵選單。上移／下移只在真的有地方可去時才給，理由同 categoryMoveTarget。
+function categoryMenuItems(name, categories, shown, tr) {
+  var items = [{ action: "renameCategory", label: tr("menu.renameCategory") }]
+  if (categoryMoveTarget(name, categories, shown, -1) >= 0)
+    items.push({ action: "moveCategoryUp", label: tr("menu.moveCategoryUp") })
+  if (categoryMoveTarget(name, categories, shown, 1) >= 0)
+    items.push({ action: "moveCategoryDown", label: tr("menu.moveCategoryDown") })
+  items.push({ action: "deleteCategory", label: tr("menu.deleteCategory") })
   return items
 }
 

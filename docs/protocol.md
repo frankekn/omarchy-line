@@ -30,6 +30,7 @@ Both sides live in `~/.local/state/enil/` (or `$XDG_STATE_HOME/enil`):
 | `hidden.json` | hidden-chat mids, `{"mids":[…]}` (atomic write, daemon-only, cap 1000) |
 | `pinned.json` | pinned-chat mids, same shape and rules as `hidden.json` |
 | `muted.json` | muted-chat mids, same shape and rules as `hidden.json` |
+| `categories.json` | chat categories, `{"v":1,"categories":[{"name":"…","chats":["<mid>",…]}]}` in display order (atomic write, `chmod 600`, daemon-only; at most 10 categories of 100 chats, a chat in at most one) |
 | `panel-stickers.json` | recent stickers, per account (written by the **plugin**, atomic; the daemon doesn't read it) |
 | `qr-<ts>.png` | login QR; a fresh filename each time (QML `Image` won't reload a same-named file) |
 
@@ -63,8 +64,12 @@ Both sides live in `~/.local/state/enil/` (or `$XDG_STATE_HOME/enil`):
       // optional, only on hidden chats
       "hidden": true,
       // optional, only on pinned / muted chats
-      "pinned": true, "muted": true }
+      "pinned": true, "muted": true,
+      // optional, only on chats in a category
+      "category": "工作" }
   ],
+  // optional; category names in display order, absent when there are none
+  "categories": ["工作", "家人"],
   // bumps only when chats/chatList change; heartbeats don't
   "chatsRevision": 12,
   // optional; false means the server has a next page
@@ -181,6 +186,16 @@ single-row pushes. They are row keys, not a list of ids at the top level,
 because a web `state-delta` frame repeats every top-level field on each
 update but carries only the rows that changed. A muted chat gets no desktop
 notification; its row and `unread` are unchanged.
+
+`category` follows the same rules, from `categories.json`: present only on
+chats in a category, stamped at state-write time and on single-row pushes.
+The top-level `categories` lists every category name in display order,
+including empty ones; it is small (at most 10 names), so it rides each
+`state-delta`. Categories are a daemon preference, not LINE's own chat
+categories: the protocol has no call for those, so nothing is synced with
+the phone or the LINE desktop app. Names are 1–20 characters after trimming;
+`全部`, `好友`, `群組`, `社群`, `AI`, `官方帳號`, `一對一`, `釘選` and `★ 釘選` are
+reserved for clients' automatic sections.
 
 ## `wanted`: the chat opened from a notification
 
@@ -312,6 +327,11 @@ Socket commands (one JSON line per request, replies
 | `unpin` | `chat` | none |
 | `mute` | `chat` | none (no desktop notification, recorded in `muted.json`) |
 | `unmute` | `chat` | none |
+| `categories` | none | `{ "categories": [{ "name": "…", "chats": ["<mid>", …] }] }` in display order |
+| `setCategory` | `chat`, `category?` | none (moves the chat into `category`, creating it; no or blank `category` takes the chat out of its category) |
+| `renameCategory` | `name`, `to` | none |
+| `deleteCategory` | `name` | none (its chats become uncategorized) |
+| `moveCategory` | `name`, `index` (integer, clamped to the list) | none |
 | `ping` | none | none (local event-loop health; no LINE request) |
 | `login` | none | none |
 | `logout` | none | none |
@@ -435,6 +455,14 @@ refuse. Both are **idempotent** (hiding an already-hidden chat still returns
 they also work while logged out, are idempotent, refuse an empty `chat` with
 the same error, and refuse an id that is not a chat id with
 `{ok:false, error:"不支援的聊天室"}`.
+
+The category commands follow the same rules too: they work while logged out
+and repeating a change answers `{ok:true}` without a write (deleting a
+category that does not exist is such a repeat). `setCategory` refuses an empty
+or non-chat `chat` with the same errors. A refusal names the broken rule in
+Chinese (reserved or overlong name, `最多 10 個分類`, a full category, a name
+already taken, `沒有這個分類`); show it as-is. `deleteChat` also takes the chat
+out of its category.
 
 `history` may answer from a non-empty local cache page, including one shorter
 than `count`; that length does not prove that older messages do not exist.

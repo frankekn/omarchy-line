@@ -30,6 +30,8 @@
  *   enil-ctl.ts [--profile <name>] album-photo <chat> <albumId> <oid> [--video]
  *   enil-ctl.ts [--profile <name>] delete-message <chat> <messageId>
  *   enil-ctl.ts [--profile <name>] delete-chat <chat>
+ *   enil-ctl.ts [--profile <name>] categories
+ *   enil-ctl.ts [--profile <name>] set-category <chat> [name]
  *   enil-ctl.ts [--profile <name>] raw '<json>'
  */
 import {
@@ -39,6 +41,7 @@ import {
   baseStateDir,
   createSendRateLimiter,
   defaultSockPath,
+  filterCategoriesReply,
   isMentioningMe,
   listChatsLocal,
   policyFromEnv,
@@ -143,7 +146,7 @@ async function main(): Promise<void> {
 
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.error(
-      "Usage: enil [--profile <name>] <profiles|state|chats|history|search|events|watch|drafts|recalled|albums|album-photos|album-photo|send|reply|send-file|download|delete-message|delete-chat|login|raw> ...",
+      "Usage: enil [--profile <name>] <profiles|state|chats|categories|history|search|events|watch|drafts|recalled|albums|album-photos|album-photo|send|reply|send-file|download|delete-message|delete-chat|set-category|login|raw> ...",
     );
     Deno.exit(cmd ? 0 : 2);
   }
@@ -579,6 +582,25 @@ async function main(): Promise<void> {
       cmd: "deleteChat",
       chat,
     });
+    printJson(res);
+    Deno.exit(res.ok ? 0 : 1);
+  }
+  if (cmd === "categories") {
+    printJson(
+      filterCategoriesReply(
+        policy,
+        await sendSocketCommand(sock, { cmd: "categories" }),
+      ),
+    );
+    return;
+  }
+  if (cmd === "set-category") {
+    const chat = rest[1] ?? "";
+    assertCanSend(policy, "set-category", chat);
+    const payload: Record<string, unknown> = { cmd: "setCategory", chat };
+    const name = rest[2] ?? "";
+    if (name.trim()) payload.category = name;
+    const res = await sendSocketCommand(sock, payload);
     printJson(res);
     Deno.exit(res.ok ? 0 : 1);
   }

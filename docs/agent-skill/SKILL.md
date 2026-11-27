@@ -65,15 +65,20 @@ enil-ctl --profile stella album-photo <chatMid> <albumId> <oid> [--video]
 # Delete locally (daemon storage/index/cache only; never unsends or deletes on LINE)
 enil-ctl --profile stella delete-message <chatMid> <messageId>
 enil-ctl --profile stella delete-chat <chatMid>
+
+# Local chat categories (daemon preference, not synced with LINE)
+enil-ctl --profile stella categories
+enil-ctl --profile stella set-category <chatMid> "Work"   # creates the category if missing
+enil-ctl --profile stella set-category <chatMid>          # no name: clear the chat's category
 ```
 
 ## Guardrails (Environment Variables)
 
 - `ENIL_PROFILE=<name>`: default profile when `--profile` is omitted.
 - `ENIL_LOCK_PROFILE=<name>`: hard-lock to one profile; refuses overrides to any other profile.
-- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `delete-message`, `delete-chat`, `drafts set/suggest/approve`, `login`, profile edits).
-- `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `delete-message` / `delete-chat` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
-- `ENIL_ALLOW_CHATS=<mid1,mid2>`: restrict writes and draft actions to listed chat mids (fail-closed on unlisted chats).
+- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `delete-message`, `delete-chat`, `set-category`, `drafts set/suggest/approve`, `login`, profile edits).
+- `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `delete-message` / `delete-chat` / `set-category` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
+- `ENIL_ALLOW_CHATS=<mid1,mid2>`: restrict writes and draft actions to listed chat mids (fail-closed on unlisted chats); `categories` output only lists allowed chat mids.
 - `ENIL_AGENT_RATE_LIMIT=<N>`: maximum outbound sends per 60-second rolling window (`0` disables client-side throttling).
 
 Daemon-wide read-receipt policy (configured on `enil` itself):
@@ -81,8 +86,8 @@ Daemon-wide read-receipt policy (configured on `enil` itself):
 
 ## MCP Server (`daemon/enil-mcp.ts`)
 
-Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`, `list_albums`, `list_album_photos`, `download_album_photo`.
-Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`, `delete_message`, `delete_chat`.
+Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`, `list_albums`, `list_album_photos`, `download_album_photo`, `list_categories` (with `ENIL_ALLOW_CHATS` set, member chat ids are filtered to allowed chats).
+Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`, `delete_message`, `delete_chat`, `set_chat_category`.
 
 ```json
 {

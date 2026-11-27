@@ -18,6 +18,7 @@ import {
   type ControlPolicy,
   createSendRateLimiter,
   defaultSockPath,
+  filterCategoriesReply,
   listChatsLocal,
   policyFromEnv,
   profilePaths,
@@ -303,6 +304,15 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
         },
       },
     },
+    {
+      name: "list_categories",
+      description:
+        "List local chat categories in display order with the chat mids in each (read-only; zero network cost).",
+      inputSchema: {
+        type: "object",
+        properties: { ...profileProp(locked) },
+      },
+    },
   );
   if (!policy.readOnly) {
     tools.push({
@@ -393,13 +403,35 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
             },
           },
         },
+        {
+          name: "set_chat_category",
+          description:
+            "Put a chat into a local category (created if missing), or clear its category when `category` is omitted. Local daemon preference only; not synced with LINE.",
+          inputSchema: {
+            type: "object",
+            required: ["chat"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              category: {
+                type: "string",
+                description:
+                  "Category name (1-20 characters). Omit or leave blank to clear.",
+              },
+            },
+          },
+        },
       );
     }
   }
   return tools;
 }
 
-export function createMcpHandler(deps: McpDeps) {
+export type McpHandler = (
+  req: JsonRpcRequest,
+) => Promise<Record<string, unknown> | null>;
+
+export function createMcpHandler(deps: McpDeps): McpHandler {
   const sendCmd = deps.sendCommand ?? sendSocketCommand;
   const limiters = new Map<string, ReturnType<typeof createSendRateLimiter>>();
   function limiterFor(profile: string) {
@@ -609,6 +641,22 @@ export function createMcpHandler(deps: McpDeps) {
             cmd: "deleteChat",
             chat,
           });
+        } else if (name === "list_categories") {
+          result = filterCategoriesReply(
+            deps.policy,
+            await sendCmd(sock, { cmd: "categories" }),
+          );
+        } else if (name === "set_chat_category") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "set_chat_category", chat);
+          const payload: Record<string, unknown> = {
+            cmd: "setCategory",
+            chat,
+          };
+          if (typeof args.category === "string" && args.category.trim()) {
+            payload.category = args.category;
+          }
+          result = await sendCmd(sock, payload);
         } else {
           throw new Error(`Unknown tool: ${name}`);
         }

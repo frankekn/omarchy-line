@@ -25,6 +25,7 @@ import {
   servePanelConnection,
 } from "../panelserver.ts";
 import type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
+import { handleCategoryCommand } from "./categories.ts";
 import { handleDraftCommand } from "./draftcommands.ts";
 import { type EventPushFilter, handleEventCommand } from "./eventcommands.ts";
 import {
@@ -108,6 +109,7 @@ import {
 } from "./media-archive.ts";
 import {
   bumpChatsRevision,
+  categoryStore,
   chats,
   chatSummaryStore,
   dirtyMids,
@@ -439,6 +441,20 @@ async function handle(
     await writeState();
     return { ok: true };
   }
+
+  // Categories follow pin: a daemon-side preference in categories.json,
+  // shared by every client and answered without a LINE session.
+  const categoryReply = handleCategoryCommand(
+    req,
+    categoryStore,
+    isChatMid,
+    async () => {
+      bumpChatsRevision();
+      await categoryStore.save();
+      await writeState();
+    },
+  );
+  if (categoryReply) return await categoryReply;
 
   // A probe result can arrive after the panel moved to another chat. Let that
   // panel release the staged clipboard file without requiring a live LINE
@@ -1207,6 +1223,7 @@ async function handle(
     if (setHidden(chat, false)) await saveHidden();
     if (pinnedChats.set(chat, false)) await pinnedChats.save();
     if (mutedChats.set(chat, false)) await mutedChats.save();
+    if (categoryStore.forget(chat)) await categoryStore.save();
     for (const [k, v] of cursors) {
       if (k === `box:${chat}` || v.chat === chat) cursors.delete(k);
     }

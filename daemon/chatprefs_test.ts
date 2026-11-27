@@ -247,8 +247,8 @@ Deno.test("commands, boot, notify and state are wired up", async () => {
   const panel = await read("./panelserver.ts");
   const bridgeContract = await read("./bridge-contract.ts");
   const bridge = await read("./web/bridge.ts");
-  assert(state.includes("chats: chatsStamped(stateSnapshot.chats),"));
-  assert(state.includes("chatSink?.(chatsStamped([changed])[0]"));
+  assert(state.includes("chatsStamped(stateSnapshot.chats)"));
+  assert(state.includes("chatsStamped([changed])"));
   // Before the first write, or one refresh publishes every row unflagged.
   const order = [
     "await loadHidden();",

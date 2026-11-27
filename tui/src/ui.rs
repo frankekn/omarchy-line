@@ -1210,7 +1210,7 @@ fn draw_overlays(f: &mut Frame, app: &mut App) {
         let inner = block.inner(area);
         f.render_widget(block, area);
         if inner.height >= 2 && inner.width > 4 {
-            let now = app.cats.of(&p.mid).map(String::from);
+            let now = app.category_of(&p.mid).map(String::from);
             let mut lines = vec![Line::from(vec![Span::styled("› ", Style::new().fg(accent)), Span::raw(p.query.clone())])];
             if choices.is_empty() {
                 lines.push(Line::from(Span::styled("  打一個名字來建立第一個分類", dim())));

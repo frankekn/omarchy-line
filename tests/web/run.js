@@ -31,6 +31,7 @@ import { lightboxFit } from "./lightbox-fit.js";
 import { lightboxDismiss } from "./lightbox-dismiss.js";
 import { albums } from "./albums.js";
 import { deletes } from "./deletes.js";
+import { categories } from "./categories.js";
 
 const suites = {
   deletes,
@@ -64,6 +65,7 @@ const suites = {
   chrome,
   "chat-events": chatEvents,
   "send-scroll": sendScroll,
+  categories,
 };
 const selected = Deno.args.length ? Deno.args : Object.keys(suites);
 for (const name of selected) {
