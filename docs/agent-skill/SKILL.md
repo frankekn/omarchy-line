@@ -30,6 +30,10 @@ enil-ctl profiles
 enil-ctl --profile stella chats --unread
 enil-ctl --profile stella chats --query "keyword" --limit 20
 
+# Each chat row is passed through from state.json. `official: true` marks a 1:1 chat
+# with an official account (shop, bank, bot); the field is absent otherwise, never false.
+# `category` is the chat's local category name when set.
+
 # Read recent history without marking read
 enil-ctl --profile stella history <chatMid> --limit 30
 

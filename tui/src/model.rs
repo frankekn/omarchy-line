@@ -21,6 +21,8 @@ pub struct Chat {
     pub pinned: bool,
     /// 分類（daemon 的 categories.json）：沒分類就是 None。名稱的順序在 state.json 的 `categories`。
     pub category: Option<String>,
+    /// 官方帳號（LINE bot：商店、銀行等）的一對一聊天室。沒有分類、沒釘選時進「官方帳號」區。
+    pub official: bool,
 }
 
 /// 訊息的圖要去哪裡拿。history 不帶縮圖，畫面要用時才在背景跟 daemon 要。
@@ -203,6 +205,7 @@ pub fn parse_chats(v: &Value) -> Vec<Chat> {
                     muted: flag(c, "muted"),
                     pinned: flag(c, "pinned"),
                     category: Some(s(c, "category")).filter(|c| !c.is_empty()),
+                    official: flag(c, "official"),
                 })
                 .collect()
         })
@@ -423,6 +426,13 @@ mod tests {
 
     fn one(v: Value) -> Msg {
         parse_msgs(&json!([v]), "uME").pop().unwrap()
+    }
+
+    #[test]
+    fn chat_official_flag() {
+        let rows = parse_chats(&json!([{"mid":"uBot","official":true},{"mid":"uFriend"}]));
+        assert!(rows[0].official);
+        assert!(!rows[1].official);
     }
 
     #[test]

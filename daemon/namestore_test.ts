@@ -140,3 +140,30 @@ Deno.test("the picture token is kept with its name", async () => {
     assertEquals(back.get(B), { name: "Bob", at: t });
   });
 });
+
+Deno.test("the official mark is kept with its name, with or without a token", async () => {
+  await withPath(async (path) => {
+    const t = 1_800_000_000_000;
+    const store = createNameStore(path, { now: () => t });
+    await store.save(
+      ME,
+      new Map([
+        [A, { name: "Shop", at: t, official: true }],
+        [B, { name: "Bank", at: t, token: "0h9", official: true }],
+        [G, { name: "Carol", at: t }],
+      ]),
+    );
+    const file = JSON.parse(await Deno.readTextFile(path));
+    assertEquals(file.names[A], ["Shop", t, "", "official"]);
+    assertEquals(file.names[G], ["Carol", t]);
+    const back = await store.load(ME);
+    assertEquals(back.get(A), { name: "Shop", at: t, official: true });
+    assertEquals(back.get(B), {
+      name: "Bank",
+      at: t,
+      token: "0h9",
+      official: true,
+    });
+    assertEquals(back.get(G), { name: "Carol", at: t });
+  });
+});

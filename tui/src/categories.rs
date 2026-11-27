@@ -1,7 +1,8 @@
 //! 聊天室分類：存在 daemon（categories.json），面板、網頁、TUI 看到的是同一份。
 //!
-//! 清單分區順序：★ 釘選 → 自己建的分類（依 daemon 給的順序）→ 群組 → 一對一。
-//! 釘選的聊天室（state.json 列上的 `pinned`）放在釘選區，不管有沒有分類。
+//! 清單分區順序：★ 釘選 → 自己建的分類（依 daemon 給的順序）→ 群組 → 一對一 → 官方帳號。
+//! 釘選的聊天室（state.json 列上的 `pinned`）放在釘選區，不管有沒有分類；
+//! 官方帳號區只收沒分類、沒釘選的官方聊天室（列上的 `official`）。
 //!
 //! 分類名稱的順序是 state.json 頂層的 `categories`，聊天室屬於哪個分類是列上的 `category`。
 //! 改分類走 daemon 的 `setCategory`（見 client::set_category）。
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 pub const PINNED: &str = "★ 釘選";
 pub const GROUPS: &str = "群組";
 pub const DIRECT: &str = "一對一";
+pub const OFFICIAL: &str = "官方帳號";
 
 /// daemon 不收的分類名稱（daemon/modules/categories.ts 的 RESERVED_CATEGORY_NAMES）：
 /// LINE 的預設分類、TUI 的自動分區與釘選區，拿來當分類名稱清單上會有兩個同名的區。
@@ -74,8 +76,11 @@ impl Categories {
         if let Some((rank, name)) = chat.category.as_deref().and_then(|c| self.names.iter().position(|n| n == c).map(|i| (i, c))) {
             return (name.to_string(), 1 + rank);
         }
+        if chat.official {
+            return (OFFICIAL.into(), usize::MAX);
+        }
         // mid 開頭：u 是人（一對一），c 是群組，r 是舊式的多人聊天室。
-        if chat.mid.starts_with('u') { (DIRECT.into(), usize::MAX) } else { (GROUPS.into(), usize::MAX - 1) }
+        if chat.mid.starts_with('u') { (DIRECT.into(), usize::MAX - 1) } else { (GROUPS.into(), usize::MAX - 2) }
     }
 }
 
@@ -145,7 +150,33 @@ mod tests {
             muted: false,
             pinned,
             category: category.map(String::from),
+            official: false,
         }
+    }
+
+    fn official(mid: &str, pinned: bool, category: Option<&str>) -> Chat {
+        Chat { official: true, ..chat(mid, pinned, category) }
+    }
+
+    #[test]
+    fn official_section_placement() {
+        let dir = temp("official");
+        let mut c = Categories::load(&dir);
+        // 沒分類沒釘選：進官方帳號區，排在一對一之後。
+        assert_eq!(c.section(&official("uO", false, None)).0, OFFICIAL);
+        assert!(c.section(&official("uO", false, None)).1 > c.section(&chat("uA", false, None)).1);
+        assert!(c.section(&chat("cG", false, None)).1 < c.section(&chat("uA", false, None)).1);
+        // 釘選、分類優先。
+        c.names = vec!["家人".into()];
+        assert_eq!(c.section(&official("uO", true, None)), (PINNED.into(), 0));
+        assert_eq!(c.section(&official("uO", true, Some("家人"))), (PINNED.into(), 0));
+        assert_eq!(c.section(&official("uO", false, Some("家人"))), ("家人".into(), 1));
+        // 分類還不在 categories 裡：先當沒分類，仍是官方帳號。
+        assert_eq!(c.section(&official("uO", false, Some("新的"))).0, OFFICIAL);
+        // 官方帳號區跟其他自動分區一樣可以收合。
+        c.toggle_collapsed(OFFICIAL).unwrap();
+        assert!(c.collapsed.contains(OFFICIAL));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

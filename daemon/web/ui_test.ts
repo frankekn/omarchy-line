@@ -12,6 +12,7 @@ import {
   applyChatState,
   applyEvent,
   firstUnreadIndex,
+  groupChats,
   mergeHistory,
   mergeMessage,
   reconcilePending,
@@ -3022,6 +3023,39 @@ Deno.test("visibleChats unreadOnly filter keeps unread chats in priority order a
     visibleChats(chats, "unread", true).map((c: { mid: string }) => c.mid),
     ["c2", "c4", "c3", "c6"],
   );
+});
+
+Deno.test("groupChats puts uncategorized official chats in their own group after the rest", () => {
+  const chats = [
+    { mid: "u1", name: "Shop", official: true, unread: 0 },
+    { mid: "u2", name: "Bank", official: true, unread: 3 },
+    { mid: "u3", name: "Pinned Shop", official: true, pinned: true },
+    { mid: "u4", name: "Sorted Shop", official: true, category: "Fun" },
+    { mid: "u5", name: "Hidden Shop", official: true, hidden: true },
+    { mid: "u6", name: "Friend" },
+    { mid: "u7", name: "Not Official", official: false },
+  ];
+  const mids = (rows: { mid: string }[]) => rows.map((chat) => chat.mid);
+  const groups = groupChats(chats, "", false, "", ["Fun"]);
+  assertEquals(mids(groups.pinned), ["u3"]);
+  assertEquals(groups.sections.map((s: { name: string }) => s.name), ["Fun"]);
+  assertEquals(mids(groups.sections[0].chats), ["u4"]);
+  assertEquals(mids(groups.rest), ["u6", "u7"]);
+  // Unread first, like the uncategorized rows.
+  assertEquals(mids(groups.official), ["u2", "u1"]);
+  assertEquals(
+    mids(visibleChats(chats, "", false, "", ["Fun"])),
+    ["u3", "u4", "u6", "u7", "u2", "u1"],
+  );
+  // A search finds the hidden one last among the rest, ahead of the section.
+  assertEquals(
+    mids(visibleChats(chats, "shop", false, "", ["Fun"])),
+    ["u3", "u4", "u5", "u1"],
+  );
+  // No official row: the group is empty and the order is as before.
+  const plain = chats.filter((chat) => chat.official !== true);
+  assertEquals(groupChats(plain, "").official, []);
+  assertEquals(mids(visibleChats(plain, "")), ["u6", "u7"]);
 });
 
 Deno.test("shouldAutoFocusComposer skips narrow or coarse-pointer viewports", () => {

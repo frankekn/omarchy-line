@@ -133,7 +133,7 @@ store.
 | `panel-drafts.json` | Text you typed but did not send. |
 | `panel-stickers.json` | Your recently used stickers. |
 | `avatars.json` | Which profile picture versions are already downloaded. |
-| `names.json` | The display names of people and chats the daemon looked up, including the nicknames you gave people, so chats open with names after a restart. Only the account that saved it reads it. After each daemon start, a saved name is confirmed with LINE in the background the first time it is shown, and names that no chat has shown for 90 days are dropped. |
+| `names.json` | The display names of people and chats the daemon looked up, including the nicknames you gave people, so chats open with names after a restart, and whether each person is an official account. Only the account that saved it reads it. After each daemon start, a saved name is confirmed with LINE in the background the first time it is shown, and names that no chat has shown for 90 days are dropped. |
 | `hidden.json` | The chats you hid. |
 | `categories.json` | Your chat categories (names you typed and the chats in each), mode `0600`. They stay on this machine: nothing is sent to LINE, and LINE's own chat categories on your phone or LINE desktop are not read or changed. |
 | `deleted.json` | Local-only deletion markers (deleted chat cutoffs and deleted message ids scoped by account, mode `0600`). Deleting locally removes local JSONL, `index.db`, drafts, and cached media without changing LINE servers or other devices (unlike `unsend`). |

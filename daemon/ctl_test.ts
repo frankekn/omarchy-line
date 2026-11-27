@@ -89,7 +89,14 @@ Deno.test("listChatsLocal filters hidden, unread, query, and limit without socke
       JSON.stringify({
         chats: [
           { mid: "u1", name: "Alice", unread: 3, lastText: "invoice ready" },
-          { mid: "u2", name: "Bob", unread: 0, lastText: "see you" },
+          {
+            mid: "u2",
+            name: "Bob",
+            unread: 0,
+            lastText: "see you",
+            official: true,
+            category: "Work",
+          },
           { mid: "u3", name: "Hidden", unread: 5, hidden: true },
           { mid: "c1", name: "Team Ops", unread: 1, lastText: "deploy ok" },
         ],
@@ -108,6 +115,10 @@ Deno.test("listChatsLocal filters hidden, unread, query, and limit without socke
       limit: 1,
     });
     assertEquals(searched.chats.map((c) => c.mid), ["u1"]);
+    const official = all.chats.find((c) => c.mid === "u2");
+    assertEquals(official?.official, true);
+    assertEquals(official?.category, "Work");
+    assertEquals(all.chats.find((c) => c.mid === "u1")?.official, undefined);
   } finally {
     await Deno.remove(base, { recursive: true });
   }

@@ -43,12 +43,11 @@ const hidden = new Set<string>();
 function hiddenStamped<T extends { mid: string }>(rows: T[]): T[] {
   return rows.map((row) => hidden.has(row.mid) ? { ...row, hidden: true } : row);
 }
-// writeState() stamps through chatsStamped(), which wraps hiddenStamped();
-// chatprefs_test.ts covers the pinned and muted half.
-const chatsStamped = hiddenStamped;
-// Categories are stamped through categories.ts; categories_test.ts covers them.
+// writeState() stamps through rowsStamped(), which wraps chatsStamped() and
+// so hiddenStamped(); chatprefs_test.ts covers pinned and muted, and
+// categories_test.ts the category half.
+const rowsStamped = hiddenStamped;
 const categoryStore = { names: (): string[] => [] };
-const categoryStamped = <T>(rows: T[], _store: unknown): T[] => rows;
 function noteStateWritten() {}
 function noteStatePublished(_revision: number, _refresh: unknown) {}
 export const timingSamples: number[] = [];

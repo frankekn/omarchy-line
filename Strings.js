@@ -91,6 +91,7 @@ var STRINGS = {
   "menu.deleteCategory": { zh: "刪除分類", en: "Delete category" },
   "cat.placeholder":   { zh: "分類名稱，Enter 確定", en: "Category name, Enter to confirm" },
   "cat.uncategorized": { zh: "未分類", en: "Uncategorized" },
+  "cat.official":      { zh: "官方帳號", en: "Official accounts" },
   "copy.noWlcopy":     { zh: "複製失敗：系統裡找不到 wl-copy",
                          en: "Copy failed: wl-copy not found" },
   "link.bad":          { zh: "這個連結打不開", en: "Can't open this link" },

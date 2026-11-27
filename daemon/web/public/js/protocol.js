@@ -69,9 +69,10 @@ export function categoryNames(state) {
 
 // Pinned chats lead, in recency order; then one group per category, in the
 // daemon's order; then chats with unread messages that are not muted; then
-// the rest. Hidden chats appear only in a search, after everything else. A
-// pinned chat stays in the pinned group, and a chat whose category is not
-// listed counts as uncategorized.
+// the rest; then the official accounts, ordered like the uncategorized chats.
+// Hidden chats appear only in a search, after the uncategorized ones. A pinned
+// chat stays in the pinned group, a categorized chat stays in its category,
+// and a chat whose category is not listed counts as uncategorized.
 export function groupChats(
   chats,
   query,
@@ -81,7 +82,8 @@ export function groupChats(
 ) {
   const search = String(query || "").trim().toLowerCase();
   const keep = String(keepMid || "");
-  const pinned = [], unread = [], rest = [], hidden = [];
+  const pinned = [], hidden = [];
+  const plain = { unread: [], rest: [] }, official = { unread: [], rest: [] };
   const sections = categories.map((name) => ({ name, chats: [] }));
   const byName = new Map(sections.map((section) => [section.name, section]));
   for (const chat of chats) {
@@ -99,13 +101,19 @@ export function groupChats(
     if (chat.hidden) hidden.push(chat);
     else if (chat.pinned) pinned.push(chat);
     else if (section) section.chats.push(chat);
-    else if (!chat.muted && Number(chat.unread || 0) > 0) unread.push(chat);
-    else rest.push(chat);
+    else {
+      const group = chat.official === true ? official : plain;
+      (!chat.muted && Number(chat.unread || 0) > 0 ? group.unread : group.rest)
+        .push(chat);
+    }
   }
   return {
     pinned,
     sections,
-    rest: search ? unread.concat(rest, hidden) : unread.concat(rest),
+    rest: search
+      ? plain.unread.concat(plain.rest, hidden)
+      : plain.unread.concat(plain.rest),
+    official: official.unread.concat(official.rest),
   };
 }
 
@@ -114,6 +122,7 @@ export function flattenGroups(groups) {
   return groups.pinned.concat(
     ...groups.sections.map((section) => section.chats),
     groups.rest,
+    groups.official,
   );
 }
 

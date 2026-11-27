@@ -6125,8 +6125,9 @@ Panel {
         WheelSpeed { view: listFlick }
 
         // 分類標題。section 讀的是 chatRows 蓋上去的 section 欄位。分類的列帶分類名稱；
-        // 沒分類的列在有分類標題時帶 PanelKit.LOOSE_SECTION，畫成「未分類」（不開選單，
-        // 它不是分類），完全沒有分類時沒有那個欄位，讀出來是空字串，那一段不畫、高度 0。
+        // 沒分類的列在有分類標題或「官方帳號」標題時帶 PanelKit.LOOSE_SECTION，畫成「未分類」；
+        // 沒分類的官方帳號列帶 PanelKit.OFFICIAL_SECTION，畫成「官方帳號」。這兩個是自動的段，
+        // 不是分類，標題不開選單。完全沒有標題時沒有那個欄位，讀出來是空字串，那一段不畫、高度 0。
         // 標題不佔列號：鍵盤選取與 hover 仍照列走。左鍵右鍵都開同一個選單（改名、上下移、刪除）。
         section.property: "section"
         section.criteria: ViewSection.FullString
@@ -6134,6 +6135,8 @@ Panel {
           id: catHeader
           required property string section
           readonly property bool loose: section === PanelKit.LOOSE_SECTION
+          readonly property bool official: section === PanelKit.OFFICIAL_SECTION
+          readonly property bool automatic: loose || official
           width: listFlick.width
           height: section.length > 0 ? Math.round(Style.space(26) * root.fontScale) : 0
           visible: section.length > 0
@@ -6143,8 +6146,9 @@ Panel {
             anchors.leftMargin: Style.space(4)
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: catHeader.loose ? root.tr("cat.uncategorized") : root.oneLine(catHeader.section)
-            color: !catHeader.loose && catHover.containsMouse ? Color.accent : root.dim
+            text: catHeader.loose ? root.tr("cat.uncategorized")
+                : catHeader.official ? root.tr("cat.official") : root.oneLine(catHeader.section)
+            color: !catHeader.automatic && catHover.containsMouse ? Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             font.bold: true
@@ -6155,7 +6159,7 @@ Panel {
           MouseArea {
             id: catHover
             anchors.fill: parent
-            enabled: !catHeader.loose
+            enabled: !catHeader.automatic
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             acceptedButtons: Qt.LeftButton | Qt.RightButton

@@ -288,6 +288,10 @@ hidden = set()
 # same way as `hidden` here.
 pinned = set()
 muted = set()
+# Official-account 1:1 chats (LINE bots: shops, banks). The daemon learns this
+# from its name lookups (names.ts officialOf) and stamps `official: true` on
+# the rows; the stub's fixtures just say which mids are. Only `u…` mids.
+official_mids = set()
 # Chat categories: categories.json in the daemon, kept in memory here like
 # pinned (the stub persists neither). Ordered [{"name", "chats": [mid, ...]}];
 # the order is the display order, a chat is in at most one.
@@ -591,6 +595,10 @@ def write_state():
                 c["category"] = cat
             else:
                 c.pop("category", None)
+            if c["mid"] in official_mids:
+                c["official"] = True
+            else:
+                c.pop("official", None)
         # Top-level names in display order, absent when there are none.
         if categories:
             state["categories"] = [c["name"] for c in categories]
@@ -869,7 +877,7 @@ def stub_members(names):
 
 # ------------------------------------------------------------------ fixtures
 
-FIXTURES = ("default", "empty", "busy", "notify", "demo-en", "demo-zh")
+FIXTURES = ("default", "empty", "busy", "notify", "official", "demo-en", "demo-zh")
 
 
 def fixture_default():
@@ -1062,6 +1070,31 @@ def fixture_notify():
     can be driven against.
     """
     return fixture_default()
+
+
+def fixture_official():
+    """default's chats, plus two official-account 1:1 chats.
+
+    A separate fixture rather than more rows in `default`: an official chat
+    that is neither pinned nor categorized gets its own automatic section, and
+    the suites that run against `default` (tests/web/categories.js among them)
+    pin a list that has no section at all.
+    """
+    chats = fixture_default()
+    shop, bank = "ustub-oa-shop", "ustub-oa-bank"
+    chats += [
+        (shop, "STUB 好買商店", 1),
+        (bank, "STUB 安心銀行", 0),
+    ]
+    messages[shop] = [
+        msg(shop, 1, ME, "我", "請問訂單可以改寄到公司嗎？", 50),
+        msg(shop, 2, shop, "STUB 好買商店", "您的訂單 STUB-1042 已出貨，預計明天送達", 45),
+    ]
+    messages[bank] = [
+        msg(bank, 1, bank, "STUB 安心銀行", "本月信用卡帳單已產生，繳款截止日 12/15", 380),
+    ]
+    official_mids.update((shop, bank))
+    return chats
 
 
 def fixture_busy():
@@ -1363,6 +1396,7 @@ def seed(fixture, logged_out):
     album_photos.clear()
     reactors.clear()
     AVATAR_FILES.clear()
+    official_mids.clear()
     retire_clipboard_stages()
     session_generation = 1
     my_name = (DEMO_PEOPLE[fixture[len("demo-"):]]["me"][0]
@@ -1387,6 +1421,7 @@ def seed(fixture, logged_out):
         "empty": fixture_empty,
         "busy": fixture_busy,
         "notify": fixture_notify,
+        "official": fixture_official,
         "demo-en": lambda: fixture_demo("en"),
         "demo-zh": lambda: fixture_demo("zh"),
     }[fixture]()

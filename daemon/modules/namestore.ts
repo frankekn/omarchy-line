@@ -5,11 +5,14 @@
  * before the page could go out.
  *
  *   {"v": 1, "owner": "<your mid>",
- *    "names": {"<mid>": ["<name>", <savedAt ms>, "<picture token>"?]}}
+ *    "names": {"<mid>": ["<name>", <savedAt ms>, "<picture token>"?,
+ *                        "official"?]}}
  *
  * The picture token rides along because it only ever arrives with a name
  * lookup (avatars.ts noteAvatar): a name served from here makes no lookup,
- * and without its token the avatar already on disk could not be shown.
+ * and without its token the avatar already on disk could not be shown. The
+ * same goes for "official" (an official account, state.ts officialMids); an
+ * official entry without a token keeps the third slot as "".
  *
  * Scoped to the account that resolved them: a name can be the nickname you
  * gave someone, so another account's login never reads this one's file.
@@ -39,6 +42,8 @@ export interface KeptName {
   at: number;
   /** The profile picture token that answer carried, if any. */
   token?: string;
+  /** That answer said this is an official account. */
+  official?: true;
 }
 
 export interface NameStoreOptions {
@@ -70,13 +75,13 @@ export function createNameStore(path: string, opts: NameStoreOptions = {}) {
     const rows: Array<[string, KeptName]> = [];
     for (const [mid, entry] of Object.entries(file.names)) {
       if (!Array.isArray(entry)) continue;
-      const [name, at, token] = entry;
+      const [name, at, token, kind] = entry;
       if (typeof name !== "string" || !name || name === mid) continue;
       if (typeof at !== "number" || !(t - at < ttlMs) || at > t) continue;
-      rows.push([
-        mid,
-        typeof token === "string" && token ? { name, at, token } : { name, at },
-      ]);
+      const kept: KeptName = { name, at };
+      if (typeof token === "string" && token) kept.token = token;
+      if (kind === "official") kept.official = true;
+      rows.push([mid, kept]);
     }
     rows.sort((a, b) => b[1].at - a[1].at);
     for (const [mid, kept] of rows.slice(0, max)) out.set(mid, kept);
@@ -96,9 +101,12 @@ export function createNameStore(path: string, opts: NameStoreOptions = {}) {
       v: 1,
       owner,
       names: Object.fromEntries(
-        rows.map((
-          [mid, k],
-        ) => [mid, k.token ? [k.name, k.at, k.token] : [k.name, k.at]]),
+        rows.map(([mid, k]) => {
+          if (k.official) {
+            return [mid, [k.name, k.at, k.token ?? "", "official"]];
+          }
+          return [mid, k.token ? [k.name, k.at, k.token] : [k.name, k.at]];
+        }),
       ),
     });
     try {
