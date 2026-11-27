@@ -383,6 +383,7 @@ async function sendFilePath(
   generation: number,
   requestId = "",
   filename = "",
+  original = false,
 ): Promise<Json> {
   const bad = fileTargetRefusal(to);
   if (bad) return bad;
@@ -395,7 +396,7 @@ async function sendFilePath(
   const checked = await checkSendFile(path, name);
   if ("rejection" in checked) return checked.rejection;
   return await sendFileSlot(() =>
-    readAndUpload(to, path, owner, generation, requestId, name)
+    readAndUpload(to, path, owner, generation, requestId, name, original)
   );
 }
 
@@ -415,6 +416,7 @@ async function readAndUpload(
   generation: number,
   requestId: string,
   name: string,
+  original: boolean,
 ): Promise<Json> {
   // The wait for a slot can outlast the session; do not read for nobody.
   if (!sessionIsCurrent(owner, generation)) {
@@ -430,13 +432,17 @@ async function readAndUpload(
   } catch {
     return refusal(`找不到檔案: ${path}`, "找不到檔案");
   }
-  // Like the official LINE apps, a HEIF/HEIC photo goes up as a JPEG: LINE's
-  // own preview of a tiled HEIC is a single tile, and most LINE clients cannot
-  // open the original either.
+  // Like the official LINE apps, a HEIF/HEIC photo goes up as a JPEG: most
+  // LINE clients cannot open the original. An original-quality send keeps the
+  // full resolution unless that JPEG passes the image cap; then it falls back
+  // to the normal size, as a 4096px JPEG is far below the cap.
   const heif = kind === "image" && isHeifBytes(bytes);
   let uploadName = name;
   if (heif) {
-    const jpeg = await heifToJpeg(path);
+    let jpeg = await heifToJpeg(path, original);
+    if (original && jpeg && jpeg.byteLength > SEND_MAX_BYTES.image) {
+      jpeg = await heifToJpeg(path, false);
+    }
     if (jpeg) {
       bytes = jpeg;
       const dot = name.lastIndexOf(".");

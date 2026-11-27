@@ -883,6 +883,8 @@ async function handle(
       owner,
       generation,
       requestId,
+      "",
+      req.original === true,
     );
     if (res.ok && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
       void localDeletes.save();

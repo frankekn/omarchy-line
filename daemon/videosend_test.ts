@@ -733,12 +733,12 @@ Deno.test("imagePreviewJpeg runs real ffmpeg with -filter_complex when available
 Deno.test("heifSendJpeg returns null and leaves no temp file when ffmpeg fails", async () => {
   await withDir(async (dir) => {
     const { run } = tools({ ffmpeg: { code: 1, stderr: "bad input" } });
-    assertEquals(await heifSendJpeg(dir, SRC, run), null);
+    assertEquals(await heifSendJpeg(dir, SRC, false, run), null);
     assertEquals(await names(dir), []);
   });
 });
 
-Deno.test("heifSendJpeg turns a tiled HEIC grid into one whole JPEG", async () => {
+Deno.test("heifSendJpeg assembles a tiled HEIC grid; original keeps its size", async () => {
   const ok = async (tool: string, args: string[]) => {
     try {
       return (await new Deno.Command(tool, {
@@ -764,32 +764,36 @@ Deno.test("heifSendJpeg turns a tiled HEIC grid into one whole JPEG", async () =
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=s=1024x768",
+        "testsrc2=s=4608x3456",
         "-frames:v",
         "1",
         png,
       ]),
     );
-    assert(await ok("heif-enc", ["--cut-tiles", "256", "-o", heic, png]));
-    const out = await heifSendJpeg(dir, heic);
-    assert(out);
-    const jpg = `${dir}/out.jpg`;
-    await Deno.writeFile(jpg, out);
-    const probe = await new Deno.Command("ffprobe", {
-      args: [
-        "-v",
-        "error",
-        "-show_entries",
-        "stream=width,height",
-        "-of",
-        "csv=p=0:s=x",
-        jpg,
-      ],
-      stdin: "null",
-      stdout: "piped",
-      stderr: "null",
-    }).output();
-    // A single 256px tile is the bug; the whole grid is 1024x768.
-    assertEquals(new TextDecoder().decode(probe.stdout).trim(), "1024x768");
+    assert(await ok("heif-enc", ["--cut-tiles", "512", "-o", heic, png]));
+    const size = async (original: boolean) => {
+      const out = await heifSendJpeg(dir, heic, original);
+      assert(out);
+      const jpg = `${dir}/out.jpg`;
+      await Deno.writeFile(jpg, out);
+      const probe = await new Deno.Command("ffprobe", {
+        args: [
+          "-v",
+          "error",
+          "-show_entries",
+          "stream=width,height",
+          "-of",
+          "csv=p=0:s=x",
+          jpg,
+        ],
+        stdin: "null",
+        stdout: "piped",
+        stderr: "null",
+      }).output();
+      return new TextDecoder().decode(probe.stdout).trim();
+    };
+    // A single 512px tile is the bug; the whole grid is 4608x3456.
+    assertEquals(await size(true), "4608x3456");
+    assertEquals(await size(false), "4096x3072");
   });
 });

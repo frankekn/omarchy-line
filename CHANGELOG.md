@@ -44,7 +44,9 @@ Chen, so this project starts at 2.x.
 - A HEIC/HEIF photo is sent as a JPEG, as the official LINE apps do, and the
   web page decodes HEIC with libvips (`vips`) before FFmpeg. FFmpeg before
   8.1 showed only one 512px tile of a tiled HEIC (common on Galaxy and iPhone
-  photos) as the picture.
+  photos) as the picture. The JPEG's long edge stops at 4096; with "Send
+  original photos" on it keeps the full resolution, unless that JPEG would
+  pass the 20 MB image limit.
 - Keyless sign-in from your Tailscale devices no longer turns off for a minute
   when the daemon asks while Tailscale is stopped or has not loaded its
   network map; it keeps waiting and picks the owner up as soon as Tailscale

@@ -496,6 +496,8 @@ function wholeJpeg(jpeg: Uint8Array): boolean {
 // it from the whole picture. libvips assembles grids through libheif, so it
 // goes first; ffmpeg remains for machines without vips.
 const HEIF_SEND_MAX_DIM = 4096;
+// "Original" keeps every pixel; 65535 is the largest side a JPEG can have.
+const HEIF_ORIGINAL_MAX_DIM = 65535;
 
 /** libvips arguments for a JPEG of a HEIF image, rotated per its transforms. */
 function vipsJpegArgs(
@@ -517,10 +519,10 @@ function vipsJpegArgs(
 }
 
 /**
- * FFmpeg arguments for the full-size JPEG sent in place of a HEIF/HEIC photo.
+ * FFmpeg arguments for the JPEG sent in place of a HEIF/HEIC photo.
  * -filter_complex for the same tiled-grid reason as imageThumbArgs.
  */
-function heifSendArgs(path: string, out: string): string[] {
+function heifSendArgs(path: string, out: string, maxDim: number): string[] {
   return [
     "-v",
     "error",
@@ -528,7 +530,7 @@ function heifSendArgs(path: string, out: string): string[] {
     "-i",
     path,
     "-filter_complex",
-    `scale='min(${HEIF_SEND_MAX_DIM},iw)':'min(${HEIF_SEND_MAX_DIM},ih)':force_original_aspect_ratio=decrease`,
+    `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease`,
     "-frames:v",
     "1",
     "-q:v",
@@ -615,17 +617,22 @@ function imageThumbnail(
   return imagePreviewJpeg(MEDIA_DIR, path, originalBytes, heif, runThumbnailer);
 }
 
-/** Pure helper for `heifToJpeg`; tests supply a throwaway `dir` and `run`. */
+/**
+ * Pure helper for `heifToJpeg`; tests supply a throwaway `dir` and `run`.
+ * `original` keeps the full resolution; otherwise the long edge stops at 4096.
+ */
 function heifSendJpeg(
   dir: string,
   path: string,
+  original = false,
   run: (tool: string, args: string[]) => Promise<ToolRun> = runThumbnailer,
 ): Promise<Uint8Array | null> {
+  const maxDim = original ? HEIF_ORIGINAL_MAX_DIM : HEIF_SEND_MAX_DIM;
   return heifJpeg(
     dir,
     path,
-    (out) => vipsJpegArgs(path, out, HEIF_SEND_MAX_DIM, HEIF_SEND_MAX_DIM, 92),
-    (out) => heifSendArgs(path, out),
+    (out) => vipsJpegArgs(path, out, maxDim, maxDim, 92),
+    (out) => heifSendArgs(path, out, maxDim),
     run,
   );
 }
@@ -634,8 +641,11 @@ function heifSendJpeg(
  * The JPEG to send in place of a HEIF/HEIC photo, as the official LINE apps
  * do, or null when no tool can decode it; the caller then sends the HEIC.
  */
-function heifToJpeg(path: string): Promise<Uint8Array | null> {
-  return heifSendJpeg(MEDIA_DIR, path, runThumbnailer);
+function heifToJpeg(
+  path: string,
+  original = false,
+): Promise<Uint8Array | null> {
+  return heifSendJpeg(MEDIA_DIR, path, original, runThumbnailer);
 }
 
 export {
