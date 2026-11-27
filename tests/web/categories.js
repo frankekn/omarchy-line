@@ -533,7 +533,7 @@ async function phone(h) {
     assert.ok(width >= 44 && height >= 44, `${width}x${height}`);
   }
   const overflow = await page.locator("#chat-list").evaluate((list) =>
-    [list, ...list.querySelectorAll(".chat-section, .chat-section-name")]
+    [list, ...list.querySelectorAll(".chat-section")]
       .flatMap((node) =>
         node.scrollWidth > node.clientWidth + 1
           ? [`${node.className} ${node.scrollWidth}`]
@@ -545,6 +545,12 @@ async function phone(h) {
   const long = page.locator(".chat-section", { hasText: "家人和朋友" });
   const nameBox = await long.locator("h2").boundingBox();
   const buttonBox = await long.locator("button").boundingBox();
+  assert.equal(
+    await long.locator("h2").evaluate((node) =>
+      getComputedStyle(node).textOverflow
+    ),
+    "ellipsis",
+  );
   assert.ok(
     nameBox.x + nameBox.width <= buttonBox.x + 1,
     "name ends before menu",

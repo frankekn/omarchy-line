@@ -2275,7 +2275,7 @@ button.mention:hover {
 }
 @media (pointer:coarse) {
   .chat-section {
-    padding: 0;
+    padding: 0 0 0 12px;
   }
   .chat-section-menu {
     width: 44px;
