@@ -1,0 +1,140 @@
+//! TUI 的 client 對著 daemon/stub.py 跑一遍：daemon 的協定改了，這裡會先紅。
+//! 不連 LINE；stub 的資料是假的，state 目錄是這個測試自己的暫存目錄。
+//!
+//! client.rs 與 model.rs 原樣編進來（TUI 是單一 binary，沒有 lib 可以 import）。
+
+#![allow(dead_code)]
+
+#[path = "../src/client.rs"]
+mod client;
+#[path = "../src/model.rs"]
+mod model;
+
+use client::CallError;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+struct Stub {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Drop for Stub {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ok() {
+        assert!(Instant::now() < deadline, "等不到：{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn set_state_home(dir: &Path) {
+    // 這個測試檔只有一個測試函式，改環境變數時沒有別的執行緒在讀。
+    unsafe { std::env::set_var("XDG_STATE_HOME", dir) };
+}
+
+fn start_stub() -> Stub {
+    // unix socket 路徑上限 108 bytes：放在 /tmp 底下，不用 cargo 的深目錄。
+    let dir = PathBuf::from(format!("/tmp/enil-tui-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/stub.py");
+    let child = Command::new("python3").arg(script).env("XDG_STATE_HOME", &dir).spawn().expect("python3 跑不起來");
+    set_state_home(&dir);
+    let stub = Stub { child, dir };
+    wait_for("stub 的 socket", || client::request(json!({ "cmd": "ping" })).is_ok());
+    wait_for("stub 寫出 state.json", || client::read_state().is_ok_and(|s| s.pointer("/me/mid").is_some()));
+    stub
+}
+
+fn chat_row(mid: &str) -> Value {
+    let state = client::read_state().unwrap();
+    let rows = state.get("chats").and_then(Value::as_array).cloned().unwrap_or_default();
+    rows.into_iter().find(|c| c.get("mid").and_then(Value::as_str) == Some(mid)).unwrap_or(Value::Null)
+}
+
+#[test]
+fn client_speaks_the_daemon_protocol() {
+    let stub = start_stub();
+    let state = client::read_state().unwrap();
+    let me = state.pointer("/me/mid").and_then(Value::as_str).unwrap().to_string();
+    let chats = model::parse_chats(state.get("chats").unwrap());
+    let chat = chats.iter().find(|c| c.mid.starts_with('u')).expect("stub 沒有一對一的聊天室").mid.clone();
+
+    // subscribe：送出的訊息會從推送帶著同一個 requestId 回來。
+    let (tx, rx) = mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        let _ = client::subscribe(|| {}, |frame| {
+            let _ = tx.send(frame);
+        });
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    let rid = client::new_request_id();
+    assert_ne!(rid, client::new_request_id(), "每次送出的 requestId 都要不一樣");
+    client::send(&chat, "協定測試", json!([]), &rid).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let echoed = loop {
+        let frame = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("推送沒有帶回送出的訊息");
+        let Some(ev) = frame.get("event") else { continue };
+        if ev.get("kind").and_then(Value::as_str) == Some("message") {
+            let msg = model::parse_msgs(&Value::Array(vec![ev["message"].clone()]), &me).pop().unwrap();
+            if msg.request_id.as_deref() == Some(rid.as_str()) {
+                break msg;
+            }
+        }
+    };
+    assert!(echoed.mine);
+    assert_eq!(echoed.text, "協定測試");
+
+    // history 也帶回 requestId（斷線後靠它確認送到了沒）。
+    let page = model::parse_msgs(&client::history(&chat, 30, None, false).unwrap(), &me);
+    assert!(page.iter().any(|m| m.request_id.as_deref() == Some(rid.as_str())));
+
+    // daemon 拒絕的就是 Refused：可以安全重送。
+    let refused = client::send("unope-not-a-chat", "x", json!([]), &client::new_request_id());
+    assert!(matches!(refused, Err(CallError::Refused(_))), "{refused:?}");
+
+    // 釘選走 daemon 的 pin：state.json 的列帶 pinned，面板、網頁、TUI 同一份。
+    client::set_pinned(&chat, true).unwrap();
+    wait_for("state.json 的 pinned", || chat_row(&chat).get("pinned") == Some(&Value::Bool(true)));
+    assert!(model::parse_chats(&Value::Array(vec![chat_row(&chat)]))[0].pinned);
+    client::set_pinned(&chat, false).unwrap();
+    wait_for("取消 pinned", || chat_row(&chat).get("pinned").is_none());
+
+    // lastFrom 是顯示名稱（自己是「我」），不是 mid。
+    assert_eq!(chat_row(&chat).get("lastFrom").and_then(Value::as_str), Some("我"));
+
+    drop(stub);
+
+    // 請求寫出去之後才斷線：結果不明，不能當成失敗讓人重送。
+    let dir = PathBuf::from(format!("/tmp/enil-tui-it-{}-drop", std::process::id()));
+    std::fs::create_dir_all(dir.join("enil")).unwrap();
+    let listener = UnixListener::bind(dir.join("enil/sock")).unwrap();
+    set_state_home(&dir);
+    std::thread::spawn(move || {
+        if let Ok((conn, _)) = listener.accept() {
+            let mut line = String::new();
+            let _ = BufReader::new(&conn).read_line(&mut line);
+        }
+    });
+    let lost = client::send("ufoo", "x", json!([]), "r1");
+    assert!(matches!(lost, Err(CallError::Unconfirmed(_))), "{lost:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // 連不上 daemon：確定沒送出去。
+    let refused = client::send("ufoo", "x", json!([]), "r2");
+    assert!(matches!(refused, Err(CallError::Refused(_))), "{refused:?}");
+}

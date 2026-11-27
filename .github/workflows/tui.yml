@@ -1,0 +1,36 @@
+name: tui
+# The terminal client is a second consumer of the daemon's socket protocol.
+# Run it whenever the client, the daemon or the protocol doc changes, so a
+# protocol change that breaks it turns red here (tests/stub_protocol.rs runs
+# the client against daemon/stub.py).
+on:
+  push:
+    branches: [main]
+    paths: ["tui/**", "daemon/**", "docs/protocol.md", ".github/workflows/tui.yml"]
+  pull_request:
+    paths: ["tui/**", "daemon/**", "docs/protocol.md", ".github/workflows/tui.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo:
+    # Same pool as ci.yml; see the note there.
+    runs-on: x64-ci
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The MSRV in tui/Cargo.toml, so raising a dependency past it fails here.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.90"
+          components: clippy
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
