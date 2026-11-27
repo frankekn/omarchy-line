@@ -7379,6 +7379,67 @@ Deno.test("composer controller retries failed shared-draft draftSet and draftCle
   assertEquals(attempts.at(-1), { cmd: "draftClear", ok: true });
 });
 
+Deno.test("composer controller does not restore sent text from its own late draftSet echo", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "u1";
+  model.connected = true;
+  let composerText = "";
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+    }),
+    writeComposer: (text: string) => {
+      composerText = text;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: () => Promise.resolve({}),
+  });
+
+  composerText = "hello";
+  composer.saveComposer();
+  await new Promise((r) => setTimeout(r, 450));
+
+  // Message sent and composer cleared before the daemon's "set" echo arrives.
+  composerText = "";
+  composer.saveComposer();
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "u1",
+    draftAction: "set",
+    draft: { chat: "u1", text: "hello", updatedAt: 1 },
+  });
+  assertEquals(composerText, "");
+
+  // A draft set by another client still fills the empty composer.
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "u1",
+    draftAction: "set",
+    draft: { chat: "u1", text: "from panel", updatedAt: 2 },
+  });
+  assertEquals(composerText, "from panel");
+});
+
 Deno.test("loadHistory queries daemon for mention-opened newChat with no chat row, rendering stored rows or empty page", async () => {
   const model = createModel();
   model.account = "u-me";

@@ -8,6 +8,10 @@ export function createComposerController(ctx) {
   const lastSynced = new Map();
   const pendingSigs = new Map();
   const syncAttempts = new Map();
+  // draftSet writes still awaiting their own "set" event echo, per chat. The
+  // echo can arrive after the composer was sent and cleared; it must not
+  // restore the text that was just sent.
+  const ownEchoes = new Map();
   let syncSeq = 0;
   let draftsGeneration = 0;
 
@@ -43,6 +47,9 @@ export function createComposerController(ctx) {
         if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
         return;
       }
+      const echoes = ownEchoes.get(chat) ?? [];
+      echoes.push(sig);
+      ownEchoes.set(chat, echoes);
       ctx.command("draftSet", {
         chat,
         text,
@@ -53,10 +60,21 @@ export function createComposerController(ctx) {
         pendingSigs.delete(chat);
         if (model.account === account) lastSynced.set(chat, sig);
       }).catch(() => {
+        takeOwnEcho(chat, sig);
         if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
       });
     }, DRAFT_SYNC_DELAY_MS);
     syncTimers.set(chat, timer);
+  }
+
+  // Consumes one pending echo of this client's own draftSet, if any.
+  function takeOwnEcho(chat, sig) {
+    const echoes = ownEchoes.get(chat);
+    const index = echoes ? echoes.indexOf(sig) : -1;
+    if (index < 0) return false;
+    echoes.splice(index, 1);
+    if (!echoes.length) ownEchoes.delete(chat);
+    return true;
   }
 
   function saveComposer() {
@@ -219,17 +237,19 @@ export function createComposerController(ctx) {
     lastSynced.set(chat, sig);
   }
 
-  function hydrateRemoteDraft(draft) {
+  function hydrateRemoteDraft(draft, live = false) {
     if (!model.account || !draft?.chat) return;
+    const text = String(draft.text || "");
+    const replyTo = draft.replyTo ? String(draft.replyTo) : "";
+    const sig = `${model.account}\0${text}\0${replyTo}`;
+    if (live && takeOwnEcho(draft.chat, sig)) return;
     const existing = ctx.chatDraft(model.account, draft.chat, false);
     if (existing && (existing.text || existing.reply)) return;
     const target = ctx.chatDraft(model.account, draft.chat, true);
     if (!target) return;
-    const text = String(draft.text || "");
-    const replyTo = draft.replyTo ? String(draft.replyTo) : "";
     target.text = text;
     target.reply = replyTo ? { id: replyTo, fromName: "", text: "" } : null;
-    adoptRemoteSync(draft.chat, `${model.account}\0${text}\0${replyTo}`);
+    adoptRemoteSync(draft.chat, sig);
     ctx.saveStorage();
     if (draft.chat === model.active && !ctx.readComposer().text) {
       restoreComposer();
@@ -263,7 +283,7 @@ export function createComposerController(ctx) {
     ) {
       removeSuggestionLocal(event.chat, event.draftId);
     } else if (event.draftAction === "set" && event.draft) {
-      hydrateRemoteDraft(event.draft);
+      hydrateRemoteDraft(event.draft, true);
     } else if (
       event.draftAction === "clear" && event.chat &&
       event.chat !== model.active && model.account
