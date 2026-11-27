@@ -485,57 +485,36 @@ function imageThumbArgs(path: string, out: string): string[] {
   ];
 }
 
-/** Pure helper for `imageThumbnail`; tests supply a throwaway `dir` and `run`. */
-async function imagePreviewJpeg(
-  dir: string,
-  path: string,
-  originalBytes: number,
-  forceJpeg = false,
-  run: (tool: string, args: string[]) => Promise<ToolRun> = runThumbnailer,
-): Promise<Uint8Array | null> {
-  if (!forceJpeg && originalBytes <= IMAGE_THUMB_MIN_BYTES) return null;
-  const out = `${dir}/thumb-${crypto.randomUUID()}.jpg`;
-  try {
-    await Deno.mkdir(dir, { recursive: true });
-    const r = await run("ffmpeg", imageThumbArgs(path, out));
-    if (r.code !== 0) return null;
-    const jpeg = await Deno.readFile(out);
-    const whole = jpeg.length > 4 &&
-      (forceJpeg || jpeg.length < originalBytes) &&
-      jpeg[0] === 0xff && jpeg[1] === 0xd8 &&
-      jpeg[jpeg.length - 2] === 0xff && jpeg[jpeg.length - 1] === 0xd9;
-    return whole ? jpeg : null;
-  } catch {
-    return null;
-  } finally {
-    await Deno.remove(out).catch(() => {});
-  }
+/** A whole JPEG: SOI at the start and EOI at the end. */
+function wholeJpeg(jpeg: Uint8Array): boolean {
+  return jpeg.length > 4 && jpeg[0] === 0xff && jpeg[1] === 0xd8 &&
+    jpeg[jpeg.length - 2] === 0xff && jpeg[jpeg.length - 1] === 0xd9;
 }
 
-/**
- * Downscaled JPEG preview for a large (or HEIF/HEIC) image, or null. Never
- * throws: if ffmpeg is unavailable or fails, linejs falls back to uploading
- * the main payload as the preview just as before.
- */
-function imageThumbnail(
-  path: string,
-  originalBytes: number,
-  forceJpeg = false,
-): Promise<Uint8Array | null> {
-  return imagePreviewJpeg(
-    MEDIA_DIR,
-    path,
-    originalBytes,
-    forceJpeg,
-    runThumbnailer,
-  );
-}
-
-// The official LINE apps send a HEIC photo as a JPEG. LINE builds the plain
-// upload's preview itself and reads only one 512px tile of a tiled HEIC grid,
-// so a HEIC upload shows a fragment in every client. Long edge capped so a
-// 200 MP phone photo still fits the image cap once it is a JPEG.
+// FFmpeg before 8.1 decodes a tiled HEIC grid (how phones store full-size
+// photos) as its first 512px tile, exit 0, with nothing in the output to tell
+// it from the whole picture. libvips assembles grids through libheif, so it
+// goes first; ffmpeg remains for machines without vips.
 const HEIF_SEND_MAX_DIM = 4096;
+
+/** libvips arguments for a JPEG of a HEIF image, rotated per its transforms. */
+function vipsJpegArgs(
+  path: string,
+  out: string,
+  width: number,
+  height: number | null,
+  quality: number,
+): string[] {
+  return [
+    "thumbnail",
+    path,
+    `${out}[Q=${quality}]`,
+    String(width),
+    ...(height === null ? [] : ["--height", String(height)]),
+    "--size",
+    "down",
+  ];
+}
 
 /**
  * FFmpeg arguments for the full-size JPEG sent in place of a HEIF/HEIC photo.
@@ -558,26 +537,65 @@ function heifSendArgs(path: string, out: string): string[] {
   ];
 }
 
-/** Pure helper for `heifToJpeg`; tests supply a throwaway `dir` and `run`. */
-async function heifSendJpeg(
+/**
+ * A JPEG of the HEIF image at `path`, from vips and else ffmpeg, or null.
+ * Never throws; each failure is one log line.
+ */
+async function heifJpeg(
   dir: string,
   path: string,
+  vipsArgs: (out: string) => string[],
+  ffmpegArgs: (out: string) => string[],
+  run: (tool: string, args: string[]) => Promise<ToolRun>,
+): Promise<Uint8Array | null> {
+  for (
+    const [tool, args] of [["vips", vipsArgs], ["ffmpeg", ffmpegArgs]] as const
+  ) {
+    const out = `${dir}/heif-${crypto.randomUUID()}.jpg`;
+    try {
+      await Deno.mkdir(dir, { recursive: true });
+      const r = await run(tool, args(out));
+      if (r.code !== 0) {
+        console.error(`[cmd] HEIF to JPEG via ${tool} failed: ${r.stderr}`);
+        continue;
+      }
+      const jpeg = await Deno.readFile(out);
+      if (wholeJpeg(jpeg)) return jpeg;
+    } catch (e) {
+      console.error(`[cmd] HEIF to JPEG via ${tool} skipped: ${errorLine(e)}`);
+    } finally {
+      await Deno.remove(out).catch(() => {});
+    }
+  }
+  return null;
+}
+
+/** Pure helper for `imageThumbnail`; tests supply a throwaway `dir` and `run`. */
+async function imagePreviewJpeg(
+  dir: string,
+  path: string,
+  originalBytes: number,
+  heif = false,
   run: (tool: string, args: string[]) => Promise<ToolRun> = runThumbnailer,
 ): Promise<Uint8Array | null> {
-  const out = `${dir}/heif-${crypto.randomUUID()}.jpg`;
+  if (heif) {
+    return await heifJpeg(
+      dir,
+      path,
+      (out) => vipsJpegArgs(path, out, IMAGE_THUMB_MAX_WIDTH, null, 75),
+      (out) => imageThumbArgs(path, out),
+      run,
+    );
+  }
+  if (originalBytes <= IMAGE_THUMB_MIN_BYTES) return null;
+  const out = `${dir}/thumb-${crypto.randomUUID()}.jpg`;
   try {
     await Deno.mkdir(dir, { recursive: true });
-    const r = await run("ffmpeg", heifSendArgs(path, out));
-    if (r.code !== 0) {
-      console.error(`[cmd] sendFile HEIF to JPEG skipped: ${r.stderr}`);
-      return null;
-    }
+    const r = await run("ffmpeg", imageThumbArgs(path, out));
+    if (r.code !== 0) return null;
     const jpeg = await Deno.readFile(out);
-    const whole = jpeg.length > 4 && jpeg[0] === 0xff && jpeg[1] === 0xd8 &&
-      jpeg[jpeg.length - 2] === 0xff && jpeg[jpeg.length - 1] === 0xd9;
-    return whole ? jpeg : null;
-  } catch (e) {
-    console.error(`[cmd] sendFile HEIF to JPEG skipped: ${errorLine(e)}`);
+    return wholeJpeg(jpeg) && jpeg.length < originalBytes ? jpeg : null;
+  } catch {
     return null;
   } finally {
     await Deno.remove(out).catch(() => {});
@@ -585,8 +603,36 @@ async function heifSendJpeg(
 }
 
 /**
- * The JPEG to send in place of a HEIF/HEIC photo, or null when ffmpeg is
- * missing or fails; the caller then sends the HEIC as before.
+ * Downscaled JPEG preview for a large (or HEIF/HEIC) image, or null. Never
+ * throws: if no tool can make one, linejs falls back to uploading the main
+ * payload as the preview just as before.
+ */
+function imageThumbnail(
+  path: string,
+  originalBytes: number,
+  heif = false,
+): Promise<Uint8Array | null> {
+  return imagePreviewJpeg(MEDIA_DIR, path, originalBytes, heif, runThumbnailer);
+}
+
+/** Pure helper for `heifToJpeg`; tests supply a throwaway `dir` and `run`. */
+function heifSendJpeg(
+  dir: string,
+  path: string,
+  run: (tool: string, args: string[]) => Promise<ToolRun> = runThumbnailer,
+): Promise<Uint8Array | null> {
+  return heifJpeg(
+    dir,
+    path,
+    (out) => vipsJpegArgs(path, out, HEIF_SEND_MAX_DIM, HEIF_SEND_MAX_DIM, 92),
+    (out) => heifSendArgs(path, out),
+    run,
+  );
+}
+
+/**
+ * The JPEG to send in place of a HEIF/HEIC photo, as the official LINE apps
+ * do, or null when no tool can decode it; the caller then sends the HEIC.
  */
 function heifToJpeg(path: string): Promise<Uint8Array | null> {
   return heifSendJpeg(MEDIA_DIR, path, runThumbnailer);

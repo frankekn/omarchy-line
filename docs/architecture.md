@@ -159,7 +159,8 @@ still use `-A`.
   file the daemon makes is there too, so there is no `/tmp` entry.
 - `--allow-run` names the programs the daemon starts: `dbus-monitor`
   (sleep and wake, `watchdog.ts`), `wl-paste` (`clipboard.ts`),
-  `ffmpegthumbnailer` and `ffmpeg` (`video.ts`), and `omarchy-shell` and
+  `ffmpegthumbnailer`, `ffmpeg` and `vips` (`video.ts` and `web/files.ts`;
+  `vips` decodes tiled HEIC photos, which FFmpeg before 8.1 cannot), and `omarchy-shell` and
   `notify-send` (`notify.ts`), plus the Tailscale CLI (`web/tailscale.ts`) for
   optional owner authentication. On macOS the CLI is inside `Tailscale.app`.
 - `--allow-env` names the variables that `modules/env.ts` reads: `HOME`,

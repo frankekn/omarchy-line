@@ -87,7 +87,7 @@ function jpegTranscodeArgs(
 
 /**
  * FFmpeg arguments for transcoding a HEIF/HEIC image to a browser-safe JPEG.
- * Uses -filter_complex rather than -vf so FFmpeg 7+ tiled HEIC grids succeed.
+ * Uses -filter_complex rather than -vf so FFmpeg 8.1+ tiled HEIC grids succeed.
  */
 export function heifTranscodeArgs(input: string, output: string): string[] {
   return jpegTranscodeArgs(input, output, HEIF_MAX_DIM, "4");
@@ -96,6 +96,25 @@ export function heifTranscodeArgs(input: string, output: string): string[] {
 /** FFmpeg arguments for generating a lightweight chat-bubble JPEG thumbnail. */
 export function thumbTranscodeArgs(input: string, output: string): string[] {
   return jpegTranscodeArgs(input, output, THUMB_MAX_DIM, "5");
+}
+
+/** libvips arguments for a JPEG that fits in `maxDim`, rotated upright. */
+export function vipsTranscodeArgs(
+  input: string,
+  output: string,
+  maxDim: number,
+  quality: number,
+): string[] {
+  return [
+    "thumbnail",
+    input,
+    `${output}[Q=${quality}]`,
+    String(maxDim),
+    "--height",
+    String(maxDim),
+    "--size",
+    "down",
+  ];
 }
 
 /** Type by content, so a cached download named .jpg cannot render as HTML. */
@@ -396,10 +415,10 @@ export type HeifTranscoder = (
   outputPath: string,
 ) => Promise<boolean>;
 
-async function runFfmpeg(args: string[]): Promise<boolean> {
+async function runTool(tool: string, args: string[]): Promise<boolean> {
   let child: Deno.ChildProcess;
   try {
-    child = new Deno.Command("ffmpeg", {
+    child = new Deno.Command(tool, {
       args,
       stdin: "null",
       stdout: "null",
@@ -425,18 +444,31 @@ async function runFfmpeg(args: string[]): Promise<boolean> {
   }
 }
 
+// FFmpeg before 8.1 turns a tiled HEIC grid (how phones store full-size
+// photos) into its first 512px tile and still exits 0. libvips assembles grids
+// through libheif, so it goes first; ffmpeg covers machines without vips.
 function defaultHeifTranscode(
   inputPath: string,
   outputPath: string,
 ): Promise<boolean> {
-  return runFfmpeg(heifTranscodeArgs(inputPath, outputPath));
+  return runTool(
+    "vips",
+    vipsTranscodeArgs(inputPath, outputPath, HEIF_MAX_DIM, 85),
+  ).then((ok) =>
+    ok || runTool("ffmpeg", heifTranscodeArgs(inputPath, outputPath))
+  );
 }
 
 function defaultThumbTranscode(
   inputPath: string,
   outputPath: string,
 ): Promise<boolean> {
-  return runFfmpeg(thumbTranscodeArgs(inputPath, outputPath));
+  return runTool(
+    "vips",
+    vipsTranscodeArgs(inputPath, outputPath, THUMB_MAX_DIM, 80),
+  ).then((ok) =>
+    ok || runTool("ffmpeg", thumbTranscodeArgs(inputPath, outputPath))
+  );
 }
 
 type SlotRunner = <T>(task: () => Promise<T>) => Promise<T>;
