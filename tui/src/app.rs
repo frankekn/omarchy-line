@@ -1547,7 +1547,7 @@ impl App {
                         c.last_text = msg.text.replace('\n', " ");
                         c.last_from = msg.from_name.clone();
                         c.last_time = msg.time;
-                        if !msg.mine && !(is_open && self.viewing_open_chat()) {
+                        if !(msg.mine || (is_open && self.viewing_open_chat())) {
                             c.unread += 1;
                         }
                         name = c.name.clone();
@@ -1831,7 +1831,7 @@ pub(crate) fn retry_read(owed: bool, viewing_now: bool, was_viewing: bool) -> bo
 /// 這則新訊息要不要跳桌面通知。
 fn should_notify(msg: &Msg, is_open: bool, focused: bool) -> bool {
     // 自己發的（包含從手機發的）不通知；正盯著那個聊天室看也不通知。
-    !msg.mine && !(focused && is_open)
+    !(msg.mine || (focused && is_open))
 }
 
 /// 桌面通知：OSC 9，由終端機自己轉成系統通知，不用另外叫 notify-send。
