@@ -56,7 +56,8 @@ Both sides live in `~/.local/state/enil/` (or `$XDG_STATE_HOME/enil`):
   },
   "chats": [                           // unread first, then by lastTime
     { "mid": "u…", "name": "…", "unread": 0,
-      "lastText": "…", "lastTime": 1735000000000, "lastFrom": "u…",
+      // lastFrom: the last sender's display name, "我" for your own message
+      "lastText": "…", "lastTime": 1735000000000, "lastFrom": "…",
       // optional, absent means no avatar set
       "avatarPath": "…/media/avatars/<sha1>.jpg",
       // optional, only on hidden chats
@@ -315,6 +316,8 @@ Socket commands (one JSON line per request, replies
 | `login` | none | none |
 | `logout` | none | none |
 | `sync` | none | `{ chats, link, at }` |
+| `events` | `sinceSeq?` (default 0), `limit?` (1–1000, default 200), `chat?`, `kinds?` (event kind names) | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`: ring entries after `sinceSeq` |
+| `subscribe` | same as `events`, plus `includeChats?` | same as `events`. The connection then stays open and receives [push frames](#push-frames) filtered by `chat`/`kinds`; chat-row frames arrive only with `includeChats: true` |
 
 `ping` answers `{ok:true}` without a LINE session or network call. Recovery
 accepts a matching reply from older daemons too, even if they refuse this

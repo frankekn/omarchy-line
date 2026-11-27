@@ -51,7 +51,8 @@
   },
   "chats": [                           // 未讀在前，其次照 lastTime
     { "mid": "u…", "name": "…", "unread": 0,
-      "lastText": "…", "lastTime": 1735000000000, "lastFrom": "u…",
+      // lastFrom：最後一則的發話者顯示名稱，自己發的是「我」
+      "lastText": "…", "lastTime": 1735000000000, "lastFrom": "…",
       "avatarPath": "…/media/avatars/<sha1>.jpg",    // 選用，沒有就是沒設大頭貼
       // 選用，只有被隱藏的那幾間才有
       "hidden": true,
@@ -263,6 +264,8 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?}`）：
 | `login` | 無 | 無 |
 | `logout` | 無 | 無 |
 | `sync` | 無 | `{ chats, link, at }` |
+| `events` | `sinceSeq?`（預設 0）, `limit?`（1–1000，預設 200）, `chat?`, `kinds?`（事件 kind 名稱） | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`：`sinceSeq` 之後的事件 |
+| `subscribe` | 同 `events`，再加 `includeChats?` | 同 `events`。之後這條連線不關，收到依 `chat`／`kinds` 過濾的[推播幀](#推播幀)；聊天室列的推播只在 `includeChats: true` 時才送 |
 
 `ping` 不需要 LINE session，不做網路呼叫，直接回 `{ok:true}`。恢復流程也接受舊
 daemon 對未知指令的拒絕，只要是這個請求的對應回覆。它檢查本機是否回應，不代表

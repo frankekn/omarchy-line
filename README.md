@@ -257,6 +257,8 @@ to your other chats.
   work together.
 - [docs/protocol.md](docs/protocol.md): the state files and socket commands.
 - [docs/web.md](docs/web.md): the optional web page for other devices.
+- [tui/README.md](tui/README.md): an optional terminal client for the same
+  daemon (Rust; build it yourself, written in Traditional Chinese).
 - [docs/vendoring.md](docs/vendoring.md): the vendored linejs fork.
 - [docs/development.md](docs/development.md): checks, the stub daemon, and
   CI.

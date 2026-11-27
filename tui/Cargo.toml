@@ -1,0 +1,28 @@
+[package]
+name = "enil-tui"
+version = "0.1.0"
+edition = "2024"
+# 依賴裡最高的需求（ordered-float／quantette）。寫出來 cargo 才會在舊的 rustc 上給清楚的錯誤。
+rust-version = "1.90"
+
+[dependencies]
+ratatui = "0.30"
+crossterm = "0.29"
+serde_json = "1"
+# 關掉預設的 chafa-dyn：那需要系統的 chafa 函式庫，而我們要的
+# kitty / sixel / iterm2 偵測不需要它。
+ratatui-image = { version = "11", default-features = false, features = ["crossterm", "image-defaults"] }
+image = "0.25.10"
+# 寬字元（中日韓）佔兩格，排版要算顯示寬度不是字數。ratatui 本來就依賴它。
+unicode-width = "0.2"
+
+[[bin]]
+name = "enil-tui"
+path = "src/main.rs"
+
+# 背景執行緒當掉也整個結束（panic hook 會先還原終端機），不要留一個少了執行緒、看起來還活著的畫面。
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
