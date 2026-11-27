@@ -324,6 +324,10 @@ Panel {
   property double chatRevisionSeen: -1
   property string chatBootSeen: ""
   readonly property var chats: chatSnapshot
+  // 分類名單（state.categories，daemon 排好順序）。跟 chatSnapshot 一樣只在內容真的
+  // 變了才重指派（見 parseState）：每次 heartbeat 都換一個新陣列的話，listModel 每次
+  // 都跟著重算，chatSnapshot 費心擋掉的整份重畫就又回來了。
+  property var categoryNames: []
   // 隱藏的聊天不算未讀 —— 從清單拿掉了卻還在 bar 圖示上亮一個數字，等於沒隱藏。
   // 隱藏是 daemon 記在 hidden.json 的本機偏好，聊天本身照樣留在 state.chats 裡，
   // 搜尋才找得回來。
@@ -494,15 +498,18 @@ Panel {
   // 清單順序：未讀在前，其餘照時間。清單可捲，不另外設上限
   //（state.chats 本身就是最近 50 個）。鍵盤選取與滑鼠點的是同一份。
   property string search: ""
-  readonly property var listModel: root.chatRows(root.chats, root.search, root.online)
+  readonly property var listModel: root.chatRows(root.chats, root.search, root.online, root.categoryNames)
 
   // 抽成函式而不是把整段留在綁定裡：隱藏之後這裡有三條路（離線、沒搜尋、有搜尋），
   // 而 tests/qml/run.js 是拿參數去餵函式來驗行為的，綁定它只能用正規表示式看一眼。
   //
   // 隱藏的那幾間平常不在清單裡，但**搜尋一打字就回來**（排在沒隱藏的結果後面，
   // 那一列會標「已隱藏」）—— 桌面版 LINE 也是只有搜尋找得回隱藏的聊天。
-  function chatRows(all, query, up) {
-    return PanelKit.chatRows(all, query, up)
+  //
+  // 有分類的話（state.categories）一個分類一段排在前面、沒分類的接在最後，段內照
+  // 上面的順序；標題是 listFlick 的 section，不佔列號，選取與 hover 仍照列走。
+  function chatRows(all, query, up, categories) {
+    return PanelKit.chatRows(all, query, up, categories)
   }
 
   function rowSubtitle(c) {
@@ -526,11 +533,9 @@ Panel {
     var n = root.listModel.length
     if (n === 0) return
     root.selectedIndex = Math.max(0, Math.min(root.selectedIndex + step, n - 1))
-    var rowH = Math.round(Style.space(44) * root.fontScale) + Style.space(8)
-    var top = root.selectedIndex * rowH
-    if (top < listFlick.contentY) listFlick.contentY = top
-    else if (top + rowH > listFlick.contentY + listFlick.height)
-      listFlick.contentY = top + rowH - listFlick.height
+    // 分類標題夾在列與列之間，每一列的位置不再是「列號 × 行高」，自己乘出來的捲動
+    // 位置會越走越偏 —— 交給 ListView 自己量。
+    listFlick.positionViewAtIndex(root.selectedIndex, ListView.Contain)
   }
 
   function openSelected() {
@@ -767,6 +772,7 @@ Panel {
   function clearStateAfterLoadFailure() {
     root.state = null
     root.chatSnapshot = []
+    root.categoryNames = []
     root.chatRevisionSeen = -1
     root.chatBootSeen = ""
   }
@@ -830,6 +836,15 @@ Panel {
       else root.chatSnapshot = incoming
       root.chatRevisionSeen = isFinite(revision) ? revision : -1
       root.chatBootSeen = chatBoot
+    }
+    // 分類名單跟清單同一輪，但門檻是 >= 不是 >：推播 patch 先把 watermark 推到檔案的
+    // 位置時，同一版的檔案不會再換列，名單卻還沒收到。比 watermark 舊的檔案不收，
+    // 道理同上。內容沒變就不重指派（heartbeat 每次都是新陣列，見 categoryNames）。
+    if (!isFinite(revision) || revision >= root.chatRevisionSeen) {
+      var names = root.state && Array.isArray(root.state.categories)
+          ? root.state.categories.map(String) : []
+      if (JSON.stringify(names) !== JSON.stringify(root.categoryNames || []))
+        root.categoryNames = names
     }
     // 登出／換帳號後不能把上一個帳號的快取訊息顯示出來。
     var nowStatus = root.state && root.state.login
@@ -3009,6 +3024,14 @@ Panel {
         root.notice = res.error ? trErr(String(res.error)) : tr("err.deleteChat")
         return
       }
+      // 分類的四個指令一樣：setCategory 帶 chat，停在別間（或根本沒開聊天室）就會被
+      // 下面的 stale 規則吞掉；而它們都是人在選單上按出來的，一定要有回音。
+      // 理由是 daemon 的中文原句（名字太長、保留字、超過十個…），照 trErr 顯示。
+      if (cmd === "setCategory" || cmd === "renameCategory"
+          || cmd === "deleteCategory" || cmd === "moveCategory") {
+        root.notice = res.error ? trErr(String(res.error)) : tr("err." + cmd)
+        return
+      }
       if (cmd === "deleteMessage") {
         root.notice = res.error ? trErr(String(res.error)) : tr("err.deleteMessage")
         return
@@ -3162,7 +3185,9 @@ Panel {
     // 同理，成功也一樣：背景標好了已讀，不代表使用者眼前那條提示過期了。
     // 底下每一支都是人按出來的，所以「有回音就把上一條清掉」只對它們成立。
     if (cmd === "markRead" || cmd === "discardClipboardImage") return
-    if (!stale) root.notice = ""
+    // setCategory 帶著 chat，但跟 hide 一樣是對清單那一列做的：沒開聊天室（或開的是別間）
+    // 就算「過期」，成功了卻不清橫幅的話，上一次被拒絕的理由會一直掛在那裡。
+    if (!stale || cmd === "setCategory") root.notice = ""
 
     if (cmd === "older") {
       // 同上：先確認是不是現在這間、而且還是同一份歷史，才輪得到動 loadingOlder。
@@ -4814,13 +4839,34 @@ Panel {
     return PanelKit.chatMenuItems(c, tr)
   }
 
-  // 選單現在列的是哪一組。msgMenu.chat 非 null 就代表這次右鍵壓在清單那一列上。
-  function menuItems() {
-    return msgMenu.chat ? root.chatMenuItems(msgMenu.chat)
-                        : root.messageMenuItems(msgMenu.link, msgMenu.msg)
+  // 子選單那一頁與標題選單的列。名單是現在的 state.categories；「畫得出來的分類」取自
+  // 現在的清單。兩邊都不另外存一份。
+  function categoryPickItems(c) {
+    return PanelKit.categoryPickItems(c, root.categoryNames, tr)
   }
 
-  function runMenuAction(action) {
+  function categoryMenuItems(name) {
+    return PanelKit.categoryMenuItems(name, root.categoryNames,
+                                      PanelKit.shownCategories(root.listModel), tr)
+  }
+
+  // 選單現在列的是哪一組。msgMenu.category 非空是分類標題；msgMenu.chat 非 null 就代表
+  // 這次右鍵壓在清單那一列上（page 是 pick 時換成挑分類那一頁）；其餘是訊息。
+  // 輸入頁（new／rename）沒有列，是一個輸入框。
+  function menuItems() {
+    if (msgMenu.page === "new" || msgMenu.page === "rename") return []
+    if (msgMenu.category.length > 0) return root.categoryMenuItems(msgMenu.category)
+    if (msgMenu.chat) return msgMenu.page === "pick" ? root.categoryPickItems(msgMenu.chat)
+                                                      : root.chatMenuItems(msgMenu.chat)
+    return root.messageMenuItems(msgMenu.link, msgMenu.msg)
+  }
+
+  // item 是被按的那一列（子選單的列帶著 category）。
+  function runMenuAction(action, item) {
+    // 這三個是換頁不是動作：選單留著，換成子選單或輸入框。
+    if (action === "category") { root.showMenuPage("pick"); return }
+    if (action === "newCategory") { root.showMenuPage("new"); return }
+    if (action === "renameCategory") { root.showMenuPage("rename"); return }
     if (action === "body") root.copyText(msgMenu.body)
     else if (action === "link") root.copyText(msgMenu.link)
     else if (action === "open") root.openLink(msgMenu.link)
@@ -4830,6 +4876,31 @@ Panel {
     else if (action === "hide") root.setChatHidden(msgMenu.chat, true)
     else if (action === "unhide") root.setChatHidden(msgMenu.chat, false)
     else if (action === "deleteChat") root.deleteChatLocal(msgMenu.chat)
+    else if (action === "setCategory") root.setChatCategory(msgMenu.chat, item ? String(item.category || "") : "")
+    else if (action === "moveCategoryUp") root.moveCategory(msgMenu.category, -1)
+    else if (action === "moveCategoryDown") root.moveCategory(msgMenu.category, 1)
+    else if (action === "deleteCategory") root.deleteCategory(msgMenu.category)
+    msgMenu.close()
+  }
+
+  // 選單換頁：子選單與輸入框都開在同一個 Popup 裡。頁一換，高度跟著變，位置要再夾一次，
+  // 不然貼著下緣開的選單換到比較長的那一頁會掉出卡片。
+  function showMenuPage(page) {
+    msgMenu.page = page
+    var h = page === "new" || page === "rename"
+      ? Style.spacing.popupRowHeight + Style.space(8)
+      : root.menuItems().length * Style.spacing.popupRowHeight
+    msgMenu.y = Math.max(0, Math.min(msgMenu.y, keyCatcher.height - h))
+  }
+
+  // 輸入頁按 Enter：新增分類（把這間放進去，沒有這個分類就由 daemon 建）或重新命名。
+  // 空白不送也不關，按錯了還能接著打；名字沒變就不必打擾 daemon。
+  function submitMenuInput(text) {
+    var name = String(text || "").trim()
+    if (name.length === 0) return
+    if (msgMenu.page === "new") root.setChatCategory(msgMenu.chat, name)
+    else if (msgMenu.page === "rename" && name !== msgMenu.category)
+      root.renameCategory(msgMenu.category, name)
     msgMenu.close()
   }
 
@@ -4853,10 +4924,40 @@ Panel {
     root.request(hide ? "hide" : "unhide", { chat: mid })
   }
 
+  // 分類跟隱藏一樣交給 daemon（categories.json，這台機器上的偏好，不上傳 LINE），面板
+  // 不自己記：改完 daemon 會重寫 state.json，下一份清單那一列身上就帶著新的 category。
+  // category 空字串 = 不分類。名字的規則（長度、保留字、最多十個）全由 daemon 擋，
+  // 擋下來的理由走 onReply 的橫幅。
+  function setChatCategory(c, category) {
+    var mid = c ? String(c.mid || "") : ""
+    if (mid.length === 0) return
+    root.request("setCategory", { chat: mid, category: category })
+  }
+
+  function renameCategory(name, to) {
+    if (String(name || "").length === 0) return
+    root.request("renameCategory", { name: name, to: to })
+  }
+
+  function deleteCategory(name) {
+    if (String(name || "").length === 0) return
+    root.request("deleteCategory", { name: name })
+  }
+
+  // dir -1 上移、1 下移。往哪一格搬見 PanelKit.categoryMoveTarget：旁邊看不見的分類不算一步。
+  function moveCategory(name, dir) {
+    var at = PanelKit.categoryMoveTarget(name, root.categoryNames,
+                                         PanelKit.shownCategories(root.listModel), dir)
+    if (at < 0) return
+    root.request("moveCategory", { name: name, index: at })
+  }
+
   // 右鍵：選單開在游標上。linkAt 吃的是本文自己的座標，位置再換算成 keyCatcher
   // 的 —— 內容整棵在兩個宿主之間搬家，只有這一套座標三種擺法都算得準。
   function openMessageMenu(item, x, y, m) {
     msgMenu.chat = null
+    msgMenu.category = ""
+    msgMenu.page = ""
     msgMenu.msg = m || null
     msgMenu.body = root.bodyText(m || {})
     // 圖片、貼圖上按右鍵也開得起來，而那些不是文字，沒有 linkAt 可以問。
@@ -4877,11 +4978,29 @@ Panel {
   // 以及沒有表情列（那六個是給訊息按的）。
   function openChatMenu(item, x, y, c) {
     msgMenu.chat = c || null
+    msgMenu.category = ""
+    msgMenu.page = ""
     msgMenu.msg = null
     msgMenu.body = ""
     msgMenu.link = ""
     var p = item.mapToItem(keyCatcher, x, y)
     var h = root.chatMenuItems(msgMenu.chat).length * Style.spacing.popupRowHeight
+    msgMenu.x = Math.max(0, Math.min(p.x, keyCatcher.width - msgMenu.width))
+    msgMenu.y = Math.max(0, Math.min(p.y, keyCatcher.height - h))
+    msgMenu.open()
+  }
+
+  // 分類標題上的右鍵（左鍵也一樣，標題本身沒有別的動作可做）：同一個 Popup，
+  // chat 與 msg 都清掉，由 category 決定列哪一組。
+  function openCategoryMenu(item, x, y, name) {
+    msgMenu.chat = null
+    msgMenu.msg = null
+    msgMenu.body = ""
+    msgMenu.link = ""
+    msgMenu.category = String(name || "")
+    msgMenu.page = ""
+    var p = item.mapToItem(keyCatcher, x, y)
+    var h = root.menuItems().length * Style.spacing.popupRowHeight
     msgMenu.x = Math.max(0, Math.min(p.x, keyCatcher.width - msgMenu.width))
     msgMenu.y = Math.max(0, Math.min(p.y, keyCatcher.height - h))
     msgMenu.open()
@@ -6004,6 +6123,47 @@ Panel {
 
         // 跟訊息清單同一顆；列只接點擊和 hover，滾輪會穿過去。
         WheelSpeed { view: listFlick }
+
+        // 分類標題。section 讀的是 chatRows 蓋上去的 section 欄位。分類的列帶分類名稱；
+        // 沒分類的列在有分類標題時帶 PanelKit.LOOSE_SECTION，畫成「未分類」（不開選單，
+        // 它不是分類），完全沒有分類時沒有那個欄位，讀出來是空字串，那一段不畫、高度 0。
+        // 標題不佔列號：鍵盤選取與 hover 仍照列走。左鍵右鍵都開同一個選單（改名、上下移、刪除）。
+        section.property: "section"
+        section.criteria: ViewSection.FullString
+        section.delegate: Item {
+          id: catHeader
+          required property string section
+          readonly property bool loose: section === PanelKit.LOOSE_SECTION
+          width: listFlick.width
+          height: section.length > 0 ? Math.round(Style.space(26) * root.fontScale) : 0
+          visible: section.length > 0
+
+          Text {
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(4)
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: catHeader.loose ? root.tr("cat.uncategorized") : root.oneLine(catHeader.section)
+            color: !catHeader.loose && catHover.containsMouse ? Color.accent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            font.bold: true
+            elide: Text.ElideRight
+            maximumLineCount: 1
+          }
+
+          MouseArea {
+            id: catHover
+            anchors.fill: parent
+            enabled: !catHeader.loose
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: function(mouse) {
+              root.openCategoryMenu(catHover, mouse.x, mouse.y, catHeader.section)
+            }
+          }
+        }
 
         delegate:
             Rectangle {
@@ -7600,12 +7760,14 @@ Panel {
         font.pixelSize: root.fontBody
         text: {
           // 訊息那一組永遠帶著連結那兩項來量（"x" 是假的連結）：寬度不能因為
-          // 右鍵剛好沒壓在連結上就縮一圈。
-          var items = msgMenu.chat ? root.chatMenuItems(msgMenu.chat)
-                                   : root.messageMenuItems("x", msgMenu.msg)
+          // 右鍵剛好沒壓在連結上就縮一圈。子選單的列尾巴要留一個「›」的位置。
+          var items = msgMenu.chat || msgMenu.category.length > 0
+                        ? root.menuItems() : root.messageMenuItems("x", msgMenu.msg)
           var longest = ""
-          for (var i = 0; i < items.length; i++)
-            if (items[i].label.length > longest.length) longest = items[i].label
+          for (var i = 0; i < items.length; i++) {
+            var label = items[i].label + (items[i].submenu ? "  ›" : "")
+            if (label.length > longest.length) longest = label
+          }
           return longest
         }
       }
@@ -7639,6 +7801,12 @@ Panel {
         // 非 null 代表這次右鍵壓的是清單那一列，不是一則訊息 —— 兩組項目、
         // 有沒有表情列、要多寬，全看這一個。
         property var chat: null
+        // 非空代表這次右鍵壓的是清單上的分類標題：列的是改名、上下移、刪除。
+        property string category: ""
+        // 同一個 Popup 的第二層：""（這組選單本身）、"pick"（替清單那一列挑分類）、
+        // "new"（新分類的名字）、"rename"（分類的新名字）；後兩頁是一個輸入框，沒有列。
+        property string page: ""
+        readonly property bool inputPage: msgMenu.page === "new" || msgMenu.page === "rename"
         // 表情列每一格的左右留白與格與格之間的距離，量寬度時要一起算進去。
         readonly property real emojiPad: Style.space(8)
         readonly property real emojiGap: Style.space(4)
@@ -7654,7 +7822,9 @@ Panel {
         // 聊天那一組沒有表情列，就不必為六個 emoji 留寬度 —— 留了的話，
         // 一個四個字的選單會攤成一條又寬又空的橫條。
         width: Math.round(Math.max(menuMetrics.implicitWidth,
-                                   msgMenu.chat ? 0 : msgMenu.emojiRowWidth)
+                                   (msgMenu.chat || msgMenu.category.length > 0)
+                                     ? 0 : msgMenu.emojiRowWidth,
+                                   msgMenu.inputPage ? Style.space(200) : 0)
                           + Style.spacing.controlPaddingX * 2)
         // 關掉之後焦點不還回去的話，鍵盤會卡在沒有主人的狀態。
         onOpenedChanged: if (!opened && root.opened) root.dropBodyFocus()
@@ -7739,13 +7909,56 @@ Panel {
                 font.pixelSize: root.fontBody
               }
 
+              // 子選單的記號。
+              Text {
+                visible: modelData.submenu === true
+                anchors.right: parent.right
+                anchors.rightMargin: Style.spacing.controlPaddingX
+                anchors.verticalCenter: parent.verticalCenter
+                text: "›"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: root.fontBody
+              }
+
               MouseArea {
                 id: menuRowHover
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.runMenuAction(modelData.action)
+                onClicked: root.runMenuAction(modelData.action, modelData)
               }
+            }
+          }
+
+          // 輸入頁（新增分類、重新命名）：一個輸入框取代整排列。
+          Item {
+            id: menuInputRow
+            visible: msgMenu.inputPage
+            width: msgMenu.availableWidth
+            height: Style.spacing.popupRowHeight + Style.space(8)
+
+            TextField {
+              id: menuInput
+              anchors.fill: parent
+              anchors.margins: Style.space(4)
+              verticalPadding: Style.space(3)
+              placeholderText: tr("cat.placeholder")
+              foreground: root.foreground
+              accent: Color.accent
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBody
+
+              // 每次換到輸入頁都重填：重新命名帶入舊名字並全選（直接打就是取代），
+              // 新增從空白開始。
+              onVisibleChanged: {
+                if (!visible) return
+                text = msgMenu.page === "rename" ? msgMenu.category : ""
+                forceActiveFocus()
+                selectAll()
+              }
+              onAccepted: root.submitMenuInput(text)
+              Keys.onEscapePressed: msgMenu.close()
             }
           }
         }

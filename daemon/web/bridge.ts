@@ -105,6 +105,11 @@ const ALLOWED_CMDS = new Set([
   "pin",
   "unmute",
   "unpin",
+  // Chat categories: a daemon preference too (modules/categories.ts).
+  "deleteCategory",
+  "moveCategory",
+  "renameCategory",
+  "setCategory",
 ]);
 const CLIPBOARD_CMDS = new Set([
   "probeClipboardImage",

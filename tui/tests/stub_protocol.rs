@@ -114,6 +114,41 @@ fn client_speaks_the_daemon_protocol() {
     client::set_pinned(&chat, false).unwrap();
     wait_for("取消 pinned", || chat_row(&chat).get("pinned").is_none());
 
+    // 分類走 daemon 的 setCategory（沒有就建立）：state.json 頂層的 categories 是名稱的順序，
+    // 列上的 category 是它屬於哪個分類；一個分類都沒有時兩個欄位都不存在。
+    let state = client::read_state().unwrap();
+    assert!(state.get("categories").is_none(), "一開始不該有分類");
+    assert_eq!(model::parse_chats(&Value::Array(vec![chat_row(&chat)]))[0].category, None);
+    client::set_category(&chat, Some("工作")).unwrap();
+    wait_for("state.json 的 category", || chat_row(&chat).get("category") == Some(&json!("工作")));
+    let state = client::read_state().unwrap();
+    assert_eq!(model::parse_categories(state.get("categories").unwrap_or(&Value::Null)), ["工作"]);
+    assert_eq!(model::parse_chats(&Value::Array(vec![chat_row(&chat)]))[0].category.as_deref(), Some("工作"));
+    let listed = client::categories().unwrap();
+    assert_eq!(listed.pointer("/categories/0/name"), Some(&json!("工作")));
+    assert_eq!(listed.pointer("/categories/0/chats/0"), Some(&json!(chat)));
+    // 再開一個分類：順序是建立的順序；同一個分類再送一次沒事。
+    let other = chats.iter().find(|c| c.mid != chat).expect("stub 只有一個聊天室").mid.clone();
+    client::set_category(&other, Some("家人")).unwrap();
+    client::set_category(&other, Some("家人")).unwrap();
+    wait_for("第二個分類", || {
+        model::parse_categories(client::read_state().unwrap().get("categories").unwrap_or(&Value::Null)) == ["工作", "家人"]
+    });
+    // 保留名稱 daemon 擋掉：確定沒做（Refused 的錯誤字串原樣顯示）。
+    let reserved = client::set_category(&chat, Some("群組")).unwrap_err();
+    assert!(reserved.contains("保留"), "{reserved}");
+    assert_eq!(chat_row(&chat).get("category"), Some(&json!("工作")));
+    // 不帶分類 = 不分類；分類留著（空的）直到刪除。
+    client::set_category(&chat, None).unwrap();
+    wait_for("取消 category", || chat_row(&chat).get("category").is_none());
+    let state = client::read_state().unwrap();
+    assert_eq!(model::parse_categories(state.get("categories").unwrap_or(&Value::Null)), ["工作", "家人"]);
+    client::set_category(&other, None).unwrap();
+    for name in ["工作", "家人"] {
+        client::request(json!({ "cmd": "deleteCategory", "name": name })).unwrap();
+    }
+    wait_for("分類都刪了", || client::read_state().is_ok_and(|s| s.get("categories").is_none()));
+
     // lastFrom 是顯示名稱（自己是「我」），不是 mid。
     assert_eq!(chat_row(&chat).get("lastFrom").and_then(Value::as_str), Some("我"));
 

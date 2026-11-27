@@ -54,7 +54,8 @@ const PanelKit = new Function(
     " stickerTabScroll, stickerTabInView, storedRecent, stickerRequest," +
     " recentPush, stickerGridHeight, stickerStatusText, nextPlacement," +
     " chatById, accountsWithAmbiguous, fileUrl, localPath, queueSetting," +
-    " pendingSetting };",
+    " pendingSetting, groupByCategory, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
+    " categoryPickItems, categoryMenuItems };",
 )();
 
 // Helpers take a trailing `tr` translator for visible strings. Old call sites
@@ -64,7 +65,7 @@ for (const [lib, names] of [
   [PanelKit, ["placementLabel", "rowSubtitle", "mediaLabel", "pictureList", "lightboxCaption",
     "agoText", "bodyText", "bodyHtml", "mentionMatches", "partialListNoticeText",
     "linkNoticeText", "listNoticeText", "loginErrorDetail", "chatMenuItems",
-    "stickerPackName", "stickerStatusText"]],
+    "stickerPackName", "stickerStatusText", "categoryPickItems", "categoryMenuItems"]],
   [EventLog, ["readText", "systemEventText", "quoteText", "dayLabel"]],
 ]) {
   for (const name of names) {
@@ -267,7 +268,7 @@ const B = {
   copyText: body("  function copyText(text) {"),
   flushCopy: body("  function flushCopy() {"),
   messageMenuItems: body("  function messageMenuItems(link, m) {"),
-  runMenuAction: body("  function runMenuAction(action) {"),
+  runMenuAction: body("  function runMenuAction(action, item) {"),
   dropBodyFocus: body("  function dropBodyFocus() {"),
   // U45: the @ picker. Everything the picker decides is a pure root function
   // -- which rows match, what an insertion does to the text and the caret,
@@ -405,7 +406,7 @@ const B = {
   clipboardBusy: body("  function clipboardBusy() {"),
   // U66: 隱藏聊天. All pure but clampSelection(), which reads the model it is
   // clamping against off root.
-  chatRows: body("  function chatRows(all, query, up) {"),
+  chatRows: body("  function chatRows(all, query, up, categories) {"),
   rowSubtitle: body("  function rowSubtitle(c) {"),
   clampSelection: body("  function clampSelection() {"),
   chatMenuItems: body("  function chatMenuItems(c) {"),
@@ -416,6 +417,17 @@ const B = {
   openChat: body("  function openChat(chat) {"),
   openChatMenu: body("  function openChatMenu(item, x, y, c) {"),
   openMessageMenu: body("  function openMessageMenu(item, x, y, m) {"),
+  // issue #82: 分類。選單多了兩頁（挑分類、輸入名字）和標題上的一組，四個指令
+  // 各一個函式，換頁與送出是 root 上的純邏輯。
+  categoryPickItems: body("  function categoryPickItems(c) {"),
+  categoryMenuItems: body("  function categoryMenuItems(name) {"),
+  showMenuPage: body("  function showMenuPage(page) {"),
+  submitMenuInput: body("  function submitMenuInput(text) {"),
+  setChatCategory: body("  function setChatCategory(c, category) {"),
+  renameCategory: body("  function renameCategory(name, to) {"),
+  deleteCategory: body("  function deleteCategory(name) {"),
+  moveCategory: body("  function moveCategory(name, dir) {"),
+  openCategoryMenu: body("  function openCategoryMenu(item, x, y, name) {"),
 };
 
 // The three status-text functions above need none of makeEnv's machinery -- a
@@ -553,6 +565,10 @@ function makeEnv(opts) {
     chatSnapshot: [],
     chatRevisionSeen: -1,
     chatBootSeen: "",
+    // issue #82: state.categories 的名字，與 listModel（頁面上由 binding 算出來，
+    // 這裡是一般屬性，測試直接擺進去）。
+    categoryNames: [],
+    listModel: [],
     notice: "",
     loading: false,
     loadingOlder: false,
@@ -1076,6 +1092,34 @@ function makeEnv(opts) {
     deleteChatLocal(c) {
       api.deleteChatLocal(c);
     },
+    // issue #82: 選單的換頁、四個指令與兩組列一律走真正切下來的那一份。
+    menuItems() {
+      return api.menuItems();
+    },
+    chatMenuItems(c) {
+      return PanelKit.chatMenuItems(c);
+    },
+    categoryPickItems(c) {
+      return api.categoryPickItems(c);
+    },
+    categoryMenuItems(n) {
+      return api.categoryMenuItems(n);
+    },
+    showMenuPage(p) {
+      api.showMenuPage(p);
+    },
+    setChatCategory(c, k) {
+      api.setChatCategory(c, k);
+    },
+    renameCategory(n, to) {
+      api.renameCategory(n, to);
+    },
+    deleteCategory(n) {
+      api.deleteCategory(n);
+    },
+    moveCategory(n, d) {
+      api.moveCategory(n, d);
+    },
     startReply(m) {
       api.startReply(m);
     },
@@ -1378,10 +1422,12 @@ function makeEnv(opts) {
   const ListView = { Center: 1, Beginning: 0, End: 2 };
   // Style.space() is a DPI scale in the shell; the harness only needs the
   // thresholds to be comparable, so it is the identity here.
-  const Style = { space: (n) => n };
+  const Style = { space: (n) => n, spacing: { popupRowHeight: 28 } };
   const execed = []; // argv vectors handed to Quickshell.execDetached
   const focused = []; // who was asked for focus, in order
   const keyCatcher = {
+    width: 800,
+    height: 600,
     forceActiveFocus() {
       focused.push("keyCatcher");
     },
@@ -1451,6 +1497,16 @@ function makeEnv(opts) {
     body: "",
     link: "",
     msg: null,
+    // issue #82: 標題選單的分類名、選單的第二層，以及 openCategoryMenu 會碰的位置。
+    category: "",
+    page: "",
+    x: 0,
+    y: 0,
+    width: 120,
+    opens: 0,
+    open() {
+      msgMenu.opens++;
+    },
     closed: 0,
     close() {
       msgMenu.closed++;
@@ -1701,7 +1757,17 @@ function makeEnv(opts) {
   const fCopyText = mk("copyText", ["text"]);
   const fFlushCopy = mk("flushCopy");
   const fMenuItems = mk("messageMenuItems", ["link", "m"]);
-  const fRunMenuAction = mk("runMenuAction", ["action"]);
+  const fRunMenuAction = mk("runMenuAction", ["action", "item"]);
+  const fMenuDispatch = mk("menuItems");
+  const fCategoryPickItems = mk("categoryPickItems", ["c"]);
+  const fCategoryMenuItems = mk("categoryMenuItems", ["name"]);
+  const fShowMenuPage = mk("showMenuPage", ["page"]);
+  const fSubmitMenuInput = mk("submitMenuInput", ["text"]);
+  const fSetChatCategory = mk("setChatCategory", ["c", "category"]);
+  const fRenameCategory = mk("renameCategory", ["name", "to"]);
+  const fDeleteCategory = mk("deleteCategory", ["name"]);
+  const fMoveCategory = mk("moveCategory", ["name", "dir"]);
+  const fOpenCategoryMenu = mk("openCategoryMenu", ["item", "x", "y", "name"]);
   const fDropBodyFocus = mk("dropBodyFocus");
   const fMentionRank = mk("mentionRank", ["names", "q"]);
   const fMentionQuery = mk("mentionQuery", ["text", "cursor"]);
@@ -2006,7 +2072,18 @@ function makeEnv(opts) {
     copyText: (t) => q((...a) => fCopyText(...a, t)),
     flushCopy: () => q(fFlushCopy),
     messageMenuItems: (l, m) => q((...a) => fMenuItems(...a, l, m)),
-    runMenuAction: (x) => q((...a) => fRunMenuAction(...a, x)),
+    runMenuAction: (x, item) => q((...a) => fRunMenuAction(...a, x, item)),
+    menuItems: () => q(fMenuDispatch),
+    categoryPickItems: (c) => q((...a) => fCategoryPickItems(...a, c)),
+    categoryMenuItems: (n) => q((...a) => fCategoryMenuItems(...a, n)),
+    showMenuPage: (p) => q((...a) => fShowMenuPage(...a, p)),
+    submitMenuInput: (t) => q((...a) => fSubmitMenuInput(...a, t)),
+    setChatCategory: (c, k) => q((...a) => fSetChatCategory(...a, c, k)),
+    renameCategory: (n, to) => q((...a) => fRenameCategory(...a, n, to)),
+    deleteCategory: (n) => q((...a) => fDeleteCategory(...a, n)),
+    moveCategory: (n, d) => q((...a) => fMoveCategory(...a, n, d)),
+    openCategoryMenu: (i, x, y, n) =>
+      q((...a) => fOpenCategoryMenu(...a, i, x, y, n)),
     dropBodyFocus: () => q(fDropBodyFocus),
     mentionRank: (n, x) => q((...a) => fMentionRank(...a, n, x)),
     mentionQuery: (t, c) => q((...a) => fMentionQuery(...a, t, c)),
@@ -2782,13 +2859,15 @@ const failedStateRoot = {
   chatSnapshot: [{ mid: "OLD-CHAT", unread: 9 }],
   chatRevisionSeen: 12,
   chatBootSeen: "old-boot",
+  categoryNames: ["工作"],
 };
 new Function("root", B.clearStateAfterLoadFailure)(failedStateRoot);
 ok(
   failedStateRoot.state === null && failedStateRoot.chatSnapshot.length === 0 &&
     failedStateRoot.chatRevisionSeen === -1 &&
-    failedStateRoot.chatBootSeen === "",
-  "load failure clears the cached rows and revision identity",
+    failedStateRoot.chatBootSeen === "" &&
+    failedStateRoot.categoryNames.length === 0,
+  "load failure clears the cached rows, the category names and the revision identity",
 );
 ok(
   /onLoadFailed: \{\s*root\.clearStateAfterLoadFailure\(\)\s*root\.finishStateReload\(\)/.test(src),
@@ -12464,9 +12543,9 @@ ok(
 // ------------------------------------------- (x) U66: 隱藏聊天 (hide chat)
 
 group("(x1) the list hides a chat until the search box has something in it");
-const chatRows = (all, query, up) =>
-  new Function("PanelKit", "all", "query", "up", B.chatRows)(
-    PanelKit, all, query, up);
+const chatRows = (all, query, up, categories) =>
+  new Function("PanelKit", "all", "query", "up", "categories", B.chatRows)(
+    PanelKit, all, query, up, categories);
 const rowSubtitle = (c) =>
   new Function("PanelKit", "c", "tr", "trErr", B.rowSubtitle)(PanelKit, c, Tzh, Ezh);
 const chatMenuItems = (c) =>
@@ -12587,19 +12666,21 @@ ok(
   "and taking the hidden rows out by hand gives the same number, so nothing is double-counted",
 );
 
-group("(x4) right-click offers the one action the row is not already in");
+group("(x4) right-click offers the one hide action the row is not already in, then 分類, then delete");
 ok(
-  chatMenuItems(HID[0]).length === 2 &&
+  chatMenuItems(HID[0]).length === 3 &&
     chatMenuItems(HID[0])[0].label === "隱藏聊天" &&
-    chatMenuItems(HID[0])[1].action === "deleteChat",
-  "a visible row offers 隱藏聊天 and 刪除聊天室（僅本機）",
+    chatMenuItems(HID[0])[1].action === "category" &&
+    chatMenuItems(HID[0])[2].action === "deleteChat",
+  "a visible row offers 隱藏聊天, 分類 and 刪除聊天室（僅本機）",
 );
 ok(
-  chatMenuItems(HID[2]).length === 2 &&
+  chatMenuItems(HID[2]).length === 3 &&
     chatMenuItems(HID[2])[0].label === "取消隱藏" &&
     chatMenuItems(HID[2])[0].action === "unhide" &&
-    chatMenuItems(HID[2])[1].action === "deleteChat",
-  "a hidden one offers 取消隱藏 and 刪除聊天室（僅本機）",
+    chatMenuItems(HID[2])[1].action === "category" &&
+    chatMenuItems(HID[2])[2].action === "deleteChat",
+  "a hidden one offers 取消隱藏, 分類 and 刪除聊天室（僅本機）",
 );
 ok(
   chatMenuItems(null).length === 1 && chatMenuItems(null)[0].action === "hide",
@@ -12774,6 +12855,428 @@ ok(
     .test(src),
   "the binding is the one function, so this is the rule the panel really runs",
 );
+
+// ----------------------------------- (x9) issue #82: 分類 (chat categories)
+// state.categories is the daemon's ordered names; a row's `category` says which
+// one it is in. The panel never orders by `pinned` (it does not read the field
+// at all), so the only grouping rule here is category sections, then the rest.
+
+group("(x9) the list is one section per category in order, then the rest");
+const CATROWS = [
+  { mid: "cwork1", name: "工作A", unread: 0, lastText: "a", category: "工作" },
+  { mid: "ufree", name: "路人", unread: 3, lastText: "b" },
+  { mid: "cfam", name: "家", unread: 0, lastText: "c", category: "家人" },
+  { mid: "cwork2", name: "工作B", unread: 4, lastText: "d", category: "工作" },
+  { mid: "cstale", name: "舊的", unread: 0, lastText: "e", category: "已刪除" },
+  {
+    mid: "chid",
+    name: "隱藏工作",
+    unread: 9,
+    lastText: "f",
+    category: "工作",
+    hidden: true,
+  },
+];
+// 空的 sits between the two used ones on purpose: it has no row, so it has no
+// header, and the move buttons must step over it.
+const CATNAMES = ["工作", "空的", "家人"];
+const catPlain = chatRows(CATROWS, "", true);
+ok(
+  mids(catPlain).join() === "ufree,cwork2,cwork1,cfam,cstale" &&
+    catPlain[0] === CATROWS[1] && catPlain[2] === CATROWS[0],
+  "with no categories the list is exactly today's -- unread first, hidden gone, " +
+    "the very same row objects: " + mids(catPlain).join(),
+);
+ok(
+  mids(chatRows(CATROWS, "", true, [])).join() === mids(catPlain).join(),
+  "an empty state.categories is the same as an absent one",
+);
+const catRows = chatRows(CATROWS, "", true, CATNAMES);
+ok(
+  mids(catRows).join() === "cwork2,cwork1,cfam,ufree,cstale",
+  "one section per category in the daemon's order (unread-first inside it), " +
+    "then the uncategorised rows in today's order: " + mids(catRows).join(),
+);
+const LOOSE = PanelKit.LOOSE_SECTION;
+ok(
+  catRows.map((c) => c.section || "").join("|") ===
+    ["工作", "工作", "家人", LOOSE, LOOSE].join("|"),
+  "the section key rides on each categorised row; the rest, which follow, are one " +
+    "「未分類」 section, so they do not read as part of the last category -- and a " +
+    "category the daemon no longer lists (cstale) is just uncategorised",
+);
+ok(
+  LOOSE.length > 0 && /[\u0000-\u001f]/.test(LOOSE) &&
+    CATNAMES.every((n) => n !== LOOSE),
+  "the uncategorised key holds a control character, which the daemon refuses in a " +
+    "category name, so no real category can collide with it",
+);
+ok(
+  catRows[0].mid === "cwork2" && catRows[0].unread === 4 &&
+    catRows[0].category === "工作" && CATROWS[3].section === undefined &&
+    CATROWS[1].section === undefined && catRows[3] !== CATROWS[1] &&
+    catRows[3].mid === "ufree" && catRows[3].unread === 3 &&
+    catRows[4].mid === "cstale" && catRows[4].category === "已刪除",
+  "the key is stamped on a copy: the row keeps every field of its own, and " +
+    "state.chats is never written to",
+);
+ok(
+  PanelKit.shownCategories(catRows).join() === "工作,家人",
+  "a category with no row gets no header",
+);
+ok(
+  mids(chatRows(CATROWS, "", true, ["家人", "工作"])).join() ===
+    "cfam,cwork2,cwork1,ufree,cstale",
+  "reordering state.categories reorders the sections",
+);
+ok(
+  chatRows(CATROWS, "", false, CATNAMES).length === 0,
+  "offline is still an empty list",
+);
+ok(
+  mids(catRows).indexOf("chid") < 0,
+  "hidden rows are still gone from the unsearched list, categorised or not",
+);
+const catHits = chatRows(CATROWS, "工作", true, CATNAMES);
+ok(
+  mids(catHits).join() === "cwork2,cwork1,chid" && catHits[2].hidden === true,
+  "search is unchanged: a hidden hit shows up only here, at the tail of its own section",
+);
+const catLoose = chatRows(CATROWS, "路人", true, CATNAMES);
+ok(
+  catLoose.map((c) => c.mid).join() === "ufree" && catLoose[0] === CATROWS[1],
+  "a search that only hits uncategorised rows shows just those, with no 「未分類」 " +
+    "header: no category section is drawn, so it looks exactly like today",
+);
+ok(
+  chatRows(CATROWS, "", true, ["空的"]) !== undefined &&
+    chatRows(CATROWS, "", true, ["空的"])[0] === catPlain[0] &&
+    chatRows(CATROWS, "", true, ["空的"]).every((c) => c.section === undefined),
+  "names the daemon lists but no row uses draw no section at all, so no 「未分類」 either",
+);
+ok(
+  Strings.fmt("cat.uncategorized", "zh") === "未分類" &&
+    Strings.fmt("cat.uncategorized", "en") === "Uncategorized",
+  "「未分類」 / Uncategorized, same wording as the web page",
+);
+
+group("(x9a) the headers are the list's own sections and do not take a row number");
+ok(
+  /section\.property: "section"/.test(flickBlock64) &&
+    /section\.criteria: ViewSection\.FullString/.test(flickBlock64) &&
+    /section\.delegate: Item \{/.test(flickBlock64),
+  "the chat list groups by the section key, like the day dividers do",
+);
+ok(
+  /root\.openCategoryMenu\(catHover, mouse\.x, mouse\.y, catHeader\.section\)/
+    .test(flickBlock64) &&
+    /acceptedButtons: Qt\.LeftButton \| Qt\.RightButton/.test(flickBlock64),
+  "clicking a header opens the category menu on that header's name",
+);
+ok(
+  /height: section\.length > 0 \?/.test(flickBlock64) &&
+    /visible: section\.length > 0/.test(flickBlock64),
+  "with no key at all (no category in use) the run is the list as it is today: no header",
+);
+ok(
+  /readonly property bool loose: section === PanelKit\.LOOSE_SECTION/.test(flickBlock64) &&
+    /text: catHeader\.loose \? root\.tr\("cat\.uncategorized"\) : root\.oneLine\(catHeader\.section\)/
+      .test(flickBlock64) &&
+    /enabled: !catHeader\.loose/.test(flickBlock64),
+  "the uncategorised run's header reads 「未分類」 and, not being a category, opens no menu",
+);
+ok(
+  /readonly property var listModel: root\.chatRows\(root\.chats, root\.search, root\.online, root\.categoryNames\)/
+    .test(src),
+  "listModel is the one binding, now over the category names too",
+);
+ok(
+  /listFlick\.positionViewAtIndex\(root\.selectedIndex, ListView\.Contain\)/
+    .test(src) && !/selectedIndex \* rowH/.test(src),
+  "keyboard selection scrolls through the view: with headers between rows " +
+    "'row number x row height' is no longer where a row is",
+);
+
+group("(x9b) 分類 is a submenu of the row menu, and the picker lists every way out");
+const catMenu = chatMenuItems(CATROWS[1]);
+ok(
+  catMenu.map((i) => i.action).join() === "hide,category,deleteChat" &&
+    catMenu[1].label === "分類" && catMenu[1].submenu === true &&
+    !catMenu[0].submenu && !catMenu[2].submenu,
+  "分類 sits between hide and delete and is the only submenu row",
+);
+const pickOf = (c, names) => PanelKit.categoryPickItems(c, names);
+const pickIn = pickOf(CATROWS[0], CATNAMES);
+ok(
+  pickIn.map((i) => i.label).join("|") === "工作 ✓|空的|家人|新增分類…|不分類" &&
+    pickIn.map((i) => i.action).join() ===
+      "setCategory,setCategory,setCategory,newCategory,setCategory" &&
+    pickIn[2].category === "家人" && pickIn[4].category === "",
+  "existing categories (the current one ticked), 新增分類… and 不分類: " +
+    pickIn.map((i) => i.label).join("|"),
+);
+ok(
+  pickOf(CATROWS[1], CATNAMES).map((i) => i.label).join("|") ===
+    "工作|空的|家人|新增分類…|不分類 ✓",
+  "an uncategorised chat has 不分類 ticked instead",
+);
+ok(
+  pickOf(CATROWS[4], CATNAMES)[4].label === "不分類 ✓" &&
+    pickOf(CATROWS[4], CATNAMES).every((i) => !/ ✓$/.test(i.label) || i.action === "setCategory" && i.category === ""),
+  "a category the daemon no longer lists counts as uncategorised",
+);
+ok(
+  pickOf(CATROWS[1], []).map((i) => i.action).join() === "newCategory,setCategory",
+  "with no categories yet only the two rows that need no list are left",
+);
+const headOf = (name, shown) =>
+  PanelKit.categoryMenuItems(name, CATNAMES, shown).map((i) => i.action).join();
+ok(
+  headOf("工作", ["工作", "家人"]) === "renameCategory,moveCategoryDown,deleteCategory" &&
+    headOf("家人", ["工作", "家人"]) === "renameCategory,moveCategoryUp,deleteCategory",
+  "a header menu renames, moves and deletes; each move only where there is somewhere to go",
+);
+ok(
+  headOf("工作", ["工作"]) === "renameCategory,deleteCategory",
+  "the only category on screen cannot move",
+);
+const MV = ["a", "b", "c", "d"];
+ok(
+  PanelKit.categoryMoveTarget("c", MV, ["a", "c"], -1) === 0 &&
+    PanelKit.categoryMoveTarget("a", MV, ["a", "c"], 1) === 2 &&
+    PanelKit.categoryMoveTarget("a", MV, ["a", "c"], -1) === -1 &&
+    PanelKit.categoryMoveTarget("c", MV, ["a", "c"], 1) === -1 &&
+    PanelKit.categoryMoveTarget("b", MV, ["a", "c"], 1) === -1,
+  "a move steps over categories that are not on screen (b is empty here) " +
+    "instead of swapping with something invisible",
+);
+
+group("(x10) the menu sends the daemon's four commands");
+const catEnv = () => {
+  const env = makeEnv({ view: "list", activeChat: null });
+  env.root.categoryNames = CATNAMES.slice();
+  env.root.listModel = chatRows(CATROWS, "", true, env.root.categoryNames);
+  return env;
+};
+let ce = catEnv();
+ce.msgMenu.chat = CATROWS[1];
+ce.runMenuAction("category");
+ok(
+  ce.msgMenu.page === "pick" && ce.msgMenu.closed === 0,
+  "分類 swaps the open menu to the picker instead of closing it",
+);
+ok(
+  ce.menuItems().map((i) => i.label).join("|") === "工作|空的|家人|新增分類…|不分類 ✓",
+  "and the popup's one dispatcher now hands the picker's rows to the Repeater",
+);
+ce.runMenuAction("setCategory", ce.menuItems()[2]);
+let cf = ce.sent.pop();
+ok(
+  cf.cmd === "setCategory" && cf.chat === "ufree" && cf.category === "家人" &&
+    ce.msgMenu.closed === 1 && ce.sent.length === 0,
+  "picking a category sends setCategory with the chat and the name, then closes: " +
+    JSON.stringify(cf),
+);
+ce.runMenuAction("setCategory", ce.menuItems()[4]);
+cf = ce.sent.pop();
+ok(
+  cf.cmd === "setCategory" && cf.chat === "ufree" && cf.category === "",
+  "不分類 sends it with an empty category, which is how the daemon removes a chat: " +
+    JSON.stringify(cf),
+);
+ce.runMenuAction("newCategory");
+ok(
+  ce.msgMenu.page === "new" && ce.menuItems().length === 0,
+  "新增分類… swaps to the text box, which has no rows",
+);
+let cn = ce.sent.length;
+let cc = ce.msgMenu.closed;
+ce.submitMenuInput("   ");
+ok(
+  ce.sent.length === cn && ce.msgMenu.closed === cc,
+  "a blank name sends nothing and leaves the box open to be typed into",
+);
+ce.submitMenuInput("  旅遊  ");
+cf = ce.sent.pop();
+ok(
+  cf.cmd === "setCategory" && cf.chat === "ufree" && cf.category === "旅遊" &&
+    ce.msgMenu.closed === cc + 1,
+  "a typed name is trimmed and sent as setCategory (the daemon creates it), then the menu closes: " +
+    JSON.stringify(cf),
+);
+const headItem = { mapToItem: (_to, x, y) => ({ x: x, y: y }) };
+ce.openCategoryMenu(headItem, 10, 20, "工作");
+ok(
+  ce.msgMenu.category === "工作" && ce.msgMenu.chat === null &&
+    ce.msgMenu.msg === null && ce.msgMenu.page === "" && ce.msgMenu.opens === 1,
+  "a header click opens the same Popup in category mode, with no chat or message",
+);
+ok(
+  ce.menuItems().map((i) => i.action).join() ===
+    "renameCategory,moveCategoryDown,deleteCategory",
+  "and lists the header's three actions (工作 is already on top)",
+);
+ce.runMenuAction("renameCategory");
+ok(
+  ce.msgMenu.page === "rename" && ce.menuItems().length === 0,
+  "重新命名 swaps to the text box as well",
+);
+ce.submitMenuInput(" 工作2 ");
+cf = ce.sent.pop();
+ok(
+  cf.cmd === "renameCategory" && cf.name === "工作" && cf.to === "工作2",
+  "and sends renameCategory with the old and the new name: " + JSON.stringify(cf),
+);
+cn = ce.sent.length;
+cc = ce.msgMenu.closed;
+ce.msgMenu.page = "rename";
+ce.submitMenuInput(" 工作 ");
+ok(
+  ce.sent.length === cn && ce.msgMenu.closed === cc + 1,
+  "the same name sends nothing, it just closes",
+);
+ce.runMenuAction("moveCategoryDown");
+cf = ce.sent.pop();
+ok(
+  cf.cmd === "moveCategory" && cf.name === "工作" && cf.index === 2,
+  "下移 steps over the empty 空的 the list does not draw: index 2, not 1: " +
+    JSON.stringify(cf),
+);
+ce.msgMenu.category = "家人";
+ce.runMenuAction("moveCategoryUp");
+cf = ce.sent.pop();
+ok(
+  cf.cmd === "moveCategory" && cf.name === "家人" && cf.index === 0,
+  "and 上移 lands above the nearest category that is drawn: " + JSON.stringify(cf),
+);
+ce.runMenuAction("deleteCategory");
+cf = ce.sent.pop();
+ok(
+  cf.cmd === "deleteCategory" && cf.name === "家人",
+  "刪除分類 sends deleteCategory with the name: " + JSON.stringify(cf),
+);
+ce.msgMenu.category = "";
+ce.msgMenu.chat = null;
+cn = ce.sent.length;
+ce.root.setChatCategory({ mid: "" }, "工作");
+ce.root.setChatCategory(null, "工作");
+ce.root.renameCategory("", "x");
+ce.root.deleteCategory("");
+ce.root.moveCategory("不在清單上", 1);
+ok(
+  ce.sent.length === cn,
+  "nothing is sent for a row with no mid, a missing name, or a category that is not on screen",
+);
+ok(
+  /msgMenu\.category = ""\n\s*msgMenu\.page = ""/.test(B.openChatMenu) &&
+    /msgMenu\.category = ""\n\s*msgMenu\.page = ""/.test(B.openMessageMenu),
+  "the other two ways of opening the Popup reset it to its first page",
+);
+
+group("(x11) refusals show on the banner like hide's, whichever chat is open");
+for (
+  const [cmd, fallback] of [
+    ["setCategory", "設定分類失敗"],
+    ["renameCategory", "重新命名分類失敗"],
+    ["deleteCategory", "刪除分類失敗"],
+    ["moveCategory", "移動分類失敗"],
+  ]
+) {
+  for (const env of [
+    makeEnv({ view: "list", activeChat: null }),
+    makeEnv({ view: "chat", activeChat: { mid: "C9" } }),
+  ]) {
+    env.root.pending[4] = { cmd: cmd, msgId: "", text: "", chat: "ufree" };
+    env.onReply(JSON.stringify({ id: 4, ok: false, error: "沒有這個分類" }));
+    const said = env.root.notice;
+    env.root.notice = "";
+    env.root.pending[5] = { cmd: cmd, msgId: "", text: "", chat: "ufree" };
+    env.onReply(JSON.stringify({ id: 5, ok: false }));
+    ok(
+      said === "沒有這個分類" && env.root.notice === fallback,
+      cmd + " shows the daemon's sentence, or its own when it gave none: " +
+        JSON.stringify([said, env.root.notice]),
+    );
+  }
+}
+ce = makeEnv({ view: "list", activeChat: null });
+ce.root.notice = "舊的";
+ce.root.pending[6] = { cmd: "setCategory", msgId: "", text: "", chat: "ufree" };
+ce.onReply(JSON.stringify({ id: 6, ok: true }));
+ok(
+  ce.root.notice === "" && Object.keys(ce.root.pending).length === 0,
+  "a successful reply just clears the banner: state.json is the answer",
+);
+ok(
+  /if \(cmd === "setCategory" \|\| cmd === "renameCategory"\n\s*\|\| cmd === "deleteCategory" \|\| cmd === "moveCategory"\) \{\n\s*root\.notice = res\.error \? trErr\(String\(res\.error\)\) : tr\("err\." \+ cmd\)/
+    .test(B.onReply),
+  "through trErr, the same way hide and delete are shown",
+);
+
+group("(x12) the names ride the same snapshot rules as the rows");
+e = makeEnv();
+e.sock.connected = false;
+const catState = (rev, names) =>
+  JSON.stringify({
+    bootId: "boot-c",
+    chatsRevision: rev,
+    login: { status: "ok" },
+    me: { mid: "X" },
+    chats: [{ mid: "A", category: "工作" }],
+    ...(names ? { categories: names } : {}),
+  });
+e.parseState(catState(1, ["工作"]));
+ok(
+  e.root.categoryNames.join() === "工作" && e.root.chatSnapshot[0].category === "工作",
+  "state.categories lands next to the rows that name them",
+);
+const heldNames = e.root.categoryNames;
+e.parseState(catState(1, ["工作"]));
+ok(
+  e.root.categoryNames === heldNames,
+  "a heartbeat (same revision, same names) does not reassign them: listModel would repaint every time",
+);
+e.parseState(catState(2, ["工作", "家人"]));
+ok(e.root.categoryNames.join() === "工作,家人", "a newer revision brings the new names");
+e.parseState(catState(1, ["舊"]));
+ok(
+  e.root.categoryNames.join() === "工作,家人",
+  "a file older than the watermark never rewinds them",
+);
+e.parseState(catState(2, ["家人", "工作"]));
+ok(
+  e.root.categoryNames.join() === "家人,工作",
+  "the same revision still lands the names: a pushed row patch moves the " +
+    "watermark to that revision before the file arrives",
+);
+e.parseState(catState(3, null));
+ok(
+  e.root.categoryNames.length === 0,
+  "state.categories is absent when there are none, so deleting the last one empties the list",
+);
+
+group("(x13) the daemon's category sentences are the ones the panel translates");
+{
+  const daemonCat = fs.readFileSync(
+    path.join(REPO, "daemon", "modules", "categories.ts"),
+    "utf8",
+  );
+  const wire = [
+    "沒有這個分類",
+    "分類名稱不能是空的",
+    "分類名稱不能有控制字元",
+    "分類名稱最多 ${CATEGORY_NAME_MAX} 個字",
+    "最多 ${CATEGORY_MAX} 個分類",
+    "「${name}」是保留的分區名稱",
+    "「${name}」已經有 ${CATEGORY_CHATS_MAX} 間聊天室",
+    "已經有「${to}」這個分類",
+  ];
+  ok(
+    wire.every((s) => daemonCat.includes(s)),
+    "every sentence WIRE_EN / WIRE_PATTERN match still exists verbatim in " +
+      "daemon/modules/categories.ts: " + wire.filter((s) => !daemonCat.includes(s)).join(),
+  );
+}
 
 // -------------------------------------- (y) U69: page size and the prefetch
 
@@ -17553,6 +18056,37 @@ group("(y3) err() translates daemon wire strings for display only");
   ok(
     Strings.err(undefined, "en") === "" && Strings.err(null, "en") === "",
     "missing errors stay empty, not 'undefined'",
+  );
+  ok(
+    Strings.err("沒有這個分類", "en") === "No such category" &&
+      Strings.err("沒有這個分類", "zh") === "沒有這個分類" &&
+      Strings.err("分類名稱不能是空的", "en") === "The category name can't be empty",
+    "category refusals translate for display and stay Chinese on the wire",
+  );
+  ok(
+    Strings.err("已經有「工作」這個分類", "en") ===
+        "There is already a category named “工作”" &&
+      Strings.err("「全部」是保留的分區名稱", "en") ===
+        "“全部” is a reserved section name" &&
+      Strings.err("分類名稱最多 20 個字", "en") ===
+        "A category name can have at most 20 characters" &&
+      Strings.err("最多 10 個分類", "en") === "At most 10 categories" &&
+      Strings.err("「工作」已經有 100 間聊天室", "en") === "“工作” already has 100 chats",
+    "sentences with a name or a number in the middle keep it",
+  );
+  ok(
+    Strings.err("我已經有「工作」這個分類了嗎", "en") === "我已經有「工作」這個分類了嗎" &&
+      Strings.err("已經有「工作」這個分類", "zh") === "已經有「工作」這個分類",
+    "a sentence that only contains the words is left alone, and zh is never touched",
+  );
+  ok(
+    ["menu.category", "menu.newCategory", "menu.noCategory", "menu.renameCategory",
+     "menu.moveCategoryUp", "menu.moveCategoryDown", "menu.deleteCategory",
+     "cat.placeholder", "err.setCategory", "err.renameCategory",
+     "err.deleteCategory", "err.moveCategory"].every((k) =>
+      Strings.STRINGS[k] && Strings.t(k, "zh") !== k && Strings.t(k, "en") !== k &&
+      Strings.t(k, "zh") !== Strings.t(k, "en")),
+    "every category string exists in both languages, and en is not a copy of zh",
   );
 }
 

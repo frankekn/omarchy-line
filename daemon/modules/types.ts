@@ -29,6 +29,8 @@ interface PluginChat {
   pinned?: true;
   /** Stamped by chatsStamped() alone, and only when it is true. */
   muted?: true;
+  /** Stamped by categoryStamped() alone, and only on chats in a category. */
+  category?: string;
 }
 
 /** What a post notification is about: an album update or a note post. */

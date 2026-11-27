@@ -280,14 +280,14 @@ impl App {
     fn sort_sections(&mut self) {
         let selected = self.chats.get(self.selected).map(|c| c.mid.clone());
         let cats = &self.cats;
-        self.chats.sort_by_key(|c| cats.section(&c.mid, c.pinned).1); // 穩定排序
+        self.chats.sort_by_key(|c| cats.section(c).1); // 穩定排序
         if let Some(i) = selected.and_then(|mid| self.chats.iter().position(|c| c.mid == mid)) {
             self.selected = i;
         }
     }
 
     pub(crate) fn section_of(&self, i: usize) -> String {
-        self.chats.get(i).map_or_else(String::new, |c| self.cats.section(&c.mid, c.pinned).0)
+        self.chats.get(i).map_or_else(String::new, |c| self.cats.section(c).0)
     }
 
     /// 收合的分區裡的聊天室不在清單上，游標也跳過它們。
@@ -393,41 +393,55 @@ impl App {
         let q = p.query.trim();
         let mut out: Vec<CatChoice> = self
             .cats
-            .names()
-            .into_iter()
+            .names
+            .iter()
             .filter(|n| n.to_lowercase().contains(&q.to_lowercase()))
-            .map(|n| CatChoice::Existing(n.to_string()))
+            .map(|n| CatChoice::Existing(n.clone()))
             .collect();
-        let exists = self.cats.names().contains(&q);
-        if !q.is_empty() && !exists && !categories::reserved(q) {
+        if !q.is_empty() && !self.cats.names.iter().any(|n| n == q) && !categories::reserved(q) {
             out.insert(0, CatChoice::New(q.to_string()));
         }
-        if self.cats.of(&p.mid).is_some() {
+        if self.category_of(&p.mid).is_some() {
             out.push(CatChoice::Clear);
         }
         out
     }
 
+    /// 這個聊天室現在的分類（清單上的那一列）。
+    pub(crate) fn category_of(&self, mid: &str) -> Option<&str> {
+        self.all_chats.iter().chain(self.chats.iter()).find(|c| c.mid == mid)?.category.as_deref()
+    }
+
+    /// 放進分類（或不分類）：清單先照新的排，daemon 的 setCategory 寫完 state.json 會再對一次；
+    /// 沒成功就重讀 state.json 排回來（同 toggle_pin）。
     pub(crate) fn apply_cat(&mut self, choice: CatChoice) {
         let Some(p) = self.cat_prompt.take() else { return };
-        let cat = match &choice {
-            CatChoice::Existing(n) | CatChoice::New(n) => Some(n.clone()),
+        let cat = match choice {
+            CatChoice::Existing(n) | CatChoice::New(n) => Some(n),
             CatChoice::Clear => None,
         };
-        if let Err(e) = self.cats.set(&p.mid, cat.as_deref()) {
-            self.status = format!("分類存不了：{e}");
-            return;
+        if let Some(c) = cat.as_ref().filter(|c| !self.cats.names.contains(c)) {
+            self.cats.names.push(c.clone()); // daemon 建在最後面
+        }
+        for c in self.chats.iter_mut().chain(self.all_chats.iter_mut()).filter(|c| c.mid == p.mid) {
+            c.category = cat.clone();
         }
         // 放進一個收合的分區：打開它，不然剛分好的聊天室（還可能是游標所在的）就不見了。
         let pinned = self.is_pinned(&p.mid);
-        let section = self.cats.section(&p.mid, pinned).0;
-        let _ = self.cats.expand(&section);
+        if let Some(section) = self.chats.iter().find(|c| c.mid == p.mid).map(|c| self.cats.section(c).0) {
+            let _ = self.cats.expand(&section);
+        }
         self.sort_sections();
-        self.status = match cat {
+        let done = match &cat {
             Some(c) if pinned => format!("{} 放進「{c}」（已釘選，仍顯示在釘選區）", p.name),
             Some(c) => format!("{} 放進「{c}」", p.name),
             None => format!("{} 不分類", p.name),
         };
+        self.status = done.clone();
+        self.spawn(move || match client::set_category(&p.mid, cat.as_deref()) {
+            Ok(_) => Update::Status(done),
+            Err(e) => Update::CatFailed(format!("分類失敗：{e}")),
+        });
     }
 
     /// 開著聊天室，但右邊正在預覽清單上選中的另一個。輸入框這時不收字：
@@ -1364,6 +1378,7 @@ impl App {
                 // 比推送來的聊天室列舊的檔案不能蓋過去（docs/protocol.md 的 Push frames）。
                 let first = self.chats_rev.is_none();
                 if self.newer_chats(&snap.boot, snap.revision) {
+                    self.cats.names = snap.categories;
                     self.set_chats(snap.chats);
                     if first {
                         self.status.clear();
@@ -1396,7 +1411,13 @@ impl App {
                 Ok(stage) => discard_stage(stage),
                 Err(e) => self.status = e,
             },
-            Update::PinFailed(e) => {
+            Update::Migrated(result) => match result {
+                Ok((0, 0)) => {}
+                Ok((_, skipped)) if skipped > 0 => self.status = format!("分類已搬進 daemon，略過 {skipped} 筆"),
+                Ok((n, _)) => self.status = format!("已把 {n} 筆舊的分類搬到 daemon，現在跟面板、網頁共用"),
+                Err(e) => self.status = e,
+            },
+            Update::PinFailed(e) | Update::CatFailed(e) => {
                 self.status = e;
                 self.load_chats();
             }

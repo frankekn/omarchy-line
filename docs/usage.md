@@ -204,6 +204,27 @@ your phone does not hide the chat. The daemon records hidden chats in
 `~/.local/state/enil/hidden.json`. Hiding is not "leave chat": you stay in
 the group on every device.
 
+## Sort chats into categories
+
+Right-click a chat and open **Category**. Pick an existing category, choose
+**New category…** and type a name, or choose **No category** to take the chat
+out. The list then shows one section per category, in order, each with a
+header, and the chats without a category follow under an **Uncategorized**
+header. With no categories in use, the list looks as it always did. Search
+works as before, across all sections.
+
+Right-click a section header to **Rename**, **Move up**, **Move down**, or
+**Delete category**. Deleting a category does not delete its chats. They
+return to the uncategorized part of the list. The panel shows only categories
+that have at least one chat, so a category you emptied disappears from the
+list until you put a chat in it again. There are at most 10 categories, and a
+name has at most 20 characters. If the daemon refuses a change, the reason
+shows as a notice in the panel.
+
+Categories are a preference on this computer only, kept by the daemon in
+`categories.json`. The web page, the terminal client and the panel share
+them. LINE does not know about them.
+
 ## Settings
 
 The panel saves each setting in Omarchy's `shell.json`, so settings survive a

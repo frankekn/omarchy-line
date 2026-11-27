@@ -53,6 +53,8 @@ struct StateSnap {
     me: Option<String>,
     /// 全部的聊天室，含隱藏的（搜尋用）。
     chats: Vec<Chat>,
+    /// 分類名稱（daemon 的順序）。
+    categories: Vec<String>,
     /// LINE 限制了帳號、daemon 停掉自動連線時的代碼（`link.reason == "restricted"`）。
     restricted: Option<String>,
 }
@@ -132,6 +134,10 @@ enum Update {
     ClipboardStaged { chat: String, result: Result<String, String> },
     /// 釘選／取消釘選沒成功：清單先照新的排了，重讀 state.json 排回來。
     PinFailed(String),
+    /// 分類沒存成：同 PinFailed，清單先照新的排了，重讀 state.json 排回來。
+    CatFailed(String),
+    /// 舊的 enil-tui/categories 搬進 daemon 的結果（搬了幾筆，略過幾筆）。
+    Migrated(Result<(usize, usize), String>),
     Error(String),
     /// 只是要在狀態列顯示一句話（不是錯誤）。
     Status(String),
@@ -222,6 +228,7 @@ fn load_state() -> Result<StateSnap, String> {
         revision: state.get("chatsRevision").and_then(Value::as_i64).unwrap_or(0),
         me: logged_in_mid(&state),
         chats: model::parse_chats(state.get("chats").unwrap_or(&Value::Null)),
+        categories: model::parse_categories(state.get("categories").unwrap_or(&Value::Null)),
         restricted: (state.pointer("/link/reason").and_then(Value::as_str) == Some("restricted"))
             .then(|| state.pointer("/link/code").and_then(Value::as_str).unwrap_or("?").to_string()),
     })
@@ -624,6 +631,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         avatars: HashMap::new(),
     };
     app.watch_state();
+    app.spawn(|| {
+        Update::Migrated(categories::migrate(
+            &store::dir(),
+            || client::categories().map(|v| v.get("categories").and_then(Value::as_array).map_or(0, Vec::len)),
+            |chat, category| client::set_category_call(chat, Some(category)).map(drop),
+        ))
+    });
 
     // 推送：一條常駐連線收新訊息與聊天室列。daemon 重啟會斷線，隔幾秒再連。
     // 事件依 seq 去重；boot 變了就是 daemon 重啟過，seq 從頭算，也要整個重讀。

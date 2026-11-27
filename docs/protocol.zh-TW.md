@@ -28,6 +28,7 @@
 | `hidden.json` | 被隱藏的聊天室 mid，`{"mids":[…]}`（原子寫入，daemon 專用，上限 1000） |
 | `pinned.json` | 釘選的聊天室 mid，格式和規則同 `hidden.json` |
 | `muted.json` | 靜音的聊天室 mid，格式和規則同 `hidden.json` |
+| `categories.json` | 聊天室分類，`{"v":1,"categories":[{"name":"…","chats":["<mid>",…]}]}`，照顯示順序（原子寫入，`chmod 600`，daemon 專用；最多 10 個分類、每個 100 間，一間聊天室最多在一個分類裡） |
 | `panel-stickers.json` | 最近用過的貼圖，照帳號分（**外掛**寫的，原子寫入；daemon 不讀） |
 | `qr-<ts>.png` | 登入 QR；每次產生都換檔名（同名檔 QML `Image` 不會重載） |
 
@@ -57,8 +58,12 @@
       // 選用，只有被隱藏的那幾間才有
       "hidden": true,
       // 選用，只有釘選／靜音的那幾間才有
-      "pinned": true, "muted": true }
+      "pinned": true, "muted": true,
+      // 選用，只有放進分類的那幾間才有
+      "category": "工作" }
   ],
+  // 選用；分類名稱，照顯示順序，沒有分類時整個欄位不存在
+  "categories": ["工作", "家人"],
   "chatsRevision": 12,                 // chats／chatList 有變才遞增；心跳不動
   // 選用；false 代表伺服器還有下一頁
   "chatList": { "complete": true, "loaded": 80 },
@@ -145,6 +150,13 @@ durable 草稿；可重試的暫態失敗（`network`／未分類，或還沒建
 出現，在寫 state 和推送單一列時蓋上。它們放在列上，而不是在最上層放一份 id 清單，
 因為網頁的 `state-delta` 每次都會重送所有最上層欄位，但只帶有變動的列。靜音的聊天室
 不發桌面通知，列本身和 `unread` 都不變。
+
+`category` 規則也一樣，來源是 `categories.json`：只有放進分類的聊天室才有，在寫 state
+和推送單一列時蓋上。最上層的 `categories` 照顯示順序列出所有分類名稱，空的分類也算；
+它很小（最多 10 個名稱），所以跟著每個 `state-delta` 一起送。分類是 daemon 的偏好設定，
+不是 LINE 本身的「聊天室分類」：協定裡沒有那個功能的呼叫，所以不會跟手機或 LINE
+電腦版同步。名稱去掉頭尾空白後 1–20 個字；`全部`、`好友`、`群組`、`社群`、`AI`、
+`官方帳號`、`一對一`、`釘選`、`★ 釘選` 保留給 client 的自動分區。
 
 ## `wanted`：從通知點進來的聊天室
 
@@ -260,6 +272,11 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?}`）：
 | `unpin` | `chat` | 無 |
 | `mute` | `chat` | 無（不發桌面通知，記在 `muted.json`） |
 | `unmute` | `chat` | 無 |
+| `categories` | 無 | `{ "categories": [{ "name": "…", "chats": ["<mid>", …] }] }`，照顯示順序 |
+| `setCategory` | `chat`, `category?` | 無（把聊天室移進 `category`，沒有就新建；沒給或空白的 `category` 代表移出分類） |
+| `renameCategory` | `name`, `to` | 無 |
+| `deleteCategory` | `name` | 無（裡面的聊天室變成未分類） |
+| `moveCategory` | `name`, `index`（整數，超出範圍會夾回清單內） | 無 |
 | `ping` | 無 | 無（只查本機事件迴圈是否回應，不向 LINE 發請求） |
 | `login` | 無 | 無 |
 | `logout` | 無 | 無 |
@@ -360,6 +377,11 @@ URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 `pin`、`unpin`、`mute`、`unmute` 的規則和 `hide`／`unhide` 相同：未登入也能用、
 冪等、`chat` 是空的回同一個錯誤，不是聊天室 id 的則回
 `{ok:false, error:"不支援的聊天室"}`。
+
+分類指令的規則也一樣：未登入也能用，重複同一個變更回 `{ok:true}` 但不寫檔（刪除不存在的
+分類也算重複）。`setCategory` 的 `chat` 是空的或不是聊天室 id，回上面同樣的錯誤。拒絕時
+的錯誤訊息會用中文說明違反哪條規則（保留或過長的名稱、`最多 10 個分類`、分類已滿、名稱
+已被使用、`沒有這個分類`），直接顯示即可。`deleteChat` 也會把聊天室移出它的分類。
 
 `history` 可以直接回傳非空的本機快取頁，即使筆數少於 `count`；短頁不能證明沒有更舊訊息。
 首頁的快取會由 daemon 在背景重新驗證。

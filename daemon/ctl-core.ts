@@ -187,6 +187,29 @@ export function assertCanSend(
   }
 }
 
+/**
+ * Narrow a `categories` socket reply to `ENIL_ALLOW_CHATS`: category names
+ * stay (they are not chats), member chat ids outside the allowlist are dropped.
+ */
+export function filterCategoriesReply(
+  policy: ControlPolicy,
+  res: Record<string, unknown>,
+): Record<string, unknown> {
+  const allow = policy.allowChats;
+  const data = res.data as { categories?: unknown } | undefined;
+  if (!allow || !res.ok || !data || !Array.isArray(data.categories)) {
+    return res;
+  }
+  const categories = (data.categories as { name?: unknown; chats?: unknown }[])
+    .map((c) => ({
+      ...c,
+      chats: Array.isArray(c.chats)
+        ? c.chats.filter((m) => typeof m === "string" && allow.includes(m))
+        : [],
+    }));
+  return { ...res, data: { ...data, categories } };
+}
+
 export function assertCanUseRaw(policy: ControlPolicy): void {
   assertCanSend(policy, "raw");
   if (policy.lockedProfile) {

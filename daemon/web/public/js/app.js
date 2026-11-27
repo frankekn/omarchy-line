@@ -27,6 +27,7 @@ import { createMessageActionsView } from "./view-message-actions.js";
 import { createSearchView } from "./view-search.js";
 import { createProfilesView } from "./view-profiles.js";
 import { createAlbumsView } from "./view-albums.js";
+import { createCategoriesView } from "./view-categories.js";
 import { currentProfile, profileApiBase } from "./dom.js";
 
 const language = navigator.language || "";
@@ -92,6 +93,7 @@ provide("view-message-actions", createMessageActionsView(ctx));
 provide("view-search", createSearchView(ctx));
 provide("view-profiles", createProfilesView(ctx));
 provide("view-albums", createAlbumsView(ctx));
+provide("view-categories", createCategoriesView(ctx));
 provide("controller-state", createStateController(ctx));
 provide("controller-chat", createChatController(ctx));
 provide("controller-send", createSendController(ctx));

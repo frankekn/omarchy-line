@@ -31,7 +31,7 @@ fi
 # and the exit code -- the warning in the transcript is the only place the
 # regression shows. No coreutils here either, same as the dirname note above.
 status=0
-for t in tst_logout_key.qml tst_link_notice.qml tst_toolbar_fit.qml; do
+for t in tst_logout_key.qml tst_link_notice.qml tst_toolbar_fit.qml tst_category_sections.qml; do
   out=$(QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$runner" -input "$t" 2>&1)
   rc=$?
   printf '%s\n' "$out"

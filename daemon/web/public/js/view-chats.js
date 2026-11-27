@@ -1,7 +1,7 @@
 // Chat list and navigation DOM. Uses protocol sorting and forwards user actions
 // to the controller.
 import { $, el, formatTime, icon, setAvatar } from "./dom.js";
-import { visibleChats } from "./protocol.js";
+import { categoryNames, flattenGroups, groupChats } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 // The pin and mute marks come from the icon sprite in index.html.
 const MARK_SYMBOLS = { pinned: "pin", muted: "mute" };
@@ -96,6 +96,25 @@ export function createChatsView(ctx) {
       marks,
     };
   }
+  // A section header: the category's name and its menu. Chats outside every
+  // category get the plain header, without a menu.
+  function sectionRecord(name) {
+    const node = el("div", "chat-section");
+    node.append(el("h2", "chat-section-name", name || t("uncategorized")));
+    if (name) {
+      const menu = el("button", "icon-button chat-section-menu");
+      const label = t("categoryOptions").replace("{name}", name);
+      menu.type = "button";
+      menu.title = label;
+      menu.setAttribute("aria-label", label);
+      menu.setAttribute("aria-haspopup", "menu");
+      menu.setAttribute("aria-expanded", "false");
+      menu.append(icon("more"));
+      menu.addEventListener("click", () => ctx.openCategoryMenu(menu, name));
+      node.append(menu);
+    }
+    return { node };
+  }
   // Pinned and muted marks: an icon each, with the words for screen readers.
   function updateMarks(record, pinned, muted) {
     const nodes = [];
@@ -181,17 +200,41 @@ export function createChatsView(ctx) {
     }
     const list = $("chat-list"),
       query = $("search").value,
-      rows = visibleChats(model.chats, query, unreadOnly, model.active);
+      groups = groupChats(
+        model.chats,
+        query,
+        unreadOnly,
+        model.active,
+        categoryNames(model.state),
+      ),
+      rows = flattenGroups(groups);
     if (!rows.some((chat) => String(chat.mid) === model.selectedChat)) {
       model.selectedChat = String(rows[0]?.mid || "");
     }
-    const counts = new Map();
-    const desired = rows.map((chat) => {
-      const mid = String(chat.mid), count = counts.get(mid) || 0;
-      counts.set(mid, count + 1);
-      return { key: `chat:${mid}:${count}`, chat };
-    });
-    if (!desired.length) {
+    const counts = new Map(), desired = [];
+    const addRows = (chats) => {
+      for (const chat of chats) {
+        const mid = String(chat.mid), count = counts.get(mid) || 0;
+        counts.set(mid, count + 1);
+        desired.push({ key: `chat:${mid}:${count}`, chat });
+      }
+    };
+    // A search or the unread filter drops empty sections. Otherwise they
+    // stay, so their menu can still rename, move or delete them.
+    const filtering = unreadOnly || query.trim() !== "";
+    let sections = 0;
+    addRows(groups.pinned);
+    for (const section of groups.sections) {
+      if (filtering && !section.chats.length) continue;
+      sections++;
+      desired.push({ key: `section:${section.name}`, section: section.name });
+      addRows(section.chats);
+    }
+    if (sections && groups.rest.length) {
+      desired.push({ key: "control:uncategorized", section: "" });
+    }
+    addRows(groups.rest);
+    if (!rows.length) {
       desired.push({
         key: unreadOnly && !query.trim()
           ? "control:empty-unread"
@@ -209,16 +252,20 @@ export function createChatsView(ctx) {
       records.delete(key);
     }
     const today = new Date().toDateString(), times = new Map();
-    for (const { key, chat } of desired) {
+    for (const { key, chat, section } of desired) {
       let record = records.get(key);
       if (!record) {
-        record = chat ? chatRecord(chat) : {
-          node: el(
-            "div",
-            "empty-list",
-            t(key === "control:empty-unread" ? "noUnreadChats" : "noChats"),
-          ),
-        };
+        record = chat
+          ? chatRecord(chat)
+          : section !== undefined
+          ? sectionRecord(section)
+          : {
+            node: el(
+              "div",
+              "empty-list",
+              t(key === "control:empty-unread" ? "noUnreadChats" : "noChats"),
+            ),
+          };
         records.set(key, record);
       }
       if (chat) updateChat(record, chat, today, times);
@@ -371,6 +418,10 @@ export function createChatsView(ctx) {
       }
     });
   }
+  $("category-chat").addEventListener("click", () => {
+    closeChatOptions();
+    if (model.active) ctx.openCategoryPicker(model.active);
+  });
   $("mark-read-chat").addEventListener("click", () => {
     closeChatOptions();
     ctx.markCurrentRead(true);

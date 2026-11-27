@@ -82,6 +82,15 @@ var STRINGS = {
   "menu.hide":         { zh: "隱藏聊天", en: "Hide chat" },
   "menu.unhide":       { zh: "取消隱藏", en: "Unhide" },
   "menu.deleteChat":   { zh: "刪除聊天室（僅本機）", en: "Delete chat (local)" },
+  "menu.category":     { zh: "分類", en: "Category" },
+  "menu.newCategory":  { zh: "新增分類…", en: "New category…" },
+  "menu.noCategory":   { zh: "不分類", en: "No category" },
+  "menu.renameCategory": { zh: "重新命名", en: "Rename" },
+  "menu.moveCategoryUp": { zh: "上移", en: "Move up" },
+  "menu.moveCategoryDown": { zh: "下移", en: "Move down" },
+  "menu.deleteCategory": { zh: "刪除分類", en: "Delete category" },
+  "cat.placeholder":   { zh: "分類名稱，Enter 確定", en: "Category name, Enter to confirm" },
+  "cat.uncategorized": { zh: "未分類", en: "Uncategorized" },
   "copy.noWlcopy":     { zh: "複製失敗：系統裡找不到 wl-copy",
                          en: "Copy failed: wl-copy not found" },
   "link.bad":          { zh: "這個連結打不開", en: "Can't open this link" },
@@ -189,6 +198,10 @@ var STRINGS = {
   "err.unhide":          { zh: "取消隱藏失敗", en: "Unhide failed" },
   "err.deleteMessage":   { zh: "刪除訊息失敗", en: "Delete message failed" },
   "err.deleteChat":      { zh: "刪除聊天室失敗", en: "Delete chat failed" },
+  "err.setCategory":     { zh: "設定分類失敗", en: "Set category failed" },
+  "err.renameCategory":  { zh: "重新命名分類失敗", en: "Rename category failed" },
+  "err.deleteCategory":  { zh: "刪除分類失敗", en: "Delete category failed" },
+  "err.moveCategory":    { zh: "移動分類失敗", en: "Move category failed" },
   "err.generic":         { zh: "失敗", en: "Failed" },
 
   // EventLog.js
@@ -282,6 +295,9 @@ var WIRE_EN = {
   "影片太大（超過 1 GB）": "Video too large (over 1 GB)",
   "檔案太大（超過 1 GB）": "File too large (over 1 GB)",
   "媒體請求過多，請稍後再試": "Too many media requests — try again shortly",
+  "沒有這個分類": "No such category",
+  "分類名稱不能是空的": "The category name can't be empty",
+  "分類名稱不能有控制字元": "The category name can't contain control characters",
 };
 
 // 帶可變尾巴的線上字串：前綴命中就翻前綴，尾巴再遞迴過一次 err()。
@@ -291,6 +307,16 @@ var WIRE_PREFIX = [
   ["剪貼簿的圖片格式不支援: ", "Unsupported clipboard image type: "],
   ["找不到檔案: ", "File not found: "],
   ["不是一般檔案: ", "Not a regular file: "],
+];
+
+// 帶變數在中間的線上字串（名字夾在句子裡，前綴表接不住）：整句比對，數字與名字
+// 原樣帶進英文句子。整句錨定（^…$），使用者訊息裡剛好有半句不會被改。
+var WIRE_PATTERN = [
+  [/^分類名稱最多 (\d+) 個字$/, "A category name can have at most $1 characters"],
+  [/^最多 (\d+) 個分類$/, "At most $1 categories"],
+  [/^「(.+)」是保留的分區名稱$/, "“$1” is a reserved section name"],
+  [/^「(.+)」已經有 (\d+) 間聊天室$/, "“$1” already has $2 chats"],
+  [/^已經有「(.+)」這個分類$/, "There is already a category named “$1”"],
 ];
 
 // 可以出現在字串中段的安全 token（多字、不會撞到一般中文名詞）——
@@ -347,7 +373,7 @@ function fmt(key, lang) {
 }
 
 // daemon 回來的中文錯誤 / 佔位字 → 依顯示語言換英文；zh 介面原樣回傳。
-// 精確比對 → 前綴（尾巴遞迴再過一次）→ 中段 token 掃過。
+// 精確比對 → 前綴（尾巴遞迴再過一次）→ 整句樣式（名字夾在中間）→ 中段 token 掃過。
 function err(text, lang) {
   if (lang !== "en") return text;
   var s = String(text == null ? "" : text);
@@ -358,6 +384,8 @@ function err(text, lang) {
     var p = WIRE_PREFIX[i];
     if (s.indexOf(p[0]) === 0) return p[1] + err(s.slice(p[0].length), lang);
   }
+  for (var r = 0; r < WIRE_PATTERN.length; r++)
+    if (WIRE_PATTERN[r][0].test(s)) return s.replace(WIRE_PATTERN[r][0], WIRE_PATTERN[r][1]);
   for (var j = 0; j < WIRE_TOKENS.length; j++)
     s = s.split(WIRE_TOKENS[j][0]).join(WIRE_TOKENS[j][1]);
   return s;

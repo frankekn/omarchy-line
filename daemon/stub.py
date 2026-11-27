@@ -26,6 +26,7 @@ import struct
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 import uuid
 import zlib
@@ -287,6 +288,115 @@ hidden = set()
 # same way as `hidden` here.
 pinned = set()
 muted = set()
+# Chat categories: categories.json in the daemon, kept in memory here like
+# pinned (the stub persists neither). Ordered [{"name", "chats": [mid, ...]}];
+# the order is the display order, a chat is in at most one.
+categories = []
+CATEGORY_MAX = 10
+CATEGORY_CHATS_MAX = 100
+CATEGORY_NAME_MAX = 20
+# categories.ts RESERVED_CATEGORY_NAMES: the clients' automatic section names.
+RESERVED_CATEGORY_NAMES = (
+    "全部", "好友", "群組", "社群", "AI", "官方帳號", "一對一", "釘選", "★ 釘選")
+
+
+def category_name(raw):
+    """The trimmed name, or (None, error) for what cannot be one."""
+    name = raw.strip() if isinstance(raw, str) else ""
+    if not name:
+        return None, "分類名稱不能是空的"
+    if any(unicodedata.category(ch) == "Cc" for ch in name):
+        return None, "分類名稱不能有控制字元"
+    if len(name) > CATEGORY_NAME_MAX:
+        return None, "分類名稱最多 %d 個字" % CATEGORY_NAME_MAX
+    if name in RESERVED_CATEGORY_NAMES:
+        return None, "「%s」是保留的分區名稱" % name
+    return name, None
+
+
+def find_category(name):
+    return next((c for c in categories if c["name"] == name), None)
+
+
+def category_of(mid):
+    return next((c["name"] for c in categories if mid in c["chats"]), None)
+
+
+def forget_category_chat(mid):
+    """Drops a chat from its category; True when it was in one."""
+    for c in categories:
+        if mid in c["chats"]:
+            c["chats"].remove(mid)
+            return True
+    return False
+
+
+def apply_category_command(cmd, req):
+    """categories.ts handleCategoryCommand's store half, under the lock.
+
+    Returns (changed, error)."""
+    def text(key):
+        v = req.get(key)
+        return "" if v is None else str(v)
+
+    if cmd == "setCategory":
+        mid = text("chat")
+        raw = req.get("category")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return forget_category_chat(mid), None
+        name, err = category_name(raw if isinstance(raw, str) else str(raw))
+        if err:
+            return False, err
+        if category_of(mid) == name:
+            return False, None
+        target = find_category(name)
+        if target is None:
+            if len(categories) >= CATEGORY_MAX:
+                return False, "最多 %d 個分類" % CATEGORY_MAX
+        elif len(target["chats"]) >= CATEGORY_CHATS_MAX:
+            return False, "「%s」已經有 %d 間聊天室" % (name, CATEGORY_CHATS_MAX)
+        forget_category_chat(mid)
+        if target is None:
+            target = {"name": name, "chats": []}
+            categories.append(target)
+        target["chats"].append(mid)
+        return True, None
+    if cmd == "renameCategory":
+        target = find_category(text("name"))
+        if target is None:
+            return False, "沒有這個分類"
+        to, err = category_name(text("to"))
+        if err:
+            return False, err
+        if to == target["name"]:
+            return False, None
+        if find_category(to):
+            return False, "已經有「%s」這個分類" % to
+        target["name"] = to
+        return True, None
+    if cmd == "deleteCategory":
+        target = find_category(text("name"))
+        if target is None:
+            return False, None
+        categories.remove(target)
+        return True, None
+    # moveCategory
+    index = req.get("index")
+    if isinstance(index, float) and index.is_integer():
+        index = int(index)
+    if not isinstance(index, int) or isinstance(index, bool):
+        return False, "index 必須是整數"
+    src = next((i for i, c in enumerate(categories)
+                if c["name"] == text("name")), -1)
+    if src < 0:
+        return False, "沒有這個分類"
+    dst = max(0, min(len(categories) - 1, index))
+    if dst == src:
+        return False, None
+    categories.insert(dst, categories.pop(src))
+    return True, None
+
+
 deleted_chats = {}
 deleted_msg_seqs = {}
 login_timer = None
@@ -476,6 +586,16 @@ def write_state():
                     c[key] = True
                 else:
                     c.pop(key, None)
+            cat = category_of(c["mid"])
+            if cat:
+                c["category"] = cat
+            else:
+                c.pop("category", None)
+        # Top-level names in display order, absent when there are none.
+        if categories:
+            state["categories"] = [c["name"] for c in categories]
+        else:
+            state.pop("categories", None)
         # The daemon's refresh health (README 契約). The stub has no network
         # to fail, so an ordinary write stands for a getMessageBoxes round
         # that just succeeded: fresh `at`, zero streak. `fail-refresh` arms
@@ -1664,6 +1784,31 @@ def handle(req):
             write_state()
         return {"ok": True}
 
+    # Categories: the daemon's categories module, answered like pin/unpin.
+    if cmd == "categories":
+        with lock:
+            listed = [{"name": c["name"], "chats": list(c["chats"])}
+                      for c in categories]
+        return {"ok": True, "data": {"categories": listed}}
+    if cmd in ("setCategory", "renameCategory", "deleteCategory",
+               "moveCategory"):
+        if cmd == "setCategory":
+            mid = req.get("chat")
+            mid = "" if mid is None else str(mid)
+            if not mid:
+                return {"ok": False, "error": "沒有指定是哪一間聊天室"}
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+                return {"ok": False, "error": "不支援的聊天室"}
+        with lock:
+            changed, error = apply_category_command(cmd, req)
+            if changed:
+                state["chatsRevision"] = int(state.get("chatsRevision") or 0) + 1
+        if error:
+            return {"ok": False, "error": error}
+        if changed:
+            write_state()
+        return {"ok": True}
+
     if cmd == "discardClipboardImage":
         stage = req.get("stage")
         if isinstance(stage, str) and re.fullmatch(
@@ -1905,6 +2050,7 @@ def handle(req):
             hidden.discard(mid)
             pinned.discard(mid)
             muted.discard(mid)
+            forget_category_chat(mid)
             state["chatsRevision"] = int(state.get("chatsRevision") or 0) + 1
         push_event("deleteChat", mid)
         write_state()

@@ -8,7 +8,7 @@ import {
   policyFromEnv,
   resolveProfile,
 } from "./ctl-core.ts";
-import { createMcpHandler, mcpTools } from "./enil-mcp.ts";
+import { createMcpHandler, type McpHandler, mcpTools } from "./enil-mcp.ts";
 
 function fakeEnv(entries: Record<string, string>) {
   return { get: (k: string) => entries[k] };
@@ -161,6 +161,7 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
         "list_albums",
         "list_album_photos",
         "download_album_photo",
+        "list_categories",
       ],
     );
 
@@ -363,6 +364,7 @@ Deno.test("MCP handler enforces draftOnly, allowChats, and rateLimitPerMin guard
         "list_albums",
         "list_album_photos",
         "download_album_photo",
+        "list_categories",
         "suggest_draft",
       ],
     );
@@ -706,6 +708,129 @@ Deno.test("assertCanUseRaw refuses when any restrictive policy is set and MCP in
       params: { name: "send_message", arguments: { chat: "u1", text: "hi2" } },
     });
     assertEquals((r2?.result as { isError?: boolean }).isError, true);
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("categories: list_categories filters to allowChats and set_chat_category follows delete_chat guards", async () => {
+  const base = await Deno.makeTempDir();
+  try {
+    const calls: Record<string, unknown>[] = [];
+    const mk = (
+      over: {
+        readOnly?: boolean;
+        draftOnly?: boolean;
+        allow?: string[] | null;
+      },
+    ) =>
+      createMcpHandler({
+        baseDir: base,
+        policy: {
+          lockedProfile: "stella",
+          readOnly: over.readOnly ?? false,
+          draftOnly: over.draftOnly ?? false,
+          allowChats: over.allow === undefined ? ["u1"] : over.allow,
+          rateLimitPerMin: 0,
+        },
+        sendCommand: (_sock, payload) => {
+          calls.push(payload);
+          return Promise.resolve(
+            payload.cmd === "categories"
+              ? {
+                ok: true,
+                data: {
+                  categories: [
+                    { name: "工作", chats: ["u1", "u2"] },
+                    { name: "家人", chats: ["u2"] },
+                  ],
+                },
+              }
+              : { ok: true },
+          );
+        },
+      });
+    const call = (
+      h: McpHandler,
+      name: string,
+      args: Record<string, unknown>,
+    ) =>
+      h({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }) as Promise<
+        { result: { isError?: boolean; content: { text: string }[] } }
+      >;
+
+    // Allowlist set: chat ids filtered, category names kept, order preserved.
+    const filtered = await call(mk({}), "list_categories", {});
+    assertEquals(filtered.result.isError, undefined);
+    assertEquals(JSON.parse(filtered.result.content[0].text).data, {
+      categories: [
+        { name: "工作", chats: ["u1"] },
+        { name: "家人", chats: [] },
+      ],
+    });
+    // No allowlist: reply passes through untouched.
+    const open = await call(mk({ allow: null }), "list_categories", {});
+    assertEquals(
+      JSON.parse(open.result.content[0].text).data.categories[0].chats,
+      ["u1", "u2"],
+    );
+    // Read-only mode still lists.
+    assertEquals(
+      (await call(mk({ readOnly: true }), "list_categories", {})).result
+        .isError,
+      undefined,
+    );
+
+    // Allowed write forwards exact payloads; blank/omitted category clears.
+    calls.length = 0;
+    const writer = mk({});
+    await call(writer, "set_chat_category", { chat: "u1", category: "工作" });
+    await call(writer, "set_chat_category", { chat: "u1" });
+    await call(writer, "set_chat_category", { chat: "u1", category: "  " });
+    assertEquals(calls, [
+      { cmd: "setCategory", chat: "u1", category: "工作" },
+      { cmd: "setCategory", chat: "u1" },
+      { cmd: "setCategory", chat: "u1" },
+    ]);
+
+    // Refused: chat outside allowlist, ENIL_READONLY, ENIL_AGENT_DRAFT_ONLY.
+    calls.length = 0;
+    for (
+      const [h, chat] of [
+        [mk({}), "u2"],
+        [mk({ readOnly: true }), "u1"],
+        [mk({ draftOnly: true }), "u1"],
+      ] as const
+    ) {
+      const res = await call(h, "set_chat_category", { chat, category: "x" });
+      assertEquals(res.result.isError, true);
+    }
+    assertEquals(calls, []);
+
+    // Tool visibility mirrors delete_chat.
+    const names = (o: { readOnly?: boolean; draftOnly?: boolean }) =>
+      mcpTools({
+        lockedProfile: "stella",
+        readOnly: o.readOnly ?? false,
+        draftOnly: o.draftOnly ?? false,
+        allowChats: null,
+        rateLimitPerMin: 0,
+      }).map((t) => t.name);
+    assertEquals(names({}).includes("set_chat_category"), true);
+    assertEquals(
+      names({ draftOnly: true }).includes("set_chat_category"),
+      false,
+    );
+    assertEquals(
+      names({ readOnly: true }).includes("set_chat_category"),
+      false,
+    );
+    assertEquals(names({ readOnly: true }).includes("list_categories"), true);
   } finally {
     await Deno.remove(base, { recursive: true });
   }

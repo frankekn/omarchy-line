@@ -19,6 +19,8 @@ pub struct Chat {
     pub muted: bool,
     /// 釘選的聊天室（daemon 的 pinned.json）：排在清單最上面，未讀一直顯示在狀態列。
     pub pinned: bool,
+    /// 分類（daemon 的 categories.json）：沒分類就是 None。名稱的順序在 state.json 的 `categories`。
+    pub category: Option<String>,
 }
 
 /// 訊息的圖要去哪裡拿。history 不帶縮圖，畫面要用時才在背景跟 daemon 要。
@@ -177,6 +179,11 @@ fn flag(v: &Value, k: &str) -> bool {
     v.get(k).and_then(Value::as_bool) == Some(true)
 }
 
+/// state.json 頂層的 `categories`：分類名稱，依 daemon 的顯示順序（沒有分類時整個欄位不存在）。
+pub fn parse_categories(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+}
+
 pub fn parse_chats(v: &Value) -> Vec<Chat> {
     v.as_array()
         .map(|arr| {
@@ -195,6 +202,7 @@ pub fn parse_chats(v: &Value) -> Vec<Chat> {
                     hidden: flag(c, "hidden"),
                     muted: flag(c, "muted"),
                     pinned: flag(c, "pinned"),
+                    category: Some(s(c, "category")).filter(|c| !c.is_empty()),
                 })
                 .collect()
         })
