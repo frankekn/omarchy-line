@@ -2819,18 +2819,6 @@ button.mention:hover {
   color: var(--danger);
 }
 
-/* Secondary actions wait for a mouse. Touch never hides them, and keyboard
-   focus inside the group shows it. */
-@media (hover:hover) and (pointer:fine) {
-  /* No fade: a half-faded label fails contrast checks while it changes. */
-  .nav-actions {
-    opacity: 0;
-  }
-  .sidebar:hover .nav-actions,
-  .nav-actions:focus-within {
-    opacity: 1;
-  }
-}
 .message-menu-item:focus-visible,
 .category-menu-item:focus-visible {
   outline-offset: -2px;

@@ -88,8 +88,8 @@ the top of `app.css`. Check every change in a real browser.
 - Secondary actions stay hidden until hover, focus or interaction. Hide them
   with opacity, not `display: none`, and show them on `:hover` and
   `:focus-within`, so keyboard users can reach them.
-  - The list shortcuts under the search box hide only inside
-    `@media (hover:hover) and (pointer:fine)`. Touch screens always show them.
+  - The list shortcuts under the search box always show. Hidden, they left an
+    empty row between the search box and the list.
   - The message actions button hides on every device. On a touch screen, a
     long press on the message opens the same menu.
 - Touch targets stay at least 44px. A smaller painted control sits inside the
