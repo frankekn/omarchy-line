@@ -17,6 +17,8 @@ pub struct Chat {
     pub hidden: bool,
     /// 靜音的聊天室：不跳通知。
     pub muted: bool,
+    /// 釘選的聊天室（daemon 的 pinned.json）：排在清單最上面，未讀一直顯示在狀態列。
+    pub pinned: bool,
 }
 
 /// 訊息的圖要去哪裡拿。history 不帶縮圖，畫面要用時才在背景跟 daemon 要。
@@ -61,6 +63,8 @@ pub struct Msg {
     pub sticker_id: Option<String>,
     /// 這則是回覆哪一則（daemon 的 replyTo）。收回的與系統事件不畫引言，跟面板一樣。
     pub reply: Option<Reply>,
+    /// 送出時帶的 requestId（LINE 有保留下來才有）。送出結果不明時靠它對回來。
+    pub request_id: Option<String>,
 }
 
 /// 引言：回覆的是哪一則（id）、畫在上面的那一行字。
@@ -131,7 +135,7 @@ pub fn reaction_summary(kinds: &[String]) -> String {
             None => counts.push((reaction_glyph(k), 1)),
         }
     }
-    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts.sort_by_key(|c| std::cmp::Reverse(c.1));
     counts.iter().map(|(g, n)| if *n > 1 { format!("{g} {n}") } else { g.to_string() }).collect::<Vec<_>>().join("  ")
 }
 
@@ -190,6 +194,7 @@ pub fn parse_chats(v: &Value) -> Vec<Chat> {
                     avatar_path: Some(s(c, "avatarPath")).filter(|p| !p.is_empty()),
                     hidden: flag(c, "hidden"),
                     muted: flag(c, "muted"),
+                    pinned: flag(c, "pinned"),
                 })
                 .collect()
         })
@@ -259,6 +264,7 @@ pub fn parse_msgs(v: &Value, me: &str) -> Vec<Msg> {
                             .filter(|_| !flag(m, "unsent") && !is_system_event(&s(m, "contentType")))
                             .map(|r| Reply { id: s(r, "id"), quote: quote_text(&s(r, "fromName"), &s(r, "text")) })
                             .filter(|r| !r.id.is_empty()),
+                        request_id: Some(s(m, "requestId")).filter(|r| !r.is_empty()),
                     }
                 })
                 .collect()
@@ -357,6 +363,49 @@ fn first_url(text: &str) -> Option<String> {
 /// 挑一個本機程式來執行。
 fn is_web_url(u: &str) -> bool {
     u.starts_with("https://") || u.starts_with("http://")
+}
+
+const TZ_OFFSET_SECS: i64 = 8 * 3600; // 台北
+
+/// epoch 毫秒 → 本地 HH:MM。避免為了這個拉進 chrono。
+pub fn clock(ms: i64) -> String {
+    let secs = ms / 1000 + TZ_OFFSET_SECS;
+    let mins = (secs / 60) % 60;
+    let hours = (secs / 3600) % 24;
+    format!("{hours:02}:{mins:02}")
+}
+
+/// 本地日的序號。只用來判斷「跨日了沒」。
+pub fn day_index(ms: i64) -> i64 {
+    (ms / 1000 + TZ_OFFSET_SECS) / 86_400
+}
+
+/// 日期分隔線用的：MM/DD 加星期。1970-01-01 是星期四。
+pub fn day_label_long(ms: i64) -> String {
+    const WEEK: [&str; 7] = ["四", "五", "六", "日", "一", "二", "三"];
+    format!("{} 週{}", day_label(ms), WEEK[day_index(ms).rem_euclid(7) as usize])
+}
+
+/// 日序號 → MM/DD。只顯示 HH:MM 的話，昨天 19:30 排在今天 15:01 前面會看起來像亂序。
+pub fn day_label(ms: i64) -> String {
+    let days = day_index(ms);
+    // 1970-01-01 起算的民用曆換算，避免拉進日期函式庫。
+    let (mut y, mut d) = (1970_i64, days);
+    loop {
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let len = if leap { 366 } else { 365 };
+        if d < len { break; }
+        d -= len;
+        y += 1;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut mo = 0;
+    while mo < 12 && d >= months[mo] {
+        d -= months[mo];
+        mo += 1;
+    }
+    format!("{:02}/{:02}", mo + 1, d + 1)
 }
 
 #[cfg(test)]
@@ -479,47 +528,4 @@ mod tests {
         assert_eq!(bad.link, None);
         assert!(!bad.openable());
     }
-}
-
-const TZ_OFFSET_SECS: i64 = 8 * 3600; // 台北
-
-/// epoch 毫秒 → 本地 HH:MM。避免為了這個拉進 chrono。
-pub fn clock(ms: i64) -> String {
-    let secs = ms / 1000 + TZ_OFFSET_SECS;
-    let mins = (secs / 60) % 60;
-    let hours = (secs / 3600) % 24;
-    format!("{hours:02}:{mins:02}")
-}
-
-/// 本地日的序號。只用來判斷「跨日了沒」。
-pub fn day_index(ms: i64) -> i64 {
-    (ms / 1000 + TZ_OFFSET_SECS) / 86_400
-}
-
-/// 日期分隔線用的：MM/DD 加星期。1970-01-01 是星期四。
-pub fn day_label_long(ms: i64) -> String {
-    const WEEK: [&str; 7] = ["四", "五", "六", "日", "一", "二", "三"];
-    format!("{} 週{}", day_label(ms), WEEK[day_index(ms).rem_euclid(7) as usize])
-}
-
-/// 日序號 → MM/DD。只顯示 HH:MM 的話，昨天 19:30 排在今天 15:01 前面會看起來像亂序。
-pub fn day_label(ms: i64) -> String {
-    let days = day_index(ms);
-    // 1970-01-01 起算的民用曆換算，避免拉進日期函式庫。
-    let (mut y, mut d) = (1970_i64, days);
-    loop {
-        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        let len = if leap { 366 } else { 365 };
-        if d < len { break; }
-        d -= len;
-        y += 1;
-    }
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let mut mo = 0;
-    while mo < 12 && d >= months[mo] {
-        d -= months[mo];
-        mo += 1;
-    }
-    format!("{:02}/{:02}", mo + 1, d + 1)
 }

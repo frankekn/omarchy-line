@@ -1,7 +1,9 @@
 [package]
-name = "enil"
+name = "enil-tui"
 version = "0.1.0"
 edition = "2024"
+# 依賴裡最高的需求（ordered-float／quantette）。寫出來 cargo 才會在舊的 rustc 上給清楚的錯誤。
+rust-version = "1.90"
 
 [dependencies]
 ratatui = "0.30"

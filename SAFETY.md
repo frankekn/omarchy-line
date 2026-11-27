@@ -149,6 +149,13 @@ cookies. Clear the site's data and browser cache on each device to remove its
 browser data. Change the web key and restart the daemon to revoke copied
 cookies.
 
+The optional terminal client (`tui/`) talks to the daemon through `sock` and
+never writes into the daemon's state directory. It keeps its own files in
+`~/.local/state/enil-tui/` (or `$XDG_STATE_HOME/enil-tui/`, mode `0700`,
+files `0600`): chat categories with chat ids, collapsed list sections, and
+recently used stickers. It makes no LINE requests of its own; everything goes
+through the daemon. Delete that directory to remove its files.
+
 How messages are stored:
 
 - Messages that arrive while the daemon is running, including messages from

@@ -68,11 +68,10 @@ impl Theme {
         if let Some(t) = builtin(name) {
             return t;
         }
-        if let Some(path) = custom_themes().into_iter().find(|(n, _)| n == name).map(|(_, p)| p) {
-            if let Some(t) = std::fs::read_to_string(path).ok().and_then(|raw| parse_slk(&raw)) {
+        if let Some(path) = custom_themes().into_iter().find(|(n, _)| n == name).map(|(_, p)| p)
+            && let Some(t) = std::fs::read_to_string(path).ok().and_then(|raw| parse_slk(&raw)) {
                 return t;
             }
-        }
         omarchy()
     }
 

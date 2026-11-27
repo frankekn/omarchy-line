@@ -1,22 +1,22 @@
 //! 聊天室分類：使用者自己分的，加上自動的預設區。
 //!
-//! 清單分區順序：★ VIP → 自己建的分類（依建立順序）→ 群組 → 一對一。
-//! 已經是 VIP 的聊天室放在 VIP 區，不管有沒有分類。
+//! 清單分區順序：★ 釘選 → 自己建的分類（依建立順序）→ 群組 → 一對一。
+//! 釘選的聊天室（daemon 的 pin，state.json 列上的 `pinned`）放在釘選區，不管有沒有分類。
 //!
-//! 存在 state 目錄（跟著帳號走，跟 VIP 名單一樣）：
+//! 存在 TUI 自己的目錄（store::dir()，不分帳號）：
 //!   categories  一行一筆「mid<Tab>分類」，分類的順序就是第一次出現的順序
 //!   collapsed   一行一個收合起來的分區名稱
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub const VIP: &str = "★ VIP";
+pub const PINNED: &str = "★ 釘選";
 pub const GROUPS: &str = "群組";
 pub const DIRECT: &str = "一對一";
 
 /// 這些名字是自動分區用的，使用者不能拿來當分類名稱 —— 不然清單上會有兩個同名的區。
 pub fn reserved(name: &str) -> bool {
-    [VIP, GROUPS, DIRECT, "VIP"].contains(&name.trim())
+    [PINNED, GROUPS, DIRECT, "釘選"].contains(&name.trim())
 }
 
 #[derive(Default)]
@@ -44,10 +44,10 @@ impl Categories {
 
     fn save(&self) -> std::io::Result<()> {
         let cats: String = self.assigned.iter().map(|(m, c)| format!("{m}\t{c}\n")).collect();
-        std::fs::write(self.dir.join("categories"), cats)?;
+        crate::store::write_atomic(&self.dir.join("categories"), cats.as_bytes())?;
         let mut collapsed: Vec<&str> = self.collapsed.iter().map(String::as_str).collect();
         collapsed.sort();
-        std::fs::write(self.dir.join("collapsed"), collapsed.iter().map(|c| format!("{c}\n")).collect::<String>())
+        crate::store::write_atomic(&self.dir.join("collapsed"), collapsed.iter().map(|c| format!("{c}\n")).collect::<String>().as_bytes())
     }
 
     pub fn of(&self, mid: &str) -> Option<&str> {
@@ -93,9 +93,9 @@ impl Categories {
     }
 
     /// 這個聊天室在哪一區，以及那一區的排序（數字小的在上面）。
-    pub fn section(&self, mid: &str, vip: bool) -> (String, usize) {
-        if vip {
-            return (VIP.into(), 0);
+    pub fn section(&self, mid: &str, pinned: bool) -> (String, usize) {
+        if pinned {
+            return (PINNED.into(), 0);
         }
         if let Some(cat) = self.of(mid) {
             let rank = self.names().iter().position(|n| *n == cat).unwrap_or(0);
@@ -120,10 +120,10 @@ mod tests {
     fn sections_and_order() {
         let dir = temp();
         let mut c = Categories::load(&dir);
-        // 沒分類：依 mid 自動分；VIP 永遠最上面。
+        // 沒分類：依 mid 自動分；釘選的永遠最上面。
         assert_eq!(c.section("uA", false).0, DIRECT);
         assert_eq!(c.section("cG", false).0, GROUPS);
-        assert_eq!(c.section("uA", true), (VIP.into(), 0));
+        assert_eq!(c.section("uA", true), (PINNED.into(), 0));
         assert!(c.section("cG", false).1 < c.section("uA", false).1); // 群組在一對一上面
 
         c.set("uA", Some("家人")).unwrap();

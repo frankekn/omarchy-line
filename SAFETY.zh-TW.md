@@ -118,6 +118,11 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取，才能移除本機資料；要撤銷
 已複製的 cookie，請更換 web key 並重啟 daemon。
 
+選用的終端機前端（`tui/`）透過 `sock` 跟 daemon 溝通，不會寫進 daemon 的 state 目錄。
+它自己的檔案放在 `~/.local/state/enil-tui/`（或 `$XDG_STATE_HOME/enil-tui/`，目錄 `0700`、
+檔案 `0600`）：含聊天室 id 的分類、收合的清單分區、最近用過的貼圖。它自己不對 LINE 發請求，
+一切都經過 daemon。刪掉那個目錄就清掉它的檔案。
+
 訊息怎麼存：
 
 - daemon 執行期間收到的訊息會以解密後的內容儲存，開啟 Letter Sealing（端對端加密）

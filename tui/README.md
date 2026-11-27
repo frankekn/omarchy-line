@@ -63,18 +63,24 @@ border             = "#44475A"   # 沒有焦點的面板外框
 
 ## 分類
 
-清單分區：★ VIP → 自己建的分類（依建立順序）→ 群組 → 一對一。已經是 VIP 的聊天室在
-VIP 區。分區標題顯示未讀總數，收合起來也看得到有沒有人找你。
+清單分區：★ 釘選 → 自己建的分類（依建立順序）→ 群組 → 一對一。釘選的聊天室在釘選區，
+不管有沒有分類。分區標題顯示未讀總數，收合起來也看得到有沒有人找你。
+
+釘選用的是 daemon 的 `pin`／`unpin`（`pinned.json`，`state.json` 每一列的 `pinned`），
+跟面板、網頁是同一份：在哪邊釘的，三邊都看得到。釘選的聊天室有未讀時，狀態列一直顯示。
 
 ```
 c            （清單）幫選中的聊天室選分類：選既有的、打字新增、或「不分類」回到自動區
 Ctrl-T       （聊天室裡）同上，對象是開著或正在預覽的那個
+Ctrl-P       釘選／取消釘選畫面上的那個聊天室（開著的、正在預覽的，或清單選中的）
 空白鍵        收合／展開游標所在的分區；↑↓ 也會停在分區標題上，標題上按 Enter 一樣
 滑鼠點標題    收合／展開
 ```
 
-存在 state 目錄（跟著帳號走）：`categories` 一行一筆「mid<Tab>分類」，`collapsed` 一行
-一個收合的分區。「★ VIP」「群組」「一對一」是保留名稱，不能拿來當分類。
+存在 TUI 自己的目錄 `$XDG_STATE_HOME/enil-tui/`（預設 `~/.local/state/enil-tui/`，`0700`，
+不分帳號）：`categories` 一行一筆「mid<Tab>分類」，`collapsed` 一行一個收合的分區，
+`stickers` 是最近用過的貼圖。都是整檔原子寫入（暫存檔改名）。daemon 的 `enil/` 目錄 TUI
+只讀不寫。「★ 釘選」「釘選」「群組」「一對一」是保留名稱，不能拿來當分類。
 
 ## 這支程式不碰 LINE
 
@@ -154,7 +160,9 @@ Ctrl-C       離開
 
 附件會以標籤顯示在輸入框最前面，Enter 送出（有打字的話，附件先送、文字後送），
 Esc 或在空的輸入框按 Backspace 取消。切到別的聊天室時附件會被丟掉，免得送錯人。
-讀剪貼簿靠 `wl-paste`，所以 `Ctrl-V` 貼圖只有 Wayland 能用；拖放與 `Ctrl-F` 不受限。
+剪貼簿的圖片由 daemon 讀（`probeClipboardImage` 存一份快照，Enter 時 `sendClipboardImage`），
+TUI 自己不寫任何圖檔；取消附件時送 `discardClipboardImage` 放掉快照。daemon 讀剪貼簿也靠
+`wl-paste`，所以 `Ctrl-V` 貼圖只有 Wayland 能用；拖放與 `Ctrl-F` 不受限。
 貼上多行文字時，輸入框裡換行顯示成 `⏎`，送出去是真的換行。
 
 新訊息由 daemon 推送：一條常駐連線送 `subscribe`（帶 `includeChats`），收
@@ -186,9 +194,18 @@ daemon 只要有面板連著就不發 notify-send 桌面通知（`daemon/modules
 iTerm2 認得）。不認得 OSC 9 的終端機（foot、kitty，或沒開 passthrough 的 tmux）上，TUI 開著
 期間完全沒有新訊息通知。靜音（`muted`）與隱藏（`hidden`）的聊天室不通知，跟 daemon 一樣。
 
-送不出去時（daemon 沒在跑、LINE 拒絕…），沒送出的文字、挑過的 @ 與附件會放回輸入框；如果這段
-時間已經換了聊天室或又打了新的字，就不蓋掉，只在狀態列說沒送出去。附件先送成功、文字才失敗的話，
-只放回文字。
+每一次送出（文字、回覆、附件、貼圖、轉傳）都帶一個新的 `requestId`。結果分兩種：
+
+- **確定沒送出**（daemon 沒在跑、daemon 回 `ok:false`）：沒送出的文字、挑過的 @ 與附件放回輸入框；
+  如果這段時間已經換了聊天室或又打了新的字，就不蓋掉，只在狀態列說沒送出去。附件先送成功、
+  文字才失敗的話，只放回文字。剪貼簿的圖片失敗時 daemon 會刪掉快照，要重送得再按一次 `Ctrl-V`。
+- **結果不明**（請求寫出去之後才斷線，或 daemon 30 秒沒回；傳檔與下載是 300 秒）：daemon 可能已經
+  交給 LINE，所以**不**放回輸入框，狀態列寫「送出未確認」，右下角顯示「未確認 N」。之後
+  `history` 或 `message` 推送帶回同一個 `requestId`，就算送到了。附件結果不明時，後面的文字
+  還沒送，放回輸入框。
+
+LINE 限制帳號時（`state.json` 的 `link.reason` 是 `restricted`），daemon 會停掉所有自動連線；
+TUI 在狀態列一直顯示「⛔ LINE 限制了這個帳號（代碼）」，跟面板的限制通知一樣。
 
 回覆別人的訊息上面多一行引言（`▎名字：內文`）。daemon 查不到原文時只有 id，引言寫「訊息」。
 
@@ -199,6 +216,8 @@ daemon 只給未讀數，所以從最新一則往回數別人的訊息（自己�
 自己發的訊息右側顯示已讀（一對一「已讀」、群組「已讀 3」）；別人的訊息 @ 了你就標「@你」；
 有表情回應的在下方統計（`👍 2  ❤️`）。對方讀了、回應了、編輯了，開著的聊天室會在一兩秒後
 自己重讀（往上捲著的時候不重讀，免得把載入的舊訊息丟掉）；收回則是立刻換成「[已收回]」。
+daemon 在背景重新驗證過一頁時（`history` 事件），照訊息 id 換掉或補上，不重讀；本機刪掉
+整個聊天室（`deleteChat` 事件）時，開著的就回到清單。
 
 ## 訊息型別
 
@@ -239,6 +258,19 @@ daemon 只給未讀數，所以從最新一則往回數別人的訊息（自己�
 ENIL_TUI_HALFBLOCKS=1 ./target/release/enil-tui
 ```
 
+## 測試
+
+```bash
+cd tui
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+`tests/stub_protocol.rs` 會起一個 `daemon/stub.py`（需要 `python3`，state 目錄是 `/tmp` 底下的暫存目錄，
+不連 LINE），用 TUI 的 `client` 對它送 `subscribe`、`send`、`history`、`pin` 等指令，確認
+`requestId` 帶得回來、拒絕與斷線分得開。CI 的 `tui` workflow（`.github/workflows/tui.yml`）
+在 `tui/`、`daemon/` 或 `docs/protocol.md` 改動時跑這些，用的是 `Cargo.toml` 的 `rust-version`（1.90）。
+
 ## 設計筆記
 
 - **每個請求開一條新連線**。daemon 支援並行連線，這樣就不必自己管單一連線上的
@@ -266,4 +298,5 @@ ENIL_TUI_HALFBLOCKS=1 ./target/release/enil-tui
 | `readCount`、`duration`、`reactions[].from` | `readBy.count`、`audioMs`、`reactions[].count` |
 | `flexLinks`、`flexText`、影片長度 | daemon 不給，拿掉（FLEX 顯示 altText，沒有可開的連結） |
 | 開聊天室時回報 `viewing`、VIP 大卡片通知、`open-request` | 拿掉（daemon 沒有） |
+| 自己存的 `vip` 名單 | daemon 的 `pin`／`unpin`（跟面板、網頁同一份） |
 | `archive.jsonl` 本機搜尋 | daemon 的 `search` |
