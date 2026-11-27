@@ -10,7 +10,13 @@
  * (refreshChats) and types.
  * socket.ts dispatches into sendFilePath/sendArgs; nothing reaches back up.
  */
-import { imageThumbnail, tagAt, videoLength, videoThumbnail } from "./video.ts";
+import {
+  heifToJpeg,
+  imageThumbnail,
+  tagAt,
+  videoLength,
+  videoThumbnail,
+} from "./video.ts";
 import { refreshChat } from "./refresh.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { limiter } from "./caches.ts";
@@ -424,6 +430,19 @@ async function readAndUpload(
   } catch {
     return refusal(`找不到檔案: ${path}`, "找不到檔案");
   }
+  // Like the official LINE apps, a HEIF/HEIC photo goes up as a JPEG: LINE's
+  // own preview of a tiled HEIC is a single tile, and most LINE clients cannot
+  // open the original either.
+  const heif = kind === "image" && isHeifBytes(bytes);
+  let uploadName = name;
+  if (heif) {
+    const jpeg = await heifToJpeg(path);
+    if (jpeg) {
+      bytes = jpeg;
+      const dot = name.lastIndexOf(".");
+      uploadName = `${dot > 0 ? name.slice(0, dot) : name}.jpg`;
+    }
+  }
   // Held now, not read after the awaits below: thumbnailing a clip takes up to
   // ten seconds, and a logout landing inside that window would turn the upload
   // into a null dereference the panel has no words for.
@@ -437,7 +456,7 @@ async function readAndUpload(
   const jpeg = kind === "video"
     ? await videoThumbnail(path, durationMs)
     : kind === "image"
-    ? await imageThumbnail(path, bytes.byteLength, isHeifBytes(bytes))
+    ? await imageThumbnail(path, bytes.byteLength, heif)
     : null;
   if (!sessionIsCurrent(owner, generation)) {
     return { ok: false, error: "尚未登入" };
@@ -447,7 +466,7 @@ async function readAndUpload(
     data: new Blob([bytes as BlobPart]),
     oType: kind,
     to,
-    filename: name,
+    filename: uploadName,
     ...uploadExtras(jpeg, durationMs, requestId),
   }, () => sessionIsCurrent(owner, generation));
   if (!result.sent) return { ok: false, error: "尚未登入" };

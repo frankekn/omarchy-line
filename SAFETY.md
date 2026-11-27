@@ -72,7 +72,7 @@ applies to `deno run` and to a compiled binary.
 | Network | Any host | FLEX messages and link previews name images on any HTTPS host, so the set of hosts is not known in advance. |
 | Read files | Any path | You can send any file you pick, and the thumbnailer reads it where it is. |
 | Write files | Only the state directory | Everything the daemon writes, temporary files included, lives in `~/.local/state/enil/`. |
-| Run programs | `dbus-monitor`, `wl-paste`, `ffmpegthumbnailer`, `ffmpeg`, `omarchy-shell`, and `notify-send` | Wake detection, clipboard images, video thumbnails, and notifications. |
+| Run programs | `dbus-monitor`, `wl-paste`, `ffmpegthumbnailer`, `ffmpeg`, `omarchy-shell`, and `notify-send` | Wake detection, clipboard images, video thumbnails, converting HEIC photos to JPEG before sending, and notifications. |
 | Environment variables | `HOME`, `XDG_STATE_HOME`, the `ENIL_*` variables, `Q_DEBUG`, and `NODE_DEBUG` | The daemon's settings, plus two names that dependencies read at startup. |
 | System information | None | |
 

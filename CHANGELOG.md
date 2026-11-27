@@ -41,6 +41,9 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- A HEIC/HEIF photo is sent as a JPEG, as the official LINE apps do. LINE
+  showed only one tile of a tiled HEIC (common on Galaxy and iPhone photos)
+  as the picture.
 - Keyless sign-in from your Tailscale devices no longer turns off for a minute
   when the daemon asks while Tailscale is stopped or has not loaded its
   network map; it keeps waiting and picks the owner up as soon as Tailscale

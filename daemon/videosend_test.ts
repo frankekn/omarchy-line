@@ -10,7 +10,11 @@
  * installed, one that fails, and one that writes half a JPEG.
  */
 import { assert, assertEquals } from "@std/assert";
-import { imagePreviewJpeg, imageThumbArgs } from "./modules/video.ts";
+import {
+  heifSendJpeg,
+  imagePreviewJpeg,
+  imageThumbArgs,
+} from "./modules/video.ts";
 import { loadBlock, loadBlocks } from "./slice_test.ts";
 
 const DURATION_PRELUDE = `
@@ -710,5 +714,69 @@ Deno.test("imagePreviewJpeg runs real ffmpeg with -filter_complex when available
     assert(out && out.length > 4);
     assertEquals([out[0], out[1]], [0xff, 0xd8]);
     assertEquals([out[out.length - 2], out[out.length - 1]], [0xff, 0xd9]);
+  });
+});
+
+Deno.test("heifSendJpeg returns null and leaves no temp file when ffmpeg fails", async () => {
+  await withDir(async (dir) => {
+    const { run } = tools({ ffmpeg: { code: 1, stderr: "bad input" } });
+    assertEquals(await heifSendJpeg(dir, SRC, run), null);
+    assertEquals(await names(dir), []);
+  });
+});
+
+Deno.test("heifSendJpeg turns a tiled HEIC grid into one whole JPEG", async () => {
+  const ok = async (tool: string, args: string[]) => {
+    try {
+      return (await new Deno.Command(tool, {
+        args,
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output()).success;
+    } catch {
+      return false;
+    }
+  };
+  if (!await ok("ffmpeg", ["-version"]) || !await ok("heif-enc", ["--help"])) {
+    return;
+  }
+  await withDir(async (dir) => {
+    const png = `${dir}/src.png`, heic = `${dir}/grid.heic`;
+    assert(
+      await ok("ffmpeg", [
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=1024x768",
+        "-frames:v",
+        "1",
+        png,
+      ]),
+    );
+    assert(await ok("heif-enc", ["--cut-tiles", "256", "-o", heic, png]));
+    const out = await heifSendJpeg(dir, heic);
+    assert(out);
+    const jpg = `${dir}/out.jpg`;
+    await Deno.writeFile(jpg, out);
+    const probe = await new Deno.Command("ffprobe", {
+      args: [
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0:s=x",
+        jpg,
+      ],
+      stdin: "null",
+      stdout: "piped",
+      stderr: "null",
+    }).output();
+    // A single 256px tile is the bug; the whole grid is 1024x768.
+    assertEquals(new TextDecoder().decode(probe.stdout).trim(), "1024x768");
   });
 });

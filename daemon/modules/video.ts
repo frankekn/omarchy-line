@@ -531,7 +531,71 @@ function imageThumbnail(
   );
 }
 
+// The official LINE apps send a HEIC photo as a JPEG. LINE builds the plain
+// upload's preview itself and reads only one 512px tile of a tiled HEIC grid,
+// so a HEIC upload shows a fragment in every client. Long edge capped so a
+// 200 MP phone photo still fits the image cap once it is a JPEG.
+const HEIF_SEND_MAX_DIM = 4096;
+
+/**
+ * FFmpeg arguments for the full-size JPEG sent in place of a HEIF/HEIC photo.
+ * -filter_complex for the same tiled-grid reason as imageThumbArgs.
+ */
+function heifSendArgs(path: string, out: string): string[] {
+  return [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    path,
+    "-filter_complex",
+    `scale='min(${HEIF_SEND_MAX_DIM},iw)':'min(${HEIF_SEND_MAX_DIM},ih)':force_original_aspect_ratio=decrease`,
+    "-frames:v",
+    "1",
+    "-q:v",
+    "2",
+    out,
+  ];
+}
+
+/** Pure helper for `heifToJpeg`; tests supply a throwaway `dir` and `run`. */
+async function heifSendJpeg(
+  dir: string,
+  path: string,
+  run: (tool: string, args: string[]) => Promise<ToolRun> = runThumbnailer,
+): Promise<Uint8Array | null> {
+  const out = `${dir}/heif-${crypto.randomUUID()}.jpg`;
+  try {
+    await Deno.mkdir(dir, { recursive: true });
+    const r = await run("ffmpeg", heifSendArgs(path, out));
+    if (r.code !== 0) {
+      console.error(`[cmd] sendFile HEIF to JPEG skipped: ${r.stderr}`);
+      return null;
+    }
+    const jpeg = await Deno.readFile(out);
+    const whole = jpeg.length > 4 && jpeg[0] === 0xff && jpeg[1] === 0xd8 &&
+      jpeg[jpeg.length - 2] === 0xff && jpeg[jpeg.length - 1] === 0xd9;
+    return whole ? jpeg : null;
+  } catch (e) {
+    console.error(`[cmd] sendFile HEIF to JPEG skipped: ${errorLine(e)}`);
+    return null;
+  } finally {
+    await Deno.remove(out).catch(() => {});
+  }
+}
+
+/**
+ * The JPEG to send in place of a HEIF/HEIC photo, or null when ffmpeg is
+ * missing or fails; the caller then sends the HEIC as before.
+ */
+function heifToJpeg(path: string): Promise<Uint8Array | null> {
+  return heifSendJpeg(MEDIA_DIR, path, runThumbnailer);
+}
+
 export {
+  heifSendArgs,
+  heifSendJpeg,
+  heifToJpeg,
   imagePreviewJpeg,
   imageThumbArgs,
   imageThumbnail,
