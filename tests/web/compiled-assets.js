@@ -104,6 +104,7 @@ try {
   const paths = [
     ["/", "index.html"],
     ["/app.css", "app.css"],
+    ["/geist.woff2", "geist.woff2"],
     ["/js/app.js", "js/app.js"],
     ["/js/text.js", "js/text.js"],
     ["/js/boot.js", "js/boot.js"],

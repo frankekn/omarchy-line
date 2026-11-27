@@ -10,7 +10,13 @@
  * (refreshChats) and types.
  * socket.ts dispatches into sendFilePath/sendArgs; nothing reaches back up.
  */
-import { imageThumbnail, tagAt, videoLength, videoThumbnail } from "./video.ts";
+import {
+  heifToJpeg,
+  imageThumbnail,
+  tagAt,
+  videoLength,
+  videoThumbnail,
+} from "./video.ts";
 import { refreshChat } from "./refresh.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { limiter } from "./caches.ts";
@@ -377,6 +383,7 @@ async function sendFilePath(
   generation: number,
   requestId = "",
   filename = "",
+  original = false,
 ): Promise<Json> {
   const bad = fileTargetRefusal(to);
   if (bad) return bad;
@@ -389,7 +396,7 @@ async function sendFilePath(
   const checked = await checkSendFile(path, name);
   if ("rejection" in checked) return checked.rejection;
   return await sendFileSlot(() =>
-    readAndUpload(to, path, owner, generation, requestId, name)
+    readAndUpload(to, path, owner, generation, requestId, name, original)
   );
 }
 
@@ -409,6 +416,7 @@ async function readAndUpload(
   generation: number,
   requestId: string,
   name: string,
+  original: boolean,
 ): Promise<Json> {
   // The wait for a slot can outlast the session; do not read for nobody.
   if (!sessionIsCurrent(owner, generation)) {
@@ -424,6 +432,23 @@ async function readAndUpload(
   } catch {
     return refusal(`找不到檔案: ${path}`, "找不到檔案");
   }
+  // Like the official LINE apps, a HEIF/HEIC photo goes up as a JPEG: most
+  // LINE clients cannot open the original. An original-quality send keeps the
+  // full resolution unless that JPEG passes the image cap; then it falls back
+  // to the normal size, as a 4096px JPEG is far below the cap.
+  const heif = kind === "image" && isHeifBytes(bytes);
+  let uploadName = name;
+  if (heif) {
+    let jpeg = await heifToJpeg(path, original);
+    if (original && jpeg && jpeg.byteLength > SEND_MAX_BYTES.image) {
+      jpeg = await heifToJpeg(path, false);
+    }
+    if (jpeg) {
+      bytes = jpeg;
+      const dot = name.lastIndexOf(".");
+      uploadName = `${dot > 0 ? name.slice(0, dot) : name}.jpg`;
+    }
+  }
   // Held now, not read after the awaits below: thumbnailing a clip takes up to
   // ten seconds, and a logout landing inside that window would turn the upload
   // into a null dereference the panel has no words for.
@@ -437,7 +462,7 @@ async function readAndUpload(
   const jpeg = kind === "video"
     ? await videoThumbnail(path, durationMs)
     : kind === "image"
-    ? await imageThumbnail(path, bytes.byteLength, isHeifBytes(bytes))
+    ? await imageThumbnail(path, bytes.byteLength, heif)
     : null;
   if (!sessionIsCurrent(owner, generation)) {
     return { ok: false, error: "尚未登入" };
@@ -447,7 +472,7 @@ async function readAndUpload(
     data: new Blob([bytes as BlobPart]),
     oType: kind,
     to,
-    filename: name,
+    filename: uploadName,
     ...uploadExtras(jpeg, durationMs, requestId),
   }, () => sessionIsCurrent(owner, generation));
   if (!result.sent) return { ok: false, error: "尚未登入" };

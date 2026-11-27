@@ -14,12 +14,16 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
   合併事件與訊息，`PanelKit.js` 放純 UI 輔助函式，`DraftStore.js` 管草稿，
   `Strings.js` 放兩種語言的介面文字。`Panel.qml` 負責狀態機、socket 與 `FileView`
   的接線，以及畫面。
-- **daemon**（`enil`）是真正登入 LINE 的那一半。它是 Deno 程式：進入點是
-  `daemon/daemon.ts`，其餘程式碼在 `daemon/modules/`。LINE 的 refresh token 每次
-  登入都會換，所以同一時間只能有一個 process 持有 session。daemon 啟動時會對
-  `~/.local/state/enil/lock` 透過 Deno 的 `FsFile.tryLock` 取得 advisory lock，
-  同一個 state 目錄上的第二個 daemon 會直接結束，不會共用 session。這不需要
-  `flock` 指令。
+- **daemon**（`enil`）是真正登入 LINE 的那一半。它是 Deno 程式：
+  `daemon/daemon.ts` 是組裝根，`daemon/modules/` 放應用程式與領域模組，
+  根目錄的 leaf 模組提供共用基礎設施與 adapter，而 `daemon/web/` 是自成一體的
+  Web adapter。依賴方向一律寫成「importer → dependency」，不使用目錄上下來描述。
+  `daemon/bridge-contract.ts` 放 daemon in-process bus 與 Web adapter 之間、沒有依賴的
+  bridge 契約，也放共用的指令 admission policy。LINE 的 refresh token 每次登入都會換，
+  所以同一時間只能有一個 process 持有 session。daemon 啟動時會對
+  `~/.local/state/enil/lock` 透過 Deno 的
+  `FsFile.tryLock` 取得 advisory lock，同一個 state 目錄上的第二個 daemon 會直接
+  結束，不會共用 session。這不需要 `flock` 指令。
 
 `enil` 這個名字就是把「LINE」倒過來拼。
 
@@ -29,27 +33,32 @@ fork。
 
 ## 兩半怎麼溝通
 
-daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）寫三樣東西，面板讀取：
+daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）保存四項 state artifact，
+面板讀取其中相關的檔案與 socket：
 
 - `state.json` 存登入狀態、聊天列表和未讀數。daemon 每次都整份重寫，並且每 30 秒
   更新一次 `updatedAt` 心跳。
 - `events.json` 是最新 200 筆即時事件的環狀緩衝：新訊息、已讀、表情回應、收回、
   編輯。
+- `eventlog.db` 是持久的 SQLite 事件記錄。daemon 會從它恢復事件序號與最近的事件
+  環；JSON 環仍是 QML 面板、獨立 Web server 和遠端 proxy 使用的檔案回補投影。
+  內嵌 Web bus 則可以用 stream cursor 從 SQLite 回補。
 - `sock` 是 unix socket。面板每行送一個 JSON 請求，每行收一個 JSON 回應。面板連著
   的時候，daemon 也會把每一筆新事件直接推過 socket，所以新訊息一秒內就會出現。
   socket 斷掉之後，面板靠 `events.json` 補齊。
 
 `state.json` 的 `updatedAt` 超過 3 分鐘沒動，面板就顯示 `DAEMON 離線`。
 
-網頁版（[web.zh-TW.md](web.zh-TW.md)）也是讀同一組檔案，不算第三半。有設
-`ENIL_WEB_ADDR` 時，daemon 會同時提供 `daemon/web/`。每條瀏覽器 WebSocket 各自
-連一條 `sock`。daemon 原子寫入 `state.json` 後，會立刻通知共用的 feed 讀取並轉送
-變動後的快照。網頁連著時，每 500 毫秒輪詢一次，作為獨立 web server 和外部檔案
-變動的後備；中間的快照可能略過。協商 state-delta 子協定的網頁，對大型聊天清單會在
-patch 較小時使用帶版本的聊天列差異；舊版網頁仍收到完整快照。每條連線先收到完整
-快照，patch 沒有對應基礎時重新連線。`events.json` 只在
-連線時送一次，用來補上斷線期間的事件。網頁拿到的回覆和推送跟面板一樣，daemon
-處理請求的程式完全不知道有網頁。
+網頁版（[web.zh-TW.md](web.zh-TW.md)）是 daemon 的另一個 client，不是第三個
+session 擁有者。有設 `ENIL_WEB_ADDR` 時，daemon 會同時提供 `daemon/web/`。
+default profile 使用 in-process bridge bus；獨立 server 和 named child profile 則使用
+各自 profile 的 unix socket。兩條路共用指令、回應、session 擷取時機與 queue admission
+契約；事件回補路徑則分開：in-process bus 可以讀持久的 SQLite event log，socket bridge
+讀 `events.json`。daemon 原子寫入 `state.json` 後，內嵌模式會立刻通知共用的 feed；
+獨立 server 則每 500 毫秒輪詢外部檔案變動。中間的快照可能略過。協商 state-delta
+子協定的網頁，對大型聊天清單會在 patch 較小時使用帶版本的聊天列差異；舊版網頁
+仍收到完整快照。每條連線先收到完整快照，patch 沒有對應基礎時重新連線。bridge
+會在轉送前套用 Web 自己的 allowlist、上傳 ownership 和剪貼簿限制。
 bridge 最多同時接受 32 條 WebSocket，拒絕 daemon 主機的剪貼簿指令，`sendFile`
 也只接受網頁上傳的路徑。每個瀏覽器把自己的草稿和未確認傳送存在 local storage。
 網頁用 key 對齊聊天列和訊息列，更新時保留沒有變動的 DOM 節點。
@@ -115,8 +124,9 @@ systemd：inactive 或 failed 的 unit 用 `start`，不用 `restart`。同一�
 - `--allow-write` 只涵蓋 state 目錄：`state.json`、socket、lock、session 存檔、解密
   後的媒體和大頭貼。daemon 產生的暫存檔也都在這裡，所以沒有 `/tmp` 這一項。
 - `--allow-run` 列出 daemon 會啟動的程式：`dbus-monitor`（睡眠與喚醒，
-  `watchdog.ts`）、`wl-paste`（`clipboard.ts`）、`ffmpegthumbnailer` 和 `ffmpeg`
-  （`video.ts`），以及 `omarchy-shell` 和 `notify-send`（`notify.ts`）。另外允許
+  `watchdog.ts`）、`wl-paste`（`clipboard.ts`）、`ffmpegthumbnailer`、`ffmpeg` 和 `vips`
+  （`video.ts` 與 `web/files.ts`；`vips` 負責解 FFmpeg 8.1 以前解不了的分塊 HEIC 照片），
+  以及 `omarchy-shell` 和 `notify-send`（`notify.ts`）。另外允許
   Tailscale CLI（`web/tailscale.ts`）驗證選填的擁有者登入；macOS 的 CLI 位於
   `Tailscale.app` 裡。
 - `--allow-env` 列出 `modules/env.ts` 會讀的變數：`HOME`、`XDG_STATE_HOME`、
@@ -385,4 +395,3 @@ contentType 仍是 `FILE`／`IMAGE`，只是沒有內容。daemon 把它標成 `
 一律不寫）。`journalctl --user -u enil | grep '\[cmd\]'` 就是失敗紀錄。訊息裡夾著路徑的
 拒絕**只回給面板、不進 journal**：`sendFile` 找不到檔案時面板看到
 `找不到檔案: <路徑>`（路徑是使用者自己選的），journal 只有「找不到檔案」。
-

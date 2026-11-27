@@ -186,6 +186,7 @@ export function defaultProfileSpawner(
       "wl-paste",
       "ffmpegthumbnailer",
       "ffmpeg",
+      "vips",
       "omarchy-shell",
       "notify-send",
     ].join(",");

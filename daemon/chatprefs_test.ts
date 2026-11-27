@@ -245,6 +245,7 @@ Deno.test("commands, boot, notify and state are wired up", async () => {
   const notify = await read("./modules/notify.ts");
   const daemon = await read("./daemon.ts");
   const panel = await read("./panelserver.ts");
+  const bridgeContract = await read("./bridge-contract.ts");
   const bridge = await read("./web/bridge.ts");
   assert(state.includes("chats: chatsStamped(stateSnapshot.chats),"));
   assert(state.includes("chatSink?.(chatsStamped([changed])[0]"));
@@ -273,9 +274,13 @@ Deno.test("commands, boot, notify and state are wired up", async () => {
   for (const cmd of ["pin", "unpin", "mute", "unmute"]) {
     assert(bridge.includes(`"${cmd}",`), `bridge must allow ${cmd}`);
     assertEquals(
-      panel.split(`"${cmd}",`).length - 1,
+      bridgeContract.split(`"${cmd}",`).length - 1,
       2,
       `${cmd} must be session independent and always admitted`,
     );
   }
+  assert(
+    panel.includes("PANEL_SESSION_INDEPENDENT_COMMANDS"),
+    "panel must use the shared session policy",
+  );
 });

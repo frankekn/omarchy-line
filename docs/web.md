@@ -225,7 +225,9 @@ Use up/down, `j`/`k`, `/` and `r` without Shift.
 
 Ctrl+K (Command+K on a Mac) opens the chat switcher from anywhere in the
 workspace, including the message input. The "Switch chat" button above the
-list opens it too. Type part of a chat name: exact matches come first, then
+list opens it too. With a mouse, the buttons above the list ("Switch chat",
+"Next unread" and "Search messages") show while the pointer is over the list
+or focus is in it. Type part of a chat name: exact matches come first, then
 prefix, substring and in-order letter matches. Chats with unread messages and
 recent activity lead each group. Hidden chats are listed with a "Hidden" tag.
 Up/down select, Enter opens and Esc closes and returns focus.
@@ -286,8 +288,8 @@ the server does not store them.
   and quotes scale with it while staying smaller than chat names. On phones,
   the input stays at least 16 px to prevent zoom when you focus it. Previously
   saved **Message text** sizes continue to apply.
-- **Theme** is **Match system** by default, which uses the green light or dark
-  colors from the system setting. The other themes take their colors from
+- **Theme** is **Match system** by default, which uses the neutral light or
+  dark colors from the system setting (see [DESIGN.md](../DESIGN.md)). The other themes take their colors from
   Omarchy themes: Catppuccin, Catppuccin Latte, Everforest, Flexoki Light,
   Gruvbox, Kanagawa, Matte Black, Nord, Rosé Pine and Tokyo Night. Some text
   colors are adjusted so that all text meets WCAG AA contrast.

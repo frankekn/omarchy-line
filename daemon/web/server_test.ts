@@ -15,6 +15,10 @@ import {
 } from "./files.ts";
 import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
+import {
+  BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_ORDINARY_QUEUE_MAX,
+} from "../bridge-contract.ts";
 
 const KEY = "test-key-0123456789abcdef";
 const TEST_PORT = Number(Deno.env.get("ENIL_WEB_TEST_PORT") ?? "0");
@@ -463,6 +467,14 @@ Deno.test("only the page's own files are served", async () => {
       assertEquals(icon.headers.get("content-encoding"), null, src);
       await icon.body?.cancel();
     }
+    // The page font is self-hosted for the CSP and sent as stored.
+    const font = await web.handle(
+      get("/geist.woff2", { headers: { "accept-encoding": "br, gzip" } }),
+    );
+    assertEquals(font.status, 200);
+    assertEquals(font.headers.get("content-type"), "font/woff2");
+    assertEquals(font.headers.get("content-encoding"), null);
+    await font.body?.cancel();
     for (const path of ["/server.ts", "/js/../server.ts", "/js/a/b.js"]) {
       const res = await web.handle(get(path));
       await res.body?.cancel();
@@ -1440,7 +1452,9 @@ Deno.test("the bridge bounds frames and the queue behind a slow daemon", async (
       const slow = await open();
       const slowClosed = new Promise<CloseEvent>((r) => slow.onclose = r);
       const frame = JSON.stringify({ cmd: "history" });
-      for (let i = 0; i < 129; i++) slow.send(frame);
+      const acceptedFrames = BRIDGE_ORDINARY_QUEUE_MAX +
+        BRIDGE_MEDIA_QUEUE_MAX;
+      for (let i = 0; i < acceptedFrames + 1; i++) slow.send(frame);
       assertEquals((await slowClosed).code, 4004);
     } finally {
       release();

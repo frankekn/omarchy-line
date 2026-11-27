@@ -1,15 +1,7 @@
 // Language selection and UI strings. No browser or view dependencies.
 const strings = {
   signinTitle: ["連接你的 LINE", "Connect to LINE"],
-  signinIntro: [
-    "這個裝置還沒登入。輸入 web key 開啟你的對話。",
-    "This device is not signed in yet. Enter your web key to open your conversations.",
-  ],
   webKey: ["Web key", "Web key"],
-  webKeyHint: [
-    "每台裝置只需要輸入一次。",
-    "You only need to enter it once on each device.",
-  ],
   connectingTitle: ["正在連線到你的 LINE", "Connecting to your LINE"],
   connectingIntro: [
     "正在等你的電腦回應，連上後會自動打開對話。",
@@ -18,10 +10,6 @@ const strings = {
   connectingRetry: ["立即重試", "Try now"],
   connectingUseKey: ["改用 web key 登入", "Sign in with a web key instead"],
   signin: ["登入", "Sign in"],
-  signinFoot: [
-    "你的對話，留在自己的網路裡。",
-    "Your conversations stay on your own network.",
-  ],
   invalidKey: ["Web key 不正確。", "Incorrect web key."],
   rateLimited: [
     "嘗試次數過多，請稍後再試。",
@@ -105,10 +93,6 @@ const strings = {
   membersUnavailable: ["無法載入成員名單", "Could not load members"],
   messagePlaceholder: ["輸入訊息…", "Message…"],
   send: ["送出", "Send"],
-  composerHint: [
-    "Enter 送出 · Shift + Enter 換行",
-    "Enter to send · Shift + Enter for a new line",
-  ],
   suggestedDrafts: ["AI 建議草稿", "Suggested drafts"],
   useDraft: ["套用編輯", "Edit"],
   sendSuggestion: ["送出", "Send"],
@@ -241,14 +225,6 @@ const strings = {
   settings: ["設定", "Settings"],
   textSize: ["介面字體", "Interface text"],
   messageTextSize: ["閱讀字體", "Reading text"],
-  interfaceTextHint: [
-    "按鈕、選單、時間與狀態。",
-    "Buttons, menus, times and status.",
-  ],
-  readingTextHint: [
-    "聊天室名稱、預覽、內文、引言與輸入框。",
-    "Chat names, previews, messages, quotes and the input.",
-  ],
   theme: ["主題配色", "Theme"],
   themeSystem: ["跟隨系統", "Match system"],
   messageSound: ["新訊息提示音", "New message sound"],

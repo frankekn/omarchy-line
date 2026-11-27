@@ -323,7 +323,7 @@ async function independentSizes(h) {
       defaults.chatPreview,
       defaults.chatTime,
     ],
-    ["14px", "14px", "14px", "14px", "11px", "14px", "11px", "11px"],
+    ["14px", "14px", "14px", "14px", "12px", "16px", "14px", "12px"],
   );
   await page.locator("#settings-open").click();
   assert.equal(
@@ -357,7 +357,7 @@ async function independentSizes(h) {
       smallUI.chatName,
       smallUI.chatHeading,
     ],
-    ["14px", "14px", "14px", "11px", "11px", "14px", "14px"],
+    ["14px", "14px", "14px", "12px", "14px", "16px", "18px"],
     "interface size leaves reading text unchanged",
   );
   await page.locator('#message-text-sizes input[value="150"]').check();
@@ -372,7 +372,7 @@ async function independentSizes(h) {
       largeMessages.chatName,
       largeMessages.chatHeading,
     ],
-    ["21px", "21px", "21px", "16.5px", "16.5px", "21px", "21px"],
+    ["21px", "21px", "21px", "18px", "21px", "24px", "27px"],
   );
   for (const name of ["root", "sender", "time", "sidebar", "chatTime"]) {
     assert.equal(
@@ -401,18 +401,25 @@ async function independentSizes(h) {
       "11.9px",
       "11.9px",
       "11.9px",
-      "9.35px",
+      "10.2px",
+      "13.6px",
+      "15.3px",
       "11.9px",
-      "11.9px",
-      "9.35px",
-      "16.5px",
+      "18px",
     ],
   );
   for (const size of [85, 100, 115, 130, 150]) {
     await page.locator(`#message-text-sizes input[value="${size}"]`).check();
     const reading = await sizes();
-    assert.equal(reading.chatName, reading.bubble);
-    assert.equal(reading.chatHeading, reading.chatName);
+    // DESIGN.md: chat names are 16/14 and the heading 18/14 of the reading
+    // size, so both follow it.
+    const ratio = (name) =>
+      Number.parseFloat(reading[name]) / Number.parseFloat(reading.bubble);
+    assert(Math.abs(ratio("chatName") - 16 / 14) < 0.01, reading.chatName);
+    assert(
+      Math.abs(ratio("chatHeading") - 18 / 14) < 0.01,
+      reading.chatHeading,
+    );
     assert(
       Number.parseFloat(reading.chatName) >
         Number.parseFloat(reading.chatPreview),
@@ -537,6 +544,14 @@ async function narrow(h) {
     "legacy size applies to both controls before the first frame",
   );
   assert.deepEqual(await overflow(), [], "chat list");
+  assert.equal(
+    await page.locator(".nav-actions button:not([hidden])").evaluateAll(
+      (buttons) =>
+        new Set(buttons.map((node) => node.getBoundingClientRect().top)).size,
+    ),
+    1,
+    "list shortcuts stay on one row at 320 px and 150% text",
+  );
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   await page.locator("article.message-row").first().waitFor();
   assert.deepEqual(await overflow(), [], "chat");
@@ -560,11 +575,18 @@ async function narrow(h) {
   );
   h.step("legacy text size preserves both saved sizes at 320 px");
   for (
-    const [textSize, messageTextSize, bubbleSize, composerSize, previewSize]
-      of [
-        [85, 150, "21px", "21px", "16.5px"],
-        [150, 85, "11.9px", "16px", "9.35px"],
-      ]
+    const [
+      textSize,
+      messageTextSize,
+      bubbleSize,
+      composerSize,
+      previewSize,
+      nameSize,
+      headingSize,
+    ] of [
+      [85, 150, "21px", "21px", "21px", "24px", "27px"],
+      [150, 85, "11.9px", "16px", "11.9px", "13.6px", "15.3px"],
+    ]
   ) {
     await page.locator(`#text-sizes input[value="${textSize}"]`).check();
     await page.locator(`#message-text-sizes input[value="${messageTextSize}"]`)
@@ -594,7 +616,7 @@ async function narrow(h) {
         getComputedStyle(document.querySelector(".row-name")).fontSize,
         getComputedStyle(document.querySelector("#active-name")).fontSize,
       ]).then((sizes) => sizes.map(roundedFontSize)),
-      [bubbleSize, composerSize, previewSize, bubbleSize, bubbleSize],
+      [bubbleSize, composerSize, previewSize, nameSize, headingSize],
     );
     assert.deepEqual(
       await overflow(),

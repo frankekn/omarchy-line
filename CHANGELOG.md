@@ -33,9 +33,24 @@ Chen, so this project starts at 2.x.
   "Connecting to your LINE" and retries on its own instead of asking for the
   web key; it asks for the key only when the server says this device is not
   signed in.
+- The web page has a new neutral look: black, white and gray with one blue
+  accent, the Geist font, line icons from Reicon, larger spacing, and fewer
+  borders and hint texts. With a mouse, the shortcuts above the chat list
+  appear when the pointer is over the list or focus is in it. The named Omarchy themes are still available. See
+  [DESIGN.md](DESIGN.md).
 
 ### Fixed
 
+- In proxy mode the panel no longer shows initials and logs `Cannot open`
+  for a group sender's avatar. The proxy now fetches each message's
+  `fromAvatar` from the host into its local cache, as it already did for
+  media, instead of passing the host's path through.
+- A HEIC/HEIF photo is sent as a JPEG, as the official LINE apps do, and the
+  web page decodes HEIC with libvips (`vips`) before FFmpeg. FFmpeg before
+  8.1 showed only one 512px tile of a tiled HEIC (common on Galaxy and iPhone
+  photos) as the picture. The JPEG's long edge stops at 4096; with "Send
+  original photos" on it keeps the full resolution, unless that JPEG would
+  pass the 20 MB image limit.
 - Keyless sign-in from your Tailscale devices no longer turns off for a minute
   when the daemon asks while Tailscale is stopped or has not loaded its
   network map; it keeps waiting and picks the owner up as soon as Tailscale

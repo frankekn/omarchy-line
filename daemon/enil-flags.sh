@@ -24,7 +24,8 @@
 #                    `deno run` only when the rev stamp is stale).
 #   --allow-run      Only the binaries the daemon spawns: dbus-monitor
 #                    (watchdog.ts, suspend/resume), wl-paste (clipboard.ts),
-#                    ffmpegthumbnailer and ffmpeg (video.ts), omarchy-shell
+#                    ffmpegthumbnailer, ffmpeg and vips (video.ts and
+#                    web/files.ts; vips decodes tiled HEIC), omarchy-shell
 #                    and notify-send (notify.ts), and the Tailscale CLI
 #                    (web/tailscale.ts, owner authentication).
 #   --allow-env      The variables modules/env.ts and web/server.ts read,
@@ -71,5 +72,5 @@ set -f
 ENIL_DENO_FLAGS="--allow-net
 --allow-read
 --allow-write=$ENIL_STATE_DIR
---allow-run=dbus-monitor,wl-paste,ffmpegthumbnailer,ffmpeg,omarchy-shell,notify-send,tailscale,/Applications/Tailscale.app/Contents/MacOS/Tailscale,deno,enil
+--allow-run=dbus-monitor,wl-paste,ffmpegthumbnailer,ffmpeg,vips,omarchy-shell,notify-send,tailscale,/Applications/Tailscale.app/Contents/MacOS/Tailscale,deno,enil
 --allow-env=HOME,PATH,XDG_STATE_HOME,ENIL_PROFILE,ENIL_DEVICE,ENIL_LEGY,ENIL_INCREMENTAL,ENIL_CHAT_LIMIT,ENIL_PUSH_STALE_MS,ENIL_REQUEST_TIMEOUT_MS,ENIL_MEDIA_MAX_AGE_DAYS,ENIL_MEDIA_MAX_MB,ENIL_MEDIA_AUTO_DOWNLOAD,ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB,ENIL_READ_RECEIPT_MODE,ENIL_WEB_ADDR,ENIL_WEB_KEY,ENIL_WEB_TAILSCALE_LOGIN,ENIL_WEB_HTTPS,ENIL_REMOTE_URL,ENIL_REMOTE_KEY,Q_DEBUG,NODE_DEBUG"

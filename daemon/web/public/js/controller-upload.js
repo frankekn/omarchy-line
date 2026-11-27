@@ -163,7 +163,8 @@ export function createUploadController(ctx) {
       ctx.toast(t("offlineAction"));
       return;
     }
-    const items = await snapshotFiles(files, ctx.sendOriginalPhotos());
+    const original = ctx.sendOriginalPhotos();
+    const items = await snapshotFiles(files, original);
     if (!items.length) return;
     const baseTime = Date.now();
     for (let i = 0; i < items.length; i++) {
@@ -250,7 +251,10 @@ export function createUploadController(ctx) {
               );
             }
           }
-          const message = ctx.optimistic(chat, "sendFile", { path }, {
+          const message = ctx.optimistic(chat, "sendFile", {
+            path,
+            ...(original ? { original: true } : {}),
+          }, {
             uploadId: item.requestId,
             time: item.time,
             contentType: type,

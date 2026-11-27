@@ -286,17 +286,43 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     }));
 
     const dispatched: Record<string, unknown>[] = [];
+    const capturedValidity: Array<(() => boolean) | undefined> = [];
+    const validityAtDispatch: boolean[] = [];
+    const mediaReleases: Array<() => void> = [];
     const liveSinks = new Set<(line: string) => void>();
     let released = false;
     let aborted = false;
+    let session = 1;
+    let releaseFirst: (() => void) | undefined;
 
     const localBus: LocalBridgeBus = {
-      dispatch(req, signal) {
+      dispatch(req, signal, requestValid) {
         signal?.addEventListener("abort", () => {
           aborted = true;
         });
+        capturedValidity.push(requestValid);
         dispatched.push(req);
-        return Promise.resolve({ id: req.id, ok: true, data: { hits: [] } });
+        validityAtDispatch.push(requestValid?.() ?? false);
+        const reply = {
+          id: req.id,
+          ok: true,
+          data: { hits: [] },
+        };
+        if (req.id === "r1") {
+          return new Promise((resolve) => {
+            releaseFirst = () => resolve(reply);
+          });
+        }
+        if (req.cmd === "albumPhoto") {
+          return new Promise((resolve) => {
+            mediaReleases.push(() => resolve(reply));
+          });
+        }
+        return Promise.resolve(reply);
+      },
+      captureValidity() {
+        const acceptedSession = session;
+        return () => acceptedSession === session;
       },
       subscribe(send) {
         liveSinks.add(send);
@@ -376,9 +402,38 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     fakeWs.onmessage?.({
       data: JSON.stringify({ id: "r5", cmd: "events", sinceSeq: 0 }),
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 0));
     assertEquals(dispatched.length, 1);
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "r6", cmd: "draftsList" }),
+    });
+    session = 2;
+    releaseFirst?.();
+    await new Promise((r) => setTimeout(r, 20));
+    assertEquals(dispatched.length, 2);
     assertEquals(dispatched[0].cmd, "draftsList");
+    assertEquals(dispatched[1].cmd, "draftsList");
+    assertEquals(capturedValidity.length, 2);
+    assertEquals(validityAtDispatch, [true, false]);
+    for (let i = 0; i < 16; i++) {
+      fakeWs.onmessage?.({
+        data: JSON.stringify({ id: `a${i}`, cmd: "albumPhoto" }),
+      });
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(mediaReleases.length, 16);
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "a16", cmd: "albumPhoto" }),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(
+      fakeWs.sent.some((s) =>
+        s.includes('"id":"a16"') && s.includes("媒體請求過多")
+      ),
+      true,
+    );
+    for (const release of mediaReleases) release();
+    await new Promise((r) => setTimeout(r, 0));
     for (const id of ["r2", "r3", "r4", "r5"]) {
       assertEquals(
         fakeWs.sent.some((s) =>

@@ -69,8 +69,8 @@
       color.content = theme
         ? theme[2]
         : matchMedia("(prefers-color-scheme: light)").matches
-        ? "#f9fbf7"
-        : "#171c19";
+        ? "#ffffff"
+        : "#181818";
     }
   }
   function write(settings) {

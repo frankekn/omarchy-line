@@ -31,7 +31,10 @@
  * running daemon or stub.py: `deno run -A web/server.ts`.
  *
  * Dependency direction: imports ./auth.ts, ./bridge.ts, ./files.ts,
- * ./http.ts, ./notices.ts and ./push.ts; nothing from the daemon, so it runs alone.
+ * ./http.ts, ./notices.ts and ./push.ts.  The bridge imports only the
+ * import-free neutral contract from the daemon root (shared types and
+ * admission policy); no daemon implementation or LINE vendor code is
+ * reachable, so it runs alone.
  */
 import { originAllowed, usableKey, WebAuth } from "./auth.ts";
 import {
@@ -61,7 +64,7 @@ const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const PUSH_COOKIE = "enil_push";
 const PUSH_COOKIE_MAX_AGE_S = 400 * 24 * 3600;
 const ASSET_RE =
-  /^\/(?:app\.css|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+  /^\/(?:app\.css|geist\.woff2|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const PROFILE_API_RE =
   /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
@@ -238,6 +241,7 @@ async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
   const paths = [
     "/index.html",
     "/app.css",
+    "/geist.woff2",
     "/sw.js",
     "/manifest.webmanifest",
     "/icon-192.png",
@@ -266,6 +270,8 @@ async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
         ? "application/manifest+json"
         : path.endsWith(".png")
         ? "image/png"
+        : path.endsWith(".woff2")
+        ? "font/woff2"
         : "text/css; charset=utf-8";
       assets.set(path, { body, etag, type, coded: new Map() });
     } catch { /* An unreadable asset keeps its existing 404 behavior. */ }
@@ -295,7 +301,8 @@ async function serveAsset(
 ): Promise<Response> {
   const asset = assets.get(path);
   if (!asset) return status(404);
-  const coding = asset.type === "image/png"
+  // PNG and WOFF2 are compressed already.
+  const coding = asset.type === "image/png" || asset.type === "font/woff2"
     ? null
     : pickCoding(req.headers.get("accept-encoding"));
   const sent: Variant = coding ? await variant(asset, coding) : asset;

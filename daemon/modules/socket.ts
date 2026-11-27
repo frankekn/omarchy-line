@@ -10,20 +10,28 @@
  * it (login for startLogin/logout/syncNow, refresh, messages, media-send,
  * stickers, push, names, caches, state, session, notify, notices, env, text,
  * protocol, panelserver) and nothing imports from it, so the dependency
- * graph closes one-way into main().
+ * graph closes one-way into main().  The in-process Web bus contract is an
+ * import-free neutral leaf; this module does not depend on Web adapter code.
  */
 import { pooledMap } from "../pool.ts";
 import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
 import { idCompare } from "./deletes.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
-  PANEL_COMMAND_BUSY_TEXT,
+  PANEL_MEDIA_BUSY_TEXT,
   PANEL_MESSAGE_COMMANDS,
   PANEL_SESSION_INDEPENDENT_COMMANDS,
   panelMustAdmitRequest,
   servePanelConnection,
 } from "../panelserver.ts";
-import type { EventsCursor, LocalBridgeBus } from "../web/bridge.ts";
+import type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
+import { handleDraftCommand } from "./draftcommands.ts";
+import { type EventPushFilter, handleEventCommand } from "./eventcommands.ts";
+import {
+  handleProfileCommand,
+  type ProfileCommandManager,
+} from "./profilecommands.ts";
+import { handleQueryCommand } from "./querycommands.ts";
 import {
   classifyLoginError,
   downloadErrorText,
@@ -125,7 +133,6 @@ import {
   scheduleRefresh,
   setForceFullRefresh,
 } from "./refresh.ts";
-import type { ProfileManager } from "../profiles.ts";
 import { notePanelClosed, notePanelOpened } from "./notify.ts";
 import type { Client } from "@evex/linejs";
 import { TalkMessage } from "@evex/linejs";
@@ -155,92 +162,6 @@ import {
   stickerPackages,
 } from "./stickers.ts";
 import { loginOperation, logout, startLogin, syncNow } from "./login.ts";
-import { searchArgs, searchMessages } from "./search.ts";
-
-// enil:search-begin
-/**
- * One store scan at a time: a second search waits for the first instead of
- * doubling the disk and CPU work. Each scan has its own 2 s budget, so the
- * wait is bounded too.
- */
-let searchQueue: Promise<unknown> = Promise.resolve();
-
-async function runSearch(req: Json): Promise<Json> {
-  const args = searchArgs(req);
-  if ("error" in args) return { ok: false, error: args.error };
-  const myMid = String(me.mid ?? "");
-  const run = searchQueue.then(async () => {
-    // Appends coalesce for 150 ms; a message that just arrived is findable.
-    await messageStore.flush();
-    try {
-      await messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`);
-      return messageIndex.search(myMid, args, isHidden);
-    } catch (e) {
-      console.error("[index] search fallback:", errorLine(e));
-      return await searchMessages({
-        root: `${STATE_DIR}/messages`,
-        myMid,
-        order: chats.map((c) => c.mid),
-        isHidden,
-      }, args);
-    }
-  });
-  searchQueue = run.catch(() => {});
-  const result = await run;
-  return {
-    ok: true,
-    data: {
-      results: result.hits.map((hit) => {
-        const name = nameCache.get(hit.from);
-        return name ? { ...hit, fromName: name } : hit;
-      }),
-      partial: result.partial,
-      more: result.more,
-      scanned: result.scanned,
-    },
-  };
-}
-// enil:search-end
-
-async function runRecalled(req: Json): Promise<Json> {
-  let chat: string | undefined;
-  if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
-    const mid = String(req.chat);
-    if (!isChatMid(mid)) return { ok: false, error: "不支援的聊天室" };
-    chat = mid;
-  }
-  let messageId: string | undefined;
-  if (
-    req.messageId !== undefined && req.messageId !== null &&
-    req.messageId !== ""
-  ) {
-    const id = String(req.messageId);
-    if (!/^\d{1,30}$/.test(id)) return { ok: false, error: "訊息 id 不對" };
-    messageId = id;
-  }
-  const rawLimit = req.limit ?? 30;
-  const limitNum = typeof rawLimit === "number" && Number.isFinite(rawLimit)
-    ? Math.trunc(rawLimit)
-    : 30;
-  const limit = Math.max(1, Math.min(100, limitNum));
-  const myMid = String(me.mid ?? "");
-  const run = searchQueue.then(async () => {
-    await messageStore.flush();
-    await messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`);
-    return messageIndex.listRecalled(myMid, { chat, messageId, limit });
-  });
-  searchQueue = run.catch(() => {});
-  const rows = await run;
-  return {
-    ok: true,
-    data: {
-      results: rows.map((row) => {
-        const name = nameCache.get(row.from);
-        return name ? { ...row, fromName: name } : row;
-      }),
-    },
-  };
-}
 // enil:histcount-begin
 /** What `count` means when the caller did not say. */
 const HISTORY_COUNT = 30;
@@ -404,72 +325,16 @@ async function markChatRead(
 }
 // enil:markread-end
 
-let profileManager: ProfileManager | null = null;
+let profileManager: ProfileCommandManager | null = null;
 
 /** Installed by daemon.ts on the default profile so local agents can manage child profiles over sock. */
-export function setProfileManager(manager: ProfileManager | null): void {
+export function setProfileManager(manager: ProfileCommandManager | null): void {
   profileManager = manager;
-}
-
-interface PushFilter {
-  chat?: string;
-  kinds?: ReadonlySet<string>;
-  includeChats: boolean;
 }
 
 interface PushEntry {
   send: (line: string) => void;
-  filter: PushFilter | null;
-}
-
-interface EventQuery {
-  sinceSeq: number;
-  limit: number;
-  chat?: string;
-  kinds?: string[];
-  includeChats: boolean;
-}
-
-function parseEventQuery(req: Json): EventQuery | { error: string } {
-  const rawSince = req.sinceSeq ?? 0;
-  const sinceSeq = typeof rawSince === "number"
-    ? rawSince
-    : typeof rawSince === "string" && /^\d{1,15}$/.test(rawSince)
-    ? Number(rawSince)
-    : NaN;
-  if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) {
-    return { error: "sinceSeq 不對" };
-  }
-  const rawLimit = req.limit ?? 200;
-  const limitNum = typeof rawLimit === "number" && Number.isFinite(rawLimit)
-    ? Math.trunc(rawLimit)
-    : 200;
-  const limit = Math.max(1, Math.min(1_000, limitNum));
-  let chat: string | undefined;
-  if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
-    const mid = String(req.chat);
-    if (!isChatMid(mid)) return { error: "不支援的聊天室" };
-    chat = mid;
-  }
-  let kinds: string[] | undefined;
-  if (req.kinds !== undefined && req.kinds !== null) {
-    if (!Array.isArray(req.kinds)) return { error: "kinds 不對" };
-    const list: string[] = [];
-    for (const item of req.kinds) {
-      if (typeof item !== "string" || !/^[a-z]{1,32}$/.test(item)) {
-        return { error: "kinds 不對" };
-      }
-      list.push(item);
-    }
-    if (list.length) kinds = list;
-  }
-  return {
-    sinceSeq,
-    limit,
-    chat,
-    kinds,
-    includeChats: req.includeChats === true,
-  };
+  filter: EventPushFilter | null;
 }
 
 const approvingDrafts = new Set<string>();
@@ -492,7 +357,7 @@ async function removeCachedMessageMedia(messageId: string): Promise<void> {
 async function handle(
   req: Json,
   signal?: AbortSignal,
-  setFilter?: (filter: PushFilter | null) => void,
+  setFilter?: (filter: EventPushFilter | null) => void,
 ): Promise<Json> {
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const cmd = String(req.cmd ?? "");
@@ -501,60 +366,8 @@ async function handle(
   // Local event-loop health only: never contacts LINE or requires a session.
   if (cmd === "ping") return { ok: true };
 
-  if (cmd === "profilesList") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    return { ok: true, data: { profiles: await profileManager.list() } };
-  }
-  if (cmd === "profilesAdd") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      const profile = await profileManager.add(name);
-      return { ok: true, data: { profile } };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
-  if (cmd === "profilesRemove") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      await profileManager.remove(name, req.purge === true);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
-  if (cmd === "profilesStart") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      await profileManager.start(name);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
-  if (cmd === "profilesStop") {
-    if (!profileManager) {
-      return { ok: false, error: "只有 default daemon 支援 profile 管理" };
-    }
-    const name = String(req.name ?? "").trim().toLowerCase();
-    try {
-      await profileManager.stop(name);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  }
+  const profileReply = handleProfileCommand(req, profileManager);
+  if (profileReply) return await profileReply;
 
   if (cmd === "login") {
     if (client) return { ok: true };
@@ -639,99 +452,21 @@ async function handle(
   const owner = client;
   const generation = sessionGeneration;
 
-  if (cmd === "events" || cmd === "subscribe") {
-    const q = parseEventQuery(req);
-    if ("error" in q) return { ok: false, error: q.error };
-    let page: ReturnType<typeof eventLog.since>;
-    try {
-      page = eventLog.since(q.sinceSeq, {
-        limit: q.limit,
-        chat: q.chat,
-        kinds: q.kinds,
-      });
-    } catch (e) {
-      return { ok: false, error: errorLine(e) };
-    }
-    if (cmd === "subscribe" && setFilter) {
-      setFilter({
-        chat: q.chat,
-        kinds: q.kinds ? new Set(q.kinds) : undefined,
-        includeChats: q.includeChats,
-      });
-    }
-    return { ok: true, data: { ...page, bootId: BOOT_ID } };
-  }
+  const eventReply = handleEventCommand(req, {
+    eventLog,
+    bootId: BOOT_ID,
+    isChatMid,
+    setFilter,
+  });
+  if (eventReply) return await eventReply;
 
-  if (cmd === "draftsList") {
-    let chat: string | undefined;
-    if (req.chat !== undefined && req.chat !== null && req.chat !== "") {
-      const mid = String(req.chat);
-      if (!isChatMid(mid)) return { ok: false, error: "不支援的聊天室" };
-      chat = mid;
-    }
-    return { ok: true, data: draftStore.list(chat) };
-  }
-
-  if (cmd === "draftSet") {
-    const chat = String(req.chat ?? "");
-    const replyTo = typeof req.replyTo === "string" ? req.replyTo : undefined;
-    const source = req.source === "agent" ? "agent" : "human";
-    const saved = draftStore.setDraft(chat, String(req.text ?? ""), {
-      replyTo,
-      source,
-    });
-    if (saved && "error" in saved) return { ok: false, error: saved.error };
-    await draftStore.save();
-    pushEvent({
-      kind: "draft",
-      chat,
-      draftAction: saved ? "set" : "clear",
-      ...(saved ? { draft: saved } : {}),
-    });
-    return { ok: true, data: { draft: saved } };
-  }
-
-  if (cmd === "draftClear") {
-    const chat = String(req.chat ?? "");
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    const cleared = draftStore.clearDraft(chat);
-    if (cleared) {
-      await draftStore.save();
-      pushEvent({ kind: "draft", chat, draftAction: "clear" });
-    }
-    return { ok: true, data: { cleared } };
-  }
-
-  if (cmd === "draftSuggest") {
-    const suggestion = draftStore.suggest({
-      chat: String(req.chat ?? ""),
-      text: String(req.text ?? ""),
-      replyTo: typeof req.replyTo === "string" ? req.replyTo : undefined,
-      note: typeof req.note === "string" ? req.note : undefined,
-      by: typeof req.by === "string" ? req.by : undefined,
-    });
-    if ("error" in suggestion) return { ok: false, error: suggestion.error };
-    await draftStore.save();
-    pushEvent({
-      kind: "draft",
-      chat: suggestion.chat,
-      draftAction: "suggest",
-      draftId: suggestion.id,
-      suggestion,
-    });
-    return { ok: true, data: { suggestion } };
-  }
-
-  if (cmd === "draftDismiss") {
-    const chat = String(req.chat ?? "");
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    const draftId = String(req.draftId ?? "");
-    const dismissed = draftStore.dismiss(chat, draftId);
-    if (!dismissed) return { ok: false, error: "找不到這個建議草稿" };
-    await draftStore.save();
-    pushEvent({ kind: "draft", chat, draftAction: "dismiss", draftId });
-    return { ok: true, data: { dismissed } };
-  }
+  const draftReply = handleDraftCommand(
+    req,
+    draftStore,
+    isChatMid,
+    pushEvent,
+  );
+  if (draftReply) return await draftReply;
 
   if (cmd === "image") {
     try {
@@ -750,8 +485,17 @@ async function handle(
   }
 
   // Local only: it reads the message store and never asks LINE.
-  if (cmd === "search") return await runSearch(req);
-  if (cmd === "recalled") return await runRecalled(req);
+  const queryReply = handleQueryCommand(req, {
+    messageStore,
+    messageIndex,
+    messagesRoot: `${STATE_DIR}/messages`,
+    myMid: () => String(me.mid ?? ""),
+    chatOrder: () => chats.map((c) => c.mid),
+    isChatMid,
+    isHidden,
+    nameOf: (mid) => nameCache.get(mid),
+  });
+  if (queryReply) return await queryReply;
 
   if (cmd === "history") {
     const chatMid = String(req.chat ?? "");
@@ -1139,6 +883,8 @@ async function handle(
       owner,
       generation,
       requestId,
+      "",
+      req.original === true,
     );
     if (res.ok && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
       void localDeletes.save();
@@ -2437,13 +2183,16 @@ async function servePanel(
 }
 
 export function createLocalBridgeBus(): LocalBridgeBus {
+  const captureValidity = (): () => boolean => {
+    const acceptedClient = client;
+    const acceptedGeneration = sessionGeneration;
+    return () =>
+      acceptedClient === client && acceptedGeneration === sessionGeneration;
+  };
   return {
-    async dispatch(req, signal) {
+    async dispatch(req, signal, requestValid) {
       const cmd = String(req.cmd ?? "");
-      const acceptedClient = client;
-      const acceptedGeneration = sessionGeneration;
-      const valid = () =>
-        acceptedClient === client && acceptedGeneration === sessionGeneration;
+      const valid = requestValid ?? captureValidity();
       const isBg = PANEL_BACKGROUND_COMMANDS.has(cmd);
       const run = async (runSignal?: AbortSignal): Promise<Json> => {
         if (
@@ -2485,12 +2234,13 @@ export function createLocalBridgeBus(): LocalBridgeBus {
           cmd === "image",
         );
         if (queued === null) {
-          return { id: req.id, ok: false, error: PANEL_COMMAND_BUSY_TEXT };
+          return { id: req.id, ok: false, error: PANEL_MEDIA_BUSY_TEXT };
         }
         return await queued;
       }
       return await run(undefined);
     },
+    captureValidity,
     subscribe(send) {
       const entry: PushEntry = { send, filter: null };
       panelPushers.add(entry);

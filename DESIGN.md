@@ -1,0 +1,110 @@
+# Web UI design
+
+[繁體中文](DESIGN.zh-TW.md)
+
+These rules apply to the web page in `daemon/web/public/`. The tokens live at
+the top of `app.css`. Check every change in a real browser.
+
+## Layout
+
+- Do not put a card inside a card. Do not add a border or divider to separate
+  regions. Use alignment, whitespace, or a change of surface color instead.
+- Do not add taglines, subtitles, secondary labels or explanatory text.
+  Exception: text that states a consequence, a safety fact or a live status
+  stays. Examples are the sign-out notes in Settings, the push status, and the
+  connection status.
+- Floating surfaces that sit over content (menus, pickers, the toast, the
+  jump-to-latest button) keep a 1px hairline in `--line` and the soft
+  `--shadow`. Modal dialogs have a backdrop, so they have no border.
+
+## Color
+
+- 90% neutral black, white and gray. One accent (`--accent`) is for primary
+  actions and key data: the send button, the selected option, unread counts,
+  links and mentions, your own reaction, and the unread marker.
+- No gradients, no saturated or neon colors, no heavy shadows.
+- The default theme (**Match system**) uses these values:
+
+  | Token | Light | Dark | Use |
+  | --- | --- | --- | --- |
+  | `--bg` | `#f5f5f7` | `#111111` | Conversation and sign-in background |
+  | `--panel` | `#ffffff` | `#181818` | Sidebar, chat header, dialogs, menus |
+  | `--panel2` | `#f5f5f7` | `#212121` | Inputs and filled buttons |
+  | `--hover` | `#efeff1` | `#262626` | Hover and the open chat |
+  | `--line` | `#e3e3e6` | `#2e2e2e` | Hairlines and avatar fill |
+  | `--text` | `#181818` | `#ededed` | Primary text |
+  | `--muted` | `#6a6a6a` | `#a1a1a1` | Secondary text |
+  | `--accent` | `#0066cc` | `#4da3ff` | Primary actions and key data |
+  | `--bubble` | `#ffffff` | `#232323` | Messages from others |
+  | `--own` | `#ececee` | `#2e2e2e` | Your messages |
+
+- `#6a6a6a` meets WCAG AA (4.5:1) only on light surfaces. Every light surface
+  that can hold secondary text must be `#ececee` or lighter. The `settings`
+  web suite checks contrast with axe for every theme.
+- The ten named Omarchy themes stay as options. They set the same tokens with
+  their own colors.
+- The lightbox stays black in every theme.
+
+## Type
+
+- Geist for Latin text, self-hosted as `geist.woff2`. Geist has no CJK glyphs,
+  so Chinese text uses the system CJK fonts that follow it in the stack.
+- Sizes at 100% text: headings 18px at weight 600, body 14px (16px where a
+  line must stand out, such as a chat name in the list), captions 12px for
+  times, counts and sender names. Body weight is 400 or 500.
+- Primary text uses `--text`; secondary text uses `--muted`.
+- Interface sizes are written as `calc(Nrem / 14)` and reading sizes as
+  multiples of `--message-font-size`, so the two text-size settings scale them.
+
+## Spacing and shape
+
+- Every padding, margin and gap is a multiple of 4px. Container padding is
+  about 1.5 times a typical value: 24px around dialogs and the conversation,
+  20px in the sidebar header, 12px inside list rows.
+- Radius grows with the component, from 8px to 40px:
+
+  | Radius | Components |
+  | --- | --- |
+  | 8px | Small buttons, menu items, chips |
+  | 12px | Inputs, standard buttons, list rows, media |
+  | 16px | Message bubbles, menus, pickers, the toast |
+  | 24px | Dialogs, the sign-in card, the composer |
+
+  Exceptions: circles (avatars, the send and jump buttons, the status dot)
+  and pills, which use half their height.
+
+## Icons
+
+- [Reicon](https://reicon.dev) outline icons (MIT). They are copied into the
+  sprite in `index.html`; the license is in `daemon/web/licenses/`.
+- Use only stroke-based icons. Each symbol has the viewBox
+  `-1.333 -1.333 26.667 26.667`, so a 24×24 box shows an 18px glyph with a
+  transparent margin. `.icon` sets the box and a stroke width of 1.667 viewBox
+  units, which draws 1.5px. In another box size, use
+  `1.5 × 26.667 / box size` as the stroke width.
+
+## Interaction
+
+- Secondary actions stay hidden until hover, focus or interaction. Hide them
+  with opacity, not `display: none`, and show them on `:hover` and
+  `:focus-within`, so keyboard users can reach them.
+  - The list shortcuts under the search box hide only inside
+    `@media (hover:hover) and (pointer:fine)`. Touch screens always show them.
+  - The message actions button hides on every device. On a touch screen, a
+    long press on the message opens the same menu.
+- Touch targets stay at least 44px. A smaller painted control sits inside the
+  44px target.
+- A future multi-level menu on desktop needs an open delay, a close delay and
+  a safe triangle toward the open submenu. The page has no such menu now: the
+  chat options are one panel, and the reaction choice replaces the message
+  menu's content.
+
+## Check before you commit
+
+1. Look at real browser screenshots: desktop 1440×900 and phone 390×844, light
+   and dark, plus a 320px phone at 150% text. Check alignment, wrapping,
+   whitespace and overlap.
+2. Look for values off the 4px grid, nested borders, and text that wraps
+   where it should not.
+3. Run the web suites in Chromium and WebKit (see
+   [docs/development.md](docs/development.md)).

@@ -55,7 +55,7 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
 | 網路 | 任何主機 | FLEX 訊息和連結預覽可以指向任何 HTTPS 主機上的圖片，事先不知道會是哪些主機。 |
 | 讀檔 | 任何路徑 | 你可以傳送任何你選的檔案，縮圖程式直接在原位置讀它。 |
 | 寫檔 | 只有 state 目錄 | daemon 寫的所有東西，包括暫存檔，都在 `~/.local/state/enil/` 裡。 |
-| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`omarchy-shell` 和 `notify-send` | 偵測睡醒、剪貼簿圖片、影片縮圖和通知。 |
+| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`vips`、`omarchy-shell` 和 `notify-send` | 偵測睡醒、剪貼簿圖片、影片縮圖、把 HEIC 照片轉成 JPEG，以及通知。 |
 | 環境變數 | `HOME`、`XDG_STATE_HOME`、`ENIL_*` 變數、`Q_DEBUG` 和 `NODE_DEBUG` | daemon 的設定，加上兩個相依套件啟動時會讀的名稱。 |
 | 系統資訊 | 無 | |
 

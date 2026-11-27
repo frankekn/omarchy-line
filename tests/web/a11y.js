@@ -302,13 +302,12 @@ export async function a11y(h) {
     h.step(`touch-and-contrast-${width}-${colorScheme}`);
   }
   for (
-    const { locale, chats, conversation, signIn, hint, settings, account } of [
+    const { locale, chats, conversation, signIn, settings, account } of [
       {
         locale: "en-US",
         chats: "Chats",
         conversation: "Conversation",
         signIn: "Sign in",
-        hint: "You only need to enter it once on each device.",
         settings: "Settings",
         account: "A very long account display name for the sidebar",
       },
@@ -317,7 +316,6 @@ export async function a11y(h) {
         chats: "聊天",
         conversation: "聊天室",
         signIn: "登入",
-        hint: "每台裝置只需要輸入一次。",
         settings: "設定",
         account: "很長很長的帳號顯示名稱用來檢查側欄空間",
       },
@@ -340,9 +338,6 @@ export async function a11y(h) {
     });
     await page.goto(h.base, { waitUntil: "domcontentloaded" });
     const key = page.getByLabel("Web key", { exact: true });
-    assert.equal(await key.getAttribute("aria-describedby"), "web-key-hint");
-    assert.equal(await page.locator("#web-key-hint").textContent(), hint);
-    assert.equal(await page.locator("#web-key-hint").isVisible(), true);
     await key.fill(KEY);
     await page.getByRole("button", { name: signIn, exact: true }).click();
     await page.locator("#connection.connected").waitFor();
@@ -373,5 +368,5 @@ export async function a11y(h) {
       .waitFor();
     await context.close();
   }
-  h.step("localized-landmarks-and-key-hint-320");
+  h.step("localized-landmarks-320");
 }

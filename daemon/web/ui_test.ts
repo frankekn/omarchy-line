@@ -2393,6 +2393,73 @@ Deno.test("large compressible photo batch compresses before upload so revoked ha
   }
 });
 
+Deno.test("sendFile carries original only when the send-original setting is on", async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const origXhr = globals.XMLHttpRequest;
+  class OkXHR {
+    upload = new EventTarget();
+    listeners = new Map<string, Array<() => void>>();
+    status = 200;
+    responseText = JSON.stringify({ path: "/tmp/media/upload.heic" });
+    open(_m: string, _u: string) {}
+    addEventListener(type: string, fn: () => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    send(_body: Blob) {
+      queueMicrotask(() => {
+        for (const fn of this.listeners.get("load") ?? []) fn();
+      });
+    }
+  }
+  globals.XMLHttpRequest = OkXHR;
+  const payloadFor = async (original: boolean) => {
+    const model = createModel();
+    model.account = "u-me";
+    model.active = "c-chat";
+    model.connected = true;
+    const payloads: Record<string, unknown>[] = [];
+    const ctrl = createUploadController({
+      model,
+      t: (k: string) => k,
+      toast: () => {},
+      displayError: () => {},
+      showUploadStatus: () => {},
+      hideUploadStatus: () => {},
+      openFilePicker: () => {},
+      forgetPending: () => {},
+      sendOriginalPhotos: () => original,
+      renderMessages: () => {},
+      updateUploadProgress: () => {},
+      waitConnected: () => Promise.resolve(true),
+      optimistic: (
+        chat: string,
+        cmd: string,
+        payload: Record<string, unknown>,
+        details: { uploadId?: string },
+      ) => {
+        payloads.push(payload);
+        return { chat, cmd, payload, requestId: details.uploadId };
+      },
+      sendOptimistic: () => {},
+    });
+    const heic = new Uint8Array(64);
+    heic.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]);
+    await ctrl.sendFiles([new File([heic], "IMG.heic")]);
+    return payloads;
+  };
+  try {
+    assertEquals(await payloadFor(true), [{
+      path: "/tmp/media/upload.heic",
+      original: true,
+    }]);
+    assertEquals(await payloadFor(false), [{ path: "/tmp/media/upload.heic" }]);
+  } finally {
+    globals.XMLHttpRequest = origXhr;
+  }
+});
+
 Deno.test("mediaSignatureFor changes when pending image leaves uploading status so progress bar is removed", () => {
   const uploading = {
     id: "pending-req-1",
@@ -7377,6 +7444,67 @@ Deno.test("composer controller retries failed shared-draft draftSet and draftCle
   composer.saveComposer();
   await new Promise((r) => setTimeout(r, 10));
   assertEquals(attempts.at(-1), { cmd: "draftClear", ok: true });
+});
+
+Deno.test("composer controller does not restore sent text from its own late draftSet echo", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "u1";
+  model.connected = true;
+  let composerText = "";
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+    }),
+    writeComposer: (text: string) => {
+      composerText = text;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: () => Promise.resolve({}),
+  });
+
+  composerText = "hello";
+  composer.saveComposer();
+  await new Promise((r) => setTimeout(r, 450));
+
+  // Message sent and composer cleared before the daemon's "set" echo arrives.
+  composerText = "";
+  composer.saveComposer();
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "u1",
+    draftAction: "set",
+    draft: { chat: "u1", text: "hello", updatedAt: 1 },
+  });
+  assertEquals(composerText, "");
+
+  // A draft set by another client still fills the empty composer.
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "u1",
+    draftAction: "set",
+    draft: { chat: "u1", text: "from panel", updatedAt: 2 },
+  });
+  assertEquals(composerText, "from panel");
 });
 
 Deno.test("loadHistory queries daemon for mention-opened newChat with no chat row, rendering stored rows or empty page", async () => {

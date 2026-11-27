@@ -65,6 +65,7 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
       "notify-send",
       "omarchy-shell",
       "tailscale",
+      "vips",
       "wl-paste",
     ],
   );

@@ -1,22 +1,13 @@
 // Chat list and navigation DOM. Uses protocol sorting and forwards user actions
 // to the controller.
-import { $, el, formatTime, setAvatar } from "./dom.js";
+import { $, el, formatTime, icon, setAvatar } from "./dom.js";
 import { visibleChats } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
-const SVG = "http://www.w3.org/2000/svg";
-// Outline icons on a 16-unit grid, stroked in currentColor (app.css).
-const MARK_PATHS = {
-  pinned: "M6 2h4l-.5 4 2.5 2.5v1H4v-1L6.5 6zM8 9.5V14",
-  muted: "M4 10V6a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 13.5h3M2 2l12 12",
-};
+// The pin and mute marks come from the icon sprite in index.html.
+const MARK_SYMBOLS = { pinned: "pin", muted: "mute" };
 function markIcon(kind) {
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
+  const svg = icon(MARK_SYMBOLS[kind]);
   svg.setAttribute("class", `row-mark-icon ${kind}`);
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute("d", MARK_PATHS[kind]);
-  svg.append(path);
   return svg;
 }
 const ACTIVE_IDLE_MS = 30_000;

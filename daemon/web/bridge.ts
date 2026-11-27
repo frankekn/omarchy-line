@@ -1,10 +1,8 @@
 /**
- * The page's live channel: one browser WebSocket bridged to its own
- * connection on the daemon's unix socket, so the page gets exactly what a
- * panel gets (the same replies, the same push frames, the same ordering), plus
- * the two files a panel would watch: state.json whenever it changes, and
- * events.json once per connection to catch up: the whole ring for a page
- * that names no position, otherwise only what that page has not seen.
+ * The page's live channel: one browser WebSocket bridged either to the
+ * embedded daemon bus or to its own daemon Unix-socket connection. Both paths
+ * use the same command/reply contract and admission policy; their event
+ * catch-up paths remain explicit below.
  *
  * Frames to the browser: daemon lines verbatim, and
  *   {"web":"state",...,"state":<state.json>} on connect and full updates
@@ -19,10 +17,26 @@
  * browser's), a sendFile whose path is not an upload this server stored,
  * and a second sendFile of the same upload.
  *
- * Dependency direction: imports ./files.ts for the upload check.
+ * Dependency direction: imports ./files.ts for the upload check and the
+ * import-free neutral bridge contract (shared types and admission policy).
+ * It does not import daemon modules.
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import type { Uploads } from "./files.ts";
+import type {
+  EventsCursor,
+  LocalBridgeBus as BridgeBusContract,
+} from "../bridge-contract.ts";
+import {
+  BRIDGE_BACKGROUND_COMMANDS,
+  BRIDGE_COMMAND_BUSY_TEXT,
+  BRIDGE_MEDIA_BUSY_TEXT,
+  BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_MESSAGE_COMMANDS,
+  BRIDGE_ORDINARY_QUEUE_MAX,
+  bridgeMustAdmitRequest,
+} from "../bridge-contract.ts";
+export type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
 
 const STATE_POLL_MS = 500;
 const MIN_DELTA_STATE_BYTES = 20 * 1024;
@@ -44,9 +58,10 @@ const HEARTBEAT_MS = 90_000;
 /** A browser this far behind is dropped; it reconnects and catches up. */
 const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const MAX_FRAME_BYTES = 1024 * 1024;
-const MAX_INBOUND_QUEUE = 128;
 const MAX_INBOUND_BYTES = 4 * 1024 * 1024;
-const MAX_PENDING_COMMANDS = 256;
+const MAX_INBOUND_QUEUE = BRIDGE_ORDINARY_QUEUE_MAX +
+  BRIDGE_MEDIA_QUEUE_MAX;
+const MAX_PENDING_COMMANDS = MAX_INBOUND_QUEUE;
 export const CLOSE_DAEMON_OFFLINE = 4001;
 const CLOSE_TOO_SLOW = 4002;
 const CLOSE_BAD_FRAME = 4003;
@@ -375,13 +390,6 @@ export class StateFeed {
   }
 }
 
-/** Where a page's event ring stands: `tail` has seen no event yet. */
-export type EventsCursor = "tail" | {
-  boot: string;
-  seq: number;
-  streamId?: string;
-};
-
 /** The cursor from offered subprotocols; null keeps the legacy full ring. */
 export function eventsCursor(header: string | null): EventsCursor | null {
   let v1: EventsCursor | null = null;
@@ -456,17 +464,6 @@ export function eventsFrame(
   });
 }
 
-export interface LocalBridgeBus {
-  dispatch(
-    req: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<Record<string, unknown>>;
-  subscribe(send: (line: string) => void): () => void;
-  eventsFrame(cursor: EventsCursor | null): string | null;
-  streamId?(): string;
-  onConnect?(): () => void;
-}
-
 export interface BridgeDeps {
   sockPath: string;
   eventsPath: string;
@@ -478,7 +475,7 @@ export interface BridgeDeps {
   /** Optional hook reporting the chat currently focused in the browser tab. */
   onFocus?: (chat: string, endpoint: string) => void;
   /** Optional in-process daemon bus bypassing per-tab Unix sockets. */
-  localBus?: LocalBridgeBus;
+  localBus?: BridgeBusContract;
 }
 
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */
@@ -544,13 +541,15 @@ export function bridge(
   const refuse = (id: unknown, error: string) =>
     send(JSON.stringify({ id, ok: false, error }));
 
-  const LOCAL_BACKGROUND_CMDS = new Set(["image", "preview", "download"]);
+  const LOCAL_BACKGROUND_CMDS = BRIDGE_BACKGROUND_COMMANDS;
 
   // Commands wait for the daemon connection, then go one at a time in arrival
   // order: a sendFile resolving its path must not let a later command pass it.
   let ready!: () => void;
   let inbound = new Promise<void>((resolve) => ready = resolve);
   let localOrdinary: Promise<void> = Promise.resolve();
+  let localOrdinaryDepth = 0;
+  const localBackground = new Set<Promise<void>>();
   let queued = 0;
   let queuedBytes = 0;
 
@@ -562,7 +561,10 @@ export function bridge(
     while (off < bytes.length) off += await c.write(bytes.subarray(off));
   };
 
-  const relay = async (data: unknown): Promise<void> => {
+  const relay = async (
+    data: unknown,
+    requestValid?: () => boolean,
+  ): Promise<void> => {
     if (closed || typeof data !== "string") return;
     let req: Record<string, unknown>;
     try {
@@ -622,9 +624,14 @@ export function bridge(
     }
     pendingIds.add(req.id);
     if (deps.localBus) {
-      const dispatchLocal = async (signal?: AbortSignal) => {
+      const dispatchLocal = async (
+        signal?: AbortSignal,
+        valid?: () => boolean,
+        preset?: Record<string, unknown>,
+      ) => {
         try {
-          const reply = await deps.localBus!.dispatch(req, signal);
+          const reply = preset ??
+            await deps.localBus!.dispatch(req, signal, valid);
           const line = JSON.stringify(reply);
           await releaseUpload(line);
           if (!closed) send(line);
@@ -638,12 +645,46 @@ export function bridge(
           if (!closed) send(line);
         }
       };
-      if (typeof req.cmd === "string" && LOCAL_BACKGROUND_CMDS.has(req.cmd)) {
-        void dispatchLocal(localAbort.signal);
+      if (LOCAL_BACKGROUND_CMDS.has(cmd)) {
+        if (localBackground.size >= BRIDGE_MEDIA_QUEUE_MAX) {
+          const line = JSON.stringify({
+            id: req.id,
+            ok: false,
+            error: BRIDGE_MEDIA_BUSY_TEXT,
+          });
+          await releaseUpload(line);
+          pendingIds.delete(req.id);
+          if (!closed) send(line);
+          return;
+        }
+        const job = dispatchLocal(localAbort.signal, requestValid);
+        localBackground.add(job);
+        void job.finally(() => localBackground.delete(job)).catch(() => {});
       } else {
+        if (localOrdinaryDepth >= BRIDGE_ORDINARY_QUEUE_MAX) {
+          const refusal = {
+            id: req.id,
+            ok: false,
+            error: BRIDGE_COMMAND_BUSY_TEXT,
+          };
+          if (
+            BRIDGE_MESSAGE_COMMANDS.has(cmd) ||
+            bridgeMustAdmitRequest(req)
+          ) {
+            await dispatchLocal(undefined, undefined, refusal);
+          } else {
+            localOrdinary = localOrdinary.then(() =>
+              dispatchLocal(undefined, undefined, refusal)
+            );
+          }
+          return;
+        }
+        localOrdinaryDepth++;
         localOrdinary = localOrdinary.then(() =>
-          dispatchLocal(localAbort.signal)
-        );
+          dispatchLocal(localAbort.signal, requestValid)
+        ).finally(() => {
+          localOrdinaryDepth--;
+        });
       }
       return;
     }
@@ -742,7 +783,8 @@ export function bridge(
     }
     queued++;
     queuedBytes += bytes;
-    inbound = inbound.then(() => relay(ev.data)).catch(() =>
+    const requestValid = deps.localBus?.captureValidity?.();
+    inbound = inbound.then(() => relay(ev.data, requestValid)).catch(() =>
       shut(CLOSE_DAEMON_OFFLINE, "daemon offline")
     ).finally(() => {
       queued--;
