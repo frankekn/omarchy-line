@@ -50,6 +50,10 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- In proxy mode the panel no longer shows initials and logs `Cannot open`
+  for a group sender's avatar. The proxy now fetches each message's
+  `fromAvatar` from the host into its local cache, as it already did for
+  media, instead of passing the host's path through.
 - A HEIC/HEIF photo is sent as a JPEG, as the official LINE apps do, and the
   web page decodes HEIC with libvips (`vips`) before FFmpeg. FFmpeg before
   8.1 showed only one 512px tile of a tiled HEIC (common on Galaxy and iPhone

@@ -306,6 +306,7 @@ Deno.test("remote proxy mirrors state, events, media, uploads, pushes, and multi
                     id: "900",
                     from: "u2",
                     mediaPath: hostPreview,
+                    fromAvatar: hostAvatar,
                     text: "pic",
                   },
                 ],
@@ -424,9 +425,14 @@ Deno.test("remote proxy mirrors state, events, media, uploads, pushes, and multi
     assertEquals(await Deno.readFile(previewPath), PNG_1X1);
 
     assertEquals(r2.ok, true);
-    const histRows = r2.data as Array<{ mediaPath: string }>;
+    const histRows = r2.data as Array<
+      { mediaPath: string; fromAvatar: string }
+    >;
     assert(histRows[0].mediaPath.startsWith(`${clientDir}/media/remote/`));
     assertEquals(await Deno.readFile(histRows[0].mediaPath), PNG_1X1);
+    // The sender's avatar is a host path too; the panel must get a local one.
+    assert(histRows[0].fromAvatar.startsWith(`${clientDir}/media/remote/`));
+    assertEquals(await Deno.readFile(histRows[0].fromAvatar), PNG_1X1);
 
     // 5. sendFile streams local file up to /api/upload and forwards sendFile.
     const localFile = `${clientDir}/upload-me.txt`;

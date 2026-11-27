@@ -746,13 +746,18 @@ export async function startRemoteProxy(
     return local ? { ...row, avatarPath: local } : { ...row, avatarPath: "" };
   };
 
+  // A message carries two host paths: its media and the sender's avatar. Each
+  // is fetched into the local cache or dropped, so the panel never gets a path
+  // that only exists on the host.
   const rewriteMessageRow = async (msg: Json): Promise<Json> => {
-    const mediaPath = msg.mediaPath;
-    if (typeof mediaPath !== "string" || !mediaPath) return msg;
-    const local = await mediaCache.fetchLocal(mediaPath);
-    if (local) return { ...msg, mediaPath: local };
     const copy = { ...msg };
-    delete copy.mediaPath;
+    for (const field of ["mediaPath", "fromAvatar"] as const) {
+      const remote = msg[field];
+      if (typeof remote !== "string" || !remote) continue;
+      const local = await mediaCache.fetchLocal(remote);
+      if (local) copy[field] = local;
+      else delete copy[field];
+    }
     return copy;
   };
 
@@ -858,9 +863,7 @@ export async function startRemoteProxy(
       cmd === "sendSticker"
     ) {
       const row = asObject(data);
-      if (row && typeof row.mediaPath === "string" && row.mediaPath) {
-        return await rewriteMessageRow(row);
-      }
+      if (row) return await rewriteMessageRow(row);
     }
     return data;
   };

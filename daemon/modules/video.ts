@@ -540,12 +540,12 @@ function heifSendArgs(path: string, out: string, maxDim: number): string[] {
 }
 
 /**
- * A JPEG of the HEIF image at `path`, from vips and else ffmpeg, or null.
- * Never throws; each failure is one log line.
+ * A JPEG of a HEIF image, from vips and else ffmpeg, or null. The arg
+ * builders already hold the source path. Never throws; each failure is one
+ * log line.
  */
 async function heifJpeg(
   dir: string,
-  path: string,
   vipsArgs: (out: string) => string[],
   ffmpegArgs: (out: string) => string[],
   run: (tool: string, args: string[]) => Promise<ToolRun>,
@@ -583,7 +583,6 @@ async function imagePreviewJpeg(
   if (heif) {
     return await heifJpeg(
       dir,
-      path,
       (out) => vipsJpegArgs(path, out, IMAGE_THUMB_MAX_WIDTH, null, 75),
       (out) => imageThumbArgs(path, out),
       run,
@@ -630,7 +629,6 @@ function heifSendJpeg(
   const maxDim = original ? HEIF_ORIGINAL_MAX_DIM : HEIF_SEND_MAX_DIM;
   return heifJpeg(
     dir,
-    path,
     (out) => vipsJpegArgs(path, out, maxDim, maxDim, 92),
     (out) => heifSendArgs(path, out, maxDim),
     run,
