@@ -95,6 +95,18 @@ sign-ins marked `cross-site` or `same-site` by `Sec-Fetch-Site`; see
 If descriptor exhaustion stops the web listener, it retries. The daemon socket
 also retries a failed accept, so freeing descriptors allows service to resume.
 
+## Chat list sectioning
+
+The daemon owns shared chat preferences (`pinned`, `muted`, and
+`categories.json`), while each interactive client intentionally renders its own
+section order for its layout:
+
+- **QML panel**: categories -> uncategorized -> official accounts (ignores
+  `pinned`; categories serve as top placement in the compact dropdown).
+- **Web UI**: pinned -> categories -> uncategorized -> official accounts.
+- **TUI (`enil-tui`)**: pinned -> categories -> groups -> direct messages ->
+  official accounts.
+
 ## Keeping the daemon running
 
 The systemd user unit `daemon/enil.service` uses `Restart=always`, so any exit

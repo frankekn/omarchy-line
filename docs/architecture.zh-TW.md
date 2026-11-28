@@ -78,6 +78,16 @@ web server 會檢查 `Host` 是否符合 `ENIL_WEB_ADDR`，並拒絕 `Sec-Fetch-
 導致 web listener 停止時會重試，daemon socket 接受連線失敗時也會重試；描述符釋出後
 服務可以恢復。
 
+## 聊天列表分區
+
+daemon 持有共用的聊天室偏好資料（`pinned`、`muted` 與 `categories.json`），各互動
+端則依各自版面需求刻意採用不同的分區順序：
+
+- **QML 面板**：分類 → 未分類 → 官方帳號（忽略 `pinned`，在精簡下拉選單中由分類
+  負責頂部固定順序）。
+- **網頁版**：釘選 → 分類 → 未分類 → 官方帳號。
+- **TUI（`enil-tui`）**：釘選 → 分類 → 群組 → 私訊 → 官方帳號。
+
 ## 讓 daemon 一直在跑
 
 systemd user unit `daemon/enil.service` 設了 `Restart=always`，所以不管 daemon 怎麼
