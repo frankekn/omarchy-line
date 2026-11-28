@@ -16,6 +16,7 @@ const VENDOR_PREFIX = new URL("./vendor/", DAEMON_DIR).href;
 const PROXY_ENTRY = new URL("./proxy.ts", DAEMON_DIR).href;
 const DAEMON_ENTRY = new URL("./daemon.ts", DAEMON_DIR).href;
 const BRIDGE_CONTRACT = new URL("./bridge-contract.ts", DAEMON_DIR).href;
+const WIRE_ERRORS = new URL("./wire-errors.ts", DAEMON_DIR).href;
 
 interface ResolvedDependency {
   specifier: string;
@@ -120,13 +121,24 @@ function assertStandaloneWeb(graph: InfoResult): void {
     0,
     "bridge-contract.ts must remain dependency-free",
   );
+  const wireErrors = graph.modules.find((module) =>
+    module.specifier === WIRE_ERRORS
+  );
+  if (wireErrors) {
+    assertEquals(
+      wireErrors.dependencies?.length ?? 0,
+      0,
+      "wire-errors.ts must remain dependency-free",
+    );
+  }
 
   for (const module of graph.modules) {
     if (!module.specifier.startsWith(DAEMON_PREFIX)) continue;
     const isWeb = module.specifier.startsWith(WEB_PREFIX);
     const isContract = module.specifier === BRIDGE_CONTRACT;
+    const isWireErrors = module.specifier === WIRE_ERRORS;
     assert(
-      isWeb || isContract,
+      isWeb || isContract || isWireErrors,
       `standalone Web reaches daemon implementation: ${module.specifier}`,
     );
     assert(
@@ -135,6 +147,15 @@ function assertStandaloneWeb(graph: InfoResult): void {
     );
   }
 }
+
+Deno.test("wire-errors.ts stays dependency-free across direct graph resolution", async () => {
+  const graph = await resolvedGraph("wire-errors.ts");
+  const wireErrors = graph.modules.find((module) =>
+    module.specifier === WIRE_ERRORS
+  );
+  assert(wireErrors, "wire-errors.ts missing from resolved graph");
+  assertEquals(wireErrors.dependencies?.length ?? 0, 0);
+});
 
 function assertAgentIsolation(graph: InfoResult, entry: string): void {
   for (const module of graph.modules) {

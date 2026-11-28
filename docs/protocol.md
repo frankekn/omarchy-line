@@ -306,7 +306,9 @@ history load corrects it).
 ## Socket commands
 
 Socket commands (one JSON line per request, replies
-`{ok, data?, error?}`):
+`{ok, data?, error?, code?, params?}`; catalogued refusals carry a stable
+machine-readable `code` plus optional interpolation `params` alongside `error`
+for client localization):
 
 | cmd | Args | `data` on success |
 |---|---|---|

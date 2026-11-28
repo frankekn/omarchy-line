@@ -16,11 +16,12 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
   `Strings.js` 放兩種語言的介面文字。`Panel.qml` 負責狀態機、socket 與
   `FileView` 的接線，以及畫面。
 - **daemon**（`enil`）是真正登入 LINE 的那一半。它是 Deno 程式：
-  `daemon/daemon.ts` 是組裝根，`daemon/modules/` 放應用程式與領域模組（含正規化
-  儲存基礎 `jsonl.ts` / `sqlite.ts`、`media-backfill.ts` 與拆分的 `*commands.ts`
-  socket 指令處理模組）；根目錄的 leaf 模組提供共用基礎設施、Agent 工具函式庫
-  （`ctl-core.ts`）與遠端 proxy（`proxy.ts`、`proxy-config.ts`、`proxy-media.ts`）；
-  而 `daemon/web/` 是自成一體的 Web adapter（`server.ts`、`assets.ts`、`https.ts`、
+  `daemon/daemon.ts` 是組裝根，`daemon/modules/` 放應用程式與領域模組（含純組態與
+  服務組裝 `config.ts` / `services.ts`、正規化儲存基礎 `jsonl.ts` / `sqlite.ts`、
+  `media-rules.ts`、`media-backfill.ts` 與拆分的 `*commands.ts` socket 指令處理
+  模組）；根目錄的 leaf 模組提供共用基礎設施、結構化線纜錯誤碼
+  （`wire-errors.ts`）、Agent 工具函式庫（`ctl-core.ts`）與遠端 proxy
+  （`proxy.ts`、`proxy-config.ts`、`proxy-media.ts`）；而 `daemon/web/` 是自成一體的 Web adapter（`server.ts`、`assets.ts`、`https.ts`、
   `bridge.ts`、`files.ts`、`media-sniff.ts`、`transcode.ts`、`uploads.ts`、
   `push.ts`、`push-store.ts`、`push-watchers.ts`、`auth.ts`、`tailscale.ts`、
   `tls.ts`、`notices.ts`、`http.ts`、`shared.ts`）。

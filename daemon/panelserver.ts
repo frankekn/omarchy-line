@@ -10,6 +10,7 @@ import {
   BRIDGE_SESSION_INDEPENDENT_COMMANDS,
   bridgeMustAdmitRequest,
 } from "./bridge-contract.ts";
+import { enrichWireError } from "./wire-errors.ts";
 
 export type JsonReply = Record<string, unknown>;
 
@@ -101,7 +102,7 @@ export function encodeJsonReply(
   reportFailure: (cmd: string, error: unknown) => void,
 ): Uint8Array {
   try {
-    return REPLY_ENCODER.encode(JSON.stringify(res) + "\n");
+    return REPLY_ENCODER.encode(JSON.stringify(enrichWireError(res)) + "\n");
   } catch (error) {
     reportFailure(cmd, error);
     let safeId: unknown;
@@ -111,7 +112,10 @@ export function encodeJsonReply(
     } catch {
       // The refusal itself must remain serializable.
     }
-    const refusal: JsonReply = { ok: false, error: encodeError };
+    const refusal: JsonReply = enrichWireError({
+      ok: false,
+      error: encodeError,
+    });
     if (safeId !== undefined) refusal.id = safeId;
     return REPLY_ENCODER.encode(
       JSON.stringify(refusal) + "\n",

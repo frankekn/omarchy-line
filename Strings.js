@@ -373,6 +373,99 @@ function fmt(key, lang) {
   return s;
 }
 
+// Structured wire error codes returned alongside `reply.error` on `{ ok: false }`.
+var WIRE_CODE_EN = {
+  SEND_FAILED: "Send failed",
+  CLIPBOARD_STAGE_EXPIRED: "Clipboard staging expired",
+  CLIPBOARD_NO_IMAGE: "No image on the clipboard",
+  CLIPBOARD_IMAGE_TOO_LARGE: "Clipboard image too large (over {limit})",
+  CLIPBOARD_READ_FAILED: "Couldn't read the clipboard",
+  CLIPBOARD_IMAGE_UNREADABLE: "Couldn't read the clipboard image",
+  CLIPBOARD_UNSUPPORTED_TYPE: "Unsupported clipboard image type: {mime}",
+  WL_PASTE_NOT_FOUND: "wl-paste not found — sudo pacman -S wl-clipboard",
+  WAYLAND_UNREACHABLE: "Can't reach Wayland — systemctl --user restart enil",
+  UNSEND_OWN_ONLY: "You can only unsend your own messages",
+  ENCODE_ERROR: "The reply couldn't be encoded",
+  IMAGE_DOWNLOAD_FAILED: "Image download failed",
+  ROOM_NO_MEMBERS: "Rooms don't expose a member list",
+  ROOM_NO_FILES: "Rooms can't take files",
+  NOT_LOGGED_IN: "Not logged in",
+  FILE_NOT_FOUND: "File not found",
+  FILE_NOT_FOUND_PATH: "File not found: {path}",
+  NOT_REGULAR_FILE: "Not a regular file",
+  NOT_REGULAR_FILE_PATH: "Not a regular file: {path}",
+  MESSAGE_NOT_FOUND: "Message not found",
+  FILE_EXPIRED: "File expired (LINE keeps files for 7 days)",
+  FILE_GONE: "File expired or deleted",
+  FILE_DECRYPT_FAILED: "Could not decrypt this file",
+  NO_CHAT_SPECIFIED: "No chat specified",
+  NO_REPLY_TARGET: "No message specified to reply to",
+  NO_CHAT_CURSOR: "No cursor for this chat",
+  LOGIN_IN_PROGRESS: "Logging in — hold on",
+  LOGIN_EXPIRED: "Login expired — scan again",
+  LOGIN_STATE_CHANGED: "Login state changed — try again",
+  BAD_MESSAGE_ID: "Bad message id",
+  MESSAGE_NOT_IN_CACHE: "Message not in cache",
+  MESSAGE_NOT_IN_CHAT: "Message not in this chat",
+  MESSAGE_ALREADY_UNSENT: "Message already unsent",
+  STICKER_LIST_MALFORMED: "Sticker list malformed",
+  BAD_STICKER_ID: "Bad sticker id",
+  NOT_GROUP_NO_MEMBERS: "Not a group — no member list",
+  CHAT_NO_MEMBERS: "This chat has no member list",
+  STICKER_PACK_NOT_OWNED: "That pack isn't in your sticker list",
+  LINE_UNREACHABLE: "Can't reach LINE — try again later",
+  LINE_RESTRICTED: "LINE restricted this account — connection paused",
+  IMAGE_TOO_LARGE: "Image too large (over {limit})",
+  VIDEO_TOO_LARGE: "Video too large (over {limit})",
+  FILE_TOO_LARGE: "File too large (over {limit})",
+  MEDIA_BUSY: "Too many media requests — try again shortly",
+  COMMAND_BUSY: "Too many requests — try again shortly",
+  CATEGORY_NOT_FOUND: "No such category",
+  CATEGORY_NAME_EMPTY: "The category name can't be empty",
+  CATEGORY_NAME_CONTROL_CHARS:
+    "The category name can't contain control characters",
+  CATEGORY_NAME_TOO_LONG: "A category name can have at most {max} characters",
+  CATEGORY_LIMIT: "At most {max} categories",
+  CATEGORY_RESERVED: "“{name}” is a reserved section name",
+  CATEGORY_FULL: "“{name}” already has {max} chats",
+  CATEGORY_DUPLICATE: "There is already a category named “{name}”",
+  CATEGORY_INDEX_INT: "Category index must be an integer",
+  SYNC_FAILED: "Sync failed: {detail}",
+  STICKERS_LOAD_FAILED: "Couldn't load stickers: {detail}",
+  UNSUPPORTED_CHAT: "Unsupported chat",
+  UNSUPPORTED_REACTION: "Unsupported reaction",
+  DOWNLOAD_FAILED: "Download failed",
+  UNKNOWN_ERROR: "Unknown error",
+  CANCELED: "Canceled",
+  MESSAGE_TOO_LONG: "Message is too long",
+  DRAFT_SENDING: "Suggested draft is already being sent",
+  DRAFT_NOT_FOUND: "Suggested draft not found",
+  BAD_SINCE_SEQ: "Invalid sinceSeq",
+  BAD_KINDS: "Invalid kinds",
+  INVALID_CURSOR: "Invalid pagination cursor",
+  BAD_REQUEST: "Bad request",
+  BAD_REQUEST_ID: "Bad request id",
+  WEB_CLIPBOARD_FORBIDDEN: "Clipboard commands are disabled on the web page",
+  WEB_UNSUPPORTED_CMD: "This command is not supported on the web page",
+  WEB_UPLOAD_NOT_OWNED: "Can only send files uploaded from the web page",
+  WEB_UPLOAD_ALREADY_SENT: "Each uploaded file can only be sent once",
+  WEB_COMMAND_FAILED: "Command failed",
+  REMOTE_DISCONNECTED: "Remote daemon disconnected",
+  REMOTE_NOT_CONNECTED: "Remote daemon not connected",
+  REMOTE_QUEUE_FULL: "Remote queue is full — try again shortly",
+  REMOTE_RESYNCING: "Remote state is resyncing",
+  REMOTE_BAD_RESPONSE: "Malformed response from remote daemon",
+  REMOTE_MEDIA_FAILED: "Remote media download failed",
+  REMOTE_UNREACHABLE: "Remote daemon is unreachable",
+  ACCOUNT_CHANGED: "Account changed — send again",
+  UPLOAD_FILE_NOT_FOUND: "File to send not found",
+  EMPTY_FILE: "Cannot send an empty file",
+  REMOTE_UPLOAD_BAD_RESPONSE: "Invalid upload response from remote daemon",
+  REMOTE_UPLOAD_FAILED: "Upload to remote daemon failed",
+  PROFILE_DEFAULT_ONLY: "Profile management requires the default daemon",
+  BAD_PROFILE_NAME: "Invalid profile name",
+};
+
 // daemon 回來的中文錯誤 / 佔位字 → 依顯示語言換英文；zh 介面原樣回傳。
 // 精確比對 → 前綴（尾巴遞迴再過一次）→ 整句樣式（名字夾在中間）→ 中段 token 掃過。
 function err(text, lang) {
@@ -390,4 +483,26 @@ function err(text, lang) {
   for (var j = 0; j < WIRE_TOKENS.length; j++)
     s = s.split(WIRE_TOKENS[j][0]).join(WIRE_TOKENS[j][1]);
   return s;
+}
+
+function errCode(code, params, fallbackText, lang) {
+  if (lang === "en" && code && Object.prototype.hasOwnProperty.call(WIRE_CODE_EN, code)) {
+    var tmpl = WIRE_CODE_EN[code];
+    if (params && typeof params === "object") {
+      for (var k in params) {
+        if (!Object.prototype.hasOwnProperty.call(params, k)) continue;
+        var val = k === "detail"
+          ? err(String(params[k]), "en")
+          : String(params[k]);
+        tmpl = tmpl.split("{" + k + "}").join(val);
+      }
+    }
+    return tmpl;
+  }
+  return err(fallbackText, lang);
+}
+
+function errReply(reply, lang) {
+  if (!reply || typeof reply !== "object") return err(reply, lang);
+  return errCode(reply.code, reply.params, reply.error, lang);
 }

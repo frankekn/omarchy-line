@@ -25,7 +25,11 @@ import { createDraftStore } from "./public/js/drafts.js";
 import { createConnection } from "./public/js/connection.js";
 import { createModel } from "./public/js/model.js";
 import { makeRegistry } from "./public/js/registry.js";
-import { createTranslator, isEnglish } from "./public/js/i18n.js";
+import {
+  createTranslator,
+  isEnglish,
+  wireErrorFormatter,
+} from "./public/js/i18n.js";
 import { mediaKind, sizeRefusal } from "./public/js/media-kind.js";
 import { uploadName } from "./files.ts";
 import * as daemonMediaRules from "../modules/media-rules.ts";
@@ -7649,4 +7653,25 @@ Deno.test("deleteMessage and deleteChat events update messages and delete persis
   await store.replace("u-me", "c2", rows);
   await store.removeChat("u-me", "c2");
   assertEquals(saved.at(-1), { chat: "c2", rows: [] });
+});
+
+Deno.test("wireErrorFormatter translates structured error codes in English and preserves Chinese fallback", () => {
+  const fmtEn = wireErrorFormatter("en-US");
+  const fmtZh = wireErrorFormatter("zh-TW");
+  assertEquals(fmtEn("NOT_LOGGED_IN", "尚未登入"), "Not logged in");
+  assertEquals(fmtZh("NOT_LOGGED_IN", "尚未登入"), "尚未登入");
+  assertEquals(
+    fmtEn("CATEGORY_FULL", "「家人」已經有 100 間聊天室", {
+      name: "家人",
+      max: 100,
+    }),
+    "“家人” already has 100 chats",
+  );
+  assertEquals(
+    fmtEn("SYNC_FAILED", "同步失敗：連不上 LINE，稍後重試", {
+      detail: "連不上 LINE，稍後重試",
+    }),
+    "Sync failed: Can't reach LINE — try again later",
+  );
+  assertEquals(fmtEn(undefined, "自訂錯誤"), "自訂錯誤");
 });

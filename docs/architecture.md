@@ -20,11 +20,13 @@ network loss. The exact file formats and socket commands are in
   state machine, the socket and `FileView` wiring, and the view.
 - **The daemon**, `enil`, is the half that logs in to LINE. It is a Deno
   program. `daemon/daemon.ts` is the composition root; `daemon/modules/`
-  contains the application and domain modules (including canonical storage
-  primitives `jsonl.ts` / `sqlite.ts`, `media-backfill.ts`, and focused socket
-  command handlers `*commands.ts`); root-level leaf modules provide shared
-  infrastructure, agent control helpers (`ctl-core.ts`), and the thin remote
-  proxy (`proxy.ts`, `proxy-config.ts`, `proxy-media.ts`); and `daemon/web/`
+  contains the application and domain modules (including pure DI config and
+  service assembly `config.ts` / `services.ts`, canonical storage primitives
+  `jsonl.ts` / `sqlite.ts`, `media-rules.ts`, `media-backfill.ts`, and focused
+  socket command handlers `*commands.ts`); root-level leaf modules provide
+  shared infrastructure, structured wire errors (`wire-errors.ts`), agent
+  control helpers (`ctl-core.ts`), and the thin remote proxy (`proxy.ts`,
+  `proxy-config.ts`, `proxy-media.ts`); and `daemon/web/`
   is a self-contained Web adapter (`server.ts`, `assets.ts`, `https.ts`,
   `bridge.ts`, `files.ts`, `media-sniff.ts`, `transcode.ts`, `uploads.ts`,
   `push.ts`, `push-store.ts`, `push-watchers.ts`, `auth.ts`, `tailscale.ts`,

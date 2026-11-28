@@ -26,6 +26,7 @@ import {
   servePanelConnection,
 } from "../panelserver.ts";
 import type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
+import { enrichWireError } from "../wire-errors.ts";
 import { handleCategoryCommand } from "./categories.ts";
 import { handleDraftCommand } from "./draftcommands.ts";
 import { type EventPushFilter, handleEventCommand } from "./eventcommands.ts";
@@ -1375,7 +1376,7 @@ export function sanitizeCommandReply(
   const logText = typeof clean.logText === "string" ? clean.logText : undefined;
   delete clean.logText;
   reporter(cmd, logText ?? clean.error ?? "", background);
-  return clean;
+  return enrichWireError(clean);
 }
 
 async function servePanel(
@@ -1435,7 +1436,7 @@ export function createLocalBridgeBus(): LocalBridgeBus {
           !valid() &&
           !(cmd === "logout" && client === null)
         ) {
-          return { id: req.id, ok: false, error: "尚未登入" };
+          return enrichWireError({ id: req.id, ok: false, error: "尚未登入" });
         }
         const started = performance.now();
         try {
@@ -1447,14 +1448,18 @@ export function createLocalBridgeBus(): LocalBridgeBus {
           return { id: req.id, ...reply };
         } catch (error) {
           if (error instanceof DOMException && error.name === "AbortError") {
-            return {
+            return enrichWireError({
               id: req.id,
               ok: false,
               error: valid() ? "已取消" : "尚未登入",
-            };
+            });
           }
           reportCommandFailure(cmd, error, isBg);
-          return { id: req.id, ok: false, error: refusalText(error) };
+          return enrichWireError({
+            id: req.id,
+            ok: false,
+            error: refusalText(error),
+          });
         } finally {
           timings.record(`cmd.${cmd}`, performance.now() - started);
         }
@@ -1470,7 +1475,11 @@ export function createLocalBridgeBus(): LocalBridgeBus {
           cmd === "image",
         );
         if (queued === null) {
-          return { id: req.id, ok: false, error: PANEL_MEDIA_BUSY_TEXT };
+          return enrichWireError({
+            id: req.id,
+            ok: false,
+            error: PANEL_MEDIA_BUSY_TEXT,
+          });
         }
         try {
           return await queued;

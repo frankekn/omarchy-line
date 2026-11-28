@@ -37,6 +37,7 @@ import {
   BRIDGE_ORDINARY_QUEUE_MAX,
   bridgeMustAdmitRequest,
 } from "../bridge-contract.ts";
+import { enrichWireError } from "../wire-errors.ts";
 export type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
 
 const STATE_POLL_MS = 500;
@@ -549,7 +550,7 @@ export function bridge(
     }
   };
   const refuse = (id: unknown, error: string) =>
-    send(JSON.stringify({ id, ok: false, error }));
+    send(JSON.stringify(enrichWireError({ id, ok: false, error })));
 
   const LOCAL_BACKGROUND_CMDS = BRIDGE_BACKGROUND_COMMANDS;
 
@@ -645,22 +646,26 @@ export function bridge(
           await releaseUpload(line);
           if (!closed) send(line);
         } catch {
-          const line = JSON.stringify({
-            id: req.id,
-            ok: false,
-            error: "指令處理失敗",
-          });
+          const line = JSON.stringify(
+            enrichWireError({
+              id: req.id,
+              ok: false,
+              error: "指令處理失敗",
+            }),
+          );
           await releaseUpload(line);
           if (!closed) send(line);
         }
       };
       if (LOCAL_BACKGROUND_CMDS.has(cmd)) {
         if (localBackground.size >= BRIDGE_MEDIA_QUEUE_MAX) {
-          const line = JSON.stringify({
-            id: req.id,
-            ok: false,
-            error: BRIDGE_MEDIA_BUSY_TEXT,
-          });
+          const line = JSON.stringify(
+            enrichWireError({
+              id: req.id,
+              ok: false,
+              error: BRIDGE_MEDIA_BUSY_TEXT,
+            }),
+          );
           await releaseUpload(line);
           pendingIds.delete(req.id);
           if (!closed) send(line);
@@ -671,11 +676,11 @@ export function bridge(
         void job.finally(() => localBackground.delete(job)).catch(() => {});
       } else {
         if (localOrdinaryDepth >= BRIDGE_ORDINARY_QUEUE_MAX) {
-          const refusal = {
+          const refusal = enrichWireError({
             id: req.id,
             ok: false,
             error: BRIDGE_COMMAND_BUSY_TEXT,
-          };
+          });
           if (
             BRIDGE_MESSAGE_COMMANDS.has(cmd) ||
             bridgeMustAdmitRequest(req)

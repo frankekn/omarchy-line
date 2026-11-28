@@ -1600,6 +1600,7 @@ Deno.test("an upload is claimed by one sendFile across connections", async () =>
     // and neither refusal removes the file the first send is reading.
     const refused = {
       ok: false,
+      code: "WEB_UPLOAD_ALREADY_SENT",
       error: "每個從網頁上傳的檔案只能傳送一次",
     };
     assertEquals(await b.sendFile(1, path), { id: 1, ...refused });
@@ -1723,6 +1724,7 @@ Deno.test("the bridge forwards only the commands the page sends", async () => {
       assertEquals(frames.find((f) => f.id === id), {
         id,
         ok: false,
+        code: "WEB_UNSUPPORTED_CMD",
         error: "網頁版不支援這個指令",
       }, cmd);
     }

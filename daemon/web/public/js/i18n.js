@@ -362,3 +362,284 @@ export function createTranslator(language = "") {
   const english = isEnglish(language);
   return (key) => (strings[key] || [key, key])[english ? 1 : 0];
 }
+
+export const wireErrors = {
+  SEND_FAILED: ["傳送失敗", "Send failed"],
+  CLIPBOARD_STAGE_EXPIRED: [
+    "剪貼簿暫存已失效",
+    "Clipboard staging expired",
+  ],
+  CLIPBOARD_NO_IMAGE: [
+    "剪貼簿裡沒有圖片",
+    "No image on the clipboard",
+  ],
+  CLIPBOARD_IMAGE_TOO_LARGE: [
+    "剪貼簿的圖片太大（超過 {limit}）",
+    "Clipboard image too large (over {limit})",
+  ],
+  CLIPBOARD_READ_FAILED: [
+    "讀不到剪貼簿",
+    "Couldn't read the clipboard",
+  ],
+  CLIPBOARD_IMAGE_UNREADABLE: [
+    "剪貼簿的圖片讀不到",
+    "Couldn't read the clipboard image",
+  ],
+  CLIPBOARD_UNSUPPORTED_TYPE: [
+    "剪貼簿的圖片格式不支援: {mime}",
+    "Unsupported clipboard image type: {mime}",
+  ],
+  WL_PASTE_NOT_FOUND: [
+    "找不到 wl-paste，請 sudo pacman -S wl-clipboard",
+    "wl-paste not found — sudo pacman -S wl-clipboard",
+  ],
+  WAYLAND_UNREACHABLE: [
+    "連不上 Wayland，請 systemctl --user restart enil",
+    "Can't reach Wayland — systemctl --user restart enil",
+  ],
+  UNSEND_OWN_ONLY: [
+    "只能收回自己傳的訊息",
+    "You can only unsend your own messages",
+  ],
+  ENCODE_ERROR: ["回覆無法編碼", "The reply couldn't be encoded"],
+  IMAGE_DOWNLOAD_FAILED: ["圖片下載失敗", "Image download failed"],
+  ROOM_NO_MEMBERS: [
+    "多人聊天室（room）拿不到成員名單",
+    "Rooms don't expose a member list",
+  ],
+  ROOM_NO_FILES: [
+    "多人聊天室（room）暫不支援傳檔案",
+    "Rooms can't take files",
+  ],
+  NOT_LOGGED_IN: ["尚未登入", "Not logged in"],
+  FILE_NOT_FOUND: ["找不到檔案", "File not found"],
+  FILE_NOT_FOUND_PATH: ["找不到檔案: {path}", "File not found: {path}"],
+  NOT_REGULAR_FILE: ["不是一般檔案", "Not a regular file"],
+  NOT_REGULAR_FILE_PATH: [
+    "不是一般檔案: {path}",
+    "Not a regular file: {path}",
+  ],
+  MESSAGE_NOT_FOUND: ["找不到訊息", "Message not found"],
+  FILE_EXPIRED: [
+    "檔案已過期（LINE 只保留 7 天）",
+    "File expired (LINE keeps files for 7 days)",
+  ],
+  FILE_GONE: ["檔案已過期或已被刪除", "File expired or deleted"],
+  FILE_DECRYPT_FAILED: ["無法解密這個檔案", "Could not decrypt this file"],
+  NO_CHAT_SPECIFIED: ["沒有指定是哪一間聊天室", "No chat specified"],
+  NO_REPLY_TARGET: [
+    "沒有指定要回覆哪一則訊息",
+    "No message specified to reply to",
+  ],
+  NO_CHAT_CURSOR: ["沒有這個聊天室的游標", "No cursor for this chat"],
+  LOGIN_IN_PROGRESS: ["登入中，請稍候", "Logging in — hold on"],
+  LOGIN_EXPIRED: [
+    "登入已過期，請重新掃描",
+    "Login expired — scan again",
+  ],
+  LOGIN_STATE_CHANGED: [
+    "登入狀態已變更，請再試一次",
+    "Login state changed — try again",
+  ],
+  BAD_MESSAGE_ID: ["訊息 id 不對", "Bad message id"],
+  MESSAGE_NOT_IN_CACHE: ["訊息不在快取裡", "Message not in cache"],
+  MESSAGE_NOT_IN_CHAT: ["訊息不在這個聊天室", "Message not in this chat"],
+  MESSAGE_ALREADY_UNSENT: ["訊息已收回", "Message already unsent"],
+  STICKER_LIST_MALFORMED: ["貼圖清單格式不對", "Sticker list malformed"],
+  BAD_STICKER_ID: ["貼圖編號不對", "Bad sticker id"],
+  NOT_GROUP_NO_MEMBERS: [
+    "這不是群組，沒有成員名單",
+    "Not a group — no member list",
+  ],
+  CHAT_NO_MEMBERS: [
+    "這個聊天室沒有成員名單",
+    "This chat has no member list",
+  ],
+  STICKER_PACK_NOT_OWNED: [
+    "這個貼圖包不在你的貼圖清單裡",
+    "That pack isn't in your sticker list",
+  ],
+  LINE_UNREACHABLE: [
+    "連不上 LINE，稍後重試",
+    "Can't reach LINE — try again later",
+  ],
+  LINE_RESTRICTED: [
+    "LINE 限制了這個帳號，已暫停連線",
+    "LINE restricted this account — connection paused",
+  ],
+  IMAGE_TOO_LARGE: [
+    "圖片太大（超過 {limit}）",
+    "Image too large (over {limit})",
+  ],
+  VIDEO_TOO_LARGE: [
+    "影片太大（超過 {limit}）",
+    "Video too large (over {limit})",
+  ],
+  FILE_TOO_LARGE: [
+    "檔案太大（超過 {limit}）",
+    "File too large (over {limit})",
+  ],
+  MEDIA_BUSY: [
+    "媒體請求過多，請稍後再試",
+    "Too many media requests — try again shortly",
+  ],
+  COMMAND_BUSY: [
+    "請求過多，請稍後再試",
+    "Too many requests — try again shortly",
+  ],
+  CATEGORY_NOT_FOUND: ["沒有這個分類", "No such category"],
+  CATEGORY_NAME_EMPTY: [
+    "分類名稱不能是空的",
+    "The category name can't be empty",
+  ],
+  CATEGORY_NAME_CONTROL_CHARS: [
+    "分類名稱不能有控制字元",
+    "The category name can't contain control characters",
+  ],
+  CATEGORY_NAME_TOO_LONG: [
+    "分類名稱最多 {max} 個字",
+    "A category name can have at most {max} characters",
+  ],
+  CATEGORY_LIMIT: ["最多 {max} 個分類", "At most {max} categories"],
+  CATEGORY_RESERVED: [
+    "「{name}」是保留的分區名稱",
+    "“{name}” is a reserved section name",
+  ],
+  CATEGORY_FULL: [
+    "「{name}」已經有 {max} 間聊天室",
+    "“{name}” already has {max} chats",
+  ],
+  CATEGORY_DUPLICATE: [
+    "已經有「{name}」這個分類",
+    "There is already a category named “{name}”",
+  ],
+  CATEGORY_INDEX_INT: [
+    "index 必須是整數",
+    "Category index must be an integer",
+  ],
+  SYNC_FAILED: ["同步失敗：{detail}", "Sync failed: {detail}"],
+  STICKERS_LOAD_FAILED: [
+    "貼圖清單讀不到：{detail}",
+    "Couldn't load stickers: {detail}",
+  ],
+  UNSUPPORTED_CHAT: ["不支援的聊天室", "Unsupported chat"],
+  UNSUPPORTED_REACTION: ["不支援的表情", "Unsupported reaction"],
+  DOWNLOAD_FAILED: ["下載失敗", "Download failed"],
+  UNKNOWN_ERROR: ["不明錯誤", "Unknown error"],
+  CANCELED: ["已取消", "Canceled"],
+  MESSAGE_TOO_LONG: ["訊息過長", "Message is too long"],
+  DRAFT_SENDING: [
+    "建議草稿正在送出中",
+    "Suggested draft is already being sent",
+  ],
+  DRAFT_NOT_FOUND: [
+    "找不到這個建議草稿",
+    "Suggested draft not found",
+  ],
+  BAD_SINCE_SEQ: ["sinceSeq 不對", "Invalid sinceSeq"],
+  BAD_KINDS: ["kinds 不對", "Invalid kinds"],
+  INVALID_CURSOR: ["無效的分頁游標", "Invalid pagination cursor"],
+  BAD_REQUEST: ["bad request", "Bad request"],
+  BAD_REQUEST_ID: ["bad request id", "Bad request id"],
+  WEB_CLIPBOARD_FORBIDDEN: [
+    "網頁版不能使用這台主機的剪貼簿",
+    "Clipboard commands are disabled on the web page",
+  ],
+  WEB_UNSUPPORTED_CMD: [
+    "網頁版不支援這個指令",
+    "This command is not supported on the web page",
+  ],
+  WEB_UPLOAD_NOT_OWNED: [
+    "只能傳送從網頁上傳的檔案",
+    "Can only send files uploaded from the web page",
+  ],
+  WEB_UPLOAD_ALREADY_SENT: [
+    "每個從網頁上傳的檔案只能傳送一次",
+    "Each uploaded file can only be sent once",
+  ],
+  WEB_COMMAND_FAILED: ["指令處理失敗", "Command failed"],
+  REMOTE_DISCONNECTED: [
+    "遠端 daemon 連線中斷",
+    "Remote daemon disconnected",
+  ],
+  REMOTE_NOT_CONNECTED: [
+    "遠端 daemon 尚未連線",
+    "Remote daemon not connected",
+  ],
+  REMOTE_QUEUE_FULL: [
+    "遠端佇列已滿，請稍後再試",
+    "Remote queue is full — try again shortly",
+  ],
+  REMOTE_RESYNCING: [
+    "遠端狀態重新同步中",
+    "Remote state is resyncing",
+  ],
+  REMOTE_BAD_RESPONSE: [
+    "遠端回應格式錯誤",
+    "Malformed response from remote daemon",
+  ],
+  REMOTE_MEDIA_FAILED: [
+    "遠端媒體下載失敗",
+    "Remote media download failed",
+  ],
+  REMOTE_UNREACHABLE: [
+    "遠端 daemon 無法連線",
+    "Remote daemon is unreachable",
+  ],
+  ACCOUNT_CHANGED: [
+    "帳號已變更，請重新傳送",
+    "Account changed — send again",
+  ],
+  UPLOAD_FILE_NOT_FOUND: [
+    "找不到要傳送的檔案",
+    "File to send not found",
+  ],
+  EMPTY_FILE: ["無法傳送空檔案", "Cannot send an empty file"],
+  REMOTE_UPLOAD_BAD_RESPONSE: [
+    "遠端上傳回傳異常",
+    "Invalid upload response from remote daemon",
+  ],
+  REMOTE_UPLOAD_FAILED: [
+    "遠端上傳連線失敗",
+    "Upload to remote daemon failed",
+  ],
+  PROFILE_DEFAULT_ONLY: [
+    "只有 default daemon 支援 profile 管理",
+    "Profile management requires the default daemon",
+  ],
+  BAD_PROFILE_NAME: ["profile 名稱格式錯誤", "Invalid profile name"],
+};
+
+const wireCodeByZh = new Map(
+  Object.entries(wireErrors)
+    .filter(([, row]) => !row[0].includes("{"))
+    .map(([code, row]) => [row[0], code]),
+);
+
+export function wireErrorFormatter(language = "") {
+  const english = isEnglish(language);
+  const idx = english ? 1 : 0;
+  /**
+   * @param {string | undefined} code
+   * @param {string} [fallbackText]
+   * @param {Record<string, string | number>} [params]
+   */
+  return (code, fallbackText = "", params) => {
+    const row = typeof code === "string" && Object.hasOwn(wireErrors, code)
+      ? wireErrors[code]
+      : null;
+    if (!row) return String(fallbackText || "");
+    let text = row[idx];
+    if (params && typeof params === "object") {
+      for (const [key, value] of Object.entries(params)) {
+        let replacement = String(value);
+        if (english && key === "detail") {
+          const nested = wireCodeByZh.get(replacement);
+          if (nested) replacement = wireErrors[nested][1];
+        }
+        text = text.replaceAll(`{${key}}`, replacement);
+      }
+    }
+    return text;
+  };
+}

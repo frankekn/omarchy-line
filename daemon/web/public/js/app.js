@@ -2,7 +2,7 @@
 // through ctx.
 import { makeRegistry } from "./registry.js";
 import { createModel } from "./model.js";
-import { createTranslator, isEnglish } from "./i18n.js";
+import { createTranslator, isEnglish, wireErrorFormatter } from "./i18n.js";
 import { createDraftStore } from "./drafts.js";
 import { createLocalCache } from "./local-cache.js";
 import { createConnection } from "./connection.js";
@@ -33,6 +33,7 @@ import { currentProfile, profileApiBase } from "./dom.js";
 const language = navigator.language || "";
 const english = isEnglish(language),
   t = createTranslator(language),
+  formatWireError = wireErrorFormatter(language),
   model = createModel();
 const { assembling, provide, finish } = makeRegistry();
 let ctx = assembling;
@@ -108,6 +109,12 @@ provide(
     url: `${scheme}//${location.host}${profileApiBase()}/api/ws`,
     offlineMessage: () => t("offlineAction"),
     errorMessage: () => t("genericError"),
+    formatError: (frame) =>
+      formatWireError(
+        frame.code,
+        frame.error || t("genericError"),
+        frame.params,
+      ),
     onFrame: (frame) => ctx.onFrame(frame),
     onStatus: (status) => ctx.connectionStatus(status),
     onRejected: (signal) => ctx.checkRejectedSession(signal),

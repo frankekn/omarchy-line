@@ -312,6 +312,10 @@ Panel {
     return Strings.err(text, uiLang)
   }
 
+  function trReplyErr(reply) {
+    return Strings.errReply(reply, uiLang)
+  }
+
   readonly property string stateDir:
     (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") || "") + "/.local/state") + "/enil"
 

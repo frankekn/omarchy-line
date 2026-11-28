@@ -161,7 +161,12 @@ Deno.test("a handler that throws undefined answers with a sentence", async () =>
   const conn = fakeConn([{ id: 1, cmd: "send" }]);
   await m.servePanel(conn);
   // Not the word "undefined": that is what the cast used to put on the panel.
-  assertEquals(conn.replies(), [{ ok: false, error: UNKNOWN_ERROR, id: 1 }]);
+  assertEquals(conn.replies(), [{
+    ok: false,
+    code: "UNKNOWN_ERROR",
+    error: UNKNOWN_ERROR,
+    id: 1,
+  }]);
 });
 
 // ------------------------------------------------- U74: the catch translates
@@ -184,7 +189,12 @@ Deno.test("a talk timeout answers the network advice, not the DOMException's wor
   const conn = fakeConn([{ id: 3, cmd: "history" }]);
   await m.servePanel(conn);
   assertEquals(conn.replies(), [
-    { ok: false, error: "連不上 LINE，稍後重試", id: 3 },
+    {
+      ok: false,
+      code: "LINE_UNREACHABLE",
+      error: "連不上 LINE，稍後重試",
+      id: 3,
+    },
   ]);
   // The journal keeps the raw diagnostic -- advice is useless in a bug report.
   assertEquals(m.logged.length, 1);
@@ -202,7 +212,12 @@ Deno.test("a dead token answers the re-scan advice", async () => {
   const conn = fakeConn([{ id: 4, cmd: "send" }]);
   await m.servePanel(conn);
   assertEquals(conn.replies(), [
-    { ok: false, error: "登入已過期，請重新掃描", id: 4 },
+    {
+      ok: false,
+      code: "LOGIN_EXPIRED",
+      error: "登入已過期，請重新掃描",
+      id: 4,
+    },
   ]);
 });
 
@@ -236,7 +251,13 @@ Deno.test("a refusal keeps its own sentence and loses its journal one", async ()
   // logText is internal to the choke point; the contract's reply is
   // {ok, data?, error?} and the panel must not have to know better.
   assertEquals(conn.replies(), [
-    { ok: false, error: "找不到檔案: x.png", id: 2 },
+    {
+      ok: false,
+      code: "FILE_NOT_FOUND_PATH",
+      params: { path: "x.png" },
+      error: "找不到檔案: x.png",
+      id: 2,
+    },
   ]);
   assertEquals(m.logged, ["[cmd] sendFile failed: 找不到檔案"]);
 });

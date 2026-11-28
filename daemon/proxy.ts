@@ -46,6 +46,7 @@ import {
   RemoteAuth,
   RemoteMediaCache,
 } from "./proxy-media.ts";
+import { enrichWireError } from "./wire-errors.ts";
 
 export {
   makeStateDecoder,
@@ -416,11 +417,13 @@ export async function startRemoteProxy(
     for (const [id, item] of pending) {
       pending.delete(id);
       if (!item.client.closed) {
-        item.client.sendLine(JSON.stringify({
-          id: item.localId,
-          ok: false,
-          error,
-        }));
+        item.client.sendLine(
+          JSON.stringify(enrichWireError({
+            id: item.localId,
+            ok: false,
+            error,
+          })),
+        );
       }
     }
   };
@@ -433,19 +436,23 @@ export async function startRemoteProxy(
   ): void => {
     const ws = upstreamWs;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      client.sendLine(JSON.stringify({
-        id: localId,
-        ok: false,
-        error: "遠端 daemon 尚未連線",
-      }));
+      client.sendLine(
+        JSON.stringify(enrichWireError({
+          id: localId,
+          ok: false,
+          error: "遠端 daemon 尚未連線",
+        })),
+      );
       return;
     }
     if (pending.size >= MAX_PENDING_UPSTREAM) {
-      client.sendLine(JSON.stringify({
-        id: localId,
-        ok: false,
-        error: "遠端佇列已滿，請稍後再試",
-      }));
+      client.sendLine(
+        JSON.stringify(enrichWireError({
+          id: localId,
+          ok: false,
+          error: "遠端佇列已滿，請稍後再試",
+        })),
+      );
       return;
     }
     const upstreamId = ++nextUpstreamId;
@@ -535,7 +542,9 @@ export async function startRemoteProxy(
     const cmd = typeof req.cmd === "string" ? req.cmd : "";
     const reply = (body: Json) => {
       if (!client.closed) {
-        client.sendLine(JSON.stringify({ id: localId, ...body }));
+        client.sendLine(
+          JSON.stringify(enrichWireError({ id: localId, ...body })),
+        );
       }
     };
 
@@ -811,11 +820,13 @@ export async function startRemoteProxy(
         rewritten === null &&
         (item.cmd === "preview" || item.cmd === "download")
       ) {
-        item.client.sendLine(JSON.stringify({
-          id: item.localId,
-          ok: false,
-          error: "遠端媒體下載失敗",
-        }));
+        item.client.sendLine(
+          JSON.stringify(enrichWireError({
+            id: item.localId,
+            ok: false,
+            error: "遠端媒體下載失敗",
+          })),
+        );
         return;
       }
       item.client.sendLine(JSON.stringify({
@@ -824,10 +835,12 @@ export async function startRemoteProxy(
         data: rewritten,
       }));
     } else {
-      item.client.sendLine(JSON.stringify({
-        ...frame,
-        id: item.localId,
-      }));
+      item.client.sendLine(
+        JSON.stringify(enrichWireError({
+          ...frame,
+          id: item.localId,
+        })),
+      );
     }
   };
 

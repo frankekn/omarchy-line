@@ -23,6 +23,8 @@ Deno.test("sanitizeCommandReply strips logText and forwards it to reporter", () 
   );
   assertEquals(sanitized, {
     ok: false,
+    code: "FILE_NOT_FOUND_PATH",
+    params: { path: "/secret/user/path.png" },
     error: "找不到檔案: /secret/user/path.png",
   });
   assertEquals("logText" in sanitized, false);

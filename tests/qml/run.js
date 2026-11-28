@@ -41,7 +41,7 @@ const DraftController = new Function(
 // language, so binding tr/trErr to "zh" keeps every old assertion verbatim-true.
 const Strings = new Function(
   fs.readFileSync(path.join(REPO, "Strings.js"), "utf8") +
-    "; return { STRINGS, normalizeLang, t, fmt, err };",
+    "; return { STRINGS, WIRE_CODE_EN, normalizeLang, t, fmt, err, errCode, errReply };",
 )();
 const Tzh = (key, ...a) => Strings.fmt(key, "zh", ...a);
 const Ezh = (x) => Strings.err(x, "zh");
@@ -18195,6 +18195,16 @@ group("(y3) err() translates daemon wire strings for display only");
     Strings.err("我已經有「工作」這個分類了嗎", "en") === "我已經有「工作」這個分類了嗎" &&
       Strings.err("已經有「工作」這個分類", "zh") === "已經有「工作」這個分類",
     "a sentence that only contains the words is left alone, and zh is never touched",
+  );
+  ok(
+    Strings.errCode("NOT_LOGGED_IN", null, "尚未登入", "en") === "Not logged in" &&
+      Strings.errCode("NOT_LOGGED_IN", null, "尚未登入", "zh") === "尚未登入" &&
+      Strings.errCode("CATEGORY_DUPLICATE", { name: "工作" }, "已經有「工作」這個分類", "en") ===
+        "There is already a category named “工作”" &&
+      Strings.errReply({ ok: false, code: "SYNC_FAILED", params: { detail: "尚未登入" }, error: "同步失敗：尚未登入" }, "en") ===
+        "Sync failed: Not logged in" &&
+      Strings.errReply({ ok: false, error: "尚未登入" }, "en") === "Not logged in",
+    "errCode and errReply translate structured wire codes cleanly with text fallback",
   );
   ok(
     ["menu.category", "menu.newCategory", "menu.noCategory", "menu.renameCategory",

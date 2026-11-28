@@ -62,6 +62,7 @@ const FOCUS_HEARTBEAT_MS = 20000;
  * @param {() => void} [options.onExpired]
  * @param {() => string} [options.offlineMessage]
  * @param {() => string} [options.errorMessage]
+ * @param {(frame: object) => string} [options.formatError]
  * @param {EventTarget} [options.network] fires `online`/`focus`: the window
  * @param {EventTarget & {visibilityState?: string}} [options.visibility]
  *   fires `visibilitychange`: the document
@@ -88,6 +89,7 @@ export function createConnection(
     onExpired = () => {},
     offlineMessage = () => "Disconnected",
     errorMessage = () => "Request failed",
+    formatError = (frame) => String(frame.error || errorMessage()),
     network = globalThis.window,
     visibility = globalThis.document,
     netInfo = globalThis.navigator?.connection,
@@ -603,11 +605,17 @@ export function createConnection(
         const request = model.requests.get(frame.id);
         model.requests.delete(frame.id);
         if (frame.ok) request.resolve(frame.data);
-        else {request.reject(
-            Object.assign(new Error(String(frame.error || errorMessage())), {
+        else {
+          request.reject(
+            Object.assign(new Error(formatError(frame)), {
               refused: true,
+              ...(typeof frame.code === "string" ? { code: frame.code } : {}),
+              ...(frame.params && typeof frame.params === "object"
+                ? { params: frame.params }
+                : {}),
             }),
-          );}
+          );
+        }
       } else onFrame(frame);
       if (firstFrame && reconnect) onReady();
       beforeFirstFrame = false;

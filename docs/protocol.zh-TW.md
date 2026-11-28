@@ -248,7 +248,9 @@ LINE 的 op 50（`NOTIFIED_RECEIVED_CALL`）會把 1:1 來電寫進這裡，op �
 
 ## Socket 指令
 
-socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?}`）：
+socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, params?}`；
+已收錄的拒絕原因會在 `error` 旁附上穩定的機器可讀錯誤碼 `code` 與選用的插值參數
+`params`，供各端做本地化顯示）：
 
 | cmd | 參數 | 成功時的 `data` |
 |---|---|---|
