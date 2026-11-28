@@ -132,6 +132,7 @@ Deno.test("a reply that cannot be encoded becomes a refusal, not a hang", async 
     const text = new TextDecoder().decode(m.encodeReply("stickers", res));
     assertEquals(JSON.parse(text), {
       ok: false,
+      code: "ENCODE_ERROR",
       error: ENCODE_ERROR,
       // The id survives, because it is how the panel matches the reply to the
       // request it is still waiting on.
@@ -150,6 +151,7 @@ Deno.test("the encoding refusal drops an unserializable id safely", async () => 
     );
     assertEquals(JSON.parse(text), {
       ok: false,
+      code: "ENCODE_ERROR",
       error: ENCODE_ERROR,
     });
   }

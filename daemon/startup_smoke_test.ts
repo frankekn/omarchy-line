@@ -218,6 +218,7 @@ Deno.test("hide refuses a 1 MiB chat id and writes nothing", async () => {
     assertEquals(await ask(1, huge), {
       id: 1,
       ok: false,
+      code: "UNSUPPORTED_CHAT",
       error: "不支援的聊天室",
     });
     assertEquals(await exists(), false, "a refused id reached hidden.json");
@@ -293,10 +294,12 @@ Deno.test("pin and mute write their own files and refuse bad ids", async () => {
     for (const cmd of ["pin", "unpin", "mute", "unmute"]) {
       assertEquals(await ask({ cmd }), {
         ok: false,
+        code: "NO_CHAT_SPECIFIED",
         error: "沒有指定是哪一間聊天室",
       });
       assertEquals(await ask({ cmd, chat: "../c" }), {
         ok: false,
+        code: "UNSUPPORTED_CHAT",
         error: "不支援的聊天室",
       });
     }

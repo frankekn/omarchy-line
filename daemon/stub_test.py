@@ -311,7 +311,7 @@ class ContractTest(unittest.TestCase):
 
     def test_history_bounds_match_the_daemon_and_the_panel(self):
         stub = read_text(STUB)
-        daemon = read_text(os.path.join(HERE, "modules", "socket.ts"))
+        daemon = read_text(os.path.join(HERE, "modules", "protocol.ts"))
         panel = read_text(os.path.join(HERE, os.pardir, "PanelKit.js"))
         for name in ("HISTORY_COUNT", "HISTORY_COUNT_MAX"):
             self.assertEqual(
