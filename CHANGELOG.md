@@ -40,6 +40,8 @@ Chen, so this project starts at 2.x.
 
 ### Changed
 
+- The web page's chat list starts higher: less empty space under the search
+  shortcuts and around the section headers.
 - The web page lets your own Tailscale devices in without a key by default:
   the account that owns the daemon's machine is the owner unless
   `ENIL_WEB_TAILSCALE_LOGIN` names another, and `off` turns it off. When the
