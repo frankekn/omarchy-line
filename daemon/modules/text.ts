@@ -211,6 +211,7 @@ export {
   refusal,
   RESTRICTED_TEXT,
   TOKEN_EXPIRED_TEXT,
+  UNKNOWN_ERROR,
   UNSENT_ERROR,
   UNSENT_TEXT,
   unsentOf,
@@ -336,6 +337,15 @@ function qrLoginReason(
 }
 // enil:loginerror-end
 
-export { classifyLoginError, qrLoginReason, restrictionCode };
+/** The words a thrown command failure reaches the panel with. */
+function refusalText(e: unknown): string {
+  const kind = classifyLoginError(e);
+  if (kind === "network") return NET_DOWN_TEXT;
+  if (kind === "token_expired") return TOKEN_EXPIRED_TEXT;
+  if (kind === "restricted") return RESTRICTED_TEXT;
+  return errorText(e);
+}
+
+export { classifyLoginError, qrLoginReason, refusalText, restrictionCode };
 
 export type { MediaState };

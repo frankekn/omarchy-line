@@ -93,7 +93,7 @@ Deno.test("the bound the panel clamps to is the bound reachable here", async () 
 
 Deno.test("the history handler asks through the clamp, not Number()", async () => {
   const src = await Deno.readTextFile(
-    new URL("./modules/socket.ts", import.meta.url),
+    new URL("./modules/history.ts", import.meta.url),
   );
   assertEquals(src.includes("const count = historyCount(req.count);"), true);
   assertEquals(src.includes("Number(req.count"), false);

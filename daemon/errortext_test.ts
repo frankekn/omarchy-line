@@ -13,28 +13,14 @@
  * the outside, and the caller is the half the panel reads.
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock, loadBlocks } from "./slice_helper.ts";
+import { errorText, refusalText, UNKNOWN_ERROR } from "./modules/text.ts";
 import { type JsonReply, servePanelConnection } from "./panelserver.ts";
 import { WorkLane } from "./runtime.ts";
 
-const UNKNOWN_ERROR = "不明錯誤";
 const ENCODE_ERROR = "回覆無法編碼";
 
-const PRELUDE = `
-export { errorText, UNKNOWN_ERROR };
-`;
-
-interface ErrorTextModule {
-  errorText(value: unknown): string;
-  UNKNOWN_ERROR: string;
-}
-
-let M: ErrorTextModule | undefined;
-async function mod(): Promise<ErrorTextModule> {
-  if (M) return M;
-  const loaded = await loadBlock<ErrorTextModule>("errortext", PRELUDE);
-  M = loaded;
-  return loaded;
+function mod() {
+  return Promise.resolve({ errorText, UNKNOWN_ERROR });
 }
 
 /** Every case in one table: the panel prints whatever comes out of here. */
@@ -82,13 +68,7 @@ Deno.test("no thrown value ever produces an empty sentence", async () => {
 // ------------------------------------------------------- through the socket
 
 /** The extracted server with the production refusal classifier and captured logs. */
-async function dispatchMod(handle: () => Promise<JsonReply>) {
-  const refusal = await loadBlocks<{
-    refusalText(error: unknown): string;
-  }>(
-    ["errortext", "loginerror", "refusaltext"],
-    "export { refusalText };",
-  );
+function dispatchMod(handle: () => Promise<JsonReply>) {
   const logged: string[] = [];
   return {
     logged,
@@ -98,7 +78,7 @@ async function dispatchMod(handle: () => Promise<JsonReply>) {
         lane: new WorkLane(4),
         backgroundCommands: new Set(["image", "preview", "download"]),
         encodeError: ENCODE_ERROR,
-        refusalText: refusal.refusalText,
+        refusalText,
         reportFailure(cmd, error, background) {
           logged.push(
             `[cmd] ${cmd}${background ? " background" : ""} failed: ${
@@ -147,17 +127,18 @@ function fakeConn(requests: unknown[], keepOpen = false) {
   };
 }
 
-Deno.test("a handler that throws a string answers with that string", async () => {
-  const m = await dispatchMod(() => Promise.reject("boom"));
+Deno.test("a handler that throws a string answers with that string", () => {
+  const m = dispatchMod(() => Promise.reject("boom"));
   const conn = fakeConn([{ id: 7, cmd: "stickers" }]);
-  await m.servePanel(conn);
-  assertEquals(conn.replies(), [{ ok: false, error: "boom", id: 7 }]);
-  // The command that failed still has to be traceable in the journal.
-  assertEquals(m.logged, ["[cmd] stickers failed: boom"]);
+  return m.servePanel(conn).then(() => {
+    assertEquals(conn.replies(), [{ ok: false, error: "boom", id: 7 }]);
+    // The command that failed still has to be traceable in the journal.
+    assertEquals(m.logged, ["[cmd] stickers failed: boom"]);
+  });
 });
 
 Deno.test("a handler that throws undefined answers with a sentence", async () => {
-  const m = await dispatchMod(() => Promise.reject(undefined));
+  const m = dispatchMod(() => Promise.reject(undefined));
   const conn = fakeConn([{ id: 1, cmd: "send" }]);
   await m.servePanel(conn);
   // Not the word "undefined": that is what the cast used to put on the panel.
@@ -175,7 +156,7 @@ Deno.test("a handler that throws undefined answers with a sentence", async () =>
 // outage the panel printed the DOMException's literal English for 18 minutes.
 
 Deno.test("a talk timeout answers the network advice, not the DOMException's words", async () => {
-  const m = await dispatchMod(
+  const m = dispatchMod(
     // The exact shape linejs's AbortSignal.timeout rejects with: the
     // diagnostic rides in `name`, which is what classifyLoginError matches.
     () =>
@@ -206,7 +187,7 @@ Deno.test("a talk timeout answers the network advice, not the DOMException's wor
 });
 
 Deno.test("a dead token answers the re-scan advice", async () => {
-  const m = await dispatchMod(
+  const m = dispatchMod(
     () => Promise.reject(new Error("RefreshError: no refresh token stored")),
   );
   const conn = fakeConn([{ id: 4, cmd: "send" }]);
@@ -224,7 +205,7 @@ Deno.test("a dead token answers the re-scan advice", async () => {
 Deno.test("a server refusal keeps its own words -- unknown is not translated", async () => {
   // The string stub_test.py pins for a download without a chat; LINE's own
   // refusals classify as "unknown" and must reach the panel verbatim.
-  const m = await dispatchMod(() =>
+  const m = dispatchMod(() =>
     Promise.reject(new Error("Invalid messageBoxId"))
   );
   const conn = fakeConn([{ id: 5, cmd: "download" }], true);
@@ -238,7 +219,7 @@ Deno.test("a server refusal keeps its own words -- unknown is not translated", a
 });
 
 Deno.test("a refusal keeps its own sentence and loses its journal one", async () => {
-  const m = await dispatchMod(
+  const m = dispatchMod(
     () =>
       Promise.resolve({
         ok: false,

@@ -187,6 +187,9 @@ Deno.test("marking a chat read rechecks session ownership around both awaits", a
   const source = await Deno.readTextFile(
     new URL("./modules/socket.ts", import.meta.url),
   );
+  const historySource = await Deno.readTextFile(
+    new URL("./modules/history.ts", import.meta.url),
+  );
   // Both `history markRead` and the `markRead` command go through the one
   // shared helper, so the ordering is pinned there and the callers are pinned
   // to the helper (and to turning its null into 尚未登入).
@@ -207,14 +210,15 @@ Deno.test("marking a chat read rechecks session ownership around both awaits", a
   );
   // history marks behind its answer, after the read range it started, and
   // still refuses a page that a logout raced.
-  const history = source.indexOf('if (cmd === "history")');
-  const historyEnd = source.indexOf("\n  if (cmd === ", history + 1);
-  const historyBody = source.slice(history, historyEnd);
+  const history = historySource.indexOf(
+    "export async function handleHistoryCommand(",
+  );
+  const historyBody = historySource.slice(history);
   const range = historyBody.indexOf(
-    "await readRangeLoad;\n        await markChatRead(",
+    "await readRangeLoad;\n      await markChatRead(",
   );
   const reply = historyBody.indexOf(
-    'if (!sessionIsCurrent(owner, generation)) {\n      return { ok: false, error: "尚未登入" };',
+    'if (!sessionIsCurrent(owner, generation)) {\n    return { ok: false, error: "尚未登入" };',
     range,
   );
   assert(history >= 0 && range > 0 && reply > range, "history markRead");

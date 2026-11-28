@@ -326,7 +326,7 @@ Deno.test("env helpers parse non-negative ints and media auto-download mode", ()
 
 Deno.test("socket download and preview check local disk before expiry", async () => {
   const source = await Deno.readTextFile(
-    new URL("./modules/socket.ts", import.meta.url),
+    new URL("./modules/mediacommands.ts", import.meta.url),
   );
   const download = source.slice(
     source.indexOf('if (cmd === "download")'),
@@ -334,7 +334,6 @@ Deno.test("socket download and preview check local disk before expiry", async ()
   );
   const preview = source.slice(
     source.indexOf('if (cmd === "preview")'),
-    source.indexOf("return { ok: false, error: `unknown cmd:"),
   );
   const dlLocal = download.indexOf("cachedMediaPath");
   const dlExpired = download.indexOf("EXPIRED_ERROR");

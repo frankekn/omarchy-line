@@ -114,6 +114,12 @@ Deno.test("history pins its returned oldest message and media uses its captured 
     await Deno.readTextFile(
       new URL("./modules/refresh.ts", import.meta.url),
     ),
+    await Deno.readTextFile(
+      new URL("./modules/history.ts", import.meta.url),
+    ),
+    await Deno.readTextFile(
+      new URL("./modules/mediacommands.ts", import.meta.url),
+    ),
     await Deno.readTextFile(new URL("./modules/socket.ts", import.meta.url)),
   ].join("\n");
   assert(

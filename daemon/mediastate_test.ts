@@ -30,7 +30,7 @@ Deno.test("either recall key marks a message unsent", async () => {
 
 Deno.test("active media replies consult the independent recall tombstone", async () => {
   const source = await Deno.readTextFile(
-    new URL("./modules/socket.ts", import.meta.url),
+    new URL("./modules/mediacommands.ts", import.meta.url),
   );
   const download = source.slice(
     source.indexOf('if (cmd === "download")'),
@@ -38,7 +38,6 @@ Deno.test("active media replies consult the independent recall tombstone", async
   );
   const preview = source.slice(
     source.indexOf('if (cmd === "preview")'),
-    source.indexOf("return { ok: false, error: `unknown cmd:"),
   );
   assertEquals(
     download.match(/unsentBeforePublication\.has\(id\)/g)?.length,

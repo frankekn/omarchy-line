@@ -602,11 +602,11 @@ Deno.test("a warm public image remains available while DNS is offline", async ()
 
 Deno.test("the image command honors an explicit cache invalidation", async () => {
   const source = await Deno.readTextFile(
-    new URL("./modules/socket.ts", import.meta.url),
+    new URL("./modules/mediacommands.ts", import.meta.url),
   );
   const imageBranch = source.slice(
     source.indexOf('if (cmd === "image")'),
-    source.indexOf('if (cmd === "history")'),
+    source.indexOf('if (cmd === "download")'),
   );
   assertEquals(
     imageBranch.includes(

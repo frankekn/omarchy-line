@@ -55,6 +55,9 @@ Deno.test("media commands take the dispatch signal down to the download", async 
     await Deno.readTextFile(
       new URL("./modules/messages.ts", import.meta.url),
     ),
+    await Deno.readTextFile(
+      new URL("./modules/mediacommands.ts", import.meta.url),
+    ),
     await Deno.readTextFile(new URL("./modules/socket.ts", import.meta.url)),
   ].join("\n");
   const panelServer = await Deno.readTextFile(
