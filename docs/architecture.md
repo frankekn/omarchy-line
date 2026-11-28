@@ -12,16 +12,27 @@ network loss. The exact file formats and socket commands are in
 - **The plugin** is a QML bar widget for the Omarchy shell: `Panel.qml`,
   `LinePanel.qml`, `LineWindow.qml`, `DraftWriter.qml`, `manifest.json`, and
   the `.pragma library` files `EventLog.js`, `PanelKit.js`, `DraftStore.js`,
-  and `Strings.js`. It never talks to LINE. It reads local JSON files and
-  talks to one local unix socket. `EventLog.js` merges events and messages,
-  `PanelKit.js` holds pure UI helpers, `DraftStore.js` keeps drafts, and
+  `DraftController.js`, and `Strings.js`. It never talks to LINE. It reads
+  local JSON files and talks to one local unix socket. `EventLog.js` merges
+  events and messages, `PanelKit.js` holds pure UI helpers, `DraftStore.js`
+  keeps drafts, `DraftController.js` reconciles persisted ambiguous sends, and
   `Strings.js` holds the UI text in both languages. `Panel.qml` holds the
   state machine, the socket and `FileView` wiring, and the view.
 - **The daemon**, `enil`, is the half that logs in to LINE. It is a Deno
   program. `daemon/daemon.ts` is the composition root; `daemon/modules/`
-  contains the application and domain modules; root-level leaf modules provide
-  shared infrastructure and adapters; and `daemon/web/` is a self-contained
-  Web adapter. The dependency rule is stated as `importer → dependency`, not
+  contains the application and domain modules (including canonical storage
+  primitives `jsonl.ts` / `sqlite.ts`, `media-backfill.ts`, and focused socket
+  command handlers `*commands.ts`); root-level leaf modules provide shared
+  infrastructure, agent control helpers (`ctl-core.ts`), and the thin remote
+  proxy (`proxy.ts`, `proxy-config.ts`, `proxy-media.ts`); and `daemon/web/`
+  is a self-contained Web adapter (`server.ts`, `assets.ts`, `https.ts`,
+  `bridge.ts`, `files.ts`, `media-sniff.ts`, `transcode.ts`, `uploads.ts`,
+  `push.ts`, `push-store.ts`, `push-watchers.ts`, `auth.ts`, `tailscale.ts`,
+  `tls.ts`, `notices.ts`, `http.ts`, `shared.ts`).
+- **The TUI**, `enil-tui`, under `tui/src/`, connects to the same local Unix
+  socket and `state.json` contract (`lib.rs` exposing `client` and `model`,
+  plus `main.rs`, `keymap.rs`, `mouse.rs`, and `ui/{mod,sidebar,chat,composer,overlays}.rs`).
+  The dependency rule is stated as `importer → dependency`, not
   as an up/down directory rule. `daemon/bridge-contract.ts` contains the
   dependency-free bridge contract between the daemon's in-process bus and the
   Web adapter, including shared command admission policy. LINE's refresh token

@@ -9,15 +9,25 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
 
 - **外掛**是 Omarchy shell 的 QML bar widget：`Panel.qml`、`LinePanel.qml`、
   `LineWindow.qml`、`DraftWriter.qml`、`manifest.json`，以及 `EventLog.js`、
-  `PanelKit.js`、`DraftStore.js`、`Strings.js` 這幾個 `.pragma library` 檔。它從不
-  直接跟 LINE 溝通，只讀本機的 JSON 檔，並連一個本機 unix socket。`EventLog.js`
-  合併事件與訊息，`PanelKit.js` 放純 UI 輔助函式，`DraftStore.js` 管草稿，
-  `Strings.js` 放兩種語言的介面文字。`Panel.qml` 負責狀態機、socket 與 `FileView`
-  的接線，以及畫面。
+  `PanelKit.js`、`DraftStore.js`、`DraftController.js`、`Strings.js` 這幾個
+  `.pragma library` 檔。它從不直接跟 LINE 溝通，只讀本機的 JSON 檔，並連一個本機
+  unix socket。`EventLog.js` 合併事件與訊息，`PanelKit.js` 放純 UI 輔助函式，
+  `DraftStore.js` 管草稿，`DraftController.js` 負責不確定送出的持久對帳，
+  `Strings.js` 放兩種語言的介面文字。`Panel.qml` 負責狀態機、socket 與
+  `FileView` 的接線，以及畫面。
 - **daemon**（`enil`）是真正登入 LINE 的那一半。它是 Deno 程式：
-  `daemon/daemon.ts` 是組裝根，`daemon/modules/` 放應用程式與領域模組，
-  根目錄的 leaf 模組提供共用基礎設施與 adapter，而 `daemon/web/` 是自成一體的
-  Web adapter。依賴方向一律寫成「importer → dependency」，不使用目錄上下來描述。
+  `daemon/daemon.ts` 是組裝根，`daemon/modules/` 放應用程式與領域模組（含正規化
+  儲存基礎 `jsonl.ts` / `sqlite.ts`、`media-backfill.ts` 與拆分的 `*commands.ts`
+  socket 指令處理模組）；根目錄的 leaf 模組提供共用基礎設施、Agent 工具函式庫
+  （`ctl-core.ts`）與遠端 proxy（`proxy.ts`、`proxy-config.ts`、`proxy-media.ts`）；
+  而 `daemon/web/` 是自成一體的 Web adapter（`server.ts`、`assets.ts`、`https.ts`、
+  `bridge.ts`、`files.ts`、`media-sniff.ts`、`transcode.ts`、`uploads.ts`、
+  `push.ts`、`push-store.ts`、`push-watchers.ts`、`auth.ts`、`tailscale.ts`、
+  `tls.ts`、`notices.ts`、`http.ts`、`shared.ts`）。
+- **TUI**（`enil-tui`，位於 `tui/src/`）透過同一個 unix socket 與 `state.json`
+  契約運作（`lib.rs` 匯出 `client` 與 `model`，搭配 `main.rs`、`keymap.rs`、`mouse.rs`
+  及 `ui/{mod,sidebar,chat,composer,overlays}.rs`）。依賴方向一律寫成「importer →
+  dependency」，不使用目錄上下來描述。
   `daemon/bridge-contract.ts` 放 daemon in-process bus 與 Web adapter 之間、沒有依賴的
   bridge 契約，也放共用的指令 admission policy。LINE 的 refresh token 每次登入都會換，
   所以同一時間只能有一個 process 持有 session。daemon 啟動時會對
