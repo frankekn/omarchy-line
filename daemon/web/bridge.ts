@@ -23,6 +23,7 @@
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import type { Uploads } from "./files.ts";
+import { asObject, CHAT_ID_RE, fileStatKey } from "./shared.ts";
 import type {
   EventsCursor,
   LocalBridgeBus as BridgeBusContract,
@@ -347,7 +348,7 @@ export class StateFeed {
         this.#fileKey = "";
         return;
       }
-      key = `${info.dev}:${info.ino}:${info.size}:${info.mtime?.getTime()}`;
+      key = fileStatKey(info);
       if (key === this.#fileKey && this.#text) {
         this.#sendInitial();
         return;
@@ -571,23 +572,22 @@ export function bridge(
     requestValid?: () => boolean,
   ): Promise<void> => {
     if (closed || typeof data !== "string") return;
-    let req: Record<string, unknown>;
-    try {
-      const parsed = JSON.parse(data);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return;
+    const obj = (() => {
+      try {
+        return asObject(JSON.parse(data));
+      } catch {
+        return null;
       }
-      req = parsed;
-    } catch {
-      return;
-    }
+    })();
+    if (!obj) return;
+    const req = obj;
     if (req.web === "ping") {
       send(JSON.stringify({ web: "pong" }));
       return;
     }
     if (req.web === "focus") {
       const chat = typeof req.chat === "string" &&
-          /^[A-Za-z0-9_-]{1,128}$/.test(req.chat)
+          CHAT_ID_RE.test(req.chat)
         ? req.chat
         : "";
       const endpoint = typeof req.endpoint === "string" &&

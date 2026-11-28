@@ -3,15 +3,12 @@
  * default for the account that owns this server's node; see TailscaleAuth.
  */
 import { isIP } from "node:net";
+import { isRecord as record } from "./shared.ts";
 
 const CACHE_MS = 15_000;
 const MAX_ENTRIES = 128;
 const MAX_PENDING = 8;
 const LOOKUP_TIMEOUT_MS = 2_000;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Only native tailnet addresses can identify a browser; no LAN or proxy IPs. */
 export function tailnetIp(address: string): string | null {

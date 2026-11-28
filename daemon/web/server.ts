@@ -36,7 +36,20 @@
  * admission policy); no daemon implementation or LINE vendor code is
  * reachable, so it runs alone.
  */
-import { originAllowed, usableKey, WebAuth } from "./auth.ts";
+import {
+  ASSET_RE,
+  hashAssets,
+  loadAssets,
+  pickCoding,
+  serveAsset,
+} from "./assets.ts";
+import {
+  cookieValue,
+  formatSessionCookie,
+  originAllowed,
+  usableKey,
+  WebAuth,
+} from "./auth.ts";
 import {
   bridge,
   type BridgeDeps,
@@ -45,26 +58,19 @@ import {
 } from "./bridge.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
+import { BIND_RETRY_MS, startTailscaleHttps } from "./https.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
 import { WebPushManager } from "./push.ts";
 import { tailnetIp, TailscaleAuth } from "./tailscale.ts";
-import {
-  CERT_RENEW_INTERVAL_MS,
-  discoverTailscaleCertDomain,
-  ensureTailscaleCert,
-  parseHttpsSetting,
-  type TailscaleRunner,
-} from "./tls.ts";
+import { parseHttpsSetting, type TailscaleRunner } from "./tls.ts";
 
-const BIND_RETRY_MS = 10_000;
+export { pickCoding, startTailscaleHttps };
+
 const MAX_BRIDGES = 32;
 const MAX_SIGNIN_BODY = 8192;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const PUSH_COOKIE = "enil_push";
-const PUSH_COOKIE_MAX_AGE_S = 400 * 24 * 3600;
-const ASSET_RE =
-  /^\/(?:app\.css|geist\.woff2|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const PROFILE_API_RE =
   /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
@@ -176,158 +182,6 @@ function crossSite(req: Request): boolean {
   return site === "cross-site" || site === "same-site";
 }
 
-type Coding = "br" | "gzip";
-
-interface Variant {
-  body: Uint8Array<ArrayBuffer>;
-  etag: string;
-}
-
-interface Asset extends Variant {
-  type: string;
-  /** Compressed copies, made on first request and kept for the process. */
-  coded: Map<Coding, Promise<Variant>>;
-}
-
-/**
- * The coding to send: br, then gzip, when the client accepts it. Media from
- * /api/file is already compressed and never goes through here.
- */
-export function pickCoding(accept: string | null): Coding | null {
-  if (!accept) return null;
-  const q = new Map<string, number>();
-  for (const part of accept.toLowerCase().split(",")) {
-    const [name, ...params] = part.split(";").map((s) => s.trim());
-    if (!name) continue;
-    let weight = 1;
-    for (const param of params) {
-      const m = /^q=([0-9.]+)$/.exec(param);
-      if (m) weight = Number(m[1]);
-    }
-    q.set(name, Number.isFinite(weight) ? weight : 0);
-  }
-  const weight = (name: Coding) => q.get(name) ?? q.get("*") ?? 0;
-  if (weight("br") > 0) return "br";
-  if (weight("gzip") > 0) return "gzip";
-  return null;
-}
-
-async function compress(
-  asset: Asset,
-  coding: Coding,
-): Promise<Variant> {
-  const stream = new Blob([asset.body]).stream().pipeThrough(
-    new CompressionStream(coding === "br" ? "brotli" : "gzip"),
-  );
-  const body = new Uint8Array(await new Response(stream).arrayBuffer());
-  // Each coding has its own tag, so a cache never pairs one coding's tag
-  // with another coding's bytes.
-  return { body, etag: `${asset.etag.slice(0, -1)}-${coding}"` };
-}
-
-function variant(asset: Asset, coding: Coding): Promise<Variant> {
-  let made = asset.coded.get(coding);
-  if (!made) {
-    made = compress(asset, coding);
-    asset.coded.set(coding, made);
-  }
-  return made;
-}
-
-/** Snapshot public assets once. Compiled assets do not have reliable mtimes. */
-async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
-  // The manifest and icons stay public like the page: an install fetches
-  // the manifest without cookies.
-  const paths = [
-    "/index.html",
-    "/app.css",
-    "/geist.woff2",
-    "/sw.js",
-    "/manifest.webmanifest",
-    "/icon-192.png",
-    "/icon-512.png",
-    "/icon-maskable.png",
-  ];
-  try {
-    for await (const entry of Deno.readDir(new URL("js/", publicDir))) {
-      const path = `/js/${entry.name}`;
-      if (entry.isFile && ASSET_RE.test(path)) paths.push(path);
-    }
-  } catch { /* A missing directory leaves the JS routes unavailable. */ }
-  const assets = new Map<string, Asset>();
-  await Promise.all(paths.map(async (path) => {
-    try {
-      const body = await Deno.readFile(new URL(path.slice(1), publicDir));
-      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
-      const etag = `"${
-        Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("")
-      }"`;
-      const type = path.endsWith(".html")
-        ? "text/html; charset=utf-8"
-        : path.endsWith(".js")
-        ? "text/javascript; charset=utf-8"
-        : path.endsWith(".webmanifest")
-        ? "application/manifest+json"
-        : path.endsWith(".png")
-        ? "image/png"
-        : path.endsWith(".woff2")
-        ? "font/woff2"
-        : "text/css; charset=utf-8";
-      assets.set(path, { body, etag, type, coded: new Map() });
-    } catch { /* An unreadable asset keeps its existing 404 behavior. */ }
-  }));
-  return assets;
-}
-
-async function hashAssets(assets: Map<string, Asset>): Promise<string> {
-  const summary = [...assets.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([path, asset]) => `${path}:${asset.etag}`)
-    .join("\n");
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(summary)),
-  );
-  return Array.from(
-    digest.slice(0, 6),
-    (b) => b.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-async function serveAsset(
-  assets: Map<string, Asset>,
-  path: string,
-  req: Request,
-  code = 200,
-): Promise<Response> {
-  const asset = assets.get(path);
-  if (!asset) return status(404);
-  // PNG and WOFF2 are compressed already.
-  const coding = asset.type === "image/png" || asset.type === "font/woff2"
-    ? null
-    : pickCoding(req.headers.get("accept-encoding"));
-  const sent: Variant = coding ? await variant(asset, coding) : asset;
-  const headers = securityHeaders({
-    "Content-Type": asset.type,
-    "Cache-Control": code === 200 ? "no-cache" : "no-store",
-    ETag: sent.etag,
-    Vary: "Accept-Encoding",
-  });
-  if (coding) headers.set("Content-Encoding", coding);
-  if (path === "/index.html") {
-    headers.set("Link", "</api/session>; rel=preload; as=fetch; crossorigin");
-  }
-  const matches = req.headers.get("if-none-match")?.split(",").some((value) => {
-    const tag = value.trim();
-    return tag === "*" || tag.replace(/^W\//, "") === sent.etag;
-  });
-  if (code === 200 && matches) {
-    headers.delete("Content-Encoding");
-    return new Response(null, { status: 304, headers });
-  }
-  headers.set("Content-Length", String(sent.body.byteLength));
-  return new Response(sent.body, { status: code, headers });
-}
-
 function signedInRedirect(auth: WebAuth, secure = false): Response {
   return new Response(null, {
     status: 303,
@@ -345,27 +199,12 @@ function withCookie(cookie: string): Response {
   });
 }
 
-function readCookie(req: Request, name: string): string | null {
-  const header = req.headers.get("cookie");
-  if (!header) return null;
-  for (const part of header.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
-  }
-  return null;
-}
-
 function pushSubCookie(id: string, secure: boolean): string {
-  return `${PUSH_COOKIE}=${id}; Path=/; HttpOnly; SameSite=Strict${
-    secure ? "; Secure" : ""
-  }; Max-Age=${PUSH_COOKIE_MAX_AGE_S}`;
+  return formatSessionCookie(PUSH_COOKIE, id, secure);
 }
 
 function clearPushSubCookie(secure: boolean): string {
-  return `${PUSH_COOKIE}=; Path=/; HttpOnly; SameSite=Strict${
-    secure ? "; Secure" : ""
-  }; Max-Age=0`;
+  return formatSessionCookie(PUSH_COOKIE, "", secure, 0);
 }
 
 async function signinBody(
@@ -595,7 +434,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       );
       if (closed) return status(503);
       if (body.error) return status(body.error);
-      const pushId = readCookie(req, PUSH_COOKIE);
+      const pushId = cookieValue(req, PUSH_COOKIE);
       if (pushId) await push.unsubscribeById(pushId);
       const endpoint = body.value && typeof body.value === "object" &&
           "endpoint" in body.value && typeof body.value.endpoint === "string"
@@ -701,13 +540,16 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         const res = await push.unsubscribe(body.value);
         if (!res.ok) return status(400, res.error);
         const response = json({ ok: true });
-        if (res.removed && readCookie(req, PUSH_COOKIE)) {
+        if (res.removed && cookieValue(req, PUSH_COOKIE)) {
           response.headers.append("Set-Cookie", clearPushSubCookie(secure));
         }
         return response;
       }
       if (path === "/api/push/rotate") {
-        const res = await push.rotate(body.value, readCookie(req, PUSH_COOKIE));
+        const res = await push.rotate(
+          body.value,
+          cookieValue(req, PUSH_COOKIE),
+        );
         if (!res.ok) return status(res.status, res.error);
         const response = json({ ok: true });
         response.headers.append("Set-Cookie", pushSubCookie(res.id, secure));
@@ -743,7 +585,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(400);
       }
       if (connections.size >= MAX_BRIDGES) return status(503);
-      const pushId = readCookie(req, PUSH_COOKIE);
+      const pushId = cookieValue(req, PUSH_COOKIE);
       const connId = Symbol("ws");
       const deps = {
         ...rt.bridgeDeps,
@@ -787,148 +629,6 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       uploads.close();
       log("[web] stopped");
     },
-  };
-}
-
-export function startTailscaleHttps(
-  where: { hostname: string; port: number },
-  web: WebHandler,
-  opts: WebOptions,
-  minted: boolean,
-  log: (line: string) => void,
-  timing?: { initDelayMs?: number; renewIntervalMs?: number },
-): () => void {
-  const httpsPort = opts.httpsPort ??
-    (where.port < 65535 ? where.port + 1 : 3441);
-  const renewIntervalMs = timing?.renewIntervalMs ?? CERT_RENEW_INTERVAL_MS;
-  let stopped = false;
-  let activeServer: Deno.HttpServer<Deno.NetAddr> | null = null;
-  let renewTimer: ReturnType<typeof setInterval> | undefined;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  let wakeRetry: (() => void) | null = null;
-  const sleep = (ms: number) =>
-    new Promise<void>((resolve) => {
-      wakeRetry = resolve;
-      retryTimer = setTimeout(() => {
-        wakeRetry = null;
-        resolve();
-      }, ms);
-    });
-
-  void (async () => {
-    const tlsDir = `${opts.stateDir}/tls`;
-    let domain: string | null = null;
-    let tls: { domain: string; cert: string; key: string } | null = null;
-    let initDelayMs = timing?.initDelayMs ?? 15_000;
-    let lastWaitReason = "";
-    while (!stopped && !tls) {
-      let reason = "";
-      const found = await discoverTailscaleCertDomain(opts.tlsRunner);
-      if (stopped) return;
-      if (found.ok) {
-        domain = found.value;
-        const issued = await ensureTailscaleCert(
-          domain,
-          tlsDir,
-          opts.tlsRunner,
-        );
-        if (stopped) return;
-        if (issued.ok) tls = issued.value;
-        else reason = issued.reason;
-      } else {
-        reason = found.reason;
-      }
-      if (!tls) {
-        if (reason !== lastWaitReason) {
-          lastWaitReason = reason;
-          log(`[web] https waiting: ${reason} (will retry)`);
-        }
-        await sleep(initDelayMs);
-        initDelayMs = Math.min(initDelayMs * 2, 60 * 60 * 1000);
-      }
-    }
-    if (stopped || !domain || !tls) return;
-    web.setPushSubject?.(domain);
-    let boundPort = httpsPort;
-    let pendingTls: typeof tls | null = null;
-    let lastRenewReason = "";
-    renewTimer = setInterval(async () => {
-      if (stopped || !domain) return;
-      const next = await ensureTailscaleCert(domain, tlsDir, opts.tlsRunner);
-      if (stopped) return;
-      if (!next.ok) {
-        if (next.reason !== lastRenewReason) {
-          lastRenewReason = next.reason;
-          log(`[web] https renewal failed: ${next.reason}`);
-        }
-        return;
-      }
-      lastRenewReason = "";
-      if (tls && (next.value.cert !== tls.cert || next.value.key !== tls.key)) {
-        pendingTls = next.value;
-        log(`[web] https certificate rotated for ${next.value.domain}`);
-        try {
-          await activeServer?.shutdown();
-        } catch { /* server may already be restarting */ }
-      }
-    }, renewIntervalMs);
-
-    while (!stopped) {
-      if (pendingTls) {
-        tls = pendingTls;
-        pendingTls = null;
-      }
-      try {
-        let httpsHost = boundPort === 443
-          ? tls.domain
-          : `${tls.domain}:${boundPort}`;
-        const server = Deno.serve({
-          hostname: where.hostname,
-          port: boundPort,
-          cert: tls.cert,
-          key: tls.key,
-          onListen: ({ port }) => {
-            boundPort = port;
-            httpsHost = port === 443 ? tls!.domain : `${tls!.domain}:${port}`;
-            const httpsUrl = `https://${httpsHost}/` +
-              (minted ? `?key=${web.key}` : "");
-            log(`[web] https: ${httpsUrl}`);
-          },
-          onError: (e) => {
-            console.error(
-              `[web] https: ${e instanceof Error ? e.message : String(e)}`,
-            );
-            return status(500);
-          },
-        }, (req, info) => web.handle(req, info.remoteAddr.hostname, httpsHost));
-        activeServer = server;
-        await server.finished;
-        activeServer = null;
-        if (stopped || !pendingTls) return;
-      } catch (e) {
-        activeServer = null;
-        if (stopped) return;
-        console.error(
-          `[web] cannot serve https ${where.hostname}:${boundPort} (${
-            e instanceof Error ? e.message : String(e)
-          }); retrying in ${BIND_RETRY_MS / 1000}s`,
-        );
-        await sleep(BIND_RETRY_MS);
-      }
-    }
-  })().catch((e) => {
-    console.error(
-      `[web] https failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  });
-
-  return () => {
-    stopped = true;
-    clearInterval(renewTimer);
-    clearTimeout(retryTimer);
-    wakeRetry?.();
-    wakeRetry = null;
-    void activeServer?.shutdown().catch(() => {});
   };
 }
 

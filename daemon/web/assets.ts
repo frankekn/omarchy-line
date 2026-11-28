@@ -1,0 +1,162 @@
+/**
+ * Static asset snapshotting, content negotiation (br/gzip), ETag hashing,
+ * and immutable-per-process response serving for `daemon/web/public/`.
+ *
+ * Dependency direction: imports only ./http.ts.
+ */
+import { securityHeaders, status } from "./http.ts";
+
+export const ASSET_RE =
+  /^\/(?:app\.css|geist\.woff2|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+
+type Coding = "br" | "gzip";
+
+interface Variant {
+  body: Uint8Array<ArrayBuffer>;
+  etag: string;
+}
+
+export interface Asset extends Variant {
+  type: string;
+  /** Compressed copies, made on first request and kept for the process. */
+  coded: Map<Coding, Promise<Variant>>;
+}
+
+/**
+ * The coding to send: br, then gzip, when the client accepts it. Media from
+ * /api/file is already compressed and never goes through here.
+ */
+export function pickCoding(accept: string | null): Coding | null {
+  if (!accept) return null;
+  const q = new Map<string, number>();
+  for (const part of accept.toLowerCase().split(",")) {
+    const [name, ...params] = part.split(";").map((s) => s.trim());
+    if (!name) continue;
+    let weight = 1;
+    for (const param of params) {
+      const m = /^q=([0-9.]+)$/.exec(param);
+      if (m) weight = Number(m[1]);
+    }
+    q.set(name, Number.isFinite(weight) ? weight : 0);
+  }
+  const weight = (name: Coding) => q.get(name) ?? q.get("*") ?? 0;
+  if (weight("br") > 0) return "br";
+  if (weight("gzip") > 0) return "gzip";
+  return null;
+}
+
+async function compress(
+  asset: Asset,
+  coding: Coding,
+): Promise<Variant> {
+  const stream = new Blob([asset.body]).stream().pipeThrough(
+    new CompressionStream(coding === "br" ? "brotli" : "gzip"),
+  );
+  const body = new Uint8Array(await new Response(stream).arrayBuffer());
+  // Each coding has its own tag, so a cache never pairs one coding's tag
+  // with another coding's bytes.
+  return { body, etag: `${asset.etag.slice(0, -1)}-${coding}"` };
+}
+
+function variant(asset: Asset, coding: Coding): Promise<Variant> {
+  let made = asset.coded.get(coding);
+  if (!made) {
+    made = compress(asset, coding);
+    asset.coded.set(coding, made);
+  }
+  return made;
+}
+
+/** Snapshot public assets once. Compiled assets do not have reliable mtimes. */
+export async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
+  // The manifest and icons stay public like the page: an install fetches
+  // the manifest without cookies.
+  const paths = [
+    "/index.html",
+    "/app.css",
+    "/geist.woff2",
+    "/sw.js",
+    "/manifest.webmanifest",
+    "/icon-192.png",
+    "/icon-512.png",
+    "/icon-maskable.png",
+  ];
+  try {
+    for await (const entry of Deno.readDir(new URL("js/", publicDir))) {
+      const path = `/js/${entry.name}`;
+      if (entry.isFile && ASSET_RE.test(path)) paths.push(path);
+    }
+  } catch { /* A missing directory leaves the JS routes unavailable. */ }
+  const assets = new Map<string, Asset>();
+  await Promise.all(paths.map(async (path) => {
+    try {
+      const body = await Deno.readFile(new URL(path.slice(1), publicDir));
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+      const etag = `"${
+        Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("")
+      }"`;
+      const type = path.endsWith(".html")
+        ? "text/html; charset=utf-8"
+        : path.endsWith(".js")
+        ? "text/javascript; charset=utf-8"
+        : path.endsWith(".webmanifest")
+        ? "application/manifest+json"
+        : path.endsWith(".png")
+        ? "image/png"
+        : path.endsWith(".woff2")
+        ? "font/woff2"
+        : "text/css; charset=utf-8";
+      assets.set(path, { body, etag, type, coded: new Map() });
+    } catch { /* An unreadable asset keeps its existing 404 behavior. */ }
+  }));
+  return assets;
+}
+
+export async function hashAssets(assets: Map<string, Asset>): Promise<string> {
+  const summary = [...assets.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, asset]) => `${path}:${asset.etag}`)
+    .join("\n");
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(summary)),
+  );
+  return Array.from(
+    digest.slice(0, 6),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+export async function serveAsset(
+  assets: Map<string, Asset>,
+  path: string,
+  req: Request,
+  code = 200,
+): Promise<Response> {
+  const asset = assets.get(path);
+  if (!asset) return status(404);
+  // PNG and WOFF2 are compressed already.
+  const coding = asset.type === "image/png" || asset.type === "font/woff2"
+    ? null
+    : pickCoding(req.headers.get("accept-encoding"));
+  const sent: Variant = coding ? await variant(asset, coding) : asset;
+  const headers = securityHeaders({
+    "Content-Type": asset.type,
+    "Cache-Control": code === 200 ? "no-cache" : "no-store",
+    ETag: sent.etag,
+    Vary: "Accept-Encoding",
+  });
+  if (coding) headers.set("Content-Encoding", coding);
+  if (path === "/index.html") {
+    headers.set("Link", "</api/session>; rel=preload; as=fetch; crossorigin");
+  }
+  const matches = req.headers.get("if-none-match")?.split(",").some((value) => {
+    const tag = value.trim();
+    return tag === "*" || tag.replace(/^W\//, "") === sent.etag;
+  });
+  if (code === 200 && matches) {
+    headers.delete("Content-Encoding");
+    return new Response(null, { status: 304, headers });
+  }
+  headers.set("Content-Length", String(sent.body.byteLength));
+  return new Response(sent.body, { status: code, headers });
+}

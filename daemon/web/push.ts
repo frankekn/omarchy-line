@@ -20,19 +20,29 @@
  */
 import type { NoticeEntry, NoticeFeed } from "./notices.ts";
 import {
-  base64urlDecode,
   base64urlEncode,
   encryptPushPayload,
-  generateVapidKeys,
   validatePushEndpoint,
   vapidAuthHeader,
   type VapidKeys,
 } from "./push-crypto.ts";
+import {
+  loadOrCreatePushState,
+  MAX_SUBSCRIPTIONS,
+  type PushProfileSubscription,
+  type PushSubscriptionRecord,
+  STORE_FILE,
+  type StoredPushState,
+  validateSubscriptionKeys,
+  validProfileName,
+  writeFilePrivateAtomic,
+} from "./push-store.ts";
+import { pollProfileNotices, type ProfileWatcher } from "./push-watchers.ts";
+import { asObject } from "./shared.ts";
 
-const STORE_FILE = "web-push.json";
+export type { PushProfileSubscription, PushSubscriptionRecord };
+
 const DEFAULT_SUBJECT = "mailto:enil@example.com";
-const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const MAX_SUBSCRIPTIONS = 16;
 const MAX_CONCURRENT_PUSHES = 4;
 const MAX_QUEUED_PUSHES = 64;
 const PUSH_TIMEOUT_MS = 10_000;
@@ -42,7 +52,6 @@ const DEFAULT_MAX_FAILURES = 10;
 const SUCCESS_PERSIST_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_PROFILE_POLL_MS = 1_000;
 const DEFAULT_FOCUS_TTL_MS = 45_000;
-const RESTART_RECENT_WINDOW_MS = 60_000;
 const MAX_TITLE_CHARS = 100;
 const MAX_BODY_CHARS = 200;
 const MAX_JSON_BYTES = 3_600;
@@ -50,30 +59,6 @@ const HIDE_PREVIEW_BODY = "收到新訊息 / New message";
 
 export interface PushProfileLookup {
   stateDirOf(name: string): string | null;
-}
-
-export interface PushProfileSubscription {
-  name: string;
-  hidePreview: boolean;
-}
-
-export interface PushSubscriptionRecord {
-  id: string;
-  endpoint: string;
-  keys: {
-    p256dh: string;
-    auth: string;
-  };
-  profiles: PushProfileSubscription[];
-  createdAt: number;
-  lastSuccessAt: number;
-  failures: number;
-}
-
-interface StoredPushState {
-  version: 1;
-  vapid: VapidKeys;
-  subscriptions: PushSubscriptionRecord[];
 }
 
 export interface WebPushOptions {
@@ -99,18 +84,6 @@ interface PushPayload {
   at: number;
 }
 
-interface ProfileWatcher {
-  profile: string;
-  noticesPath: string;
-  startedAt: number;
-  initialized: boolean;
-  fileKey: string;
-  bootId: string;
-  lastSeq: number;
-  polling: Promise<void> | null;
-  timer: ReturnType<typeof setInterval>;
-}
-
 interface FocusTarget {
   subId: string;
   profile: string;
@@ -118,198 +91,10 @@ interface FocusTarget {
   expiresAt: number;
 }
 
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
 function truncateCodePoints(text: string, max: number): string {
   const chars = Array.from(text);
   if (chars.length <= max) return text;
   return `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
-}
-
-function validProfileName(raw: unknown): string | null {
-  if (raw === undefined || raw === null || raw === "") return "default";
-  if (typeof raw !== "string") return null;
-  if (raw === "default") return "default";
-  return PROFILE_NAME_RE.test(raw) ? raw : null;
-}
-
-function noticeSeq(id: unknown, bootId: string): number {
-  if (typeof id !== "string" || !bootId) return 0;
-  const prefix = `${bootId}.`;
-  if (!id.startsWith(prefix)) return 0;
-  const tail = id.slice(prefix.length);
-  return /^\d{1,15}$/.test(tail) ? Number(tail) : 0;
-}
-
-async function validVapidKeys(raw: unknown): Promise<VapidKeys | null> {
-  const obj = asObject(raw);
-  if (!obj || typeof obj.publicKey !== "string") return null;
-  const pubBytes = base64urlDecode(obj.publicKey);
-  if (!pubBytes || pubBytes.byteLength !== 65 || pubBytes[0] !== 0x04) {
-    return null;
-  }
-  const jwk = asObject(obj.privateJwk);
-  if (!jwk) return null;
-  try {
-    await crypto.subtle.importKey(
-      "jwk",
-      jwk as JsonWebKey,
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["sign"],
-    );
-    return {
-      publicKey: obj.publicKey,
-      privateJwk: jwk as JsonWebKey,
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function validateSubscriptionKeys(
-  rawKeys: unknown,
-): Promise<{ p256dh: string; auth: string } | null> {
-  const obj = asObject(rawKeys);
-  if (
-    !obj || typeof obj.p256dh !== "string" || typeof obj.auth !== "string"
-  ) {
-    return null;
-  }
-  const p256dhBytes = base64urlDecode(obj.p256dh);
-  const authBytes = base64urlDecode(obj.auth);
-  if (
-    !p256dhBytes || p256dhBytes.byteLength !== 65 || p256dhBytes[0] !== 0x04
-  ) {
-    return null;
-  }
-  if (!authBytes || authBytes.byteLength !== 16) return null;
-  try {
-    await crypto.subtle.importKey(
-      "raw",
-      p256dhBytes,
-      { name: "ECDH", namedCurve: "P-256" },
-      false,
-      [],
-    );
-  } catch {
-    return null;
-  }
-  return { p256dh: obj.p256dh, auth: obj.auth };
-}
-
-function sanitizeStoredProfiles(
-  raw: unknown,
-  legacyHidePreview: boolean,
-): PushProfileSubscription[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: PushProfileSubscription[] = [];
-  for (const item of raw) {
-    let name = "";
-    let hidePreview = legacyHidePreview;
-    if (typeof item === "string") {
-      name = item;
-    } else {
-      const obj = asObject(item);
-      if (!obj || typeof obj.name !== "string") continue;
-      name = obj.name;
-      hidePreview = obj.hidePreview === true;
-    }
-    if (
-      (name !== "default" && !PROFILE_NAME_RE.test(name)) || seen.has(name)
-    ) {
-      continue;
-    }
-    seen.add(name);
-    out.push({ name, hidePreview });
-  }
-  return out;
-}
-
-function sanitizeStoredSubscriptions(
-  raw: unknown,
-  now: number,
-): PushSubscriptionRecord[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: PushSubscriptionRecord[] = [];
-  for (const item of raw) {
-    const obj = asObject(item);
-    if (!obj) continue;
-    const endpoint = validatePushEndpoint(obj.endpoint);
-    if (!endpoint || seen.has(endpoint)) continue;
-    const keys = asObject(obj.keys);
-    if (
-      !keys || typeof keys.p256dh !== "string" || typeof keys.auth !== "string"
-    ) {
-      continue;
-    }
-    const p256dh = base64urlDecode(keys.p256dh);
-    const auth = base64urlDecode(keys.auth);
-    if (
-      !p256dh || p256dh.byteLength !== 65 || p256dh[0] !== 0x04 ||
-      !auth || auth.byteLength !== 16
-    ) {
-      continue;
-    }
-    const profiles = sanitizeStoredProfiles(
-      obj.profiles,
-      obj.hidePreview === true,
-    );
-    if (profiles.length === 0) continue;
-    seen.add(endpoint);
-    const createdAt = typeof obj.createdAt === "number" &&
-        Number.isFinite(obj.createdAt)
-      ? obj.createdAt
-      : now;
-    const lastSuccessAt = typeof obj.lastSuccessAt === "number" &&
-        Number.isFinite(obj.lastSuccessAt)
-      ? obj.lastSuccessAt
-      : createdAt;
-    const failures = typeof obj.failures === "number" &&
-        Number.isInteger(obj.failures) && obj.failures >= 0
-      ? obj.failures
-      : 0;
-    const id = typeof obj.id === "string" &&
-        /^[A-Za-z0-9_-]{16,64}$/.test(obj.id)
-      ? obj.id
-      : crypto.randomUUID();
-    out.push({
-      id,
-      endpoint,
-      keys: { p256dh: keys.p256dh, auth: keys.auth },
-      profiles,
-      createdAt,
-      lastSuccessAt,
-      failures,
-    });
-    if (out.length >= MAX_SUBSCRIPTIONS) break;
-  }
-  return out;
-}
-
-async function writeFilePrivateAtomic(
-  path: string,
-  text: string,
-): Promise<void> {
-  const dir = path.slice(0, Math.max(0, path.lastIndexOf("/")));
-  if (dir) await Deno.mkdir(dir, { recursive: true });
-  const tmp = `${path}.${crypto.randomUUID()}.tmp`;
-  try {
-    await Deno.writeTextFile(tmp, text, { mode: 0o600 });
-    try {
-      await Deno.chmod(tmp, 0o600);
-    } catch { /* ignore on platforms without POSIX chmod */ }
-    await Deno.rename(tmp, path);
-  } catch (error) {
-    await Deno.remove(tmp).catch(() => {});
-    throw error;
-  }
 }
 
 function encodePushPayload(payload: PushPayload): Uint8Array<ArrayBuffer> {
@@ -388,28 +173,10 @@ export class WebPushManager {
   static async open(opts: WebPushOptions): Promise<WebPushManager> {
     const now = opts.now ?? (() => Date.now());
     const storePath = `${opts.stateDir}/${STORE_FILE}`;
-    let vapid: VapidKeys | null = null;
-    let subscriptions: PushSubscriptionRecord[] = [];
-    let needsSave = false;
-    try {
-      const text = await Deno.readTextFile(storePath);
-      const parsed = asObject(JSON.parse(text));
-      if (parsed) {
-        vapid = await validVapidKeys(parsed.vapid);
-        subscriptions = sanitizeStoredSubscriptions(
-          parsed.subscriptions,
-          now(),
-        );
-      }
-    } catch {
-      // Missing or unreadable store: generate fresh keys below.
-    }
-    if (!vapid) {
-      vapid = await generateVapidKeys();
-      // Old subscriptions are tied to the old VAPID public key and unusable.
-      subscriptions = [];
-      needsSave = true;
-    }
+    const { vapid, subscriptions, needsSave } = await loadOrCreatePushState(
+      storePath,
+      now(),
+    );
     const manager = new WebPushManager(storePath, vapid, subscriptions, opts);
     manager.#lastPersistedAt = now();
     if (needsSave) await manager.#persist();
@@ -1068,82 +835,19 @@ export class WebPushManager {
   #pollProfile(watcher: ProfileWatcher): Promise<void> {
     if (this.#closed) return Promise.resolve();
     if (watcher.polling) return watcher.polling;
-    watcher.polling = this.#readProfileNotices(watcher)
+    watcher.polling = pollProfileNotices(
+      watcher,
+      () => this.#closed,
+      this.#now,
+      (profile, entry) => {
+        // Enqueue without blocking the watcher poll loop on outbound push I/O.
+        void this.dispatchNotice(profile, entry);
+      },
+    )
       .catch(() => {})
       .finally(() => {
         watcher.polling = null;
       });
     return watcher.polling;
-  }
-
-  async #readProfileNotices(watcher: ProfileWatcher): Promise<void> {
-    if (this.#closed) return;
-    const info = await Deno.stat(watcher.noticesPath).catch(() => null);
-    if (!info) {
-      // Mark initialized so the first notice written later is treated as new.
-      watcher.initialized = true;
-      return;
-    }
-    const key = `${info.dev}:${info.ino}:${info.size}:${info.mtime?.getTime()}`;
-    if (key === watcher.fileKey) return;
-
-    const text = await Deno.readTextFile(watcher.noticesPath).catch(() => "");
-    let parsed: Record<string, unknown> | null = null;
-    try {
-      parsed = asObject(JSON.parse(text));
-    } catch {
-      return;
-    }
-    if (!parsed || !Array.isArray(parsed.notices)) return;
-    watcher.fileKey = key;
-
-    const bootId = typeof parsed.bootId === "string" ? parsed.bootId : "";
-    const entries: NoticeEntry[] = [];
-    let maxSeq = 0;
-    for (const item of parsed.notices) {
-      const obj = asObject(item);
-      if (!obj || typeof obj.id !== "string" || typeof obj.kind !== "string") {
-        continue;
-      }
-      const seq = noticeSeq(obj.id, bootId);
-      if (seq > maxSeq) maxSeq = seq;
-      entries.push(obj as NoticeEntry);
-    }
-
-    if (!watcher.initialized) {
-      // Tail-only on initial attach: never replay historical notices.
-      watcher.initialized = true;
-      watcher.bootId = bootId;
-      watcher.lastSeq = maxSeq;
-      return;
-    }
-
-    const now = this.#now();
-    let fresh: NoticeEntry[];
-    if (bootId && bootId === watcher.bootId) {
-      fresh = entries.filter((entry) =>
-        noticeSeq(entry.id, bootId) > watcher.lastSeq
-      );
-    } else {
-      // Child daemon booted or first notices.json appeared after attach.
-      const cutoff = Math.max(
-        watcher.startedAt,
-        now - RESTART_RECENT_WINDOW_MS,
-      );
-      fresh = entries.filter((entry) => {
-        const at = typeof entry.at === "number" && Number.isFinite(entry.at)
-          ? entry.at
-          : now;
-        return at >= cutoff;
-      });
-    }
-    watcher.bootId = bootId;
-    watcher.lastSeq = maxSeq;
-
-    for (const entry of fresh) {
-      if (entry.kind !== "notice") continue;
-      // Enqueue without blocking the watcher poll loop on outbound push I/O.
-      void this.dispatchNotice(watcher.profile, entry);
-    }
   }
 }

@@ -12,9 +12,20 @@
 
 const KEY_RE = /^[A-Za-z0-9._~-]{16,}$/;
 const COOKIE = "enil_web";
-const COOKIE_MAX_AGE_S = 400 * 24 * 3600;
+export const COOKIE_MAX_AGE_S = 400 * 24 * 3600;
 const SIGNIN_WINDOW_MS = 10 * 60 * 1000;
 const SIGNIN_MAX_FAILURES = 10;
+
+export function formatSessionCookie(
+  name: string,
+  value: string,
+  secure = false,
+  maxAge = COOKIE_MAX_AGE_S,
+): string {
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Strict${
+    secure ? "; Secure" : ""
+  }; Max-Age=${maxAge}`;
+}
 
 export function usableKey(key: string | undefined): key is string {
   return key !== undefined && KEY_RE.test(key);
@@ -33,7 +44,7 @@ function sameText(a: string, b: string): boolean {
   return diff === 0;
 }
 
-function cookieValue(req: Request, name: string): string | null {
+export function cookieValue(req: Request, name: string): string | null {
   const header = req.headers.get("cookie");
   if (!header) return null;
   for (const part of header.split(";")) {
@@ -131,14 +142,10 @@ export class WebAuth {
   }
 
   signinCookie(secure = false): string {
-    return `${COOKIE}=${this.#token}; Path=/; HttpOnly; SameSite=Strict${
-      secure ? "; Secure" : ""
-    }; Max-Age=${COOKIE_MAX_AGE_S}`;
+    return formatSessionCookie(COOKIE, this.#token, secure);
   }
 
   signoutCookie(secure = false): string {
-    return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict${
-      secure ? "; Secure" : ""
-    }; Max-Age=0`;
+    return formatSessionCookie(COOKIE, "", secure, 0);
   }
 }
