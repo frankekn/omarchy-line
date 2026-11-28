@@ -26,6 +26,17 @@ const EventLog = new Function(
     [...eventLogSrc.matchAll(/^function (\w+)\(/gm)].map((m) => m[1]).join(", ") +
     " };",
 )();
+const draftControllerSrc = fs.readFileSync(
+  path.join(REPO, "DraftController.js"),
+  "utf8",
+);
+const DraftController = new Function(
+  draftControllerSrc.replace(/^\.pragma library\s*/, "") +
+    "; return { " +
+    [...draftControllerSrc.matchAll(/^function (\w+)\(/gm)].map((m) => m[1])
+      .join(", ") +
+    " };",
+)();
 // Strings.js is the same file the panel imports; zh is the historical wire
 // language, so binding tr/trErr to "zh" keeps every old assertion verbatim-true.
 const Strings = new Function(
@@ -157,7 +168,6 @@ const B = {
   clearDraft: body(
     "  function clearDraft(chat, expectedVersion, expectedGeneration, expectedGenerationOwner) {",
   ),
-  openChat: body("  function openChat(chat) {"),
   loadOlder: body("  function loadOlder() {"),
   openMedia: body("  function openMedia(id, intent) {"),
   markOpen: body("  function markOpen(id, intent) {"),
@@ -527,6 +537,7 @@ const ARGS = [
   "draftFile",
   "DraftStore",
   "DraftWriter",
+  "DraftController",
   "EventLog",
   "PanelKit",
   // sliced bodies translate UI text through these two (zh-bound here)
@@ -1598,6 +1609,7 @@ function makeEnv(opts) {
       draftFile,
       DraftStore,
       DraftWriter,
+      DraftController,
       EventLog,
       PanelKit,
       Tzh,
