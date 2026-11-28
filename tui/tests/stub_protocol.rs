@@ -1,16 +1,8 @@
 //! TUI 的 client 對著 daemon/stub.py 跑一遍：daemon 的協定改了，這裡會先紅。
 //! 不連 LINE；stub 的資料是假的，state 目錄是這個測試自己的暫存目錄。
-//!
-//! client.rs 與 model.rs 原樣編進來（TUI 是單一 binary，沒有 lib 可以 import）。
 
-#![allow(dead_code)]
-
-#[path = "../src/client.rs"]
-mod client;
-#[path = "../src/model.rs"]
-mod model;
-
-use client::CallError;
+use enil_tui::client::{self, CallError};
+use enil_tui::model;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
@@ -45,9 +37,17 @@ fn set_state_home(dir: &Path) {
     unsafe { std::env::set_var("XDG_STATE_HOME", dir) };
 }
 
+fn short_test_dir(tag: &str) -> PathBuf {
+    // unix socket 路徑上限 108 bytes：優先用 XDG_RUNTIME_DIR 下的短目錄。
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(format!("enil-tui-it-{}-{tag}", std::process::id()))
+}
+
 fn start_stub(fixture: &str) -> Stub {
-    // unix socket 路徑上限 108 bytes：放在 /tmp 底下，不用 cargo 的深目錄。
-    let dir = PathBuf::from(format!("/tmp/enil-tui-it-{}", std::process::id()));
+    let dir = short_test_dir("main");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/stub.py");
@@ -166,7 +166,7 @@ fn client_speaks_the_daemon_protocol() {
     drop(stub);
 
     // 請求寫出去之後才斷線：結果不明，不能當成失敗讓人重送。
-    let dir = PathBuf::from(format!("/tmp/enil-tui-it-{}-drop", std::process::id()));
+    let dir = short_test_dir("drop");
     std::fs::create_dir_all(dir.join("enil")).unwrap();
     let listener = UnixListener::bind(dir.join("enil/sock")).unwrap();
     set_state_home(&dir);

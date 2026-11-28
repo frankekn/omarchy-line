@@ -11,14 +11,13 @@
 mod app;
 mod archive;
 mod categories;
-mod client;
 mod input;
 mod login;
-mod model;
 mod stickers;
 mod store;
 mod theme;
 mod ui;
+pub(crate) use enil_tui::{client, model};
 
 use app::{complete_path, retry_read, selection_after_edit, system_open, Pages, PEEK_HINT};
 use input::{edit, insert_at, Edit};

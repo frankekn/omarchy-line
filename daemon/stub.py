@@ -2554,6 +2554,59 @@ def handle(req):
             armed = dict(state["refresh"])
         return {"ok": True, "data": armed}
 
+    if cmd in ("events", "subscribe"):
+        raw_since = req.get("sinceSeq", 0)
+        if isinstance(raw_since, bool) or not (
+            isinstance(raw_since, int)
+            or (isinstance(raw_since, str) and raw_since.isdigit())
+        ):
+            return {"ok": False, "error": "sinceSeq 不對"}
+        since_seq = int(raw_since)
+        if since_seq < 0:
+            return {"ok": False, "error": "sinceSeq 不對"}
+        raw_limit = req.get("limit", 200)
+        limit_num = (
+            raw_limit
+            if isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+            else 200
+        )
+        limit = max(1, min(1000, limit_num))
+        chat_filter = req.get("chat")
+        if chat_filter == "":
+            chat_filter = None
+        if chat_filter is not None and not isinstance(chat_filter, str):
+            return {"ok": False, "error": "不支援的聊天室"}
+        raw_kinds = req.get("kinds")
+        kinds_filter = None
+        if raw_kinds is not None:
+            if not isinstance(raw_kinds, list) or not all(
+                isinstance(k, str) and re.fullmatch(r"[a-z]{1,32}", k)
+                for k in raw_kinds
+            ):
+                return {"ok": False, "error": "kinds 不對"}
+            if raw_kinds:
+                kinds_filter = set(raw_kinds)
+        with lock:
+            matched = [
+                dict(ev)
+                for ev in state.get("events", [])
+                if ev.get("seq", 0) > since_seq
+                and (chat_filter is None or ev.get("chat") == chat_filter)
+                and (kinds_filter is None or ev.get("kind") in kinds_filter)
+            ]
+            last_seq = event_seq
+        return {
+            "ok": True,
+            "data": {
+                "streamId": BOOT_ID,
+                "bootId": BOOT_ID,
+                "events": matched[:limit],
+                "lastSeq": last_seq,
+                "hasMore": len(matched) > limit,
+                "truncated": False,
+            },
+        }
+
     return {"ok": False, "error": "unknown cmd: %s" % cmd}
 
 

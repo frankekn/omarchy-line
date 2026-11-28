@@ -1,6 +1,8 @@
 //! daemon 回傳的資料形狀（docs/protocol.md 的 state.json 與 Message shape）。只取 UI 會用到的欄位。
 
 use serde_json::Value;
+use std::process::Command;
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug)]
 pub struct Chat {
@@ -376,19 +378,57 @@ fn is_web_url(u: &str) -> bool {
     u.starts_with("https://") || u.starts_with("http://")
 }
 
-const TZ_OFFSET_SECS: i64 = 8 * 3600; // 台北
+pub fn parse_tz_offset(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() != 5 {
+        return None;
+    }
+    let sign = match s.as_bytes()[0] {
+        b'+' => 1_i64,
+        b'-' => -1_i64,
+        _ => return None,
+    };
+    let hours: i64 = s[1..3].parse().ok()?;
+    let mins: i64 = s[3..5].parse().ok()?;
+    if hours > 23 || mins > 59 {
+        return None;
+    }
+    Some(sign * (hours * 3600 + mins * 60))
+}
+
+fn local_tz_offset_secs() -> i64 {
+    static OFFSET: OnceLock<i64> = OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| parse_tz_offset(&s))
+            .unwrap_or(0)
+    })
+}
+
+pub fn clock_with_offset(ms: i64, offset_secs: i64) -> String {
+    let secs = ms.div_euclid(1000) + offset_secs;
+    let mins = secs.div_euclid(60).rem_euclid(60);
+    let hours = secs.div_euclid(3600).rem_euclid(24);
+    format!("{hours:02}:{mins:02}")
+}
+
+pub fn day_index_with_offset(ms: i64, offset_secs: i64) -> i64 {
+    (ms.div_euclid(1000) + offset_secs).div_euclid(86_400)
+}
 
 /// epoch 毫秒 → 本地 HH:MM。避免為了這個拉進 chrono。
 pub fn clock(ms: i64) -> String {
-    let secs = ms / 1000 + TZ_OFFSET_SECS;
-    let mins = (secs / 60) % 60;
-    let hours = (secs / 3600) % 24;
-    format!("{hours:02}:{mins:02}")
+    clock_with_offset(ms, local_tz_offset_secs())
 }
 
 /// 本地日的序號。只用來判斷「跨日了沒」。
 pub fn day_index(ms: i64) -> i64 {
-    (ms / 1000 + TZ_OFFSET_SECS) / 86_400
+    day_index_with_offset(ms, local_tz_offset_secs())
 }
 
 /// 日期分隔線用的：MM/DD 加星期。1970-01-01 是星期四。
@@ -545,5 +585,18 @@ mod tests {
         let bad = one(json!({"contentType":"NONE","text":"file:///etc/passwd"}));
         assert_eq!(bad.link, None);
         assert!(!bad.openable());
+    }
+
+    #[test]
+    fn timezone_offset_parsing_and_clock() {
+        assert_eq!(parse_tz_offset("+0800\n"), Some(8 * 3600));
+        assert_eq!(parse_tz_offset("-0500"), Some(-5 * 3600));
+        assert_eq!(parse_tz_offset("+0530"), Some(5 * 3600 + 1800));
+        assert_eq!(parse_tz_offset("+0000"), Some(0));
+        assert_eq!(parse_tz_offset("UTC"), None);
+        assert_eq!(parse_tz_offset("+2500"), None);
+        assert_eq!(clock_with_offset(0, 8 * 3600), "08:00");
+        assert_eq!(clock_with_offset(0, -5 * 3600), "19:00");
+        assert_eq!(day_index_with_offset(0, -5 * 3600), -1);
     }
 }

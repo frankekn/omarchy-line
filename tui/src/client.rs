@@ -10,7 +10,7 @@ use std::env;
 use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// 傳檔、下載原檔：要上傳／下載整個檔案，給長一點。
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn is_valid_profile_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else { return false };
+    (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && name.len() <= 32
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+pub fn resolve_state_dir(state_home: &Path, profile: Option<&str>) -> PathBuf {
+    let root = state_home.join("enil");
+    match profile.map(str::trim).filter(|p| !p.is_empty() && *p != "default") {
+        Some(name) if is_valid_profile_name(name) => root.join("profiles").join(name),
+        _ => root,
+    }
+}
 
 /// $XDG_STATE_HOME（沒設就是 ~/.local/state）。
 pub fn state_home() -> PathBuf {
@@ -28,7 +44,8 @@ pub fn state_home() -> PathBuf {
 
 /// daemon 的 state 目錄。TUI 只讀這裡（state.json、sock），自己的檔案放在 store::dir()。
 pub fn state_dir() -> PathBuf {
-    state_home().join("enil")
+    let profile = env::var("ENIL_PROFILE").ok();
+    resolve_state_dir(&state_home(), profile.as_deref())
 }
 
 pub fn state_path() -> PathBuf {
@@ -256,4 +273,21 @@ pub fn search(q: &str) -> Result<Value, String> {
 
 pub fn members(chat: &str) -> Result<Value, String> {
     request(json!({ "cmd": "members", "chat": chat }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_state_dir_honors_valid_profiles() {
+        let base = Path::new("/state");
+        assert_eq!(resolve_state_dir(base, None), Path::new("/state/enil"));
+        assert_eq!(resolve_state_dir(base, Some("")), Path::new("/state/enil"));
+        assert_eq!(resolve_state_dir(base, Some("default")), Path::new("/state/enil"));
+        assert_eq!(resolve_state_dir(base, Some("work")), Path::new("/state/enil/profiles/work"));
+        assert_eq!(resolve_state_dir(base, Some("0a_b-1")), Path::new("/state/enil/profiles/0a_b-1"));
+        assert_eq!(resolve_state_dir(base, Some("../evil")), Path::new("/state/enil"));
+        assert_eq!(resolve_state_dir(base, Some("BadCaps")), Path::new("/state/enil"));
+    }
 }

@@ -2885,5 +2885,31 @@ class DeleteTest(unittest.TestCase):
         self.assertIn("cstub-family", [c["mid"] for c in state_after["chats"]])
 
 
+class SubscribeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Stub("--fixture", "default")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.close()
+
+    def test_subscribe_and_events_replay_filtered_events(self):
+        base = self.s.call(cmd="subscribe", sinceSeq=0, includeChats=True, limit=1)
+        self.assertTrue(base["ok"], base)
+        data = base["data"]
+        self.assertTrue(data["bootId"])
+        self.assertTrue(data["streamId"])
+        since = data["lastSeq"]
+
+        self.s.call(cmd="poke", chat="cstub-family", text="sub event 1")
+        replay = self.s.call(cmd="subscribe", sinceSeq=since, chat="cstub-family", kinds=["message"])
+        self.assertTrue(replay["ok"], replay)
+        evs = replay["data"]["events"]
+        self.assertTrue(any(ev.get("chat") == "cstub-family" and ev.get("kind") == "message" for ev in evs))
+        self.assertEqual(False, self.s.call(cmd="subscribe", sinceSeq=-1)["ok"])
+        self.assertEqual(False, self.s.call(cmd="subscribe", kinds=["BAD!"])["ok"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
