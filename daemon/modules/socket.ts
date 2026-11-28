@@ -14,8 +14,9 @@
  * import-free neutral leaf; this module does not depend on Web adapter code.
  */
 import { pooledMap } from "../pool.ts";
+import { handleAlbumCommand } from "./albumcommands.ts";
 import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
-import { idCompare } from "./deletes.ts";
+import { handleDeleteCommand } from "./deletecommands.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
   PANEL_MEDIA_BUSY_TEXT,
@@ -33,6 +34,10 @@ import {
   type ProfileCommandManager,
 } from "./profilecommands.ts";
 import { handleQueryCommand } from "./querycommands.ts";
+import {
+  handlePreLoginClipboardCommand,
+  handleSendCommand,
+} from "./sendcommands.ts";
 import {
   classifyLoginError,
   downloadErrorText,
@@ -138,13 +143,7 @@ import {
 import { notePanelClosed, notePanelOpened } from "./notify.ts";
 import type { Client } from "@evex/linejs";
 import { TalkMessage } from "@evex/linejs";
-import type {
-  Json,
-  MessageCursor,
-  PluginMember,
-  PluginMessage,
-  TalkMsg,
-} from "./types.ts";
+import type { Json, MessageCursor, PluginMessage, TalkMsg } from "./types.ts";
 import { resolveName, warmNames } from "./names.ts";
 import { publishNotice } from "./notices.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
@@ -341,21 +340,6 @@ interface PushEntry {
 
 const approvingDrafts = new Set<string>();
 
-const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-
-async function removeCachedMessageMedia(messageId: string): Promise<void> {
-  if (!SAFE_ID_RE.test(messageId)) return;
-  const targets = [
-    `${MEDIA_DIR}/${messageId}`,
-    `${MEDIA_DIR}/${messageId}.thumb.jpg`,
-    `${MEDIA_DIR}/${messageId}.web.jpg`,
-    `${MEDIA_DIR}/${messageId}-preview`,
-    `${MEDIA_DIR}/${messageId}-preview.thumb.jpg`,
-    `${MEDIA_DIR}/${messageId}-preview.web.jpg`,
-  ];
-  await Promise.all(targets.map((p) => Deno.remove(p).catch(() => {})));
-}
-
 async function handle(
   req: Json,
   signal?: AbortSignal,
@@ -459,10 +443,12 @@ async function handle(
   // A probe result can arrive after the panel moved to another chat. Let that
   // panel release the staged clipboard file without requiring a live LINE
   // session; clipboardStagePath confines deletion to daemon-created stages.
-  if (cmd === "discardClipboardImage") {
-    await discardClipboardStage(MEDIA_DIR, String(req.stage ?? ""));
-    return { ok: true };
-  }
+  const preLoginClipboardReply = handlePreLoginClipboardCommand(
+    req,
+    MEDIA_DIR,
+    discardClipboardStage,
+  );
+  if (preLoginClipboardReply) return await preLoginClipboardReply;
 
   if (!client) return { ok: false, error: "尚未登入" };
   const owner = client;
@@ -672,90 +658,6 @@ async function handle(
     return { ok: true, data: { marked } };
   }
 
-  if (cmd === "members") {
-    const chatMid = String(req.chat ?? "");
-    // A 1:1 box has no member list, and the panel never opens the picker in
-    // one; answering with an empty array instead would look like a group
-    // whose members could not be read.
-    if (!chatMid || midKind(chatMid) === "user") {
-      return { ok: false, error: "這不是群組，沒有成員名單" };
-    }
-    const hit = memberCache.get(chatMid);
-    if (hit && Date.now() - hit.at < MEMBERS_TTL_MS) {
-      return { ok: true, data: hit.list };
-    }
-    // getChat asks withMembers (client/client.ts:374-381), and the mids are
-    // the keys of extra.groupExtra.memberMids (mid -> join time). Chat itself
-    // exposes no accessor for them, so this reaches into raw. A room (r...)
-    // comes back through the same call as a ROOM-typed Chat, but nothing
-    // promises the server fills groupExtra for one -- hence a refusal rather
-    // than an empty picker that reads as "this group has nobody in it".
-    const chat = await owner.getChat(chatMid);
-    if (!sessionIsCurrent(owner, generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
-    const group = chat?.raw?.extra?.groupExtra;
-    const mids: string[] = group?.memberMids
-      ? Object.keys(group.memberMids)
-      : [];
-    if (!mids.length) {
-      return {
-        ok: false,
-        error: chatMid.startsWith("r")
-          ? "多人聊天室（room）拿不到成員名單"
-          : "這個聊天室沒有成員名單",
-      };
-    }
-    await warmNames(mids);
-    const list: PluginMember[] = [];
-    for (const mid of mids) {
-      // Yourself is never in the picker: LINE does not notify you of your own
-      // mention, so the row would be a way to type a name and nothing else.
-      if (isMe(mid)) continue;
-      list.push({ mid, name: await resolveName(mid, owner, generation) });
-      if (!sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
-      }
-    }
-    // Sorted by name so the picker's order is the same on every open, and so
-    // the panel never has to sort a list it is filtering as the user types.
-    list.sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
-    if (!sessionIsCurrent(owner, generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
-    memberCache.set(chatMid, { at: Date.now(), list });
-    return { ok: true, data: list };
-  }
-
-  // One branch, because a reply is a send with a quote: same mentions, same
-  // encryption, same refusals. Splitting them left two copies of the mention
-  // handling to keep in step.
-  if (cmd === "send" || cmd === "reply") {
-    const to = String(req.chat ?? "");
-    const text = String(req.text ?? "");
-    const replyTo = cmd === "reply" ? String(req.replyTo ?? "") : "";
-    // Without it the message would still send, as a plain one -- silently
-    // losing the quote the user chose is worse than refusing.
-    if (cmd === "reply" && !replyTo) {
-      return { ok: false, error: "沒有指定要回覆哪一則訊息" };
-    }
-    // The offsets have to be measured against the same string that is
-    // encrypted, so build the metadata from `text` and not from req.text.
-    const meta = buildMentionMeta(req.mentions, text);
-    await owner.base.talk.sendMessage(sendArgs(
-      to,
-      text,
-      meta,
-      replyTo,
-      requestId,
-    ));
-    if (localDeletes.reviveChat(String(me.mid ?? ""), to)) {
-      void localDeletes.save();
-    }
-    if (sessionIsCurrent(owner, generation)) refreshChat(to);
-    return { ok: true };
-  }
-
   if (cmd === "draftApprove") {
     const chat = String(req.chat ?? "");
     if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
@@ -809,180 +711,44 @@ async function handle(
     };
   }
 
-  if (cmd === "stickers") {
-    try {
-      // `refresh` is the panel's button, not a cache-buster it may pass on
-      // every open: a cold load is one shop call per page plus one CDN fetch
-      // per owned package.
-      const packages = await stickerPackages(req.refresh === true);
-      return { ok: true, data: { packages } };
-    } catch (e) {
-      // Same shape as sync's refusal: the panel prints it, so it has to say
-      // what happened in words rather than hand over a Thrift class name.
-      return stickerListRefusal(e);
-    }
-  }
-
-  if (cmd === "sendSticker") {
-    const res = await sendSticker(req, stickerPackages, (args) => {
-      // Read at send time rather than captured above: the owned list may have
-      // to be loaded first, and a logout inside that window must not go out
-      // on the session it just dropped. Same words as the gate above,
-      // because to the panel it is the same situation.
-      if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
-      return owner.base.talk.sendMessage(args);
-    }, requestId);
-    // No local event, same as `send`: LINE pushes our own sticker back down.
-    if (res.ok) {
-      const to = String(req.chat ?? "");
-      if (to && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
-        void localDeletes.save();
-      }
-      if (sessionIsCurrent(owner, generation)) refreshChat(to);
-    }
-    return res;
-  }
-
-  if (cmd === "react") {
-    const messageId = String(req.messageId ?? "");
-    const type = String(req.type ?? "").toUpperCase();
-    // ALL is a query filter in LINE's enum, not something a person can pick.
-    if (!REACTION_PICKABLE.includes(type)) {
-      return { ok: false, error: "不支援的表情" };
-    }
-    const id = asMessageId(messageId);
-    if (id === null) return { ok: false, error: "訊息 id 不對" };
-    // base.talk.react builds the ReactRequest itself and the enum writer maps
-    // the name to its number (base/thrift/readwrite/struct.ts:1200). It also
-    // hardcodes reqSeq 0, which is what every linejs caller sends today.
-    type Reaction = Parameters<typeof owner.base.talk.react>[0]["reaction"];
-    await owner.base.talk.react({ id, reaction: type as Reaction });
-    if (sessionIsCurrent(owner, generation)) {
-      refreshChat(String(req.chat ?? ""));
-    }
-    return { ok: true };
-  }
-
-  if (cmd === "unsend") {
-    const messageId = String(req.messageId ?? "");
-    const cursor = cursors.get(messageId);
-    if (!cursor || cursor.deleted) {
-      return { ok: false, error: "訊息不在快取裡" };
-    }
-    // TalkMessage.unsend refuses this as well (client/features/message/talk.ts
-    // :154), but only once it holds a TalkMessage -- which costs the fetch
-    // that builds one. The sender is already on the cursor.
-    if (!isMe(String(cursor.from ?? ""))) {
-      return { ok: false, error: "只能收回自己傳的訊息" };
-    }
-    const seq = await owner.base.getReqseq();
-    if (!sessionIsCurrent(owner, generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
-    await owner.base.talk.unsendMessage({
-      seq,
-      messageId,
-    });
-    // No local event: LINE echoes the recall back as DESTROY_MESSAGE, and
-    // pushing one here would draw the bubble away twice.
-    if (sessionIsCurrent(owner, generation)) {
-      refreshChat(String(cursor.chat ?? ""), "unsend");
-    }
-    return { ok: true };
-  }
-
-  if (cmd === "sendFile") {
-    const to = String(req.chat ?? "");
-    const res = await sendFilePath(
-      to,
-      String(req.path ?? ""),
-      owner,
-      generation,
-      requestId,
-      "",
-      req.original === true,
-    );
-    if (res.ok && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
-      void localDeletes.save();
-    }
-    return res;
-  }
-
-  if (cmd === "probeClipboardImage") {
-    const to = String(req.chat ?? "");
-    // Checked before wl-paste runs: a chat we cannot send to is no reason to
-    // go and read the user's clipboard.
-    const bad = fileTargetRefusal(to);
-    if (bad) return bad;
-    const result = await clipboardStage(
-      MEDIA_DIR,
-      crypto.randomUUID(),
+  const sendReply = handleSendCommand(req, {
+    owner,
+    generation,
+    requestId,
+    mediaDir: MEDIA_DIR,
+    myMid: () => String(me.mid ?? ""),
+    sessionIsCurrent,
+    midKind,
+    isMe,
+    memberCache,
+    membersTtlMs: MEMBERS_TTL_MS,
+    warmNames,
+    resolveName,
+    buildMentionMeta,
+    sendArgs,
+    localDeletes,
+    refreshChat,
+    stickerPackages,
+    stickerListRefusal,
+    sendSticker,
+    reactionPickable: REACTION_PICKABLE,
+    asMessageId,
+    cursors,
+    fileTargetRefusal,
+    sendFilePath,
+    clipboard: {
+      stageTtlMs: CLIPBOARD_STAGE_TTL_MS,
+      sessions: clipboardStageSessions,
       wlPaste,
-    );
-    const stage = String((result.data as Json | undefined)?.stage ?? "");
-    if (result.ok === true && stage) {
-      if (!sessionIsCurrent(owner, generation)) {
-        await discardClipboardStage(MEDIA_DIR, stage);
-        return { ok: false, error: "尚未登入" };
-      }
-      clipboardStageSessions.set(stage, { owner, generation, chat: to });
-      expireClipboardStage(
-        MEDIA_DIR,
-        stage,
-        CLIPBOARD_STAGE_TTL_MS,
-        setTimeout,
-        async (_dir, expiredStage) =>
-          await discardBoundClipboardStage(expiredStage),
-      );
-    }
-    return result;
-  }
-
-  if (cmd === "sendClipboardImage") {
-    const to = String(req.chat ?? "");
-    const stage = String(req.stage ?? "");
-    if (!stage) {
-      const bad = fileTargetRefusal(to);
-      if (bad) return bad;
-    } else {
-      const claim = claimClipboardStageBinding(
-        clipboardStageSessions,
-        stage,
-        owner,
-        generation,
-        to,
-      );
-      if (claim !== "claimed") {
-        if (claim === "mismatch") {
-          await discardClipboardStage(MEDIA_DIR, stage);
-        }
-        return { ok: false, error: "剪貼簿暫存已失效" };
-      }
-    }
-    try {
-      const res = await sendClipboardImageRequest(
-        MEDIA_DIR,
-        stage,
-        crypto.randomUUID(),
-        wlPaste,
-        (path, filename) =>
-          sendFilePath(
-            to,
-            path,
-            owner,
-            generation,
-            requestId,
-            filename,
-          ),
-      );
-      if (res.ok && localDeletes.reviveChat(String(me.mid ?? ""), to)) {
-        void localDeletes.save();
-      }
-      return res;
-    } finally {
-      if (stage) clipboardStageSessions.delete(stage);
-    }
-  }
+      clipboardStage,
+      discardClipboardStage,
+      discardBoundClipboardStage,
+      expireClipboardStage,
+      claimClipboardStageBinding,
+      sendClipboardImageRequest,
+    },
+  });
+  if (sendReply) return await sendReply;
 
   if (cmd === "download") {
     const c = client;
@@ -1106,233 +872,52 @@ async function handle(
       : { ok: false, error: "縮圖下載失敗" };
   }
 
-  if (cmd === "albumsList") {
-    const chat = String(req.chat ?? "");
-    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    const cursor = typeof req.cursor === "string" && req.cursor.trim()
-      ? req.cursor.trim()
-      : undefined;
-    if (cursor && cursor.length > 512) {
-      return { ok: false, error: "無效的分頁游標" };
-    }
-    try {
-      const page = await listChatAlbums(owner, generation, chat, {
-        refresh: req.refresh === true,
-        cursor,
-      });
-      if (!sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
-      }
-      return {
-        ok: true,
-        data: {
-          albums: page.albums,
-          ...(page.hasMore && page.nextCursor
-            ? { hasMore: true, nextCursor: page.nextCursor }
-            : {}),
-        },
-      };
-    } catch (e) {
-      return { ok: false, error: refusalText(e) };
-    }
-  }
+  const albumReply = handleAlbumCommand(req, {
+    owner,
+    generation,
+    isChatMid,
+    sessionIsCurrent,
+    listChatAlbums,
+    listAlbumPhotos,
+    cacheAlbumPhoto,
+    refusalText,
+  });
+  if (albumReply) return await albumReply;
 
-  if (cmd === "albumPhotos") {
-    const chat = String(req.chat ?? "");
-    const albumId = String(req.albumId ?? "");
-    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    const cursor = typeof req.cursor === "string" ? req.cursor : undefined;
-    const limit = typeof req.limit === "number" ? req.limit : undefined;
-    try {
-      const data = await listAlbumPhotos(owner, generation, chat, albumId, {
-        cursor,
-        limit,
-      });
-      if (!sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
-      }
-      return { ok: true, data };
-    } catch (e) {
-      return { ok: false, error: refusalText(e) };
-    }
-  }
-
-  if (cmd === "albumPhoto") {
-    const chat = String(req.chat ?? "");
-    const albumId = String(req.albumId ?? "");
-    const oid = String(req.oid ?? "");
-    const sid = req.sid === "v" ? "v" : "a";
-    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    try {
-      const cached = await cacheAlbumPhoto(
-        owner,
-        generation,
-        chat,
-        albumId,
-        oid,
-        sid,
-      );
-      if (!sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
-      }
-      return { ok: true, data: cached };
-    } catch (e) {
-      return { ok: false, error: refusalText(e) };
-    }
-  }
-
-  if (cmd === "deleteChat") {
-    const chat = String(req.chat ?? "");
-    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    const myMid = String(me.mid ?? "");
-    if (!myMid) return { ok: false, error: "尚未登入" };
-    const existingRow = chats.find((r) => r.mid === chat);
-    const tailRows = await messageStore.tail(myMid, chat, 1);
-    if (!sessionIsCurrent(owner, generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
-    const candidates = [
-      chatSummaryStore.chatSummaryMessageIds.get(chat),
-      cursors.get(`box:${chat}`)?.messageId.toString(),
-      tailRows?.length ? String(tailRows[0].id ?? "") : undefined,
-    ].filter((v): v is string => Boolean(v && SAFE_ID_RE.test(v)));
-    let lastId: string | undefined;
-    for (const cand of candidates) {
-      if (!lastId || idCompare(cand, lastId) > 0) lastId = cand;
-    }
-    const deletedAt = Math.max(Date.now(), Number(existingRow?.lastTime ?? 0));
-    localDeletes.deleteChat(myMid, chat, { deletedAt, lastId });
-    await localDeletes.save();
-    const deletedIds = await messageStore.deleteChat(myMid, chat);
-    if (!sessionIsCurrent(owner, generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
-    await pooledMap(deletedIds, 8, (id) => removeCachedMessageMedia(id));
-    await Deno.remove(`${MEDIA_DIR}/albums/${chat}`, { recursive: true })
-      .catch(() => {});
-    const chatDrafts = draftStore.list(chat);
-    let draftDirty = draftStore.clearDraft(chat);
-    for (const s of chatDrafts.suggestions) {
-      if (draftStore.dismiss(chat, s.id)) draftDirty = true;
-    }
-    if (draftDirty) await draftStore.save();
-    if (setHidden(chat, false)) await saveHidden();
-    if (pinnedChats.set(chat, false)) await pinnedChats.save();
-    if (mutedChats.set(chat, false)) await mutedChats.save();
-    if (categoryStore.forget(chat)) await categoryStore.save();
-    for (const [k, v] of cursors) {
-      if (k === `box:${chat}` || v.chat === chat) cursors.delete(k);
-    }
-    readRanges.delete(chat);
-    chatSummaryStore.summaryCache.delete(chat);
-    chatSummaryStore.chatSummaryMessageIds.delete(chat);
-    dirtyMids.delete(chat);
-    publishedHistory.delete(chat);
-    for (const id of deletedIds) {
-      rawsById.delete(id);
-      replySources.delete(id);
-      reactionsByMessage.delete(id);
-    }
-    setChats(chats.filter((r) => r.mid !== chat));
-    bumpChatsRevision();
-    await writeState();
-    pushEvent({ kind: "deleteChat", chat });
-    return { ok: true };
-  }
-
-  if (cmd === "deleteMessage") {
-    const chat = String(req.chat ?? "");
-    const messageId = String(req.messageId ?? "").trim();
-    if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
-    if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
-    if (!SAFE_ID_RE.test(messageId)) {
-      return { ok: false, error: "訊息 id 不對" };
-    }
-    const myMid = String(me.mid ?? "");
-    if (!myMid) return { ok: false, error: "尚未登入" };
-    const currentSummaryId = chatSummaryStore.chatSummaryMessageIds.get(chat);
-    localDeletes.deleteMessage(myMid, chat, messageId);
-    await localDeletes.save();
-    messageStore.deleteMessage(myMid, chat, messageId);
-    await removeCachedMessageMedia(messageId);
-    const prevCursor = cursors.get(messageId);
-    if (prevCursor && prevCursor.chat === chat) {
-      cursors.set(messageId, { ...prevCursor, deleted: true });
-    }
-    rawsById.delete(messageId);
-    replySources.delete(messageId);
-    reactionsByMessage.delete(messageId);
-    publishedHistory.delete(chat);
-    chatSummaryStore.summaryCache.delete(chat);
-    if (
-      chats.some((r) => r.mid === chat) &&
-      (!currentSummaryId || currentSummaryId === messageId)
-    ) {
-      const prevRows = await messageStore.tail(myMid, chat, 1);
-      if (!sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
-      }
-      const prev = prevRows && prevRows.length ? prevRows[0] : null;
-      const prevId = prev ? String(prev.id ?? "") : "";
-      if (prevId) {
-        chatSummaryStore.chatSummaryMessageIds.set(chat, prevId);
-      } else {
-        chatSummaryStore.chatSummaryMessageIds.delete(chat);
-      }
-      let lastText = "";
-      let lastFrom = "";
-      let lastTime: number | null = null;
-      if (prev) {
-        try {
-          const tm = await wrap(prev as unknown as TalkMsg["raw"], owner);
-          if (!sessionIsCurrent(owner, generation)) {
-            return { ok: false, error: "尚未登入" };
-          }
-          const pm = await toPluginMessage(
-            tm,
-            chat,
-            false,
-            owner,
-            generation,
-            true,
-          );
-          if (!sessionIsCurrent(owner, generation)) {
-            return { ok: false, error: "尚未登入" };
-          }
-          lastText = pushedPreviewText(
-            pm,
-            prev as unknown as TalkMsg["raw"],
-            isMe(pm.from),
-          );
-          lastTime = pm.time;
-          lastFrom = isMe(pm.from) ? "我" : pm.fromName;
-        } catch {
-          lastText = "";
-          lastFrom = "";
-        }
-      }
-      const liveAt = chats.findIndex((r) => r.mid === chat);
-      if (liveAt >= 0) {
-        const rows = chats.slice();
-        rows[liveAt] = {
-          ...rows[liveAt],
-          lastText,
-          lastTime: lastTime ?? rows[liveAt].lastTime,
-          lastFrom,
-        };
-        const updated = rows[liveAt];
-        setChats(rows.sort((a, b) => b.lastTime - a.lastTime));
-        bumpChatsRevision(updated);
-        await writeState();
-      }
-    }
-    pushEvent({ kind: "deleteMessage", chat, messageId });
-    return { ok: true };
-  }
+  const deleteReply = handleDeleteCommand(req, {
+    owner,
+    generation,
+    mediaDir: MEDIA_DIR,
+    myMid: () => String(me.mid ?? ""),
+    isChatMid,
+    sessionIsCurrent,
+    chats: () => chats,
+    setChats,
+    bumpChatsRevision,
+    writeState,
+    pushEvent,
+    localDeletes,
+    messageStore,
+    draftStore,
+    setHidden,
+    saveHidden,
+    pinnedChats,
+    mutedChats,
+    categoryStore,
+    cursors,
+    readRanges,
+    chatSummaryStore,
+    dirtyMids,
+    publishedHistory,
+    rawsById,
+    replySources,
+    reactionsByMessage,
+    isMe,
+    wrap,
+    toPluginMessage,
+    pushedPreviewText,
+  });
+  if (deleteReply) return await deleteReply;
 
   return { ok: false, error: `unknown cmd: ${cmd}` };
 }

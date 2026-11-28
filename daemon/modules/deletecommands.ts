@@ -1,0 +1,273 @@
+/**
+ * Local-only deletion command handlers (`deleteChat`, `deleteMessage`).
+ *
+ * Deletion never contacts LINE servers or invokes `unsend`; it persists
+ * `deleted.json` tombstones, strips JSONL/SQLite/media artifacts, updates
+ * live chat state, and emits durable `deleteChat` / `deleteMessage` events.
+ */
+import type { Client } from "@evex/linejs";
+import { pooledMap } from "../pool.ts";
+import { idCompare, SEGMENT_RE } from "./jsonl.ts";
+import type {
+  Json,
+  MessageCursor,
+  PluginChat,
+  PluginEvent,
+  PluginMessage,
+  TalkMsg,
+} from "./types.ts";
+
+export interface DeleteCommandDeps {
+  owner: Client;
+  generation: number;
+  mediaDir: string;
+  myMid(): string;
+  isChatMid(mid: string): boolean;
+  sessionIsCurrent(owner: Client, generation: number): boolean;
+  chats(): PluginChat[];
+  setChats(next: PluginChat[]): void;
+  bumpChatsRevision(changed?: PluginChat): void;
+  writeState(): Promise<void>;
+  pushEvent(ev: Omit<PluginEvent, "seq" | "at">): PluginEvent;
+  localDeletes: {
+    deleteChat(
+      myMid: string,
+      chat: string,
+      cutoff: { deletedAt: number; lastId?: string },
+    ): void;
+    deleteMessage(myMid: string, chat: string, messageId: string): boolean;
+    save(): Promise<void>;
+  };
+  messageStore: {
+    tail(myMid: string, chat: string, count: number): Promise<Json[] | null>;
+    deleteChat(myMid: string, chat: string): Promise<string[]>;
+    deleteMessage(myMid: string, chat: string, id: string): void;
+  };
+  draftStore: {
+    list(chat: string): { suggestions: Array<{ id: string }> };
+    clearDraft(chat: string): boolean;
+    dismiss(chat: string, id: string): unknown;
+    save(): Promise<void>;
+  };
+  setHidden(mid: string, on: boolean): boolean;
+  saveHidden(): Promise<void>;
+  pinnedChats: {
+    set(mid: string, on: boolean): boolean;
+    save(): Promise<void>;
+  };
+  mutedChats: { set(mid: string, on: boolean): boolean; save(): Promise<void> };
+  categoryStore: { forget(chat: string): boolean; save(): Promise<void> };
+  cursors: Map<string, MessageCursor>;
+  readRanges: Map<string, unknown>;
+  chatSummaryStore: {
+    summaryCache: Map<string, unknown>;
+    chatSummaryMessageIds: Map<string, string>;
+  };
+  dirtyMids: { delete(chat: string): void };
+  publishedHistory: Map<string, unknown>;
+  rawsById: Map<string, unknown>;
+  replySources: Map<string, unknown>;
+  reactionsByMessage: Map<string, unknown>;
+  isMe(mid: string): boolean;
+  wrap(raw: TalkMsg["raw"], owner: Client): Promise<TalkMsg>;
+  toPluginMessage(
+    tm: TalkMsg,
+    chat: string,
+    hasUnread: boolean,
+    owner: Client,
+    generation: number,
+    localOnly?: boolean,
+  ): Promise<PluginMessage>;
+  pushedPreviewText(
+    pm: PluginMessage,
+    raw: TalkMsg["raw"],
+    mine: boolean,
+  ): string;
+}
+
+const DELETE_COMMANDS = new Set(["deleteChat", "deleteMessage"]);
+
+export async function removeCachedMessageMedia(
+  mediaDir: string,
+  messageId: string,
+): Promise<void> {
+  if (!SEGMENT_RE.test(messageId)) return;
+  const targets = [
+    `${mediaDir}/${messageId}`,
+    `${mediaDir}/${messageId}.thumb.jpg`,
+    `${mediaDir}/${messageId}.web.jpg`,
+    `${mediaDir}/${messageId}-preview`,
+    `${mediaDir}/${messageId}-preview.thumb.jpg`,
+    `${mediaDir}/${messageId}-preview.web.jpg`,
+  ];
+  await Promise.all(targets.map((p) => Deno.remove(p).catch(() => {})));
+}
+
+/** Returns null for commands outside the local-delete family. */
+export function handleDeleteCommand(
+  req: Json,
+  deps: DeleteCommandDeps,
+): Promise<Json> | null {
+  const cmd = String(req.cmd ?? "");
+  if (!DELETE_COMMANDS.has(cmd)) return null;
+  return runDeleteCommand(cmd, req, deps);
+}
+
+async function runDeleteCommand(
+  cmd: string,
+  req: Json,
+  deps: DeleteCommandDeps,
+): Promise<Json> {
+  const chat = String(req.chat ?? "");
+  if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
+  if (!deps.isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+  const myMid = deps.myMid();
+  if (!myMid) return { ok: false, error: "尚未登入" };
+
+  if (cmd === "deleteChat") {
+    const existingRow = deps.chats().find((r) => r.mid === chat);
+    const tailRows = await deps.messageStore.tail(myMid, chat, 1);
+    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
+      return { ok: false, error: "尚未登入" };
+    }
+    const candidates = [
+      deps.chatSummaryStore.chatSummaryMessageIds.get(chat),
+      deps.cursors.get(`box:${chat}`)?.messageId.toString(),
+      tailRows?.length ? String(tailRows[0].id ?? "") : undefined,
+    ].filter((v): v is string => Boolean(v && SEGMENT_RE.test(v)));
+    let lastId: string | undefined;
+    for (const cand of candidates) {
+      if (!lastId || idCompare(cand, lastId) > 0) lastId = cand;
+    }
+    const deletedAt = Math.max(Date.now(), Number(existingRow?.lastTime ?? 0));
+    deps.localDeletes.deleteChat(myMid, chat, { deletedAt, lastId });
+    await deps.localDeletes.save();
+    const deletedIds = await deps.messageStore.deleteChat(myMid, chat);
+    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
+      return { ok: false, error: "尚未登入" };
+    }
+    await pooledMap(
+      deletedIds,
+      8,
+      (id) => removeCachedMessageMedia(deps.mediaDir, id),
+    );
+    await Deno.remove(`${deps.mediaDir}/albums/${chat}`, { recursive: true })
+      .catch(() => {});
+    const chatDrafts = deps.draftStore.list(chat);
+    let draftDirty = deps.draftStore.clearDraft(chat);
+    for (const s of chatDrafts.suggestions) {
+      if (deps.draftStore.dismiss(chat, s.id)) draftDirty = true;
+    }
+    if (draftDirty) await deps.draftStore.save();
+    if (deps.setHidden(chat, false)) await deps.saveHidden();
+    if (deps.pinnedChats.set(chat, false)) await deps.pinnedChats.save();
+    if (deps.mutedChats.set(chat, false)) await deps.mutedChats.save();
+    if (deps.categoryStore.forget(chat)) await deps.categoryStore.save();
+    for (const [k, v] of deps.cursors) {
+      if (k === `box:${chat}` || v.chat === chat) deps.cursors.delete(k);
+    }
+    deps.readRanges.delete(chat);
+    deps.chatSummaryStore.summaryCache.delete(chat);
+    deps.chatSummaryStore.chatSummaryMessageIds.delete(chat);
+    deps.dirtyMids.delete(chat);
+    deps.publishedHistory.delete(chat);
+    for (const id of deletedIds) {
+      deps.rawsById.delete(id);
+      deps.replySources.delete(id);
+      deps.reactionsByMessage.delete(id);
+    }
+    deps.setChats(deps.chats().filter((r) => r.mid !== chat));
+    deps.bumpChatsRevision();
+    await deps.writeState();
+    deps.pushEvent({ kind: "deleteChat", chat });
+    return { ok: true };
+  }
+
+  const messageId = String(req.messageId ?? "").trim();
+  if (!SEGMENT_RE.test(messageId)) {
+    return { ok: false, error: "訊息 id 不對" };
+  }
+  const currentSummaryId = deps.chatSummaryStore.chatSummaryMessageIds.get(
+    chat,
+  );
+  deps.localDeletes.deleteMessage(myMid, chat, messageId);
+  await deps.localDeletes.save();
+  deps.messageStore.deleteMessage(myMid, chat, messageId);
+  await removeCachedMessageMedia(deps.mediaDir, messageId);
+  const prevCursor = deps.cursors.get(messageId);
+  if (prevCursor && prevCursor.chat === chat) {
+    deps.cursors.set(messageId, { ...prevCursor, deleted: true });
+  }
+  deps.rawsById.delete(messageId);
+  deps.replySources.delete(messageId);
+  deps.reactionsByMessage.delete(messageId);
+  deps.publishedHistory.delete(chat);
+  deps.chatSummaryStore.summaryCache.delete(chat);
+  if (
+    deps.chats().some((r) => r.mid === chat) &&
+    (!currentSummaryId || currentSummaryId === messageId)
+  ) {
+    const prevRows = await deps.messageStore.tail(myMid, chat, 1);
+    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
+      return { ok: false, error: "尚未登入" };
+    }
+    const prev = prevRows && prevRows.length ? prevRows[0] : null;
+    const prevId = prev ? String(prev.id ?? "") : "";
+    if (prevId) {
+      deps.chatSummaryStore.chatSummaryMessageIds.set(chat, prevId);
+    } else {
+      deps.chatSummaryStore.chatSummaryMessageIds.delete(chat);
+    }
+    let lastText = "";
+    let lastFrom = "";
+    let lastTime: number | null = null;
+    if (prev) {
+      try {
+        const tm = await deps.wrap(
+          prev as unknown as TalkMsg["raw"],
+          deps.owner,
+        );
+        if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
+          return { ok: false, error: "尚未登入" };
+        }
+        const pm = await deps.toPluginMessage(
+          tm,
+          chat,
+          false,
+          deps.owner,
+          deps.generation,
+          true,
+        );
+        if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
+          return { ok: false, error: "尚未登入" };
+        }
+        lastText = deps.pushedPreviewText(
+          pm,
+          prev as unknown as TalkMsg["raw"],
+          deps.isMe(pm.from),
+        );
+        lastTime = pm.time;
+        lastFrom = deps.isMe(pm.from) ? "我" : pm.fromName;
+      } catch {
+        lastText = "";
+        lastFrom = "";
+      }
+    }
+    const liveAt = deps.chats().findIndex((r) => r.mid === chat);
+    if (liveAt >= 0) {
+      const rows = deps.chats().slice();
+      rows[liveAt] = {
+        ...rows[liveAt],
+        lastText,
+        lastTime: lastTime ?? rows[liveAt].lastTime,
+        lastFrom,
+      };
+      const updated = rows[liveAt];
+      deps.setChats(rows.sort((a, b) => b.lastTime - a.lastTime));
+      deps.bumpChatsRevision(updated);
+      await deps.writeState();
+    }
+  }
+  deps.pushEvent({ kind: "deleteMessage", chat, messageId });
+  return { ok: true };
+}
