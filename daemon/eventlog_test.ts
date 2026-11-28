@@ -377,7 +377,7 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     }
     assertEquals(JSON.parse(fakeWs.sent.at(-1)!).event.seq, 6);
 
-    // Allowed command dispatches over localBus; disallowed, removed & clipboard rejected.
+    // Allowed command dispatches over localBus; subscribe, disallowed & clipboard rejected.
     fakeWs.onmessage?.({
       data: JSON.stringify({ id: "r1", cmd: "draftsList" }),
     });
@@ -389,18 +389,10 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
       }),
     });
     fakeWs.onmessage?.({
-      data: JSON.stringify({
-        id: "r3",
-        cmd: "draftSuggest",
-        chat: "c1",
-        text: "x",
-      }),
+      data: JSON.stringify({ id: "r3", cmd: "subscribe", sinceSeq: 0 }),
     });
     fakeWs.onmessage?.({
-      data: JSON.stringify({ id: "r4", cmd: "recalled" }),
-    });
-    fakeWs.onmessage?.({
-      data: JSON.stringify({ id: "r5", cmd: "events", sinceSeq: 0 }),
+      data: JSON.stringify({ id: "r4", cmd: "profilesList" }),
     });
     await new Promise((r) => setTimeout(r, 0));
     assertEquals(dispatched.length, 1);
@@ -415,6 +407,22 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     assertEquals(dispatched[1].cmd, "draftsList");
     assertEquals(capturedValidity.length, 2);
     assertEquals(validityAtDispatch, [true, false]);
+    for (
+      const [idx, payload] of [
+        { id: "r7", cmd: "draftSuggest", chat: "c1", text: "x" },
+        { id: "r8", cmd: "recalled" },
+        { id: "r9", cmd: "events", sinceSeq: 0 },
+        { id: "r10", cmd: "categories" },
+      ].entries()
+    ) {
+      fakeWs.onmessage?.({ data: JSON.stringify(payload) });
+      await new Promise((r) => setTimeout(r, 0));
+      assertEquals(dispatched.length, 3 + idx);
+    }
+    assertEquals(
+      dispatched.slice(2).map((d) => d.cmd),
+      ["draftSuggest", "recalled", "events", "categories"],
+    );
     for (let i = 0; i < 16; i++) {
       fakeWs.onmessage?.({
         data: JSON.stringify({ id: `a${i}`, cmd: "albumPhoto" }),
@@ -434,7 +442,7 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     );
     for (const release of mediaReleases) release();
     await new Promise((r) => setTimeout(r, 0));
-    for (const id of ["r2", "r3", "r4", "r5"]) {
+    for (const id of ["r2", "r3", "r4"]) {
       assertEquals(
         fakeWs.sent.some((s) =>
           s.includes(`"id":"${id}"`) && s.includes('"ok":false')
