@@ -19,28 +19,49 @@ import { writeAtomic } from "./atomicfile.ts";
 import { createClipboardStages } from "./clipboard.ts";
 import { ImageCache } from "./imagecache.ts";
 import { errorLine } from "./modules/text.ts";
+import { pooledMap } from "./pool.ts";
 import {
   DEFAULT_PROFILE,
+  isValidProfileName,
   parseProfileName,
   profileStateDir,
 } from "./profiles.ts";
+import {
+  asObject,
+  isChatMid,
+  type Json,
+  makeStateDecoder,
+  parseRemoteTarget,
+  readRemoteConfig,
+  REMOTE_CONFIG_FILE,
+  type RemoteConfig,
+  resolveRemoteStartup,
+} from "./proxy-config.ts";
+import {
+  MAX_BG_DOWNLOADS,
+  RemoteAuth,
+  RemoteMediaCache,
+} from "./proxy-media.ts";
 
-type Json = Record<string, unknown>;
+export {
+  makeStateDecoder,
+  parseRemoteTarget,
+  readRemoteConfig,
+  REMOTE_CONFIG_FILE,
+  type RemoteConfig,
+  resolveRemoteStartup,
+};
 
 const STATE_DELTA_PROTOCOL = "enil-state-delta-v1";
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_PENDING_UPSTREAM = 256;
 const MAX_EVENTS_RING = 200;
-const MAX_BG_DOWNLOADS = 6;
 const STATE_REWRITE_DEBOUNCE_MS = 200;
 const EVENTS_WRITE_DEBOUNCE_MS = 150;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 15_000;
-const REMOTE_MEDIA_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
-const REMOTE_MEDIA_MAX_BYTES = 200 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 3600 * 1000;
 const MEDIA_FETCH_TIMEOUT_MS = 20_000;
-const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
 export interface RemoteProxyOptions {
   /** Base URL of the remote Host Daemon web gateway, e.g. http://100.x.y.z:3440. */
@@ -66,530 +87,8 @@ export interface RemoteProxyHandle {
   waitConnected(timeoutMs?: number): Promise<boolean>;
 }
 
-function asObject(value: unknown): Json | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Json
-    : null;
-}
-
-function isChatMid(id: string): boolean {
-  return /^[ucr][0-9a-f]{32}$/.test(id);
-}
-
-export const REMOTE_CONFIG_FILE = "remote.json";
-
-export interface RemoteConfig {
-  url: string;
-  key: string;
-  profile: string;
-}
-
-/**
- * Read optional `<stateDir>/remote.json` written by the QML panel UI.
- * Returns null when absent, empty, or invalid so local daemon startup never
- * crash-loops on a malformed edit.
- */
-export async function readRemoteConfig(
-  stateDir: string,
-  log: (line: string) => void = (line) => console.error(line),
-): Promise<RemoteConfig | null> {
-  const path = `${stateDir}/${REMOTE_CONFIG_FILE}`;
-  let text: string;
-  try {
-    text = await Deno.readTextFile(path);
-  } catch (e) {
-    if (e instanceof Deno.errors.NotFound) return null;
-    log(`[proxy] failed to read ${REMOTE_CONFIG_FILE}: ${errorLine(e)}`);
-    return null;
-  }
-  let parsed: Json | null = null;
-  try {
-    parsed = asObject(JSON.parse(text));
-  } catch (e) {
-    log(`[proxy] ignoring invalid ${REMOTE_CONFIG_FILE}: ${errorLine(e)}`);
-    return null;
-  }
-  const url = typeof parsed?.url === "string" ? parsed.url.trim() : "";
-  if (!url) return null;
-  const key = typeof parsed?.key === "string" ? parsed.key.trim() : "";
-  const rawProfile = typeof parsed?.profile === "string"
-    ? parsed.profile.trim().toLowerCase()
-    : "";
-  try {
-    const target = parseRemoteTarget(url, rawProfile || DEFAULT_PROFILE);
-    return { url, key, profile: target.profile };
-  } catch (e) {
-    log(`[proxy] ignoring unusable remote.json url: ${errorLine(e)}`);
-    return null;
-  }
-}
-
-export async function resolveRemoteStartup(opts: {
-  envUrl: string;
-  envKey: string;
-  profile: string;
-  stateDir: string;
-  log?: (line: string) => void;
-}): Promise<RemoteConfig | null> {
-  const envUrl = opts.envUrl.trim();
-  const envKey = opts.envKey.trim();
-  if (envUrl) {
-    const target = parseRemoteTarget(envUrl, opts.profile);
-    return { url: envUrl, key: envKey, profile: target.profile };
-  }
-  if (opts.profile !== DEFAULT_PROFILE) return null;
-  const fileRemote = await readRemoteConfig(opts.stateDir, opts.log);
-  if (!fileRemote) return null;
-  return {
-    url: fileRemote.url,
-    key: envKey || fileRemote.key,
-    profile: fileRemote.profile || opts.profile,
-  };
-}
-
-/** Validate and normalize the remote gateway base URL. */
-export function parseRemoteTarget(
-  remoteUrl: string,
-  profile = DEFAULT_PROFILE,
-): {
-  origin: string;
-  profile: string;
-  wsUrl: string;
-  fileUrl: string;
-  uploadUrl: string;
-  signinUrl: string;
-  profilesUrl: string;
-} {
-  let parsed: URL;
-  try {
-    parsed = new URL(remoteUrl.trim());
-  } catch {
-    throw new Error(`Invalid ENIL_REMOTE_URL: ${remoteUrl}`);
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("ENIL_REMOTE_URL must use http:// or https://");
-  }
-  if (!parsed.host) {
-    throw new Error("ENIL_REMOTE_URL must include a host");
-  }
-  const explicit = parseProfileName(profile);
-  const rawQueryProfile = parsed.searchParams.get("profile");
-  let queryProfile: string | null = null;
-  if (rawQueryProfile !== null && rawQueryProfile.trim() !== "") {
-    const cleaned = rawQueryProfile.trim().toLowerCase();
-    if (!PROFILE_NAME_RE.test(cleaned)) {
-      throw new Error(`Invalid profile in ENIL_REMOTE_URL: ${rawQueryProfile}`);
-    }
-    queryProfile = cleaned;
-  }
-  const cleanProfile = explicit !== DEFAULT_PROFILE
-    ? explicit
-    : (queryProfile ?? DEFAULT_PROFILE);
-  const prefix = cleanProfile === DEFAULT_PROFILE ? "" : `/p/${cleanProfile}`;
-  const wsProto = parsed.protocol === "https:" ? "wss:" : "ws:";
-  return {
-    origin: parsed.origin,
-    profile: cleanProfile,
-    wsUrl: `${wsProto}//${parsed.host}${prefix}/api/ws`,
-    fileUrl: `${parsed.origin}${prefix}/api/file`,
-    uploadUrl: `${parsed.origin}${prefix}/api/upload`,
-    signinUrl: `${parsed.origin}/api/signin`,
-    profilesUrl: `${parsed.origin}/api/profiles`,
-  };
-}
-
-/**
- * Rebuild full state snapshots from `enil-state-delta-v1` bridge frames.
- * Mirrors daemon/web/public/js/state-wire.js with strict TypeScript types.
- */
-export function makeStateDecoder(): (
-  frame: Json,
-) => { frame?: Json; resync?: boolean } {
-  let generation = "";
-  let version = 0;
-  let state: Json | null = null;
-
-  const rowsById = (rows: unknown): Set<string> | null => {
-    if (!Array.isArray(rows)) return null;
-    const ids = new Set<string>();
-    for (const item of rows) {
-      const row = asObject(item);
-      if (!row || typeof row.mid !== "string" || !row.mid) return null;
-      if (ids.has(row.mid)) return null;
-      ids.add(row.mid);
-    }
-    return ids;
-  };
-
-  return (frame: Json) => {
-    if (frame.web === "state") {
-      if (frame.generation === undefined && frame.version === undefined) {
-        generation = "";
-        version = 0;
-        state = null;
-        return { frame };
-      }
-      if (
-        typeof frame.generation !== "string" || !frame.generation ||
-        typeof frame.version !== "number" ||
-        !Number.isSafeInteger(frame.version) || frame.version < 1
-      ) return { resync: true };
-      if (generation && generation !== frame.generation) {
-        return { resync: true };
-      }
-      if (generation && frame.version <= version) return {};
-      generation = frame.generation;
-      version = frame.version;
-      state = asObject(frame.state);
-      return { frame };
-    }
-    if (frame.web !== "state-delta") return { frame };
-    if (
-      !generation || frame.generation !== generation ||
-      typeof frame.version !== "number" ||
-      !Number.isSafeInteger(frame.version) || frame.version < 1
-    ) return { resync: true };
-    if (frame.version <= version) return {};
-    if (frame.base !== version || frame.version !== version + 1) {
-      return { resync: true };
-    }
-    const before = asObject(state);
-    const metadata = asObject(frame.state);
-    const ids = rowsById(before?.chats);
-    if (
-      !before || !metadata || !ids || Object.hasOwn(metadata, "chats") ||
-      !Array.isArray(frame.remove) || !Array.isArray(frame.put) ||
-      !before.bootId || before.bootId !== metadata.bootId ||
-      !asObject(before.me)?.mid ||
-      asObject(before.me)?.mid !== asObject(metadata.me)?.mid
-    ) return { resync: true };
-
-    const removed = new Set<string>();
-    const changed = new Set<string>();
-    for (const id of frame.remove) {
-      if (typeof id !== "string" || !ids.has(id) || removed.has(id)) {
-        return { resync: true };
-      }
-      removed.add(id);
-    }
-    let previousIndex = -1;
-    const puts: Array<{ index: number; chat: Json }> = [];
-    for (const rawEntry of frame.put) {
-      const entry = asObject(rawEntry);
-      const row = asObject(entry?.chat);
-      const id = row?.mid;
-      const index = entry?.index;
-      if (
-        typeof index !== "number" || !Number.isSafeInteger(index) ||
-        index <= previousIndex || typeof id !== "string" || !id ||
-        removed.has(id) || changed.has(id) || !row
-      ) return { resync: true };
-      previousIndex = index;
-      changed.add(id);
-      puts.push({ index, chat: row });
-    }
-    const beforeChats = before.chats as Json[];
-    const chats = beforeChats.filter((row) => {
-      const mid = String(row.mid);
-      return !removed.has(mid) && !changed.has(mid);
-    });
-    for (const { index, chat } of puts) {
-      if (index > chats.length) return { resync: true };
-      chats.splice(index, 0, chat);
-    }
-    state = { ...metadata, chats };
-    version = frame.version;
-    return { frame: { web: "state", state } };
-  };
-}
-
-let writeSeq = 0;
-
 async function writeJsonAtomic(path: string, data: unknown): Promise<void> {
   await writeAtomic(path, JSON.stringify(data), 0o600);
-}
-
-function safeExtension(remotePath: string): string {
-  const base = remotePath.split(/[\\/]/).pop() ?? "";
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0) return "";
-  const ext = base.slice(dot);
-  return /^\.[A-Za-z0-9]{1,8}$/.test(ext) ? ext.toLowerCase() : "";
-}
-
-async function sha256Hex(input: string, bytes = 12): Promise<string> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input)),
-  );
-  return Array.from(
-    digest.slice(0, bytes),
-    (b) => b.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-function parseSessionCookie(setCookie: string | null): string | null {
-  if (!setCookie) return null;
-  const first = setCookie.split(";")[0]?.trim() ?? "";
-  return first.startsWith("enil_web=") && first.length > "enil_web=".length
-    ? first
-    : null;
-}
-
-class RemoteAuth {
-  #cookie: string | null = null;
-  #signingIn: Promise<string | null> | null = null;
-  constructor(
-    private readonly signinUrl: string,
-    private readonly key: string,
-  ) {}
-
-  get hasKey(): boolean {
-    return this.key.length > 0;
-  }
-
-  invalidate(): void {
-    this.#cookie = null;
-  }
-
-  async cookieHeader(): Promise<string | null> {
-    if (!this.hasKey) return null;
-    if (this.#cookie) return this.#cookie;
-    if (!this.#signingIn) {
-      this.#signingIn = this.#signin().finally(() => {
-        this.#signingIn = null;
-      });
-    }
-    return await this.#signingIn;
-  }
-
-  async #signin(): Promise<string | null> {
-    const res = await fetch(this.signinUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ key: this.key }),
-    });
-    await res.body?.cancel();
-    if (!res.ok) return null;
-    const cookie = parseSessionCookie(res.headers.get("set-cookie"));
-    this.#cookie = cookie;
-    return cookie;
-  }
-
-  async fetchAuthed(
-    url: string,
-    initFactory: () => RequestInit,
-  ): Promise<Response> {
-    const run = async (): Promise<Response> => {
-      const init = initFactory();
-      const headers = new Headers(init.headers);
-      const cookie = await this.cookieHeader();
-      if (cookie) headers.set("cookie", cookie);
-      return await fetch(url, { ...init, headers });
-    };
-    let res = await run();
-    if (res.status === 401 && this.hasKey) {
-      await res.body?.cancel();
-      this.invalidate();
-      res = await run();
-    }
-    return res;
-  }
-}
-
-class RemoteMediaCache {
-  #known = new Map<string, string>();
-  #inFlight = new Map<string, Promise<string | null>>();
-  #bgQueue: Array<{ remotePath: string; cacheKey: string }> = [];
-  #bgQueued = new Set<string>();
-  #bgActive = 0;
-  #controllers = new Set<AbortController>();
-  #closed = false;
-
-  constructor(
-    private readonly dir: string,
-    private readonly fileUrl: string,
-    private readonly auth: RemoteAuth,
-    private readonly onBackgroundHit: () => void,
-    private readonly log: (line: string) => void,
-    private readonly fetchTimeoutMs: number = MEDIA_FETCH_TIMEOUT_MS,
-  ) {}
-
-  close(): void {
-    this.#closed = true;
-    this.#bgQueue = [];
-    this.#bgQueued.clear();
-    for (const ctrl of [...this.#controllers]) ctrl.abort();
-    this.#controllers.clear();
-  }
-
-  /** Synchronously return local path if already verified, else queue background fetch. */
-  cachedOrQueue(remotePath: unknown): string {
-    if (typeof remotePath !== "string" || !remotePath.startsWith("/")) {
-      return "";
-    }
-    const existing = this.#known.get(remotePath);
-    if (existing) return existing;
-    if (!this.#closed && !this.#bgQueued.has(remotePath)) {
-      this.#bgQueued.add(remotePath);
-      this.#bgQueue.push({ remotePath, cacheKey: remotePath });
-      this.#drainBg();
-    }
-    return "";
-  }
-
-  /** Download remote file on demand and wait until it is atomically on disk. */
-  async fetchLocal(
-    remotePath: unknown,
-    cacheKey?: string,
-  ): Promise<string | null> {
-    if (typeof remotePath !== "string" || !remotePath.startsWith("/")) {
-      return null;
-    }
-    const key = cacheKey ?? remotePath;
-    const hit = this.#known.get(key);
-    if (hit) {
-      const stat = await Deno.stat(hit).catch(() => null);
-      if (stat && stat.isFile && stat.size > 0) return hit;
-      this.#known.delete(key);
-    }
-    let job = this.#inFlight.get(key);
-    if (!job) {
-      job = this.#download(remotePath, key).finally(() => {
-        this.#inFlight.delete(key);
-      });
-      this.#inFlight.set(key, job);
-    }
-    return await job;
-  }
-
-  #drainBg(): void {
-    while (!this.#closed && this.#bgActive < MAX_BG_DOWNLOADS) {
-      const item = this.#bgQueue.shift();
-      if (!item) return;
-      this.#bgActive++;
-      void this.fetchLocal(item.remotePath, item.cacheKey)
-        .then((local) => {
-          if (local && !this.#closed) this.onBackgroundHit();
-        })
-        .catch(() => {})
-        .finally(() => {
-          this.#bgActive--;
-          this.#bgQueued.delete(item.cacheKey);
-          this.#drainBg();
-        });
-    }
-  }
-
-  async #download(
-    remotePath: string,
-    cacheKey: string,
-  ): Promise<string | null> {
-    if (this.#closed) return null;
-    const hex = await sha256Hex(cacheKey, 12);
-    const localPath = `${this.dir}/${hex}${safeExtension(remotePath)}`;
-    const existing = await Deno.stat(localPath).catch(() => null);
-    if (existing && existing.isFile && existing.size > 0) {
-      this.#known.set(cacheKey, localPath);
-      return localPath;
-    }
-    const url = `${this.fileUrl}?path=${encodeURIComponent(remotePath)}`;
-    const controller = new AbortController();
-    this.#controllers.add(controller);
-    const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs);
-    let res: Response;
-    try {
-      res = await this.auth.fetchAuthed(url, () => ({
-        method: "GET",
-        signal: controller.signal,
-      }));
-    } catch (e) {
-      clearTimeout(timer);
-      this.#controllers.delete(controller);
-      if (!this.#closed) {
-        this.log(`[proxy] media fetch failed: ${errorLine(e)}`);
-      }
-      return null;
-    }
-    if (!res.ok || !res.body) {
-      await res.body?.cancel();
-      clearTimeout(timer);
-      this.#controllers.delete(controller);
-      return null;
-    }
-    const tmp = `${localPath}.tmp.${Deno.pid}.${++writeSeq}`;
-    try {
-      const file = await Deno.open(tmp, {
-        write: true,
-        createNew: true,
-        mode: 0o600,
-      });
-      try {
-        await res.body.pipeTo(file.writable, { signal: controller.signal });
-      } catch (e) {
-        try {
-          file.close();
-        } catch { /* already closed by pipeTo */ }
-        throw e;
-      }
-      const stat = await Deno.stat(tmp).catch(() => null);
-      if (!stat || stat.size === 0) {
-        await Deno.remove(tmp).catch(() => {});
-        return null;
-      }
-      await Deno.rename(tmp, localPath);
-      this.#known.set(cacheKey, localPath);
-      return localPath;
-    } catch (e) {
-      await Deno.remove(tmp).catch(() => {});
-      if (!this.#closed) this.log(`[proxy] media save failed: ${errorLine(e)}`);
-      return null;
-    } finally {
-      clearTimeout(timer);
-      this.#controllers.delete(controller);
-    }
-  }
-
-  async sweep(): Promise<void> {
-    const entries: Array<{ path: string; size: number; mtime: number }> = [];
-    let total = 0;
-    const cutoff = Date.now() - REMOTE_MEDIA_MAX_AGE_MS;
-    try {
-      for await (const entry of Deno.readDir(this.dir)) {
-        if (!entry.isFile) continue;
-        const path = `${this.dir}/${entry.name}`;
-        const stat = await Deno.stat(path).catch(() => null);
-        if (!stat) continue;
-        const mtime = stat.mtime?.getTime() ?? 0;
-        if (entry.name.includes(".tmp.") && Date.now() - mtime > 300_000) {
-          await Deno.remove(path).catch(() => {});
-          continue;
-        }
-        if (mtime < cutoff) {
-          await Deno.remove(path).catch(() => {});
-          this.#forgetLocal(path);
-          continue;
-        }
-        total += stat.size;
-        entries.push({ path, size: stat.size, mtime });
-      }
-    } catch {
-      return;
-    }
-    if (total <= REMOTE_MEDIA_MAX_BYTES) return;
-    entries.sort((a, b) => a.mtime - b.mtime);
-    for (const item of entries) {
-      if (total <= REMOTE_MEDIA_MAX_BYTES) break;
-      await Deno.remove(item.path).catch(() => {});
-      this.#forgetLocal(item.path);
-      total -= item.size;
-    }
-  }
-
-  #forgetLocal(localPath: string): void {
-    for (const [key, value] of this.#known) {
-      if (value === localPath) this.#known.delete(key);
-    }
-  }
 }
 
 interface LocalClient {
@@ -755,19 +254,10 @@ export async function startRemoteProxy(
   };
 
   const rewriteMessageRows = async (rows: unknown[]): Promise<unknown[]> => {
-    const out = new Array<unknown>(rows.length);
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < rows.length) {
-        const i = cursor++;
-        const row = asObject(rows[i]);
-        out[i] = row ? await rewriteMessageRow(row) : rows[i];
-      }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(MAX_BG_DOWNLOADS, rows.length) }, worker),
-    );
-    return out;
+    return await pooledMap(rows, MAX_BG_DOWNLOADS, async (item) => {
+      const row = asObject(item);
+      return row ? await rewriteMessageRow(row) : item;
+    }) ?? rows;
   };
 
   const rewriteEvent = async (ev: Json): Promise<Json> => {
@@ -830,7 +320,7 @@ export async function startRemoteProxy(
     cmd: string,
     data: unknown,
   ): Promise<unknown> => {
-    if (cmd === "preview" || cmd === "download") {
+    if (cmd === "preview" || cmd === "download" || cmd === "albumPhoto") {
       const obj = asObject(data);
       if (obj && typeof obj.path === "string" && obj.path) {
         const local = await mediaCache.fetchLocal(obj.path);
@@ -1049,7 +539,7 @@ export async function startRemoteProxy(
           return;
         }
         const name = String(req.name ?? "").trim().toLowerCase();
-        if (!PROFILE_NAME_RE.test(name)) {
+        if (!isValidProfileName(name)) {
           reply({ ok: false, error: "profile 名稱格式錯誤" });
           return;
         }
@@ -1112,97 +602,51 @@ export async function startRemoteProxy(
     }
     if (cmd === "probeClipboardImage") {
       const to = String(req.chat ?? "");
-      if (!isChatMid(to)) {
-        reply({ ok: false, error: "不支援的聊天室" });
-        return;
-      }
-      const gen = proxySessionGen;
-      const result = await clipboard.clipboardStage(
-        mediaDir,
-        crypto.randomUUID(),
-        clipboard.wlPaste,
-      );
-      const stage = String(asObject(result.data)?.stage ?? "");
-      if (result.ok === true && stage) {
-        if (gen !== proxySessionGen) {
-          await clipboard.discardClipboardStage(mediaDir, stage);
-          reply({ ok: false, error: "尚未登入" });
-          return;
-        }
-        clipboard.clipboardStageSessions.set(stage, {
-          owner: proxyOwner,
-          generation: gen,
-          chat: to,
-        });
-        clipboard.expireClipboardStage(
-          mediaDir,
-          stage,
-          clipboard.CLIPBOARD_STAGE_TTL_MS,
-          setTimeout,
-          async (_dir, expiredStage) =>
-            await clipboard.discardBoundClipboardStage(expiredStage),
-        );
-      }
+      const result = await clipboard.probeForSession({
+        chat: to,
+        owner: proxyOwner,
+        generation: proxySessionGen,
+        isCurrent: (_owner, gen) => gen === proxySessionGen,
+        validateTarget: (chat) =>
+          isChatMid(chat) ? null : { ok: false, error: "不支援的聊天室" },
+      });
       reply(result);
       return;
     }
     if (cmd === "sendClipboardImage") {
       const to = String(req.chat ?? "");
       const stage = String(req.stage ?? "");
-      if (!stage) {
-        if (!isChatMid(to)) {
-          reply({ ok: false, error: "不支援的聊天室" });
-          return;
-        }
-      } else {
-        const claim = clipboard.claimClipboardStageBinding(
-          clipboard.clipboardStageSessions,
-          stage,
-          proxyOwner,
-          proxySessionGen,
-          to,
-        );
-        if (claim !== "claimed") {
-          if (claim === "mismatch") {
-            await clipboard.discardClipboardStage(mediaDir, stage);
+      const startGen = proxySessionGen;
+      const startMid = lastAccountMid;
+      if (!startMid) {
+        reply({ ok: false, error: "尚未登入" });
+        return;
+      }
+      const result = await clipboard.consumeForSend({
+        chat: to,
+        stage,
+        owner: proxyOwner,
+        generation: proxySessionGen,
+        validateTarget: (chat) =>
+          isChatMid(chat) ? null : { ok: false, error: "不支援的聊天室" },
+        send: async (stagedPath, filename) => {
+          const uploaded = await uploadLocalFile(stagedPath, filename);
+          if (!uploaded.ok) return { ok: false, error: uploaded.error };
+          if (proxySessionGen !== startGen || lastAccountMid !== startMid) {
+            return { ok: false, error: "帳號已變更，請重新傳送" };
           }
-          reply({ ok: false, error: "剪貼簿暫存已失效" });
-          return;
-        }
-      }
-      try {
-        const startGen = proxySessionGen;
-        const startMid = lastAccountMid;
-        if (!startMid) {
-          reply({ ok: false, error: "尚未登入" });
-          return;
-        }
-        const result = await clipboard.sendClipboardImageRequest(
-          mediaDir,
-          stage,
-          crypto.randomUUID(),
-          clipboard.wlPaste,
-          async (stagedPath, filename) => {
-            const uploaded = await uploadLocalFile(stagedPath, filename);
-            if (!uploaded.ok) return { ok: false, error: uploaded.error };
-            if (proxySessionGen !== startGen || lastAccountMid !== startMid) {
-              return { ok: false, error: "帳號已變更，請重新傳送" };
-            }
-            return await sendUpstreamAndWait("sendFile", {
-              cmd: "sendFile",
-              chat: to,
-              path: uploaded.remotePath,
-              ...(req.requestId !== undefined
-                ? { requestId: req.requestId }
-                : {}),
-              ...(req.replyTo !== undefined ? { replyTo: req.replyTo } : {}),
-            });
-          },
-        );
-        reply(result);
-      } finally {
-        if (stage) clipboard.clipboardStageSessions.delete(stage);
-      }
+          return await sendUpstreamAndWait("sendFile", {
+            cmd: "sendFile",
+            chat: to,
+            path: uploaded.remotePath,
+            ...(req.requestId !== undefined
+              ? { requestId: req.requestId }
+              : {}),
+            ...(req.replyTo !== undefined ? { replyTo: req.replyTo } : {}),
+          });
+        },
+      });
+      reply(result);
       return;
     }
     if (cmd === "sendFile") {

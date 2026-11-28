@@ -53,16 +53,11 @@ import {
 } from "./text.ts";
 import {
   BOOT_ID,
-  claimClipboardStageBinding,
-  CLIPBOARD_STAGE_TTL_MS,
-  clipboardStage,
-  clipboardStageSessions,
+  consumeClipboardForSend,
   DECRYPT_WIDTH,
-  discardBoundClipboardStage,
   discardClipboardStage,
   draftStore,
   eventLog,
-  expireClipboardStage,
   imageCache,
   localDeletes,
   MEDIA_DIR,
@@ -70,12 +65,11 @@ import {
   messageStore,
   panelMediaLane,
   panelMediaRetirementSignal,
+  probeClipboardForSession,
   READ_RECEIPT_MODE,
-  sendClipboardImageRequest,
   shouldSendReadReceipt,
   STATE_DIR,
   timings,
-  wlPaste,
 } from "./env.ts";
 import {
   cursors,
@@ -720,7 +714,6 @@ async function handle(
     owner,
     generation,
     requestId,
-    mediaDir: MEDIA_DIR,
     myMid: () => String(me.mid ?? ""),
     sessionIsCurrent,
     midKind,
@@ -742,15 +735,8 @@ async function handle(
     fileTargetRefusal,
     sendFilePath,
     clipboard: {
-      stageTtlMs: CLIPBOARD_STAGE_TTL_MS,
-      sessions: clipboardStageSessions,
-      wlPaste,
-      clipboardStage,
-      discardClipboardStage,
-      discardBoundClipboardStage,
-      expireClipboardStage,
-      claimClipboardStageBinding,
-      sendClipboardImageRequest,
+      probeForSession: probeClipboardForSession,
+      consumeForSend: consumeClipboardForSend,
     },
   });
   if (sendReply) return await sendReply;

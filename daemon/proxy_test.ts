@@ -1,12 +1,13 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
 import {
+  isChatMid,
   makeStateDecoder,
   parseRemoteTarget,
   readRemoteConfig,
   resolveRemoteStartup,
-  startRemoteProxy,
-} from "./proxy.ts";
+} from "./proxy-config.ts";
+import { startRemoteProxy } from "./proxy.ts";
 import { createWeb } from "./web/server.ts";
 
 const PNG_1X1 = new Uint8Array([
@@ -647,7 +648,7 @@ Deno.test("remote proxy blocks cross-account sendFile, isolates slow media, and 
             if (!line.trim()) continue;
             const req = JSON.parse(line) as Record<string, unknown>;
             let reply: Record<string, unknown>;
-            if (req.cmd === "preview") {
+            if (req.cmd === "preview" || req.cmd === "albumPhoto") {
               reply = { id: req.id, ok: true, data: { path: slowPreview } };
             } else if (req.cmd === "sendFile") {
               upstreamSendFiles++;
@@ -769,6 +770,23 @@ Deno.test("remote proxy blocks cross-account sendFile, isolates slow media, and 
     releaseSlowMedia();
     const previewReply = await slowPreviewReq;
     assertEquals(previewReply.ok, true);
+
+    const albumPhotoReply = await unixRpc(`${clientDir}/sock`, {
+      id: 19,
+      cmd: "albumPhoto",
+      chat: "m" + "a".repeat(32),
+      albumId: "1",
+      oid: "o1",
+    });
+    assertEquals(albumPhotoReply.ok, true);
+    const albumPath = String(
+      (albumPhotoReply.data as { path?: string } | undefined)?.path ?? "",
+    );
+    assert(albumPath.startsWith(`${clientDir}/media/remote/`));
+    assertEquals(albumPath === slowPreview, false);
+    assertEquals(isChatMid("m" + "a".repeat(32)), true);
+    assertEquals(isChatMid("u" + "0".repeat(32)), true);
+    assertEquals(isChatMid("../bad"), false);
 
     // 2. Profile management commands route to HTTP endpoints cleanly.
     const addRes = await unixRpc(`${clientDir}/sock`, {

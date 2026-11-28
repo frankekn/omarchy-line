@@ -483,6 +483,92 @@ export function createClipboardStages(options: ClipboardStageOptions) {
     };
   }
 
+  /**
+   * Stage the clipboard image, verify the session is still current, bind the
+   * stage to `(owner, generation, chat)`, and schedule TTL expiry.
+   */
+  async function probeForSession(opts: {
+    chat: string;
+    owner: Client;
+    generation: number;
+    isCurrent: (owner: Client, generation: number) => boolean;
+    validateTarget?: (chat: string) => Json | null;
+  }): Promise<Json> {
+    const invalid = opts.validateTarget?.(opts.chat);
+    if (invalid) return invalid;
+    const result = await clipboardStage(
+      MEDIA_DIR,
+      crypto.randomUUID(),
+      wlPaste,
+    );
+    const stage = result.data && typeof result.data === "object"
+      ? String((result.data as Json).stage ?? "")
+      : "";
+    if (result.ok === true && stage) {
+      if (!opts.isCurrent(opts.owner, opts.generation)) {
+        await discardClipboardStage(MEDIA_DIR, stage);
+        return { ok: false, error: "尚未登入" };
+      }
+      clipboardStageSessions.set(stage, {
+        owner: opts.owner,
+        generation: opts.generation,
+        chat: opts.chat,
+      });
+      expireClipboardStage(
+        MEDIA_DIR,
+        stage,
+        CLIPBOARD_STAGE_TTL_MS,
+        setTimeout,
+        async (_dir, expiredStage) =>
+          await discardBoundClipboardStage(expiredStage),
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Claim an existing stage (or stage+send one-shot when `stage` is empty) and
+   * guarantee session-binding cleanup on completion or failure.
+   */
+  async function consumeForSend(opts: {
+    chat: string;
+    stage: string;
+    owner: Client;
+    generation: number;
+    send: (path: string, filename: string) => Promise<Json>;
+    validateTarget?: (chat: string) => Json | null;
+  }): Promise<Json> {
+    if (!opts.stage) {
+      const invalid = opts.validateTarget?.(opts.chat);
+      if (invalid) return invalid;
+    } else {
+      const claim = claimClipboardStageBinding(
+        clipboardStageSessions,
+        opts.stage,
+        opts.owner,
+        opts.generation,
+        opts.chat,
+      );
+      if (claim !== "claimed") {
+        if (claim === "mismatch") {
+          await discardClipboardStage(MEDIA_DIR, opts.stage);
+        }
+        return { ok: false, error: "剪貼簿暫存已失效" };
+      }
+    }
+    try {
+      return await sendClipboardImageRequest(
+        MEDIA_DIR,
+        opts.stage,
+        crypto.randomUUID(),
+        wlPaste,
+        opts.send,
+      );
+    } finally {
+      if (opts.stage) clipboardStageSessions.delete(opts.stage);
+    }
+  }
+
   return {
     CLIPBOARD_MAX_BYTES,
     CLIPBOARD_STAGE_TTL_MS,
@@ -501,6 +587,8 @@ export function createClipboardStages(options: ClipboardStageOptions) {
     clipboardStageSessions,
     discardBoundClipboardStage,
     retireClipboardStages,
+    probeForSession,
+    consumeForSend,
     wlPaste,
   };
 }

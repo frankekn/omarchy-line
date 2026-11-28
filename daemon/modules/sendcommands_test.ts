@@ -23,7 +23,6 @@ function fakeDeps(
     } as unknown as Client,
     generation: 1,
     requestId: "req-1",
-    mediaDir: "/nonexistent-enil-send-test",
     myMid: () => "u" + "0".repeat(32),
     sessionIsCurrent: () => true,
     midKind: (mid) => mid.startsWith("u") ? "user" : "chat",
@@ -46,16 +45,8 @@ function fakeDeps(
     fileTargetRefusal: () => null,
     sendFilePath: () => Promise.resolve({ ok: true }),
     clipboard: {
-      stageTtlMs: 30_000,
-      sessions: new Map(),
-      wlPaste: () =>
-        Promise.resolve({ code: 0, stdout: new Uint8Array(), stderr: "" }),
-      clipboardStage: () => Promise.resolve({ ok: false, error: "empty" }),
-      discardClipboardStage: () => Promise.resolve(),
-      discardBoundClipboardStage: () => Promise.resolve(),
-      expireClipboardStage: () => {},
-      claimClipboardStageBinding: () => "missing",
-      sendClipboardImageRequest: () => Promise.resolve({ ok: true }),
+      probeForSession: () => Promise.resolve({ ok: false, error: "empty" }),
+      consumeForSend: () => Promise.resolve({ ok: true }),
     },
     ...overrides,
   };
