@@ -139,14 +139,14 @@ Deno.test("reaction types and emoji glyphs match across daemon, QML, Web, and TU
     assertEquals(match[1], emoji, `EventLog.js emoji mismatch for ${kind}`);
   }
 
-  // Web UI view-messages.js
+  // Web UI message-node.js
   const webMsgSrc = await Deno.readTextFile(
-    new URL("daemon/web/public/js/view-messages.js", REPO_ROOT),
+    new URL("daemon/web/public/js/message-node.js", REPO_ROOT),
   );
   const webMapMatch = webMsgSrc.match(
     /const reactionTypes = \{([\s\S]*?)\};/,
   );
-  assert(webMapMatch, "view-messages.js defines reactionTypes");
+  assert(webMapMatch, "message-node.js defines reactionTypes");
   const webEntries = Object.fromEntries(
     [...webMapMatch[1].matchAll(/([A-Z]+):\s*"([^"]+)"/g)].map((m) => [
       m[1],
