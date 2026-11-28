@@ -9,6 +9,8 @@
  * Dependency direction: leaf module (Deno std/runtime only, no daemon state).
  */
 
+import { writeAtomic } from "./atomicfile.ts";
+
 export const DEFAULT_PROFILE = "default";
 const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const MAX_PROFILES = 16;
@@ -127,12 +129,8 @@ async function writeRegistry(
 ): Promise<void> {
   await Deno.mkdir(baseStateDir, { recursive: true, mode: 0o700 });
   const target = registryPath(baseStateDir);
-  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   const payload: RegistryFile = { version: 1, profiles };
-  await Deno.writeTextFile(tmp, JSON.stringify(payload, null, 2) + "\n", {
-    mode: 0o600,
-  });
-  await Deno.rename(tmp, target);
+  await writeAtomic(target, JSON.stringify(payload, null, 2) + "\n", 0o600);
 }
 
 interface StateSnapshot {

@@ -327,3 +327,34 @@ Deno.test("fallback scan enforces from, contentType, since, hasMedia, and q:'' f
     assertEquals(byType.hits.map((h) => h.id), ["2"]);
   });
 });
+
+Deno.test("fallback scan excludes _deleted and SILENTLY_UNSENT messages across slices", async () => {
+  await withDir(async (root) => {
+    const store = createMessageStore(root);
+    store.append(ME, A, [
+      msg(1, "deleted early"),
+      msg(2, "silently unsent", {
+        contentMetadata: { SILENTLY_UNSENT: "true" },
+      }),
+    ]);
+    store.deleteMessage(ME, A, "1");
+    const filler = "z".repeat(1000);
+    store.append(
+      ME,
+      A,
+      Array.from({ length: 700 }, (_, i) => msg(i + 10, filler)),
+    );
+    store.append(ME, A, [
+      msg(1, "deleted early"),
+      msg(3, "kept target"),
+    ]);
+    await store.flush();
+
+    const deletedHits = await searchMessages(deps(root), args("deleted"));
+    assertEquals(deletedHits.hits, []);
+    const silentHits = await searchMessages(deps(root), args("silently"));
+    assertEquals(silentHits.hits, []);
+    const keptHits = await searchMessages(deps(root), args("kept"));
+    assertEquals(keptHits.hits.map((h) => h.id), ["3"]);
+  });
+});

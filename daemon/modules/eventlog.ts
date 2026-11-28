@@ -6,11 +6,12 @@
  *
  * Dependency direction: imports `node:sqlite`, `./sqlite.ts`, and `./types.ts`.
  */
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
   checkpointWalIfLarge,
   closeQuietly,
   isRecoverableDbCorruption,
+  openVersionedDatabase,
   removeDbFiles,
   WAL_JOURNAL_SIZE_LIMIT,
 } from "./sqlite.ts";
@@ -75,56 +76,16 @@ export interface EventLog {
 }
 
 function openEventDb(dbPath: string, busyTimeoutMs: number): DatabaseSync {
-  const dirEnd = dbPath.lastIndexOf("/");
-  if (dirEnd > 0) {
-    Deno.mkdirSync(dbPath.slice(0, dirEnd), {
-      recursive: true,
-      mode: 0o700,
-    });
-  }
-  const initFresh = (): DatabaseSync => {
-    const fresh = new DatabaseSync(dbPath);
-    try {
-      try {
-        Deno.chmodSync(dbPath, 0o600);
-      } catch { /* best-effort */ }
-      fresh.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-      fresh.exec(SCHEMA_SQL);
-      return fresh;
-    } catch (err) {
-      closeQuietly(fresh);
-      throw err;
-    }
-  };
-  let db: DatabaseSync | null = null;
-  try {
-    db = new DatabaseSync(dbPath);
-    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-    const verRow = db.prepare("PRAGMA user_version").get() as
-      | { user_version?: number }
-      | undefined;
-    const version = Number(verRow?.user_version ?? 0);
-    if (version !== 0 && version !== SCHEMA_VERSION) {
-      db.close();
-      db = null;
-      removeDbFiles(dbPath);
-      return initFresh();
-    }
-    db.exec(SCHEMA_SQL);
-    db.prepare("SELECT key, value FROM event_meta LIMIT 1").get();
-    db.prepare("SELECT seq, at, kind, chat, payload FROM events LIMIT 1").get();
-    try {
-      Deno.chmodSync(dbPath, 0o600);
-    } catch { /* best-effort */ }
-    checkpointWalIfLarge(db, dbPath);
-    return db;
-  } catch (err) {
-    closeQuietly(db);
-    db = null;
-    if (!isRecoverableDbCorruption(err)) throw err;
-    removeDbFiles(dbPath);
-    return initFresh();
-  }
+  return openVersionedDatabase(dbPath, {
+    schemaVersion: SCHEMA_VERSION,
+    schemaSql: SCHEMA_SQL,
+    busyTimeoutMs,
+    validate: (db) => {
+      db.prepare("SELECT key, value FROM event_meta LIMIT 1").get();
+      db.prepare("SELECT seq, at, kind, chat, payload FROM events LIMIT 1")
+        .get();
+    },
+  });
 }
 
 export function createEventLog(

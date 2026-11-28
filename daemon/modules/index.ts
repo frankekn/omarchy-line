@@ -12,6 +12,16 @@
  */
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
+  idSortKey,
+  isRecordUnsent,
+  JSONL_FILE_RE,
+  MEDIA_CONTENT_TYPES,
+  mergeJsonlRecord,
+  parseJsonlLine,
+  sealedVersion,
+  SEGMENT_RE,
+} from "./jsonl.ts";
+import {
   foldedIndex,
   type SearchArgs,
   type SearchHit,
@@ -23,16 +33,14 @@ import {
   checkpointWalIfLarge,
   closeQuietly,
   isRecoverableDbCorruption,
+  openVersionedDatabase,
   removeDbFiles,
   WAL_JOURNAL_SIZE_LIMIT,
 } from "./sqlite.ts";
-import { type MessageStoreObserver, sealedVersion } from "./store.ts";
+import type { MessageStoreObserver } from "./store.ts";
 import type { Json } from "./types.ts";
 
 const SCHEMA_VERSION = 1;
-const SEGMENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const FILE_RE = /^([A-Za-z0-9_-]{1,128})\.jsonl$/;
-const MEDIA_TYPES = new Set(["IMAGE", "VIDEO", "AUDIO", "FILE"]);
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const CHECKPOINT_EVERY_WRITES = 50;
 
@@ -148,98 +156,17 @@ function isAscii(text: string): boolean {
   return true;
 }
 
-function idSortOf(id: string): string {
-  return /^\d+$/.test(id) ? id.padStart(24, "0") : id;
-}
-
-function unsentFlag(val: unknown): boolean {
-  return val !== undefined && String(val).toLowerCase() !== "false";
-}
-
-function unsentMeta(meta: Json): boolean {
-  return ("UNSENT" in meta && unsentFlag(meta.UNSENT)) ||
-    ("SILENTLY_UNSENT" in meta && unsentFlag(meta.SILENTLY_UNSENT));
-}
-
-function reviveJson(_k: string, v: unknown): unknown {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return v;
-  const o = v as Record<string, unknown>;
-  if (o.type === "Buffer" && Array.isArray(o.data)) {
-    return Uint8Array.from(o.data as number[]);
-  }
-  const keys = Object.keys(o);
-  if (keys.length && keys.every((k) => /^\d+$/.test(k))) {
-    return Uint8Array.from(Object.values(o) as number[]);
-  }
-  return v;
-}
-
-function parseLine(line: string): Json | null {
-  try {
-    const value: unknown = JSON.parse(line, reviveJson);
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return null;
-    }
-    return value as Json;
-  } catch {
-    return null;
-  }
-}
-
 function mergeFileLines(text: string): Map<string, Json> {
   const recs = new Map<string, Json>();
-  const unsentIds = new Set<string>();
-  const deletedIds = new Set<string>();
   for (const raw of text.split("\n")) {
     const t = raw.trim();
     if (!t) continue;
-    const line = parseLine(t);
+    const line = parseJsonlLine(t);
     if (!line) continue;
-    const idRaw = line.id;
-    if (idRaw === undefined || idRaw === null) continue;
-    const id = String(idRaw);
-    if (!id) continue;
-    if (line._deleted === true) {
-      deletedIds.add(id);
-      recs.delete(id);
-      continue;
-    }
-    if (deletedIds.has(id)) continue;
-    const lineMeta =
-      line.contentMetadata && typeof line.contentMetadata === "object"
-        ? line.contentMetadata as Json
-        : {};
-    if (line._unsent === true || unsentMeta(lineMeta)) {
-      unsentIds.add(id);
-      const base = recs.get(id) ?? { id };
-      const meta = {
-        ...((base.contentMetadata ?? {}) as Json),
-        ...lineMeta,
-        UNSENT: "true",
-      };
-      recs.set(id, { ...base, ...line, _unsent: true, contentMetadata: meta });
-      continue;
-    }
-    if (Array.isArray(line._reactions)) continue;
-    if (line._plain && typeof line._plain === "object") {
-      const base = recs.get(id);
-      if (
-        base && typeof line._of === "string" && line._of &&
-        line._of === sealedVersion(base)
-      ) {
-        recs.set(id, { ...base, _plain: line._plain, _of: line._of });
-      }
-      continue;
-    }
-    if (unsentIds.has(id)) {
-      const meta = {
-        ...lineMeta,
-        UNSENT: "true",
-      };
-      recs.set(id, { ...line, _unsent: true, contentMetadata: meta });
-      continue;
-    }
-    recs.set(id, line);
+    mergeJsonlRecord(recs, line, { ignoreReactions: true });
+  }
+  for (const [id, rec] of recs) {
+    if (rec._deleted === true) recs.delete(id);
   }
   return recs;
 }
@@ -261,7 +188,7 @@ function toIndexedRecord(rec: Json): IndexedRecord | null {
       ? plain.contentMetadata as Json
       : null;
 
-  const unsent = rec._unsent === true || unsentMeta(meta) ? 1 : 0;
+  const unsent = isRecordUnsent(rec) ? 1 : 0;
   const contentType = String(rec.contentType ?? "NONE");
   const rawText = typeof plain?.text === "string"
     ? plain.text
@@ -284,7 +211,7 @@ function toIndexedRecord(rec: Json): IndexedRecord | null {
 
   return {
     id,
-    idSort: idSortOf(id),
+    idSort: idSortKey(id),
     senderMid: typeof rec.from === "string" ? rec.from : "",
     createdTime: Number.isFinite(time) ? Math.trunc(time) : 0,
     contentType,
@@ -296,68 +223,25 @@ function toIndexedRecord(rec: Json): IndexedRecord | null {
     unsent,
     recalledText,
     edited,
-    hasMedia: MEDIA_TYPES.has(contentType) ? 1 : 0,
+    hasMedia: MEDIA_CONTENT_TYPES.has(contentType) ? 1 : 0,
     sealedVersion: sealedVersion(rec),
   };
 }
 
 function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
-  const dirEnd = dbPath.lastIndexOf("/");
-  if (dirEnd > 0) {
-    Deno.mkdirSync(dbPath.slice(0, dirEnd), {
-      recursive: true,
-      mode: 0o700,
-    });
-  }
-  const initFresh = (): DatabaseSync => {
-    const fresh = new DatabaseSync(dbPath);
-    try {
-      try {
-        Deno.chmodSync(dbPath, 0o600);
-      } catch { /* best-effort */ }
-      fresh.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-      fresh.exec(SCHEMA_SQL);
-      return fresh;
-    } catch (err) {
-      closeQuietly(fresh);
-      throw err;
-    }
-  };
-  let db: DatabaseSync | null = null;
-  try {
-    db = new DatabaseSync(dbPath);
-    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-    const verRow = db.prepare("PRAGMA user_version").get() as
-      | { user_version?: number }
-      | undefined;
-    const version = Number(verRow?.user_version ?? 0);
-    if (version !== 0 && version !== SCHEMA_VERSION) {
-      db.close();
-      db = null;
-      removeDbFiles(dbPath);
-      return initFresh();
-    }
-    db.exec(SCHEMA_SQL);
-    db.prepare(
-      "SELECT my_mid, chat_mid, id, recalled_text FROM messages LIMIT 1",
-    )
-      .get();
-    db.prepare(
-      "SELECT my_mid, chat_mid, size, mtime_ms FROM indexed_files LIMIT 1",
-    )
-      .get();
-    try {
-      Deno.chmodSync(dbPath, 0o600);
-    } catch { /* best-effort */ }
-    checkpointWalIfLarge(db, dbPath);
-    return db;
-  } catch (err) {
-    closeQuietly(db);
-    db = null;
-    if (!isRecoverableDbCorruption(err)) throw err;
-    removeDbFiles(dbPath);
-    return initFresh();
-  }
+  return openVersionedDatabase(dbPath, {
+    schemaVersion: SCHEMA_VERSION,
+    schemaSql: SCHEMA_SQL,
+    busyTimeoutMs,
+    validate: (db) => {
+      db.prepare(
+        "SELECT my_mid, chat_mid, id, recalled_text FROM messages LIMIT 1",
+      ).get();
+      db.prepare(
+        "SELECT my_mid, chat_mid, size, mtime_ms FROM indexed_files LIMIT 1",
+      ).get();
+    },
+  });
 }
 
 export interface RecalledRecord {
@@ -547,7 +431,7 @@ export function createMessageIndex(
       const database = ensureDb();
       const stub: IndexedRecord = {
         id,
-        idSort: idSortOf(id),
+        idSort: idSortKey(id),
         senderMid: "",
         createdTime: 0,
         contentType: "NONE",
@@ -619,7 +503,7 @@ export function createMessageIndex(
     try {
       for await (const entry of Deno.readDir(dir)) {
         if (!entry.isFile || entry.isSymlink) continue;
-        const m = FILE_RE.exec(entry.name);
+        const m = JSONL_FILE_RE.exec(entry.name);
         if (!m) continue;
         const chatMid = m[1];
         const path = `${dir}/${entry.name}`;

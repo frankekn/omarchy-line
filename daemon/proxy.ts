@@ -15,6 +15,7 @@
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import type { Client } from "@evex/linejs";
+import { writeAtomic } from "./atomicfile.ts";
 import { createClipboardStages } from "./clipboard.ts";
 import { ImageCache } from "./imagecache.ts";
 import { errorLine } from "./modules/text.ts";
@@ -305,15 +306,7 @@ export function makeStateDecoder(): (
 let writeSeq = 0;
 
 async function writeJsonAtomic(path: string, data: unknown): Promise<void> {
-  const tmp = `${path}.tmp.${Deno.pid}.${++writeSeq}`;
-  const text = JSON.stringify(data);
-  try {
-    await Deno.writeTextFile(tmp, text, { mode: 0o600 });
-    await Deno.rename(tmp, path);
-  } catch (e) {
-    await Deno.remove(tmp).catch(() => {});
-    throw e;
-  }
+  await writeAtomic(path, JSON.stringify(data), 0o600);
 }
 
 function safeExtension(remotePath: string): string {

@@ -18,6 +18,12 @@
  * Nothing here imports env/session/state; socket.ts passes the root, the
  * chat order and the hidden check, so tests drive it at a temp dir.
  */
+import {
+  JSONL_FILE_RE,
+  MEDIA_CONTENT_TYPES,
+  SEGMENT_RE,
+  unsentMetaFlags,
+} from "./jsonl.ts";
 import type { Json } from "./types.ts";
 
 /** Longest query, in UTF-16 code units. */
@@ -35,9 +41,6 @@ const SNIPPET_LEAD = 40;
 const YIELD_LINES = 2_000;
 /** A file is read, folded and tested in slices of this many bytes. */
 const READ_BYTES = 512 * 1024;
-
-const SEGMENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const FILE_RE = /^([A-Za-z0-9_-]{1,128})\.jsonl$/;
 
 export interface SearchHit {
   chat: string;
@@ -212,12 +215,6 @@ function idOf(line: Json): string {
   return typeof id === "string" || typeof id === "number" ? String(id) : "";
 }
 
-function unsentMeta(line: Json): boolean {
-  const meta = line.contentMetadata;
-  return !!meta && typeof meta === "object" &&
-    (meta as Json).UNSENT === "true";
-}
-
 function newerFirst(a: SearchHit, b: SearchHit): number {
   if (a.time !== b.time) return b.time - a.time;
   if (a.id.length !== b.id.length) return b.id.length - a.id.length;
@@ -241,8 +238,6 @@ export interface SearchDeps {
   budgetMs?: number;
 }
 
-const MEDIA_TYPES = new Set(["IMAGE", "VIDEO", "AUDIO", "FILE"]);
-
 /** Scan one chat file; null when it cannot be read. */
 async function scanFile(
   path: string,
@@ -261,14 +256,15 @@ async function scanFile(
   }
   const hits = new Map<string, SearchHit>();
   const unsent = new Set<string>();
+  const deleted = new Set<string>();
   const decoder = new TextDecoder();
   const buffer = new Uint8Array(READ_BYTES);
   let carry = "", parsed = 0;
   // Read in slices that end on a line break, so no single step decodes or
   // folds a whole large file. Most slices hold no hit at all: one pass over
-  // the folded slice skips them without parsing a line, except the recall
-  // lines a later re-fetch must not undo. Once a hit exists every line is
-  // parsed, since a later edit or recall of it can be anywhere.
+  // the folded slice skips them without parsing a line, except the recall/
+  // delete lines a later re-fetch must not undo. Once a hit exists every line is
+  // parsed, since a later edit, recall, or delete of it can be anywhere.
   const scanSlice = async (slice: string): Promise<boolean> => {
     const full = needle === "" || hits.size > 0 ||
       slice.toLowerCase().includes(escaped);
@@ -277,13 +273,15 @@ async function scanFile(
       if (!line) continue;
       if (
         !full && !line.includes('"_unsent":true') &&
-        !line.includes('"UNSENT":"true"')
+        !line.includes('"_deleted":true') &&
+        !line.includes('"UNSENT":') &&
+        !line.includes('"SILENTLY_UNSENT":')
       ) continue;
       if (++parsed % YIELD_LINES === 0) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (now() > deadline) return false;
       }
-      scanLine(line, chat, needle, args, hits, unsent);
+      scanLine(line, chat, needle, args, hits, unsent, deleted);
     }
     return true;
   };
@@ -324,6 +322,7 @@ function scanLine(
   args: SearchArgs,
   hits: Map<string, SearchHit>,
   unsent: Set<string>,
+  deleted: Set<string>,
 ): void {
   let value: unknown;
   try {
@@ -335,7 +334,13 @@ function scanLine(
   const rec = value as Json;
   const id = idOf(rec);
   if (!id) return;
-  if (rec._unsent === true || unsentMeta(rec)) {
+  if (rec._deleted === true) {
+    deleted.add(id);
+    hits.delete(id);
+    return;
+  }
+  if (deleted.has(id)) return;
+  if (rec._unsent === true || unsentMetaFlags(rec.contentMetadata)) {
     unsent.add(id);
     hits.delete(id);
     return;
@@ -346,7 +351,7 @@ function scanLine(
   if (unsent.has(id)) return;
 
   const contentType = String(rec.contentType ?? "NONE");
-  const hasMedia = MEDIA_TYPES.has(contentType);
+  const hasMedia = MEDIA_CONTENT_TYPES.has(contentType);
   if (args.hasMedia && !hasMedia) return;
   if (!args.contentType) {
     if (!args.hasMedia && contentType !== "NONE") return;
@@ -448,7 +453,7 @@ export async function searchMessages(
       for await (const entry of Deno.readDir(dir)) {
         // A symlink could point the scan outside the store.
         if (!entry.isFile || entry.isSymlink) continue;
-        const m = FILE_RE.exec(entry.name);
+        const m = JSONL_FILE_RE.exec(entry.name);
         if (m) onDisk.add(m[1]);
       }
     } catch {

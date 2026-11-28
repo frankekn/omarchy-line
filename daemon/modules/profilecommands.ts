@@ -7,6 +7,8 @@
  * ProfileManager implementation.
  */
 
+import { errorText } from "./text.ts";
+
 export interface ProfileCommandManager {
   list(): Promise<unknown[]>;
   add(name: string): Promise<unknown>;
@@ -39,7 +41,7 @@ function profileName(req: ProfileCommandRequest): string {
 function errorReply(error: unknown): ProfileCommandReply {
   return {
     ok: false,
-    error: error instanceof Error ? error.message : String(error),
+    error: errorText(error),
   };
 }
 

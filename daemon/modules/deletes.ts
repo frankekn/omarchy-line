@@ -18,9 +18,11 @@
  * `./text.ts`.
  */
 import { writeAtomic } from "../atomicfile.ts";
+import { idCompare, SEGMENT_RE } from "./jsonl.ts";
 import { errorLine } from "./text.ts";
 
-const SEGMENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
+export { idCompare };
+
 const MAX_DELETED_MESSAGES_PER_ACCOUNT = 5_000;
 
 export interface DeletedChatEntry {
@@ -33,18 +35,6 @@ interface AccountBucket {
   chats: Map<string, DeletedChatEntry>;
   messages: Map<string, Set<string>>;
   messageOrder: Array<{ chat: string; id: string }>;
-}
-
-/** Numeric LINE message id comparison with lexical fallback. */
-export function idCompare(a: string, b: string): number {
-  let an = 0n, bn = 0n;
-  try {
-    an = BigInt(a);
-    bn = BigInt(b);
-  } catch {
-    return a < b ? -1 : a > b ? 1 : 0;
-  }
-  return an < bn ? -1 : an > bn ? 1 : 0;
 }
 
 export interface LocalDeletesStore {

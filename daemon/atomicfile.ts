@@ -10,15 +10,18 @@
  * tests through a slice prelude.
  */
 
-export async function writeAtomic(
+let writeSeq = 0;
+
+export async function writeAtomicIf(
   path: string,
   data: string | Uint8Array,
-  mode = 0o600,
-): Promise<void> {
+  mode: number,
+  beforeRename: () => boolean,
+): Promise<boolean> {
   const bytes = typeof data === "string"
     ? new TextEncoder().encode(data)
     : data;
-  const tmp = `${path}.${Deno.pid}.tmp`;
+  const tmp = `${path}.${Deno.pid}.${++writeSeq}.tmp`;
   try {
     const handle = await Deno.open(tmp, {
       write: true,
@@ -37,9 +40,22 @@ export async function writeAtomic(
     } finally {
       handle.close();
     }
+    if (!beforeRename()) {
+      await Deno.remove(tmp).catch(() => {});
+      return false;
+    }
     await Deno.rename(tmp, path);
+    return true;
   } catch (e) {
     await Deno.remove(tmp).catch(() => {});
     throw e;
   }
+}
+
+export async function writeAtomic(
+  path: string,
+  data: string | Uint8Array,
+  mode = 0o600,
+): Promise<void> {
+  await writeAtomicIf(path, data, mode, () => true);
 }

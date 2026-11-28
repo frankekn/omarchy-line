@@ -69,3 +69,20 @@ Deno.test("a failed write keeps the old file and removes the temp", async () => 
     assertEquals(await names(dir), ["avatars.json"]);
   });
 });
+
+Deno.test("concurrent writes in one process do not collide on temp files", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/concurrent.json`;
+    await Promise.all(
+      Array.from(
+        { length: 12 },
+        (_, i) => writeAtomic(path, JSON.stringify({ seq: i })),
+      ),
+    );
+    const parsed = JSON.parse(await Deno.readTextFile(path)) as {
+      seq: number;
+    };
+    assertEquals(typeof parsed.seq, "number");
+    assertEquals(await names(dir), ["concurrent.json"]);
+  });
+});

@@ -34,7 +34,19 @@
  * Nothing here imports env/session/state so tests drive a real instance at a
  * temp dir; the process singleton is constructed in env.ts.
  */
+import { writeAtomicIf } from "../atomicfile.ts";
+import {
+  comparableLine,
+  idCompare,
+  mergeJsonlRecord,
+  messageIdOf,
+  parseJsonlLine,
+  sealedVersion,
+  SEGMENT_RE,
+} from "./jsonl.ts";
 import type { Json } from "./types.ts";
+
+export { sealedVersion };
 
 /** In-memory index cap per chat; disk keeps everything regardless. */
 const STORE_INDEX_MAX = 8_000;
@@ -62,66 +74,6 @@ function safeLine(fields: Json): string {
       (_k, v: unknown) => typeof v === "bigint" ? v.toString() : v,
     );
   }
-}
-
-/**
- * One spelling for "the same record" whichever side it came from: a wire raw
- * carries Buffer and bigint, a record parsed back from disk carries Uint8Array
- * (reviveJson) and the bigint's decimal string (safeLine). Comparison only --
- * what is written stays safeLine's.
- */
-function comparableLine(fields: Json): string {
-  return JSON.stringify(fields, (_k, v: unknown) => {
-    if (typeof v === "bigint") return v.toString();
-    // Buffer has already become {type, data} through its toJSON by now.
-    if (v instanceof Uint8Array) return { type: "Buffer", data: Array.from(v) };
-    return v;
-  });
-}
-
-/**
- * Which ciphertext a kept plaintext was decrypted from: an edit re-seals the
- * message (new chunks), so a plaintext overlay only ever attaches to the
- * version it came from. Not a security hash -- it tells versions of one
- * message apart. "" for a message that carries no ciphertext.
- */
-export function sealedVersion(rec: Json): string {
-  if (!Array.isArray(rec.chunks) || !rec.chunks.length) return "";
-  const text = comparableLine({ t: rec.contentType, c: rec.chunks });
-  // cyrb53: 53 bits, sync, and plenty to tell a handful of versions apart.
-  let h1 = 0xdeadbeef ^ text.length, h2 = 0x41c6ce57 ^ text.length;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
-    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
-    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
-}
-
-function messageIdOf(line: Json): string {
-  const id = line.id;
-  if (id === undefined || id === null) return "";
-  try {
-    return String(id);
-  } catch {
-    return "";
-  }
-}
-
-/** Numeric id comparison; LINE ids are decimal strings or i64 numbers. */
-function idCompare(a: string, b: string): number {
-  let an = 0n, bn = 0n;
-  try {
-    an = BigInt(a);
-    bn = BigInt(b);
-  } catch {
-    return a < b ? -1 : a > b ? 1 : 0;
-  }
-  return an < bn ? -1 : an > bn ? 1 : 0;
 }
 
 interface ChatFile {
@@ -156,121 +108,6 @@ interface ChatFile {
  * error. The second shape covers a re-serialized Uint8Array, which JSON sees
  * as a plain {0:..,1:..} object (integer keys enumerate in numeric order).
  */
-function reviveJson(_k: string, v: unknown): unknown {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return v;
-  const o = v as Record<string, unknown>;
-  if (o.type === "Buffer" && Array.isArray(o.data)) {
-    return Uint8Array.from(o.data as number[]);
-  }
-  const keys = Object.keys(o);
-  if (keys.length && keys.every((k) => /^\d+$/.test(k))) {
-    return Uint8Array.from(Object.values(o) as number[]);
-  }
-  return v;
-}
-
-function parseLine(line: string): Json | null {
-  try {
-    const value: unknown = JSON.parse(line, reviveJson);
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return null;
-    }
-    return value as Json;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * One line folded into the merged-records map. `full` reports whether the
- * line was a whole wire struct -- only those belong in the message order;
- * tombstones and reaction overlays mutate an existing record (or leave a
- * bare tombstone behind) without adding a row.
- */
-function unsentFlag(val: unknown): boolean {
-  return val !== undefined && String(val).toLowerCase() !== "false";
-}
-
-function unsentMetaFlags(meta: unknown): boolean {
-  if (!meta || typeof meta !== "object") return false;
-  const m = meta as Json;
-  return ("UNSENT" in m && unsentFlag(m.UNSENT)) ||
-    ("SILENTLY_UNSENT" in m && unsentFlag(m.SILENTLY_UNSENT));
-}
-
-function mergeInto(recs: Map<string, Json>, line: Json): {
-  id: string;
-  full: boolean;
-  deleted?: boolean;
-} {
-  const id = messageIdOf(line);
-  if (!id) return { id, full: false };
-  if (line._deleted === true) {
-    recs.set(id, { chatMid: line.chatMid, id, _deleted: true });
-    return { id, full: false, deleted: true };
-  }
-  const prior = recs.get(id);
-  if (prior?._deleted === true) {
-    return { id, full: false, deleted: true };
-  }
-  const lineMeta =
-    line.contentMetadata && typeof line.contentMetadata === "object"
-      ? line.contentMetadata as Json
-      : {};
-  if (line._unsent === true || unsentMetaFlags(lineMeta)) {
-    const base = prior ?? { id };
-    const meta = {
-      ...((base.contentMetadata ?? {}) as Json),
-      ...lineMeta,
-      UNSENT: "true",
-    };
-    const isStub = line._unsent === true && !("createdTime" in line) &&
-      !("from" in line);
-    recs.set(id, { ...base, ...line, contentMetadata: meta });
-    return { id, full: !isStub };
-  }
-  if (Array.isArray(line._reactions)) {
-    const base = prior;
-    if (base) recs.set(id, { ...base, reactions: line._reactions });
-    return { id, full: false };
-  }
-  if (line._plain && typeof line._plain === "object") {
-    // Only onto the version it was decrypted from: a plaintext that raced an
-    // edit, or that the file still holds from before one, never attaches to
-    // the new version (on disk it is dead weight until the next compaction).
-    const base = prior;
-    if (
-      base && typeof line._of === "string" && line._of &&
-      line._of === sealedVersion(base)
-    ) {
-      recs.set(id, { ...base, _plain: line._plain, _of: line._of });
-    }
-    return { id, full: false };
-  }
-  // A full wire struct: edits arrive the same shape as first delivery,
-  // but an already-recalled id must never resurrect across a late re-fetch.
-  const wasUnsent = Boolean(
-    prior && (prior._unsent === true || unsentMetaFlags(prior.contentMetadata)),
-  );
-  if (wasUnsent) {
-    const isStub = prior?._unsent === true && !("createdTime" in prior) &&
-      !("from" in prior);
-    recs.set(id, {
-      ...line,
-      ...(prior?._unsent === true ? { _unsent: true } : {}),
-      contentMetadata: { ...lineMeta, UNSENT: "true" },
-    });
-    return { id, full: !isStub };
-  }
-  recs.set(id, line);
-  return { id, full: true };
-}
-
-/**
- * One mutation line folded into the in-memory index. `recs` may be absent
- * while the file is unloaded; the pending line alone keeps the disk copy
- * right, and a later load replays it.
- */
 function applyLine(
   recs: Map<string, Json>,
   order: string[],
@@ -278,7 +115,7 @@ function applyLine(
   line: Json,
   indexMax: number = STORE_INDEX_MAX,
 ): void {
-  const { id, full, deleted } = mergeInto(recs, line);
+  const { id, full, deleted } = mergeJsonlRecord(recs, line);
   if (!id) return;
   if (deleted) {
     if (seen.delete(id)) {
@@ -324,7 +161,7 @@ async function loadFile(f: ChatFile): Promise<void> {
   const replay = (line: string) => {
     const t = line.trim();
     if (!t) return;
-    const parsed = parseLine(t);
+    const parsed = parseJsonlLine(t);
     if (parsed) applyLine(f.recs, f.order, f.seen, parsed);
   };
   for (const line of text.split("\n")) {
@@ -400,9 +237,6 @@ export interface MessageStoreOptions {
   /** Optional predicate to filter locally deleted or pre-cutoff records. */
   shouldKeep?: (myMid: string, chat: string, record: Json) => boolean;
 }
-
-/** One plain path segment: no separator, no dot-dot, nothing empty. */
-const SEGMENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function createMessageStore(
   rootDir: string,
@@ -505,7 +339,7 @@ export function createMessageStore(
       for (const line of text.split("\n")) {
         const t = line.trim();
         if (!t) continue;
-        const parsed = parseLine(t);
+        const parsed = parseJsonlLine(t);
         if (!parsed) continue;
         // Uncapped replay: compaction answers to the disk file, not the
         // in-memory index -- a capped index would silently drop old rows.
@@ -538,15 +372,13 @@ export function createMessageStore(
           }) + "\n",
         );
       }
-      const tmp = `${f.path}.tmp`;
-      await Deno.writeTextFile(tmp, body.join(""), { mode: 0o600 });
-      if (files.get(f.key) !== f) {
-        // Evicted mid-read; a new ChatFile owns the path now.
-        await Deno.remove(tmp).catch(() => {});
-        return;
-      }
-      await Deno.rename(tmp, f.path);
-      f.diskLines = body.length;
+      const wrote = await writeAtomicIf(
+        f.path,
+        body.join(""),
+        0o600,
+        () => files.get(f.key) === f,
+      );
+      if (wrote) f.diskLines = body.length;
     } catch {
       // A failed rewrite leaves the append-only file exactly as it was.
     } finally {
@@ -759,7 +591,7 @@ export function createMessageStore(
       if (f.loading) await f.loading;
       const ids = new Set<string>(f.recs.keys());
       for (const rawLine of f.pending) {
-        const parsed = parseLine(rawLine.trim());
+        const parsed = parseJsonlLine(rawLine.trim());
         const id = parsed ? messageIdOf(parsed) : "";
         if (id) ids.add(id);
       }
@@ -774,7 +606,7 @@ export function createMessageStore(
           for (const line of text.split("\n")) {
             const t = line.trim();
             if (!t) continue;
-            const parsed = parseLine(t);
+            const parsed = parseJsonlLine(t);
             const id = parsed ? messageIdOf(parsed) : "";
             if (id) ids.add(id);
           }

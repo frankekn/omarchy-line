@@ -41,6 +41,7 @@ import {
   UNSENT_TEXT,
   unsentOf,
 } from "./text.ts";
+import { SEGMENT_RE } from "./jsonl.ts";
 import {
   albumPreviewSource,
   applyQueuedReactions,
@@ -980,7 +981,7 @@ async function cachedMediaPath(
   id: string,
   preview = false,
 ): Promise<string | null> {
-  if (!/^[A-Za-z0-9_-]+$/.test(id)) return null;
+  if (!SEGMENT_RE.test(id)) return null;
   const path = `${MEDIA_DIR}/${id}${preview ? "-preview" : ""}`;
   try {
     const st = await Deno.stat(path);

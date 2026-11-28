@@ -7,7 +7,7 @@
  *
  * Dependency direction: leaf module importing only `node:sqlite`.
  */
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 
 export const WAL_JOURNAL_SIZE_LIMIT = 1_048_576;
 export const WAL_CHECKPOINT_THRESHOLD_BYTES = 1_048_576;
@@ -61,4 +61,70 @@ export function checkpointWalIfLarge(
       db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
     }
   } catch { /* best-effort */ }
+}
+
+export interface OpenVersionedDbOptions {
+  schemaVersion: number;
+  schemaSql: string;
+  busyTimeoutMs: number;
+  validate?: (db: DatabaseSync) => void;
+}
+
+/**
+ * Open a private (`0600`) WAL SQLite database, rebuilding cleanly if its
+ * `user_version` changed or recoverable corruption/schema errors occur.
+ */
+export function openVersionedDatabase(
+  dbPath: string,
+  opts: OpenVersionedDbOptions,
+): DatabaseSync {
+  const dirEnd = dbPath.lastIndexOf("/");
+  if (dirEnd > 0) {
+    Deno.mkdirSync(dbPath.slice(0, dirEnd), {
+      recursive: true,
+      mode: 0o700,
+    });
+  }
+  const initFresh = (): DatabaseSync => {
+    const fresh = new DatabaseSync(dbPath);
+    try {
+      try {
+        Deno.chmodSync(dbPath, 0o600);
+      } catch { /* best-effort */ }
+      fresh.exec(`PRAGMA busy_timeout = ${opts.busyTimeoutMs};`);
+      fresh.exec(opts.schemaSql);
+      return fresh;
+    } catch (err) {
+      closeQuietly(fresh);
+      throw err;
+    }
+  };
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath);
+    db.exec(`PRAGMA busy_timeout = ${opts.busyTimeoutMs};`);
+    const verRow = db.prepare("PRAGMA user_version").get() as
+      | { user_version?: number }
+      | undefined;
+    const version = Number(verRow?.user_version ?? 0);
+    if (version !== 0 && version !== opts.schemaVersion) {
+      db.close();
+      db = null;
+      removeDbFiles(dbPath);
+      return initFresh();
+    }
+    db.exec(opts.schemaSql);
+    opts.validate?.(db);
+    try {
+      Deno.chmodSync(dbPath, 0o600);
+    } catch { /* best-effort */ }
+    checkpointWalIfLarge(db, dbPath);
+    return db;
+  } catch (err) {
+    closeQuietly(db);
+    db = null;
+    if (!isRecoverableDbCorruption(err)) throw err;
+    removeDbFiles(dbPath);
+    return initFresh();
+  }
 }
