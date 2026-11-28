@@ -32,7 +32,7 @@ interface EventQuery {
 
 const EVENT_COMMANDS = new Set(["events", "subscribe"]);
 
-function parseEventQuery(
+export function parseEventQuery(
   req: Json,
   isChatMid: (mid: string) => boolean,
 ): EventQuery | { error: string } {

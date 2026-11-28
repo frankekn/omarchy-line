@@ -1677,7 +1677,10 @@ Deno.test("the bridge forwards only the commands the page sends", async () => {
     // Every command in public/js. sendFile is left out: it needs an upload,
     // and its own tests cover it.
     const page = [
+      "categories",
       "download",
+      "draftSuggest",
+      "events",
       "hide",
       "history",
       "login",
@@ -1686,6 +1689,7 @@ Deno.test("the bridge forwards only the commands the page sends", async () => {
       "members",
       "preview",
       "react",
+      "recalled",
       "reply",
       "search",
       "send",
@@ -1704,7 +1708,7 @@ Deno.test("the bridge forwards only the commands the page sends", async () => {
       "unpin",
     ];
     // Real daemon commands the page never sends, and one it does not know.
-    const other = ["image", "poke", "readFile", "toString"];
+    const other = ["image", "poke", "readFile", "subscribe", "toString"];
     const all = [...other, ...page];
     all.forEach((cmd, id) => ws!.send(JSON.stringify({ id, cmd, chat: "c" })));
     for (

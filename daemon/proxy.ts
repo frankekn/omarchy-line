@@ -18,6 +18,10 @@ import type { Client } from "@evex/linejs";
 import { writeAtomic } from "./atomicfile.ts";
 import { createClipboardStages } from "./clipboard.ts";
 import { ImageCache } from "./imagecache.ts";
+import {
+  type EventPushFilter,
+  parseEventQuery,
+} from "./modules/eventcommands.ts";
 import { errorLine } from "./modules/text.ts";
 import { pooledMap } from "./pool.ts";
 import {
@@ -56,6 +60,7 @@ const STATE_DELTA_PROTOCOL = "enil-state-delta-v1";
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_PENDING_UPSTREAM = 256;
 const MAX_EVENTS_RING = 200;
+const MAX_SUBSCRIBE_BUFFER = 2_000;
 const STATE_REWRITE_DEBOUNCE_MS = 200;
 const EVENTS_WRITE_DEBOUNCE_MS = 150;
 const RETRY_BASE_MS = 1_000;
@@ -94,6 +99,9 @@ async function writeJsonAtomic(path: string, data: unknown): Promise<void> {
 interface LocalClient {
   conn: Deno.UnixConn;
   closed: boolean;
+  filter: EventPushFilter | null;
+  subscribingCount: number;
+  subscribeBuffer: Json[];
   sendLine(line: string): void;
   close(): void;
 }
@@ -341,6 +349,21 @@ export async function startRemoteProxy(
         return { ...row, avatarPath: mediaCache.cachedOrQueue(row.avatarPath) };
       });
     }
+    if (cmd === "events") {
+      const obj = asObject(data);
+      if (obj && Array.isArray(obj.events)) {
+        const rewritten = await pooledMap(
+          obj.events,
+          MAX_BG_DOWNLOADS,
+          async (item) => {
+            const ev = asObject(item);
+            return ev ? await rewriteEvent(ev) : item;
+          },
+        ) ?? obj.events;
+        return { ...obj, events: rewritten };
+      }
+      return data;
+    }
     if (
       cmd === "send" || cmd === "reply" || cmd === "sendFile" ||
       cmd === "sendSticker"
@@ -351,9 +374,42 @@ export async function startRemoteProxy(
     return data;
   };
 
+  const matchesPushFilter = (
+    filter: EventPushFilter | null,
+    frame: Json,
+  ): boolean => {
+    if (!filter) return true;
+    const ev = asObject(frame.event);
+    if (ev) {
+      if (filter.chat && ev.chat !== filter.chat) return false;
+      if (
+        filter.kinds &&
+        (typeof ev.kind !== "string" || !filter.kinds.has(ev.kind))
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (asObject(frame.chat)) {
+      return filter.includeChats === true;
+    }
+    return true;
+  };
+
   const broadcastToClients = (frame: Json) => {
-    const line = JSON.stringify(frame);
-    for (const client of clients) client.sendLine(line);
+    let line: string | null = null;
+    for (const client of clients) {
+      if (client.subscribingCount > 0) {
+        if (client.subscribeBuffer.length >= MAX_SUBSCRIBE_BUFFER) {
+          client.subscribeBuffer.shift();
+        }
+        client.subscribeBuffer.push(frame);
+        continue;
+      }
+      if (!matchesPushFilter(client.filter, frame)) continue;
+      line ??= JSON.stringify(frame);
+      client.sendLine(line);
+    }
   };
 
   const failPendingUpstream = (error: string) => {
@@ -672,6 +728,48 @@ export async function startRemoteProxy(
       return;
     }
 
+    if (cmd === "subscribe") {
+      const query = parseEventQuery(req, isChatMid);
+      if ("error" in query) {
+        reply({ ok: false, error: query.error });
+        return;
+      }
+      const upstreamPayload: Json = {
+        cmd: "events",
+        sinceSeq: query.sinceSeq,
+        limit: query.limit,
+        ...(query.chat ? { chat: query.chat } : {}),
+        ...(query.kinds ? { kinds: query.kinds } : {}),
+      };
+      client.subscribingCount++;
+      let res: Json;
+      try {
+        res = await sendUpstreamAndWait("events", upstreamPayload);
+      } finally {
+        client.subscribingCount--;
+      }
+      if (client.closed) {
+        client.subscribeBuffer.length = 0;
+        return;
+      }
+      if (res.ok === true) {
+        client.filter = {
+          chat: query.chat,
+          kinds: query.kinds ? new Set(query.kinds) : undefined,
+          includeChats: query.includeChats,
+        };
+      }
+      reply(res);
+      if (client.subscribingCount === 0 && client.subscribeBuffer.length > 0) {
+        for (const queued of client.subscribeBuffer.splice(0)) {
+          if (matchesPushFilter(client.filter, queued)) {
+            client.sendLine(JSON.stringify(queued));
+          }
+        }
+      }
+      return;
+    }
+
     sendUpstream(client, localId, cmd, req);
   };
 
@@ -681,6 +779,9 @@ export async function startRemoteProxy(
       const fakeClient: LocalClient = {
         conn: null as unknown as Deno.UnixConn,
         closed: false,
+        filter: null,
+        subscribingCount: 0,
+        subscribeBuffer: [],
         sendLine(line: string) {
           try {
             const parsed = asObject(JSON.parse(line));
@@ -968,6 +1069,9 @@ export async function startRemoteProxy(
     const client: LocalClient = {
       conn,
       closed: false,
+      filter: null,
+      subscribingCount: 0,
+      subscribeBuffer: [],
       sendLine(line: string) {
         if (this.closed) return;
         const bytes = encoder.encode(line + "\n");
@@ -984,6 +1088,7 @@ export async function startRemoteProxy(
       close() {
         if (this.closed) return;
         this.closed = true;
+        this.subscribeBuffer.length = 0;
         clients.delete(this);
         try {
           conn.close();

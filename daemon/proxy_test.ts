@@ -871,3 +871,330 @@ Deno.test("remote proxy blocks cross-account sendFile, isolates slow media, and 
     await Deno.remove(clientDir, { recursive: true }).catch(() => {});
   }
 });
+
+Deno.test("remote proxy handles subscribe, filters live pushes, and forwards bridge commands", async () => {
+  const hostDir = await Deno.makeTempDir({ prefix: "enil-host-sub-" });
+  const clientDir = await Deno.makeTempDir({ prefix: "enil-client-sub-" });
+  await Deno.mkdir(`${hostDir}/media`, { recursive: true });
+  const hostMedia = `${hostDir}/media/ev-media.png`;
+  await Deno.writeFile(hostMedia, PNG_1X1);
+
+  const chatA = "u0000000000000000000000000000000a";
+  const chatB = "u0000000000000000000000000000000b";
+  await Deno.writeTextFile(
+    `${hostDir}/state.json`,
+    JSON.stringify({
+      version: 1,
+      bootId: "sub-boot-1",
+      updatedAt: Date.now(),
+      me: { mid: chatA, name: "Me" },
+      login: { status: "ok" },
+      chats: [],
+    }),
+  );
+
+  const hostSock = `${hostDir}/sock`;
+  const upstreamListener = Deno.listen({ transport: "unix", path: hostSock });
+  const upstreamConns = new Set<Deno.UnixConn>();
+  const upstreamCmds: Array<Record<string, unknown>> = [];
+  const encoder = new TextEncoder();
+
+  const upstreamLoop = (async () => {
+    for await (const conn of upstreamListener) {
+      upstreamConns.add(conn);
+      (async () => {
+        try {
+          const lines = conn.readable
+            .pipeThrough(new TextDecoderStream())
+            .pipeThrough(new TextLineStream());
+          for await (const line of lines) {
+            if (!line.trim()) continue;
+            const req = JSON.parse(line) as Record<string, unknown>;
+            upstreamCmds.push(req);
+            let reply: Record<string, unknown>;
+            if (req.cmd === "events") {
+              reply = {
+                id: req.id,
+                ok: true,
+                data: {
+                  bootId: "sub-boot-1",
+                  seq: 5,
+                  hasMore: false,
+                  events: [{
+                    seq: 5,
+                    kind: "message",
+                    chat: chatA,
+                    message: { id: "m5", from: chatA, mediaPath: hostMedia },
+                  }],
+                },
+              };
+            } else {
+              reply = { id: req.id, ok: true, data: { echo: req.cmd } };
+            }
+            await conn.write(encoder.encode(JSON.stringify(reply) + "\n"));
+          }
+        } catch {
+          /* closed */
+        } finally {
+          upstreamConns.delete(conn);
+          try {
+            conn.close();
+          } catch { /* ignore */ }
+        }
+      })();
+    }
+  })();
+
+  const key = "sub-remote-proxy-key-123456";
+  let web: Awaited<ReturnType<typeof createWeb>> | null = null;
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    (req, info) => web!.handle(req, info.remoteAddr.hostname),
+  );
+  const port = (server.addr as Deno.NetAddr).port;
+  web = await createWeb({
+    addr: `127.0.0.1:${port}`,
+    key,
+    stateDir: hostDir,
+    log: () => {},
+  });
+
+  const proxy = await startRemoteProxy({
+    remoteUrl: `http://127.0.0.1:${port}`,
+    remoteKey: key,
+    stateDir: clientDir,
+    log: () => {},
+    sweepIntervalMs: 0,
+  });
+
+  const readFrames = (
+    conn: Deno.UnixConn,
+    out: Array<Record<string, unknown>>,
+  ) =>
+    (async () => {
+      try {
+        const lines = conn.readable
+          .pipeThrough(new TextDecoderStream())
+          .pipeThrough(new TextLineStream());
+        for await (const line of lines) {
+          if (!line.trim()) continue;
+          out.push(JSON.parse(line) as Record<string, unknown>);
+        }
+      } catch { /* closed */ }
+    })();
+
+  let cFiltered: Deno.UnixConn | null = null;
+  let cWithChats: Deno.UnixConn | null = null;
+  let cUnfiltered: Deno.UnixConn | null = null;
+  try {
+    assert(await proxy.waitConnected(5_000));
+    await waitUntil(async () => {
+      const raw = await Deno.readTextFile(`${clientDir}/state.json`).catch(() =>
+        ""
+      );
+      return raw.includes("sub-boot-1");
+    }, "initial state mirrored");
+
+    // 1. Validation happens locally without hitting upstream.
+    for (
+      const bad of [
+        { id: 1, cmd: "subscribe", sinceSeq: -1 },
+        { id: 2, cmd: "subscribe", chat: "../bad" },
+        { id: 3, cmd: "subscribe", kinds: ["BAD!"] },
+      ]
+    ) {
+      const res = await unixRpc(`${clientDir}/sock`, bad);
+      assertEquals(res.ok, false);
+    }
+    assertEquals(upstreamCmds.length, 0);
+
+    // 2. Read-only and draft bridge commands pass through proxy -> web -> upstream.
+    for (
+      const [idx, payload] of [
+        { cmd: "categories" },
+        { cmd: "draftSuggest", chat: chatA, text: "hi" },
+        { cmd: "events", sinceSeq: 0 },
+        { cmd: "recalled", chat: chatA },
+      ].entries()
+    ) {
+      const res = await unixRpc(`${clientDir}/sock`, {
+        id: 10 + idx,
+        ...payload,
+      });
+      assertEquals(res.ok, true);
+    }
+    assertEquals(
+      upstreamCmds.map((c) => c.cmd),
+      ["categories", "draftSuggest", "events", "recalled"],
+    );
+    upstreamCmds.length = 0;
+
+    // 3. Subscribe installs per-client filters and rewrites media in initial events.
+    cFiltered = await Deno.connect({
+      transport: "unix",
+      path: `${clientDir}/sock`,
+    });
+    cWithChats = await Deno.connect({
+      transport: "unix",
+      path: `${clientDir}/sock`,
+    });
+    cUnfiltered = await Deno.connect({
+      transport: "unix",
+      path: `${clientDir}/sock`,
+    });
+    const fFrames: Array<Record<string, unknown>> = [];
+    const wcFrames: Array<Record<string, unknown>> = [];
+    const ufFrames: Array<Record<string, unknown>> = [];
+    const readers = [
+      readFrames(cFiltered, fFrames),
+      readFrames(cWithChats, wcFrames),
+      readFrames(cUnfiltered, ufFrames),
+    ];
+
+    await cFiltered.write(
+      encoder.encode(
+        JSON.stringify({
+          id: "sub-f",
+          cmd: "subscribe",
+          sinceSeq: 0,
+          chat: chatA,
+          kinds: ["message"],
+          includeChats: false,
+        }) + "\n",
+      ),
+    );
+    await cWithChats.write(
+      encoder.encode(
+        JSON.stringify({
+          id: "sub-c",
+          cmd: "subscribe",
+          sinceSeq: 0,
+          includeChats: true,
+        }) + "\n",
+      ),
+    );
+
+    await waitUntil(
+      () =>
+        fFrames.some((f) => f.id === "sub-f") &&
+        wcFrames.some((f) => f.id === "sub-c"),
+      "subscribe initial replies",
+    );
+    const subReply = fFrames.find((f) => f.id === "sub-f")!;
+    assertEquals(subReply.ok, true);
+    const initialEvents =
+      (subReply.data as { events: Array<{ message: { mediaPath: string } }> })
+        .events;
+    assertEquals(initialEvents.length, 1);
+    assert(
+      initialEvents[0].message.mediaPath.startsWith(
+        `${clientDir}/media/remote/`,
+      ),
+    );
+    assertEquals(upstreamCmds.every((c) => c.cmd === "events"), true);
+
+    // Wait for upstream push socket connection to exist before broadcasting.
+    await waitUntil(
+      () => upstreamConns.size > 0,
+      "upstream socket connected",
+    );
+    for (const c of upstreamConns) {
+      for (
+        const frame of [
+          {
+            boot: "sub-boot-1",
+            event: { seq: 6, kind: "reaction", chat: chatA },
+          },
+          {
+            boot: "sub-boot-1",
+            event: {
+              seq: 7,
+              kind: "message",
+              chat: chatB,
+              message: { id: "m7", from: chatB, text: "other" },
+            },
+          },
+          {
+            boot: "sub-boot-1",
+            event: {
+              seq: 8,
+              kind: "message",
+              chat: chatA,
+              message: { id: "m8", from: chatA, text: "match" },
+            },
+          },
+          {
+            boot: "sub-boot-1",
+            chat: { mid: chatA, name: "Alice", unread: 1 },
+            chatsRevision: 10,
+          },
+        ]
+      ) {
+        await c.write(encoder.encode(JSON.stringify(frame) + "\n"));
+      }
+    }
+
+    await waitUntil(
+      () =>
+        ufFrames.some((f) => "chat" in f) &&
+        wcFrames.some((f) => "chat" in f) &&
+        fFrames.some((f) =>
+          (f.event as { seq?: number } | undefined)?.seq === 8
+        ),
+      "filtered pushes delivered",
+    );
+    // cFiltered only got seq 8 event, no reaction (seq 6), no chatB (seq 7), no chat patch.
+    assertEquals(
+      fFrames.filter((f) => "event" in f).map((f) =>
+        (f.event as { seq: number }).seq
+      ),
+      [8],
+    );
+    assertEquals(fFrames.some((f) => "chat" in f), false);
+    // cWithChats got all 3 events + chat patch.
+    assertEquals(
+      wcFrames.filter((f) => "event" in f).map((f) =>
+        (f.event as { seq: number }).seq
+      ),
+      [6, 7, 8],
+    );
+    assertEquals(wcFrames.some((f) => "chat" in f), true);
+    // Unsubscribed client got all 3 events + chat patch.
+    assertEquals(
+      ufFrames.filter((f) => "event" in f).map((f) =>
+        (f.event as { seq: number }).seq
+      ),
+      [6, 7, 8],
+    );
+    assertEquals(ufFrames.some((f) => "chat" in f), true);
+
+    cFiltered.close();
+    cWithChats.close();
+    cUnfiltered.close();
+    await Promise.allSettled(readers);
+  } finally {
+    try {
+      cFiltered?.close();
+    } catch { /* ignore */ }
+    try {
+      cWithChats?.close();
+    } catch { /* ignore */ }
+    try {
+      cUnfiltered?.close();
+    } catch { /* ignore */ }
+    await proxy.close();
+    web?.close();
+    await server.shutdown();
+    for (const c of upstreamConns) {
+      try {
+        c.close();
+      } catch { /* ignore */ }
+    }
+    try {
+      upstreamListener.close();
+    } catch { /* ignore */ }
+    await upstreamLoop.catch(() => {});
+    await Deno.remove(hostDir, { recursive: true }).catch(() => {});
+    await Deno.remove(clientDir, { recursive: true }).catch(() => {});
+  }
+});
