@@ -123,7 +123,7 @@ pub fn reaction_glyph(kind: &str) -> &'static str {
         "NICE" => "👍",
         "LOVE" => "❤️",
         "FUN" => "😆",
-        "AMAZING" => "😮",
+        "AMAZING" => "😲",
         "SAD" => "😢",
         "OMG" => "😱",
         _ => "✨", // LINE 的自訂／付費回應

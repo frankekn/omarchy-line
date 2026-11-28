@@ -63,7 +63,9 @@ jobs:
           deno run -A tests/web/state-notify.js
           deno run -A tests/web/fd-exhaustion.js
       - name: shell syntax
-        run: sh -n daemon/enil-run.sh
+        run: |
+          sh -n daemon/enil-run.sh daemon/enil-build.sh daemon/enil-ctl.sh daemon/enil-fingerprint.sh daemon/enil-flags.sh daemon/install.sh
+          bash -n tests/qml/keytest/run.sh tools/demo-screenshots.sh
       - name: manifest sanity
         run: node -e 'const m = require("./manifest.json"); for (const k of ["id", "name", "version"]) if (!m[k]) throw new Error("manifest.json missing " + k)'
 

@@ -125,7 +125,6 @@ export function createMessagesView(ctx) {
     }
     ctx.resetReactionPickers();
   }
-  // enil:message-actions-begin
   function locationCard(place) {
     const card = el("div", "location-card");
     const title = String(place.title || ""),
@@ -265,7 +264,6 @@ export function createMessagesView(ctx) {
     }
     updateNavigation();
   }
-  // enil:message-actions-end
   function messageNode(message, includeMedia = true) {
     const chat = model.active,
       own = message.from === model.account,

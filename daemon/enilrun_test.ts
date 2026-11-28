@@ -384,6 +384,45 @@ Deno.test("generated artifacts and caches do not invalidate the binary", async (
   assertEquals(r.out.trim(), "fake-compiled");
 });
 
+Deno.test("bundled web public assets invalidate the compiled binary fingerprint", async () => {
+  await using f = await fixture({
+    status: " 4d6aa18f daemon/vendor/linejs",
+    denoOnPath: true,
+  });
+  await Deno.mkdir(`${f.plugin}/daemon/web/public`, { recursive: true });
+  await Deno.writeTextFile(
+    `${f.plugin}/daemon/web/public/geist.woff2`,
+    "font-v1",
+  );
+  await Deno.writeTextFile(
+    `${f.plugin}/daemon/web/public/icon-192.png`,
+    "png-v1",
+  );
+  await Deno.writeTextFile(
+    `${f.plugin}/daemon/web/public/manifest.webmanifest`,
+    '{"name":"v1"}',
+  );
+  assertEquals((await f.build()).code, 0);
+  assertEquals((await f.run()).out.trim(), "fake-compiled");
+
+  for (
+    const [rel, next] of [
+      ["web/public/geist.woff2", "font-v2"],
+      ["web/public/icon-192.png", "png-v2"],
+      ["web/public/manifest.webmanifest", '{"name":"v2"}'],
+    ] as const
+  ) {
+    await Deno.writeTextFile(`${f.plugin}/daemon/${rel}`, next);
+    const r = await f.run();
+    assertEquals(r.code, 0, r.err);
+    assert(
+      r.out.startsWith("fake-deno run"),
+      `${rel} change should invalidate compiled binary`,
+    );
+    assertEquals((await f.build()).code, 0);
+  }
+});
+
 for (const tool of ["find", "sort", "xargs", "sha256sum", "mktemp"]) {
   Deno.test(`${tool} fingerprint failure never runs a stale binary`, async () => {
     await using f = await fixture({

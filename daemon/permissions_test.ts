@@ -69,12 +69,26 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
       "wl-paste",
     ],
   );
-  // Every variable modules/env.ts, daemon.ts and web/server.ts read is allowed, and
-  // nothing is allowed that none of them nor a dependency reads.
+  // Every variable read across the daemon runtime (daemon.ts, profiles.ts,
+  // proxy.ts, modules/*.ts, web/*.ts) must be allowed, and nothing may be
+  // allowed that none of them nor a dependency reads.
+  const runtimeFiles = [
+    `${DAEMON_DIR}daemon.ts`,
+    `${DAEMON_DIR}profiles.ts`,
+    `${DAEMON_DIR}proxy.ts`,
+  ];
+  for (const sub of ["modules", "web"]) {
+    for await (const entry of Deno.readDir(`${DAEMON_DIR}${sub}`)) {
+      if (
+        entry.isFile && entry.name.endsWith(".ts") &&
+        !entry.name.endsWith("_test.ts")
+      ) {
+        runtimeFiles.push(`${DAEMON_DIR}${sub}/${entry.name}`);
+      }
+    }
+  }
   const env = (await Promise.all(
-    ["modules/env.ts", "daemon.ts", "profiles.ts", "web/server.ts"].map((f) =>
-      Deno.readTextFile(`${DAEMON_DIR}${f}`)
-    ),
+    runtimeFiles.map((f) => Deno.readTextFile(f)),
   )).join("\n");
   const read = new Set(
     [...env.matchAll(/(?:Deno\.env\.get|envInt)\("([A-Z_]+)"/g)].map((m) =>
@@ -95,6 +109,17 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   // read unconditionally on daemon startup so non-default profiles never fail
   // with NotCapable.
   const profilesSrc = await Deno.readTextFile(`${DAEMON_DIR}profiles.ts`);
+  const allowRunBlock = profilesSrc.match(
+    /const allowRun = \[([\s\S]*?)\]\.join\(","\)/,
+  );
+  assert(allowRunBlock, "profiles.ts defines child allowRun list");
+  const runAllowed = new Set(byName.get("--allow-run")?.split(","));
+  for (const [, bin] of allowRunBlock[1].matchAll(/"([^"]+)"/g)) {
+    assert(
+      runAllowed.has(bin),
+      `${bin} in profiles.ts child allowRun is missing from enil-flags.sh --allow-run`,
+    );
+  }
   const allowEnvBlock = profilesSrc.match(
     /const allowEnv = \[([\s\S]*?)\]\.join\(","\)/,
   );
@@ -102,6 +127,16 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   const childAllowed = new Set(
     [...allowEnvBlock[1].matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]),
   );
+  const forwardBlock = profilesSrc.match(
+    /const key of \[([\s\S]*?)\]/,
+  );
+  assert(forwardBlock, "profiles.ts defines child env forwarding list");
+  for (const [, key] of forwardBlock[1].matchAll(/"([A-Z_]+)"/g)) {
+    assert(
+      childAllowed.has(key),
+      `${key} is forwarded to child profile but missing from profiles.ts allowEnv`,
+    );
+  }
   const startupEnv = (await Promise.all(
     ["modules/env.ts", "daemon.ts"].map((f) =>
       Deno.readTextFile(`${DAEMON_DIR}${f}`)

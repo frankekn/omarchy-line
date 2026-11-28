@@ -43,7 +43,7 @@
     "semiColons": true
   },
   "tasks": {
-    "check": "deno check daemon.ts",
+    "check": "deno check daemon.ts enil-ctl.ts enil-mcp.ts web/server.ts",
     "no-any": "deno test -A no_any_test.ts",
     "fmt": "deno fmt --check",
     "lint": "deno lint",

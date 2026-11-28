@@ -149,3 +149,36 @@ Deno.test("every marker pair used by the suite is present and ordered", async ()
     );
   }
 });
+
+Deno.test("every discovered enil marker in daemon.ts and modules/*.ts is unique, paired, and non-empty", async () => {
+  const seen = new Map<string, string>();
+  for (const source of await markerSources()) {
+    const src = await Deno.readTextFile(source);
+    const begins = [...src.matchAll(/\/\/ enil:([a-zA-Z0-9_-]+)-begin\b/g)];
+    for (const match of begins) {
+      const name = match[1];
+      const existing = seen.get(name);
+      assert(
+        existing === undefined,
+        `enil:${name}-begin appears in both ${existing} and ${source.pathname}`,
+      );
+      seen.set(name, source.pathname);
+      const beginIdx = match.index ?? 0;
+      const endMarker = `// enil:${name}-end`;
+      const endIdx = src.indexOf(endMarker);
+      assert(
+        endIdx > beginIdx,
+        `enil:${name}-end missing or out of order in ${source.pathname}`,
+      );
+      assert(
+        src.indexOf(endMarker, endIdx + endMarker.length) < 0,
+        `enil:${name}-end appears twice in ${source.pathname}`,
+      );
+      const body = src.slice(beginIdx + match[0].length, endIdx).trim();
+      assert(
+        body.length > 0,
+        `enil:${name} block is empty in ${source.pathname}`,
+      );
+    }
+  }
+});

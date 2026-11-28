@@ -13,6 +13,8 @@ const DAEMON_PREFIX = DAEMON_DIR.href;
 const MODULES_PREFIX = new URL("./modules/", DAEMON_DIR).href;
 const WEB_PREFIX = new URL("./web/", DAEMON_DIR).href;
 const VENDOR_PREFIX = new URL("./vendor/", DAEMON_DIR).href;
+const PROXY_ENTRY = new URL("./proxy.ts", DAEMON_DIR).href;
+const DAEMON_ENTRY = new URL("./daemon.ts", DAEMON_DIR).href;
 const BRIDGE_CONTRACT = new URL("./bridge-contract.ts", DAEMON_DIR).href;
 
 interface ResolvedDependency {
@@ -90,13 +92,17 @@ function assertNoRuntimeCycles(
   for (const specifier of modules.keys()) visit(specifier, []);
 }
 
-function assertNoModulesToWeb(graph: InfoResult): void {
+function assertModuleBoundaries(graph: InfoResult): void {
   for (const module of graph.modules) {
     if (!module.specifier.startsWith(MODULES_PREFIX)) continue;
     for (const kind of ["code", "type"] as const) {
       for (const dependency of localDependencies(module, kind)) {
         assert(
           !dependency.startsWith(WEB_PREFIX),
+          `${kind} boundary violation: ${module.specifier} -> ${dependency}`,
+        );
+        assert(
+          dependency !== DAEMON_ENTRY && dependency !== PROXY_ENTRY,
           `${kind} boundary violation: ${module.specifier} -> ${dependency}`,
         );
       }
@@ -141,13 +147,21 @@ function assertAgentIsolation(graph: InfoResult, entry: string): void {
       !module.specifier.startsWith(VENDOR_PREFIX),
       `${entry} reaches vendored code: ${module.specifier}`,
     );
+    assert(
+      !module.specifier.startsWith(WEB_PREFIX),
+      `${entry} reaches web adapter: ${module.specifier}`,
+    );
+    assert(
+      module.specifier !== DAEMON_ENTRY && module.specifier !== PROXY_ENTRY,
+      `${entry} reaches daemon/proxy root: ${module.specifier}`,
+    );
   }
 }
 
-Deno.test("daemon production graph has no runtime cycle or modules-to-web edge", async () => {
+Deno.test("daemon production graph has no runtime cycle or forbidden module boundary edge", async () => {
   const graph = await resolvedGraph("daemon.ts");
   assertNoRuntimeCycles(graph, "daemon.ts");
-  assertNoModulesToWeb(graph);
+  assertModuleBoundaries(graph);
 });
 
 Deno.test("standalone Web graph is isolated behind the neutral contract", async () => {
