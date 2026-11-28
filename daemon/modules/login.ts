@@ -81,25 +81,13 @@ import {
   prepareIncomingMessage,
 } from "./push.ts";
 import { resetStickerCache } from "./stickers.ts";
-import { avatarPending, avatars, avatarTokens, noteAvatar } from "./avatars.ts";
+import { noteAvatar, resetAvatarSession } from "./avatars.ts";
 import {
   capMap,
-  cursors,
-  goneMedia,
-  memberCache,
+  clearSessionCaches,
   NAME_CACHE_MAX,
   nameCache,
-  nameCacheEpoch,
-  paginationCursors,
-  pendingIncomingMessages,
-  rawsById,
-  reactionsBeforePublication,
-  reactionsByMessage,
-  readIndex,
-  readRanges,
-  replySources,
   trackIncomingMessage,
-  unsentBeforePublication,
 } from "./caches.ts";
 import {
   classifyLoginError,
@@ -110,6 +98,14 @@ import {
   RESTRICTED_TEXT,
   TOKEN_EXPIRED_TEXT,
 } from "./text.ts";
+
+const logoutCleanupHooks = new Set<() => void>();
+
+/** Registers a session-cleanup callback executed during logout teardown. */
+function onLogoutCleanup(fn: () => void): () => void {
+  logoutCleanupHooks.add(fn);
+  return () => logoutCleanupHooks.delete(fn);
+}
 
 /** Held from the first statement of a login attempt until it settles. */
 let loginInFlight = false;
@@ -648,13 +644,7 @@ async function logoutClaimed(
   // the panel jump to an empty conversation the moment it starts.
   clearWanted();
   forgetNames();
-  nameCacheEpoch.clear();
-  // The tokens ride in on the name lookups, so they go out with them. The
-  // files and the index stay: a picture is keyed by mid, and a mid means the
-  // same person whichever account is looking at it.
-  avatarTokens.clear();
-  avatars.clear();
-  avatarPending.clear();
+  resetAvatarSession();
   lastNotified.clear();
   // Box and message ids are LINE-global, so a re-login as another account
   // sharing a group would otherwise hit this account's cached summary.
@@ -662,26 +652,20 @@ async function logoutClaimed(
   chatSummaryStore.lastRefreshSummaryEpoch = 0;
   chatSummaryVersions.clear();
   chatSummaryStore.chatSummaryMessageIds.clear();
-  cursors.clear();
   // Box and message ids are LINE-global like the rest of the caches above,
   // and the next session's first round is a full one regardless.
   dirtyMids.clear();
   setForceFullRefresh(true);
-  unsentBeforePublication.clear();
-  pendingIncomingMessages.clear();
-  reactionsBeforePublication.clear();
-  paginationCursors.clear();
-  // Wire structs carry this account's ciphertext and metadata; same LINE-global
-  // id collision reasoning as cursors above.
-  rawsById.clear();
-  goneMedia.clear();
-  // Same reason, and one more: the list is filtered against `me`, so keeping
-  // it would offer the new account a picker with itself in it.
-  memberCache.clear();
+  clearSessionCaches();
   // A different account owns different packages, and the picker is the one
   // place that would show the previous one's.
   resetStickerCache();
   clearAlbumCache();
+  for (const cleanup of logoutCleanupHooks) {
+    try {
+      cleanup();
+    } catch { /* best-effort logout hook */ }
+  }
   // The ring is this session's history; replaying it into the next account
   // would hand it messages, reactions and 已讀 that are not its own. `eventSeq`
   // deliberately does not reset -- a seq that went backwards inside one bootId
@@ -690,10 +674,6 @@ async function logoutClaimed(
   if (revokeCredentials && publishIdle && draftStore.clearAll()) {
     await draftStore.save().catch(() => {});
   }
-  replySources.clear();
-  reactionsByMessage.clear();
-  readRanges.clear();
-  readIndex.clear();
   await clipboardRetired;
   await mediaRetired;
   await stateInvalidated;
@@ -825,6 +805,7 @@ export {
   endLogin,
   logout,
   logoutClaimed,
+  onLogoutCleanup,
   scheduleResumeRetry,
   startLogin,
   syncNow,

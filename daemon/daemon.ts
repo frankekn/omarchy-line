@@ -66,6 +66,7 @@ import {
   createLocalBridgeBus,
   serve,
   setProfileManager,
+  wireSocketWorkers,
 } from "./modules/socket.ts";
 import {
   installRejectionGuard,
@@ -180,6 +181,7 @@ async function main() {
       console.error(`[profiles] startup failed: ${errorLine(e)}`)
     );
   }
+  wireSocketWorkers();
   // The web page bridges onto the socket above, so it starts after it.
   const webAddr = Deno.env.get("ENIL_WEB_ADDR");
   if (webAddr) {

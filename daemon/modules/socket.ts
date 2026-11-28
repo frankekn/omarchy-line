@@ -45,13 +45,11 @@ import {
   errorLine,
   errorText,
   EXPIRED_ERROR,
-  expiresAtOf,
   mediaStateFrom,
   NET_DOWN_TEXT,
   RESTRICTED_TEXT,
   TOKEN_EXPIRED_TEXT,
   UNSENT_ERROR,
-  unsentOf,
 } from "./text.ts";
 import {
   BOOT_ID,
@@ -67,8 +65,6 @@ import {
   expireClipboardStage,
   imageCache,
   localDeletes,
-  MEDIA_AUTO_DOWNLOAD_MODE,
-  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   MEDIA_DIR,
   messageIndex,
   messageStore,
@@ -94,7 +90,6 @@ import {
   readRanges,
   rememberGoneMedia,
   rememberPaginationCursor,
-  rememberRaw,
   replySources,
   unsentBeforePublication,
 } from "./caches.ts";
@@ -106,12 +101,14 @@ import {
   toPluginMessage,
 } from "./messages.ts";
 import {
-  type BackfillCandidate,
-  isE2eeRaw,
-  MEDIA_BACKFILL_WINDOW_MS,
-  planAutoDownloads,
-  rankBackfillCandidates,
-} from "./media-archive.ts";
+  backfillArchivedMedia,
+  configureMediaBackfill,
+  mediaSource,
+  resetMediaBackfillSession,
+  setWarmMessageStore,
+  warmPagePreviews,
+  warmRecentChats,
+} from "./media-backfill.ts";
 import {
   bumpChatsRevision,
   categoryStore,
@@ -143,7 +140,7 @@ import {
 import { notePanelClosed, notePanelOpened } from "./notify.ts";
 import type { Client } from "@evex/linejs";
 import { TalkMessage } from "@evex/linejs";
-import type { Json, MessageCursor, PluginMessage, TalkMsg } from "./types.ts";
+import type { Json, PluginMessage, TalkMsg } from "./types.ts";
 import { resolveName, warmNames } from "./names.ts";
 import { publishNotice } from "./notices.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
@@ -162,7 +159,13 @@ import {
   stickerListRefusal,
   stickerPackages,
 } from "./stickers.ts";
-import { loginOperation, logout, startLogin, syncNow } from "./login.ts";
+import {
+  loginOperation,
+  logout,
+  onLogoutCleanup,
+  startLogin,
+  syncNow,
+} from "./login.ts";
 // enil:histcount-begin
 /** What `count` means when the caller did not say. */
 const HISTORY_COUNT = 30;
@@ -637,7 +640,9 @@ async function handle(
     }
 
     // Thumbnails land behind the answer, not in front of it.
-    if (pageRaws?.length) warmPagePreviews(pageRaws, owner, generation);
+    if (pageRaws?.length) {
+      warmPagePreviews(pageRaws, owner, generation, mediaArchiveQueue);
+    }
     return { ok: true, data: out };
   }
 
@@ -776,7 +781,14 @@ async function handle(
       // three layers down that says nothing the user can act on.
       const state = mediaStateFrom(false, cursor.expiresAt, Date.now());
       if (state === "expired") return { ok: false, error: EXPIRED_ERROR };
-      const source = await mediaSource(id, cursor, c, generation);
+      const source = await mediaSource(
+        id,
+        cursor,
+        c,
+        generation,
+        messageStore,
+        wrap,
+      );
       if ("error" in source) return { ok: false, error: source.error };
       cached = await cacheMedia(source.tm, id, false, false, signal);
     }
@@ -830,7 +842,14 @@ async function handle(
         Date.now(),
       );
       if (state !== "ok") return { ok: false, error: "縮圖不可用" };
-      const source = await mediaSource(id, cursor, c, generation);
+      const source = await mediaSource(
+        id,
+        cursor,
+        c,
+        generation,
+        messageStore,
+        wrap,
+      );
       if ("error" in source) return { ok: false, error: source.error };
       const wrapped = source.tm;
       const raw = wrapped.raw;
@@ -1052,390 +1071,38 @@ function rememberPlaintext(
 }
 // enil:wrap-end
 
+configureMediaBackfill({ convertHistoryPage, wrap });
+setWarmMessageStore(messageStore);
+
+let workersWired = false;
+
 /**
- * preview/download need the TalkMessage an id came from. The lookup ladder is
- * memory (rawsById) -> disk (messageStore) -> LINE; only an entry neither
- * layer has seen pays the getPreviousMessages round trip to get it back.
+ * Register background warming/backfill and logout cache cleanup hooks once
+ * from the composition root (`daemon.ts`).
  */
-async function mediaSource(
-  id: string,
-  cursor: MessageCursor,
-  owner: Client,
-  generation: number,
-): Promise<{ tm: TalkMsg } | { error: string }> {
-  const cached = rawsById.get(id);
-  if (cached) return { tm: await wrap(cached, owner) };
-  // The store outlives the memory cache: a hit skips the wire and re-warms
-  // rawsById for the next media action in the same chat.
-  const myMid = String(me.mid ?? "");
-  const stored = await messageStore.get(myMid, cursor.chat, id);
-  if (stored) {
-    const raw = stored as unknown as TalkMessage["raw"];
-    rememberRaw(id, raw);
-    return { tm: await wrap(raw, owner) };
-  }
-  const raws = await owner.base.talk.getPreviousMessagesV2WithRequest({
-    request: {
-      messageBoxId: cursor.chat,
-      endMessageId: {
-        messageId: cursor.messageId,
-        deliveredTime: cursor.deliveredTime,
-      },
-      messagesCount: 1,
-    },
+export function wireSocketWorkers(): void {
+  if (workersWired) return;
+  workersWired = true;
+  onFullRound((owner, generation) => {
+    void warmRecentChats(owner, generation).catch((e) =>
+      console.error("[history] warm:", errorLine(e))
+    );
+    const myMid = String(me.mid ?? "");
+    if (myMid) {
+      void messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`).catch((
+        e,
+      ) => console.error("[index] sync:", errorLine(e)));
+    }
+    void backfillArchivedMedia(owner, generation, mediaArchiveQueue).catch((
+      e,
+    ) => console.error("[media] backfill:", errorLine(e)));
   });
-  if (!sessionIsCurrent(owner, generation)) return { error: "尚未登入" };
-  if (!raws.length) return { error: "找不到訊息" };
-  // A fetched raw goes into the store too, so the next preview/download for
-  // this chat answers locally even after the memory cache evicts it.
-  messageStore.append(myMid, cursor.chat, raws);
-  return { tm: await wrap(raws[0], owner) };
+  onLogoutCleanup(() => {
+    historyRevalidations.clear();
+    publishedHistory.clear();
+    resetMediaBackfillSession();
+  });
 }
-
-/**
- * Once a history page is answered, pull the newest few thumbnails in before
- * their delegates ask -- the open already paid one round trip, and each
- * visible image paying another is what makes a photo chat feel slow. Capped
- * and pooled so warming never competes with a request the user actually
- * issued; cacheMedia itself skips files already on disk.
- */
-const PREVIEW_WARM_MAX = 12;
-
-function warmPagePreviews(
-  raws: unknown[],
-  owner: Client,
-  generation: number,
-): void {
-  if (restriction || !sessionIsCurrent(owner, generation)) return;
-  const eligible: {
-    raw: TalkMessage["raw"];
-    id: string;
-    preview: boolean;
-    original: boolean;
-  }[] = [];
-  const now = Date.now();
-  for (
-    let i = raws.length - 1;
-    i >= 0 && eligible.length < PREVIEW_WARM_MAX;
-    i--
-  ) {
-    const raw = raws[i] as TalkMessage["raw"];
-    const id = String(raw?.id ?? "");
-    if (!id) continue;
-    const meta = (raw.contentMetadata ?? {}) as Json;
-    const mediaState = mediaStateFor(
-      id,
-      unsentOf(meta),
-      expiresAtOf(meta),
-      now,
-    );
-    if (mediaState !== "ok") continue;
-    const contentType = String(raw.contentType ?? "NONE");
-    const previewable = previewableMessage(raw);
-    const rawFileSize = meta.FILE_SIZE ? Number(meta.FILE_SIZE) : undefined;
-    const plan = planAutoDownloads(
-      {
-        id,
-        contentType,
-        mediaState,
-        previewable,
-        fileSize: Number.isFinite(rawFileSize) ? rawFileSize : undefined,
-        isE2ee: isE2eeRaw(raw),
-      },
-      {
-        mode: MEDIA_AUTO_DOWNLOAD_MODE,
-        videoMaxBytes: MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
-      },
-    );
-    if (!plan.preview && !plan.original) continue;
-    eligible.push({
-      raw,
-      id,
-      preview: plan.preview,
-      original: plan.original,
-    });
-  }
-  if (!eligible.length) return;
-  void (async () => {
-    for (const item of eligible) {
-      if (!sessionIsCurrent(owner, generation) || restriction) return;
-      try {
-        const [hasCachedPreview, hasCachedOriginal] = await Promise.all([
-          item.preview || isE2eeRaw(item.raw)
-            ? cachedMediaPath(item.id, true)
-            : Promise.resolve(null),
-          item.original
-            ? cachedMediaPath(item.id, false)
-            : Promise.resolve(null),
-        ]);
-        if (!sessionIsCurrent(owner, generation) || restriction) return;
-        const needPreview = item.preview && !hasCachedPreview;
-        const needOriginal = item.original &&
-          !hasCachedOriginal &&
-          !(String(item.raw.contentType ?? "") === "IMAGE" &&
-            isE2eeRaw(item.raw) && hasCachedPreview);
-        if (!needPreview && !needOriginal) continue;
-        if (
-          cursors.get(item.id)?.unsent ||
-          cursors.get(item.id)?.deleted ||
-          unsentBeforePublication.has(item.id)
-        ) {
-          continue;
-        }
-        const tm = await wrap(item.raw, owner);
-        if (!sessionIsCurrent(owner, generation) || restriction) return;
-        if (
-          cursors.get(item.id)?.unsent ||
-          cursors.get(item.id)?.deleted ||
-          unsentBeforePublication.has(item.id)
-        ) {
-          continue;
-        }
-        if (needPreview) {
-          mediaArchiveQueue.enqueue(tm, item.id, true, owner, generation);
-        }
-        if (needOriginal) {
-          mediaArchiveQueue.enqueue(tm, item.id, false, owner, generation);
-        }
-      } catch { /* warming is best-effort */ }
-    }
-  })();
-}
-
-/**
- * The convert step shared by wire-fetched and store-served pages. Callers
- * hand raws oldest-first -- LINE serves newest-first and the store keeps
- * ascending id order, so both arrive already shaped. The decrypt-heavy wraps
- * run through a bounded pool while toPluginMessage stays sequential: it reads
- * replySources that earlier same-page messages write, so a reply's quoted
- * line only exists once its target has been converted. null means the
- * session died mid-conversion; callers answer 尚未登入.
- */
-// The block between the enil:warmrecent markers is sliced out verbatim by
-// warmrecent_test.ts.
-// enil:warmrecent-begin
-/** How many of the most recent chats a new session prepares ahead of a click. */
-const WARM_RECENT_CHATS = 12;
-/** Messages per chat: the panel's usual page, not the protocol's ceiling. */
-const WARM_PAGE = 100;
-let warmedGeneration = -1;
-
-/**
- * What LINE's own app has ready before you tap a chat: its newest messages
- * decrypted and its senders named. Once per session, after the first full
- * round has sorted the list, the store's tail of each of the most recent chats
- * goes through the same conversion an open would run -- so the first open of
- * the day is a cache hit instead of a decrypt and a name lookup per sender.
- * Store-only: no message is fetched from LINE, and only the name and key
- * lookups an open would have made anyway can reach it. One chat at a time,
- * behind anything the panel asks for.
- */
-async function warmRecentChats(owner: Client, generation: number) {
-  if (warmedGeneration === generation) return;
-  warmedGeneration = generation;
-  const myMid = String(me.mid ?? "");
-  const recent = [...chats]
-    .sort((a, b) => Number(b.lastTime || 0) - Number(a.lastTime || 0))
-    .slice(0, WARM_RECENT_CHATS);
-  for (const row of recent) {
-    if (!sessionIsCurrent(owner, generation) || restriction) return;
-    const tail = await messageStore.tail(myMid, row.mid, WARM_PAGE);
-    if (!tail?.length) continue;
-    await convertHistoryPage(tail, row.mid, owner, generation);
-  }
-}
-// enil:warmrecent-end
-
-const MEDIA_BACKFILL_DELAY_MS = 15_000;
-const MEDIA_BACKFILL_STEP_MS = 750;
-const MEDIA_BACKFILL_MAX_ITEMS = 250;
-const MEDIA_BACKFILL_TAIL_PER_CHAT = 200;
-const MEDIA_BACKFILL_FILE_RE = /^([A-Za-z0-9_-]{1,128})\.jsonl$/;
-let backfilledGeneration = -1;
-
-async function backfillArchivedMedia(
-  owner: Client,
-  generation: number,
-): Promise<void> {
-  if (
-    MEDIA_AUTO_DOWNLOAD_MODE === "off" ||
-    backfilledGeneration === generation ||
-    !sessionIsCurrent(owner, generation) ||
-    restriction
-  ) {
-    return;
-  }
-  const myMid = String(me.mid ?? "");
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(myMid)) return;
-  backfilledGeneration = generation;
-
-  await new Promise((r) => setTimeout(r, MEDIA_BACKFILL_DELAY_MS));
-  if (!sessionIsCurrent(owner, generation) || restriction) return;
-
-  const dir = `${STATE_DIR}/messages/${myMid}`;
-  const chatMids: string[] = [];
-  try {
-    for await (const entry of Deno.readDir(dir)) {
-      if (!entry.isFile || entry.isSymlink) continue;
-      const m = MEDIA_BACKFILL_FILE_RE.exec(entry.name);
-      if (m) chatMids.push(m[1]);
-    }
-  } catch {
-    return;
-  }
-  if (!chatMids.length) return;
-
-  const now = Date.now();
-  const cutoff = now - MEDIA_BACKFILL_WINDOW_MS;
-  const policy = {
-    mode: MEDIA_AUTO_DOWNLOAD_MODE,
-    videoMaxBytes: MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
-  };
-  const candidates: BackfillCandidate<TalkMessage["raw"]>[] = [];
-
-  for (const chatMid of chatMids) {
-    if (!sessionIsCurrent(owner, generation) || restriction) return;
-    const tail = await messageStore.tail(
-      myMid,
-      chatMid,
-      MEDIA_BACKFILL_TAIL_PER_CHAT,
-    ).catch(() => null);
-    if (!tail?.length) continue;
-
-    for (const item of tail) {
-      const raw = item as unknown as TalkMessage["raw"];
-      const id = String(raw?.id ?? "");
-      if (!id) continue;
-      const createdTime = Number(raw?.createdTime ?? 0);
-      if (!Number.isFinite(createdTime) || createdTime < cutoff) continue;
-      const meta = (raw.contentMetadata ?? {}) as Json;
-      const mediaState = mediaStateFor(
-        id,
-        unsentOf(meta),
-        expiresAtOf(meta),
-        now,
-      );
-      if (mediaState !== "ok") continue;
-      if (
-        cursors.get(id)?.unsent ||
-        cursors.get(id)?.deleted ||
-        unsentBeforePublication.has(id)
-      ) continue;
-
-      const contentType = String(raw.contentType ?? "NONE");
-      const previewable = previewableMessage(raw);
-      const rawFileSize = meta.FILE_SIZE ? Number(meta.FILE_SIZE) : undefined;
-      const isE2ee = isE2eeRaw(raw);
-      const plan = planAutoDownloads(
-        {
-          id,
-          contentType,
-          mediaState,
-          previewable,
-          fileSize: Number.isFinite(rawFileSize) ? rawFileSize : undefined,
-          isE2ee,
-        },
-        policy,
-      );
-      if (!plan.preview && !plan.original) continue;
-
-      const [hasCachedPreview, hasCachedOriginal] = await Promise.all([
-        plan.preview || isE2ee
-          ? cachedMediaPath(id, true)
-          : Promise.resolve(null),
-        plan.original ? cachedMediaPath(id, false) : Promise.resolve(null),
-      ]);
-      const needPreview = plan.preview && !hasCachedPreview;
-      const needOriginal = plan.original &&
-        !hasCachedOriginal &&
-        !(contentType === "IMAGE" && isE2ee && hasCachedPreview);
-      if (!needPreview && !needOriginal) continue;
-
-      candidates.push({
-        id,
-        contentType,
-        createdTime,
-        needPreview,
-        needOriginal,
-        raw,
-      });
-    }
-  }
-
-  const ranked = rankBackfillCandidates(candidates, MEDIA_BACKFILL_MAX_ITEMS);
-  if (!ranked.length) return;
-  console.log(`[media] backfill: queued=${ranked.length}`);
-
-  for (const item of ranked) {
-    while (mediaArchiveQueue.pendingCount() >= 2) {
-      await new Promise((r) => setTimeout(r, 250));
-      if (!sessionIsCurrent(owner, generation) || restriction) return;
-    }
-    if (!sessionIsCurrent(owner, generation) || restriction) return;
-    if (
-      cursors.get(item.id)?.unsent ||
-      cursors.get(item.id)?.deleted ||
-      unsentBeforePublication.has(item.id)
-    ) {
-      continue;
-    }
-    const meta = (item.raw.contentMetadata ?? {}) as Json;
-    if (
-      mediaStateFor(item.id, unsentOf(meta), expiresAtOf(meta), Date.now()) !==
-        "ok"
-    ) {
-      continue;
-    }
-    try {
-      const [hasCachedPreview, hasCachedOriginal] = await Promise.all([
-        item.needPreview || isE2eeRaw(item.raw)
-          ? cachedMediaPath(item.id, true)
-          : Promise.resolve(null),
-        item.needOriginal
-          ? cachedMediaPath(item.id, false)
-          : Promise.resolve(null),
-      ]);
-      const needPreview = item.needPreview && !hasCachedPreview;
-      const needOriginal = item.needOriginal &&
-        !hasCachedOriginal &&
-        !(String(item.raw.contentType ?? "") === "IMAGE" &&
-          isE2eeRaw(item.raw) && hasCachedPreview);
-      if (!needPreview && !needOriginal) continue;
-
-      const tm = await wrap(item.raw, owner);
-      if (!sessionIsCurrent(owner, generation) || restriction) return;
-      if (
-        cursors.get(item.id)?.unsent ||
-        cursors.get(item.id)?.deleted ||
-        unsentBeforePublication.has(item.id)
-      ) {
-        continue;
-      }
-      if (needPreview) {
-        mediaArchiveQueue.enqueue(tm, item.id, true, owner, generation);
-      }
-      if (needOriginal) {
-        mediaArchiveQueue.enqueue(tm, item.id, false, owner, generation);
-      }
-    } catch { /* best-effort backfill */ }
-    await new Promise((r) => setTimeout(r, MEDIA_BACKFILL_STEP_MS));
-  }
-}
-
-onFullRound((owner, generation) => {
-  void warmRecentChats(owner, generation).catch((e) =>
-    console.error("[history] warm:", errorLine(e))
-  );
-  const myMid = String(me.mid ?? "");
-  if (myMid) {
-    void messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`).catch((e) =>
-      console.error("[index] sync:", errorLine(e))
-    );
-  }
-  void backfillArchivedMedia(owner, generation).catch((e) =>
-    console.error("[media] backfill:", errorLine(e))
-  );
-});
 
 // The block between the enil:pagenames markers is sliced out verbatim by
 // pagenames_test.ts.

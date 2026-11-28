@@ -325,10 +325,27 @@ export async function sweepMedia(
 }
 // enil:sweep-end
 
+function clearSessionCaches(): void {
+  nameCacheEpoch.clear();
+  cursors.clear();
+  unsentBeforePublication.clear();
+  pendingIncomingMessages.clear();
+  reactionsBeforePublication.clear();
+  paginationCursors.clear();
+  rawsById.clear();
+  goneMedia.clear();
+  memberCache.clear();
+  replySources.clear();
+  reactionsByMessage.clear();
+  readRanges.clear();
+  readIndex.clear();
+}
+
 export {
   capCursors,
   capMap,
   capUnsentBeforePublication,
+  clearSessionCaches,
   CONTACT_BATCH,
   CURSOR_CACHE_MAX,
   cursors,

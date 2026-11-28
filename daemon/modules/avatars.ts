@@ -435,6 +435,12 @@ async function sweepAvatars(): Promise<void> {
   scheduleAvatarIndexSave();
 }
 
+function resetAvatarSession(): void {
+  avatarTokens.clear();
+  avatars.clear();
+  avatarPending.clear();
+}
+
 export {
   avatarFileFor,
   avatarNow,
@@ -446,6 +452,7 @@ export {
   noteAvatar,
   pictureTokenOf,
   readCapped,
+  resetAvatarSession,
   resolveAvatar,
   sweepAvatars,
 };
