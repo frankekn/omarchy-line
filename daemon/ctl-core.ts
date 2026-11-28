@@ -15,6 +15,9 @@ import {
 
 const CHAT_MID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
+/** Timeout for slow media transfer commands (sendFile, download, albumPhoto). */
+export const MEDIA_COMMAND_TIMEOUT_MS = 180_000;
+
 export interface ControlPolicy {
   /** When set, every request is locked to this single profile. */
   lockedProfile: string | null;
@@ -210,6 +213,40 @@ export function filterCategoriesReply(
         : [],
     }));
   return { ...res, data: { ...data, categories } };
+}
+
+/**
+ * Narrow a `profilesList` socket reply to `ENIL_LOCK_PROFILE` when locked.
+ */
+export function filterProfilesReply(
+  policy: ControlPolicy,
+  res: Record<string, unknown>,
+): Record<string, unknown> {
+  if (
+    !policy.lockedProfile || !res.ok || !res.data ||
+    typeof res.data !== "object"
+  ) {
+    return res;
+  }
+  const data = res.data as { profiles?: unknown };
+  if (!Array.isArray(data.profiles)) return res;
+  const profiles = data.profiles.filter(
+    (p) =>
+      Boolean(p) && typeof p === "object" &&
+      (p as { name?: unknown }).name === policy.lockedProfile,
+  );
+  return { ...res, data: { ...data, profiles } };
+}
+
+/** Write every byte of `bytes` across partial short writes. */
+export async function writeAll(
+  writer: { write(p: Uint8Array): Promise<number> },
+  bytes: Uint8Array,
+): Promise<void> {
+  let off = 0;
+  while (off < bytes.length) {
+    off += await writer.write(bytes.subarray(off));
+  }
 }
 
 export function assertCanUseRaw(policy: ControlPolicy): void {
@@ -462,8 +499,7 @@ export async function sendSocketCommand(
   }, timeoutMs);
   try {
     const bytes = new TextEncoder().encode(req);
-    let off = 0;
-    while (off < bytes.length) off += await conn.write(bytes.subarray(off));
+    await writeAll(conn, bytes);
     const lines = conn.readable
       .pipeThrough(new TextDecoderStream())
       .pipeThrough(new TextLineStream());
@@ -513,8 +549,7 @@ export async function subscribeSocketEvents(
     if (opts.includeChats) payload.includeChats = true;
 
     const bytes = new TextEncoder().encode(JSON.stringify(payload) + "\n");
-    let off = 0;
-    while (off < bytes.length) off += await conn.write(bytes.subarray(off));
+    await writeAll(conn, bytes);
 
     let lastSeq = opts.sinceSeq ?? 0;
     const lines = conn.readable

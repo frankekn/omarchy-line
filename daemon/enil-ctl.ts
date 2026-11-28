@@ -42,8 +42,10 @@ import {
   createSendRateLimiter,
   defaultSockPath,
   filterCategoriesReply,
+  filterProfilesReply,
   isMentioningMe,
   listChatsLocal,
+  MEDIA_COMMAND_TIMEOUT_MS,
   policyFromEnv,
   profilePaths,
   rateLimitStatePath,
@@ -74,6 +76,20 @@ function parseArgs(argv: string[]): {
 
 function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
+}
+
+async function runSocket(
+  sockPath: string,
+  payload: Record<string, unknown>,
+  opts?: {
+    timeoutMs?: number;
+    transform?: (res: Record<string, unknown>) => Record<string, unknown>;
+  },
+): Promise<never> {
+  const raw = await sendSocketCommand(sockPath, payload, opts?.timeoutMs);
+  const res = opts?.transform ? opts.transform(raw) : raw;
+  printJson(res);
+  Deno.exit(res.ok ? 0 : 1);
 }
 
 function parseEventArgs(args: string[]): {
@@ -154,20 +170,11 @@ async function main(): Promise<void> {
   if (cmd === "profiles") {
     const sub = rest[1] ?? "list";
     if (sub === "list") {
-      const res = await sendSocketCommand(defaultSock, { cmd: "profilesList" });
-      if (
-        policy.lockedProfile && res.ok && res.data &&
-        typeof res.data === "object"
-      ) {
-        const data = res.data as { profiles?: { name?: string }[] };
-        if (Array.isArray(data.profiles)) {
-          data.profiles = data.profiles.filter((p) =>
-            p.name === policy.lockedProfile
-          );
-        }
-      }
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
+      await runSocket(
+        defaultSock,
+        { cmd: "profilesList" },
+        { transform: (res) => filterProfilesReply(policy, res) },
+      );
     }
     assertCanSend(policy, `profiles ${sub}`);
     if (policy.lockedProfile) {
@@ -176,33 +183,20 @@ async function main(): Promise<void> {
       );
     }
     if (sub === "add") {
-      const name = rest[2] ?? "";
-      const res = await sendSocketCommand(defaultSock, {
-        cmd: "profilesAdd",
-        name,
-      });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
+      await runSocket(defaultSock, { cmd: "profilesAdd", name: rest[2] ?? "" });
     }
     if (sub === "remove") {
-      const name = rest[2] ?? "";
-      const purge = rest.includes("--purge");
-      const res = await sendSocketCommand(defaultSock, {
+      await runSocket(defaultSock, {
         cmd: "profilesRemove",
-        name,
-        purge,
+        name: rest[2] ?? "",
+        purge: rest.includes("--purge"),
       });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
     }
     if (sub === "start" || sub === "stop") {
-      const name = rest[2] ?? "";
-      const res = await sendSocketCommand(defaultSock, {
+      await runSocket(defaultSock, {
         cmd: sub === "start" ? "profilesStart" : "profilesStop",
-        name,
+        name: rest[2] ?? "",
       });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
     }
     console.error(`Unknown profiles subcommand: ${sub}`);
     Deno.exit(2);
@@ -256,9 +250,7 @@ async function main(): Promise<void> {
         payload.before = rest[++i];
       }
     }
-    const res = await sendSocketCommand(sock, payload);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, payload);
   }
   if (cmd === "search") {
     const payload: Record<string, unknown> = { cmd: "search" };
@@ -286,9 +278,7 @@ async function main(): Promise<void> {
       }
     }
     if (!payload.q && queryPositional) payload.q = queryPositional;
-    const res = await sendSocketCommand(sock, payload);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, payload);
   }
   if (cmd === "events") {
     const parsed = parseEventArgs(rest.slice(1));
@@ -299,9 +289,7 @@ async function main(): Promise<void> {
     if (parsed.chat) payload.chat = parsed.chat;
     if (parsed.kinds?.length) payload.kinds = parsed.kinds;
     if (parsed.limit !== undefined) payload.limit = parsed.limit;
-    const res = await sendSocketCommand(sock, payload);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, payload);
   }
   if (cmd === "watch") {
     const parsed = parseEventArgs(rest.slice(1));
@@ -370,9 +358,7 @@ async function main(): Promise<void> {
       for (let i = 2; i < rest.length; i++) {
         if (rest[i] === "--chat") payload.chat = rest[++i] ?? "";
       }
-      const res = await sendSocketCommand(sock, payload);
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
+      await runSocket(sock, payload);
     }
     if (sub === "set") {
       const chat = rest[2] ?? "";
@@ -383,22 +369,18 @@ async function main(): Promise<void> {
         if (rest[i] === "--reply") replyTo = rest[++i] ?? "";
         else textParts.push(rest[i]);
       }
-      const res = await sendSocketCommand(sock, {
+      await runSocket(sock, {
         cmd: "draftSet",
         chat,
         text: textParts.join(" "),
         ...(replyTo ? { replyTo } : {}),
         source: "agent",
       });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
     }
     if (sub === "clear") {
       const chat = rest[2] ?? "";
       assertCanDraft(policy, "drafts clear", chat);
-      const res = await sendSocketCommand(sock, { cmd: "draftClear", chat });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
+      await runSocket(sock, { cmd: "draftClear", chat });
     }
     if (sub === "suggest") {
       const chat = rest[2] ?? "";
@@ -413,7 +395,7 @@ async function main(): Promise<void> {
         else if (rest[i] === "--by") by = rest[++i] ?? "";
         else textParts.push(rest[i]);
       }
-      const res = await sendSocketCommand(sock, {
+      await runSocket(sock, {
         cmd: "draftSuggest",
         chat,
         text: textParts.join(" "),
@@ -421,20 +403,16 @@ async function main(): Promise<void> {
         ...(note ? { note } : {}),
         by: by ?? "agent",
       });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
     }
     if (sub === "dismiss") {
       const chat = rest[2] ?? "";
       const draftId = rest[3] ?? "";
       assertCanDraft(policy, "drafts dismiss", chat);
-      const res = await sendSocketCommand(sock, {
+      await runSocket(sock, {
         cmd: "draftDismiss",
         chat,
         draftId,
       });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
     }
     if (sub === "approve") {
       const chat = rest[2] ?? "";
@@ -447,15 +425,13 @@ async function main(): Promise<void> {
         if (rest[i] === "--text") textOverride = rest[++i] ?? "";
         else if (rest[i] === "--reply") replyTo = rest[++i] ?? "";
       }
-      const res = await sendSocketCommand(sock, {
+      await runSocket(sock, {
         cmd: "draftApprove",
         chat,
         draftId,
         ...(textOverride !== undefined ? { text: textOverride } : {}),
         ...(replyTo !== undefined ? { replyTo } : {}),
       });
-      printJson(res);
-      Deno.exit(res.ok ? 0 : 1);
     }
     console.error(`Unknown drafts subcommand: ${sub}`);
     Deno.exit(2);
@@ -469,18 +445,14 @@ async function main(): Promise<void> {
         payload.limit = Number(rest[++i]);
       }
     }
-    const res = await sendSocketCommand(sock, payload);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, payload);
   }
   if (cmd === "send") {
     const chat = rest[1] ?? "";
     assertCanSend(policy, "send", chat);
     rateLimiter.consume("send");
     const text = rest.slice(2).join(" ");
-    const res = await sendSocketCommand(sock, { cmd: "send", chat, text });
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, { cmd: "send", chat, text });
   }
   if (cmd === "reply") {
     const chat = rest[1] ?? "";
@@ -488,38 +460,32 @@ async function main(): Promise<void> {
     rateLimiter.consume("reply");
     const replyTo = rest[2] ?? "";
     const text = rest.slice(3).join(" ");
-    const res = await sendSocketCommand(sock, {
+    await runSocket(sock, {
       cmd: "reply",
       chat,
       replyTo,
       text,
     });
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "send-file") {
     const chat = rest[1] ?? "";
     assertCanSend(policy, "send-file", chat);
     rateLimiter.consume("send-file");
     const path = rest[2] ?? "";
-    const res = await sendSocketCommand(
+    await runSocket(
       sock,
       { cmd: "sendFile", chat, path },
-      180_000,
+      { timeoutMs: MEDIA_COMMAND_TIMEOUT_MS },
     );
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "download") {
     const chat = rest[1] ?? "";
     const messageId = rest[2] ?? "";
-    const res = await sendSocketCommand(
+    await runSocket(
       sock,
       { cmd: "download", chat, messageId },
-      180_000,
+      { timeoutMs: MEDIA_COMMAND_TIMEOUT_MS },
     );
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "albums") {
     const chat = rest[1] ?? "";
@@ -528,9 +494,7 @@ async function main(): Promise<void> {
       if (rest[i] === "--refresh") payload.refresh = true;
       else if (rest[i] === "--cursor") payload.cursor = rest[++i] ?? "";
     }
-    const res = await sendSocketCommand(sock, payload);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, payload);
   }
   if (cmd === "album-photos") {
     const chat = rest[1] ?? "";
@@ -546,53 +510,43 @@ async function main(): Promise<void> {
         payload.limit = Number(rest[++i]);
       }
     }
-    const res = await sendSocketCommand(sock, payload);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, payload);
   }
   if (cmd === "album-photo") {
     const chat = rest[1] ?? "";
     const albumId = rest[2] ?? "";
     const oid = rest[3] ?? "";
     const sid = rest.includes("--video") ? "v" : "a";
-    const res = await sendSocketCommand(
+    await runSocket(
       sock,
       { cmd: "albumPhoto", chat, albumId, oid, sid },
-      180_000,
+      { timeoutMs: MEDIA_COMMAND_TIMEOUT_MS },
     );
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "delete-message") {
     const chat = rest[1] ?? "";
     assertCanSend(policy, "delete-message", chat);
     const messageId = rest[2] ?? "";
-    const res = await sendSocketCommand(sock, {
+    await runSocket(sock, {
       cmd: "deleteMessage",
       chat,
       messageId,
     });
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "delete-chat") {
     const chat = rest[1] ?? "";
     assertCanSend(policy, "delete-chat", chat);
-    const res = await sendSocketCommand(sock, {
+    await runSocket(sock, {
       cmd: "deleteChat",
       chat,
     });
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
   }
   if (cmd === "categories") {
-    printJson(
-      filterCategoriesReply(
-        policy,
-        await sendSocketCommand(sock, { cmd: "categories" }),
-      ),
+    await runSocket(
+      sock,
+      { cmd: "categories" },
+      { transform: (res) => filterCategoriesReply(policy, res) },
     );
-    return;
   }
   if (cmd === "set-category") {
     const chat = rest[1] ?? "";
@@ -600,22 +554,16 @@ async function main(): Promise<void> {
     const payload: Record<string, unknown> = { cmd: "setCategory", chat };
     const name = rest[2] ?? "";
     if (name.trim()) payload.category = name;
-    const res = await sendSocketCommand(sock, payload);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, payload);
   }
   if (cmd === "login") {
     assertCanSend(policy, "login");
-    const res = await sendSocketCommand(sock, { cmd: "login" });
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, { cmd: "login" });
   }
   if (cmd === "raw") {
     assertCanUseRaw(policy);
     const raw = JSON.parse(rest[1] ?? "{}") as Record<string, unknown>;
-    const res = await sendSocketCommand(sock, raw);
-    printJson(res);
-    Deno.exit(res.ok ? 0 : 1);
+    await runSocket(sock, raw);
   }
 
   console.error(`Unknown command: ${cmd}`);

@@ -19,12 +19,15 @@ import {
   createSendRateLimiter,
   defaultSockPath,
   filterCategoriesReply,
+  filterProfilesReply,
   listChatsLocal,
+  MEDIA_COMMAND_TIMEOUT_MS,
   policyFromEnv,
   profilePaths,
   rateLimitStatePath,
   resolveProfile,
   sendSocketCommand,
+  writeAll,
 } from "./ctl-core.ts";
 
 const PROTOCOL_VERSION = "2024-11-05";
@@ -458,18 +461,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         const res = await sendCmd(defaultSockPath(deps.baseDir), {
           cmd: "profilesList",
         });
-        if (
-          deps.policy.lockedProfile && res.ok && res.data &&
-          typeof res.data === "object"
-        ) {
-          const data = res.data as { profiles?: { name?: string }[] };
-          if (Array.isArray(data.profiles)) {
-            data.profiles = data.profiles.filter((p) =>
-              p.name === deps.policy.lockedProfile
-            );
-          }
-        }
-        result = res;
+        result = filterProfilesReply(deps.policy, res);
       } else {
         const profile = resolveProfile(
           requestedProfile,
@@ -553,7 +545,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
             cmd: "download",
             chat: String(args.chat ?? ""),
             messageId: String(args.messageId ?? ""),
-          }, 180_000);
+          }, MEDIA_COMMAND_TIMEOUT_MS);
         } else if (name === "list_albums") {
           const payload: Record<string, unknown> = {
             cmd: "albumsList",
@@ -582,7 +574,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
             albumId: String(args.albumId ?? ""),
             oid: String(args.oid ?? ""),
             sid: args.sid === "v" ? "v" : "a",
-          }, 180_000);
+          }, MEDIA_COMMAND_TIMEOUT_MS);
         } else if (name === "suggest_draft") {
           const chat = String(args.chat ?? "");
           assertCanDraft(deps.policy, "suggest_draft", chat);
@@ -625,7 +617,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
             cmd: "sendFile",
             chat,
             path: String(args.path ?? ""),
-          }, 180_000);
+          }, MEDIA_COMMAND_TIMEOUT_MS);
         } else if (name === "delete_message") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "delete_message", chat);
@@ -751,7 +743,7 @@ async function main(): Promise<void> {
         id: null,
         error: { code: -32700, message: "Parse error" },
       }) + "\n";
-      await Deno.stdout.write(encoder.encode(err));
+      await writeAll(Deno.stdout, encoder.encode(err));
       continue;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -760,12 +752,12 @@ async function main(): Promise<void> {
         id: null,
         error: { code: -32600, message: "Invalid Request" },
       }) + "\n";
-      await Deno.stdout.write(encoder.encode(err));
+      await writeAll(Deno.stdout, encoder.encode(err));
       continue;
     }
     const res = await handle(parsed as JsonRpcRequest);
     if (res !== null) {
-      await Deno.stdout.write(encoder.encode(JSON.stringify(res) + "\n"));
+      await writeAll(Deno.stdout, encoder.encode(JSON.stringify(res) + "\n"));
     }
   }
 }

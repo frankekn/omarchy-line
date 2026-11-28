@@ -4,9 +4,11 @@ import {
   assertCanSend,
   assertCanUseRaw,
   assertWritable,
+  filterProfilesReply,
   listChatsLocal,
   policyFromEnv,
   resolveProfile,
+  writeAll,
 } from "./ctl-core.ts";
 import { createMcpHandler, type McpHandler, mcpTools } from "./enil-mcp.ts";
 
@@ -844,5 +846,76 @@ Deno.test("categories: list_categories filters to allowChats and set_chat_catego
     assertEquals(names({ readOnly: true }).includes("list_categories"), true);
   } finally {
     await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("ctl-core helpers: filterProfilesReply and writeAll partial writes", async () => {
+  const locked = policyFromEnv(fakeEnv({ ENIL_LOCK_PROFILE: "stella" }));
+  assertEquals(
+    filterProfilesReply(locked, {
+      ok: true,
+      data: { profiles: [{ name: "default" }, { name: "stella" }] },
+    }),
+    {
+      ok: true,
+      data: { profiles: [{ name: "stella" }] },
+    },
+  );
+
+  const chunks: number[][] = [];
+  const full = new TextEncoder().encode("abcdef");
+  await writeAll({
+    async write(p: Uint8Array): Promise<number> {
+      const take = Math.min(2, p.length);
+      chunks.push([...p.subarray(0, take)]);
+      return await Promise.resolve(take);
+    },
+  }, full);
+  assertEquals(chunks.flat(), [...full]);
+});
+
+Deno.test("enil-ctl categories exits 1 when daemon replies ok: false", async () => {
+  const stateHome = await Deno.makeTempDir({ prefix: "enil-ctl-cat-" });
+  const sockDir = `${stateHome}/enil`;
+  await Deno.mkdir(sockDir, { recursive: true });
+  const listener = Deno.listen({ transport: "unix", path: `${sockDir}/sock` });
+  const serveOnce = (async () => {
+    for await (const conn of listener) {
+      const buf = new Uint8Array(1024);
+      const n = await conn.read(buf);
+      const req = JSON.parse(new TextDecoder().decode(buf.subarray(0, n ?? 0)));
+      const reply = JSON.stringify({
+        id: req.id,
+        ok: false,
+        error: "not logged in",
+      }) + "\n";
+      await writeAll(conn, new TextEncoder().encode(reply));
+      conn.close();
+      break;
+    }
+  })();
+
+  try {
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "run",
+        "--allow-read",
+        "--allow-write",
+        "--allow-net",
+        "--allow-env",
+        new URL("./enil-ctl.ts", import.meta.url).pathname,
+        "categories",
+      ],
+      env: { XDG_STATE_HOME: stateHome },
+    }).output();
+    await serveOnce;
+    assertEquals(out.code, 1);
+    const parsed = JSON.parse(new TextDecoder().decode(out.stdout));
+    assertEquals(parsed.ok, false);
+  } finally {
+    try {
+      listener.close();
+    } catch { /* closed */ }
+    await Deno.remove(stateHome, { recursive: true });
   }
 });
