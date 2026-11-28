@@ -27,6 +27,7 @@ import {
   rateLimitStatePath,
   resolveProfile,
   sendSocketCommand,
+  shouldRefundSendQuota,
   writeAll,
 } from "./ctl-core.ts";
 
@@ -458,6 +459,11 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
     try {
       let result: unknown;
       if (name === "list_profiles") {
+        if (deps.policy.lockedProfile) {
+          throw new Error(
+            `Profile access locked to "${deps.policy.lockedProfile}" (refused "list_profiles")`,
+          );
+        }
         const res = await sendCmd(defaultSockPath(deps.baseDir), {
           cmd: "profilesList",
         });
@@ -594,7 +600,6 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         } else if (name === "send_message") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "send_message", chat);
-          limiterFor(profile).consume("send_message");
           const replyTo = typeof args.replyTo === "string" ? args.replyTo : "";
           const payload = replyTo
             ? {
@@ -608,16 +613,24 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
               chat,
               text: String(args.text ?? ""),
             };
-          result = await sendCmd(sock, payload);
+          result = await limiterFor(profile).withQuota(
+            "send_message",
+            () => sendCmd(sock, payload),
+            shouldRefundSendQuota,
+          );
         } else if (name === "send_file") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "send_file", chat);
-          limiterFor(profile).consume("send_file");
-          result = await sendCmd(sock, {
-            cmd: "sendFile",
-            chat,
-            path: String(args.path ?? ""),
-          }, MEDIA_COMMAND_TIMEOUT_MS);
+          result = await limiterFor(profile).withQuota(
+            "send_file",
+            () =>
+              sendCmd(sock, {
+                cmd: "sendFile",
+                chat,
+                path: String(args.path ?? ""),
+              }, MEDIA_COMMAND_TIMEOUT_MS),
+            shouldRefundSendQuota,
+          );
         } else if (name === "delete_message") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "delete_message", chat);

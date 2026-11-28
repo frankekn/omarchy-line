@@ -397,49 +397,125 @@ export function rateLimitStatePath(baseDir: string, profile: string): string {
   return `${profileStateDir(baseDir, profile)}/agent-rate-limit.json`;
 }
 
+export type QuotaOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: unknown };
+
+export interface SendRateLimiter {
+  consume(action: string): void;
+  withQuota<T>(
+    action: string,
+    fn: () => Promise<T>,
+    shouldRefund: (outcome: QuotaOutcome<T>) => boolean,
+  ): Promise<T>;
+}
+
+export function shouldRefundSendQuota(
+  outcome: QuotaOutcome<unknown>,
+): boolean {
+  if (outcome.ok) {
+    return typeof outcome.value === "object" &&
+      outcome.value !== null &&
+      !Array.isArray(outcome.value) &&
+      (outcome.value as { ok?: unknown }).ok === false;
+  }
+  return outcome.error instanceof Deno.errors.NotFound ||
+    outcome.error instanceof Deno.errors.ConnectionRefused;
+}
+
 export function createSendRateLimiter(
   limitPerMin: number,
   now: () => number = () => Date.now(),
   opts: { statePath?: string } = {},
-): { consume(action: string): void } {
+): SendRateLimiter {
   const cap = Number.isInteger(limitPerMin) && limitPerMin > 0
     ? limitPerMin
     : 0;
   const timestamps: number[] = [];
   const statePath = opts.statePath;
-  return {
-    consume(action: string): void {
-      if (cap === 0) return;
-      const current = now();
-      const cutoff = current - RATE_LIMIT_WINDOW_MS;
+
+  const reserve = (action: string): number | null => {
+    if (cap === 0) return null;
+    const current = now();
+    const cutoff = current - RATE_LIMIT_WINDOW_MS;
+    if (!statePath) {
+      while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+        timestamps.shift();
+      }
+      if (timestamps.length >= cap) {
+        throw new Error(
+          `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
+        );
+      }
+      timestamps.push(current);
+      return current;
+    }
+    const lockPath = `${statePath}.lock`;
+    acquireRateLimitLock(lockPath);
+    try {
+      const active = readRateLimitTimestamps(statePath, cutoff);
+      if (active.length >= cap) {
+        throw new Error(
+          `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
+        );
+      }
+      active.push(current);
+      writeRateLimitTimestamps(statePath, active);
+      return current;
+    } finally {
+      try {
+        Deno.removeSync(lockPath);
+      } catch { /* best-effort */ }
+    }
+  };
+
+  const refund = (ts: number): void => {
+    if (cap === 0) return;
+    try {
+      const cutoff = now() - RATE_LIMIT_WINDOW_MS;
       if (!statePath) {
-        while (timestamps.length > 0 && timestamps[0] <= cutoff) {
-          timestamps.shift();
-        }
-        if (timestamps.length >= cap) {
-          throw new Error(
-            `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
-          );
-        }
-        timestamps.push(current);
+        const idx = timestamps.lastIndexOf(ts);
+        if (idx !== -1) timestamps.splice(idx, 1);
         return;
       }
       const lockPath = `${statePath}.lock`;
       acquireRateLimitLock(lockPath);
       try {
         const active = readRateLimitTimestamps(statePath, cutoff);
-        if (active.length >= cap) {
-          throw new Error(
-            `ENIL_AGENT_RATE_LIMIT (${cap}/min) exceeded (refused "${action}")`,
-          );
+        const idx = active.lastIndexOf(ts);
+        if (idx !== -1) {
+          active.splice(idx, 1);
+          writeRateLimitTimestamps(statePath, active);
         }
-        active.push(current);
-        writeRateLimitTimestamps(statePath, active);
       } finally {
         try {
           Deno.removeSync(lockPath);
         } catch { /* best-effort */ }
       }
+    } catch { /* best-effort; fail-closed, never mask fn outcome */ }
+  };
+
+  return {
+    consume(action: string): void {
+      reserve(action);
+    },
+    async withQuota<T>(
+      action: string,
+      fn: () => Promise<T>,
+      shouldRefund: (outcome: QuotaOutcome<T>) => boolean,
+    ): Promise<T> {
+      const reserved = reserve(action);
+      let outcome: QuotaOutcome<T>;
+      try {
+        outcome = { ok: true, value: await fn() };
+      } catch (error) {
+        outcome = { ok: false, error };
+      }
+      if (reserved !== null && shouldRefund(outcome)) {
+        refund(reserved);
+      }
+      if (outcome.ok) return outcome.value;
+      throw outcome.error;
     },
   };
 }

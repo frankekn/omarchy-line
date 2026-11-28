@@ -1,13 +1,16 @@
-import { assertEquals, assertThrows } from "@std/assert";
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   assertCanDraft,
   assertCanSend,
   assertCanUseRaw,
   assertWritable,
+  createSendRateLimiter,
   filterProfilesReply,
   listChatsLocal,
   policyFromEnv,
+  rateLimitStatePath,
   resolveProfile,
+  shouldRefundSendQuota,
   writeAll,
 } from "./ctl-core.ts";
 import { createMcpHandler, type McpHandler, mcpTools } from "./enil-mcp.ts";
@@ -917,5 +920,191 @@ Deno.test("enil-ctl categories exits 1 when daemon replies ok: false", async () 
       listener.close();
     } catch { /* closed */ }
     await Deno.remove(stateHome, { recursive: true });
+  }
+});
+
+Deno.test("MCP refuses list_profiles when ENIL_LOCK_PROFILE is set", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-mcp-lock-list-" });
+  let called = 0;
+  try {
+    const handle = createMcpHandler({
+      baseDir: base,
+      policy: policyFromEnv(fakeEnv({ ENIL_LOCK_PROFILE: "stella" })),
+      sendCommand: () => {
+        called++;
+        return Promise.resolve({ ok: true, data: { profiles: [] } });
+      },
+    });
+    const res = await handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "list_profiles", arguments: {} },
+    });
+    const out = res?.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    assertEquals(out.isError, true);
+    assertEquals(
+      out.content[0].text.includes("stella") &&
+        out.content[0].text.includes("list_profiles"),
+      true,
+    );
+    assertEquals(called, 0);
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("withQuota refunds ok:false and offline errors but stays fail-closed on ok:true and ambiguous errors", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-rate-refund-" });
+  try {
+    const cases = [
+      { label: "memory", statePath: undefined },
+      { label: "file", statePath: rateLimitStatePath(base, "default") },
+    ];
+    for (const c of cases) {
+      let tick = 10_000;
+      const limiter = createSendRateLimiter(1, () => tick, {
+        statePath: c.statePath,
+      });
+
+      // 1. Daemon refused { ok: false } -> refunded.
+      const refused = await limiter.withQuota(
+        "send",
+        () => Promise.resolve({ ok: false, error: "not logged in" }),
+        shouldRefundSendQuota,
+      );
+      assertEquals(refused.ok, false, c.label);
+
+      // 2. Socket missing (NotFound) -> refunded.
+      await assertRejects(
+        () =>
+          limiter.withQuota(
+            "send",
+            () => Promise.reject(new Deno.errors.NotFound("no socket")),
+            shouldRefundSendQuota,
+          ),
+        Deno.errors.NotFound,
+      );
+
+      // 3. Connection refused -> refunded.
+      await assertRejects(
+        () =>
+          limiter.withQuota(
+            "send",
+            () =>
+              Promise.reject(
+                new Deno.errors.ConnectionRefused("daemon down"),
+              ),
+            shouldRefundSendQuota,
+          ),
+        Deno.errors.ConnectionRefused,
+      );
+
+      // 4. Ambiguous mid-flight error -> NOT refunded (fail-closed).
+      await assertRejects(
+        () =>
+          limiter.withQuota(
+            "send",
+            () =>
+              Promise.reject(new Error("daemon closed socket before replying")),
+            shouldRefundSendQuota,
+          ),
+        Error,
+        "before replying",
+      );
+      await assertRejects(
+        () =>
+          limiter.withQuota(
+            "send",
+            () => Promise.resolve({ ok: true }),
+            shouldRefundSendQuota,
+          ),
+        Error,
+        "ENIL_AGENT_RATE_LIMIT",
+      );
+
+      // Next window passes on { ok: true } and consumes the slot.
+      tick += 61_000;
+      const sent = await limiter.withQuota(
+        "send",
+        () => Promise.resolve({ ok: true }),
+        shouldRefundSendQuota,
+      );
+      assertEquals(sent.ok, true, c.label);
+      await assertRejects(
+        () =>
+          limiter.withQuota(
+            "send",
+            () => Promise.resolve({ ok: true }),
+            shouldRefundSendQuota,
+          ),
+        Error,
+        "ENIL_AGENT_RATE_LIMIT",
+      );
+    }
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("MCP send_message refunds quota on ok:false and enforces limit after ok:true", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-mcp-refund-" });
+  try {
+    let nextOk = false;
+    const handle = createMcpHandler({
+      baseDir: base,
+      now: () => 50_000,
+      policy: policyFromEnv(fakeEnv({ ENIL_AGENT_RATE_LIMIT: "1" })),
+      sendCommand: () =>
+        Promise.resolve(
+          nextOk
+            ? { ok: true, data: { id: "m1" } }
+            : { ok: false, error: "bad" },
+        ),
+    });
+
+    const r1 = await handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "send_message",
+        arguments: { chat: "u1", text: "first" },
+      },
+    });
+    assertEquals((r1?.result as { isError?: boolean }).isError, true);
+
+    nextOk = true;
+    const r2 = await handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "send_message",
+        arguments: { chat: "u1", text: "second" },
+      },
+    });
+    assertEquals((r2?.result as { isError?: boolean }).isError, undefined);
+
+    const r3 = await handle({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "send_message",
+        arguments: { chat: "u1", text: "third" },
+      },
+    });
+    const r3Out = r3?.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    assertEquals(r3Out.isError, true);
+    assertEquals(r3Out.content[0].text.includes("ENIL_AGENT_RATE_LIMIT"), true);
+  } finally {
+    await Deno.remove(base, { recursive: true });
   }
 });

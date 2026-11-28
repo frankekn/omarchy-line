@@ -50,7 +50,9 @@ import {
   profilePaths,
   rateLimitStatePath,
   resolveProfile,
+  type SendRateLimiter,
   sendSocketCommand,
+  shouldRefundSendQuota,
   subscribeSocketEvents,
   validateLocalWebhookUrl,
 } from "./ctl-core.ts";
@@ -84,9 +86,17 @@ async function runSocket(
   opts?: {
     timeoutMs?: number;
     transform?: (res: Record<string, unknown>) => Record<string, unknown>;
+    rateLimit?: { limiter: SendRateLimiter; action: string };
   },
 ): Promise<never> {
-  const raw = await sendSocketCommand(sockPath, payload, opts?.timeoutMs);
+  const exec = () => sendSocketCommand(sockPath, payload, opts?.timeoutMs);
+  const raw = opts?.rateLimit
+    ? await opts.rateLimit.limiter.withQuota(
+      opts.rateLimit.action,
+      exec,
+      shouldRefundSendQuota,
+    )
+    : await exec();
   const res = opts?.transform ? opts.transform(raw) : raw;
   printJson(res);
   Deno.exit(res.ok ? 0 : 1);
@@ -418,20 +428,23 @@ async function main(): Promise<void> {
       const chat = rest[2] ?? "";
       const draftId = rest[3] ?? "";
       assertCanSend(policy, "drafts approve", chat);
-      rateLimiter.consume("drafts approve");
       let textOverride: string | undefined;
       let replyTo: string | undefined;
       for (let i = 4; i < rest.length; i++) {
         if (rest[i] === "--text") textOverride = rest[++i] ?? "";
         else if (rest[i] === "--reply") replyTo = rest[++i] ?? "";
       }
-      await runSocket(sock, {
-        cmd: "draftApprove",
-        chat,
-        draftId,
-        ...(textOverride !== undefined ? { text: textOverride } : {}),
-        ...(replyTo !== undefined ? { replyTo } : {}),
-      });
+      await runSocket(
+        sock,
+        {
+          cmd: "draftApprove",
+          chat,
+          draftId,
+          ...(textOverride !== undefined ? { text: textOverride } : {}),
+          ...(replyTo !== undefined ? { replyTo } : {}),
+        },
+        { rateLimit: { limiter: rateLimiter, action: "drafts approve" } },
+      );
     }
     console.error(`Unknown drafts subcommand: ${sub}`);
     Deno.exit(2);
@@ -450,32 +463,40 @@ async function main(): Promise<void> {
   if (cmd === "send") {
     const chat = rest[1] ?? "";
     assertCanSend(policy, "send", chat);
-    rateLimiter.consume("send");
     const text = rest.slice(2).join(" ");
-    await runSocket(sock, { cmd: "send", chat, text });
+    await runSocket(
+      sock,
+      { cmd: "send", chat, text },
+      { rateLimit: { limiter: rateLimiter, action: "send" } },
+    );
   }
   if (cmd === "reply") {
     const chat = rest[1] ?? "";
     assertCanSend(policy, "reply", chat);
-    rateLimiter.consume("reply");
     const replyTo = rest[2] ?? "";
     const text = rest.slice(3).join(" ");
-    await runSocket(sock, {
-      cmd: "reply",
-      chat,
-      replyTo,
-      text,
-    });
+    await runSocket(
+      sock,
+      {
+        cmd: "reply",
+        chat,
+        replyTo,
+        text,
+      },
+      { rateLimit: { limiter: rateLimiter, action: "reply" } },
+    );
   }
   if (cmd === "send-file") {
     const chat = rest[1] ?? "";
     assertCanSend(policy, "send-file", chat);
-    rateLimiter.consume("send-file");
     const path = rest[2] ?? "";
     await runSocket(
       sock,
       { cmd: "sendFile", chat, path },
-      { timeoutMs: MEDIA_COMMAND_TIMEOUT_MS },
+      {
+        timeoutMs: MEDIA_COMMAND_TIMEOUT_MS,
+        rateLimit: { limiter: rateLimiter, action: "send-file" },
+      },
     );
   }
   if (cmd === "download") {
