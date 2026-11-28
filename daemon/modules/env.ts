@@ -9,101 +9,70 @@
  * runtime, clipboard) and errorLine from text.ts. Every other module may
  * import from it; it reaches for no daemon state.
  */
-import { createClipboardStages } from "../clipboard.ts";
-import { ImageCache } from "../imagecache.ts";
-import type { MediaAutoDownloadMode } from "./media-archive.ts";
-import { parseProfileName, profileStateDir } from "../profiles.ts";
-import { LatencyTracker, SizeTracker, WorkLane } from "../runtime.ts";
-import { errorLine } from "./text.ts";
-import { createDraftStore } from "./drafts.ts";
-import { createLocalDeletes } from "./deletes.ts";
-import { createEventLog } from "./eventlog.ts";
-import { createMessageIndex } from "./index.ts";
-import { createMessageStore } from "./store.ts";
+import {
+  loadDaemonConfig,
+  parseMediaAutoDownloadMode,
+  parseNonNegInt,
+  parseReadReceiptMode,
+  type ReadReceiptMode,
+  resolveStatePaths,
+  shouldSendReadReceipt,
+} from "./config.ts";
+import { createDaemonServices } from "./services.ts";
 
-const HOME = Deno.env.get("HOME")!;
-const BASE_STATE_DIR = `${
-  Deno.env.get("XDG_STATE_HOME") || `${HOME}/.local/state`
-}/enil`;
-const PROFILE = parseProfileName(Deno.env.get("ENIL_PROFILE"));
-const STATE_DIR = profileStateDir(BASE_STATE_DIR, PROFILE);
-const STATE_PATH = `${STATE_DIR}/state.json`;
-const EVENTS_PATH = `${STATE_DIR}/events.json`;
-const EVENT_LOG_PATH = `${STATE_DIR}/eventlog.db`;
-const eventLog = createEventLog(EVENT_LOG_PATH);
-const NOTICES_PATH = `${STATE_DIR}/notices.json`;
-const SOCK_PATH = `${STATE_DIR}/sock`;
-const LOCK_PATH = `${STATE_DIR}/lock`;
-const MEDIA_DIR = `${STATE_DIR}/media`;
-const IMAGE_DIR = `${MEDIA_DIR}/public-images`;
-const imageCache = new ImageCache(IMAGE_DIR);
-/** Shared across panel connections, so four windows cannot each start four. */
-const panelMediaLane = new WorkLane(4, 60, 1);
-/** Rolling diagnostics published with the next ordinary state write. */
-const timings = new LatencyTracker();
-/**
- * Serialized byte length of the last 64 committed state writes, published in
- * the same block style as `timings`: before any write-reduction work (field
- * diffs, split files) the numbers come straight off the file itself.
- */
-const stateWriteBytes = new SizeTracker();
-// The clipboard stage/claim lifecycle behind probeClipboardImage and
-// sendClipboardImage, one instance for the process: the media directory and
-// the journal line are ours to lend, and the staged bindings it holds retire
-// with each logout (retireClipboardStages in logoutClaimed).
+const paths = resolveStatePaths(Deno.env);
 const {
-  CLIPBOARD_STAGE_TTL_MS,
-  claimClipboardStageBinding,
-  clipboardStage,
-  clipboardStageSessions,
-  consumeForSend: consumeClipboardForSend,
-  discardBoundClipboardStage,
-  discardClipboardStage,
-  expireClipboardStage,
-  probeForSession: probeClipboardForSession,
-  recoverClipboardStages,
-  retireClipboardStages,
-  sendClipboardImageRequest,
-  wlPaste,
-} = createClipboardStages({ errorLine, mediaDir: MEDIA_DIR });
+  BASE_STATE_DIR,
+  PROFILE,
+  STATE_DIR,
+  STATE_PATH,
+  EVENTS_PATH,
+  EVENT_LOG_PATH,
+  NOTICES_PATH,
+  SOCK_PATH,
+  LOCK_PATH,
+  MEDIA_DIR,
+  IMAGE_DIR,
+  AVATAR_DIR,
+  AVATAR_INDEX_PATH,
+  NAMES_PATH,
+  STORAGE_PATH,
+  INDEX_PATH,
+  DELETES_PATH,
+  HIDDEN_PATH,
+  PINNED_PATH,
+  MUTED_PATH,
+  CATEGORIES_PATH,
+  DRAFTS_PATH,
+} = paths;
 
-// A subdirectory of the media cache, which is also what keeps pictures out of
-// sweepMedia(): it only looks at plain files in the one directory it is given.
-const AVATAR_DIR = `${MEDIA_DIR}/avatars`;
-const AVATAR_INDEX_PATH = `${STATE_DIR}/avatars.json`;
-const NAMES_PATH = `${STATE_DIR}/names.json`;
-const STORAGE_PATH = `${STATE_DIR}/storage.json`;
-const INDEX_PATH = `${STATE_DIR}/index.db`;
-const messageIndex = createMessageIndex(INDEX_PATH);
-const DELETES_PATH = `${STATE_DIR}/deleted.json`;
-const localDeletes = createLocalDeletes(DELETES_PATH);
-/**
- * One JSONL file per chat under messages/<myMid>/ -- the persistent message
- * store that lets history, paging and media previews answer locally instead
- * of paying a LINE round trip for every look.
- */
-const messageStore = createMessageStore(`${STATE_DIR}/messages`, {
-  onWrite: messageIndex.storeObserver,
-  shouldKeep: (myMid, chat, rec) =>
-    !localDeletes.isMessageHidden(
-      myMid,
-      chat,
-      String(rec.id ?? ""),
-      Number(rec.createdTime ?? 0),
-    ),
-});
-// Which conversations this machine keeps out of the list. Ours alone: LINE's
-// updateChat has no attribute for it, so there is nowhere to put it server
-// side and nothing to sync -- see the enil:hidden block.
-const HIDDEN_PATH = `${STATE_DIR}/hidden.json`;
-// Pinned and muted chats: daemon-side preferences, like hidden.json, so every
-// device that opens the web page shares them -- see the enil:chatprefs block.
-const PINNED_PATH = `${STATE_DIR}/pinned.json`;
-const MUTED_PATH = `${STATE_DIR}/muted.json`;
-// Chat categories: a daemon-side preference too -- see modules/categories.ts.
-const CATEGORIES_PATH = `${STATE_DIR}/categories.json`;
-const DRAFTS_PATH = `${STATE_DIR}/drafts.json`;
-const draftStore = createDraftStore(DRAFTS_PATH);
+const services = createDaemonServices(paths);
+const {
+  eventLog,
+  imageCache,
+  panelMediaLane,
+  timings,
+  stateWriteBytes,
+  clipboard: {
+    CLIPBOARD_STAGE_TTL_MS,
+    claimClipboardStageBinding,
+    clipboardStage,
+    clipboardStageSessions,
+    consumeForSend: consumeClipboardForSend,
+    discardBoundClipboardStage,
+    discardClipboardStage,
+    expireClipboardStage,
+    probeForSession: probeClipboardForSession,
+    recoverClipboardStages,
+    retireClipboardStages,
+    sendClipboardImageRequest,
+    wlPaste,
+  },
+  messageIndex,
+  localDeletes,
+  messageStore,
+  draftStore,
+} = services;
 
 // The block between the enil:envint markers is sliced out verbatim by
 // daemon/envint_test.ts, so it must stay self-contained.
@@ -134,84 +103,29 @@ function envInt(name: string, fallback: number): number {
 }
 // enil:envint-end
 
-/** Non-negative integer parser (0 means unlimited / disabled where documented). */
-function parseNonNegInt(
-  name: string,
-  raw: string | undefined,
-  fallback: number,
-): number {
-  if (raw === undefined) return fallback;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) {
-    console.error(`[env] ${name} ignored`);
-    return fallback;
-  }
-  return n;
-}
+const {
+  MEDIA_RETENTION_MAX_AGE_MS,
+  MEDIA_RETENTION_MAX_BYTES,
+  MEDIA_AUTO_DOWNLOAD_MODE,
+  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+  READ_RECEIPT_MODE,
+  DEVICE,
+  HEARTBEAT_MS,
+  CHAT_LIMIT,
+  PUSH_STALE_MS,
+  WATCHDOG_MS,
+  RECONNECT_BASE_MS,
+  RECONNECT_CAP_MS,
+  PUSH_REINIT_GRACE_MS,
+  RESUME_DELAY_MS,
+  POLL_MS,
+  REQUEST_TIMEOUT_MS,
+  UPLOAD_TIMEOUT_MS,
+  REFRESH_RETRY_MS,
+  INCREMENTAL_REFRESH,
+  DECRYPT_WIDTH,
+} = loadDaemonConfig(Deno.env);
 
-function parseMediaAutoDownloadMode(
-  raw: string | undefined,
-): MediaAutoDownloadMode {
-  if (raw === undefined || raw === "default") return "default";
-  if (raw === "all" || raw === "off") return raw;
-  console.error("[env] ENIL_MEDIA_AUTO_DOWNLOAD ignored");
-  return "default";
-}
-
-const mediaMaxAgeDays = parseNonNegInt(
-  "ENIL_MEDIA_MAX_AGE_DAYS",
-  Deno.env.get("ENIL_MEDIA_MAX_AGE_DAYS"),
-  0,
-);
-const MEDIA_RETENTION_MAX_AGE_MS = mediaMaxAgeDays === 0
-  ? Infinity
-  : mediaMaxAgeDays * 24 * 60 * 60 * 1000;
-const mediaMaxMb = parseNonNegInt(
-  "ENIL_MEDIA_MAX_MB",
-  Deno.env.get("ENIL_MEDIA_MAX_MB"),
-  0,
-);
-const MEDIA_RETENTION_MAX_BYTES = mediaMaxMb === 0
-  ? Infinity
-  : mediaMaxMb * 1024 * 1024;
-const MEDIA_AUTO_DOWNLOAD_MODE = parseMediaAutoDownloadMode(
-  Deno.env.get("ENIL_MEDIA_AUTO_DOWNLOAD"),
-);
-const mediaAutoDownloadVideoMaxMb = parseNonNegInt(
-  "ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB",
-  Deno.env.get("ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB"),
-  0,
-);
-const MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES = mediaAutoDownloadVideoMaxMb === 0
-  ? Infinity
-  : mediaAutoDownloadVideoMaxMb * 1024 * 1024;
-
-export type ReadReceiptMode = "default" | "manual" | "off";
-
-function parseReadReceiptMode(raw: string | undefined): ReadReceiptMode {
-  if (raw === undefined || raw === "default") return "default";
-  if (raw === "manual" || raw === "off") return raw;
-  console.error("[env] ENIL_READ_RECEIPT_MODE ignored");
-  return "default";
-}
-
-function shouldSendReadReceipt(
-  mode: ReadReceiptMode,
-  trigger: "history" | "markRead",
-  force: boolean,
-): boolean {
-  if (mode === "off") return false;
-  if (mode === "manual") return trigger === "markRead" && force;
-  return true;
-}
-
-const READ_RECEIPT_MODE = parseReadReceiptMode(
-  Deno.env.get("ENIL_READ_RECEIPT_MODE"),
-);
-
-// The QR-login docs use ANDROIDSECONDARY; DESKTOPWIN is gated out of
-// getContactsV3, which is how display names get resolved below.
-const DEVICE = (Deno.env.get("ENIL_DEVICE") ?? "ANDROIDSECONDARY") as never;
 // Talk calls go to the plain /S4 endpoints, never to the LEGY-encrypted
 // gateway. linejs's "auto" mode routes every call that carries a v3 JWT
 // through POST legy.line-apps.com/enc, and LINE now answers that path with an
@@ -231,6 +145,7 @@ function legyMode(raw: string | undefined): { encrypted: false | "auto" } {
 }
 // enil:legymode-end
 const LEGY = legyMode(Deno.env.get("ENIL_LEGY"));
+const BOOT_ID = crypto.randomUUID();
 
 /**
  * The options every linejs client the daemon builds is given: QR login and
@@ -240,52 +155,6 @@ const LEGY = legyMode(Deno.env.get("ENIL_LEGY"));
 function linejsInit<S>(storage: S) {
   return { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY };
 }
-const HEARTBEAT_MS = 30_000; // plugin calls us offline after 180s
-// LINE hands back GROUP boxes before USER boxes regardless of recency, so a
-// small limit silently drops every 1:1 chat (50 → 0 of 66 users). Ask for
-// everything and let the sort below decide what is recent.
-const CHAT_LIMIT = envInt("ENIL_CHAT_LIMIT", 500);
-// Suspend leaves the LEGY socket half-open: the kernel keeps it ESTAB, the
-// library's read() never returns and no message is delivered again until the
-// process restarts. The server pings every 30s, so three minutes of silence
-// means the link is gone, not idle.
-const PUSH_STALE_MS = envInt("ENIL_PUSH_STALE_MS", 180_000);
-const WATCHDOG_MS = 60_000;
-const RECONNECT_BASE_MS = 1_000;
-const RECONNECT_CAP_MS = 60_000;
-// linejs rebuilds the conn by itself 4s after a read ends; wait longer than
-// that before concluding its pusher loop is gone for good.
-const PUSH_REINIT_GRACE_MS = 8_000;
-// logind announces the resume before the network is actually usable.
-const RESUME_DELAY_MS = 3_000;
-// Last resort: even a wedged push must not hide a whole day of messages.
-const POLL_MS = 5 * 60_000;
-// The ceiling guardedFetch puts on the time to a response's headers. linejs
-// asks for 30s itself, so matching it changes nothing for a healthy link.
-const REQUEST_TIMEOUT_MS = envInt("ENIL_REQUEST_TIMEOUT_MS", 30_000);
-// An upload's headers only come back once the whole body has been sent, so the
-// media host gets linejs's own longTimeout instead of the talk one.
-const UPLOAD_TIMEOUT_MS = 180_000;
-// A bounded failure would otherwise wait for the 5-minute poll before trying
-// again, which after a resume is most of the freeze this whole unit removes.
-const REFRESH_RETRY_MS = 15_000;
-// A push names the chats it changed, so the round it triggers can re-read
-// just those instead of sweeping every box. Set ENIL_INCREMENTAL=0 to make
-// every round a full getMessageBoxes sweep again.
-const INCREMENTAL_REFRESH = (Deno.env.get("ENIL_INCREMENTAL") ?? "") !== "0";
-
-/**
- * Changes on every start, so the panel can tell "the daemon restarted and the
- * ring begins again at 1" from "I missed some events".
- */
-const BOOT_ID = crypto.randomUUID();
-
-/**
- * Width of the decrypt pool. E2EE crypto per message dominates history and
- * chat-list wall time; 8 keeps the rounds short without racing the talk
- * transport's own connection reuse.
- */
-const DECRYPT_WIDTH = 8;
 
 // ------------------------------------------------------------ network guard
 
@@ -446,7 +315,8 @@ export {
   wlPaste,
 };
 
-export { guardedFetch };
+export { envInt, guardedFetch };
+export type { ReadReceiptMode };
 
 // The media lane's retirement signal: one per process, re-armed per logout so
 // a retired session's queued media work is aborted at the lane boundary.

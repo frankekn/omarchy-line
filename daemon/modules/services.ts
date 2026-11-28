@@ -1,0 +1,61 @@
+/**
+ * Explicit runtime service assembly for a daemon instance or test harness.
+ *
+ * Pure factory: constructing `createDaemonServices(paths)` opens the SQLite/
+ * JSONL/draft/delete stores and creates caches/lanes without relying on
+ * process-wide module singletons.
+ */
+import { createClipboardStages } from "../clipboard.ts";
+import { ImageCache } from "../imagecache.ts";
+import { LatencyTracker, SizeTracker, WorkLane } from "../runtime.ts";
+import type { DaemonPaths } from "./config.ts";
+import { createLocalDeletes } from "./deletes.ts";
+import { createDraftStore } from "./drafts.ts";
+import { createEventLog } from "./eventlog.ts";
+import { createMessageIndex } from "./index.ts";
+import { createMessageStore } from "./store.ts";
+import { errorLine } from "./text.ts";
+
+export function createDaemonServices(paths: DaemonPaths) {
+  const eventLog = createEventLog(paths.EVENT_LOG_PATH);
+  const imageCache = new ImageCache(paths.IMAGE_DIR);
+  const panelMediaLane = new WorkLane(4, 60, 1);
+  const timings = new LatencyTracker();
+  const stateWriteBytes = new SizeTracker();
+  const clipboard = createClipboardStages({
+    errorLine,
+    mediaDir: paths.MEDIA_DIR,
+  });
+  const messageIndex = createMessageIndex(paths.INDEX_PATH);
+  const localDeletes = createLocalDeletes(paths.DELETES_PATH);
+  const messageStore = createMessageStore(paths.MESSAGES_DIR, {
+    onWrite: messageIndex.storeObserver,
+    shouldKeep: (myMid, chat, rec) =>
+      !localDeletes.isMessageHidden(
+        myMid,
+        chat,
+        String(rec.id ?? ""),
+        Number(rec.createdTime ?? 0),
+      ),
+  });
+  const draftStore = createDraftStore(paths.DRAFTS_PATH);
+
+  return {
+    eventLog,
+    imageCache,
+    panelMediaLane,
+    timings,
+    stateWriteBytes,
+    clipboard,
+    messageIndex,
+    localDeletes,
+    messageStore,
+    draftStore,
+    close(): void {
+      eventLog.close();
+      messageIndex.close();
+    },
+  };
+}
+
+export type DaemonServices = ReturnType<typeof createDaemonServices>;

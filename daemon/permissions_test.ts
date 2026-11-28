@@ -91,8 +91,8 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
     runtimeFiles.map((f) => Deno.readTextFile(f)),
   )).join("\n");
   const read = new Set(
-    [...env.matchAll(/(?:Deno\.env\.get|envInt)\("([A-Z_]+)"/g)].map((m) =>
-      m[1]
+    [...env.matchAll(/(?:(?:Deno\.)?env\.get|envInt)\("([A-Z_]+)"/g)].map(
+      (m) => m[1],
     ),
   );
   const allowed = new Set(byName.get("--allow-env")?.split(","));
@@ -138,13 +138,13 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
     );
   }
   const startupEnv = (await Promise.all(
-    ["modules/env.ts", "daemon.ts"].map((f) =>
+    ["modules/config.ts", "modules/env.ts", "daemon.ts"].map((f) =>
       Deno.readTextFile(`${DAEMON_DIR}${f}`)
     ),
   )).join("\n");
   for (
     const [, name] of startupEnv.matchAll(
-      /(?:Deno\.env\.get|envInt)\("([A-Z_]+)"/g,
+      /(?:(?:Deno\.)?env\.get|envInt)\("([A-Z_]+)"/g,
     )
   ) {
     if (
