@@ -15,76 +15,21 @@
  * Every operation in this file is synthetic.
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock, loadBlocks } from "./slice_test.ts";
-
-const PRELUDE = `
-type Json = Record<string, unknown>;
-interface PluginReaction { type: string; count: number; mine: boolean; }
-export {
-  REACTION_NAMES,
-  REACTION_PICKABLE,
-  reactionName,
-  reactionsFromRaw,
-  applyReaction,
-  applyQueuedReactions,
-  summariseReactions,
-};
-`;
-
-const OP_PRELUDE = PRELUDE + `
-export { talkOpEvent, talkMetadataChange, talkOpNeedsFullSync, chatMidOf };
-`;
+import * as protocolMod from "./modules/protocol.ts";
+import { loadBlocks } from "./slice_helper.ts";
 
 const ME = "u" + "0".repeat(31) + "1";
 const PEER = "u" + "0".repeat(31) + "2";
 const OTHER = "u" + "0".repeat(31) + "3";
 const GROUP = "c" + "f".repeat(32);
 
-interface PluginReaction {
-  type: string;
-  count: number;
-  mine: boolean;
+type OperationModule = typeof protocolMod;
+
+function reactions() {
+  return Promise.resolve(protocolMod);
 }
-interface ReactionModule {
-  REACTION_PICKABLE: string[];
-  reactionName(raw: unknown): string;
-  reactionsFromRaw(raw: unknown): Map<string, string>;
-  applyReaction(byUser: Map<string, string>, mid: string, type: string): void;
-  applyQueuedReactions(
-    byUser: Map<string, string>,
-    queued: Map<string, string> | undefined,
-  ): Map<string, string>;
-  summariseReactions(
-    byUser: Map<string, string>,
-    self: string,
-  ): PluginReaction[];
-}
-interface OperationModule extends ReactionModule {
-  talkMetadataChange(
-    op: Record<string, unknown>,
-    self: string,
-  ): Record<string, unknown> | null;
-  talkOpEvent(
-    op: Record<string, unknown>,
-    self: string,
-  ): Record<string, unknown> | null;
-  talkOpNeedsFullSync(op: Record<string, unknown>): boolean;
-  chatMidOf(raw: Record<string, unknown>, self: string): string;
-}
-let R: ReactionModule | undefined;
-async function reactions(): Promise<ReactionModule> {
-  if (!R) R = await loadBlock<ReactionModule>("reactions", PRELUDE);
-  return R;
-}
-let O: OperationModule | undefined;
-async function ops(): Promise<OperationModule> {
-  // talkop calls reactionName, so it is loaded on top of the real reactions
-  // block rather than a stub of it -- the number-to-name mapping is exactly
-  // the part of the op decoding that can be wrong.
-  if (!O) {
-    O = await loadBlocks<OperationModule>(["reactions", "talkop"], OP_PRELUDE);
-  }
-  return O;
+function ops() {
+  return Promise.resolve(protocolMod);
 }
 
 /** One entry of `raw.reactions`, as the renamer hands it over. */

@@ -10,89 +10,26 @@
  * installed, one that fails, and one that writes half a JPEG.
  */
 import { assert, assertEquals } from "@std/assert";
+import * as videoMod from "./modules/video.ts";
 import {
   heifSendJpeg,
   imagePreviewJpeg,
   imageThumbArgs,
 } from "./modules/video.ts";
-import { loadBlock, loadBlocks } from "./slice_test.ts";
+import * as mediaRulesMod from "./modules/media-rules.ts";
 
-const DURATION_PRELUDE = `
-export { beInt, bytesReader, ebmlInt, isoLike, videoDurationMs };
-`;
-const PREVIEW_PRELUDE = `
-export {
-  THUMB_MAX_PX,
-  THUMB_SEEK_MS,
-  THUMB_TOOLS,
-  thumbArgs,
-  thumbTime,
-  videoPreviewJpeg,
-};
-`;
-const ARGS_PRELUDE = `
-export { uploadExtras };
-`;
+type DurationModule = typeof videoMod;
 
-type ByteReader = (at: number, length: number) => Promise<Uint8Array>;
-interface DurationModule {
-  bytesReader(bytes: Uint8Array): ByteReader;
-  ebmlInt(
-    bytes: Uint8Array,
-    at: number,
-    isId: boolean,
-  ): { value: number; width: number; unknown: boolean } | null;
-  videoDurationMs(read: ByteReader, size: number): Promise<number | null>;
-}
-interface PreviewModule {
-  THUMB_MAX_PX: number;
-  THUMB_TOOLS: string[];
-  thumbArgs(tool: string, src: string, out: string, seekMs: number): string[];
-  thumbTime(ms: number): string;
-  videoPreviewJpeg(
-    dir: string,
-    src: string,
-    seekMs: number,
-    run: (
-      tool: string,
-      args: string[],
-    ) => Promise<{ code: number; stderr: string }>,
-  ): Promise<{ jpeg?: Uint8Array; skipped?: string }>;
-}
-interface UploadModule {
-  uploadExtras(
-    jpeg: Uint8Array | null,
-    durationMs: number | null,
-    requestId?: string,
-  ): {
-    preview?: Blob;
-    durationMs?: number;
-    contentMetadata?: Record<string, string>;
-  };
-}
-let D: DurationModule | undefined;
-async function durations(): Promise<DurationModule> {
-  // The parser reads box types with tagAt(), which lives in the mediakind
-  // block; stubbing it here would test the stub.
-  if (!D) {
-    D = await loadBlocks<DurationModule>(
-      ["mediakind", "videoduration"],
-      DURATION_PRELUDE,
-    );
-  }
-  return D;
+function durations() {
+  return Promise.resolve(videoMod);
 }
 
-let P: PreviewModule | undefined;
-async function previews(): Promise<PreviewModule> {
-  if (!P) P = await loadBlock<PreviewModule>("videopreview", PREVIEW_PRELUDE);
-  return P;
+function previews() {
+  return Promise.resolve(videoMod);
 }
 
-let A: UploadModule | undefined;
-async function args(): Promise<UploadModule> {
-  if (!A) A = await loadBlock<UploadModule>("uploadargs", ARGS_PRELUDE);
-  return A;
+function args() {
+  return Promise.resolve(mediaRulesMod);
 }
 
 // ------------------------------------------------------------------ builders
@@ -488,6 +425,7 @@ Deno.test("the first thumbnailer on PATH is the one that runs", async () => {
       ffmpeg: { writes: jpeg() },
     });
     const got = await m.videoPreviewJpeg(dir, SRC, 1000, run);
+    assert("jpeg" in got);
     assertEquals(got.jpeg, jpeg());
     assertEquals(calls.map(([t]) => t), ["ffmpegthumbnailer"]);
     // A send, not a download: the frame is uploaded and forgotten.
@@ -500,6 +438,7 @@ Deno.test("a missing ffmpegthumbnailer falls through to ffmpeg", async () => {
   await withDir(async (dir) => {
     const { run, calls } = tools({ ffmpeg: { writes: jpeg(64) } });
     const got = await m.videoPreviewJpeg(dir, SRC, 1000, run);
+    assert("jpeg" in got);
     assertEquals(got.jpeg, jpeg(64));
     assertEquals(calls.map(([t]) => t), ["ffmpegthumbnailer", "ffmpeg"]);
   });
@@ -512,7 +451,7 @@ Deno.test("neither installed is a send without a preview", async () => {
     const got = await m.videoPreviewJpeg(dir, SRC, 1000, run);
     // Not an error anywhere: the video still goes, exactly as it did before
     // any of this existed. The journal says which packages would help.
-    assertEquals(got.jpeg, undefined);
+    assert("skipped" in got);
     for (const tool of m.THUMB_TOOLS) {
       assert(String(got.skipped).includes(tool), got.skipped);
     }
@@ -532,7 +471,7 @@ Deno.test("a thumbnailer that fails is one line in the journal", async () => {
     const got = await m.videoPreviewJpeg(dir, SRC, 1000, run);
     // The tool that is installed but broken is the answer -- trying the next
     // one would cost a second timeout for the same file.
-    assertEquals(got.jpeg, undefined);
+    assert("skipped" in got);
     assert(String(got.skipped).startsWith("ffmpegthumbnailer exit 1:"));
     // Bounded: a tool that dumps a page of ffmpeg banner must not fill it.
     assert(String(got.skipped).length < 120, String(got.skipped).length + "");
@@ -552,7 +491,7 @@ Deno.test("half a JPEG is never uploaded as the preview", async () => {
     for (const [name, writes] of table) {
       const { run } = tools({ ffmpegthumbnailer: { writes } });
       const got = await m.videoPreviewJpeg(dir, SRC, 1000, run);
-      assertEquals(got.jpeg, undefined, name);
+      assert("skipped" in got, name);
       assert(String(got.skipped).includes("ffmpegthumbnailer"), name);
       assertEquals(await names(dir), [], name);
     }
@@ -564,7 +503,7 @@ Deno.test("a thumbnailer that throws does not throw at the caller", async () => 
   await withDir(async (dir) => {
     const run = () => Promise.reject(new Error("cgroup: permission denied"));
     const got = await m.videoPreviewJpeg(dir, SRC, 1000, run);
-    assertEquals(got.jpeg, undefined);
+    assert("skipped" in got);
     assert(String(got.skipped).includes("permission denied"), got.skipped);
   });
 });
@@ -600,7 +539,7 @@ Deno.test("two videos in flight at once get a frame each", async () => {
     // Each call uploads its own frame, whole -- not the other's, and not the
     // half a JPEG a truncating overwrite leaves.
     assertEquals(
-      got.map((g: { jpeg?: Uint8Array }) => g.jpeg?.length).sort((a, b) =>
+      got.map((g) => ("jpeg" in g ? g.jpeg.length : undefined)).sort((a, b) =>
         (a ?? 0) - (b ?? 0)
       ),
       [32, 64],

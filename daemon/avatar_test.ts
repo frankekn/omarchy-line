@@ -16,7 +16,7 @@ import {
   assertNotEquals,
   assertRejects,
 } from "@std/assert";
-import { loadBlock, loadBlocks } from "./slice_test.ts";
+import { loadBlock, loadBlocks } from "./slice_helper.ts";
 
 // AVATAR_DIR is the only module state the block reaches, and it is a default
 // parameter -- every call below passes a directory explicitly anyway.

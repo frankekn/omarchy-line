@@ -14,7 +14,7 @@
  * readrange block's.
  */
 import { assertEquals } from "@std/assert";
-import { loadBlocks } from "./slice_test.ts";
+import { loadBlocks } from "./slice_helper.ts";
 
 const ME = "u" + "0".repeat(31) + "1";
 const PEER = "u" + "0".repeat(31) + "2";

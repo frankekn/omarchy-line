@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects } from "@std/assert";
-import { loadBlock, sliceBlock } from "./slice_test.ts";
+import { loadBlock, sliceBlock } from "./slice_helper.ts";
 
 interface LoginHarness {
   faults: {

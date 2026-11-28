@@ -8,7 +8,7 @@
  * recent chats from the store. The block is sliced verbatim from socket.ts.
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 interface Module {
   warmRecentChats(owner: object, generation: number): Promise<void>;

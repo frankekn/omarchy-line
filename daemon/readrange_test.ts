@@ -22,21 +22,7 @@
  * endTime is indistinguishable from a message id by magnitude.
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
-
-const PRELUDE = `
-type Json = Record<string, unknown>;
-interface PluginReadBy { count: number; all: boolean; }
-export {
-  asMessageId,
-  indexedEntries,
-  rangeEndId,
-  lastReadOf,
-  readRangeToMap,
-  readIndexOf,
-  readByAt,
-};
-`;
+import * as protocolMod from "./modules/protocol.ts";
 
 const ME = "u" + "0".repeat(31) + "1";
 const A = "u" + "0".repeat(31) + "2";
@@ -45,26 +31,9 @@ const MINE = "18000000000010";
 const OLDER = "18000000000005";
 const NEWER = "18000000000020";
 
-interface PluginReadBy {
-  count: number;
-  all: boolean;
-}
-interface ReadRangeModule {
-  asMessageId(raw: unknown): bigint | null;
-  indexedEntries(raw: unknown): unknown[] | null;
-  rangeEndId(raw: unknown): bigint | null;
-  lastReadOf(raw: unknown): bigint | null;
-  readRangeToMap(raw: unknown): Map<string, bigint>;
-  readIndexOf(
-    lastRead: Map<string, bigint> | undefined,
-    self: string,
-  ): bigint[];
-  readByAt(sorted: bigint[], messageId: string): PluginReadBy | undefined;
-}
-let M: ReadRangeModule | undefined;
-async function mod(): Promise<ReadRangeModule> {
-  if (!M) M = await loadBlock<ReadRangeModule>("readrange", PRELUDE);
-  return M;
+type ReadRangeModule = typeof protocolMod;
+function mod() {
+  return Promise.resolve(protocolMod);
 }
 
 /**

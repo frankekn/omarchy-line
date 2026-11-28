@@ -6,7 +6,7 @@
  *   deno test -A statepublished_test.ts
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 interface PublishedModule {
   stateWriteOwed(): boolean;

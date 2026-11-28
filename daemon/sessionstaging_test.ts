@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { SessionStore } from "./sessionstore.ts";
-import { loadBlock, sliceBlock } from "./slice_test.ts";
+import { loadBlock, sliceBlock } from "./slice_helper.ts";
 
 interface StagingHarness {
   faults: { profile: boolean; cleanup: boolean; expiry: boolean };

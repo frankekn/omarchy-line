@@ -5,49 +5,10 @@
  *   deno test -A mediastate_test.ts
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import * as textMod from "./modules/text.ts";
 
-const PRELUDE = `
-type Json = Record<string, unknown>;
-export {
-  downloadErrorText,
-  errorLine,
-  expiresAtOf,
-  isGoneError,
-  mediaStateFrom,
-  mediaStateOf,
-  redactMids,
-  refusal,
-  unsentOf,
-  UNSENT_TEXT,
-};
-`;
-
-type MediaState = "ok" | "unsent" | "expired";
-interface MediaStateModule {
-  UNSENT_TEXT: string;
-  unsentOf(meta: Record<string, unknown>): boolean;
-  expiresAtOf(meta: Record<string, unknown>): number | undefined;
-  mediaStateFrom(
-    unsent: boolean,
-    expiresAt: number | undefined,
-    now: number,
-  ): MediaState;
-  mediaStateOf(
-    meta: Record<string, unknown>,
-    hasMedia: boolean,
-    now: number,
-  ): MediaState;
-  downloadErrorText(error: Error): string;
-  isGoneError(error: Error): boolean;
-  redactMids(text: string): string;
-  refusal(error: string, logText: string): Record<string, unknown>;
-  errorLine(error: unknown): string;
-}
-let M: MediaStateModule | undefined;
-async function mod(): Promise<MediaStateModule> {
-  if (!M) M = await loadBlock<MediaStateModule>("mediastate", PRELUDE);
-  return M;
+function mod() {
+  return Promise.resolve(textMod);
 }
 
 const NOW = 1_760_000_000_000;

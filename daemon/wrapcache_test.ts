@@ -8,7 +8,7 @@
  * only successes, and is sliced out verbatim from modules/socket.ts.
  */
 import { assertEquals, assertStrictEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 interface Module {
   wrap(

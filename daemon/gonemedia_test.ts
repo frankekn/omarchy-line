@@ -11,7 +11,7 @@
  * block; capMap is the stub's.
  */
 import { assertEquals } from "@std/assert";
-import { loadBlocks } from "./slice_test.ts";
+import { loadBlocks } from "./slice_helper.ts";
 
 type MediaState = "ok" | "unsent" | "expired";
 interface GoneMediaModule {

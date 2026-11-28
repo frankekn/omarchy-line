@@ -1,20 +1,9 @@
 /**
- * Video container parsing and thumbnailing: the ISO base media and EBML
- * duration walkers (enil:videoduration block), the external thumbnailer
- * invocation (enil:videopreview block), and the impure child-process runner
- * the preview block takes as a parameter. Pure with respect to LINE: no
- * session, no daemon state beyond MEDIA_DIR.
- *
- * Dependency direction: imports env (MEDIA_DIR) only. media-send.ts calls
- * videoLength/videoThumbnail; nothing reaches here from below.
+ * Pure container parsing and thumbnailing helpers: no LINE session and no
+ * module-level state dependencies.
  */
 import { errorLine } from "./text.ts";
-import { MEDIA_DIR } from "./env.ts";
 
-// The block between the enil:videoduration markers is sliced out verbatim by
-// daemon/videosend_test.ts, together with the mediakind block above -- it
-// reads tagAt from there. It is pure: every byte comes from `read`.
-// enil:videoduration-begin
 /**
  * Reads `len` bytes at `at`. Short at the end of the file, never a throw.
  *
@@ -249,12 +238,7 @@ async function videoDurationMs(
   if (ms === null || ms <= 0 || ms > DURATION_MAX_MS) return null;
   return ms;
 }
-// enil:videoduration-end
 
-// The block between the enil:videopreview markers is sliced out verbatim by
-// daemon/videosend_test.ts, so the process to run is an argument: the tests
-// drive a thumbnailer that is missing, that fails, and that writes rubbish.
-// enil:videopreview-begin
 /**
  * Why a video needs a thumbnail of its own: given no `preview`, linejs
  * uploads the encrypted video *again* as the `__ud-preview` object
@@ -392,7 +376,6 @@ async function videoPreviewJpeg(
     await Deno.remove(out).catch(() => {});
   }
 }
-// enil:videopreview-end
 
 // The impure half of videoPreviewJpeg(): a child process, and a bound on how
 // long it may take.
@@ -435,6 +418,7 @@ async function videoLength(bytes: Uint8Array): Promise<number | null> {
 
 /** The JPEG to send as the video's preview, or null with a line in the log. */
 async function videoThumbnail(
+  mediaDir: string,
   path: string,
   durationMs: number | null,
 ): Promise<Uint8Array | null> {
@@ -446,10 +430,10 @@ async function videoThumbnail(
     : THUMB_SEEK_MS;
   let got: { jpeg: Uint8Array } | { skipped: string };
   try {
-    got = await videoPreviewJpeg(MEDIA_DIR, path, seek, runThumbnailer);
+    got = await videoPreviewJpeg(mediaDir, path, seek, runThumbnailer);
   } catch (e) {
     // Nothing about making a thumbnail may end a send: a full disk under
-    // MEDIA_DIR is a video without a preview, same as a missing ffmpeg.
+    // mediaDir is a video without a preview, same as a missing ffmpeg.
     got = { skipped: (e as Error).message };
   }
   if ("jpeg" in got) return got.jpeg;
@@ -609,11 +593,12 @@ async function imagePreviewJpeg(
  * payload as the preview just as before.
  */
 function imageThumbnail(
+  mediaDir: string,
   path: string,
   originalBytes: number,
   heif = false,
 ): Promise<Uint8Array | null> {
-  return imagePreviewJpeg(MEDIA_DIR, path, originalBytes, heif, runThumbnailer);
+  return imagePreviewJpeg(mediaDir, path, originalBytes, heif, runThumbnailer);
 }
 
 /**
@@ -640,20 +625,31 @@ function heifSendJpeg(
  * do, or null when no tool can decode it; the caller then sends the HEIC.
  */
 function heifToJpeg(
+  mediaDir: string,
   path: string,
   original = false,
 ): Promise<Uint8Array | null> {
-  return heifSendJpeg(MEDIA_DIR, path, original, runThumbnailer);
+  return heifSendJpeg(mediaDir, path, original, runThumbnailer);
 }
 
 export {
+  beInt,
+  bytesReader,
+  ebmlInt,
   heifSendArgs,
   heifSendJpeg,
   heifToJpeg,
   imagePreviewJpeg,
   imageThumbArgs,
   imageThumbnail,
+  isoLike,
+  runThumbnailer,
+  THUMB_MAX_PX,
+  THUMB_SEEK_MS,
+  THUMB_TOOLS,
   thumbArgs,
+  thumbTime,
+  videoDurationMs,
   videoLength,
   videoPreviewJpeg,
   videoThumbnail,

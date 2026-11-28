@@ -28,7 +28,8 @@ import { makeRegistry } from "./public/js/registry.js";
 import { createTranslator, isEnglish } from "./public/js/i18n.js";
 import { mediaKind, sizeRefusal } from "./public/js/media-kind.js";
 import { uploadName } from "./files.ts";
-import { loadBlocks } from "../slice_test.ts";
+import * as daemonMediaRules from "../modules/media-rules.ts";
+import type { MediaKind } from "../modules/media-rules.ts";
 import { planKeyChanges } from "./public/js/keyed.js";
 import { createChatController } from "./public/js/controller-chat.js";
 import { createStateController } from "./public/js/controller-state.js";
@@ -270,24 +271,8 @@ Deno.test("keyed plans produce every short insertion, removal and reorder", () =
   }
 });
 
-type MediaKind = "image" | "gif" | "video" | "file";
-interface MediaSendBlock {
-  KIND_BY_EXT: Record<string, MediaKind | undefined>;
-  IMAGE_BRANDS: string[];
-  AUDIO_BRANDS: string[];
-  SEND_MAX_BYTES: Record<MediaKind, number>;
-  mediaKindOf(path: string, head: Uint8Array): MediaKind;
-  sizeRefusalText(kind: MediaKind, size: number): string | null;
-}
-
-Deno.test("browser media classification and refusals match daemon blocks", async () => {
-  const video = new URL("../modules/video.ts", import.meta.url).href;
-  const daemon = await loadBlocks<MediaSendBlock>(
-    ["mediakind", "sendcap"],
-    `import { tagAt } from "${video}";
-     export { KIND_BY_EXT, IMAGE_BRANDS, AUDIO_BRANDS, SEND_MAX_BYTES,
-       mediaKindOf, sizeRefusalText };`,
-  );
+Deno.test("browser media classification and refusals match daemon blocks", () => {
+  const daemon = daemonMediaRules;
   const bytes = (text: string) => new TextEncoder().encode(text);
   const signatures = [
     new Uint8Array(),

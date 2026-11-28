@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
-import { loadBlocks } from "../slice_test.ts";
+import { loadBlocks } from "../slice_helper.ts";
 import type { PluginMessage } from "./types.ts";
 
 const ACTOR = "u" + "a".repeat(32);

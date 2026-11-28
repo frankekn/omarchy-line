@@ -1,6 +1,6 @@
 /** Session invalidation prevents queued state snapshots from reaching disk. */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 interface StatePersistModule {
   writes: string[];

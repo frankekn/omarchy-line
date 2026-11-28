@@ -13,24 +13,23 @@
  *   deno test -A fetchguard_test.ts
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { loadBlock, sliceBlock } from "./slice_test.ts";
+import {
+  createGuardedFetch,
+  headerTimeoutMs as rawHeaderTimeoutMs,
+} from "./modules/config.ts";
+import { classifyLoginError } from "./modules/text.ts";
 
-async function loadModule(timeoutMs = 30) {
-  const prelude = `
-export const REQUEST_TIMEOUT_MS = ${timeoutMs};
-export const UPLOAD_TIMEOUT_MS = ${timeoutMs * 100};
-export { guardedFetch, headerTimeoutMs, classifyLoginError };
-` + (await sliceBlock("loginerror"));
-  return await loadBlock<{
-    REQUEST_TIMEOUT_MS: number;
-    UPLOAD_TIMEOUT_MS: number;
-    guardedFetch(
-      input: RequestInfo | URL,
-      init?: RequestInit,
-    ): Promise<Response>;
-    headerTimeoutMs(req: Request): number;
-    classifyLoginError(error: unknown): "network" | "token_expired" | "unknown";
-  }>("fetchguard", prelude);
+function loadModule(timeoutMs = 30) {
+  const requestTimeoutMs = timeoutMs;
+  const uploadTimeoutMs = timeoutMs * 100;
+  return Promise.resolve({
+    REQUEST_TIMEOUT_MS: requestTimeoutMs,
+    UPLOAD_TIMEOUT_MS: uploadTimeoutMs,
+    guardedFetch: createGuardedFetch(requestTimeoutMs, uploadTimeoutMs),
+    headerTimeoutMs: (req: Request) =>
+      rawHeaderTimeoutMs(req, requestTimeoutMs, uploadTimeoutMs),
+    classifyLoginError,
+  });
 }
 
 /** Restores the real fetch even when the assertion in between throws. */

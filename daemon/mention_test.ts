@@ -12,11 +12,7 @@
  * the contract between the two ends, not a formatting detail.
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
-
-const PRELUDE = `
-export { buildMentionMeta, normalizeMentions, parseMentionMeta };
-`;
+import * as mentionMod from "./modules/protocol.ts";
 
 interface Mention {
   start: number;
@@ -30,18 +26,8 @@ interface MentionEntry {
   M?: string;
   A?: string;
 }
-interface MentionModule {
-  buildMentionMeta(
-    mentions: unknown,
-    text: string,
-  ): { MENTION: string } | undefined;
-  normalizeMentions(mentions: unknown, text: string): Mention[];
-  parseMentionMeta(meta: unknown, text: string): Mention[];
-}
-let M: MentionModule | undefined;
-async function mod(): Promise<MentionModule> {
-  if (!M) M = await loadBlock<MentionModule>("mention", PRELUDE);
-  return M;
+function mod() {
+  return Promise.resolve(mentionMod);
 }
 
 // Two real-shaped mids: 'u' plus 32 lowercase hex.

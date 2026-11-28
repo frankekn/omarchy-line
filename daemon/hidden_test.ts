@@ -13,7 +13,7 @@
  * tests/qml/run.js pins the panel's bindings.
  */
 import { assert, assertEquals, assertNotEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 // The default argument of loadHidden()/saveHidden(); every call below passes a
 // real path instead, and this one is unwritable so a missed argument fails

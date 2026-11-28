@@ -13,7 +13,7 @@
  * the outside, and the caller is the half the panel reads.
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock, loadBlocks } from "./slice_test.ts";
+import { loadBlock, loadBlocks } from "./slice_helper.ts";
 import { type JsonReply, servePanelConnection } from "./panelserver.ts";
 import { WorkLane } from "./runtime.ts";
 

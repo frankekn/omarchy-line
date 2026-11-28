@@ -142,6 +142,7 @@ import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
 import {
   asMessageId,
   buildMentionMeta,
+  historyCount,
   historyDelta,
   panelRequestId,
   previewableMessage,
@@ -160,45 +161,6 @@ import {
   startLogin,
   syncNow,
 } from "./login.ts";
-// enil:histcount-begin
-/** What `count` means when the caller did not say. */
-const HISTORY_COUNT = 30;
-/**
- * The most messages one `history` call will ask LINE for. The panel's own
- * setting stops at 200 too; this is the other half of that pair, because the
- * panel is not the only thing that can open the socket and `messagesCount`
- * went straight into the LINE request with no bound at all -- a hand-typed
- * `{"cmd":"history","count":100000}` was a request for a hundred thousand
- * messages, and a negative or fractional one was a malformed request LINE has
- * no reason to answer politely.
- */
-const HISTORY_COUNT_MAX = 200;
-
-/**
- * A page size the request can carry. A choice is a JSON number, or a string
- * that parses as one; anything else -- a boolean, an array, an object, a
- * blank string -- means "the caller did not choose", so the default stands
- * (that is the same rule envInt uses, which throws `""` away too). A number
- * that is merely out of range IS a choice, just one we cannot honour, so it
- * is clamped rather than thrown away. Rounded because messagesCount is a
- * count -- 60.5 is not one.
- *
- * The type test is the whole point: `Number()` answers 0 for `""`, `" "`,
- * `[]` and `false`, and 60 for `[60]`, so coercing first sent a blank count
- * to the clamp's floor and asked LINE for one message where README and
- * stub.py both say 30.
- */
-function historyCount(value: unknown): number {
-  if (typeof value === "string") {
-    if (value.trim() === "") return HISTORY_COUNT;
-  } else if (typeof value !== "number") {
-    return HISTORY_COUNT;
-  }
-  const n = Math.round(Number(value));
-  if (!Number.isFinite(n)) return HISTORY_COUNT;
-  return Math.max(1, Math.min(HISTORY_COUNT_MAX, n));
-}
-// enil:histcount-end
 
 // The block between the enil:markread markers is sliced out verbatim by
 // markread_test.ts on top of stub state; asMessageId comes from the real

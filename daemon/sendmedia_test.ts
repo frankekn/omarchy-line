@@ -10,7 +10,8 @@
  * goes to a throwaway directory, never MEDIA_DIR.
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock, loadBlocks } from "./slice_test.ts";
+import * as mediaRulesMod from "./modules/media-rules.ts";
+import type { MediaKind } from "./modules/media-rules.ts";
 import { createClipboardStages } from "./clipboard.ts";
 import { nameCache } from "./modules/caches.ts";
 import { previewText } from "./modules/messages.ts";
@@ -19,30 +20,8 @@ import { lastNotified, notify } from "./modules/notify.ts";
 import { refreshChats } from "./modules/refresh.ts";
 import { client, sessionGeneration, setClient } from "./modules/session.ts";
 
-// tagAt moved beside the container parsers (modules/video.ts); the sliced
-// mediakind block imports the real one rather than stubbing a copy.
-const VIDEO = new URL("./modules/video.ts", import.meta.url).href;
-
-const KIND_PRELUDE = `
-import { tagAt } from "${VIDEO}";
-export { MEDIA_HEAD_BYTES, mediaKindOf };
-`;
-
-type MediaKind = "image" | "gif" | "video" | "file";
-interface KindModule {
-  MEDIA_HEAD_BYTES: number;
-  mediaKindOf(path: string, head: Uint8Array): MediaKind;
-}
-interface CapModule extends KindModule {
-  SEND_MAX_BYTES: Record<MediaKind, number>;
-  capText(bytes: number): string;
-  readHead(path: string, length: number): Promise<Uint8Array>;
-  sizeRefusalText(kind: MediaKind, size: number): string | null;
-}
-let K: KindModule | undefined;
-async function kinds(): Promise<KindModule> {
-  if (!K) K = await loadBlock<KindModule>("mediakind", KIND_PRELUDE);
-  return K;
+function kinds() {
+  return Promise.resolve(mediaRulesMod);
 }
 
 /** The extracted lifecycle, wired the way the daemon wires it. */
@@ -289,27 +268,8 @@ Deno.test("a head shorter than a signature cannot throw", async () => {
 
 // ----------------------------------------------------------------- size cap
 
-let S: CapModule | undefined;
-async function caps(): Promise<CapModule> {
-  // On top of mediakind: the cap table is keyed by the ObjType that block
-  // decides, and stubbing MediaKind here would only test the stub.
-  if (!S) {
-    S = await loadBlocks<CapModule>(
-      ["mediakind", "sendcap"],
-      `
-import { tagAt } from "${VIDEO}";
-export {
-  MEDIA_HEAD_BYTES,
-  SEND_MAX_BYTES,
-  capText,
-  mediaKindOf,
-  readHead,
-  sizeRefusalText,
-};
-`,
-    );
-  }
-  return S;
+function caps() {
+  return Promise.resolve(mediaRulesMod);
 }
 
 Deno.test("a prototype-like extension uses the file size cap", async () => {
@@ -1084,9 +1044,7 @@ Deno.test("concurrent clipboard consumers admit exactly one upload", async () =>
 });
 
 Deno.test("only a regular file has a size worth sending", async () => {
-  const m = await loadBlock<{
-    regularFileSize(path: string): Promise<number | null>;
-  }>("regularfile", "export { regularFileSize };");
+  const m = mediaRulesMod;
   const dir = await Deno.makeTempDir({ prefix: "enil-regularfile-test-" });
   try {
     await Deno.writeFile(`${dir}/a.png`, new Uint8Array(42));

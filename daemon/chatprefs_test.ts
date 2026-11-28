@@ -12,7 +12,7 @@
  * notify() that still fires would leave every other test here green.
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlocks } from "./slice_test.ts";
+import { loadBlocks } from "./slice_helper.ts";
 
 const PRELUDE = `
 import { writeAtomic } from ${

@@ -4,7 +4,7 @@
  *   deno test -A preview_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock, sliceBlock } from "./slice_test.ts";
+import { loadBlock, sliceBlock } from "./slice_helper.ts";
 
 type Json = Record<string, unknown>;
 interface FileClient {

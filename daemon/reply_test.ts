@@ -13,37 +13,15 @@
  * FORWARD as a REPLY.
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
-
-const PRELUDE = `
-type Json = Record<string, unknown>;
-export { sendArgs };
-`;
+import * as sendRulesMod from "./modules/media-rules.ts";
 
 const GROUP = "c" + "f".repeat(32);
 const TARGET = "18000000000001";
 const META = { MENTION: '{"MENTIONEES":[{"S":"0","E":"4","A":"true"}]}' };
 const REQUEST_ID = "panel-1-1700000000000-7";
 
-interface SendArgs {
-  to: string;
-  text: string;
-  contentMetadata?: Record<string, string>;
-  relatedMessageId?: string;
-}
-interface SendArgsModule {
-  sendArgs(
-    to: string,
-    text: string,
-    metadata?: Record<string, string>,
-    replyTo?: string,
-    requestId?: string,
-  ): SendArgs;
-}
-let M: SendArgsModule | undefined;
-async function mod(): Promise<SendArgsModule> {
-  if (!M) M = await loadBlock<SendArgsModule>("sendargs", PRELUDE);
-  return M;
+function mod() {
+  return Promise.resolve(sendRulesMod);
 }
 
 Deno.test("a plain send is to and text, and nothing else", async () => {

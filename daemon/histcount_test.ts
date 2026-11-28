@@ -9,17 +9,10 @@
  *   deno test -A histcount_test.ts
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import * as histMod from "./modules/protocol.ts";
 
-async function loadModule() {
-  return await loadBlock<{
-    HISTORY_COUNT: number;
-    HISTORY_COUNT_MAX: number;
-    historyCount(raw: unknown): number;
-  }>(
-    "histcount",
-    "export { HISTORY_COUNT, HISTORY_COUNT_MAX, historyCount };",
-  );
+function loadModule() {
+  return Promise.resolve(histMod);
 }
 
 Deno.test("a missing count is the default, not zero", async () => {

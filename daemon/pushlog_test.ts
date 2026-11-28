@@ -10,7 +10,7 @@
  * is asserted here is only whether one is asked for.
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlocks } from "./slice_test.ts";
+import { loadBlocks } from "./slice_helper.ts";
 import { BaseClient } from "@evex/linejs/base";
 import { MemoryStorage } from "@evex/linejs/storage";
 

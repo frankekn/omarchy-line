@@ -16,7 +16,7 @@
 import { assertEquals } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
-import { loadBlocks } from "./slice_test.ts";
+import { loadBlocks } from "./slice_helper.ts";
 
 interface Module {
   calls: { listen: number };

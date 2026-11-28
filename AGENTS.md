@@ -23,7 +23,7 @@ Aligned with [CONTRIBUTING.md](CONTRIBUTING.md) and [SAFETY.md](SAFETY.md):
 
 - **Strict TypeScript without `any`**: enforced by `deno task check`, `deno task no-any`, and `deno task lint`.
 - **Env & Deno permissions parity**: every `ENIL_*` environment variable read in `daemon/modules/env.ts`, `daemon/daemon.ts`, `daemon/profiles.ts`, or `daemon/web/server.ts` must stay in sync with `daemon/enil-flags.sh` (`--allow-env`) and `daemon/profiles.ts` (`allowEnv` + env forwarding). `daemon/permissions_test.ts` enforces this strictly.
-- **Slice-test markers**: keep `// enil:<name>-begin` / `// enil:<name>-end` blocks self-contained unless updating their corresponding slice tests; do not alter `envInt` inside `// enil:envint-begin` to accept `0` (pinned by `daemon/envint_test.ts`).
+- **Slice-test markers**: keep remaining `// enil:<name>-begin` / `// enil:<name>-end` blocks self-contained unless updating their corresponding slice tests; do not alter `envInt` in `daemon/modules/config.ts` to accept `0` (pinned by `daemon/envint_test.ts`).
 - **Import boundaries**: import direction is described as `importer → dependency`.
   `daemon.ts` is the composition root and may assemble modules, Web adapters,
   proxy, profiles, and root leaves. `daemon/modules/` may import other modules,

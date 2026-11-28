@@ -12,15 +12,10 @@
  *   deno test -A loginerror_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import * as textMod from "./modules/text.ts";
 
-async function load() {
-  return await loadBlock<{
-    classifyLoginError(error: unknown): "network" | "token_expired" | "unknown";
-  }>(
-    "loginerror",
-    "export { classifyLoginError };\n",
-  );
+function load() {
+  return Promise.resolve(textMod);
 }
 
 Deno.test("a Deno fetch failure is network, diagnostic and all", async () => {
@@ -389,11 +384,8 @@ Deno.test("a no-token resume publishes a durable completed attempt", async () =>
   );
 });
 
-Deno.test("an account LINE refused is restricted, by struct field or by text", async () => {
-  const { classifyLoginError, restrictionCode } = await loadBlock<{
-    classifyLoginError(error: unknown): string;
-    restrictionCode(error: unknown): string | null;
-  }>("loginerror", "export { classifyLoginError, restrictionCode };\n");
+Deno.test("an account LINE refused is restricted, by struct field or by text", () => {
+  const { classifyLoginError, restrictionCode } = textMod;
   for (const code of ["ABUSE_BLOCK", "BANNED", "EXCESSIVE_ACCESS"]) {
     const byField = {
       name: "RequestError",
@@ -424,11 +416,8 @@ Deno.test("an account LINE refused is restricted, by struct field or by text", a
   );
 });
 
-Deno.test("a maintenance window and a per-target refusal are not restrictions", async () => {
-  const { classifyLoginError, restrictionCode } = await loadBlock<{
-    classifyLoginError(error: unknown): string;
-    restrictionCode(error: unknown): string | null;
-  }>("loginerror", "export { classifyLoginError, restrictionCode };\n");
+Deno.test("a maintenance window and a per-target refusal are not restrictions", () => {
+  const { classifyLoginError, restrictionCode } = textMod;
   for (
     const code of [
       "MAINTENANCE_ERROR",
@@ -450,10 +439,8 @@ Deno.test("a maintenance window and a per-target refusal are not restrictions", 
   assertEquals(classifyLoginError(new TypeError("fetch failed")), "network");
 });
 
-Deno.test("QR expiry requires polling provenance rather than generic timeout text", async () => {
-  const { qrLoginReason } = await loadBlock<{
-    qrLoginReason(error: unknown): string;
-  }>("loginerror", "export { qrLoginReason };\n");
+Deno.test("QR expiry requires polling provenance rather than generic timeout text", () => {
+  const { qrLoginReason } = textMod;
   assertEquals(
     qrLoginReason(new Error("Request internal failed: status=410")),
     "unknown",

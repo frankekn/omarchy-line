@@ -1,22 +1,8 @@
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import * as previewableMod from "./modules/protocol.ts";
 
-interface PreviewableModule {
-  previewableMessage(raw: unknown): boolean;
-  postPreviewSource(
-    meta: Record<string, unknown>,
-  ): { svc: string; sid: string; oid: string } | null;
-  albumPreviewSource(
-    meta: Record<string, unknown>,
-  ): { albumId: string; oid: string; prefix: "album/a" } | null;
-  albumIdFromMeta(meta: Record<string, unknown>): string | undefined;
-}
-
-async function module(): Promise<PreviewableModule> {
-  return await loadBlock(
-    "previewable",
-    "export { albumIdFromMeta, albumPreviewSource, postPreviewSource, previewableMessage };",
-  ) as unknown as PreviewableModule;
+function module() {
+  return Promise.resolve(previewableMod);
 }
 
 Deno.test("images and cheap video thumbnails are previewable", async () => {

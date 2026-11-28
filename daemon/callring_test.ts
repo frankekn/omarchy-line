@@ -5,7 +5,7 @@
  *   deno test -A callring_test.ts
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 type Op = Record<string, unknown>;
 interface RingModule {

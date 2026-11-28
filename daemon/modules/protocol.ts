@@ -18,7 +18,6 @@ import type {
   PluginReadBy,
 } from "./types.ts";
 
-// enil:requestid-begin
 /** A correlation token written by this panel, if LINE preserved it. */
 function messageRequestId(meta: Json): string | undefined {
   const value = meta.ENIL_REQUEST_ID;
@@ -31,9 +30,7 @@ function panelRequestId(req: Json): string {
     ? req.requestId
     : "";
 }
-// enil:requestid-end
 
-// enil:previewable-begin
 const ALBUM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const POST_OID_RE = /^[A-Za-z0-9_=-]{8,256}$/;
 
@@ -157,13 +154,6 @@ function previewableMessage(raw: unknown): boolean {
   return !!(meta.DOWNLOAD_URL && meta.PREVIEW_URL) ||
     !Array.isArray(message.chunks);
 }
-// enil:previewable-end
-
-// The block between the enil:mention markers is sliced out verbatim by
-// daemon/mention_test.ts. Pure string and JSON work: no module state and no
-// name resolution -- the display names are added on top of what comes back
-// from here, because resolveName needs the client.
-// enil:mention-begin
 
 /**
  * One @mention. `start`/`end` are half-open offsets into the message text in
@@ -288,11 +278,7 @@ function parseMentionMeta(meta: unknown, text: string): Mention[] {
     : null;
   return normalizeMentions(list, text);
 }
-// enil:mention-end
 
-// The block between the enil:reactions markers is sliced out verbatim by
-// daemon/reaction_test.ts; it is pure, and must stay that way.
-// enil:reactions-begin
 /**
  * MessageReactionType by value (vendor/linejs packages/types/line_types.ts
  * :2649). The panel is told the name and never the number -- LINE has
@@ -381,11 +367,7 @@ function summariseReactions(
   }
   return out;
 }
-// enil:reactions-end
 
-// The block between the enil:talkop markers is sliced out verbatim by
-// daemon/talkop_test.ts on top of a stub reactionName.
-// enil:talkop-begin
 /** What one raw talk Operation means, for the three the panel can draw. */
 interface TalkOp {
   kind: "read" | "reaction" | "unsend";
@@ -546,10 +528,9 @@ function chatMidOf(raw: RawMessageEnvelope, selfMid: string): string {
   const from = String(raw.from ?? "");
   return from && from === selfMid ? String(raw.to ?? "") : from;
 }
-// enil:talkop-end
 
 // The block between the enil:readrange markers is sliced out verbatim by
-// daemon/readrange_test.ts; it is pure.
+// daemon/readrange_test.ts / reaction_test.ts / markread_test.ts; it is pure.
 // enil:readrange-begin
 /** LINE writes i64s that reach us as a bigint, a number or a decimal string. */
 function asMessageId(raw: unknown): bigint | null {
@@ -683,6 +664,28 @@ function historyShape(m: PluginMessage): string {
  * as the whole page -- a 100-row page used to put ~50 KB in the event ring
  * every time one read count moved.
  */
+/** What `count` means when the caller did not say. */
+const HISTORY_COUNT = 30;
+/**
+ * The most messages one `history` call will ask LINE for. The panel's own
+ * setting stops at 200 too; this is the other half of that pair, because the
+ * panel is not the only thing that can open the socket and `messagesCount`
+ * went straight into the LINE request with no bound at all.
+ */
+const HISTORY_COUNT_MAX = 200;
+
+/** Clamps a valid numeric history page size into [1, HISTORY_COUNT_MAX]. */
+function historyCount(value: unknown): number {
+  if (typeof value === "string") {
+    if (value.trim() === "") return HISTORY_COUNT;
+  } else if (typeof value !== "number") {
+    return HISTORY_COUNT;
+  }
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return HISTORY_COUNT;
+  return Math.max(1, Math.min(HISTORY_COUNT_MAX, n));
+}
+
 function historyDelta(
   served: PluginMessage[],
   fresh: PluginMessage[],
@@ -700,6 +703,9 @@ export {
   buildMentionMeta,
   callOpLine,
   chatMidOf,
+  HISTORY_COUNT,
+  HISTORY_COUNT_MAX,
+  historyCount,
   historyDelta,
   indexedEntries,
   lastReadOf,

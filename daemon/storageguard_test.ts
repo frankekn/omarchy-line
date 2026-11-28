@@ -9,7 +9,7 @@
  *   deno test -A storageguard_test.ts
  */
 import { assertEquals, assertRejects } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 // The block opens the file itself, so the stub SessionStore only has to
 // stand in for the constructor: create an empty store when the path is

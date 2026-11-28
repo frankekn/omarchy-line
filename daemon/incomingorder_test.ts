@@ -3,7 +3,7 @@ import {
   createMediaArchiveQueue,
   INCOMING_MEDIA_QUEUE_MAX,
 } from "./modules/media-archive.ts";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 // summaryMessageIsCurrent moved out of the pushsummary block into its own
 // module; its assertions import it there directly.
 import { summaryMessageIsCurrent } from "./chatsummary.ts";

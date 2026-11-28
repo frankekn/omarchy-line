@@ -13,7 +13,7 @@
  * every one of them.
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { loadBlocks } from "./slice_test.ts";
+import { loadBlocks } from "./slice_helper.ts";
 
 const PRELUDE = `
 type Json = Record<string, unknown>;

@@ -13,7 +13,7 @@
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 import { encodeJsonReply, writeAll } from "./panelserver.ts";
 
 const ENCODE_ERROR = "回覆無法編碼";

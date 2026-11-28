@@ -7,15 +7,12 @@
  *   deno test -A envint_test.ts
  */
 import { assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import * as m from "./modules/config.ts";
 
 const NAME = "ENIL_ENVINT_TEST";
 
-async function loadModule() {
-  return await loadBlock<{ envInt(name: string, fallback: number): number }>(
-    "envint",
-    "export { envInt };",
-  );
+function loadModule() {
+  return Promise.resolve(m);
 }
 
 /** Restores whatever the surrounding environment had, including "unset". */

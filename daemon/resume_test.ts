@@ -12,7 +12,7 @@
  *   deno test -A resume_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock, sliceBlock } from "./slice_test.ts";
+import { loadBlock, sliceBlock } from "./slice_helper.ts";
 
 Deno.test("failed session setup retires its candidate through logout", async () => {
   const source = await Deno.readTextFile(

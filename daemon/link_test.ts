@@ -11,7 +11,7 @@
  *   deno test -A link_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 interface LinkClient {
   base: {

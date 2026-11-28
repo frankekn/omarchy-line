@@ -10,7 +10,7 @@
  *   deno test -A notify_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_test.ts";
+import { loadBlock } from "./slice_helper.ts";
 
 const ARGS_PRELUDE = `
 export { NOTIFY_ACTION, NOTIFY_ACTION_LABEL, notifyArgs };

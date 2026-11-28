@@ -8,7 +8,7 @@
  *   deno test -A restriction_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlocks } from "./slice_test.ts";
+import { loadBlocks } from "./slice_helper.ts";
 
 interface Restriction {
   code: string;

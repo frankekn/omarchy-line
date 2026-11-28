@@ -10,6 +10,8 @@
  * import from it; it reaches for no daemon state.
  */
 import {
+  envInt,
+  legyMode,
   loadDaemonConfig,
   parseMediaAutoDownloadMode,
   parseNonNegInt,
@@ -74,35 +76,6 @@ const {
   draftStore,
 } = services;
 
-// The block between the enil:envint markers is sliced out verbatim by
-// daemon/envint_test.ts, so it must stay self-contained.
-// enil:envint-begin
-/**
- * Every ENIL_* number goes through here, because the failure mode of the raw
- * `Number(Deno.env.get(...) ?? n)` was silent and total: a typo made the value
- * NaN, and `setTimeout(..., NaN)` fires immediately -- so a mistyped
- * ENIL_REQUEST_TIMEOUT_MS aborted every request to LINE instead of doing
- * nothing. Zero and negatives are the same class of answer, so one rule covers
- * all three -- anything that is not a whole positive number means "the operator
- * did not actually choose a value", and the default stands. Every one of these
- * is a count or a millisecond count, so a fraction is a mistake too -- but the
- * check is on the parsed value, not its spelling, so "4.5e4" is still 45000.
- *
- * The value is never logged -- an override is the user's business, and the
- * name alone says what to fix.
- */
-function envInt(name: string, fallback: number): number {
-  const raw = Deno.env.get(name);
-  if (raw === undefined) return fallback;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) {
-    console.error(`[env] ${name} ignored`);
-    return fallback;
-  }
-  return n;
-}
-// enil:envint-end
-
 const {
   MEDIA_RETENTION_MAX_AGE_MS,
   MEDIA_RETENTION_MAX_BYTES,
@@ -110,6 +83,7 @@ const {
   MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   READ_RECEIPT_MODE,
   DEVICE,
+  LEGY,
   HEARTBEAT_MS,
   CHAT_LIMIT,
   PUSH_STALE_MS,
@@ -124,118 +98,11 @@ const {
   REFRESH_RETRY_MS,
   INCREMENTAL_REFRESH,
   DECRYPT_WIDTH,
+  guardedFetch,
+  linejsInit,
 } = loadDaemonConfig(Deno.env);
 
-// Talk calls go to the plain /S4 endpoints, never to the LEGY-encrypted
-// gateway. linejs's "auto" mode routes every call that carries a v3 JWT
-// through POST legy.line-apps.com/enc, and LINE now answers that path with an
-// empty 404 on every host (2026-11-18): the QR scan succeeded, then the first
-// authenticated call (getProfile) failed, and resume and noop failed the same
-// way. The plain endpoints still accept the same JWT and answer with real
-// thrift results, including the auth errors resume needs to classify.
-//
-// ENIL_LEGY=auto puts linejs's own routing back without a rebuild, for the day
-// LINE turns /enc on again or starts refusing v3 JWTs on the plain path.
-// enil:legymode-begin
-function legyMode(raw: string | undefined): { encrypted: false | "auto" } {
-  if (raw === undefined || raw === "false") return { encrypted: false };
-  if (raw === "auto") return { encrypted: "auto" };
-  console.error("[env] ENIL_LEGY ignored");
-  return { encrypted: false };
-}
-// enil:legymode-end
-const LEGY = legyMode(Deno.env.get("ENIL_LEGY"));
 const BOOT_ID = crypto.randomUUID();
-
-/**
- * The options every linejs client the daemon builds is given: QR login and
- * resume alike. One place, so a new client cannot forget the LEGY mode or the
- * bounded fetch.
- */
-function linejsInit<S>(storage: S) {
-  return { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY };
-}
-
-// ------------------------------------------------------------ network guard
-
-// The block between the enil:fetchguard markers is sliced out verbatim by
-// daemon/fetchguard_test.ts, so it must stay self-contained: the only module
-// state it may read is REQUEST_TIMEOUT_MS and UPLOAD_TIMEOUT_MS above, which the
-// test stubs.
-// enil:fetchguard-begin
-/**
- * Margin past a long poll's own hold time. linejs aborts the poll itself 5s
- * after `x-lst` (base/login/mod.ts checkQrCodeVerified), and only that abort
- * reads as "no scan yet, poll again"; this ceiling must lose that race.
- */
-const LONG_POLL_GRACE_MS = 15_000;
-
-/**
- * Which ceiling a request gets. OBS is the media host -- linejs posts uploads
- * to the `https://obs.line-apps.com/` prefix (3.3.2 base/obs/mod.ts:50) -- and
- * an upload answers only after the whole body is on the wire, so a 30s ceiling
- * would kill every large attachment.
- *
- * A QR or PIN login poll carries `x-lst`: the server holds the request open
- * that long, waiting for the phone (150s as of 2026-10). Cutting it at the talk
- * ceiling ended the whole QR login 60s in, before most people had scanned.
- * Everything else is a talk call.
- */
-function headerTimeoutMs(req: Request): number {
-  if (new URL(req.url).hostname.startsWith("obs")) return UPLOAD_TIMEOUT_MS;
-  const holdMs = Number(req.headers.get("x-lst"));
-  if (Number.isFinite(holdMs) && holdMs > 0) {
-    return Math.max(REQUEST_TIMEOUT_MS, holdMs + LONG_POLL_GRACE_MS);
-  }
-  return REQUEST_TIMEOUT_MS;
-}
-
-/**
- * Every request to LINE, bounded.
- *
- * linejs sets `signal: AbortSignal.timeout(timeout)` on the Request it builds
- * (base/request/mod.ts), but the Legy-encrypted talk transport, still
- * reachable with ENIL_LEGY=auto, throws that Request away and builds a fresh
- * one without the signal (base/request/legy.ts). Turning LEGY off does not
- * make this guard removable: it is the one bound on every request regardless
- * of transport, and the failure it exists for is Deno reusing a pooled
- * keep-alive connection that a long suspend has silently killed -- no RST, so
- * the write sits in the kernel until tcp_retries2 gives up 15-30 minutes
- * later. One getMessageBoxes hung that way held `refreshing` and silenced
- * every later refresh, while linejs's own pusher loop kept the watchdog
- * happy: link "up", chats frozen.
- *
- * Only the time to the response *headers* is bounded. fetch resolves as soon
- * as they arrive, so clearing the timer in `finally` is the entire point: the
- * push stream (base/push/conn.ts:116-126) and media downloads stream their
- * body for hours through this same function and must never be cut.
- *
- * Nothing about the request is logged: URLs, headers and bodies carry access
- * tokens and mids.
- */
-async function guardedFetch(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> {
-  const req = new Request(input, init);
-  const ctrl = new AbortController();
-  // Deno rejects the fetch with the abort reason itself, so the reason is an
-  // Error whose text classifyLoginError reads as "network" -- the panel's
-  // advice and the refresh retry below both hang off that classification.
-  const timer = setTimeout(
-    () => ctrl.abort(new Error("timed out waiting for response headers")),
-    headerTimeoutMs(req),
-  );
-  // The caller's own signal still has to work: aborting the push stream is how
-  // listen() is stopped.
-  const signal = AbortSignal.any([req.signal, ctrl.signal]);
-  try {
-    return await fetch(new Request(req, { signal }));
-  } finally {
-    clearTimeout(timer);
-  }
-}
-// enil:fetchguard-end
 
 export {
   AVATAR_DIR,

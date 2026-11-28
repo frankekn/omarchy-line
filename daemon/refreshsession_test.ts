@@ -6,7 +6,8 @@
  * accessors, not a re-typed stand-in.
  */
 import { assert, assertEquals } from "@std/assert";
-import { sliceBlock } from "./slice_test.ts";
+import { loadDaemonConfig } from "./modules/config.ts";
+import { sliceBlock } from "./slice_helper.ts";
 
 const PUSH = new URL("./modules/push.ts", import.meta.url);
 const LOGIN = new URL("./modules/login.ts", import.meta.url);
@@ -1072,12 +1073,17 @@ Deno.test("the incremental switch off sends every round to the full sweep", asyn
 });
 
 Deno.test("the incremental switch reads ENIL_INCREMENTAL", async () => {
-  // The constant itself lives beside the other ENIL_* knobs since the env
-  // module split; the kill switch's consultation order is what this pins.
-  const env = await Deno.readTextFile(
-    new URL("./modules/env.ts", import.meta.url),
+  // The constant itself lives beside the other ENIL_* knobs in config.ts;
+  // verify both its parsing behavior and its consultation order in refresh.ts.
+  assertEquals(
+    loadDaemonConfig({ get: () => undefined }).INCREMENTAL_REFRESH,
+    true,
   );
-  assert(env.includes('Deno.env.get("ENIL_INCREMENTAL")'));
+  assertEquals(
+    loadDaemonConfig({ get: (k) => k === "ENIL_INCREMENTAL" ? "0" : undefined })
+      .INCREMENTAL_REFRESH,
+    false,
+  );
   // The kill switch is consulted before the dirty set is, so ENIL_INCREMENTAL=0
   // alone is enough to keep every round full.
   const refresh = await Deno.readTextFile(
