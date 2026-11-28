@@ -14,25 +14,17 @@
  * local file uploads) run locally and stream uploads to /api/upload.
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
-import type { Client } from "@evex/linejs";
-import { writeAtomic } from "./atomicfile.ts";
 import { createClipboardStages } from "./clipboard.ts";
 import { ImageCache } from "./imagecache.ts";
-import {
-  type EventPushFilter,
-  parseEventQuery,
-} from "./modules/eventcommands.ts";
 import { errorLine } from "./modules/text.ts";
-import { pooledMap } from "./pool.ts";
+import { parseProfileName, profileStateDir } from "./profiles.ts";
 import {
-  DEFAULT_PROFILE,
-  isValidProfileName,
-  parseProfileName,
-  profileStateDir,
-} from "./profiles.ts";
+  createLocalCommandHandler,
+  type LocalClient,
+  matchesPushFilter,
+} from "./proxy-commands.ts";
 import {
   asObject,
-  isChatMid,
   type Json,
   makeStateDecoder,
   parseRemoteTarget,
@@ -41,11 +33,8 @@ import {
   type RemoteConfig,
   resolveRemoteStartup,
 } from "./proxy-config.ts";
-import {
-  MAX_BG_DOWNLOADS,
-  RemoteAuth,
-  RemoteMediaCache,
-} from "./proxy-media.ts";
+import { RemoteAuth, RemoteMediaCache } from "./proxy-media.ts";
+import { createProxyMirror, writeJsonAtomic } from "./proxy-mirror.ts";
 import { enrichWireError } from "./wire-errors.ts";
 
 export {
@@ -60,10 +49,7 @@ export {
 const STATE_DELTA_PROTOCOL = "enil-state-delta-v1";
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_PENDING_UPSTREAM = 256;
-const MAX_EVENTS_RING = 200;
 const MAX_SUBSCRIBE_BUFFER = 2_000;
-const STATE_REWRITE_DEBOUNCE_MS = 200;
-const EVENTS_WRITE_DEBOUNCE_MS = 150;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 15_000;
 const SWEEP_INTERVAL_MS = 3600 * 1000;
@@ -91,20 +77,6 @@ export interface RemoteProxyOptions {
 export interface RemoteProxyHandle {
   close(): Promise<void>;
   waitConnected(timeoutMs?: number): Promise<boolean>;
-}
-
-async function writeJsonAtomic(path: string, data: unknown): Promise<void> {
-  await writeAtomic(path, JSON.stringify(data), 0o600);
-}
-
-interface LocalClient {
-  conn: Deno.UnixConn;
-  closed: boolean;
-  filter: EventPushFilter | null;
-  subscribingCount: number;
-  subscribeBuffer: Json[];
-  sendLine(line: string): void;
-  close(): void;
 }
 
 interface PendingUpstream {
@@ -142,28 +114,29 @@ export async function startRemoteProxy(
   await clipboard.recoverClipboardStages().catch((e) =>
     log(`[proxy] clipboard recovery failed: ${errorLine(e)}`)
   );
-  // Proxy session sentinel for clipboard stage bindings; retires on account change.
-  let proxySessionGen = 1;
-  const proxyOwner = {} as Client;
-  let lastAccountMid = "";
+
+  const mirror = createProxyMirror({
+    statePath,
+    eventsPath,
+    log,
+    retireClipboardStages: clipboard.retireClipboardStages,
+  });
+  const mediaCache = new RemoteMediaCache(
+    remoteMediaDir,
+    target.fileUrl,
+    auth,
+    mirror.scheduleStateRewrite,
+    log,
+    opts.mediaFetchTimeoutMs ?? MEDIA_FETCH_TIMEOUT_MS,
+  );
+  mirror.setMediaCache(mediaCache);
 
   let closed = false;
   let upstreamWs: WebSocket | null = null;
   let upstreamConnected = false;
   let retryDelay = RETRY_BASE_MS;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let stateRewriteTimer: ReturnType<typeof setTimeout> | null = null;
-  let eventsWriteTimer: ReturnType<typeof setTimeout> | null = null;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
-
-  let latestRawState: Json | null = null;
-  let remoteChatBoot = "";
-  let lastRemoteChatRevision = -1;
-  let localChatRevision = 0;
-  let eventsBoot = "";
-  let eventsSeq = 0;
-  let eventsSeen = false;
-  let eventsRing: Json[] = [];
 
   let nextUpstreamId = 0;
   const pending = new Map<number, PendingUpstream>();
@@ -175,226 +148,6 @@ export async function startRemoteProxy(
       connectedWaiters.delete(fn);
       fn(ok);
     }
-  };
-
-  let stateWriteChain: Promise<void> = Promise.resolve();
-  const queueStateWrite = (fn: () => Promise<void>) => {
-    stateWriteChain = stateWriteChain.then(fn).catch((e) => {
-      if (!closed) log(`[proxy] state write failed: ${errorLine(e)}`);
-    });
-  };
-
-  const advanceChatRevision = (
-    boot: string,
-    remoteRev: unknown,
-    bumpLocal: boolean,
-  ): number | null => {
-    const rev = typeof remoteRev === "number" && Number.isFinite(remoteRev)
-      ? remoteRev
-      : null;
-    if (boot !== remoteChatBoot) {
-      remoteChatBoot = boot;
-      lastRemoteChatRevision = -1;
-      localChatRevision = 0;
-    }
-    if (rev !== null && rev > lastRemoteChatRevision) {
-      lastRemoteChatRevision = rev;
-      localChatRevision = Math.max(localChatRevision + 1, rev);
-    } else if (bumpLocal && rev !== null) {
-      localChatRevision++;
-    }
-    return rev !== null ? localChatRevision : null;
-  };
-
-  const scheduleStateRewrite = () => {
-    if (closed || !latestRawState || stateRewriteTimer !== null) return;
-    stateRewriteTimer = setTimeout(() => {
-      stateRewriteTimer = null;
-      if (!closed && latestRawState) {
-        const snapshot = latestRawState;
-        queueStateWrite(() => writeMirroredState(snapshot, true));
-      }
-    }, STATE_REWRITE_DEBOUNCE_MS);
-  };
-
-  const mediaCache = new RemoteMediaCache(
-    remoteMediaDir,
-    target.fileUrl,
-    auth,
-    scheduleStateRewrite,
-    log,
-    opts.mediaFetchTimeoutMs ?? MEDIA_FETCH_TIMEOUT_MS,
-  );
-
-  const scheduleEventsWrite = () => {
-    if (closed || eventsWriteTimer !== null) return;
-    eventsWriteTimer = setTimeout(() => {
-      eventsWriteTimer = null;
-      if (closed) return;
-      void writeJsonAtomic(eventsPath, {
-        bootId: eventsBoot,
-        events: eventsRing,
-      }).catch((e) => {
-        if (!closed) log(`[proxy] events write failed: ${errorLine(e)}`);
-      });
-    }, EVENTS_WRITE_DEBOUNCE_MS);
-  };
-
-  const rewriteChatRow = (row: Json): Json => {
-    const avatar = row.avatarPath;
-    if (typeof avatar !== "string" || !avatar) return row;
-    const local = mediaCache.cachedOrQueue(avatar);
-    return local ? { ...row, avatarPath: local } : { ...row, avatarPath: "" };
-  };
-
-  // A message carries two host paths: its media and the sender's avatar. Each
-  // is fetched into the local cache or dropped, so the panel never gets a path
-  // that only exists on the host.
-  const rewriteMessageRow = async (msg: Json): Promise<Json> => {
-    const copy = { ...msg };
-    for (const field of ["mediaPath", "fromAvatar"] as const) {
-      const remote = msg[field];
-      if (typeof remote !== "string" || !remote) continue;
-      const local = await mediaCache.fetchLocal(remote);
-      if (local) copy[field] = local;
-      else delete copy[field];
-    }
-    return copy;
-  };
-
-  const rewriteMessageRows = async (rows: unknown[]): Promise<unknown[]> => {
-    return await pooledMap(rows, MAX_BG_DOWNLOADS, async (item) => {
-      const row = asObject(item);
-      return row ? await rewriteMessageRow(row) : item;
-    }) ?? rows;
-  };
-
-  const rewriteEvent = async (ev: Json): Promise<Json> => {
-    let next = ev;
-    const msg = asObject(ev.message);
-    if (msg) {
-      next = { ...next, message: await rewriteMessageRow(msg) };
-    }
-    if (Array.isArray(ev.messages)) {
-      next = { ...next, messages: await rewriteMessageRows(ev.messages) };
-    }
-    return next;
-  };
-
-  const syncAccountFromState = (rawState: Json): void => {
-    const me = asObject(rawState.me);
-    const nextMid = typeof me?.mid === "string" ? me.mid : "";
-    if (nextMid !== lastAccountMid) {
-      lastAccountMid = nextMid;
-      proxySessionGen++;
-      clipboard.retireClipboardStages(proxyOwner, proxySessionGen - 1);
-    }
-  };
-
-  const writeMirroredState = async (
-    rawState: Json,
-    bumpRevision = false,
-  ): Promise<void> => {
-    if (closed) return;
-    const next: Json = { ...rawState };
-    const me = asObject(rawState.me);
-    syncAccountFromState(rawState);
-    const boot = typeof rawState.bootId === "string" ? rawState.bootId : "";
-    const stampedRev = advanceChatRevision(
-      boot,
-      rawState.chatsRevision,
-      bumpRevision,
-    );
-    if (stampedRev !== null) next.chatsRevision = stampedRev;
-    if (me && typeof me.avatarPath === "string" && me.avatarPath) {
-      const local = mediaCache.cachedOrQueue(me.avatarPath);
-      next.me = { ...me, avatarPath: local };
-    }
-    const login = asObject(rawState.login);
-    if (login && typeof login.qrPng === "string" && login.qrPng) {
-      const qrKey = `${login.qrPng}#${String(login.qrUrl ?? "")}`;
-      const localQr = await mediaCache.fetchLocal(login.qrPng, qrKey);
-      next.login = { ...login, qrPng: localQr ?? "" };
-    }
-    if (Array.isArray(rawState.chats)) {
-      next.chats = rawState.chats.map((item) => {
-        const row = asObject(item);
-        return row ? rewriteChatRow(row) : item;
-      });
-    }
-    await writeJsonAtomic(statePath, next);
-  };
-
-  const rewriteReplyData = async (
-    cmd: string,
-    data: unknown,
-  ): Promise<unknown> => {
-    if (cmd === "preview" || cmd === "download" || cmd === "albumPhoto") {
-      const obj = asObject(data);
-      if (obj && typeof obj.path === "string" && obj.path) {
-        const local = await mediaCache.fetchLocal(obj.path);
-        if (!local) return null;
-        return { ...obj, path: local };
-      }
-      return data;
-    }
-    if (cmd === "history" && Array.isArray(data)) {
-      return await rewriteMessageRows(data);
-    }
-    if (cmd === "members" && Array.isArray(data)) {
-      return data.map((item) => {
-        const row = asObject(item);
-        if (!row || typeof row.avatarPath !== "string" || !row.avatarPath) {
-          return item;
-        }
-        return { ...row, avatarPath: mediaCache.cachedOrQueue(row.avatarPath) };
-      });
-    }
-    if (cmd === "events") {
-      const obj = asObject(data);
-      if (obj && Array.isArray(obj.events)) {
-        const rewritten = await pooledMap(
-          obj.events,
-          MAX_BG_DOWNLOADS,
-          async (item) => {
-            const ev = asObject(item);
-            return ev ? await rewriteEvent(ev) : item;
-          },
-        ) ?? obj.events;
-        return { ...obj, events: rewritten };
-      }
-      return data;
-    }
-    if (
-      cmd === "send" || cmd === "reply" || cmd === "sendFile" ||
-      cmd === "sendSticker"
-    ) {
-      const row = asObject(data);
-      if (row) return await rewriteMessageRow(row);
-    }
-    return data;
-  };
-
-  const matchesPushFilter = (
-    filter: EventPushFilter | null,
-    frame: Json,
-  ): boolean => {
-    if (!filter) return true;
-    const ev = asObject(frame.event);
-    if (ev) {
-      if (filter.chat && ev.chat !== filter.chat) return false;
-      if (
-        filter.kinds &&
-        (typeof ev.kind !== "string" || !filter.kinds.has(ev.kind))
-      ) {
-        return false;
-      }
-      return true;
-    }
-    if (asObject(frame.chat)) {
-      return filter.includeChats === true;
-    }
-    return true;
   };
 
   const broadcastToClients = (frame: Json) => {
@@ -461,325 +214,14 @@ export async function startRemoteProxy(
       ws.send(JSON.stringify({ ...payload, id: upstreamId }));
     } catch {
       pending.delete(upstreamId);
-      client.sendLine(JSON.stringify({
-        id: localId,
-        ok: false,
-        error: "遠端 daemon 連線中斷",
-      }));
-    }
-  };
-
-  /** Stream a local file up to remote /api/upload and return the remote upload path. */
-  const uploadLocalFile = async (
-    localPath: string,
-    overrideName?: string,
-  ): Promise<
-    { ok: true; remotePath: string } | { ok: false; error: string }
-  > => {
-    if (!localPath) return { ok: false, error: "找不到要傳送的檔案" };
-    const stat = await Deno.stat(localPath).catch(() => null);
-    if (!stat || !stat.isFile) {
-      return { ok: false, error: "找不到要傳送的檔案" };
-    }
-    if (stat.size === 0) {
-      return { ok: false, error: "無法傳送空檔案" };
-    }
-    const rawName = overrideName || localPath.split(/[\\/]/).pop() || "file";
-    const url = `${target.uploadUrl}?name=${encodeURIComponent(rawName)}`;
-
-    const attempt = async (): Promise<Response> => {
-      const file = await Deno.open(localPath, { read: true });
-      const headers = new Headers({
-        "content-type": "application/octet-stream",
-        "content-length": String(stat.size),
-      });
-      const cookie = await auth.cookieHeader();
-      if (cookie) headers.set("cookie", cookie);
-      try {
-        return await fetch(url, {
-          method: "POST",
-          headers,
-          body: file.readable,
-        });
-      } catch (e) {
-        try {
-          file.close();
-        } catch { /* closed by stream */ }
-        throw e;
-      }
-    };
-
-    try {
-      let res = await attempt();
-      if (res.status === 401 && auth.hasKey) {
-        await res.body?.cancel();
-        auth.invalidate();
-        res = await attempt();
-      }
-      if (!res.ok) {
-        const text = (await res.text().catch(() => "")).trim();
-        return {
+      client.sendLine(
+        JSON.stringify(enrichWireError({
+          id: localId,
           ok: false,
-          error: text || `遠端上傳失敗 (${res.status})`,
-        };
-      }
-      const body = asObject(await res.json().catch(() => null));
-      const remotePath = typeof body?.path === "string" ? body.path : "";
-      if (!remotePath) return { ok: false, error: "遠端上傳回傳異常" };
-      return { ok: true, remotePath };
-    } catch (e) {
-      log(`[proxy] upload failed: ${errorLine(e)}`);
-      return { ok: false, error: "遠端上傳連線失敗" };
+          error: "遠端 daemon 連線中斷",
+        })),
+      );
     }
-  };
-
-  /** Handle one local NDJSON command from QML / enil-ctl / enil-mcp. */
-  const handleLocalCommand = async (
-    client: LocalClient,
-    req: Json,
-  ): Promise<void> => {
-    const localId = req.id;
-    const cmd = typeof req.cmd === "string" ? req.cmd : "";
-    const reply = (body: Json) => {
-      if (!client.closed) {
-        client.sendLine(
-          JSON.stringify(enrichWireError({ id: localId, ...body })),
-        );
-      }
-    };
-
-    if (!cmd) {
-      reply({ ok: false, error: "bad request" });
-      return;
-    }
-    if (cmd === "ping") {
-      reply({ ok: true });
-      return;
-    }
-    if (cmd === "discardClipboardImage") {
-      await clipboard.discardClipboardStage(mediaDir, String(req.stage ?? ""));
-      reply({ ok: true });
-      return;
-    }
-    if (cmd === "image") {
-      try {
-        const url = String(req.url ?? "");
-        const path = await imageCache.get(url, req.invalidate === true);
-        reply({ ok: true, data: { path } });
-      } catch {
-        reply({ ok: false, error: "圖片下載失敗" });
-      }
-      return;
-    }
-    if (
-      cmd === "profilesList" || cmd === "profilesAdd" ||
-      cmd === "profilesRemove" || cmd === "profilesStart" ||
-      cmd === "profilesStop"
-    ) {
-      if (profile !== DEFAULT_PROFILE) {
-        reply({ ok: false, error: "只有 default daemon 支援 profile 管理" });
-        return;
-      }
-      try {
-        if (cmd === "profilesList") {
-          const res = await auth.fetchAuthed(
-            target.profilesUrl,
-            () => ({ method: "GET" }),
-          );
-          if (!res.ok) {
-            await res.body?.cancel();
-            reply({
-              ok: false,
-              error: `遠端取得帳號列表失敗 (${res.status})`,
-            });
-            return;
-          }
-          const data = asObject(await res.json().catch(() => null));
-          reply({
-            ok: true,
-            data: {
-              profiles: Array.isArray(data?.profiles) ? data.profiles : [],
-            },
-          });
-          return;
-        }
-        const name = String(req.name ?? "").trim().toLowerCase();
-        if (!isValidProfileName(name)) {
-          reply({ ok: false, error: "profile 名稱格式錯誤" });
-          return;
-        }
-        if (cmd === "profilesAdd") {
-          const res = await auth.fetchAuthed(target.profilesUrl, () => ({
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ name }),
-          }));
-          if (!res.ok) {
-            const text = (await res.text().catch(() => "")).trim();
-            reply({
-              ok: false,
-              error: text || `遠端新增帳號失敗 (${res.status})`,
-            });
-            return;
-          }
-          const data = asObject(await res.json().catch(() => null));
-          reply({ ok: true, data: { profile: data?.profile ?? null } });
-          return;
-        }
-        if (cmd === "profilesRemove") {
-          const purge = req.purge === true ? "?purge=1" : "";
-          const res = await auth.fetchAuthed(
-            `${target.profilesUrl}/${encodeURIComponent(name)}${purge}`,
-            () => ({ method: "DELETE" }),
-          );
-          if (!res.ok) {
-            const text = (await res.text().catch(() => "")).trim();
-            reply({
-              ok: false,
-              error: text || `遠端移除帳號失敗 (${res.status})`,
-            });
-            return;
-          }
-          await res.body?.cancel();
-          reply({ ok: true });
-          return;
-        }
-        const action = cmd === "profilesStart" ? "start" : "stop";
-        const res = await auth.fetchAuthed(
-          `${target.profilesUrl}/${encodeURIComponent(name)}/${action}`,
-          () => ({ method: "POST" }),
-        );
-        if (!res.ok) {
-          const text = (await res.text().catch(() => "")).trim();
-          reply({
-            ok: false,
-            error: text || `遠端${action}帳號失敗 (${res.status})`,
-          });
-          return;
-        }
-        await res.body?.cancel();
-        reply({ ok: true });
-      } catch (e) {
-        log(`[proxy] ${cmd} failed: ${errorLine(e)}`);
-        reply({ ok: false, error: "遠端 daemon 無法連線" });
-      }
-      return;
-    }
-    if (cmd === "probeClipboardImage") {
-      const to = String(req.chat ?? "");
-      const result = await clipboard.probeForSession({
-        chat: to,
-        owner: proxyOwner,
-        generation: proxySessionGen,
-        isCurrent: (_owner, gen) => gen === proxySessionGen,
-        validateTarget: (chat) =>
-          isChatMid(chat) ? null : { ok: false, error: "不支援的聊天室" },
-      });
-      reply(result);
-      return;
-    }
-    if (cmd === "sendClipboardImage") {
-      const to = String(req.chat ?? "");
-      const stage = String(req.stage ?? "");
-      const startGen = proxySessionGen;
-      const startMid = lastAccountMid;
-      if (!startMid) {
-        reply({ ok: false, error: "尚未登入" });
-        return;
-      }
-      const result = await clipboard.consumeForSend({
-        chat: to,
-        stage,
-        owner: proxyOwner,
-        generation: proxySessionGen,
-        validateTarget: (chat) =>
-          isChatMid(chat) ? null : { ok: false, error: "不支援的聊天室" },
-        send: async (stagedPath, filename) => {
-          const uploaded = await uploadLocalFile(stagedPath, filename);
-          if (!uploaded.ok) return { ok: false, error: uploaded.error };
-          if (proxySessionGen !== startGen || lastAccountMid !== startMid) {
-            return { ok: false, error: "帳號已變更，請重新傳送" };
-          }
-          return await sendUpstreamAndWait("sendFile", {
-            cmd: "sendFile",
-            chat: to,
-            path: uploaded.remotePath,
-            ...(req.requestId !== undefined
-              ? { requestId: req.requestId }
-              : {}),
-            ...(req.replyTo !== undefined ? { replyTo: req.replyTo } : {}),
-          });
-        },
-      });
-      reply(result);
-      return;
-    }
-    if (cmd === "sendFile") {
-      const startGen = proxySessionGen;
-      const startMid = lastAccountMid;
-      if (!startMid) {
-        reply({ ok: false, error: "尚未登入" });
-        return;
-      }
-      const uploaded = await uploadLocalFile(String(req.path ?? ""));
-      if (!uploaded.ok) {
-        reply({ ok: false, error: uploaded.error });
-        return;
-      }
-      if (proxySessionGen !== startGen || lastAccountMid !== startMid) {
-        reply({ ok: false, error: "帳號已變更，請重新傳送" });
-        return;
-      }
-      sendUpstream(client, localId, "sendFile", {
-        ...req,
-        path: uploaded.remotePath,
-      });
-      return;
-    }
-
-    if (cmd === "subscribe") {
-      const query = parseEventQuery(req, isChatMid);
-      if ("error" in query) {
-        reply({ ok: false, error: query.error });
-        return;
-      }
-      const upstreamPayload: Json = {
-        cmd: "events",
-        sinceSeq: query.sinceSeq,
-        limit: query.limit,
-        ...(query.chat ? { chat: query.chat } : {}),
-        ...(query.kinds ? { kinds: query.kinds } : {}),
-      };
-      client.subscribingCount++;
-      let res: Json;
-      try {
-        res = await sendUpstreamAndWait("events", upstreamPayload);
-      } finally {
-        client.subscribingCount--;
-      }
-      if (client.closed) {
-        client.subscribeBuffer.length = 0;
-        return;
-      }
-      if (res.ok === true) {
-        client.filter = {
-          chat: query.chat,
-          kinds: query.kinds ? new Set(query.kinds) : undefined,
-          includeChats: query.includeChats,
-        };
-      }
-      reply(res);
-      if (client.subscribingCount === 0 && client.subscribeBuffer.length > 0) {
-        for (const queued of client.subscribeBuffer.splice(0)) {
-          if (matchesPushFilter(client.filter, queued)) {
-            client.sendLine(JSON.stringify(queued));
-          }
-        }
-      }
-      return;
-    }
-
-    sendUpstream(client, localId, cmd, req);
   };
 
   /** Internal helper to send an upstream command and await its reply directly. */
@@ -808,13 +250,26 @@ export async function startRemoteProxy(
     });
   };
 
+  const handleLocalCommand = createLocalCommandHandler({
+    profile,
+    mediaDir,
+    target,
+    auth,
+    imageCache,
+    clipboard,
+    sessionState: mirror.sessionState,
+    sendUpstream,
+    sendUpstreamAndWait,
+    log,
+  });
+
   const handleReplyFrame = async (
     item: PendingUpstream,
     frame: Json,
   ): Promise<void> => {
     if (item.client.closed) return;
     if (frame.ok === true && "data" in frame) {
-      const rewritten = await rewriteReplyData(item.cmd, frame.data);
+      const rewritten = await mirror.rewriteReplyData(item.cmd, frame.data);
       if (item.client.closed) return;
       if (
         rewritten === null &&
@@ -841,77 +296,6 @@ export async function startRemoteProxy(
           id: item.localId,
         })),
       );
-    }
-  };
-
-  const handleOrderedStreamFrame = async (frame: Json): Promise<void> => {
-    if (frame.web === "events") {
-      const payload = asObject(frame.events);
-      if (!payload) return;
-      const wasReconnect = eventsSeen;
-      const boot = typeof payload.bootId === "string" ? payload.bootId : "";
-      if (boot && boot !== eventsBoot) {
-        eventsBoot = boot;
-        eventsSeq = 0;
-        eventsRing = [];
-      }
-      const list = Array.isArray(payload.events) ? payload.events : [];
-      const caughtUp: Json[] = [];
-      for (const rawEv of list) {
-        const ev = asObject(rawEv);
-        if (!ev) continue;
-        const seq = Number(ev.seq);
-        if (Number.isSafeInteger(seq) && seq > eventsSeq) {
-          eventsSeq = seq;
-          const rewritten = await rewriteEvent(ev);
-          eventsRing.push(rewritten);
-          if (wasReconnect) caughtUp.push(rewritten);
-        }
-      }
-      const lastSeq = Number(payload.seq);
-      if (Number.isSafeInteger(lastSeq) && lastSeq > eventsSeq) {
-        eventsSeq = lastSeq;
-      }
-      if (eventsRing.length > MAX_EVENTS_RING) {
-        eventsRing = eventsRing.slice(-MAX_EVENTS_RING);
-      }
-      eventsSeen = true;
-      await writeJsonAtomic(eventsPath, {
-        bootId: eventsBoot,
-        events: eventsRing,
-      }).catch((e) => {
-        if (!closed) log(`[proxy] events write failed: ${errorLine(e)}`);
-      });
-      // Re-deliver events missed while upstream WS was disconnected to any
-      // local panel/client that stayed connected to the local socket.
-      for (const ev of caughtUp) {
-        broadcastToClients({ boot: eventsBoot, event: ev });
-      }
-      return;
-    }
-
-    // Live push event from daemon.
-    if (frame.event) {
-      const ev = asObject(frame.event);
-      if (!ev) return;
-      const boot = typeof frame.boot === "string" ? frame.boot : eventsBoot;
-      if (boot && boot !== eventsBoot) {
-        eventsBoot = boot;
-        eventsSeq = 0;
-        eventsRing = [];
-      }
-      const rewrittenEv = await rewriteEvent(ev);
-      const seq = Number(rewrittenEv.seq);
-      if (Number.isSafeInteger(seq) && seq > eventsSeq) {
-        eventsSeq = seq;
-        eventsRing.push(rewrittenEv);
-        if (eventsRing.length > MAX_EVENTS_RING) {
-          eventsRing = eventsRing.slice(-MAX_EVENTS_RING);
-        }
-        eventsSeen = true;
-        scheduleEventsWrite();
-      }
-      broadcastToClients({ ...frame, event: rewrittenEv });
     }
   };
 
@@ -945,12 +329,8 @@ export async function startRemoteProxy(
     if (closed) return;
 
     const protocols = [STATE_DELTA_PROTOCOL];
-    if (
-      eventsSeen && /^[A-Za-z0-9_-]{1,128}$/.test(eventsBoot) &&
-      Number.isSafeInteger(eventsSeq) && eventsSeq >= 0
-    ) {
-      protocols.push(`enil-events-v1.${eventsBoot}.${eventsSeq}`);
-    }
+    const resumeProto = mirror.eventsResumeProtocol();
+    if (resumeProto) protocols.push(resumeProto);
     const headers: Record<string, string> = {};
     if (cookie) headers.cookie = cookie;
 
@@ -1004,31 +384,13 @@ export async function startRemoteProxy(
       // observe an account switch before forwarding sendFile.
       if (frame.web === "state") {
         const stateObj = asObject(frame.state);
-        if (stateObj) {
-          syncAccountFromState(stateObj);
-          latestRawState = stateObj;
-          queueStateWrite(() => writeMirroredState(stateObj));
-        }
+        if (stateObj) mirror.applyStateFrame(stateObj);
         return;
       }
       // Live chat patches do not await media I/O: broadcast immediately.
       if (frame.chat) {
-        const row = asObject(frame.chat);
-        if (row) {
-          const boot = typeof frame.boot === "string"
-            ? frame.boot
-            : remoteChatBoot;
-          const stampedRev = advanceChatRevision(
-            boot,
-            frame.chatsRevision,
-            false,
-          );
-          broadcastToClients({
-            ...frame,
-            chat: rewriteChatRow(row),
-            ...(stampedRev !== null ? { chatsRevision: stampedRev } : {}),
-          });
-        }
+        const out = mirror.applyChatPatchFrame(frame);
+        if (out) broadcastToClients(out);
         return;
       }
       // Command replies run independently so a slow preview/download fetch
@@ -1043,7 +405,7 @@ export async function startRemoteProxy(
       }
       if (frame.web === "events" || frame.event) {
         eventChain = eventChain
-          .then(() => handleOrderedStreamFrame(frame))
+          .then(() => mirror.applyOrderedStreamFrame(frame, broadcastToClients))
           .catch((e) => {
             if (!closed) log(`[proxy] event handling error: ${errorLine(e)}`);
           });
@@ -1179,14 +541,6 @@ export async function startRemoteProxy(
       clearTimeout(retryTimer);
       retryTimer = null;
     }
-    if (stateRewriteTimer !== null) {
-      clearTimeout(stateRewriteTimer);
-      stateRewriteTimer = null;
-    }
-    if (eventsWriteTimer !== null) {
-      clearTimeout(eventsWriteTimer);
-      eventsWriteTimer = null;
-    }
     if (sweepTimer !== null) {
       clearInterval(sweepTimer);
       sweepTimer = null;
@@ -1204,7 +558,7 @@ export async function startRemoteProxy(
       listener.close();
     } catch { /* already closed */ }
     await acceptLoop.catch(() => {});
-    await stateWriteChain.catch(() => {});
+    await mirror.close();
     await Deno.remove(sockPath).catch(() => {});
   };
 
