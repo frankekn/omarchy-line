@@ -1,0 +1,415 @@
+//! App 的行為：背景執行緒回來的 Update 怎麼套上畫面、按鍵與滑鼠怎麼變成動作，
+//! 以及這些用到的小函式（剪貼簿、路徑、通知…）。
+
+mod chat;
+mod composer;
+mod sidebar;
+mod updates;
+
+pub(crate) use composer::{complete_path, human_size, system_open};
+pub(crate) use updates::{retry_read, selection_after_edit};
+
+use crate::model::Chat;
+use crate::{client, load_state, App, HideAnchor, ListRow, Update};
+use std::thread;
+
+pub(crate) const PEEK_HINT: &str = "預覽中：Enter 進入，Esc 回到原本的聊天室";
+
+/// 開著的聊天室的請求序號。回覆可能晚到（先開 A、換到 B、再回 A，第一次的 A 才回來），
+/// 每個最新一頁的請求都有一個遞增的序號，只套用比畫面上那頁新的。
+#[derive(Default)]
+pub(crate) struct Pages {
+    /// 最後發出去的序號。
+    last: u64,
+    /// 畫面上那頁的序號：比它舊（或一樣）的回覆都過期了。開聊天室時設成「這次開之前」。
+    floor: u64,
+    /// 畫面上那頁的代號：每次開聊天室（同一個也算）、每次換上新的最新一頁都加一。
+    /// 往前翻的那頁只接得上送出時的那一頁。
+    epoch: u64,
+}
+
+impl Pages {
+    /// 開一個聊天室：之前發出去的全部過期。
+    pub(super) fn open(&mut self) -> u64 {
+        self.last += 1;
+        self.floor = self.last - 1;
+        // 重開同一個聊天室時 floor 可能沒變（沒有請求在路上），代號一定要換：之前送出的往前翻頁全部作廢。
+        self.epoch += 1;
+        self.last
+    }
+
+    /// 重讀最新一頁。
+    pub(super) fn reload(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    /// 這個序號的回覆比畫面上那頁新嗎？
+    pub(super) fn fresh(&self, seq: u64) -> bool {
+        seq > self.floor
+    }
+
+    /// 回覆套上畫面了。
+    pub(super) fn shown(&mut self, seq: u64) {
+        self.floor = seq;
+        self.epoch += 1;
+    }
+
+    /// 目前這頁的代號。往前翻的那頁要接在同一頁後面，最新一頁換過（或重開過）就不能接了。
+    pub(super) fn page(&self) -> u64 {
+        self.epoch
+    }
+}
+
+impl App {
+    pub(crate) fn spawn<F>(&self, f: F)
+    where
+        F: FnOnce() -> Update + Send + 'static,
+    {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+    }
+
+    /// 重讀 state.json（聊天室清單與登入狀態都在裡面，daemon 沒有對應的 socket 指令）。
+    pub(crate) fn load_chats(&mut self) {
+        self.spawn(|| match load_state() {
+            Ok(snap) => Update::State(snap),
+            Err(e) => Update::Error(e),
+        });
+    }
+
+    /// 主迴圈定期呼叫：state.json 改過了（daemon 每次都是整檔重寫）就重讀。只 stat，不讀檔。
+    pub(crate) fn watch_state(&mut self) {
+        let mtime = std::fs::metadata(client::state_path()).and_then(|m| m.modified()).ok();
+        if mtime.is_some() && mtime != self.state_mtime {
+            self.state_mtime = mtime;
+            self.load_chats();
+        }
+    }
+
+    /// 清單換成新的一份。選取要跟著聊天室走，不是跟著位置（見 State）。
+    pub(super) fn set_chats(&mut self, all: Vec<Chat>) {
+        let keep = self.chats.get(self.selected).map(|c| c.mid.clone());
+        // `/` 的結果也要跟著聊天室走：daemon 每有新訊息就重排，索引會指到別人。
+        let picked = self
+            .search
+            .as_ref()
+            .filter(|s| !s.lost)
+            .and_then(|s| self.search_hits().get(s.pick).map(|c| c.mid.clone()));
+        self.chats = all.iter().filter(|c| !c.hidden).cloned().collect();
+        self.all_chats = all;
+        if let Some(i) = keep.and_then(|mid| self.chats.iter().position(|c| c.mid == mid)) {
+            self.selected = i;
+        } else if self.selected >= self.chats.len() {
+            self.selected = self.chats.len().saturating_sub(1);
+        }
+        self.sort_sections();
+        if let Some(mid) = picked {
+            let hits: Vec<String> = self.search_hits().iter().map(|c| c.mid.clone()).collect();
+            if let Some(s) = self.search.as_mut() {
+                match updates::repick(&mid, &hits) {
+                    Some(j) => s.pick = j,
+                    None => s.lost = true,
+                }
+            }
+        }
+        self.apply_hide_anchor();
+    }
+
+    /// state.json 已經反映了這次隱藏／取消隱藏：把清單游標與搜尋結果的選取放到該放的地方。
+    fn apply_hide_anchor(&mut self) {
+        let Some(a) = &self.hide_anchor else { return };
+        let done = if a.hide {
+            !self.chats.iter().any(|c| c.mid == a.changed)
+        } else {
+            self.all_chats.iter().any(|c| c.mid == a.changed && !c.hidden)
+        };
+        if !done {
+            return;
+        }
+        let Some(a) = self.hide_anchor.take() else { return };
+        if let Some(i) = a.list.and_then(|mid| self.chats.iter().position(|c| c.mid == mid)) {
+            self.selected = i;
+            self.on_header = None;
+        }
+        if let Some(j) = a.search.and_then(|mid| self.search_hits().iter().position(|c| c.mid == mid))
+            && let Some(s) = self.search.as_mut()
+        {
+            s.pick = j;
+            s.lost = false;
+        }
+    }
+
+    /// 清單上畫在這個聊天室下面的那一個（沒有就上面那個）：它被隱藏後，游標停到這裡。
+    pub(super) fn neighbor_in_list(&self, mid: &str) -> Option<String> {
+        let rows: Vec<usize> = self
+            .visible_rows()
+            .into_iter()
+            .filter_map(|r| match r {
+                ListRow::Chat(i) => Some(i),
+                ListRow::Header(_) => None,
+            })
+            .collect();
+        let at = rows.iter().position(|&i| self.chats[i].mid == mid)?;
+        rows.get(at + 1).or_else(|| at.checked_sub(1).and_then(|p| rows.get(p))).map(|&i| self.chats[i].mid.clone())
+    }
+
+    /// 離開開著的聊天室回到清單（Esc 的最後一層；在搜尋裡隱藏了開著的那個也是）。
+    pub(crate) fn leave_chat(&mut self) {
+        self.sel = None;
+        self.stash_draft();
+        self.open = None;
+        self.drop_attach();
+        self.msgs.clear();
+        self.preview = None; // 回清單後重新預覽（剛才讀過，內容可能變了）
+        self.unread_mark = None;
+    }
+
+    /// 這份清單（state.json 或推送）比手上的新嗎？daemon 重啟過，chatsRevision 從頭算。
+    pub(super) fn newer_chats(&mut self, boot: &str, revision: i64) -> bool {
+        if self.boot != boot {
+            self.boot = boot.to_string();
+            self.chats_rev = None;
+        }
+        if self.chats_rev.is_some_and(|r| revision < r) {
+            return false;
+        }
+        self.chats_rev = Some(revision);
+        true
+    }
+
+    /// 畫面上這些訊息是哪個聊天室的：開著的那個，沒開就是清單上預覽的那個。
+    pub(super) fn msgs_chat(&self) -> Option<String> {
+        self.open.clone().or_else(|| self.preview.clone())
+    }
+
+    /// 選中的訊息在 msgs 裡第幾則。不在畫面上（換了聊天室、正在預覽別的、那則不見了）就是 None，
+    /// 所有對選中訊息的動作（r／d／f／R／s／Enter）都經過這裡，看不到的不會被動到。
+    pub(crate) fn cursor(&self) -> Option<usize> {
+        let shown = if self.peeking().is_some() { None } else { self.msgs_chat() };
+        updates::resolve_selection(
+            self.sel.as_ref().map(|(c, i)| (c.as_str(), i.as_str())),
+            shown.as_deref(),
+            self.msgs.iter().map(|m| m.id.as_str()),
+        )
+    }
+
+    /// 選 msgs 的第 i 則（記成聊天室＋訊息 id）。None＝取消選取。
+    pub(crate) fn select(&mut self, i: Option<usize>) {
+        self.sel = i.and_then(|i| Some((self.msgs_chat()?, self.msgs.get(i)?.id.clone())));
+    }
+
+    /// 有浮層蓋住對話（說明、搜尋、各種選單、看圖）。
+    pub(super) fn overlay_open(&self) -> bool {
+        self.help
+            || self.search.is_some()
+            || self.msg_search.is_some()
+            || self.path_prompt.is_some()
+            || self.react_picker
+            || self.mention.is_some()
+            || self.cat_prompt.is_some()
+            || self.theme_picker.is_some()
+            || self.sticker_pick.is_some()
+            || self.viewer.is_some()
+    }
+
+    /// 使用者現在真的在看開著的聊天室嗎？是才標已讀 —— 標了對方就看到「已讀」。
+    pub(crate) fn viewing_open_chat(&self) -> bool {
+        updates::viewing(
+            self.open.is_some(),
+            self.focused,
+            self.peeking().is_some(),
+            self.overlay_open(),
+            self.scroll,
+        )
+    }
+
+    /// 聊天室名稱。搜尋結果裡只有 mid；一對一的找不到時用發話者名字（就是對方）。
+    pub(crate) fn chat_name(&self, mid: &str) -> Option<String> {
+        self.chats.iter().chain(self.all_chats.iter()).find(|c| c.mid == mid).map(|c| c.name.clone())
+    }
+}
+
+/// 在 App 上實作的隱藏/取消隱藏（需要同時讀取 `neighbor_in_list` 與 `HideAnchor`）。
+impl App {
+    /// Ctrl-X：隱藏聊天室，或把隱藏的放回清單（daemon 的 hide／unhide）。清單照樣靠 state.json 更新。
+    /// search_next：在 `/` 的結果裡做的話，接替它位置的那一筆（隱藏時）。
+    pub(crate) fn toggle_hidden(&mut self, mid: String, name: String, hide: bool, search_next: Option<String>) {
+        // 隱藏開著的那個：跟面板一樣回到清單，不要留在一個清單上已經沒有的聊天室裡。
+        if hide && self.open.as_deref() == Some(mid.as_str()) {
+            self.leave_chat();
+        }
+        let on_cursor = self.chats.get(self.selected).is_some_and(|c| c.mid == mid);
+        self.hide_anchor = Some(HideAnchor {
+            changed: mid.clone(),
+            hide,
+            list: if hide && on_cursor { self.neighbor_in_list(&mid) } else { None },
+            search: if hide { search_next } else { Some(mid.clone()) },
+        });
+        self.spawn(move || match client::set_hidden(&mid, hide) {
+            Ok(_) if hide => Update::Status(format!("已隱藏 {name}（/ 搜尋找得到，Ctrl-X 取消隱藏）")),
+            Ok(_) => Update::Status(format!("已取消隱藏 {name}")),
+            Err(e) => Update::Error(format!("{}失敗：{e}", if hide { "隱藏" } else { "取消隱藏" })),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::composer::{local_path, mention_spans, percent_decode};
+    use super::updates::{merge_by_id, repick, resolve_selection, viewing};
+    use super::*;
+    use crate::model;
+    use serde_json::Value;
+
+    #[test]
+    fn revalidated_rows_merge_by_id() {
+        let msgs = |v: Value| model::parse_msgs(&v, "me");
+        let mut shown = msgs(serde_json::json!([
+            {"id": "1", "time": 10, "text": "a"},
+            {"id": "3", "time": 30, "text": "c"},
+            {"id": "4", "time": 40, "text": "d"},
+        ]));
+        // 換掉 3 的內容、補上漏掉的 2；history 事件沒提到的 1、4 不動。
+        merge_by_id(
+            &mut shown,
+            msgs(serde_json::json!([
+                {"id": "3", "time": 30, "text": "c（已編輯）"},
+                {"id": "2", "time": 20, "text": "b"},
+            ])),
+        );
+        let got: Vec<(&str, &str)> = shown.iter().map(|m| (m.id.as_str(), m.text.as_str())).collect();
+        assert_eq!(got, [("1", "a"), ("2", "b"), ("3", "c（已編輯）"), ("4", "d")]);
+    }
+
+    #[test]
+    fn paths_from_clipboard_and_drag() {
+        // 檔案管理員給的是編碼過的 URI，中文檔名要解得回來。
+        assert_eq!(local_path("file:///tmp/%E5%A0%B1%E5%83%B9%20v2.pdf\n"), "/tmp/報價 v2.pdf");
+        // 不是 URI 的路徑原樣保留：檔名裡真的有 % 的不能被解掉。
+        assert_eq!(local_path("/tmp/100%25.txt"), "/tmp/100%25.txt");
+        assert_eq!(percent_decode("a%zzb%4"), "a%zzb%4"); // 壞掉的編碼不動
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert_eq!(local_path("~/a.png"), format!("{home}/a.png"));
+        assert_eq!(human_size(900), "900 B");
+        assert_eq!(human_size(347_566), "340 KB");
+        assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn path_completion() {
+        let dir = std::env::temp_dir().join(format!("enil-tui-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("reports")).unwrap();
+        for f in ["report-jan.pdf", "report-feb.pdf", "notes.txt", ".hidden"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let base = format!("{}/", dir.display());
+        // 多個候選：補到共同前綴，目錄帶 /。
+        let (text, names) = complete_path(&format!("{base}rep"));
+        assert_eq!(text, format!("{base}report"));
+        assert_eq!(names, ["report-feb.pdf", "report-jan.pdf", "reports/"]);
+        // 唯一候選：補完整個名字。
+        assert_eq!(complete_path(&format!("{base}no")).0, format!("{base}notes.txt"));
+        // 隱藏檔要自己打出那個點才列。
+        assert!(!complete_path(&base).1.contains(&".hidden".to_string()));
+        assert_eq!(complete_path(&format!("{base}.")).1, [".hidden"]);
+        // 沒有符合的：輸入不動。
+        assert_eq!(complete_path(&format!("{base}zzz")).0, format!("{base}zzz"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mention_positions_are_utf16() {
+        let picked = vec![("u1".to_string(), "小安".to_string()), ("u2".to_string(), "Bob".to_string())];
+        // 😀 在 UTF-16 是兩個單位：位置要照那樣算，不是位元組也不是字元數。
+        let spans = mention_spans("😀 @小安 跟 @Bob 好", &picked);
+        assert_eq!(spans, serde_json::json!([{"mid":"u1","start":3,"end":6},{"mid":"u2","start":9,"end":13}]));
+        // 挑了又刪掉的不算。
+        assert_eq!(mention_spans("沒有提及", &picked), serde_json::json!([]));
+    }
+
+    #[test]
+    fn viewing_needs_full_attention() {
+        // 開著、有焦點、沒預覽別的、沒浮層、在最底下：才算在看。
+        assert!(viewing(true, true, false, false, 0));
+        assert!(!viewing(false, true, false, false, 0)); // 沒開聊天室
+        assert!(!viewing(true, false, false, false, 0)); // 終端機沒焦點
+        assert!(!viewing(true, true, true, false, 0)); // 在預覽清單上的別的聊天室
+        assert!(!viewing(true, true, false, true, 0)); // 有浮層蓋著
+        assert!(!viewing(true, true, false, false, 3)); // 往上捲著
+    }
+
+    #[test]
+    fn late_pages_are_dropped() {
+        // 開 A（第一次的回覆卡住）→ 換到 B → 再回 A → 推送觸發重讀 → 第一次的才回來。
+        let mut p = Pages::default();
+        let a1 = p.open();
+        let b = p.open();
+        assert!(!p.fresh(a1)); // 換到 B 之後，A 第一次的已經過期
+        let a2 = p.open();
+        assert!(!p.fresh(b));
+        assert!(p.fresh(a2));
+        p.shown(a2);
+        let page = p.page();
+        let a3 = p.reload();
+        assert!(p.fresh(a3));
+        p.shown(a3);
+        assert!(!p.fresh(a1)); // 最舊的那個晚到：不能蓋掉有新訊息的那頁
+        assert!(!p.fresh(a2));
+        assert_ne!(p.page(), page); // 最新一頁換過了：接在舊頁後面的往前翻頁不能套
+    }
+
+    #[test]
+    fn typing_clears_message_selection() {
+        // 選了第 3 則，輸入框沒動：還選著（接著按 R 就是回覆它，輸入框原本有字也一樣）。
+        assert_eq!(selection_after_edit(Some(3), ("草稿", 2), ("草稿", 2)), Some(3));
+        // 開始打字、刪字、移游標：取消選取，之後的 R 只是字。
+        assert_eq!(selection_after_edit(Some(3), ("", 0), ("O", 1)), None);
+        assert_eq!(selection_after_edit(Some(3), ("Ok", 2), ("O", 1)), None);
+        assert_eq!(selection_after_edit(Some(3), ("Ok", 2), ("Ok", 1)), None);
+    }
+
+    #[test]
+    fn selection_is_anchored_by_id() {
+        let ids = ["a1", "a2", "a3"];
+        // 同一個聊天室、那則還在：找得到，不管它現在排第幾。
+        assert_eq!(resolve_selection(Some(("A", "a2")), Some("A"), ids.into_iter()), Some(1));
+        assert_eq!(resolve_selection(Some(("A", "a2")), Some("A"), ["x", "y", "a2"].into_iter()), Some(2));
+        // 畫面上換成別的聊天室（j 移到 Alice、隱藏後回清單）：沒有選取，r／d 不會動到別人的訊息。
+        assert_eq!(resolve_selection(Some(("A", "a2")), Some("B"), ids.into_iter()), None);
+        assert_eq!(resolve_selection(Some(("A", "a2")), None, ids.into_iter()), None);
+        // 那則不見了（被刪掉）：沒有選取。
+        assert_eq!(resolve_selection(Some(("A", "a9")), Some("A"), ids.into_iter()), None);
+        assert_eq!(resolve_selection(None, Some("A"), ids.into_iter()), None);
+    }
+
+    #[test]
+    fn search_pick_follows_the_chat() {
+        let hits = ["u3".to_string(), "u1".into(), "u2".into()];
+        assert_eq!(repick("u1", &hits), Some(1)); // 重排了：跟著聊天室走
+        assert_eq!(repick("u9", &hits), None); // 不在了：不選，不退回別筆
+    }
+
+    #[test]
+    fn reopening_same_chat_drops_older_page() {
+        // A 開著、沒有請求在路上 → 按 g（往前翻，記下這一頁）→ Esc → 再開 A。
+        let mut p = Pages::default();
+        let a = p.open();
+        p.shown(a);
+        let page = p.page();
+        let again = p.open();
+        assert_ne!(p.page(), page); // 往前翻的那頁晚到：接不上重開後的頁
+        assert!(p.fresh(again));
+        assert!(!p.fresh(a));
+    }
+
+    #[test]
+    fn owed_read_retries_only_on_return() {
+        assert!(retry_read(true, true, false)); // 剛回來看：補標
+        assert!(!retry_read(true, true, true)); // 一直在看（例如上次失敗了）：不每一幀重送
+        assert!(!retry_read(true, false, true)); // 走開了
+        assert!(!retry_read(false, true, false)); // 沒欠
+    }
+}
