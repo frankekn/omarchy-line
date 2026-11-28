@@ -400,7 +400,7 @@ a:focus-visible {
   outline: 0;
 }
 .sidebar-top {
-  padding: 20px 20px 12px;
+  padding: 20px 20px 8px;
 }
 .section-heading {
   display: flex;
@@ -1543,7 +1543,7 @@ button.mention:hover {
     display: none;
   }
   .sidebar-top {
-    padding: 16px 16px 12px;
+    padding: 16px 16px 4px;
   }
   .sidebar-bottom {
     padding: 8px 8px max(8px, env(safe-area-inset-bottom)) 16px;
@@ -2251,14 +2251,19 @@ button.mention:hover {
   color: var(--muted);
   font-weight: 600;
 }
-/* Chat categories: section headers in the list, and the picker dialog. */
+/* Chat categories: section headers in the list, and the picker dialog. The
+   header is as tall as its 36px menu button (44px on touch screens). */
 .chat-section {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 44px;
+  min-height: 36px;
   padding: 8px 4px 0 12px;
+}
+/* The first header sits right under the sidebar header: no extra gap. */
+.chat-section:first-child {
+  padding-top: 0;
 }
 .chat-section-name {
   min-width: 0;
@@ -2275,6 +2280,7 @@ button.mention:hover {
 }
 @media (pointer:coarse) {
   .chat-section {
+    min-height: 44px;
     padding: 0 0 0 12px;
   }
   .chat-section-menu {
