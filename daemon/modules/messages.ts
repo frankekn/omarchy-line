@@ -32,11 +32,9 @@ import { downloadAlbumPhotoBytes } from "./albums.ts";
 import { resolveName } from "./names.ts";
 import { avatarNow } from "./avatars.ts";
 import {
-  downloadErrorText,
   errorLine,
   errorText,
   expiresAtOf,
-  mediaStateFrom,
   mediaStateOf,
   UNSENT_TEXT,
   unsentOf,
@@ -1053,7 +1051,6 @@ export {
   cacheMedia,
   callText,
   collectFlexImages,
-  downloadErrorText,
   downloadMedia,
   e2eeFilePayload,
   fileNameOf,
@@ -1062,8 +1059,6 @@ export {
   isSystemEventName,
   locationOf,
   mediaPending,
-  mediaStateFrom,
-  previewableMessage,
   previewText,
   pushedPreviewText,
   toPluginMessage,

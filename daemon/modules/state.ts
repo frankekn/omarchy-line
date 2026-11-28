@@ -90,6 +90,24 @@ function pushEvent(e: Omit<PluginEvent, "seq" | "at">): PluginEvent {
 // enil:eventring-end
 
 let attachedEventLog: EventLog | null = null;
+let liveEventSink: ((e: PluginEvent, streamId: string) => void) | null = null;
+
+function setLiveEventSink(sink: typeof liveEventSink): void {
+  liveEventSink = sink;
+}
+
+setEventSink((ev) => {
+  let streamId = "";
+  if (attachedEventLog) {
+    try {
+      attachedEventLog.record(ev);
+      streamId = attachedEventLog.streamId();
+    } catch (e) {
+      console.error("[events] record:", errorLine(e));
+    }
+  }
+  liveEventSink?.(ev, streamId);
+});
 
 /** Seeds eventSeq and the in-memory ring from the durable event log on boot. */
 export function hydrateEventLog(log: EventLog): void {
@@ -888,8 +906,8 @@ export {
   saveHidden,
   scheduleStateWrite,
   setChatSink,
-  setEventSink,
   setHidden,
+  setLiveEventSink,
   setLogin,
   setOfficial,
   setOnRefreshRecovered,

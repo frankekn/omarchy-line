@@ -124,8 +124,8 @@ import {
   scheduleStateWrite,
   setChats,
   setChatSink,
-  setEventSink,
   setHidden,
+  setLiveEventSink,
   writeState,
 } from "./state.ts";
 import { loadReadRange, mediaArchiveQueue } from "./push.ts";
@@ -2099,14 +2099,7 @@ function refusalText(e: unknown): string {
  */
 const panelPushers = new Set<PushEntry>();
 
-setEventSink((ev) => {
-  let streamId = "";
-  try {
-    eventLog.record(ev);
-    streamId = eventLog.streamId();
-  } catch (e) {
-    console.error("[events] record:", errorLine(e));
-  }
+setLiveEventSink((ev, streamId) => {
   let line: string | null = null;
   for (const entry of panelPushers) {
     if (entry.filter) {
@@ -2138,6 +2131,53 @@ setChatSink((row, revision) => {
   }
 });
 
+function captureSessionValidity(): () => boolean {
+  const acceptedClient = client;
+  const acceptedGeneration = sessionGeneration;
+  return () =>
+    acceptedClient === client && acceptedGeneration === sessionGeneration;
+}
+
+function reportCommandFailure(
+  cmd: string,
+  error: unknown,
+  background: boolean,
+): void {
+  // A send or a fetch the account was refused for stops the automatic
+  // paths too; the reply itself goes out through refusalText.
+  if (classifyLoginError(error) === "restricted") {
+    haltForRestriction(error);
+  }
+  console.error(
+    `[cmd] ${cmd}${background ? " background" : ""} failed: ${
+      errorLine(error)
+    }`,
+  );
+}
+
+/**
+ * Strip internal `logText` before any `{ ok: false }` reply reaches an external
+ * client (socket or WebSocket) while routing the redacted detail to the journal
+ * and restriction halt gate.
+ */
+export function sanitizeCommandReply(
+  cmd: string,
+  reply: Json,
+  background: boolean,
+  reporter: (
+    cmd: string,
+    error: unknown,
+    background: boolean,
+  ) => void = reportCommandFailure,
+): Json {
+  if (reply.ok !== false) return reply;
+  const clean: Json = { ...reply };
+  const logText = typeof clean.logText === "string" ? clean.logText : undefined;
+  delete clean.logText;
+  reporter(cmd, logText ?? clean.error ?? "", background);
+  return clean;
+}
+
 async function servePanel(
   conn: Deno.Conn,
   onClosed: () => void = () => {},
@@ -2163,28 +2203,12 @@ async function servePanel(
       onClosed,
       encodeError: ENCODE_ERROR,
       refusalText,
-      captureValidity() {
-        const acceptedClient = client;
-        const acceptedGeneration = sessionGeneration;
-        return () =>
-          acceptedClient === client && acceptedGeneration === sessionGeneration;
-      },
+      captureValidity: captureSessionValidity,
       staleRequestError: "尚未登入",
       allowStaleCommand(cmd) {
         return cmd === "logout" && client === null;
       },
-      reportFailure(cmd, error, background) {
-        // A send or a fetch the account was refused for stops the automatic
-        // paths too; the reply itself goes out through refusalText.
-        if (classifyLoginError(error) === "restricted") {
-          haltForRestriction(error);
-        }
-        console.error(
-          `[cmd] ${cmd}${background ? " background" : ""} failed: ${
-            errorLine(error)
-          }`,
-        );
-      },
+      reportFailure: reportCommandFailure,
       reportEncodingFailure(cmd, error) {
         console.error(
           `[cmd] ${cmd} reply unserializable: ${(error as Error).name}`,
@@ -2200,16 +2224,10 @@ async function servePanel(
 }
 
 export function createLocalBridgeBus(): LocalBridgeBus {
-  const captureValidity = (): () => boolean => {
-    const acceptedClient = client;
-    const acceptedGeneration = sessionGeneration;
-    return () =>
-      acceptedClient === client && acceptedGeneration === sessionGeneration;
-  };
   return {
     async dispatch(req, signal, requestValid) {
       const cmd = String(req.cmd ?? "");
-      const valid = requestValid ?? captureValidity();
+      const valid = requestValid ?? captureSessionValidity();
       const isBg = PANEL_BACKGROUND_COMMANDS.has(cmd);
       const run = async (runSignal?: AbortSignal): Promise<Json> => {
         if (
@@ -2221,20 +2239,21 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         }
         const started = performance.now();
         try {
-          const reply = await handle(req, runSignal);
+          const reply = sanitizeCommandReply(
+            cmd,
+            await handle(req, runSignal),
+            isBg,
+          );
           return { id: req.id, ...reply };
         } catch (error) {
           if (error instanceof DOMException && error.name === "AbortError") {
-            return { id: req.id, ok: false, error: "已取消" };
+            return {
+              id: req.id,
+              ok: false,
+              error: valid() ? "已取消" : "尚未登入",
+            };
           }
-          if (classifyLoginError(error) === "restricted") {
-            haltForRestriction(error);
-          }
-          console.error(
-            `[cmd] ${cmd}${isBg ? " background" : ""} failed: ${
-              errorLine(error)
-            }`,
-          );
+          reportCommandFailure(cmd, error, isBg);
           return { id: req.id, ok: false, error: refusalText(error) };
         } finally {
           timings.record(`cmd.${cmd}`, performance.now() - started);
@@ -2253,11 +2272,22 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         if (queued === null) {
           return { id: req.id, ok: false, error: PANEL_MEDIA_BUSY_TEXT };
         }
-        return await queued;
+        try {
+          return await queued;
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return {
+              id: req.id,
+              ok: false,
+              error: valid() ? "已取消" : "尚未登入",
+            };
+          }
+          throw error;
+        }
       }
       return await run(undefined);
     },
-    captureValidity,
+    captureValidity: captureSessionValidity,
     subscribe(send) {
       const entry: PushEntry = { send, filter: null };
       panelPushers.add(entry);
