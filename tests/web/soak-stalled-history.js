@@ -18,7 +18,9 @@ await runSuite("soak-stalled-history", async (h) => {
   );
   assert.ok(lineNumber >= 0);
   await cdp.send("Debugger.setBreakpointByUrl", {
-    url: `${h.base}/js/app.js`,
+    urlRegex: `^${
+      h.base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    }(?:/a/[0-9a-f]{12})?/js/app\\.js$`,
     lineNumber,
   });
   let captured;

@@ -171,7 +171,7 @@ export function createChatsView(ctx) {
     ) {
       const minute = values.lastTime ? Math.floor(values.lastTime / 60000) : "";
       if (!times.has(minute)) {
-        times.set(minute, formatTime(values.lastTime, english));
+        times.set(minute, formatTime(values.lastTime, english, today));
       }
       const label = times.get(minute);
       if (record.timeText.data !== label) record.timeText.data = label;

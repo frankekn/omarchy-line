@@ -112,7 +112,9 @@ await runSuite("soak", async (h) => {
   );
   assert.ok(breakpoint >= 0, "model capture breakpoint exists");
   await cdp.send("Debugger.setBreakpointByUrl", {
-    url: `${h.base}/js/app.js`,
+    urlRegex: `^${
+      h.base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    }(?:/a/[0-9a-f]{12})?/js/app\\.js$`,
     lineNumber: breakpoint,
   });
   let captured;

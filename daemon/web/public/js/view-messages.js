@@ -543,8 +543,8 @@ export function createMessagesView(ctx) {
       ctx.resetReactionPickers();
       for (const record of records.values()) {
         if (record.message) ctx.unobservePreviews(record.node);
-        record.node.remove();
       }
+      list.replaceChildren();
       records.clear();
       releaseSelectionVisibility();
       order = [];

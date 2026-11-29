@@ -364,6 +364,8 @@ export function createAlbumsView(ctx) {
       } else {
         const img = el("img", "album-detail-image");
         img.alt = "";
+        img.loading = "lazy";
+        img.decoding = "async";
         img.src = fileUrl(path);
         photoStageEl.append(img);
       }

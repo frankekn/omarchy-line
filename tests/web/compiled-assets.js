@@ -102,7 +102,6 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
 try {
   await copyTree(source, copy);
   const paths = [
-    ["/", "index.html"],
     ["/app.css", "app.css"],
     ["/geist.woff2", "geist.woff2"],
     ["/js/app.js", "js/app.js"],
@@ -158,6 +157,31 @@ try {
   const session = await fetch(`${base}/api/session`);
   assert.equal(session.headers.get("cache-control"), "no-store");
   assert.deepEqual(await session.json(), { signedIn: false });
+  const docRes = await fetch(`${base}/`, {
+    headers: { "accept-encoding": "identity" },
+  });
+  assert.equal(docRes.status, 200, "/");
+  assert.equal(docRes.headers.get("cache-control"), "no-cache", "/");
+  const docBytes = new Uint8Array(await docRes.arrayBuffer());
+  const docDigest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", docBytes),
+  );
+  const docEtag = `"${
+    Array.from(docDigest, (b) => b.toString(16).padStart(2, "0")).join("")
+  }"`;
+  assert.equal(docRes.headers.get("etag"), docEtag, "/");
+  const docHtml = new TextDecoder().decode(docBytes);
+  const verMatch = /\/a\/([0-9a-f]{12})\/js\/app\.js/.exec(docHtml);
+  assert.ok(verMatch, "index.html references /a/<version>/js/app.js");
+  const assetsVersion = verMatch[1];
+  const docCached = await fetch(`${base}/`, {
+    headers: { "accept-encoding": "identity", "if-none-match": docEtag },
+  });
+  assert.equal(docCached.status, 304, "/");
+  assert.equal(docCached.headers.get("etag"), docEtag, "/");
+  assert.equal(await docCached.text(), "");
+  console.log("PASS compiled asset /: versioned HTML hash and 304");
+
   for (const [url, { bytes, etag }] of expected) {
     const response = await fetch(`${base}${url}`, {
       headers: { "accept-encoding": "identity" },
@@ -174,6 +198,38 @@ try {
     assert.equal(await cached.text(), "");
     console.log(`PASS compiled asset ${url}: content hash and 304`);
   }
+
+  for (const url of ["/app.css", "/geist.woff2", "/js/app.js"]) {
+    const { bytes, etag } = expected.get(url);
+    const versionedUrl = `/a/${assetsVersion}${url}`;
+    const response = await fetch(`${base}${versionedUrl}`, {
+      headers: { "accept-encoding": "identity" },
+    });
+    assert.equal(response.status, 200, versionedUrl);
+    assert.equal(response.headers.get("etag"), etag, versionedUrl);
+    assert.equal(
+      response.headers.get("cache-control"),
+      "public, max-age=31536000, immutable",
+      versionedUrl,
+    );
+    assert.deepEqual(
+      new Uint8Array(await response.arrayBuffer()),
+      bytes,
+      versionedUrl,
+    );
+    const cached = await fetch(`${base}${versionedUrl}`, {
+      headers: { "accept-encoding": "identity", "if-none-match": etag },
+    });
+    assert.equal(cached.status, 304, versionedUrl);
+    assert.equal(await cached.text(), "");
+    console.log(
+      `PASS compiled versioned asset ${versionedUrl}: immutable and 304`,
+    );
+  }
+
+  const wrongVer = await fetch(`${base}/a/000000000000/app.css`);
+  assert.equal(wrongVer.status, 404);
+  await wrongVer.body?.cancel();
   failed = false;
 } catch (error) {
   console.error(`FAIL compiled assets: ${error.stack ?? error}`);
