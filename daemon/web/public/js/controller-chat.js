@@ -384,6 +384,13 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         }
       }
     } catch (error) {
+      if (
+        useHttpBootstrap && model.connected &&
+        generation === model.historyGeneration && model.active === chat
+      ) {
+        void loadHistory(chat, markRead, true);
+        return;
+      }
       if (generation === model.historyGeneration && model.active === chat) {
         cachedIds = new Set();
         const events = model.historyEvents.slice();

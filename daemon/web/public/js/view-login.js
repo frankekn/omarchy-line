@@ -290,7 +290,7 @@ export function createLoginView(ctx) {
     const screen = $("connecting-screen");
     if (screen) screen.hidden = !on;
   }
-  function showApp() {
+  function showApp(useBootstrap = false) {
     sessionController?.abort();
     sessionController = null;
     setSessionRetryListeners(false);
@@ -303,7 +303,7 @@ export function createLoginView(ctx) {
     // browser session is authenticated, keeping #app hidden on unverified loads.
     ctx.hydrateFromCache();
     ctx.start();
-    void ctx.hydrateFromBootstrap?.();
+    if (useBootstrap) void ctx.hydrateFromBootstrap?.();
   }
   async function beginSession() {
     if (sessionController || model.signedIn) return;
@@ -322,7 +322,7 @@ export function createLoginView(ctx) {
         const { signedIn } = await response.json();
         if (model.signedIn || sessionController !== controller) return;
         if (signedIn === true) {
-          showApp();
+          showApp(true);
           return;
         }
         if (signedIn !== false) throw new Error("invalid session response");

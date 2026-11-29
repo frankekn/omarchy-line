@@ -126,7 +126,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     const loggedOut = state.login?.status === "idle" ||
       (state.login?.status === "error" && state.login?.settled === true);
     const wasHydrated = model.hydrated;
-    const becameReady = !bootstrap && wasHydrated && loggedIn;
+    const becameReady = !bootstrap && (wasHydrated || fromBootstrap) &&
+      loggedIn;
     if (
       wasHydrated && (accountSwitch || loggedOut) && hydratedLinkChat &&
       !model.linkChat

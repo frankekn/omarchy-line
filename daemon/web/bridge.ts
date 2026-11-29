@@ -570,20 +570,28 @@ export async function queryHistory(
         }
       },
     );
-    const first = await Promise.race([reader.read(), abortPromise]);
-    if (timeout.signal.aborted) {
-      return { ok: false, error: "history timed out", status: 504 };
+    for (;;) {
+      const next = await Promise.race([reader.read(), abortPromise]);
+      if (timeout.signal.aborted) {
+        return { ok: false, error: "history timed out", status: 504 };
+      }
+      if (next.done) {
+        return { ok: false, error: "daemon offline", status: 503 };
+      }
+      if (!next.value) continue;
+      let reply: ReturnType<typeof asObject> = null;
+      try {
+        reply = asObject(JSON.parse(next.value));
+      } catch { /* ignore non-JSON lines */ }
+      // Every panel socket also receives live event/chat pushes.
+      if (!reply || reply.id !== req.id || !("ok" in reply)) continue;
+      if (reply.ok === true) return { ok: true, data: reply.data };
+      return {
+        ok: false,
+        error: String(reply.error || "history unavailable"),
+        status: 502,
+      };
     }
-    if (first.done || !first.value) {
-      return { ok: false, error: "daemon offline", status: 503 };
-    }
-    const parsed = asObject(JSON.parse(first.value));
-    if (parsed?.ok === true) return { ok: true, data: parsed.data };
-    return {
-      ok: false,
-      error: String(parsed?.error || "history unavailable"),
-      status: 502,
-    };
   } catch (error) {
     if (
       error instanceof Deno.errors.NotFound ||

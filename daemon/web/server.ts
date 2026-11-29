@@ -74,6 +74,7 @@ import { parseHttpsSetting, type TailscaleRunner } from "./tls.ts";
 export { pickCoding, startTailscaleHttps };
 
 const MAX_BRIDGES = 32;
+const MAX_HISTORY_PENDING = 8;
 const MAX_SIGNIN_BODY = 8192;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
@@ -308,6 +309,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const connections = new Set<() => void>();
   const signinReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
   let signinPending = 0;
+  let historyPending = 0;
   const bridgeDeps: BridgeDeps = {
     sockPath: `${opts.stateDir}/sock`,
     eventsPath: `${opts.stateDir}/events.json`,
@@ -617,12 +619,26 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     }
     if (get && apiPath === "/api/history") {
       if (!originAllowed(req)) return status(403);
-      const chat = url.searchParams.get("chat") ?? "";
-      const rawCount = url.searchParams.get("count");
-      const count = rawCount === null ? 50 : Number(rawCount);
-      const res = await queryHistory(rt.bridgeDeps, chat, count, req.signal);
-      if (!res.ok) return status(res.status, res.error);
-      return compressedJson(req, JSON.stringify({ ok: true, data: res.data }));
+      if (historyPending >= MAX_HISTORY_PENDING) return status(503);
+      historyPending++;
+      try {
+        const chat = url.searchParams.get("chat") ?? "";
+        const rawCount = url.searchParams.get("count");
+        const count = rawCount === null ? 50 : Number(rawCount);
+        const res = await queryHistory(
+          rt.bridgeDeps,
+          chat,
+          count,
+          req.signal,
+        );
+        if (!res.ok) return status(res.status, res.error);
+        return compressedJson(
+          req,
+          JSON.stringify({ ok: true, data: res.data }),
+        );
+      } finally {
+        historyPending--;
+      }
     }
     if (get && apiPath === "/api/ws") {
       if (!originAllowed(req)) return status(403);

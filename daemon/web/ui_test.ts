@@ -7940,4 +7940,243 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     (chatModel.messages as Array<{ id?: string }>)[0]?.id,
     "ws-1",
   );
+
+  // Order A (integrated state + chat): HTTP resolves BEFORE WS connects -> live WS reloads markRead & members.
+  const orderAModel = createModel();
+  orderAModel.signedIn = true;
+  const orderAWs: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const orderACtx = {
+    model: orderAModel,
+    command(cmd: string, args: Record<string, unknown>) {
+      orderAWs.push({ cmd, args });
+      if (cmd === "history") {
+        return Promise.resolve([{
+          id: "ws-m1",
+          chat: args.chat,
+          from: "u-other",
+          text: "ws",
+        }]);
+      }
+      if (cmd === "members") {
+        return Promise.resolve([{ mid: "u-other", displayName: "Other" }]);
+      }
+      return Promise.resolve({});
+    },
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    renderChats: () => {},
+    renderActiveHeader: () => {},
+    renderMessages: () => {},
+    renderSuggestions: () => {},
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    saveComposer: () => {},
+    restoreComposer: () => {},
+    closeChat: () => orderAChat.closeChat(),
+    clearHistoryCache: () => orderAChat.clearHistoryCache(),
+    loadHistory: (c: string, markRead: boolean, replaceLoading?: boolean) =>
+      orderAChat.loadHistory(c, markRead, replaceLoading),
+    openChat: (c: string) => orderAChat.openChat(c),
+    isViewingChat: () => true,
+    autoReadEnabled: () => true,
+    flushSendQueue: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    showChat: () => {},
+    hideChat: () => {},
+    focusComposer: () => {},
+    reportFocus: () => {},
+    closeStickerPicker: () => {},
+    closeAlbums: () => {},
+    setMentionOpen: () => {},
+    updateMentionPicker: () => {},
+    reconcilePending: () => {},
+    applyEvent: () => {},
+    displayError: () => {},
+    t: (k: string) => k,
+  };
+  const orderAState = createStateController(orderACtx, {
+    fetchBootstrap: () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            state: {
+              bootId: "b-a1",
+              login: { status: "ok" },
+              me: { mid: "u-me", displayName: "Me" },
+              chats: [{ mid: "c-group", name: "Group A", unread: 1 }],
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+  });
+  const orderAChat = createChatController(orderACtx, {
+    fetchHistory: (c: string) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: [{
+              id: "http-m1",
+              chat: c,
+              from: "u-other",
+              text: "http",
+            }],
+          }),
+          { status: 200 },
+        ),
+      ),
+  });
+  await orderAState.hydrateFromBootstrap();
+  orderAChat.openChat("c-group");
+  await new Promise((r) => setTimeout(r, 15));
+  assertEquals(orderAWs, []);
+  assertEquals(orderAModel.loading, false);
+  assertEquals(
+    (orderAModel.messages as Array<{ id?: string }>)[0]?.id,
+    "http-m1",
+  );
+  orderAModel.connected = true;
+  orderAModel.everConnected = true;
+  orderAState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-a1",
+      login: { status: "ok" },
+      me: { mid: "u-me", displayName: "Me" },
+      chats: [{ mid: "c-group", name: "Group A", unread: 1 }],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert(
+    orderAWs.some((w) =>
+      w.cmd === "history" && w.args.chat === "c-group" &&
+      w.args.markRead === true
+    ),
+    `expected WS history with markRead=true, got ${JSON.stringify(orderAWs)}`,
+  );
+  assert(
+    orderAWs.some((w) => w.cmd === "members" && w.args.chat === "c-group"),
+    `expected WS members for c-group, got ${JSON.stringify(orderAWs)}`,
+  );
+
+  // Order B (integrated state + chat): WS connects while HTTP history is still in flight -> HTTP resolves and sends markRead & members.
+  const orderBModel = createModel();
+  orderBModel.signedIn = true;
+  const orderBWs: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  let releaseHist!: (r: Response) => void;
+  const orderBCtx = {
+    model: orderBModel,
+    command(cmd: string, args: Record<string, unknown>) {
+      orderBWs.push({ cmd, args });
+      if (cmd === "members") {
+        return Promise.resolve([{ mid: "u-other", displayName: "Other" }]);
+      }
+      return Promise.resolve({});
+    },
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    renderChats: () => {},
+    renderActiveHeader: () => {},
+    renderMessages: () => {},
+    renderSuggestions: () => {},
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    saveComposer: () => {},
+    restoreComposer: () => {},
+    closeChat: () => orderBChat.closeChat(),
+    clearHistoryCache: () => orderBChat.clearHistoryCache(),
+    loadHistory: (c: string, markRead: boolean, replaceLoading?: boolean) =>
+      orderBChat.loadHistory(c, markRead, replaceLoading),
+    openChat: (c: string) => orderBChat.openChat(c),
+    isViewingChat: () => true,
+    autoReadEnabled: () => true,
+    flushSendQueue: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    showChat: () => {},
+    hideChat: () => {},
+    focusComposer: () => {},
+    reportFocus: () => {},
+    closeStickerPicker: () => {},
+    closeAlbums: () => {},
+    setMentionOpen: () => {},
+    updateMentionPicker: () => {},
+    reconcilePending: () => {},
+    applyEvent: () => {},
+    displayError: () => {},
+    t: (k: string) => k,
+  };
+  const orderBState = createStateController(orderBCtx, {
+    fetchBootstrap: () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            state: {
+              bootId: "b-b1",
+              login: { status: "ok" },
+              me: { mid: "u-me", displayName: "Me" },
+              chats: [{ mid: "c-group", name: "Group B", unread: 1 }],
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+  });
+  const orderBChat = createChatController(orderBCtx, {
+    fetchHistory: () => new Promise((r) => releaseHist = r),
+  });
+  await orderBState.hydrateFromBootstrap();
+  orderBChat.openChat("c-group");
+  await new Promise((r) => setTimeout(r, 10));
+  orderBModel.connected = true;
+  orderBModel.everConnected = true;
+  orderBState.onFrame({
+    web: "state",
+    state: {
+      bootId: "b-b1",
+      login: { status: "ok" },
+      me: { mid: "u-me", displayName: "Me" },
+      chats: [{ mid: "c-group", name: "Group B", unread: 1 }],
+    },
+  });
+  releaseHist(
+    new Response(
+      JSON.stringify({
+        ok: true,
+        data: [{
+          id: "http-m2",
+          chat: "c-group",
+          from: "u-other",
+          text: "http",
+        }],
+      }),
+      { status: 200 },
+    ),
+  );
+  await new Promise((r) => setTimeout(r, 15));
+  assert(
+    orderBWs.some((w) =>
+      w.cmd === "markRead" && w.args.chat === "c-group" &&
+      w.args.upTo === "http-m2"
+    ),
+    `expected WS markRead for http-m2, got ${JSON.stringify(orderBWs)}`,
+  );
+  assert(
+    orderBWs.some((w) => w.cmd === "members" && w.args.chat === "c-group"),
+    `expected WS members for c-group, got ${JSON.stringify(orderBWs)}`,
+  );
 });
