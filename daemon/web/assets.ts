@@ -9,6 +9,11 @@ import { securityHeaders, status } from "./http.ts";
 export const ASSET_RE =
   /^\/(?:app\.css|geist\.woff2|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 
+export const VERSIONED_ASSET_RE =
+  /^\/a\/([0-9a-f]{12})(\/(?:app\.css|geist\.woff2|js\/[a-z][a-z0-9-]*\.js))$/;
+
+export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
 type Coding = "br" | "gzip";
 
 interface Variant {
@@ -126,11 +131,53 @@ export async function hashAssets(assets: Map<string, Asset>): Promise<string> {
   ).join("");
 }
 
+async function sha256Etag(body: Uint8Array<ArrayBuffer>): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+  return `"${
+    Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("")
+  }"`;
+}
+
+/**
+ * Rewrite `/index.html` in memory to point cacheable CSS/JS assets at
+ * `/a/<version>/...` and preload `/a/<version>/geist.woff2`.
+ */
+export async function versionAssets(
+  assets: Map<string, Asset>,
+  version: string,
+): Promise<void> {
+  const index = assets.get("/index.html");
+  if (!index || !/^[0-9a-f]{12}$/.test(version)) return;
+  const original = new TextDecoder().decode(index.body);
+  let rewritten = original.replace(
+    /\b(href|src)="(\/(?:app\.css|js\/[a-z][a-z0-9-]*\.js))"/g,
+    (full, attr: string, assetPath: string) =>
+      assets.has(assetPath) ? `${attr}="/a/${version}${assetPath}"` : full,
+  );
+  if (
+    assets.has("/geist.woff2") &&
+    rewritten.includes("</head>") &&
+    !rewritten.includes("geist.woff2")
+  ) {
+    rewritten = rewritten.replace(
+      "</head>",
+      `    <link rel="preload" href="/a/${version}/geist.woff2" as="font" type="font/woff2" crossorigin>\n  </head>`,
+    );
+  }
+  if (rewritten === original) return;
+  const body = new TextEncoder().encode(
+    rewritten,
+  ) as Uint8Array<ArrayBuffer>;
+  const etag = await sha256Etag(body);
+  assets.set("/index.html", { body, etag, type: index.type, coded: new Map() });
+}
+
 export async function serveAsset(
   assets: Map<string, Asset>,
   path: string,
   req: Request,
   code = 200,
+  immutable = false,
 ): Promise<Response> {
   const asset = assets.get(path);
   if (!asset) return status(404);
@@ -141,7 +188,9 @@ export async function serveAsset(
   const sent: Variant = coding ? await variant(asset, coding) : asset;
   const headers = securityHeaders({
     "Content-Type": asset.type,
-    "Cache-Control": code === 200 ? "no-cache" : "no-store",
+    "Cache-Control": code === 200
+      ? (immutable ? IMMUTABLE_CACHE_CONTROL : "no-cache")
+      : "no-store",
     ETag: sent.etag,
     Vary: "Accept-Encoding",
   });
