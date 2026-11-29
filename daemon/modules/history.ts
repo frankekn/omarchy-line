@@ -25,7 +25,11 @@ import {
   timings,
 } from "./env.ts";
 import { warmPagePreviews } from "./media-backfill.ts";
-import { hydrateLocalMediaState, toPluginMessage } from "./messages.ts";
+import {
+  finalizeMessageState,
+  hydrateLocalMediaState,
+  toPluginMessage,
+} from "./messages.ts";
 import { resolveName, warmNames } from "./names.ts";
 import { historyCount, historyDelta } from "./protocol.ts";
 import { loadReadRange, mediaArchiveQueue } from "./push.ts";
@@ -220,12 +224,17 @@ export async function convertHistoryPage(
   // cold daemon (fresh boot, new login) otherwise paid one getUser round trip
   // per distinct sender in sequence -- six seconds for a busy group's page.
   await warmPageNames(wrapped, owner, generation);
-  const out: PluginMessage[] = [];
-  for (const tm of wrapped) {
-    // Return text and metadata before any media transfer. Visible image
-    // delegates request their thumbnail separately.
-    if (!sessionIsCurrent(owner, generation)) return null;
-    out.push(await toPluginMessage(tm, chatMid, false, owner, generation));
+  // Convert messages concurrently (deferring order-dependent state), then
+  // finalize reply/reaction/readBy fields chronologically before hydrating media.
+  const out = await pooledMap(
+    wrapped,
+    DECRYPT_WIDTH,
+    (tm) => toPluginMessage(tm, chatMid, false, owner, generation, true),
+    () => sessionIsCurrent(owner, generation),
+  );
+  if (out === null || !sessionIsCurrent(owner, generation)) return null;
+  for (let i = 0; i < out.length; i++) {
+    finalizeMessageState(out[i], wrapped[i].raw, chatMid);
   }
   await Promise.all(out.map((m) => hydrateLocalMediaState(m)));
   if (!sessionIsCurrent(owner, generation)) return null;

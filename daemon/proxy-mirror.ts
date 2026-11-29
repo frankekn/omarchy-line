@@ -121,26 +121,67 @@ export function createProxyMirror(deps: ProxyMirrorDeps): ProxyMirror {
     return local ? { ...row, avatarPath: local } : { ...row, avatarPath: "" };
   };
 
-  // A message carries two host paths: its media and the sender's avatar. Each
-  // is fetched into the local cache or dropped, so the panel never gets a path
-  // that only exists on the host.
-  const rewriteMessageRow = async (msg: Json): Promise<Json> => {
+  const MEDIA_FIELDS = ["mediaPath", "fromAvatar"] as const;
+
+  const rewriteMessageRowWithMap = (
+    msg: Json,
+    resolved: Map<string, string | null>,
+  ): Json => {
     const copy = { ...msg };
-    for (const field of ["mediaPath", "fromAvatar"] as const) {
+    for (const field of MEDIA_FIELDS) {
       const remote = msg[field];
       if (typeof remote !== "string" || !remote) continue;
-      const local = await fetchLocal(remote);
+      const local = resolved.get(remote);
       if (local) copy[field] = local;
       else delete copy[field];
     }
     return copy;
   };
 
+  // A message carries two host paths: its media and the sender's avatar. Each
+  // is fetched into the local cache or dropped, so the panel never gets a path
+  // that only exists on the host.
+  const rewriteMessageRow = async (msg: Json): Promise<Json> => {
+    const unique = new Set<string>();
+    for (const field of MEDIA_FIELDS) {
+      const remote = msg[field];
+      if (typeof remote === "string" && remote) unique.add(remote);
+    }
+    if (!unique.size) return { ...msg };
+    const entries = await Promise.all(
+      [...unique].map(async (remote) =>
+        [remote, await fetchLocal(remote)] as const
+      ),
+    );
+    return rewriteMessageRowWithMap(msg, new Map(entries));
+  };
+
   const rewriteMessageRows = async (rows: unknown[]): Promise<unknown[]> => {
-    return await pooledMap(rows, MAX_BG_DOWNLOADS, async (item) => {
+    const unique = new Set<string>();
+    for (const item of rows) {
       const row = asObject(item);
-      return row ? await rewriteMessageRow(row) : item;
-    }) ?? rows;
+      if (!row) continue;
+      for (const field of MEDIA_FIELDS) {
+        const remote = row[field];
+        if (typeof remote === "string" && remote) unique.add(remote);
+      }
+    }
+    if (!unique.size) {
+      return rows.map((item) => {
+        const row = asObject(item);
+        return row ? { ...row } : item;
+      });
+    }
+    const entries = await pooledMap(
+      [...unique],
+      MAX_BG_DOWNLOADS,
+      async (remote) => [remote, await fetchLocal(remote)] as const,
+    );
+    const resolved = new Map(entries ?? []);
+    return rows.map((item) => {
+      const row = asObject(item);
+      return row ? rewriteMessageRowWithMap(row, resolved) : item;
+    });
   };
 
   const rewriteEvent = async (ev: Json): Promise<Json> => {
