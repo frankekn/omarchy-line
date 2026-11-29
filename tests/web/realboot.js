@@ -195,7 +195,10 @@ async function checkAssets(page, base, modules) {
   for (const [address, status] of modules) {
     const url = new URL(address);
     assert.equal(url.origin, base, `external module: ${url}`);
-    assert.match(url.pathname, /^\/js\/[a-z][a-z0-9-]*\.js$/);
+    assert.match(
+      url.pathname,
+      /^(?:\/a\/[0-9a-f]{12})?\/js\/[a-z][a-z0-9-]*\.js$/,
+    );
     assert.equal(status, 200, `${url.pathname} status`);
   }
 }

@@ -251,6 +251,9 @@ async function checkWarmAuth(page, cdp) {
   page.on("console", onConsole);
   page.on("pageerror", onPageError);
   try {
+    if (await page.locator("#back").isVisible()) {
+      await page.locator("#back").click();
+    }
     await Promise.all([
       page.waitForNavigation({ waitUntil: "commit" }),
       page.locator("#settings-open").click()
