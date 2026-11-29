@@ -428,8 +428,14 @@ A compiled daemon is optional:
 
 ```bash
 cd daemon
-deno task build    # writes ./enil and ./enil.rev
+deno task web:bundle   # writes gitignored web/public/js/app-bundle.js{,.map}
+deno task build        # bundles web UI, then writes ./enil and ./enil.rev
 ```
+
+`enil-bundle.sh` builds the minified frontend ESM bundle and linked sourcemap
+before `enil-build.sh` hashes and compiles. `enil-run.sh` also runs
+`enil-bundle.sh --if-stale` when starting from source and falls back to
+unbundled modules if bundling is unavailable or fails.
 
 `enil-build.sh` removes any old stamp before compiling and publishes a new
 `enil.rev` only after a successful build with matching before/after source

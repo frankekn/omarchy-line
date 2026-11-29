@@ -6,12 +6,12 @@
  */
 import { securityHeaders, status } from "./http.ts";
 
-// Legacy unversioned CSS/JS routes remain for one release cycle for cached pre-versioning SW shell cohorts.
+// Legacy unversioned CSS/JS routes remain for one release cycle for cached pre-versioning SW shell cohorts (tracked in #90).
 export const ASSET_RE =
-  /^\/(?:app\.css|geist\.woff2|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+  /^\/(?:app\.css|geist\.woff2|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js(?:\.map)?)$/;
 
 export const VERSIONED_ASSET_RE =
-  /^\/a\/([0-9a-f]{12})(\/(?:app\.css|geist\.woff2|js\/[a-z][a-z0-9-]*\.js))$/;
+  /^\/a\/([0-9a-f]{12})(\/(?:app\.css|geist\.woff2|js\/[a-z][a-z0-9-]*\.js(?:\.map)?))$/;
 
 export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
@@ -102,6 +102,8 @@ export async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
         ? "text/html; charset=utf-8"
         : path.endsWith(".js")
         ? "text/javascript; charset=utf-8"
+        : path.endsWith(".map")
+        ? "application/json; charset=utf-8"
         : path.endsWith(".webmanifest")
         ? "application/manifest+json"
         : path.endsWith(".png")
@@ -153,7 +155,7 @@ export async function versionAssets(
   if (useBundle) {
     rewritten = rewritten
       .replace(
-        /[ \t]*<link rel="modulepreload" href="\/js\/[a-z][a-z0-9-]*\.js">\r?\n?/g,
+        /[ \t]*<link\b(?=[^>]*\brel="modulepreload")(?=[^>]*\bhref="\/js\/[a-z][a-z0-9-]*\.js")[^>]*>\r?\n?/g,
         "",
       )
       .replace(

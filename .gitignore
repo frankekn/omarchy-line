@@ -4,3 +4,5 @@
 node_modules/
 /daemon/enil
 /daemon/enil.rev
+/daemon/web/public/js/app-bundle.js
+/daemon/web/public/js/app-bundle.js.map

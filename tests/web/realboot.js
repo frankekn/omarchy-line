@@ -110,7 +110,16 @@ async function copyTree(source, destination) {
   await Deno.mkdir(destination, { recursive: true });
   for await (const entry of Deno.readDir(source)) {
     // Build artifacts, Git metadata and local dependencies are not source.
-    if ([".git", "enil", "enil.rev", "node_modules"].includes(entry.name)) {
+    if (
+      [
+        ".git",
+        "enil",
+        "enil.rev",
+        "node_modules",
+        "app-bundle.js",
+        "app-bundle.js.map",
+      ].includes(entry.name)
+    ) {
       continue;
     }
     const from = join(source, entry.name), to = join(destination, entry.name);

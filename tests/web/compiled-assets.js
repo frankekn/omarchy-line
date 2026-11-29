@@ -24,7 +24,16 @@ let cleaning, failed = true;
 async function copyTree(from, to) {
   await Deno.mkdir(to, { recursive: true });
   for await (const entry of Deno.readDir(from)) {
-    if ([".git", "node_modules", "enil", "enil.rev"].includes(entry.name)) {
+    if (
+      [
+        ".git",
+        "node_modules",
+        "enil",
+        "enil.rev",
+        "app-bundle.js",
+        "app-bundle.js.map",
+      ].includes(entry.name)
+    ) {
       continue;
     }
     const src = join(from, entry.name), dest = join(to, entry.name);
@@ -101,11 +110,23 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
 
 try {
   await copyTree(source, copy);
+  const bundleOut = await new Deno.Command("sh", {
+    args: ["./enil-bundle.sh", "--deno", Deno.execPath()],
+    cwd: copy,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  if (!bundleOut.success) {
+    throw new Error(
+      `enil-bundle.sh failed: ${new TextDecoder().decode(bundleOut.stderr)}`,
+    );
+  }
   const paths = [
     ["/app.css", "app.css"],
     ["/geist.woff2", "geist.woff2"],
     ["/js/app.js", "js/app.js"],
     ["/js/app-bundle.js", "js/app-bundle.js"],
+    ["/js/app-bundle.js.map", "js/app-bundle.js.map"],
     ["/js/text.js", "js/text.js"],
     ["/js/boot.js", "js/boot.js"],
   ];
@@ -200,7 +221,14 @@ try {
     console.log(`PASS compiled asset ${url}: content hash and 304`);
   }
 
-  for (const url of ["/app.css", "/geist.woff2", "/js/app-bundle.js"]) {
+  for (
+    const url of [
+      "/app.css",
+      "/geist.woff2",
+      "/js/app-bundle.js",
+      "/js/app-bundle.js.map",
+    ]
+  ) {
     const { bytes, etag } = expected.get(url);
     const versionedUrl = `/a/${assetsVersion}${url}`;
     const response = await fetch(`${base}${versionedUrl}`, {

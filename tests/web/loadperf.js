@@ -184,6 +184,18 @@ async function measure(page, cdp, latency, cache) {
       globalThis.loadperfTimes.message
     );
     await page.waitForLoadState("networkidle", { timeout: 30000 });
+    const clsAndFont = await page.evaluate(async () => {
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+        globalThis.loadperfTimes.fontsReady ??= performance.now();
+      }
+      return {
+        cls: Math.round((globalThis.loadperfTimes.cls || 0) * 10000) / 10000,
+        fontsReadyMs: globalThis.loadperfTimes.fontsReady
+          ? Math.round(globalThis.loadperfTimes.fontsReady)
+          : null,
+      };
+    });
     assert.deepEqual(errors, [], "browser console and page errors");
     const rows = [...requests.entries()].map(([id, row]) => ({
       ...row,
@@ -217,6 +229,8 @@ async function measure(page, cdp, latency, cache) {
       sessionResponseMs: Math.round((sessionAt - navigationAt) * 1000),
       socketStartMs: Math.round((socketAt - navigationAt) * 1000),
       firstSocketFrameMs: Math.round((frameAt - navigationAt) * 1000),
+      cls: clsAndFont.cls,
+      fontsReadyMs: clsAndFont.fontsReadyMs,
     };
     console.log(JSON.stringify(result));
   } finally {
@@ -348,6 +362,22 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
 }
 let failed = true;
 try {
+  const bundleOut = await new Deno.Command("sh", {
+    args: [
+      `${daemonDir}/enil-bundle.sh`,
+      "--if-stale",
+      "--deno",
+      Deno.execPath(),
+    ],
+    cwd: daemonDir,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  if (!bundleOut.success) {
+    throw new Error(
+      `enil-bundle.sh failed: ${new TextDecoder().decode(bundleOut.stderr)}`,
+    );
+  }
   const env = { ...Deno.env.toObject(), XDG_STATE_HOME: temp };
   const stub = start(
     "python3",
@@ -395,7 +425,19 @@ try {
   });
   const watchDisplay = (context) =>
     context.addInitScript(() => {
-      const times = globalThis.loadperfTimes = {};
+      const times = globalThis.loadperfTimes = { cls: 0 };
+      if (typeof PerformanceObserver === "function") {
+        try {
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              if (!entry.hadRecentInput) times.cls += entry.value;
+            }
+          }).observe({ type: "layout-shift", buffered: true });
+        } catch { /* Browsers without layout-shift entries leave cls at 0. */ }
+      }
+      document.fonts?.ready?.then(() => {
+        times.fontsReady ??= performance.now();
+      });
       const watch = () => {
         const signin = document.querySelector("#signin-screen");
         const list = document.querySelector(

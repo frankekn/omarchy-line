@@ -20,6 +20,30 @@ const screenshotCspError =
   "Content Security Policy.";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let activeCleanup;
+let webBundlePromise;
+
+/** Build daemon/web/public/js/app-bundle.js{,.map} once per runner process. */
+export function ensureWebBundle() {
+  return webBundlePromise ??= (async () => {
+    const out = await new Deno.Command("sh", {
+      args: [
+        `${daemonDir}/enil-bundle.sh`,
+        "--if-stale",
+        "--deno",
+        Deno.execPath(),
+      ],
+      cwd: daemonDir,
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    if (!out.success) {
+      webBundlePromise = null;
+      throw new Error(
+        `enil-bundle.sh failed: ${new TextDecoder().decode(out.stderr)}`,
+      );
+    }
+  })();
+}
 
 // Child processes run in their own sessions. A signal to the runner must not
 // leave the detached groups behind.
@@ -167,6 +191,7 @@ export async function runSuite(name, suite, opts = {}) {
     PYTHONDONTWRITEBYTECODE: "1",
   };
   try {
+    if (!opts.unbundled) await ensureWebBundle();
     const stub = start("python3", [`${daemonDir}/stub.py`], {
       cwd: root,
       env,

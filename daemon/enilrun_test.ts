@@ -74,6 +74,7 @@ async function fixture(opts: {
       "enil-flags.sh",
       "enil-fingerprint.sh",
       "enil-build.sh",
+      "enil-bundle.sh",
       "deno.json",
       "deno.lock",
     ]
@@ -100,6 +101,19 @@ esac
   const deno = `#!/bin/sh
 set -eu
 echo "fake-deno $*"
+if [ "$1" = bundle ]; then
+  if [ "\${BUNDLE_EXIT_CODE:-0}" != 0 ]; then
+    exit "\${BUNDLE_EXIT_CODE}"
+  fi
+  output=
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --output ]; then shift; output=$1; fi
+    shift
+  done
+  printf '// fake-bundle\\n' > "$output"
+  printf '{"version":3}\\n' > "$output.map"
+  exit 0
+fi
 if [ "$1" = compile ]; then
   output=
   while [ "$#" -gt 0 ]; do
@@ -505,6 +519,50 @@ for (
     );
   });
 }
+
+Deno.test("enil-run.sh and enil-build.sh generate and fall back cleanly for app-bundle.js", async () => {
+  await using f = await fixture({
+    status: " 4d6aa18f daemon/vendor/linejs",
+    denoOnPath: true,
+  });
+  await Deno.mkdir(`${f.plugin}/daemon/web/public/js`, { recursive: true });
+  await Deno.writeTextFile(
+    `${f.plugin}/daemon/web/public/js/app.js`,
+    "export const v = 1;\n",
+  );
+
+  // Run fails bundle gracefully and falls back to source daemon.
+  const failedBundleRun = await f.run({ BUNDLE_EXIT_CODE: "1" });
+  assertEquals(failedBundleRun.code, 0, failedBundleRun.err);
+  assert(failedBundleRun.out.startsWith("fake-deno run"), failedBundleRun.out);
+  assert(failedBundleRun.err.includes("falling back to unbundled modules"));
+  assertEquals(
+    await exists(`${f.plugin}/daemon/web/public/js/app-bundle.js`),
+    false,
+  );
+
+  // Run creates missing bundle + map on startup, then execs daemon.ts.
+  const firstRun = await f.run();
+  assertEquals(firstRun.code, 0, firstRun.err);
+  assert(firstRun.out.startsWith("fake-deno run"), firstRun.out);
+  assert(await exists(`${f.plugin}/daemon/web/public/js/app-bundle.js`));
+  assert(await exists(`${f.plugin}/daemon/web/public/js/app-bundle.js.map`));
+
+  // Failed bundle during build revokes stamp and aborts compile; modifying
+  // the linked sourcemap invalidates the stamp cleanly.
+  assertEquals((await f.build()).code, 0);
+  assertEquals((await f.run()).out.trim(), "fake-compiled");
+  await Deno.writeTextFile(
+    `${f.plugin}/daemon/web/public/js/app-bundle.js.map`,
+    '{"version":3,"v":2}',
+  );
+  const afterMapEdit = await f.run();
+  assertEquals(afterMapEdit.code, 0, afterMapEdit.err);
+  assert(afterMapEdit.out.startsWith("fake-deno run"), afterMapEdit.out);
+  const failedBuild = await f.build({ BUNDLE_EXIT_CODE: "1" });
+  assert(failedBuild.code !== 0);
+  assertEquals(await exists(`${f.plugin}/daemon/enil.rev`), false);
+});
 
 async function exists(path: string): Promise<boolean> {
   try {

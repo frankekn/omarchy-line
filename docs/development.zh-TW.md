@@ -364,8 +364,13 @@ LEGY 加密閘道（`legy.line-apps.com/enc`）回 404。`auto` 會還原 linejs
 
 ```bash
 cd daemon
-deno task build    # 產生 ./enil 和 ./enil.rev
+deno task web:bundle   # 產生不進版控的 web/public/js/app-bundle.js{,.map}
+deno task build        # 先打包網頁前端，再產生 ./enil 和 ./enil.rev
 ```
+
+`enil-bundle.sh` 會在 `enil-build.sh` 計算指紋與編譯前建立最小化前端 ESM
+bundle 與 linked sourcemap。由原始碼啟動時，`enil-run.sh` 也會執行
+`enil-bundle.sh --if-stale` 更新前端套件，若失敗則自動退回 unbundled 模組。
 
 `enil-build.sh` 會先移除舊戳記，只有編譯成功且前後來源指紋一致，才發布新的
 `enil.rev`；戳記也包含執行檔的雜湊。`enil-run.sh` 使用 `./enil` 前會重算並比對兩者。
