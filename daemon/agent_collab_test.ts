@@ -578,3 +578,36 @@ Deno.test("logoutClaimed preserves persisted drafts on transient failure and cle
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("createDraftStore.save coalesces burst saves and preserves mid-flight follow-up writes", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-draft-coalesce-" });
+  try {
+    const path = `${dir}/drafts.json`;
+    const store = createDraftStore(path);
+
+    // Same-tick burst of 20 saves coalesces into one queued promise.
+    const burst: Promise<void>[] = [];
+    for (let i = 0; i < 20; i++) {
+      store.setDraft(CHAT_A, `burst-${i}`);
+      burst.push(store.save());
+    }
+    assert(burst.every((p) => p === burst[0]));
+
+    // Yield one microtask so the first save begins writing, then trigger a follow-up.
+    await Promise.resolve();
+    store.setDraft(CHAT_B, "mid-flight-follow-up");
+    const followUp = store.save();
+    assert(followUp !== burst[0]);
+
+    await Promise.all([...burst, followUp]);
+
+    const onDisk = JSON.parse(await Deno.readTextFile(path)) as {
+      drafts: Array<{ chat: string; text: string }>;
+    };
+    const byChat = new Map(onDisk.drafts.map((d) => [d.chat, d.text]));
+    assertEquals(byChat.get(CHAT_A), "burst-19");
+    assertEquals(byChat.get(CHAT_B), "mid-flight-follow-up");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
