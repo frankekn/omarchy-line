@@ -368,9 +368,9 @@ deno task web:bundle   # 產生不進版控的 web/public/js/app-bundle.js{,.map
 deno task build        # 先打包網頁前端，再產生 ./enil 和 ./enil.rev
 ```
 
-`enil-bundle.sh` 會在 `enil-build.sh` 計算指紋與編譯前建立最小化前端 ESM
-bundle 與 linked sourcemap。由原始碼啟動時，`enil-run.sh` 也會執行
-`enil-bundle.sh --if-stale` 更新前端套件，若失敗則自動退回 unbundled 模組。
+`enil-bundle.sh` 會在同目錄暫存區建立最小化前端 ESM bundle 與 linked
+sourcemap，並在 `enil-build.sh` 計算指紋與編譯前先搬移 `.map` 再原子覆寫
+`.js`。`deno bundle` 目前仍屬 experimental：打包失敗時 `enil-build.sh` 會立即中止並撤銷 `enil.rev`；由原始碼啟動時，`enil-run.sh` 會執行 `enil-bundle.sh --if-stale`，失敗時自動退回 unbundled 模組。因 `--if-stale` 僅比對檔案 `mtime`，若以 `cp -p`、`rsync -a` 或解壓保留舊時間戳複製檔案，請手動執行 `deno task web:bundle` 或刪除 `app-bundle.js`；若 `deno` 不在 `PATH` 或 `~/.deno/bin`，呼叫 `enil-bundle.sh` 時可加 `--deno <path>`。
 
 `enil-build.sh` 會先移除舊戳記，只有編譯成功且前後來源指紋一致，才發布新的
 `enil.rev`；戳記也包含執行檔的雜湊。`enil-run.sh` 使用 `./enil` 前會重算並比對兩者。

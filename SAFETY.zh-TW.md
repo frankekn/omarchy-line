@@ -76,8 +76,12 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
   `deno task build` 會在建置時下載，編譯出來的 `enil` 執行檔已經包含這些套件，所以
   執行檔啟動時不會下載任何東西。
 - 由原始碼啟動（`enil-run.sh`）或執行 `deno task build` 時，`daemon/enil-bundle.sh`
-  會在不連線網路的情況下，把前端腳本打包並寫入外掛目錄內不進版控的
+  會將前端腳本打包並寫入外掛目錄內不進版控的
   `daemon/web/public/js/app-bundle.js` 與 `daemon/web/public/js/app-bundle.js.map`。
+  在冷 Deno 快取下，首次執行 `deno bundle` 會從 npm（`registry.npmjs.org`）
+  下載對應平台的 `@esbuild` 執行檔至 Deno 快取（`--no-config` 不經由
+  `daemon/deno.lock` 鎖定版號，版本依本機 Deno 而定）；之後啟動會重用快取，
+  冷快取且離線由原始碼啟動則會退回 unbundled 模組。編譯後的 `enil` 執行檔在建置時即完成打包，執行期不下載任何套件。
 
 ## 存在磁碟上的資料
 

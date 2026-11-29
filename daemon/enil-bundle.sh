@@ -39,9 +39,12 @@ if [ -z "$deno" ]; then
   fi
 fi
 
-if ! "$deno" bundle --no-config --platform browser --minify --sourcemap=linked \
-  --output "$bundle" "$entry"; then
-  rm -f -- "$bundle" "$map"
-  exit 1
-fi
-[ -f "$bundle" ] && [ -f "$map" ] || { rm -f -- "$bundle" "$map"; exit 1; }
+work=$(mktemp -d "$dir/web/public/js/.enil-bundle.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+
+"$deno" bundle --no-config --platform browser --minify --sourcemap=linked \
+  --output "$work/app-bundle.js" "$entry"
+[ -f "$work/app-bundle.js" ] && [ -f "$work/app-bundle.js.map" ] || exit 1
+mv -f -- "$work/app-bundle.js.map" "$map"
+mv -f -- "$work/app-bundle.js" "$bundle"

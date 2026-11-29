@@ -14,12 +14,12 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 find . \( -name .git -o -name node_modules -o -name cache -o -name .cache \
-  -o -name .deno -o -name .enil-build.\* -o -name .enil-fingerprint.\* \) \
+  -o -name .deno -o -name .enil-build.\* -o -name .enil-bundle.\* -o -name .enil-fingerprint.\* \) \
   -prune -o -type l -print > "$work/links"
 # Do not follow imports or config symlinks outside the fingerprinted tree.
 [ ! -s "$work/links" ] || exit 1
 find . \( -name .git -o -name node_modules -o -name cache -o -name .cache \
-  -o -name .deno -o -name .enil-build.\* -o -name .enil-fingerprint.\* \) \
+  -o -name .deno -o -name .enil-build.\* -o -name .enil-bundle.\* -o -name .enil-fingerprint.\* \) \
   -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' \
   -o -name '*.cts' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' \
   -o -name '*.cjs' -o -name '*.json' \

@@ -698,4 +698,4 @@ await runSuite("soak", async (h) => {
     connections,
   });
   await cdp.detach();
-}, { unbundled: true });
+}, { unbundled: true }); // White-box context.route() patches raw ES module source directly.

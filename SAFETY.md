@@ -98,10 +98,15 @@ applies to `deno run` and to a compiled binary.
   versions that the cache does not have yet. `deno task build` downloads them
   at build time, and the compiled `enil` binary includes them, so the binary
   downloads nothing when it starts.
-- When running from source or running `deno task build`, `daemon/enil-bundle.sh`
-  bundles local frontend scripts into gitignored
+- When running from source (`enil-run.sh`) or running `deno task build`,
+  `daemon/enil-bundle.sh` bundles local frontend scripts into gitignored
   `daemon/web/public/js/app-bundle.js` and `daemon/web/public/js/app-bundle.js.map`
-  inside the plugin directory with no network access.
+  inside the plugin directory. On a cold Deno cache, the first `deno bundle` run
+  downloads the platform `@esbuild` binary from npm (`registry.npmjs.org`) into
+  Deno's cache (`--no-config` does not pin esbuild in `daemon/deno.lock`; its
+  version follows the installed Deno release). Later runs reuse the cache, and
+  offline source startups with a cold cache fall back to unbundled modules.
+  Compiled `enil` binaries bundle at build time and download nothing at runtime.
 
 ## What is stored on disk
 

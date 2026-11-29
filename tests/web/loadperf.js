@@ -197,6 +197,10 @@ async function measure(page, cdp, latency, cache) {
       };
     });
     assert.deepEqual(errors, [], "browser console and page errors");
+    assert.ok(
+      clsAndFont.cls < 0.1,
+      `unexpected layout shift: ${clsAndFont.cls}`,
+    );
     const rows = [...requests.entries()].map(([id, row]) => ({
       ...row,
       status: extras.get(id) ?? row.status,

@@ -103,6 +103,7 @@ set -eu
 echo "fake-deno $*"
 if [ "$1" = bundle ]; then
   if [ "\${BUNDLE_EXIT_CODE:-0}" != 0 ]; then
+    echo "fake-bundle-error" >&2
     exit "\${BUNDLE_EXIT_CODE}"
   fi
   output=
@@ -386,11 +387,13 @@ Deno.test("generated artifacts and caches do not invalidate the binary", async (
       ".cache",
       ".deno",
       ".enil-build.fixture",
+      ".enil-bundle.fixture",
+      "web/public/js/.enil-bundle.fixture",
       ".enil-fingerprint.fixture",
     ]
   ) {
     const dir = `${f.plugin}/daemon/${name}`;
-    await Deno.mkdir(dir);
+    await Deno.mkdir(dir, { recursive: true });
     await Deno.writeTextFile(`${dir}/output.ts`, "generated");
   }
   const r = await f.run();
@@ -531,22 +534,35 @@ Deno.test("enil-run.sh and enil-build.sh generate and fall back cleanly for app-
     "export const v = 1;\n",
   );
 
-  // Run fails bundle gracefully and falls back to source daemon.
+  // Run fails bundle gracefully and falls back to source daemon, preserving stderr.
   const failedBundleRun = await f.run({ BUNDLE_EXIT_CODE: "1" });
   assertEquals(failedBundleRun.code, 0, failedBundleRun.err);
   assert(failedBundleRun.out.startsWith("fake-deno run"), failedBundleRun.out);
+  assert(failedBundleRun.err.includes("fake-bundle-error"));
   assert(failedBundleRun.err.includes("falling back to unbundled modules"));
   assertEquals(
     await exists(`${f.plugin}/daemon/web/public/js/app-bundle.js`),
     false,
   );
+  assertEquals(
+    [...Deno.readDirSync(`${f.plugin}/daemon/web/public/js`)].filter((e) =>
+      e.name.startsWith(".enil-bundle.")
+    ),
+    [],
+  );
 
-  // Run creates missing bundle + map on startup, then execs daemon.ts.
+  // Run creates missing bundle + map atomically on startup, then execs daemon.ts.
   const firstRun = await f.run();
   assertEquals(firstRun.code, 0, firstRun.err);
   assert(firstRun.out.startsWith("fake-deno run"), firstRun.out);
   assert(await exists(`${f.plugin}/daemon/web/public/js/app-bundle.js`));
   assert(await exists(`${f.plugin}/daemon/web/public/js/app-bundle.js.map`));
+  assertEquals(
+    [...Deno.readDirSync(`${f.plugin}/daemon/web/public/js`)].filter((e) =>
+      e.name.startsWith(".enil-bundle.")
+    ),
+    [],
+  );
 
   // Failed bundle during build revokes stamp and aborts compile; modifying
   // the linked sourcemap invalidates the stamp cleanly.
