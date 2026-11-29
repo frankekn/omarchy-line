@@ -98,6 +98,10 @@ applies to `deno run` and to a compiled binary.
   versions that the cache does not have yet. `deno task build` downloads them
   at build time, and the compiled `enil` binary includes them, so the binary
   downloads nothing when it starts.
+- When running from source or running `deno task build`, `daemon/enil-bundle.sh`
+  bundles local frontend scripts into gitignored
+  `daemon/web/public/js/app-bundle.js` and `daemon/web/public/js/app-bundle.js.map`
+  inside the plugin directory with no network access.
 
 ## What is stored on disk
 

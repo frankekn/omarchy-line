@@ -25,7 +25,7 @@ find . \( -name .git -o -name node_modules -o -name cache -o -name .cache \
   -o -name '*.cjs' -o -name '*.json' \
   -o -name '*.jsonc' -o -name '*.lock' -o -name '*.sh' -o -name '*.wasm' \
   -o -name '*.html' -o -name '*.css' -o -name '*.woff2' -o -name '*.png' \
-  -o -name '*.webmanifest' -o -name '*.svg' \) \
+  -o -name '*.webmanifest' -o -name '*.svg' -o -name '*.map' \) \
   -print0 > "$work/files"
 LC_ALL=C sort -z "$work/files" > "$work/sorted"
 xargs -0 sha256sum -- < "$work/sorted" > "$work/manifest"

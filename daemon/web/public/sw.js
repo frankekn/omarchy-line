@@ -6,7 +6,7 @@ const CACHE_NAME = "enil-shell-v1";
 const IMMUTABLE_CACHE_NAME = "enil-assets-v1";
 const MEDIA_CACHE_NAME = "enil-media-v1";
 const MEDIA_CACHE_MAX = 200;
-// Legacy unversioned CSS/JS routes remain for one release cycle for cached pre-versioning shell cohorts.
+// Legacy unversioned CSS/JS routes remain for one release cycle for cached pre-versioning shell cohorts (tracked in #90).
 const SHELL_ASSET_RE =
   /^\/(?:app\.css|geist\.woff2|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const IMMUTABLE_ASSET_RE =

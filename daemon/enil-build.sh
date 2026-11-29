@@ -5,6 +5,9 @@ cd -- "$dir"
 
 # A failed or interrupted compile must revoke even a previously valid stamp.
 rm -f -- enil.rev
+if [ -f "$dir/web/public/js/app.js" ]; then
+  sh "$dir/enil-bundle.sh"
+fi
 work=$(mktemp -d "$dir/.enil-build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM

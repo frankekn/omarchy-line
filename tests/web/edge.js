@@ -9,6 +9,7 @@ export async function edge(h) {
   let failFile = true;
   const filePaths = [];
   let ringingCall = null;
+  let suppressServerState = false;
   const tap = await tapSocket(page, {
     client(frame, channel) {
       if (frame.cmd === "sendFile") {
@@ -26,6 +27,7 @@ export async function edge(h) {
     server(frame) {
       if (frame.web === "state") {
         observedBoot = String(frame.state.bootId || "");
+        if (suppressServerState) return false;
       }
       // The stub keeps writing state; a ringing call must ride every frame.
       if (ringingCall && frame.state) frame.state.call = ringingCall;
@@ -163,6 +165,7 @@ export async function edge(h) {
   tap.socket.send(JSON.stringify({ web: "state", state }));
   await ringing.waitFor({ state: "detached" });
   h.step("incoming-call-notice");
+  suppressServerState = true;
   tap.socket.send(JSON.stringify({
     web: "state",
     state: {
@@ -191,6 +194,7 @@ export async function edge(h) {
   loginState("error", { error: "test error" });
   await page.getByRole("button", { name: "Try again" }).waitFor();
   loginState("ok");
+  suppressServerState = false;
   h.step("line-login-states-english");
 
   const backoff = await context.newPage();

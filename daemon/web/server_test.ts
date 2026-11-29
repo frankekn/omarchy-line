@@ -1,6 +1,7 @@
 import { assert, assertEquals } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
 import { pathToFileURL } from "node:url";
+import { type Asset, versionAssets } from "./assets.ts";
 import { originAllowed, WebAuth } from "./auth.ts";
 import {
   downloadName,
@@ -3734,6 +3735,16 @@ Deno.test("originAllowed accepts HTTP/2 :authority requests without a Host heade
 });
 
 Deno.test("versioned static assets serve immutable responses and bundled HTML strips modulepreload and font preload", async () => {
+  const bundleOut = await new Deno.Command("sh", {
+    args: ["./enil-bundle.sh", "--if-stale", "--deno", Deno.execPath()],
+    cwd: new URL("../", import.meta.url).pathname,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assert(
+    bundleOut.success,
+    new TextDecoder().decode(bundleOut.stderr),
+  );
   const { stateDir, web } = await fixture();
   try {
     const htmlRes = await web.handle(get("/"));
@@ -3771,11 +3782,19 @@ Deno.test("versioned static assets serve immutable responses and bundled HTML st
       const p of [
         `/a/${version}/app.css`,
         `/a/${version}/js/app-bundle.js`,
+        `/a/${version}/js/app-bundle.js.map`,
         `/a/${version}/geist.woff2`,
       ]
     ) {
       const res = await web.handle(get(p));
       assertEquals(res.status, 200, p);
+      if (p.endsWith(".map")) {
+        assertEquals(
+          res.headers.get("content-type"),
+          "application/json; charset=utf-8",
+          p,
+        );
+      }
       assertEquals(
         res.headers.get("cache-control"),
         "public, max-age=31536000, immutable",
@@ -3843,28 +3862,113 @@ Deno.test("createWeb unbundled option serves versioned individual ES modules wit
   }
 });
 
-Deno.test("committed web app-bundle.js matches deno bundle output", async () => {
+Deno.test("web:bundle produces valid browser bundle and linked sourcemap", async () => {
   const publicDir = new URL("./public/", import.meta.url);
-  const diskBytes = await Deno.readFile(
-    new URL("js/app-bundle.js", publicDir),
+  const outDir = await Deno.makeTempDir({ prefix: "enil-web-bundle-" });
+  try {
+    const outJs = `${outDir}/app-bundle.js`;
+    const bundleOut = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "bundle",
+        "--no-config",
+        "--platform",
+        "browser",
+        "--minify",
+        "--sourcemap=linked",
+        "--output",
+        outJs,
+        new URL("js/app.js", publicDir).pathname,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert(bundleOut.success, new TextDecoder().decode(bundleOut.stderr));
+    const js = await Deno.readTextFile(outJs);
+    assert(js.length > 0);
+    assert(js.trimEnd().endsWith("//# sourceMappingURL=app-bundle.js.map"));
+    const map = JSON.parse(await Deno.readTextFile(`${outJs}.map`)) as {
+      version?: number;
+      sources?: string[];
+      sourcesContent?: unknown[];
+    };
+    assertEquals(map.version, 3);
+    assert(Array.isArray(map.sources) && map.sources.length >= 2);
+    assert(map.sources.some((s) => s.endsWith("app.js")));
+    assert(map.sources.some((s) => s.endsWith("connection.js")));
+    assertEquals(map.sourcesContent?.length, map.sources.length);
+  } finally {
+    await Deno.remove(outDir, { recursive: true });
+  }
+});
+
+Deno.test("versionAssets strips modulepreload regardless of attribute order and falls back when bundle is absent", async () => {
+  const enc = (text: string) =>
+    new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
+  const makeAsset = (text: string, type = "text/javascript; charset=utf-8") =>
+    ({
+      body: enc(text),
+      etag: '"tag"',
+      type,
+      coded: new Map(),
+    }) satisfies Asset;
+  const html = [
+    "<!doctype html><html><head>",
+    '<link rel="stylesheet" href="/app.css">',
+    '<link href="/js/connection.js" rel="modulepreload">',
+    '<link rel="modulepreload" crossorigin href="/js/dom.js">',
+    '<script type="module" src="/js/app.js"></script>',
+    "</head><body></body></html>",
+  ].join("\n");
+
+  const bundled = new Map<string, Asset>([
+    ["/index.html", makeAsset(html, "text/html; charset=utf-8")],
+    ["/app.css", makeAsset("body{}", "text/css; charset=utf-8")],
+    ["/js/connection.js", makeAsset("export {};")],
+    ["/js/dom.js", makeAsset("export {};")],
+    ["/js/app.js", makeAsset("export {};")],
+    ["/js/app-bundle.js", makeAsset("(()=>{})();")],
+  ]);
+  await versionAssets(bundled, "0123456789ab");
+  const bundledHtml = new TextDecoder().decode(
+    bundled.get("/index.html")!.body,
   );
-  const bundleOut = await new Deno.Command(Deno.execPath(), {
-    args: [
-      "bundle",
-      "--no-config",
-      "--platform",
-      "browser",
-      "--minify",
-      new URL("js/app.js", publicDir).pathname,
-    ],
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  assert(bundleOut.success, new TextDecoder().decode(bundleOut.stderr));
-  assertEquals(
-    diskBytes,
-    bundleOut.stdout,
-    "web/public/js/app-bundle.js is stale; run: cd daemon && deno task web:bundle",
+  assert(!bundledHtml.includes('rel="modulepreload"'));
+  assert(
+    bundledHtml.includes(
+      '<script type="module" src="/a/0123456789ab/js/app-bundle.js"></script>',
+    ),
+  );
+  assert(
+    bundledHtml.includes(
+      '<link rel="stylesheet" href="/a/0123456789ab/app.css">',
+    ),
+  );
+
+  const unbundled = new Map<string, Asset>([
+    ["/index.html", makeAsset(html, "text/html; charset=utf-8")],
+    ["/app.css", makeAsset("body{}", "text/css; charset=utf-8")],
+    ["/js/connection.js", makeAsset("export {};")],
+    ["/js/dom.js", makeAsset("export {};")],
+    ["/js/app.js", makeAsset("export {};")],
+  ]);
+  await versionAssets(unbundled, "0123456789ab");
+  const unbundledHtml = new TextDecoder().decode(
+    unbundled.get("/index.html")!.body,
+  );
+  assert(
+    unbundledHtml.includes(
+      '<link href="/a/0123456789ab/js/connection.js" rel="modulepreload">',
+    ),
+  );
+  assert(
+    unbundledHtml.includes(
+      '<link rel="modulepreload" crossorigin href="/a/0123456789ab/js/dom.js">',
+    ),
+  );
+  assert(
+    unbundledHtml.includes(
+      '<script type="module" src="/a/0123456789ab/js/app.js"></script>',
+    ),
   );
 });
 
