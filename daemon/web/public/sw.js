@@ -6,6 +6,7 @@ const CACHE_NAME = "enil-shell-v1";
 const IMMUTABLE_CACHE_NAME = "enil-assets-v1";
 const MEDIA_CACHE_NAME = "enil-media-v1";
 const MEDIA_CACHE_MAX = 200;
+// Legacy unversioned CSS/JS routes remain for one release cycle for cached pre-versioning shell cohorts.
 const SHELL_ASSET_RE =
   /^\/(?:app\.css|geist\.woff2|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 const IMMUTABLE_ASSET_RE =
@@ -15,6 +16,11 @@ const QR_BASENAME_RE = /^qr-.*\.png$/i;
 const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 let shellFallbackUntil = 0;
+
+function isSameOrigin(response) {
+  return !response.type || response.type === "basic" ||
+    response.type === "default";
+}
 
 function safeProfile(value) {
   return typeof value === "string" &&
@@ -185,10 +191,8 @@ async function cacheFirstMedia(event, request) {
   }
   const cc = (response.headers.get("cache-control") || "").toLowerCase();
   const ct = (response.headers.get("content-type") || "").toLowerCase();
-  const sameOriginType = !response.type || response.type === "basic" ||
-    response.type === "default";
   if (
-    response.ok && sameOriginType && !response.redirected &&
+    response.ok && isSameOrigin(response) && !response.redirected &&
     !cc.includes("no-store") && ct.startsWith("image/")
   ) {
     const cloned = response.clone();
@@ -244,9 +248,7 @@ async function cacheFirstImmutable(event, request, pathname) {
   }
   if (cached) return cached;
   const response = await fetch(request);
-  const sameOriginType = !response.type || response.type === "basic" ||
-    response.type === "default";
-  if (response.ok && !response.redirected && sameOriginType) {
+  if (response.ok && !response.redirected && isSameOrigin(response)) {
     const cloned = response.clone();
     event.waitUntil(
       (cache ? Promise.resolve(cache) : caches.open(IMMUTABLE_CACHE_NAME))
@@ -273,9 +275,7 @@ async function networkFirst(event, request, cacheKey, isNavigate = false) {
       if (response.type === "basic") {
         event.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
       }
-      const sameOriginType = !response.type || response.type === "basic" ||
-        response.type === "default";
-      if (isNavigate && sameOriginType) {
+      if (isNavigate && isSameOrigin(response)) {
         const cloned = response.clone();
         event.waitUntil(
           cloned.text()

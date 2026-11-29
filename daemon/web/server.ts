@@ -120,6 +120,8 @@ export interface WebOptions {
   localBus?: LocalBridgeBus;
   /** Optional in-memory state snapshot reader replacing disk polling. */
   readStateMemory?: () => { text: string; state: unknown } | null;
+  /** Disable app-bundle.js serving and keep modulepreloaded ES modules. */
+  unbundled?: boolean;
 }
 
 export interface WebHandler {
@@ -264,7 +266,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const ownHost = canonicalHost(opts.addr);
   const assets = await loadAssets(publicDir);
   const assetsVersion = await hashAssets(assets);
-  await versionAssets(assets, assetsVersion);
+  await versionAssets(assets, assetsVersion, { bundle: !opts.unbundled, log });
   const auth = await WebAuth.create(opts.key);
   const tailscale = new TailscaleAuth(
     opts.tailscaleLogin ?? "",
@@ -730,5 +732,6 @@ if (import.meta.main) {
     https: httpsCfg.enabled,
     httpsPort: httpsCfg.port,
     stateDir,
+    unbundled: Deno.args.includes("--unbundled"),
   });
 }

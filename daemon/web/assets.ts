@@ -6,6 +6,7 @@
  */
 import { securityHeaders, status } from "./http.ts";
 
+// Legacy unversioned CSS/JS routes remain for one release cycle for cached pre-versioning SW shell cohorts.
 export const ASSET_RE =
   /^\/(?:app\.css|geist\.woff2|sw\.js|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
 
@@ -96,10 +97,7 @@ export async function loadAssets(publicDir: URL): Promise<Map<string, Asset>> {
   await Promise.all(paths.map(async (path) => {
     try {
       const body = await Deno.readFile(new URL(path.slice(1), publicDir));
-      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
-      const etag = `"${
-        Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("")
-      }"`;
+      const etag = await sha256Etag(body);
       const type = path.endsWith(".html")
         ? "text/html; charset=utf-8"
         : path.endsWith(".js")
@@ -139,32 +137,43 @@ async function sha256Etag(body: Uint8Array<ArrayBuffer>): Promise<string> {
 }
 
 /**
- * Rewrite `/index.html` in memory to point cacheable CSS/JS assets at
- * `/a/<version>/...` and preload `/a/<version>/geist.woff2`.
+ * Rewrite `/index.html` in memory to reference the versioned production bundle
+ * (or individual versioned modules under `--unbundled`) at `/a/<version>/...`.
  */
 export async function versionAssets(
   assets: Map<string, Asset>,
   version: string,
+  opts?: { bundle?: boolean; log?: (line: string) => void },
 ): Promise<void> {
   const index = assets.get("/index.html");
   if (!index || !/^[0-9a-f]{12}$/.test(version)) return;
   const original = new TextDecoder().decode(index.body);
-  let rewritten = original.replace(
+  const useBundle = opts?.bundle !== false && assets.has("/js/app-bundle.js");
+  let rewritten = original;
+  if (useBundle) {
+    rewritten = rewritten
+      .replace(
+        /[ \t]*<link rel="modulepreload" href="\/js\/[a-z][a-z0-9-]*\.js">\r?\n?/g,
+        "",
+      )
+      .replace(
+        /(<script type="module" src=")\/js\/app\.js(")/,
+        `$1/a/${version}/js/app-bundle.js$2`,
+      );
+  }
+  rewritten = rewritten.replace(
     /\b(href|src)="(\/(?:app\.css|js\/[a-z][a-z0-9-]*\.js))"/g,
     (full, attr: string, assetPath: string) =>
       assets.has(assetPath) ? `${attr}="/a/${version}${assetPath}"` : full,
   );
-  if (
-    assets.has("/geist.woff2") &&
-    rewritten.includes("</head>") &&
-    !rewritten.includes("geist.woff2")
-  ) {
-    rewritten = rewritten.replace(
-      "</head>",
-      `    <link rel="preload" href="/a/${version}/geist.woff2" as="font" type="font/woff2" crossorigin>\n  </head>`,
-    );
+  if (rewritten === original) {
+    if (/\b(?:href|src)="\/(?:app\.css|js\/)/.test(original)) {
+      opts?.log?.(
+        "[web] versionAssets: index.html left unversioned CSS/JS URLs",
+      );
+    }
+    return;
   }
-  if (rewritten === original) return;
   const body = new TextEncoder().encode(
     rewritten,
   ) as Uint8Array<ArrayBuffer>;
