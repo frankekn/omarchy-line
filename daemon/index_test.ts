@@ -1,4 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
+import { sealedVersion } from "./modules/jsonl.ts";
 import { createMessageIndex } from "./modules/index.ts";
 import { type SearchArgs, searchArgs } from "./modules/search.ts";
 import { createMessageStore } from "./modules/store.ts";
@@ -424,7 +425,7 @@ Deno.test("createMessageIndex preserves index.db on readonly and lock errors, re
       reopened.close();
     }
 
-    // 3. Schema-broken DB with version=1 rebuilds cleanly.
+    // 3. Schema-broken DB with version=2 rebuilds cleanly.
     for (const suffix of ["", "-wal", "-shm"]) {
       await Deno.remove(`${dbPath}${suffix}`).catch(() => {});
     }
@@ -433,7 +434,7 @@ Deno.test("createMessageIndex preserves index.db on readonly and lock errors, re
       broken.exec(
         "CREATE TABLE indexed_files (my_mid TEXT); " +
           "CREATE TABLE messages (id TEXT); " +
-          "PRAGMA user_version = 1;",
+          "PRAGMA user_version = 2;",
       );
     } finally {
       broken.close();
@@ -450,5 +451,343 @@ Deno.test("createMessageIndex preserves index.db on readonly and lock errors, re
     }
     const walStat = await Deno.stat(`${dbPath}-wal`).catch(() => null);
     assert(walStat === null || walStat.size === 0);
+  });
+});
+
+Deno.test("2-char CJK bigram FTS5 stays accurate across edits, plain overlays, tombstones, and deletes", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const index = createMessageIndex(dbPath);
+    const store = createMessageStore(messagesDir, {
+      onWrite: index.storeObserver,
+    });
+    const sealed = {
+      ...msg(2, ""),
+      chunks: [new Uint8Array([1, 2, 3])],
+    };
+    try {
+      store.append(ME, A, [
+        msg(1, "明天在台北見面"),
+        sealed,
+        msg(3, "", {
+          contentType: "FILE",
+          contentMetadata: { FILE_NAME: "高雄旅遊指南.pdf" },
+        }),
+      ]);
+      await store.flush();
+
+      assertEquals(
+        index.search(ME, args("台北"), () => false).hits.map((h) => h.id),
+        ["1"],
+      );
+      assertEquals(
+        index.search(ME, args("高雄"), () => false).hits.length,
+        0,
+      );
+      assertEquals(
+        index.search(
+          ME,
+          args("高雄", { contentType: "ALL" }),
+          () => false,
+        ).hits.map((h) => h.id),
+        ["3"],
+      );
+
+      // Edit msg 1 -> old bigram ("台北") removed, new bigram ("台中") added.
+      store.append(ME, A, [msg(1, "改約台中火車站")]);
+      assertEquals(
+        index.search(ME, args("台北"), () => false).hits.length,
+        0,
+      );
+      assertEquals(
+        index.search(ME, args("台中"), () => false).hits.map((h) => h.id),
+        ["1"],
+      );
+
+      // Plain overlay on sealed msg 2 indexes 2-char CJK text.
+      store.plain(ME, A, sealed, { text: "花蓮車票已購買" });
+      assertEquals(
+        index.search(ME, args("花蓮"), () => false).hits.map((h) => h.id),
+        ["2"],
+      );
+
+      // Tombstone removes msg 2 from CJK search.
+      store.tombstone(ME, A, "2");
+      assertEquals(
+        index.search(ME, args("花蓮"), () => false).hits.length,
+        0,
+      );
+
+      // deleteMessage removes msg 1 from CJK search.
+      store.deleteMessage(ME, A, "1");
+      assertEquals(
+        index.search(ME, args("台中"), () => false).hits.length,
+        0,
+      );
+
+      // Verify contentless FTS5 table stays clean via MATCH check, then deleteChat clears msg 3.
+      await store.deleteChat(ME, A);
+      assertEquals(
+        index.search(ME, args("高雄", { contentType: "ALL" }), () => false)
+          .hits.length,
+        0,
+      );
+
+      const inspect = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        assertEquals(
+          inspect.prepare(
+            "SELECT rowid FROM messages_cjk_fts WHERE messages_cjk_fts MATCH 'text : \"台北\"'",
+          ).all(),
+          [],
+        );
+        assertEquals(
+          inspect.prepare(
+            "SELECT rowid FROM messages_cjk_fts WHERE messages_cjk_fts MATCH '\"高雄\"'",
+          ).all(),
+          [],
+        );
+      } finally {
+        inspect.close();
+      }
+    } finally {
+      await store.flush().catch(() => {});
+      index.close();
+    }
+  });
+});
+
+Deno.test("onFileSynced advances indexed_files on live flush and falls back when observer throws", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const index = createMessageIndex(dbPath);
+    let failOnce = false;
+    let fileSyncedCount = 0;
+    const wrappedObserver = {
+      onAppend: (
+        myMid: string,
+        chat: string,
+        records: Record<string, unknown>[],
+      ) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("simulated index write error");
+        }
+        index.storeObserver.onAppend?.(myMid, chat, records);
+      },
+      onFileSynced: (
+        myMid: string,
+        chat: string,
+        prevSize: number,
+        stat: { size: number; mtimeMs: number; ino: number },
+      ) => {
+        fileSyncedCount++;
+        index.storeObserver.onFileSynced?.(myMid, chat, prevSize, stat);
+      },
+    };
+    const store = createMessageStore(messagesDir, {
+      onWrite: wrappedObserver,
+    });
+    try {
+      store.append(ME, A, [msg(1, "live fast path one")]);
+      await store.flush();
+      assertEquals(fileSyncedCount, 1);
+
+      // indexed_files already matches disk -> overwrite size/ino still matches disk.
+      const diskStat = await Deno.stat(`${messagesDir}/${ME}/${A}.jsonl`);
+      const inspect = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const row = inspect.prepare(
+          "SELECT size, ino FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
+        ).get(ME, A) as { size: number; ino: number } | undefined;
+        assertEquals(row?.size, diskStat.size);
+        assertEquals(row?.ino, diskStat.ino);
+      } finally {
+        inspect.close();
+      }
+
+      // When onAppend throws, observerDirty suppresses onFileSynced so next syncAccount recovers it!
+      failOnce = true;
+      store.append(ME, A, [msg(2, "recovered after observer failure")]);
+      await store.flush();
+      assertEquals(fileSyncedCount, 1);
+      assertEquals(
+        index.search(ME, args("recovered"), () => false).hits.length,
+        0,
+      );
+
+      await index.syncAccount(ME, messagesDir);
+      assertEquals(
+        index.search(ME, args("recovered"), () => false).hits.map((h) => h.id),
+        ["2"],
+      );
+    } finally {
+      await store.flush().catch(() => {});
+      index.close();
+    }
+  });
+});
+
+Deno.test("offline JSONL tail append handles full, _plain, _unsent, and _deleted lines; falls back on truncation/inode replacement", async () => {
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const fileA = `${messagesDir}/${ME}/${A}.jsonl`;
+    await Deno.mkdir(`${messagesDir}/${ME}`, { recursive: true });
+    const sealedRec = {
+      chatMid: A,
+      ...msg(1, ""),
+      chunks: [new Uint8Array([4, 5, 6])],
+    };
+    const ofVersion = sealedVersion(sealedRec);
+    await Deno.writeTextFile(
+      fileA,
+      [
+        JSON.stringify({
+          chatMid: A,
+          id: sealedRec.id,
+          from: sealedRec.from,
+          to: sealedRec.to,
+          createdTime: sealedRec.createdTime,
+          contentType: sealedRec.contentType,
+          text: "",
+          chunks: [{ type: "Buffer", data: [4, 5, 6] }],
+        }),
+        JSON.stringify({ chatMid: A, ...msg(2, "keep around") }),
+        JSON.stringify({ chatMid: A, ...msg(3, "will be unsent") }),
+        JSON.stringify({ chatMid: A, ...msg(4, "will be deleted") }),
+      ].join("\n") + "\n",
+    );
+
+    const index = createMessageIndex(dbPath);
+    try {
+      await index.syncAccount(ME, messagesDir);
+      assertEquals(
+        index.search(ME, args("around"), () => false).hits.map((h) => h.id),
+        ["2"],
+      );
+
+      // Append offline tail lines: _plain for id 1, _unsent for id 3, _deleted for id 4, full msg 5.
+      await Deno.writeTextFile(
+        fileA,
+        [
+          JSON.stringify({
+            chatMid: A,
+            id: "1",
+            _plain: { text: "decrypted台南美食" },
+            _of: ofVersion,
+          }),
+          JSON.stringify({ chatMid: A, id: "3", _unsent: true }),
+          JSON.stringify({ chatMid: A, id: "4", _deleted: true }),
+          JSON.stringify({ chatMid: A, ...msg(5, "tail added 桃園機場") }),
+        ].join("\n") + "\n",
+        { append: true },
+      );
+
+      await index.syncAccount(ME, messagesDir);
+      assertEquals(
+        index.search(ME, args("台南"), () => false).hits.map((h) => h.id),
+        ["1"],
+      );
+      assertEquals(
+        index.search(ME, args("桃園"), () => false).hits.map((h) => h.id),
+        ["5"],
+      );
+      assertEquals(
+        index.search(ME, args("unsent"), () => false).hits.length,
+        0,
+      );
+      assertEquals(
+        index.search(ME, args("deleted"), () => false).hits.length,
+        0,
+      );
+      assertEquals(
+        index.getMessageRow(ME, A, "3")?.recalled_text,
+        "will be unsent",
+      );
+      assertEquals(index.getMessageRow(ME, A, "4"), null);
+
+      // Atomic replace (new inode + shorter compacted file) falls back cleanly to full reindex.
+      const tmp = `${fileA}.tmp`;
+      await Deno.writeTextFile(
+        tmp,
+        JSON.stringify({ chatMid: A, ...msg(10, "compacted新北fresh") }) + "\n",
+      );
+      await Deno.rename(tmp, fileA);
+
+      await index.syncAccount(ME, messagesDir);
+      assertEquals(
+        index.search(ME, args("新北"), () => false).hits.map((h) => h.id),
+        ["10"],
+      );
+      assertEquals(
+        index.search(ME, args("桃園"), () => false).hits.length,
+        0,
+      );
+    } finally {
+      index.close();
+    }
+  });
+});
+
+Deno.test("legacy schema v1 index.db automatically upgrades to v2 on open", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const store = createMessageStore(messagesDir);
+    store.append(ME, A, [msg(1, "舊版升級屏東測試")]);
+    await store.flush();
+
+    const v1 = new DatabaseSync(dbPath);
+    try {
+      v1.exec(`
+        CREATE TABLE indexed_files (
+          my_mid TEXT NOT NULL,
+          chat_mid TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          mtime_ms INTEGER NOT NULL,
+          PRIMARY KEY (my_mid, chat_mid)
+        );
+        CREATE TABLE messages (
+          rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+          my_mid TEXT NOT NULL,
+          chat_mid TEXT NOT NULL,
+          id TEXT NOT NULL,
+          id_sort TEXT NOT NULL,
+          sender_mid TEXT NOT NULL DEFAULT '',
+          created_time INTEGER NOT NULL DEFAULT 0,
+          content_type TEXT NOT NULL DEFAULT 'NONE',
+          text TEXT NOT NULL DEFAULT '',
+          file_name TEXT NOT NULL DEFAULT '',
+          file_size INTEGER NOT NULL DEFAULT 0,
+          unsent INTEGER NOT NULL DEFAULT 0,
+          recalled_text TEXT NOT NULL DEFAULT '',
+          edited INTEGER NOT NULL DEFAULT 0,
+          has_media INTEGER NOT NULL DEFAULT 0,
+          sealed_version TEXT NOT NULL DEFAULT '',
+          UNIQUE (my_mid, chat_mid, id)
+        );
+        PRAGMA user_version = 1;
+      `);
+    } finally {
+      v1.close();
+    }
+
+    const upgraded = createMessageIndex(dbPath);
+    try {
+      await upgraded.syncAccount(ME, messagesDir);
+      assertEquals(
+        upgraded.search(ME, args("屏東"), () => false).hits.map((h) => h.id),
+        ["1"],
+      );
+      const inspect = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const uv = inspect.prepare("PRAGMA user_version").get() as {
+          user_version: number;
+        };
+        assertEquals(uv.user_version, 2);
+      } finally {
+        inspect.close();
+      }
+    } finally {
+      upgraded.close();
+    }
   });
 });

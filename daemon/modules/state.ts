@@ -577,7 +577,7 @@ function writeState(): Promise<void> {
         }
         : {}),
     };
-    const snapshot = JSON.stringify(stateObj, null, 2);
+    const snapshot = JSON.stringify(stateObj);
     const started = performance.now();
     // Pid-suffixed tmp: belt and braces behind the single-instance gate
     // (modules/instance.ts) -- two writers must never rename a half-written

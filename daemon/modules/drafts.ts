@@ -66,6 +66,7 @@ export function createDraftStore(defaultPath: string): DraftStore {
   const suggestions = new Map<string, DraftSuggestion[]>();
   let ownerMid = "";
   let writing: Promise<void> = Promise.resolve();
+  const queued = new Map<string, Promise<void>>();
 
   function putDraft(draft: ChatDraft): void {
     drafts.delete(draft.chat);
@@ -184,8 +185,11 @@ export function createDraftStore(defaultPath: string): DraftStore {
     },
 
     save(path = defaultPath): Promise<void> {
-      writing = writing.then(() =>
-        writeAtomic(
+      const pending = queued.get(path);
+      if (pending) return pending;
+      const p = writing.then(() => {
+        queued.delete(path);
+        return writeAtomic(
           path,
           JSON.stringify({
             version: 1,
@@ -193,11 +197,14 @@ export function createDraftStore(defaultPath: string): DraftStore {
             drafts: [...drafts.values()],
             suggestions: [...suggestions.values()].flat(),
           }),
-        )
-      ).catch((e) => {
+        );
+      }).catch((e) => {
+        queued.delete(path);
         console.error("[drafts] write failed:", errorLine(e));
       });
-      return writing;
+      queued.set(path, p);
+      writing = p;
+      return p;
     },
 
     bindOwner(mid: string): boolean {

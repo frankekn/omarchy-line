@@ -11,12 +11,14 @@
  * types.ts. Never imports env/state/session.
  */
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { pooledMap } from "../pool.ts";
 import {
   idSortKey,
   isRecordUnsent,
   JSONL_FILE_RE,
   MEDIA_CONTENT_TYPES,
   mergeJsonlRecord,
+  messageIdOf,
   parseJsonlLine,
   sealedVersion,
   SEGMENT_RE,
@@ -40,9 +42,11 @@ import {
 import type { MessageStoreObserver } from "./store.ts";
 import type { Json } from "./types.ts";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const CHECKPOINT_EVERY_WRITES = 50;
+const INDEX_STAT_WIDTH = 16;
+const MAX_TAIL_BYTES = 2 * 1024 * 1024;
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -55,6 +59,7 @@ CREATE TABLE IF NOT EXISTS indexed_files (
   chat_mid TEXT NOT NULL,
   size INTEGER NOT NULL,
   mtime_ms INTEGER NOT NULL,
+  ino INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (my_mid, chat_mid)
 );
 
@@ -95,6 +100,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   tokenize='trigram'
 );
 
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_cjk_fts USING fts5(
+  text,
+  file_name,
+  content='',
+  contentless_delete=1,
+  tokenize='unicode61'
+);
+
 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
   INSERT INTO messages_fts(rowid, text, file_name)
   VALUES (new.rowid, new.text, new.file_name);
@@ -119,6 +132,7 @@ interface IndexedFileRow {
   chat_mid: string;
   size: number;
   mtime_ms: number;
+  ino: number;
 }
 
 interface MessageRow {
@@ -154,6 +168,90 @@ function isAscii(text: string): boolean {
     if (text.charCodeAt(i) > 0x7f) return false;
   }
   return true;
+}
+
+function isCjkCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x3040 && cp <= 0x309f) ||
+    (cp >= 0x30a0 && cp <= 0x30ff) ||
+    (cp >= 0xac00 && cp <= 0xd7af) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0x20000 && cp <= 0x2ebef)
+  );
+}
+
+/** Space-separated unique 2-character CJK bigrams for contentless FTS5. */
+function cjkBigrams(text: string): string {
+  if (!text || isAscii(text)) return "";
+  let prevChar = "";
+  let prevIsCjk = false;
+  let seen: Set<string> | null = null;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    if (isCjkCodePoint(cp)) {
+      if (prevIsCjk) {
+        if (!seen) seen = new Set();
+        seen.add(prevChar + ch);
+      }
+      prevChar = ch;
+      prevIsCjk = true;
+    } else {
+      prevIsCjk = false;
+    }
+  }
+  return seen ? Array.from(seen).join(" ") : "";
+}
+
+function extractSingleCjkBigram(query: string): string | null {
+  const chars = [...query];
+  if (chars.length !== 2) return null;
+  const cp0 = chars[0].codePointAt(0);
+  const cp1 = chars[1].codePointAt(0);
+  if (
+    cp0 === undefined || cp1 === undefined ||
+    !isCjkCodePoint(cp0) || !isCjkCodePoint(cp1)
+  ) {
+    return null;
+  }
+  return query;
+}
+
+/**
+ * Read bytes appended strictly after a newline boundary (`prevSize - 1` == `\n`),
+ * returning null on partial/corrupt slices so the caller falls back to full reindex.
+ */
+async function readTailDelta(
+  path: string,
+  prevSize: number,
+  nextSize: number,
+): Promise<string | null> {
+  if (prevSize <= 0 || nextSize <= prevSize) return null;
+  if (nextSize - prevSize > MAX_TAIL_BYTES) return null;
+  try {
+    const file = await Deno.open(path, { read: true });
+    try {
+      const buf = new Uint8Array(nextSize - prevSize + 1);
+      await file.seek(prevSize - 1, Deno.SeekMode.Start);
+      let offset = 0;
+      while (offset < buf.length) {
+        const n = await file.read(buf.subarray(offset));
+        if (n === null) break;
+        offset += n;
+      }
+      if (offset < 2 || buf[0] !== 0x0a || buf[offset - 1] !== 0x0a) {
+        return null;
+      }
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        buf.subarray(1, offset),
+      );
+    } finally {
+      file.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 function mergeFileLines(text: string): Map<string, Json> {
@@ -238,7 +336,10 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
         "SELECT my_mid, chat_mid, id, recalled_text FROM messages LIMIT 1",
       ).get();
       db.prepare(
-        "SELECT my_mid, chat_mid, size, mtime_ms FROM indexed_files LIMIT 1",
+        "SELECT my_mid, chat_mid, size, mtime_ms, ino FROM indexed_files LIMIT 1",
+      ).get();
+      db.prepare(
+        "SELECT rowid FROM messages_cjk_fts LIMIT 1",
       ).get();
     },
   });
@@ -311,11 +412,87 @@ export function createMessageIndex(
     }
   }
 
+  interface CjkFtsRow {
+    rowid: number | bigint;
+    text: string;
+    file_name: string;
+  }
+
+  function deleteCjkFtsRowids(
+    database: DatabaseSync,
+    rowids: Array<number | bigint>,
+  ): void {
+    if (!rowids.length) return;
+    const delStmt = database.prepare(
+      "DELETE FROM messages_cjk_fts WHERE rowid = ?",
+    );
+    for (const rowid of rowids) delStmt.run(rowid);
+  }
+
+  function syncCjkFtsRows(
+    database: DatabaseSync,
+    rows: CjkFtsRow[],
+    cleanExisting: boolean,
+  ): void {
+    if (!rows.length) return;
+    const delStmt = cleanExisting
+      ? database.prepare("DELETE FROM messages_cjk_fts WHERE rowid = ?")
+      : null;
+    const insStmt = database.prepare(
+      "INSERT INTO messages_cjk_fts(rowid, text, file_name) VALUES (?, ?, ?)",
+    );
+    for (const row of rows) {
+      if (delStmt) delStmt.run(row.rowid);
+      const tb = cjkBigrams(row.text);
+      const fb = cjkBigrams(row.file_name);
+      if (tb || fb) insStmt.run(row.rowid, tb, fb);
+    }
+  }
+
+  function applyPlainUpdate(
+    database: DatabaseSync,
+    myMid: string,
+    chatMid: string,
+    id: string,
+    text: string,
+    fileName: string,
+    expectedSealedVersion?: string,
+  ): void {
+    const versionClause = expectedSealedVersion
+      ? " AND sealed_version = ?"
+      : "";
+    const changed: CjkFtsRow[] = [];
+    if (text) {
+      const params: SQLInputValue[] = expectedSealedVersion
+        ? [text, myMid, chatMid, id, expectedSealedVersion]
+        : [text, myMid, chatMid, id];
+      const rows = database.prepare(
+        `UPDATE messages SET text = ?
+         WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 0${versionClause}
+         RETURNING rowid, text, file_name`,
+      ).all(...params) as unknown as CjkFtsRow[];
+      changed.push(...rows);
+    }
+    if (fileName) {
+      const params: SQLInputValue[] = expectedSealedVersion
+        ? [fileName, myMid, chatMid, id, expectedSealedVersion]
+        : [fileName, myMid, chatMid, id];
+      const rows = database.prepare(
+        `UPDATE messages SET file_name = ?
+         WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 0${versionClause}
+         RETURNING rowid, text, file_name`,
+      ).all(...params) as unknown as CjkFtsRow[];
+      changed.push(...rows);
+    }
+    syncCjkFtsRows(database, changed, true);
+  }
+
   function upsertRecords(
     database: DatabaseSync,
     myMid: string,
     chatMid: string,
     records: IndexedRecord[],
+    cleanExisting = true,
   ): void {
     const stmt = database.prepare(`
       INSERT INTO messages (
@@ -353,10 +530,12 @@ export function createMessageIndex(
         edited = MAX(messages.edited, excluded.edited),
         has_media = CASE WHEN excluded.unsent = 1 AND excluded.has_media = 0 THEN messages.has_media ELSE excluded.has_media END,
         sealed_version = CASE WHEN excluded.sealed_version != '' THEN excluded.sealed_version ELSE messages.sealed_version END
+      RETURNING rowid, text, file_name
     `);
 
+    const changedRows: CjkFtsRow[] = [];
     for (const r of records) {
-      stmt.run(
+      const row = stmt.get(
         myMid,
         chatMid,
         r.id,
@@ -372,8 +551,10 @@ export function createMessageIndex(
         r.edited,
         r.hasMedia,
         r.sealedVersion,
-      );
+      ) as unknown as CjkFtsRow | undefined;
+      if (row) changedRows.push(row);
     }
+    syncCjkFtsRows(database, changedRows, cleanExisting);
   }
 
   function runInTransaction(database: DatabaseSync, fn: () => void): void {
@@ -404,27 +585,20 @@ export function createMessageIndex(
     },
     onPlain(myMid, chat, id, fields) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
-      const database = ensureDb();
-      let changed = false;
-      if (typeof fields.text === "string" && fields.text.length > 0) {
-        database.prepare(
-          `UPDATE messages SET text = ?
-           WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 0`,
-        ).run(fields.text, myMid, chat, id);
-        changed = true;
-      }
+      const text = typeof fields.text === "string" ? fields.text : "";
       const meta = fields.contentMetadata &&
           typeof fields.contentMetadata === "object"
         ? fields.contentMetadata as Json
         : null;
-      if (typeof meta?.FILE_NAME === "string" && meta.FILE_NAME.length > 0) {
-        database.prepare(
-          `UPDATE messages SET file_name = ?
-           WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 0`,
-        ).run(meta.FILE_NAME, myMid, chat, id);
-        changed = true;
-      }
-      if (changed) noteWriteForCheckpoint(database);
+      const fileName = typeof meta?.FILE_NAME === "string"
+        ? meta.FILE_NAME
+        : "";
+      if (!text && !fileName) return;
+      const database = ensureDb();
+      runInTransaction(database, () => {
+        applyPlainUpdate(database, myMid, chat, id, text, fileName);
+      });
+      noteWriteForCheckpoint(database);
     },
     onTombstone(myMid, chat, id) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
@@ -455,6 +629,32 @@ export function createMessageIndex(
     onDeleteChat(myMid, chat) {
       deleteChat(myMid, chat);
     },
+    onFileSynced(myMid, chat, prevSize, stat) {
+      if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
+      if (stat.size <= prevSize) return;
+      try {
+        const database = ensureDb();
+        if (prevSize === 0) {
+          database.prepare(
+            `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
+               size = excluded.size,
+               mtime_ms = excluded.mtime_ms,
+               ino = excluded.ino
+             WHERE indexed_files.size = 0`,
+          ).run(myMid, chat, stat.size, stat.mtimeMs, stat.ino);
+        } else {
+          database.prepare(
+            `UPDATE indexed_files
+             SET size = ?, mtime_ms = ?, ino = ?
+             WHERE my_mid = ? AND chat_mid = ? AND size = ?`,
+          ).run(stat.size, stat.mtimeMs, stat.ino, myMid, chat, prevSize);
+        }
+      } catch {
+        // Non-fatal: syncAccount reconciles against disk on its next pass.
+      }
+    },
   };
 
   function deleteMessage(myMid: string, chatMid: string, id: string): void {
@@ -462,9 +662,13 @@ export function createMessageIndex(
     try {
       const database = ensureDb();
       runInTransaction(database, () => {
-        database.prepare(
-          "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? AND id = ?",
-        ).run(myMid, chatMid, id);
+        const deleted = database.prepare(
+          `DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? AND id = ?
+           RETURNING rowid`,
+        ).all(myMid, chatMid, id) as unknown as {
+          rowid: number | bigint;
+        }[];
+        deleteCjkFtsRowids(database, deleted.map((r) => r.rowid));
       });
       noteWriteForCheckpoint(database);
     } catch (err) {
@@ -477,9 +681,13 @@ export function createMessageIndex(
     try {
       const database = ensureDb();
       runInTransaction(database, () => {
-        database.prepare(
-          "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ?",
-        ).run(myMid, chatMid);
+        const deleted = database.prepare(
+          `DELETE FROM messages WHERE my_mid = ? AND chat_mid = ?
+           RETURNING rowid`,
+        ).all(myMid, chatMid) as unknown as {
+          rowid: number | bigint;
+        }[];
+        deleteCjkFtsRowids(database, deleted.map((r) => r.rowid));
         database.prepare(
           "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
         ).run(myMid, chatMid);
@@ -490,6 +698,111 @@ export function createMessageIndex(
     }
   }
 
+  function applyTailIncremental(
+    database: DatabaseSync,
+    myMid: string,
+    chatMid: string,
+    info: { size: number; mtimeMs: number; ino: number },
+    tailText: string,
+  ): boolean {
+    const merged = new Map<string, Json>();
+    const deletedIds = new Set<string>();
+    const plainUpdates: Array<{
+      id: string;
+      text: string;
+      fileName: string;
+      of: string;
+    }> = [];
+
+    for (const raw of tailText.split("\n")) {
+      const t = raw.trim();
+      if (!t) continue;
+      const line = parseJsonlLine(t);
+      if (!line) return false;
+      if (line._deleted === true) {
+        const id = messageIdOf(line);
+        if (id) deletedIds.add(id);
+        mergeJsonlRecord(merged, line, { ignoreReactions: true });
+        continue;
+      }
+      if (Array.isArray(line._reactions)) continue;
+      if (line._plain && typeof line._plain === "object") {
+        const id = messageIdOf(line);
+        if (!id) continue;
+        if (merged.has(id)) {
+          mergeJsonlRecord(merged, line, { ignoreReactions: true });
+        } else if (
+          !deletedIds.has(id) &&
+          typeof line._of === "string" &&
+          line._of.length > 0
+        ) {
+          const plain = line._plain as Json;
+          const meta = plain.contentMetadata &&
+              typeof plain.contentMetadata === "object"
+            ? plain.contentMetadata as Json
+            : null;
+          plainUpdates.push({
+            id,
+            text: typeof plain.text === "string" ? plain.text : "",
+            fileName: typeof meta?.FILE_NAME === "string" ? meta.FILE_NAME : "",
+            of: line._of,
+          });
+        }
+        continue;
+      }
+      mergeJsonlRecord(merged, line, { ignoreReactions: true });
+    }
+
+    const records: IndexedRecord[] = [];
+    for (const rec of merged.values()) {
+      if (rec._deleted === true) continue;
+      const idx = toIndexedRecord(rec);
+      if (idx) records.push(idx);
+    }
+
+    runInTransaction(database, () => {
+      if (deletedIds.size) {
+        const delStmt = database.prepare(
+          `DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? AND id = ?
+           RETURNING rowid`,
+        );
+        const delRowids: Array<number | bigint> = [];
+        for (const id of deletedIds) {
+          const rows = delStmt.all(myMid, chatMid, id) as unknown as {
+            rowid: number | bigint;
+          }[];
+          for (const row of rows) delRowids.push(row.rowid);
+        }
+        deleteCjkFtsRowids(database, delRowids);
+      }
+      if (records.length) {
+        upsertRecords(database, myMid, chatMid, records, true);
+      }
+      for (const u of plainUpdates) {
+        if (u.text || u.fileName) {
+          applyPlainUpdate(
+            database,
+            myMid,
+            chatMid,
+            u.id,
+            u.text,
+            u.fileName,
+            u.of,
+          );
+        }
+      }
+      database.prepare(
+        `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
+           size = excluded.size,
+           mtime_ms = excluded.mtime_ms,
+           ino = excluded.ino`,
+      ).run(myMid, chatMid, info.size, info.mtimeMs, info.ino);
+    });
+    return true;
+  }
+
   async function syncAccount(
     myMid: string,
     messagesRoot: string,
@@ -498,21 +811,38 @@ export function createMessageIndex(
     const dir = `${messagesRoot}/${myMid}`;
     const diskFiles = new Map<
       string,
-      { path: string; size: number; mtimeMs: number }
+      { path: string; size: number; mtimeMs: number; ino: number }
     >();
     try {
+      const entries: Array<[string, string]> = [];
       for await (const entry of Deno.readDir(dir)) {
         if (!entry.isFile || entry.isSymlink) continue;
         const m = JSONL_FILE_RE.exec(entry.name);
         if (!m) continue;
-        const chatMid = m[1];
-        const path = `${dir}/${entry.name}`;
-        const st = await Deno.lstat(path).catch(() => null);
-        if (!st?.isFile) continue;
-        diskFiles.set(chatMid, {
-          path,
-          size: st.size,
-          mtimeMs: Math.trunc(st.mtime?.getTime() ?? 0),
+        entries.push([m[1], `${dir}/${entry.name}`]);
+      }
+      const stats = await pooledMap(
+        entries,
+        INDEX_STAT_WIDTH,
+        async ([chatMid, path]) => {
+          const st = await Deno.lstat(path).catch(() => null);
+          if (!st?.isFile) return null;
+          return {
+            chatMid,
+            path,
+            size: st.size,
+            mtimeMs: Math.trunc(st.mtime?.getTime() ?? 0),
+            ino: st.ino ?? 0,
+          };
+        },
+      );
+      for (const item of stats ?? []) {
+        if (!item) continue;
+        diskFiles.set(item.chatMid, {
+          path: item.path,
+          size: item.size,
+          mtimeMs: item.mtimeMs,
+          ino: item.ino,
         });
       }
     } catch {
@@ -522,12 +852,13 @@ export function createMessageIndex(
     try {
       const database = ensureDb();
       const existingRows = database.prepare(
-        "SELECT chat_mid, size, mtime_ms FROM indexed_files WHERE my_mid = ?",
+        "SELECT chat_mid, size, mtime_ms, ino FROM indexed_files WHERE my_mid = ?",
       ).all(myMid) as unknown as IndexedFileRow[];
       const indexedByChat = new Map(
-        existingRows.map((
-          r,
-        ) => [r.chat_mid, { size: r.size, mtimeMs: r.mtime_ms }]),
+        existingRows.map((r) => [
+          r.chat_mid,
+          { size: r.size, mtimeMs: r.mtime_ms, ino: r.ino },
+        ]),
       );
 
       // Prune chats whose files were deleted from disk.
@@ -537,22 +868,42 @@ export function createMessageIndex(
       if (removedChats.length) {
         runInTransaction(database, () => {
           const delMsg = database.prepare(
-            "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ?",
+            "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? RETURNING rowid",
           );
           const delFile = database.prepare(
             "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
           );
+          const delRowids: Array<number | bigint> = [];
           for (const chatMid of removedChats) {
-            delMsg.run(myMid, chatMid);
+            const rows = delMsg.all(myMid, chatMid) as unknown as {
+              rowid: number | bigint;
+            }[];
+            for (const row of rows) delRowids.push(row.rowid);
             delFile.run(myMid, chatMid);
           }
+          deleteCjkFtsRowids(database, delRowids);
         });
       }
 
       for (const [chatMid, info] of diskFiles) {
         const prev = indexedByChat.get(chatMid);
-        if (prev && prev.size === info.size && prev.mtimeMs === info.mtimeMs) {
+        if (
+          prev && prev.size === info.size &&
+          prev.mtimeMs === info.mtimeMs && prev.ino === info.ino
+        ) {
           continue;
+        }
+        if (
+          prev && prev.ino > 0 && prev.ino === info.ino &&
+          info.size > prev.size
+        ) {
+          const tail = await readTailDelta(info.path, prev.size, info.size);
+          if (
+            tail !== null &&
+            applyTailIncremental(database, myMid, chatMid, info, tail)
+          ) {
+            continue;
+          }
         }
         let text = "";
         try {
@@ -567,19 +918,21 @@ export function createMessageIndex(
           if (idx) records.push(idx);
         }
         runInTransaction(database, () => {
-          database.prepare(
-            "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ?",
-          ).run(myMid, chatMid);
+          const deleted = database.prepare(
+            "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? RETURNING rowid",
+          ).all(myMid, chatMid) as unknown as { rowid: number | bigint }[];
+          deleteCjkFtsRowids(database, deleted.map((r) => r.rowid));
           if (records.length) {
-            upsertRecords(database, myMid, chatMid, records);
+            upsertRecords(database, myMid, chatMid, records, false);
           }
           database.prepare(
-            `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms)
-             VALUES (?, ?, ?, ?)
+            `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
+             VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
                size = excluded.size,
-               mtime_ms = excluded.mtime_ms`,
-          ).run(myMid, chatMid, info.size, info.mtimeMs);
+               mtime_ms = excluded.mtime_ms,
+               ino = excluded.ino`,
+          ).run(myMid, chatMid, info.size, info.mtimeMs, info.ino);
         });
       }
       checkpointWalIfLarge(database, dbPath);
@@ -662,6 +1015,9 @@ export function createMessageIndex(
       const hasNonAsciiCased = !ascii &&
         q.toLowerCase() !== q.toUpperCase();
       const useFts = cpLen >= 3 && !hasNonAsciiCased;
+      const cjkBigram = !hasNonAsciiCased && cpLen === 2
+        ? extractSingleCjkBigram(q)
+        : null;
 
       let joinFts = "";
       if (q !== "") {
@@ -671,6 +1027,21 @@ export function createMessageIndex(
           const ftsExpr = searchFileNames ? lit : `text : ${lit}`;
           conditions.push("messages_fts MATCH ?");
           baseParams.push(ftsExpr);
+        } else if (cjkBigram) {
+          joinFts = "JOIN messages_cjk_fts ON messages_cjk_fts.rowid = m.rowid";
+          const lit = `"${cjkBigram}"`;
+          const ftsExpr = searchFileNames ? lit : `text : ${lit}`;
+          conditions.push("messages_cjk_fts MATCH ?");
+          baseParams.push(ftsExpr);
+          if (searchFileNames) {
+            conditions.push(
+              "(INSTR(m.text, ?) > 0 OR INSTR(m.file_name, ?) > 0)",
+            );
+            baseParams.push(q, q);
+          } else {
+            conditions.push("INSTR(m.text, ?) > 0");
+            baseParams.push(q);
+          }
         } else if (ascii) {
           if (searchFileNames) {
             conditions.push(

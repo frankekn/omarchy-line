@@ -96,6 +96,8 @@ interface ChatFile {
   compacting: boolean;
   /** Queued or running disk work; eviction must keep its file owner. */
   busy: number;
+  /** True when a synchronous observer failed since the last flush. */
+  observerDirty: boolean;
   writing: Promise<void>;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -225,6 +227,12 @@ export interface MessageStoreObserver {
   onTombstone?(myMid: string, chat: string, id: string): void;
   onDeleteMessage?(myMid: string, chat: string, id: string): void;
   onDeleteChat?(myMid: string, chat: string): void;
+  onFileSynced?(
+    myMid: string,
+    chat: string,
+    prevSize: number,
+    stat: { size: number; mtimeMs: number; ino: number },
+  ): void;
 }
 
 export interface MessageStoreOptions {
@@ -299,6 +307,7 @@ export function createMessageStore(
         pending: [],
         compacting: false,
         busy: 0,
+        observerDirty: false,
         writing: Promise.resolve(),
         timer: null,
       };
@@ -404,6 +413,8 @@ export function createMessageStore(
     if (!f.pending.length) return;
     const lines = f.pending;
     f.pending = [];
+    const dirty = f.observerDirty;
+    f.observerDirty = false;
     const dirEnd = f.path.lastIndexOf("/");
     await Deno.mkdir(f.path.slice(0, dirEnd), {
       recursive: true,
@@ -412,10 +423,33 @@ export function createMessageStore(
       // if that boundary is ever loosened.
       mode: 0o700,
     }).catch(() => {});
+    const fileSynced = dirty ? undefined : opts.onWrite?.onFileSynced;
+    const before = fileSynced
+      ? await Deno.lstat(f.path).catch(() => null)
+      : null;
     await Deno.writeTextFile(f.path, lines.join(""), {
       append: true,
       mode: 0o600,
     }).catch(() => {});
+    if (fileSynced) {
+      const prevSize = before?.isFile ? before.size : 0;
+      const after = await Deno.lstat(f.path).catch(() => null);
+      if (after?.isFile && after.size > prevSize) {
+        const sep = f.key.indexOf("/");
+        if (sep > 0) {
+          fileSynced(
+            f.key.slice(0, sep),
+            f.key.slice(sep + 1),
+            prevSize,
+            {
+              size: after.size,
+              mtimeMs: after.mtime ? Math.trunc(after.mtime.getTime()) : 0,
+              ino: after.ino ?? 0,
+            },
+          );
+        }
+      }
+    }
     f.diskLines += lines.length;
     if (maybeCompact(f)) await compactFile(f);
   }
@@ -498,7 +532,10 @@ export function createMessageStore(
       if (written.length && opts.onWrite?.onAppend) {
         try {
           opts.onWrite.onAppend(myMid, chat, written);
-        } catch { /* index failures never break durable JSONL appends */ }
+        } catch {
+          // Index failures never break durable JSONL appends, but block fast-path stat advance.
+          if (f) f.observerDirty = true;
+        }
       }
       return out;
     },
@@ -510,7 +547,10 @@ export function createMessageStore(
       if (storable(myMid, chat) && opts.onWrite?.onPlain) {
         try {
           opts.onWrite.onPlain(myMid, chat, id, fields);
-        } catch { /* index failures never break durable JSONL appends */ }
+        } catch {
+          const f = files.get(`${myMid}/${chat}`);
+          if (f) f.observerDirty = true;
+        }
       }
     },
     tombstone(myMid, chat, id) {
@@ -518,7 +558,10 @@ export function createMessageStore(
       if (storable(myMid, chat) && id && opts.onWrite?.onTombstone) {
         try {
           opts.onWrite.onTombstone(myMid, chat, id);
-        } catch { /* index failures never break durable JSONL appends */ }
+        } catch {
+          const f = files.get(`${myMid}/${chat}`);
+          if (f) f.observerDirty = true;
+        }
       }
     },
     reactions(myMid, chat, id, byUser) {
@@ -578,7 +621,10 @@ export function createMessageStore(
       if (opts.onWrite?.onDeleteMessage) {
         try {
           opts.onWrite.onDeleteMessage(myMid, chat, id);
-        } catch { /* index failures never break durable JSONL deletes */ }
+        } catch {
+          const f = files.get(`${myMid}/${chat}`);
+          if (f) f.observerDirty = true;
+        }
       }
     },
     async deleteChat(myMid, chat) {
