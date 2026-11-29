@@ -51,5 +51,6 @@ trap 'exit 1' HUP INT TERM
 base=${tmp##*/}
 sed "\$s|^//# sourceMappingURL=${base}\\.js\\.map\$|//# sourceMappingURL=app-bundle.js.map|" \
   "$tmp.js" > "$tmp.out"
+[ "$(tail -n 1 "$tmp.out")" = '//# sourceMappingURL=app-bundle.js.map' ] || exit 1
 mv -f -- "$tmp.js.map" "$map"
 mv -f -- "$tmp.out" "$bundle"

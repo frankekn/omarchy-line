@@ -126,7 +126,11 @@ await runSuite("boot-rtt", async (h) => {
       if (message.type() === "error") racingErrors.push(message.text());
     });
     racingPage.on("pageerror", (error) => racingPageErrors.push(error.message));
-    let releaseApp, racingSockets = 0, racingSessions = 0;
+    let releaseApp,
+      racingSockets = 0,
+      racingSessions = 0,
+      racingBootstraps = 0,
+      racingAvatar401s = 0;
     const appGate = new Promise((resolve) => releaseApp = resolve);
     await racingPage.route("**/js/app*.js", async (route) => {
       await appGate;
@@ -135,18 +139,32 @@ await runSuite("boot-rtt", async (h) => {
     racingPage.on("websocket", () => racingSockets++);
     racingPage.on("request", (request) => {
       if (request.url() === `${h.base}/api/session`) racingSessions++;
+      if (request.url() === `${h.base}/api/bootstrap`) racingBootstraps++;
+    });
+    racingPage.on("response", (response) => {
+      if (
+        response.status() === 401 &&
+        new URL(response.url()).pathname === "/api/file"
+      ) {
+        racingAvatar401s++;
+      }
     });
     const appRequest = racingPage.waitForRequest((req) =>
       req.url().startsWith(`${h.base}/`) &&
       /\/js\/app(?:-bundle)?\.js$/.test(new URL(req.url()).pathname)
     );
     const preloaded = racingPage.waitForResponse(`${h.base}/api/session`);
+    const bootstrapPreloaded = racingPage.waitForResponse(
+      `${h.base}/api/bootstrap`,
+    );
     try {
       await racingPage.goto(h.base, { waitUntil: "commit" });
       await appRequest;
       assert.deepEqual(await (await preloaded).json(), { signedIn: true });
+      await bootstrapPreloaded;
       assert.equal(racingSockets, 0);
       assert.equal(racingSessions, 1);
+      assert.equal(racingBootstraps, 1);
       await racing.clearCookies();
       releaseApp();
       const signIn = racingPage.getByRole("link", { name: "Sign in again" });
@@ -159,6 +177,7 @@ await runSuite("boot-rtt", async (h) => {
       );
       assert.equal(racingSockets, 1);
       assert.equal(racingSessions, 2);
+      assert.equal(racingBootstraps, 1);
       await new Promise((resolve) => setTimeout(resolve, 2500));
       assert.equal(racingSockets, 1, "expired session must stop retries");
       await signIn.click();
@@ -169,9 +188,15 @@ await runSuite("boot-rtt", async (h) => {
       await racing.close();
     }
     assert.deepEqual(racingPageErrors, []);
+    assert.ok(racingAvatar401s >= 1 && racingAvatar401s <= 3);
     assert.deepEqual(racingErrors, [
       `WebSocket connection to 'ws://${new URL(h.base).host}/api/ws' ` +
       "failed: HTTP Authentication failed; no valid credentials available",
+      ...Array.from(
+        { length: racingAvatar401s },
+        () =>
+          "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      ),
     ]);
     h.step("preload-cookie-race-offers-signin");
   }

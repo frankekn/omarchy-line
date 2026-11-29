@@ -51,14 +51,23 @@ export function pickCoding(accept: string | null): Coding | null {
   return null;
 }
 
+async function compressBytes(
+  raw: Uint8Array<ArrayBuffer>,
+  coding: Coding,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const stream = new Blob([raw]).stream().pipeThrough(
+    new CompressionStream(coding === "br" ? "brotli" : "gzip"),
+  );
+  return new Uint8Array(
+    await new Response(stream).arrayBuffer(),
+  ) as Uint8Array<ArrayBuffer>;
+}
+
 async function compress(
   asset: Asset,
   coding: Coding,
 ): Promise<Variant> {
-  const stream = new Blob([asset.body]).stream().pipeThrough(
-    new CompressionStream(coding === "br" ? "brotli" : "gzip"),
-  );
-  const body = new Uint8Array(await new Response(stream).arrayBuffer());
+  const body = await compressBytes(asset.body, coding);
   // Each coding has its own tag, so a cache never pairs one coding's tag
   // with another coding's bytes.
   return { body, etag: `${asset.etag.slice(0, -1)}-${coding}"` };
@@ -183,12 +192,51 @@ export async function versionAssets(
   assets.set("/index.html", { body, etag, type: index.type, coded: new Map() });
 }
 
+/** Pre-compress startup-critical static assets for both gzip and brotli. */
+export async function prewarmAssets(assets: Map<string, Asset>): Promise<void> {
+  const jobs: Promise<Variant>[] = [];
+  for (
+    const path of [
+      "/index.html",
+      "/app.css",
+      "/js/boot.js",
+      "/js/app-bundle.js",
+    ]
+  ) {
+    const asset = assets.get(path);
+    if (!asset) continue;
+    jobs.push(variant(asset, "gzip"), variant(asset, "br"));
+  }
+  await Promise.allSettled(jobs);
+}
+
+/** Compress larger uncached JSON responses on the fly when the client accepts br/gzip. */
+export async function compressedJson(
+  req: Request,
+  bodyText: string,
+): Promise<Response> {
+  const raw = new TextEncoder().encode(bodyText) as Uint8Array<ArrayBuffer>;
+  const coding = raw.byteLength >= 512
+    ? pickCoding(req.headers.get("accept-encoding"))
+    : null;
+  const sent = coding ? await compressBytes(raw, coding) : raw;
+  const headers = securityHeaders({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    Vary: "Accept-Encoding",
+    "Content-Length": String(sent.byteLength),
+    ...(coding ? { "Content-Encoding": coding } : {}),
+  });
+  return new Response(sent, { status: 200, headers });
+}
+
 export async function serveAsset(
   assets: Map<string, Asset>,
   path: string,
   req: Request,
   code = 200,
   immutable = false,
+  preloadBootstrap = false,
 ): Promise<Response> {
   const asset = assets.get(path);
   if (!asset) return status(404);
@@ -207,7 +255,12 @@ export async function serveAsset(
   });
   if (coding) headers.set("Content-Encoding", coding);
   if (path === "/index.html") {
-    headers.set("Link", "</api/session>; rel=preload; as=fetch; crossorigin");
+    headers.set(
+      "Link",
+      preloadBootstrap
+        ? "</api/session>; rel=preload; as=fetch; crossorigin, </api/bootstrap>; rel=preload; as=fetch; crossorigin"
+        : "</api/session>; rel=preload; as=fetch; crossorigin",
+    );
   }
   const matches = req.headers.get("if-none-match")?.split(",").some((value) => {
     const tag = value.trim();

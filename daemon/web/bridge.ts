@@ -274,6 +274,12 @@ export class StateFeed {
     if (this.#text && this.#fileKey) this.#sendInitial();
   }
 
+  /** Latest raw state.json text, refreshing once if not yet read or changed. */
+  async snapshot(): Promise<string> {
+    await this.#poll();
+    return this.#text && this.#fileKey ? this.#text : "";
+  }
+
   delete(send: Send): void {
     this.#subscribers.delete(send);
   }
@@ -487,6 +493,123 @@ export interface BridgeDeps {
   onFocus?: (chat: string, endpoint: string) => void;
   /** Optional in-process daemon bus bypassing per-tab Unix sockets. */
   localBus?: BridgeBusContract;
+}
+
+const HISTORY_HTTP_TIMEOUT_MS = 10_000;
+
+/**
+ * Read-only history query for HTTP pre-WS bootstrap (`GET /api/history`).
+ * Always forces `markRead: false` so prefetching never mutates LINE read state.
+ */
+export async function queryHistory(
+  deps: Pick<BridgeDeps, "sockPath" | "localBus">,
+  chat: string,
+  count = 50,
+  signal?: AbortSignal,
+): Promise<
+  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+> {
+  if (!CHAT_ID_RE.test(chat)) {
+    return { ok: false, error: "invalid chat", status: 400 };
+  }
+  const safeCount = Math.min(
+    200,
+    Math.max(1, Number.isFinite(count) ? Math.floor(count) : 50),
+  );
+  const req = {
+    id: 1,
+    cmd: "history",
+    chat,
+    count: safeCount,
+    markRead: false,
+  };
+  if (deps.localBus) {
+    try {
+      const reply = await deps.localBus.dispatch(
+        req,
+        signal,
+        deps.localBus.captureValidity?.(),
+      );
+      if (reply.ok === true) return { ok: true, data: reply.data };
+      return {
+        ok: false,
+        error: String(reply.error || "history unavailable"),
+        status: 502,
+      };
+    } catch {
+      return { ok: false, error: "history unavailable", status: 502 };
+    }
+  }
+  let conn: Deno.UnixConn | null = null;
+  let reader: ReadableStreamDefaultReader<string> | null = null;
+  const timeout = new AbortController();
+  const onAbort = () => timeout.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => timeout.abort(), HISTORY_HTTP_TIMEOUT_MS);
+  try {
+    conn = await Deno.connect({ transport: "unix", path: deps.sockPath });
+    if (timeout.signal.aborted) {
+      return { ok: false, error: "history aborted", status: 504 };
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(req) + "\n");
+    let off = 0;
+    while (off < bytes.length) off += await conn.write(bytes.subarray(off));
+    reader = conn.readable
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(new TextLineStream())
+      .getReader();
+    const abortPromise = new Promise<{ done: true; value: undefined }>(
+      (resolve) => {
+        if (timeout.signal.aborted) resolve({ done: true, value: undefined });
+        else {
+          timeout.signal.addEventListener(
+            "abort",
+            () => resolve({ done: true, value: undefined }),
+            { once: true },
+          );
+        }
+      },
+    );
+    for (;;) {
+      const next = await Promise.race([reader.read(), abortPromise]);
+      if (timeout.signal.aborted) {
+        return { ok: false, error: "history timed out", status: 504 };
+      }
+      if (next.done) {
+        return { ok: false, error: "daemon offline", status: 503 };
+      }
+      if (!next.value) continue;
+      let reply: ReturnType<typeof asObject> = null;
+      try {
+        reply = asObject(JSON.parse(next.value));
+      } catch { /* ignore non-JSON lines */ }
+      // Every panel socket also receives live event/chat pushes.
+      if (!reply || reply.id !== req.id || !("ok" in reply)) continue;
+      if (reply.ok === true) return { ok: true, data: reply.data };
+      return {
+        ok: false,
+        error: String(reply.error || "history unavailable"),
+        status: 502,
+      };
+    }
+  } catch (error) {
+    if (
+      error instanceof Deno.errors.NotFound ||
+      error instanceof Deno.errors.ConnectionRefused
+    ) {
+      return { ok: false, error: "daemon offline", status: 503 };
+    }
+    return { ok: false, error: "history unavailable", status: 502 };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      await reader?.cancel();
+    } catch { /* closed */ }
+    try {
+      conn?.close();
+    } catch { /* closed */ }
+  }
 }
 
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */

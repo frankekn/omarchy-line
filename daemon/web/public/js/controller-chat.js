@@ -3,8 +3,8 @@
 import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
 import { PREVIEW_CACHE_MAX, putPreview } from "./preview-cache.js";
 import { makeHistoryStore } from "./history-store.js";
-import { currentProfile } from "./dom.js";
-export function createChatController(ctx) {
+import { currentProfile, profileApiBase } from "./dom.js";
+export function createChatController(ctx, { fetchHistory } = {}) {
   const model = ctx.model;
   const historyStore = makeHistoryStore({
     loadCachedHistory: (account, chat) => ctx.loadCachedHistory(account, chat),
@@ -253,7 +253,11 @@ export function createChatController(ctx) {
       needsMembers = chat.startsWith("c") || chat.startsWith("r");
     } else {
       loadHistory(chat, ctx.autoReadEnabled());
-      loadMembers(chat, account, generation);
+      if (!model.bootstrapState || model.connected) {
+        loadMembers(chat, account, generation);
+      } else {
+        needsMembers = chat.startsWith("c") || chat.startsWith("r");
+      }
     }
     ctx.focusComposer(true);
   }
@@ -299,12 +303,35 @@ export function createChatController(ctx) {
     model.noOlder = false;
     if (!continuing) model.historyEvents = [];
     ctx.renderMessages("bottom");
-    const historyReq = ctx.command("history", {
-      chat,
-      count: 50,
-      markRead: !!markRead,
-    });
-    if (needsMembers && model.active === chat) {
+    const useHttpBootstrap = Boolean(
+      model.bootstrapState && !model.connected && !model.everConnected &&
+        (fetchHistory ||
+          (typeof globalThis.fetch === "function" &&
+            (globalThis.location?.protocol === "http:" ||
+              globalThis.location?.protocol === "https:"))),
+    );
+    const historyReq = useHttpBootstrap
+      ? (async () => {
+        const res = await (fetchHistory ? fetchHistory(chat, 50) : fetch(
+          `${profileApiBase()}/api/history?chat=${
+            encodeURIComponent(chat)
+          }&count=50`,
+          { cache: "no-store" },
+        ));
+        if (!res.ok) {
+          void res.body?.cancel?.().catch(() => {});
+          throw new Error(ctx.t("genericError"));
+        }
+        const body = await res.json();
+        if (!body?.ok) throw new Error(body?.error || ctx.t("genericError"));
+        return body.data;
+      })()
+      : ctx.command("history", {
+        chat,
+        count: 50,
+        markRead: !!markRead,
+      });
+    if (needsMembers && model.active === chat && model.connected) {
       needsMembers = false;
       loadMembers(chat, model.account, ++membersGeneration);
     }
@@ -349,7 +376,21 @@ export function createChatController(ctx) {
       if (model.account) {
         historyStore.replace(model.account, chat, model.messages);
       }
+      if (useHttpBootstrap && model.connected) {
+        if (markRead && ctx.isViewingChat()) markCurrentRead();
+        if (needsMembers && model.active === chat) {
+          needsMembers = false;
+          loadMembers(chat, model.account, ++membersGeneration);
+        }
+      }
     } catch (error) {
+      if (
+        useHttpBootstrap && model.connected &&
+        generation === model.historyGeneration && model.active === chat
+      ) {
+        void loadHistory(chat, markRead, true);
+        return;
+      }
       if (generation === model.historyGeneration && model.active === chat) {
         cachedIds = new Set();
         const events = model.historyEvents.slice();

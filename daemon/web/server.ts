@@ -13,6 +13,8 @@
  *   GET  /                 the page (public/index.html); /?key=… signs in
  *   GET  /app.css, /js/<name>.js
  *   GET  /api/session      {"signedIn": bool}; 503 while Tailscale is unsure
+ *   GET  /api/bootstrap    {"state": <state.json>} pre-WS state snapshot
+ *   GET  /api/history      read-only pre-WS message page (?chat=...&count=...)
  *   POST /api/signin       {"key": "…"} → 204 + cookie, 401, 429
  *   POST /api/signout      204, cookie cleared
  *   GET  /api/ws           the live channel (bridge.ts)
@@ -38,9 +40,11 @@
  */
 import {
   ASSET_RE,
+  compressedJson,
   hashAssets,
   loadAssets,
   pickCoding,
+  prewarmAssets,
   serveAsset,
   versionAssets,
   VERSIONED_ASSET_RE,
@@ -56,6 +60,7 @@ import {
   bridge,
   type BridgeDeps,
   type LocalBridgeBus,
+  queryHistory,
   StateFeed,
 } from "./bridge.ts";
 import { serveFile, Uploads } from "./files.ts";
@@ -69,12 +74,13 @@ import { parseHttpsSetting, type TailscaleRunner } from "./tls.ts";
 export { pickCoding, startTailscaleHttps };
 
 const MAX_BRIDGES = 32;
+const MAX_HISTORY_PENDING = 8;
 const MAX_SIGNIN_BODY = 8192;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const PUSH_COOKIE = "enil_push";
 const PROFILE_API_RE =
-  /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload))$/;
+  /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload|bootstrap|history))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
 const PROFILE_ACTION_RE =
   /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})\/(start|stop)$/;
@@ -122,6 +128,8 @@ export interface WebOptions {
   readStateMemory?: () => { text: string; state: unknown } | null;
   /** Disable app-bundle.js serving and keep modulepreloaded ES modules. */
   unbundled?: boolean;
+  /** Pre-compress startup-critical static assets in the background. */
+  prewarm?: boolean;
 }
 
 export interface WebHandler {
@@ -267,6 +275,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const assets = await loadAssets(publicDir);
   const assetsVersion = await hashAssets(assets);
   await versionAssets(assets, assetsVersion, { bundle: !opts.unbundled, log });
+  if (opts.prewarm) void prewarmAssets(assets);
   const auth = await WebAuth.create(opts.key);
   const tailscale = new TailscaleAuth(
     opts.tailscaleLogin ?? "",
@@ -300,6 +309,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const connections = new Set<() => void>();
   const signinReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
   let signinPending = 0;
+  let historyPending = 0;
   const bridgeDeps: BridgeDeps = {
     sockPath: `${opts.stateDir}/sock`,
     eventsPath: `${opts.stateDir}/events.json`,
@@ -382,7 +392,18 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
 
     if (get && path === "/") {
       const given = url.searchParams.get("key");
-      if (given === null) return serveAsset(assets, "/index.html", req);
+      if (given === null) {
+        const preloadBootstrap = auth.signedIn(req) &&
+          !url.searchParams.has("profile");
+        return serveAsset(
+          assets,
+          "/index.html",
+          req,
+          200,
+          false,
+          preloadBootstrap,
+        );
+      }
       if (crossSite(req)) return status(403, "open the sign-in link directly");
       const result = auth.signin(given, "link");
       if (result === "blocked") {
@@ -591,6 +612,34 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     const apiPath = profileRoute ? profileRoute[2] : path;
     const rt = await runtimeFor(targetProfile);
     if (!rt) return status(404);
+    if (get && apiPath === "/api/bootstrap") {
+      if (!originAllowed(req)) return status(403);
+      const stateText = await rt.feed.snapshot();
+      return compressedJson(req, stateText ? `{"state":${stateText}}` : "{}");
+    }
+    if (get && apiPath === "/api/history") {
+      if (!originAllowed(req)) return status(403);
+      if (historyPending >= MAX_HISTORY_PENDING) return status(503);
+      historyPending++;
+      try {
+        const chat = url.searchParams.get("chat") ?? "";
+        const rawCount = url.searchParams.get("count");
+        const count = rawCount === null ? 50 : Number(rawCount);
+        const res = await queryHistory(
+          rt.bridgeDeps,
+          chat,
+          count,
+          req.signal,
+        );
+        if (!res.ok) return status(res.status, res.error);
+        return compressedJson(
+          req,
+          JSON.stringify({ ok: true, data: res.data }),
+        );
+      } finally {
+        historyPending--;
+      }
+    }
     if (get && apiPath === "/api/ws") {
       if (!originAllowed(req)) return status(403);
       if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
@@ -655,7 +704,7 @@ export async function startWeb(opts: WebOptions): Promise<void> {
     console.error(`[web] ENIL_WEB_ADDR is not host:port: ${opts.addr}`);
     return;
   }
-  const web = await createWeb(opts);
+  const web = await createWeb({ prewarm: true, ...opts });
   // A key from the environment stays out of the log: the log can go to the
   // journal, which other accounts may read. Only a minted key is printed,
   // because the log is the only place to find it.
