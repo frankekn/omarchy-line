@@ -544,6 +544,7 @@ export function createMessagesView(ctx) {
       for (const record of records.values()) {
         if (record.message) ctx.unobservePreviews(record.node);
       }
+      // #messages holds only managed record nodes (no static children).
       list.replaceChildren();
       records.clear();
       releaseSelectionVisibility();

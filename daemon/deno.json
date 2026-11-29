@@ -31,6 +31,9 @@
     "vendor"
   ],
   "lint": {
+    "exclude": [
+      "web/public/js/app-bundle.js"
+    ],
     "rules": {
       "include": [
         "no-explicit-any"
@@ -38,6 +41,9 @@
     }
   },
   "fmt": {
+    "exclude": [
+      "web/public/js/app-bundle.js"
+    ],
     "lineWidth": 80,
     "singleQuote": false,
     "semiColons": true
@@ -48,6 +54,7 @@
     "fmt": "deno fmt --check",
     "lint": "deno lint",
     "test": "deno test -A",
+    "web:bundle": "deno bundle --no-config --platform browser --minify --output web/public/js/app-bundle.js web/public/js/app.js",
     "build": "sh ./enil-build.sh sh -c '. ./enil-flags.sh && deno compile $ENIL_DENO_FLAGS --include web/public --output \"$1\" daemon.ts' sh",
     "bench:startup": "deno run -A bench/startup_bench.ts",
     "bench:thrift": "deno run -A bench/thrift_decode_bench.ts",

@@ -128,7 +128,7 @@ await runSuite("boot-rtt", async (h) => {
     racingPage.on("pageerror", (error) => racingPageErrors.push(error.message));
     let releaseApp, racingSockets = 0, racingSessions = 0;
     const appGate = new Promise((resolve) => releaseApp = resolve);
-    await racingPage.route("**/js/app.js", async (route) => {
+    await racingPage.route("**/js/app*.js", async (route) => {
       await appGate;
       await route.continue();
     });
@@ -138,7 +138,7 @@ await runSuite("boot-rtt", async (h) => {
     });
     const appRequest = racingPage.waitForRequest((req) =>
       req.url().startsWith(`${h.base}/`) &&
-      new URL(req.url()).pathname.endsWith("/js/app.js")
+      /\/js\/app(?:-bundle)?\.js$/.test(new URL(req.url()).pathname)
     );
     const preloaded = racingPage.waitForResponse(`${h.base}/api/session`);
     try {

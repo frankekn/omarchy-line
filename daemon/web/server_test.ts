@@ -3733,7 +3733,7 @@ Deno.test("originAllowed accepts HTTP/2 :authority requests without a Host heade
   }
 });
 
-Deno.test("versioned static assets serve immutable responses and HTML rewrites preloads", async () => {
+Deno.test("versioned static assets serve immutable responses and bundled HTML strips modulepreload and font preload", async () => {
   const { stateDir, web } = await fixture();
   try {
     const htmlRes = await web.handle(get("/"));
@@ -3743,22 +3743,22 @@ Deno.test("versioned static assets serve immutable responses and HTML rewrites p
     assert(htmlTag);
     const html = await htmlRes.text();
 
-    const verMatch = /\/a\/([0-9a-f]{12})\/js\/app\.js/.exec(html);
-    assert(verMatch, "HTML must rewrite app.js to /a/<version>/js/app.js");
+    const verMatch = /\/a\/([0-9a-f]{12})\/js\/app-bundle\.js/.exec(html);
+    assert(
+      verMatch,
+      "HTML must rewrite entrypoint to /a/<version>/js/app-bundle.js",
+    );
     const version = verMatch[1];
     assert(html.includes(`<script src="/a/${version}/js/boot.js"></script>`));
     assert(
       html.includes(`<link rel="stylesheet" href="/a/${version}/app.css">`),
     );
-    assert(
-      html.includes(
-        `<link rel="preload" href="/a/${version}/geist.woff2" as="font" type="font/woff2" crossorigin>`,
-      ),
-    );
-    assert(
-      html.includes(
-        `<link rel="modulepreload" href="/a/${version}/js/connection.js">`,
-      ),
+    assert(!html.includes('rel="modulepreload"'));
+    assert(!html.includes("geist.woff2"));
+    assertEquals(
+      html.match(/\b(?:href|src)="\/(?:app\.css|js\/[a-z][a-z0-9-]*\.js)"/g),
+      null,
+      "every CSS/JS reference in index.html must be versioned",
     );
 
     const html304 = await web.handle(
@@ -3770,7 +3770,7 @@ Deno.test("versioned static assets serve immutable responses and HTML rewrites p
     for (
       const p of [
         `/a/${version}/app.css`,
-        `/a/${version}/js/app.js`,
+        `/a/${version}/js/app-bundle.js`,
         `/a/${version}/geist.woff2`,
       ]
     ) {
@@ -3800,7 +3800,7 @@ Deno.test("versioned static assets serve immutable responses and HTML rewrites p
     assertEquals(wrongVersion.status, 404);
     await wrongVersion.body?.cancel();
 
-    for (const legacy of ["/app.css", "/js/app.js"]) {
+    for (const legacy of ["/app.css", "/js/app.js", "/js/app-bundle.js"]) {
       const res = await web.handle(get(legacy));
       assertEquals(res.status, 200, legacy);
       assertEquals(res.headers.get("cache-control"), "no-cache", legacy);
@@ -3810,6 +3810,62 @@ Deno.test("versioned static assets serve immutable responses and HTML rewrites p
     web.close();
     await Deno.remove(stateDir, { recursive: true });
   }
+});
+
+Deno.test("createWeb unbundled option serves versioned individual ES modules with modulepreload", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-web-unbundled-" });
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir,
+    log: () => {},
+    unbundled: true,
+  });
+  try {
+    const html = await (await web.handle(get("/"))).text();
+    const verMatch = /\/a\/([0-9a-f]{12})\/js\/app\.js/.exec(html);
+    assert(verMatch, "unbundled HTML must reference /a/<version>/js/app.js");
+    const version = verMatch[1];
+    assert(
+      html.includes(
+        `<link rel="modulepreload" href="/a/${version}/js/connection.js">`,
+      ),
+    );
+    assert(!html.includes("app-bundle.js"));
+    assertEquals(
+      html.match(/\b(?:href|src)="\/(?:app\.css|js\/[a-z][a-z0-9-]*\.js)"/g),
+      null,
+      "every unbundled CSS/JS reference in index.html must be versioned",
+    );
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("committed web app-bundle.js matches deno bundle output", async () => {
+  const publicDir = new URL("./public/", import.meta.url);
+  const diskBytes = await Deno.readFile(
+    new URL("js/app-bundle.js", publicDir),
+  );
+  const bundleOut = await new Deno.Command(Deno.execPath(), {
+    args: [
+      "bundle",
+      "--no-config",
+      "--platform",
+      "browser",
+      "--minify",
+      new URL("js/app.js", publicDir).pathname,
+    ],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assert(bundleOut.success, new TextDecoder().decode(bundleOut.stderr));
+  assertEquals(
+    diskBytes,
+    bundleOut.stdout,
+    "web/public/js/app-bundle.js is stale; run: cd daemon && deno task web:bundle",
+  );
 });
 
 Deno.test("sw.js serves versioned assets cache-first and prunes superseded asset versions on fresh navigation", async () => {

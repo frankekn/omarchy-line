@@ -368,4 +368,4 @@ await runSuite(`window-${variant}-${cpu}`, async (h) => {
     }),
   );
   h.step("window-measurement");
-});
+}, { unbundled: true });
