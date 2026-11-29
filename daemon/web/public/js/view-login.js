@@ -303,6 +303,7 @@ export function createLoginView(ctx) {
     // browser session is authenticated, keeping #app hidden on unverified loads.
     ctx.hydrateFromCache();
     ctx.start();
+    void ctx.hydrateFromBootstrap?.();
   }
   async function beginSession() {
     if (sessionController || model.signedIn) return;

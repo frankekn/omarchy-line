@@ -58,6 +58,7 @@ async function fixture(opts: {
       "rm",
       "mv",
       "sed",
+      "tail",
       "chmod",
     ]
   ) {
@@ -112,7 +113,7 @@ if [ "$1" = bundle ]; then
     if [ "$1" = --output ]; then shift; output=$1; fi
     shift
   done
-  printf '// fake-bundle\\n' > "$output"
+  printf '// fake-bundle\\n//# sourceMappingURL=%s.map\\n' "\${output##*/}" > "$output"
   printf '{"version":3}\\n' > "$output.map"
   exit 0
 fi

@@ -6,6 +6,7 @@ export function createModel() {
     connected: false,
     syncing: false,
     hydrated: false,
+    bootstrapState: false,
     everConnected: false,
     retryDelay: 1000,
     retryTimer: null,

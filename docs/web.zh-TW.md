@@ -158,7 +158,9 @@ Esc 關閉並讓焦點回到原處。開啟的方式和點擊聊天室相同，�
 連線中斷後，網頁會在 1 秒後重試，之後每次等待時間加倍，最多 15 秒。網路恢復或分頁
 變成可見時，會立刻重連，每次中斷只會提前一次。瀏覽器支援時，網頁的 HTML、CSS 和
 JavaScript 會用 Brotli 或 gzip 壓縮傳送。`/api/file` 的媒體本身已經壓縮，會照原樣
-傳送。
+傳送。已登入瀏覽器在初次載入頁面時，也會透過 HTTP `Link` 預載 `GET /api/bootstrap`，
+並在 WebSocket 握手期間以唯讀 `GET /api/history` 提前載入訊息，512 bytes 以上的
+JSON 回應同樣套用 Brotli 或 gzip 壓縮。
 
 ### 設定
 

@@ -8,13 +8,16 @@ import {
   reconcilePending as reconcileRows,
   resetBoot,
 } from "./protocol.js";
+import { profileApiBase } from "./dom.js";
 
-export function createStateController(ctx) {
+export function createStateController(ctx, { fetchBootstrap } = {}) {
   const model = ctx.model;
   let hydrateEpoch = 0;
   let resyncAfterHydration = false;
   let hydratedLinkChat = "";
   let draftsLoadedFor = "";
+  let liveStateReceived = false;
+  let bootstrapController = null;
   function isSameStream(incoming) {
     return Boolean(model.streamId && incoming && model.streamId === incoming);
   }
@@ -73,7 +76,46 @@ export function createStateController(ctx) {
       ctx.openChat(chat);
     }
   }
-  function applyState(state) {
+  async function hydrateFromBootstrap() {
+    const canFetch = Boolean(fetchBootstrap) ||
+      (typeof globalThis.fetch === "function" &&
+        (globalThis.location?.protocol === "http:" ||
+          globalThis.location?.protocol === "https:"));
+    if (!canFetch || liveStateReceived) return;
+    const controller = !fetchBootstrap && typeof AbortController === "function"
+      ? new AbortController()
+      : null;
+    bootstrapController = controller;
+    try {
+      const response = await (fetchBootstrap
+        ? fetchBootstrap()
+        : fetch(`${profileApiBase()}/api/bootstrap`, {
+          cache: "no-store",
+          ...(controller ? { signal: controller.signal } : {}),
+        }));
+      if (!response?.ok || liveStateReceived || !model.signedIn) {
+        void response?.body?.cancel?.().catch(() => {});
+        return;
+      }
+      const payload = await response.json();
+      if (
+        liveStateReceived || !model.signedIn || !payload?.state ||
+        typeof payload.state !== "object"
+      ) {
+        return;
+      }
+      model.bootstrapState = true;
+      applyState(payload.state, { bootstrap: true });
+    } catch {
+      /* Fall back to the WebSocket state frame. */
+    } finally {
+      if (bootstrapController === controller) bootstrapController = null;
+    }
+  }
+  function applyState(
+    state,
+    { bootstrap = false, fromBootstrap = false } = {},
+  ) {
     if (!state || typeof state !== "object") return;
     const account = String(state.me?.mid || "");
     const previousAccount = model.account;
@@ -84,14 +126,17 @@ export function createStateController(ctx) {
     const loggedOut = state.login?.status === "idle" ||
       (state.login?.status === "error" && state.login?.settled === true);
     const wasHydrated = model.hydrated;
-    const becameReady = wasHydrated && loggedIn;
+    const becameReady = !bootstrap && wasHydrated && loggedIn;
     if (
       wasHydrated && (accountSwitch || loggedOut) && hydratedLinkChat &&
       !model.linkChat
     ) {
       model.linkChat = hydratedLinkChat;
     }
-    if (loggedIn || loggedOut || accountSwitch) {
+    if (
+      (!bootstrap && (loggedIn || loggedOut || accountSwitch)) ||
+      (bootstrap && (loggedOut || accountSwitch))
+    ) {
       hydrateEpoch++;
       model.hydrated = false;
       hydratedLinkChat = "";
@@ -112,9 +157,14 @@ export function createStateController(ctx) {
       ? ((model.boot = boot), false)
       : changeBoot(boot);
     if (model.hydrated && changedBoot) resyncAfterHydration = true;
-    const keepHydrated = model.hydrated &&
+    const keepHydrated = (model.hydrated || fromBootstrap) &&
       state.login?.status === "starting" &&
+      Boolean(previousAccount) &&
       (!account || account === previousAccount);
+    if (keepHydrated) {
+      model.hydrated = true;
+      if (changedBoot) resyncAfterHydration = true;
+    }
     if (!keepHydrated) {
       Object.assign(model, applyChatState(model, state));
     }
@@ -153,7 +203,9 @@ export function createStateController(ctx) {
       ctx.closeChat();
       model.stickerPacks = null;
     }
-    if (loggedIn || loggedOut || accountSwitch) ctx.flushSendQueue();
+    if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
+      ctx.flushSendQueue();
+    }
     if (loggedIn && Array.isArray(state.chats)) {
       ctx.saveCachedSnapshot(account, {
         me: state.me,
@@ -182,7 +234,9 @@ export function createStateController(ctx) {
       ctx.refreshDaemonDrafts?.();
     }
     const clearCached = changedBoot || (becameReady && resyncAfterHydration);
-    if (loggedIn || loggedOut || accountSwitch) resyncAfterHydration = false;
+    if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
+      resyncAfterHydration = false;
+    }
     if (
       !model.hydrated &&
       (clearCached || (becameReady && model.active && model.connected))
@@ -380,8 +434,14 @@ export function createStateController(ctx) {
     }
   }
   function onFrame(frame) {
-    if (frame.web === "state") applyState(frame.state);
-    else if (frame.web === "events") consumeEvents(frame.events);
+    if (frame.web === "state") {
+      liveStateReceived = true;
+      const fromBootstrap = model.bootstrapState;
+      model.bootstrapState = false;
+      bootstrapController?.abort();
+      bootstrapController = null;
+      applyState(frame.state, { fromBootstrap });
+    } else if (frame.web === "events") consumeEvents(frame.events);
     else if (frame.event) consumeEvent(frame.event, frame.boot, frame.streamId);
     else if (frame.chat) {
       applyChatPatch(frame.chat, frame.chatsRevision, frame.boot);
@@ -407,6 +467,7 @@ export function createStateController(ctx) {
   }
   return {
     hydrateFromCache,
+    hydrateFromBootstrap,
     onFrame,
     applyEvent,
     reconcilePending,

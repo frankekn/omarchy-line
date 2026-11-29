@@ -1,7 +1,12 @@
 import { assert, assertEquals } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
 import { pathToFileURL } from "node:url";
-import { type Asset, versionAssets } from "./assets.ts";
+import {
+  type Asset,
+  loadAssets,
+  prewarmAssets,
+  versionAssets,
+} from "./assets.ts";
 import { originAllowed, WebAuth } from "./auth.ts";
 import {
   downloadName,
@@ -615,18 +620,20 @@ Deno.test("page responses preload the private session on 200 and 304", async () 
     const page = await web.handle(get("/"));
     const tag = page.headers.get("etag");
     assert(tag);
-    const link = "</api/session>; rel=preload; as=fetch; crossorigin";
-    assertEquals(page.headers.get("link"), link);
+    const signedOutLink = "</api/session>; rel=preload; as=fetch; crossorigin";
+    const signedInLink =
+      "</api/session>; rel=preload; as=fetch; crossorigin, </api/bootstrap>; rel=preload; as=fetch; crossorigin";
+    assertEquals(page.headers.get("link"), signedOutLink);
     const html = await page.text();
     const signedIn = await web.handle(get("/", { headers: { cookie } }));
     assertEquals(signedIn.headers.get("etag"), tag);
-    assertEquals(signedIn.headers.get("link"), link);
+    assertEquals(signedIn.headers.get("link"), signedInLink);
     assertEquals(await signedIn.text(), html);
     const cached = await web.handle(get("/", {
       headers: { cookie, "if-none-match": tag },
     }));
     assertEquals(cached.status, 304);
-    assertEquals(cached.headers.get("link"), link);
+    assertEquals(cached.headers.get("link"), signedInLink);
     assertEquals(cached.headers.get("cache-control"), "no-cache");
     const stylesheet = await web.handle(get("/app.css"));
     assertEquals(stylesheet.headers.get("link"), null);
@@ -4119,4 +4126,155 @@ Deno.test("sw.js serves versioned assets cache-first and prunes superseded asset
   const keepNav = await dispatchFetch("https://box.tail.ts.net/", "navigate");
   await keepNav.body?.cancel();
   assert(store.get("enil-assets-v1")?.has("/a/bbbbbbbbbbbb/js/app.js"));
+});
+
+Deno.test("bootstrap preload hint and /api/bootstrap + read-only /api/history enforce auth and origin", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-web-boot-" });
+  const paddedChats = Array.from({ length: 20 }, (_, i) => ({
+    mid: `c-boot-${i}`,
+    name: `Bootstrap Chat ${i}`,
+    unread: 0,
+    lastMessage: `Message preview ${i} padding text`,
+  }));
+  const dispatches: Array<Record<string, unknown>> = [];
+  await Deno.mkdir(`${stateDir}/media`, { recursive: true });
+  await Deno.writeTextFile(
+    `${stateDir}/state.json`,
+    JSON.stringify({
+      bootId: "boot-1",
+      login: { status: "ok" },
+      me: { mid: "u-me", displayName: "Me" },
+      chats: paddedChats,
+    }),
+  );
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir,
+    log: () => {},
+    localBus: {
+      dispatch(req) {
+        dispatches.push(req);
+        return Promise.resolve({
+          id: req.id,
+          ok: true,
+          data: [{ id: "m-1", chat: req.chat, text: "hello from bootstrap" }],
+        });
+      },
+      subscribe: () => () => {},
+      eventsFrame: () => null,
+    },
+  });
+  try {
+    // Signed-out or bad cookie only gets /api/session preload hint.
+    const outDoc = await web.handle(get("/"));
+    assertEquals(
+      outDoc.headers.get("link"),
+      "</api/session>; rel=preload; as=fetch; crossorigin",
+    );
+    await outDoc.body?.cancel();
+
+    const outBoot = await web.handle(get("/api/bootstrap"));
+    assertEquals(outBoot.status, 401);
+    await outBoot.body?.cancel();
+
+    const outHist = await web.handle(get("/api/history?chat=c-boot-1"));
+    assertEquals(outHist.status, 401);
+    await outHist.body?.cancel();
+
+    const loginRes = await web.handle(get(`/?key=${KEY}`));
+    const cookie = loginRes.headers.get("set-cookie")!.split(";")[0];
+    await loginRes.body?.cancel();
+
+    // Signed-in GET / gets both /api/session and /api/bootstrap hints, unless ?profile= is set.
+    const inDoc = await web.handle(get("/", { headers: { cookie } }));
+    assertEquals(
+      inDoc.headers.get("link"),
+      "</api/session>; rel=preload; as=fetch; crossorigin, </api/bootstrap>; rel=preload; as=fetch; crossorigin",
+    );
+    await inDoc.body?.cancel();
+
+    const profDoc = await web.handle(
+      get("/?profile=work", { headers: { cookie } }),
+    );
+    assertEquals(
+      profDoc.headers.get("link"),
+      "</api/session>; rel=preload; as=fetch; crossorigin",
+    );
+    await profDoc.body?.cancel();
+
+    // Cross-origin request is refused.
+    const badOrigin = await web.handle(
+      get("/api/bootstrap", {
+        headers: { cookie, origin: "https://evil.example" },
+      }),
+    );
+    assertEquals(badOrigin.status, 403);
+    await badOrigin.body?.cancel();
+
+    // Valid signed-in GET /api/bootstrap returns gzipped state snapshot when >= 512 bytes.
+    const bootRes = await web.handle(
+      get("/api/bootstrap", {
+        headers: { cookie, "accept-encoding": "gzip" },
+      }),
+    );
+    assertEquals(bootRes.status, 200);
+    assertEquals(bootRes.headers.get("cache-control"), "no-store");
+    assertEquals(bootRes.headers.get("content-encoding"), "gzip");
+    assert(bootRes.body);
+    const bootText = await new Response(
+      bootRes.body.pipeThrough(new DecompressionStream("gzip")),
+    ).text();
+    const bootJson = JSON.parse(bootText) as {
+      state?: { bootId?: string; chats?: unknown[] };
+    };
+    assertEquals(bootJson.state?.bootId, "boot-1");
+    assertEquals(bootJson.state?.chats?.length, 20);
+
+    // /api/history validates chat id and cross-origin, and enforces markRead: false.
+    const badOriginHist = await web.handle(
+      get("/api/history?chat=c-boot-1", {
+        headers: { cookie, origin: "https://evil.example" },
+      }),
+    );
+    assertEquals(badOriginHist.status, 403);
+    await badOriginHist.body?.cancel();
+
+    const badChatHist = await web.handle(
+      get("/api/history?chat=../bad", { headers: { cookie } }),
+    );
+    assertEquals(badChatHist.status, 400);
+    await badChatHist.body?.cancel();
+
+    const histRes = await web.handle(
+      get("/api/history?chat=c-boot-1&count=25", { headers: { cookie } }),
+    );
+    assertEquals(histRes.status, 200);
+    assertEquals(histRes.headers.get("cache-control"), "no-store");
+    const histJson = await histRes.json() as {
+      ok?: boolean;
+      data?: Array<{ id: string }>;
+    };
+    assertEquals(histJson.ok, true);
+    assertEquals(histJson.data?.[0]?.id, "m-1");
+    assertEquals(dispatches, [{
+      id: 1,
+      cmd: "history",
+      chat: "c-boot-1",
+      count: 25,
+      markRead: false,
+    }]);
+
+    // prewarmAssets populates both gzip and br variants without leaking handles.
+    const assets = await loadAssets(new URL("./public/", import.meta.url));
+    await prewarmAssets(assets);
+    const css = assets.get("/app.css")!;
+    assert(css.coded.has("gzip"));
+    assert(css.coded.has("br"));
+    const gzipCss = await css.coded.get("gzip")!;
+    assert(gzipCss.body.byteLength < css.body.byteLength);
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
 });
