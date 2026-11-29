@@ -20,8 +20,10 @@ bundle="$dir/web/public/js/app-bundle.js"
 map="$bundle.map"
 [ -f "$entry" ] || exit 0
 
+find "$dir/web/public/js" -maxdepth 1 -name '.enil-bundle.*' -mmin +10 -exec rm -rf -- {} + 2>/dev/null || true
+
 if [ "$if_stale" -eq 1 ] && [ -f "$bundle" ] && [ -f "$map" ]; then
-  stale=$(find "$dir/web/public/js" -type f -name '*.js' ! -name 'app-bundle.js' -newer "$bundle" 2>/dev/null || true)
+  stale=$(find "$dir/web/public/js" -type f -name '*.js' ! -name 'app-bundle.js' ! -name '.enil-bundle.*' -newer "$bundle" 2>/dev/null || true)
   script_stale=$(find "$dir/enil-bundle.sh" -newer "$bundle" 2>/dev/null || true)
   if [ -z "$stale" ] && [ -z "$script_stale" ]; then
     exit 0
@@ -39,12 +41,15 @@ if [ -z "$deno" ]; then
   fi
 fi
 
-work=$(mktemp -d "$dir/web/public/js/.enil-bundle.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+tmp=$(mktemp "$dir/web/public/js/.enil-bundle.XXXXXXXX")
+trap 'rm -f -- "$tmp" "$tmp.js" "$tmp.js.map" "$tmp.out"' EXIT
 trap 'exit 1' HUP INT TERM
 
 "$deno" bundle --no-config --platform browser --minify --sourcemap=linked \
-  --output "$work/app-bundle.js" "$entry"
-[ -f "$work/app-bundle.js" ] && [ -f "$work/app-bundle.js.map" ] || exit 1
-mv -f -- "$work/app-bundle.js.map" "$map"
-mv -f -- "$work/app-bundle.js" "$bundle"
+  --output "$tmp.js" "$entry"
+[ -f "$tmp.js" ] && [ -f "$tmp.js.map" ] || exit 1
+base=${tmp##*/}
+sed "\$s|^//# sourceMappingURL=${base}\\.js\\.map\$|//# sourceMappingURL=app-bundle.js.map|" \
+  "$tmp.js" > "$tmp.out"
+mv -f -- "$tmp.js.map" "$map"
+mv -f -- "$tmp.out" "$bundle"

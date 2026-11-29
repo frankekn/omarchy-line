@@ -433,9 +433,9 @@ deno task build        # bundles web UI, then writes ./enil and ./enil.rev
 ```
 
 `enil-bundle.sh` builds the minified frontend ESM bundle and linked sourcemap
-in a same-directory staging directory and atomically moves `.map` then `.js`
-into place before `enil-build.sh` hashes and compiles. `deno bundle` is
-experimental: `enil-build.sh` fails closed and revokes `enil.rev` if bundling
+into same-directory sibling staging files and renames each file atomically
+(`.map` before `.js`) before `enil-build.sh` hashes and compiles. `deno bundle`
+is experimental: `enil-build.sh` fails closed and revokes `enil.rev` if bundling
 fails, whereas `enil-run.sh` refreshes the bundle with `--if-stale` when
 starting from source and falls back to unbundled modules on error. Because
 `--if-stale` checks `mtime` timestamps, run `deno task web:bundle` (or remove

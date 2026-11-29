@@ -3863,42 +3863,47 @@ Deno.test("createWeb unbundled option serves versioned individual ES modules wit
 });
 
 Deno.test("web:bundle produces valid browser bundle and linked sourcemap", async () => {
-  const publicDir = new URL("./public/", import.meta.url);
-  const outDir = await Deno.makeTempDir({ prefix: "enil-web-bundle-" });
-  try {
-    const outJs = `${outDir}/app-bundle.js`;
-    const bundleOut = await new Deno.Command(Deno.execPath(), {
-      args: [
-        "bundle",
-        "--no-config",
-        "--platform",
-        "browser",
-        "--minify",
-        "--sourcemap=linked",
-        "--output",
-        outJs,
-        new URL("js/app.js", publicDir).pathname,
-      ],
-      stdout: "piped",
-      stderr: "piped",
-    }).output();
-    assert(bundleOut.success, new TextDecoder().decode(bundleOut.stderr));
-    const js = await Deno.readTextFile(outJs);
-    assert(js.length > 0);
-    assert(js.trimEnd().endsWith("//# sourceMappingURL=app-bundle.js.map"));
-    const map = JSON.parse(await Deno.readTextFile(`${outJs}.map`)) as {
-      version?: number;
-      sources?: string[];
-      sourcesContent?: unknown[];
-    };
-    assertEquals(map.version, 3);
-    assert(Array.isArray(map.sources) && map.sources.length >= 2);
-    assert(map.sources.some((s) => s.endsWith("app.js")));
-    assert(map.sources.some((s) => s.endsWith("connection.js")));
-    assertEquals(map.sourcesContent?.length, map.sources.length);
-  } finally {
-    await Deno.remove(outDir, { recursive: true });
+  const daemonDir = new URL("../", import.meta.url).pathname;
+  const jsDir = new URL("./public/js/", import.meta.url);
+  const bundleOut = await new Deno.Command("sh", {
+    args: ["./enil-bundle.sh", "--deno", Deno.execPath()],
+    cwd: daemonDir,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assert(bundleOut.success, new TextDecoder().decode(bundleOut.stderr));
+  const js = await Deno.readTextFile(new URL("app-bundle.js", jsDir));
+  assert(js.length > 0);
+  assertEquals(
+    js.trimEnd().split("\n").at(-1),
+    "//# sourceMappingURL=app-bundle.js.map",
+  );
+  const map = JSON.parse(
+    await Deno.readTextFile(new URL("app-bundle.js.map", jsDir)),
+  ) as {
+    version?: number;
+    sources?: string[];
+    sourcesContent?: unknown[];
+  };
+  assertEquals(map.version, 3);
+  assert(Array.isArray(map.sources) && map.sources.length >= 2);
+  assert(map.sources.includes("app.js"), `sources: ${map.sources}`);
+  assert(
+    map.sources.includes("connection.js"),
+    `sources: ${map.sources}`,
+  );
+  for (const src of map.sources) {
+    assert(
+      !src.startsWith("../") && !src.startsWith("/"),
+      `sourcemap source escaped web/public/js/: ${src}`,
+    );
+    await Deno.stat(new URL(src, jsDir));
   }
+  assertEquals(map.sourcesContent?.length, map.sources.length);
+  const leftover = [...Deno.readDirSync(jsDir)].filter((entry) =>
+    entry.name.startsWith(".enil-bundle.")
+  );
+  assertEquals(leftover, []);
 });
 
 Deno.test("versionAssets strips modulepreload regardless of attribute order and falls back when bundle is absent", async () => {

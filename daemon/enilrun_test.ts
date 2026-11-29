@@ -57,6 +57,7 @@ async function fixture(opts: {
       "mktemp",
       "rm",
       "mv",
+      "sed",
       "chmod",
     ]
   ) {
@@ -396,6 +397,10 @@ Deno.test("generated artifacts and caches do not invalidate the binary", async (
     await Deno.mkdir(dir, { recursive: true });
     await Deno.writeTextFile(`${dir}/output.ts`, "generated");
   }
+  await Deno.writeTextFile(
+    `${f.plugin}/daemon/web/public/js/.enil-bundle.fixture.js`,
+    "// staging\n",
+  );
   const r = await f.run();
   assertEquals(r.code, 0, r.err);
   assertEquals(r.out.trim(), "fake-compiled");
