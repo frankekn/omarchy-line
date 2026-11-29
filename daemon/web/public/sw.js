@@ -3,10 +3,13 @@
 // full-resolution downloads, QR codes, other API calls, or auth responses.
 // Also handles encrypted Web Push notifications and deep-link navigation.
 const CACHE_NAME = "enil-shell-v1";
+const IMMUTABLE_CACHE_NAME = "enil-assets-v1";
 const MEDIA_CACHE_NAME = "enil-media-v1";
 const MEDIA_CACHE_MAX = 200;
 const SHELL_ASSET_RE =
   /^\/(?:app\.css|geist\.woff2|manifest\.webmanifest|icon-(?:192|512|maskable)\.png|js\/[a-z][a-z0-9-]*\.js)$/;
+const IMMUTABLE_ASSET_RE =
+  /^\/a\/([0-9a-f]{12})\/(?:app\.css|geist\.woff2|js\/[a-z][a-z0-9-]*\.js)$/;
 const MEDIA_FILE_PATH_RE = /^(?:\/p\/[a-z0-9][a-z0-9_-]{0,31})?\/api\/file$/;
 const QR_BASENAME_RE = /^qr-.*\.png$/i;
 const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -39,6 +42,7 @@ self.addEventListener("activate", (event) => {
         Promise.all(
           keys.filter((k) =>
             (k.startsWith("enil-shell-") && k !== CACHE_NAME) ||
+            (k.startsWith("enil-assets-") && k !== IMMUTABLE_CACHE_NAME) ||
             (k.startsWith("enil-media-") && k !== MEDIA_CACHE_NAME)
           ).map((k) => caches.delete(k)),
         )
@@ -202,6 +206,57 @@ async function cacheFirstMedia(event, request) {
   return response;
 }
 
+async function pruneImmutableAssets(keepVersion) {
+  try {
+    const cache = await caches.open(IMMUTABLE_CACHE_NAME);
+    if (
+      !cache ||
+      typeof cache.keys !== "function" ||
+      typeof cache.delete !== "function"
+    ) return;
+    const prefix = `/a/${keepVersion}/`;
+    const keys = await cache.keys();
+    await Promise.all(
+      keys
+        .filter((req) => {
+          try {
+            const p = new URL(req.url).pathname;
+            return p.startsWith("/a/") && !p.startsWith(prefix);
+          } catch {
+            return false;
+          }
+        })
+        .map((req) => cache.delete(req)),
+    );
+  } catch { /* ignore cache prune errors */ }
+}
+
+async function cacheFirstImmutable(event, request, pathname) {
+  const cacheKey = new Request(pathname);
+  let cache = null;
+  let cached = null;
+  try {
+    cache = await caches.open(IMMUTABLE_CACHE_NAME);
+    cached = await cache.match(cacheKey);
+  } catch {
+    cache = null;
+    cached = null;
+  }
+  if (cached) return cached;
+  const response = await fetch(request);
+  const sameOriginType = !response.type || response.type === "basic" ||
+    response.type === "default";
+  if (response.ok && !response.redirected && sameOriginType) {
+    const cloned = response.clone();
+    event.waitUntil(
+      (cache ? Promise.resolve(cache) : caches.open(IMMUTABLE_CACHE_NAME))
+        .then((target) => target.put(cacheKey, cloned))
+        .catch(() => {}),
+    );
+  }
+  return response;
+}
+
 async function networkFirst(event, request, cacheKey, isNavigate = false) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(cacheKey);
@@ -217,6 +272,19 @@ async function networkFirst(event, request, cacheKey, isNavigate = false) {
       if (isNavigate) shellFallbackUntil = 0;
       if (response.type === "basic") {
         event.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+      }
+      const sameOriginType = !response.type || response.type === "basic" ||
+        response.type === "default";
+      if (isNavigate && sameOriginType) {
+        const cloned = response.clone();
+        event.waitUntil(
+          cloned.text()
+            .then((html) => {
+              const m = /\/a\/([0-9a-f]{12})\//.exec(html);
+              if (m) return pruneImmutableAssets(m[1]);
+            })
+            .catch(() => {}),
+        );
       }
     }
     return response;
@@ -250,6 +318,10 @@ self.addEventListener("fetch", (event) => {
     // Sign-in links carry a secret key and redirect; never intercept them.
     if (url.searchParams.has("key")) return;
     event.respondWith(networkFirst(event, request, new Request("/"), true));
+    return;
+  }
+  if (IMMUTABLE_ASSET_RE.test(url.pathname)) {
+    event.respondWith(cacheFirstImmutable(event, request, url.pathname));
     return;
   }
   if (SHELL_ASSET_RE.test(url.pathname)) {

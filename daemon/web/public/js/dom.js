@@ -67,6 +67,7 @@ export function setAvatar(node, path, name) {
     current.image = image;
     image.alt = "";
     image.loading = "lazy";
+    image.decoding = "async";
     image.src = fileUrl(source);
     image.addEventListener("error", () => {
       if (avatars.get(node) !== current) return;
@@ -101,12 +102,12 @@ function validDate(ms) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 // The clock for today, otherwise the day.
-export function formatTime(ms, english) {
+export function formatTime(ms, english, today = new Date().toDateString()) {
   const date = validDate(ms);
   if (!date) return "";
   return formatter(
     english,
-    date.toDateString() === new Date().toDateString() ? "clock" : "day",
+    date.toDateString() === today ? "clock" : "day",
   ).format(date);
 }
 // Only the clock; message rows sit under a day divider.
@@ -118,6 +119,7 @@ export function safeImage(url, className, alt) {
   const image = el("img", className);
   image.alt = alt;
   image.loading = "lazy";
+  image.decoding = "async";
   image.src = url;
   return image;
 }

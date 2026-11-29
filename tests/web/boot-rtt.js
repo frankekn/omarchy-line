@@ -8,17 +8,21 @@ await runSuite("boot-rtt", async (h) => {
     try {
       // Keep the page's real network origin without warming application assets.
       for (
-        const [path, type] of [
-          ["/js/**", "text/javascript"],
-          ["/app.css", "text/css"],
+        const [glob, type] of [
+          ["**/js/**", "text/javascript"],
+          ["**/app.css", "text/css"],
         ]
       ) {
-        await page.route(`${h.base}${path}`, (route) =>
-          route.fulfill({
+        await page.route(glob, (route) => {
+          if (!route.request().url().startsWith(`${h.base}/`)) {
+            return route.continue();
+          }
+          return route.fulfill({
             contentType: type,
             body: "",
             headers: { "Cache-Control": "no-store" },
-          }));
+          });
+        });
       }
       await page.goto(h.base);
       return await run(page);
@@ -132,7 +136,10 @@ await runSuite("boot-rtt", async (h) => {
     racingPage.on("request", (request) => {
       if (request.url() === `${h.base}/api/session`) racingSessions++;
     });
-    const appRequest = racingPage.waitForRequest(`${h.base}/js/app.js`);
+    const appRequest = racingPage.waitForRequest((req) =>
+      req.url().startsWith(`${h.base}/`) &&
+      new URL(req.url()).pathname.endsWith("/js/app.js")
+    );
     const preloaded = racingPage.waitForResponse(`${h.base}/api/session`);
     try {
       await racingPage.goto(h.base, { waitUntil: "commit" });

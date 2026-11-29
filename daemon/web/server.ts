@@ -42,6 +42,8 @@ import {
   loadAssets,
   pickCoding,
   serveAsset,
+  versionAssets,
+  VERSIONED_ASSET_RE,
 } from "./assets.ts";
 import {
   cookieValue,
@@ -262,6 +264,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const ownHost = canonicalHost(opts.addr);
   const assets = await loadAssets(publicDir);
   const assetsVersion = await hashAssets(assets);
+  await versionAssets(assets, assetsVersion);
   const auth = await WebAuth.create(opts.key);
   const tailscale = new TailscaleAuth(
     opts.tailscaleLogin ?? "",
@@ -387,7 +390,14 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         ? signedInRedirect(auth, secure)
         : status(401, "wrong key");
     }
-    if (get && ASSET_RE.test(path)) return serveAsset(assets, path, req);
+    if (get) {
+      const versioned = VERSIONED_ASSET_RE.exec(path);
+      if (versioned) {
+        if (versioned[1] !== assetsVersion) return status(404);
+        return serveAsset(assets, versioned[2], req, 200, true);
+      }
+      if (ASSET_RE.test(path)) return serveAsset(assets, path, req);
+    }
     if (get && path === "/api/session") {
       const result = await access(req, remoteAddress);
       if (closed || result === "unknown") return status(503);

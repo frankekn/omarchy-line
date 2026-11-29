@@ -3732,3 +3732,226 @@ Deno.test("originAllowed accepts HTTP/2 :authority requests without a Host heade
     await Deno.remove(stateDir, { recursive: true });
   }
 });
+
+Deno.test("versioned static assets serve immutable responses and HTML rewrites preloads", async () => {
+  const { stateDir, web } = await fixture();
+  try {
+    const htmlRes = await web.handle(get("/"));
+    assertEquals(htmlRes.status, 200);
+    assertEquals(htmlRes.headers.get("cache-control"), "no-cache");
+    const htmlTag = htmlRes.headers.get("etag");
+    assert(htmlTag);
+    const html = await htmlRes.text();
+
+    const verMatch = /\/a\/([0-9a-f]{12})\/js\/app\.js/.exec(html);
+    assert(verMatch, "HTML must rewrite app.js to /a/<version>/js/app.js");
+    const version = verMatch[1];
+    assert(html.includes(`<script src="/a/${version}/js/boot.js"></script>`));
+    assert(
+      html.includes(`<link rel="stylesheet" href="/a/${version}/app.css">`),
+    );
+    assert(
+      html.includes(
+        `<link rel="preload" href="/a/${version}/geist.woff2" as="font" type="font/woff2" crossorigin>`,
+      ),
+    );
+    assert(
+      html.includes(
+        `<link rel="modulepreload" href="/a/${version}/js/connection.js">`,
+      ),
+    );
+
+    const html304 = await web.handle(
+      get("/", { headers: { "if-none-match": htmlTag } }),
+    );
+    assertEquals(html304.status, 304);
+    assertEquals(html304.headers.get("cache-control"), "no-cache");
+
+    for (
+      const p of [
+        `/a/${version}/app.css`,
+        `/a/${version}/js/app.js`,
+        `/a/${version}/geist.woff2`,
+      ]
+    ) {
+      const res = await web.handle(get(p));
+      assertEquals(res.status, 200, p);
+      assertEquals(
+        res.headers.get("cache-control"),
+        "public, max-age=31536000, immutable",
+        p,
+      );
+      const tag = res.headers.get("etag");
+      assert(tag, p);
+      await res.body?.cancel();
+
+      const res304 = await web.handle(
+        get(p, { headers: { "if-none-match": tag } }),
+      );
+      assertEquals(res304.status, 304, p);
+      assertEquals(
+        res304.headers.get("cache-control"),
+        "public, max-age=31536000, immutable",
+        p,
+      );
+    }
+
+    const wrongVersion = await web.handle(get("/a/000000000000/app.css"));
+    assertEquals(wrongVersion.status, 404);
+    await wrongVersion.body?.cancel();
+
+    for (const legacy of ["/app.css", "/js/app.js"]) {
+      const res = await web.handle(get(legacy));
+      assertEquals(res.status, 200, legacy);
+      assertEquals(res.headers.get("cache-control"), "no-cache", legacy);
+      await res.body?.cancel();
+    }
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("sw.js serves versioned assets cache-first and prunes superseded asset versions on fresh navigation", async () => {
+  const swSource = await Deno.readTextFile(
+    new URL("./public/sw.js", import.meta.url),
+  );
+  const store = new Map<string, Map<string, Response>>();
+  const cacheObj = (name: string) => {
+    if (!store.has(name)) store.set(name, new Map());
+    const entries = store.get(name)!;
+    return {
+      match(req: Request | string) {
+        const key = typeof req === "string" ? req : new URL(req.url).pathname;
+        return Promise.resolve(entries.get(key)?.clone());
+      },
+      put(req: Request | string, res: Response) {
+        const key = typeof req === "string" ? req : new URL(req.url).pathname;
+        entries.set(key, res);
+        return Promise.resolve();
+      },
+      keys() {
+        return Promise.resolve(
+          [...entries.keys()].map((k) =>
+            new Request(`https://box.tail.ts.net${k}`)
+          ),
+        );
+      },
+      delete(req: Request | string) {
+        const key = typeof req === "string" ? req : new URL(req.url).pathname;
+        return Promise.resolve(entries.delete(key));
+      },
+    };
+  };
+
+  const listeners = new Map<string, (ev: unknown) => void>();
+  const fakeSelf = {
+    location: { origin: "https://box.tail.ts.net" },
+    skipWaiting() {},
+    clients: { claim: () => Promise.resolve() },
+    registration: {},
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      listeners.set(type, fn);
+    },
+  };
+  let appFetches = 0;
+  let navFail = false;
+  let navVersion = "bbbbbbbbbbbb";
+  const fakeFetch = (req: Request) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/") {
+      if (navFail) return Promise.reject(new TypeError("offline"));
+      return Promise.resolve(
+        new Response(
+          `<script type="module" src="/a/${navVersion}/js/app.js"></script>`,
+          { headers: { "content-type": "text/html" } },
+        ),
+      );
+    }
+    if (u.pathname === "/a/aaaaaaaaaaaa/js/app.js") {
+      appFetches++;
+      return Promise.resolve(new Response("app-v1"));
+    }
+    if (u.pathname === "/a/bbbbbbbbbbbb/js/app.js") {
+      return Promise.resolve(new Response("app-v2"));
+    }
+    return Promise.resolve(new Response("ok"));
+  };
+  const fakeCaches = {
+    open: (name: string) => Promise.resolve(cacheObj(name)),
+    keys: () => Promise.resolve([...store.keys()]),
+    delete: (name: string) => Promise.resolve(store.delete(name)),
+  };
+
+  new Function("self", "caches", "fetch", "Request", swSource)(
+    fakeSelf,
+    fakeCaches,
+    fakeFetch,
+    class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) {
+        super(
+          typeof input === "string" && input.startsWith("/")
+            ? `https://box.tail.ts.net${input}`
+            : input,
+          init,
+        );
+      }
+    },
+  );
+  const onFetch = listeners.get("fetch")!;
+  const dispatchFetch = async (url: string, mode = "cors") => {
+    let out!: Promise<Response>;
+    const pending: Promise<unknown>[] = [];
+    onFetch({
+      request: { url, method: "GET", mode, headers: new Headers() },
+      respondWith(p: Promise<Response>) {
+        out = p;
+      },
+      waitUntil(p: Promise<unknown>) {
+        pending.push(p);
+      },
+    });
+    const res = await out;
+    await Promise.all(pending);
+    return res;
+  };
+
+  // First request hits network and populates cache; second serves cache-first with 0 fetches.
+  const hit1 = await dispatchFetch(
+    "https://box.tail.ts.net/a/aaaaaaaaaaaa/js/app.js",
+  );
+  assertEquals(await hit1.text(), "app-v1");
+  assertEquals(appFetches, 1);
+
+  const hit2 = await dispatchFetch(
+    "https://box.tail.ts.net/a/aaaaaaaaaaaa/js/app.js",
+  );
+  assertEquals(await hit2.text(), "app-v1");
+  assertEquals(appFetches, 1);
+
+  // Offline navigation keeps cached v1 intact.
+  await cacheObj("enil-shell-v1").put("/", new Response("cached-nav"));
+  navFail = true;
+  const offlineNav = await dispatchFetch(
+    "https://box.tail.ts.net/",
+    "navigate",
+  );
+  assertEquals(await offlineNav.text(), "cached-nav");
+  assert(store.get("enil-assets-v1")?.has("/a/aaaaaaaaaaaa/js/app.js"));
+
+  // Fresh navigation carrying v2 prunes superseded v1 entries.
+  navFail = false;
+  navVersion = "bbbbbbbbbbbb";
+  const onlineNav = await dispatchFetch("https://box.tail.ts.net/", "navigate");
+  await onlineNav.body?.cancel();
+  assert(!store.get("enil-assets-v1")?.has("/a/aaaaaaaaaaaa/js/app.js"));
+
+  // Populate v2 and navigate with v2 -> v2 stays cached.
+  const hitV2 = await dispatchFetch(
+    "https://box.tail.ts.net/a/bbbbbbbbbbbb/js/app.js",
+  );
+  assertEquals(await hitV2.text(), "app-v2");
+  const keepNav = await dispatchFetch("https://box.tail.ts.net/", "navigate");
+  await keepNav.body?.cancel();
+  assert(store.get("enil-assets-v1")?.has("/a/bbbbbbbbbbbb/js/app.js"));
+});
