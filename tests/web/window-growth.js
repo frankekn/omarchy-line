@@ -132,4 +132,4 @@ await runSuite("window-growth", async (h) => {
     if (checkpoints.has(received)) await snapshot(received, recent);
   }
   h.step("20,000 messages");
-}, { unbundled: true });
+}, { unbundled: true }); // White-box context.route() patches raw ES module source directly.

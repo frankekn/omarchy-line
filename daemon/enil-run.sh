@@ -46,7 +46,7 @@ else
 fi
 
 if [ -f "$dir/web/public/js/app.js" ] && [ -w "$dir/web/public/js" ]; then
-  sh "$dir/enil-bundle.sh" --if-stale --deno "$deno" >/dev/null 2>&1 \
+  sh "$dir/enil-bundle.sh" --if-stale --deno "$deno" >/dev/null \
     || echo "enil: web bundle failed; falling back to unbundled modules" >&2
 fi
 
