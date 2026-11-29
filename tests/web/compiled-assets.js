@@ -105,6 +105,7 @@ try {
     ["/app.css", "app.css"],
     ["/geist.woff2", "geist.woff2"],
     ["/js/app.js", "js/app.js"],
+    ["/js/app-bundle.js", "js/app-bundle.js"],
     ["/js/text.js", "js/text.js"],
     ["/js/boot.js", "js/boot.js"],
   ];
@@ -171,8 +172,8 @@ try {
   }"`;
   assert.equal(docRes.headers.get("etag"), docEtag, "/");
   const docHtml = new TextDecoder().decode(docBytes);
-  const verMatch = /\/a\/([0-9a-f]{12})\/js\/app\.js/.exec(docHtml);
-  assert.ok(verMatch, "index.html references /a/<version>/js/app.js");
+  const verMatch = /\/a\/([0-9a-f]{12})\/js\/app-bundle\.js/.exec(docHtml);
+  assert.ok(verMatch, "index.html references /a/<version>/js/app-bundle.js");
   const assetsVersion = verMatch[1];
   const docCached = await fetch(`${base}/`, {
     headers: { "accept-encoding": "identity", "if-none-match": docEtag },
@@ -199,7 +200,7 @@ try {
     console.log(`PASS compiled asset ${url}: content hash and 304`);
   }
 
-  for (const url of ["/app.css", "/geist.woff2", "/js/app.js"]) {
+  for (const url of ["/app.css", "/geist.woff2", "/js/app-bundle.js"]) {
     const { bytes, etag } = expected.get(url);
     const versionedUrl = `/a/${assetsVersion}${url}`;
     const response = await fetch(`${base}${versionedUrl}`, {

@@ -69,6 +69,12 @@ const suites = {
   categories,
   official,
 };
+const UNBUNDLED_SUITES = new Set([
+  "state-wire",
+  "state-wire-resync",
+  "preview-cache",
+  "message-window",
+]);
 const selected = Deno.args.length ? Deno.args : Object.keys(suites);
 for (const name of selected) {
   if (!Object.hasOwn(suites, name)) throw new Error(`Unknown suite: ${name}`);
@@ -76,7 +82,9 @@ for (const name of selected) {
 let failed = 0;
 for (const name of selected) {
   try {
-    await runSuite(name, suites[name]);
+    await runSuite(name, suites[name], {
+      unbundled: UNBUNDLED_SUITES.has(name),
+    });
   } catch {
     failed++;
   }

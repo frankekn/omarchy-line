@@ -132,7 +132,7 @@ export async function tapSocket(page, hooks = {}) {
 }
 
 /** Start a fresh state directory, daemon stub, web server and browser. */
-export async function runSuite(name, suite) {
+export async function runSuite(name, suite, opts = {}) {
   const port = choosePort();
   const stateRoot = Deno.env.get("ENIL_WEB_TEST_TMPDIR");
   const temp = await Deno.makeTempDir({
@@ -182,6 +182,7 @@ export async function runSuite(name, suite) {
       "-A",
       "--frozen",
       "web/server.ts",
+      ...(opts.unbundled ? ["--unbundled"] : []),
     ], {
       cwd: daemonDir,
       env: { ...env, ENIL_WEB_ADDR: `127.0.0.1:${port}`, ENIL_WEB_KEY: KEY },

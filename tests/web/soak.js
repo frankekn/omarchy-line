@@ -698,4 +698,4 @@ await runSuite("soak", async (h) => {
     connections,
   });
   await cdp.detach();
-});
+}, { unbundled: true });

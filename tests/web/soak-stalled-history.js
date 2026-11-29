@@ -136,4 +136,4 @@ await runSuite("soak-stalled-history", async (h) => {
     released.messages,
   );
   await cdp.detach();
-});
+}, { unbundled: true });
