@@ -345,19 +345,22 @@ export async function a11y(h) {
       .waitFor();
     await page.getByRole("region", { name: chats, exact: true }).waitFor();
     await page.getByRole("button", { name: /STUB 家庭群組/ }).waitFor();
-    await page.getByText(account, { exact: true }).waitFor();
+    assert.equal(
+      await page.locator("#account-name").textContent(),
+      account,
+    );
     const settingsButton = page.getByRole("button", {
       name: settings,
       exact: true,
     });
     const settingsBox = await settingsButton.boundingBox();
-    const accountBox = await page.locator("#account-name").boundingBox();
-    assert.ok(settingsBox && accountBox);
+    const headingBox = await page.locator(".section-heading h1").boundingBox();
+    assert.ok(settingsBox && headingBox);
     assert.ok(settingsBox.width >= 44 && settingsBox.height >= 44);
     assert.ok(settingsBox.x >= 0 && settingsBox.x + settingsBox.width <= 320);
     assert.ok(
-      accountBox.width > 0 &&
-        accountBox.x + accountBox.width <= settingsBox.x,
+      settingsBox.x + settingsBox.width <= headingBox.x + 1,
+      "top-left avatar settings clears heading",
     );
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth),

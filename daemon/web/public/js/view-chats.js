@@ -416,21 +416,59 @@ export function createChatsView(ctx) {
     event.preventDefault();
     event.stopPropagation();
   }, true);
+  const pullSync = $("pull-sync");
+  const conversation = $("conversation");
+  let savedListScrollTop = 0;
+  let pullStartY = 0, pullStartX = 0, pullDist = 0, pullArmed = false;
+  let swipeStartX = 0, swipeStartY = 0, swipeDx = 0, swipeArmed = false;
+  function resetPullSync() {
+    pullDist = 0;
+    pullArmed = false;
+    if (!pullSync) return;
+    pullSync.hidden = true;
+    pullSync.style.height = "";
+    pullSync.textContent = "";
+  }
+  function resetEdgeSwipe() {
+    swipeDx = 0;
+    swipeArmed = false;
+    if (!conversation) return;
+    conversation.style.transform = "";
+    conversation.style.transition = "";
+  }
   function showChat() {
+    if (
+      isNarrowScreen() && !$("workspace").classList.contains("chat-open")
+    ) {
+      savedListScrollTop = list.scrollTop;
+    }
+    resetPullSync();
+    resetEdgeSwipe();
     closeChatOptions();
+    ctx.closeAttachMenu();
     $("workspace").classList.add("chat-open");
     $("empty-chat").hidden = true;
     $("chat-view").hidden = false;
   }
   function hideChat() {
+    savedListScrollTop = 0;
+    resetPullSync();
+    resetEdgeSwipe();
     closeChatOptions();
+    ctx.closeAttachMenu();
     $("workspace").classList.remove("chat-open");
     $("chat-view").hidden = true;
     $("empty-chat").hidden = false;
   }
   function showChatList() {
+    resetPullSync();
+    resetEdgeSwipe();
     closeChatOptions();
+    ctx.closeAttachMenu();
     $("workspace").classList.remove("chat-open");
+    if (isNarrowScreen() && savedListScrollTop > 0) {
+      list.scrollTop = savedListScrollTop;
+    }
   }
   function setUnreadOnly(next) {
     unreadOnly = Boolean(next);
@@ -457,8 +495,12 @@ export function createChatsView(ctx) {
   function syncNarrowScreen() {
     if (isNarrowScreen()) {
       if ($("search").value) setMobileToolsOpen(true);
-    } else if (sidebarTop?.classList.contains("tools-open")) {
-      setMobileToolsOpen(false);
+    } else {
+      resetPullSync();
+      resetEdgeSwipe();
+      if (sidebarTop?.classList.contains("tools-open")) {
+        setMobileToolsOpen(false);
+      }
     }
   }
   narrowScreen?.addEventListener?.("change", syncNarrowScreen);
@@ -622,6 +664,99 @@ export function createChatsView(ctx) {
       event.preventDefault();
     }
   });
+  list.addEventListener("touchstart", (event) => {
+    if (
+      !isNarrowScreen() || model.chatOpen || model.syncing ||
+      list.scrollTop > 0 || event.touches.length !== 1
+    ) {
+      pullArmed = false;
+      return;
+    }
+    pullStartY = event.touches[0].clientY;
+    pullStartX = event.touches[0].clientX;
+    pullDist = 0;
+    pullArmed = true;
+  }, { passive: true });
+  list.addEventListener("touchmove", (event) => {
+    if (!pullArmed || !pullSync) return;
+    if (event.touches.length !== 1) {
+      resetPullSync();
+      return;
+    }
+    if (list.scrollTop > 0) {
+      resetPullSync();
+      return;
+    }
+    const dy = event.touches[0].clientY - pullStartY;
+    const dx = event.touches[0].clientX - pullStartX;
+    if (dy > 12 && dy > Math.abs(dx) * 1.5) {
+      pullDist = Math.min(dy * 0.45, 56);
+      pullSync.hidden = false;
+      pullSync.style.height = `${Math.round(pullDist)}px`;
+      pullSync.textContent = pullDist >= 44
+        ? t("releaseToSync")
+        : t("pullToSync");
+    } else if (pullDist > 0 && dy <= 12) {
+      pullDist = 0;
+      pullSync.hidden = true;
+      pullSync.style.height = "";
+      pullSync.textContent = "";
+    }
+  }, { passive: true });
+  for (const type of ["touchend", "touchcancel"]) {
+    list.addEventListener(type, () => {
+      const trigger = type === "touchend" && pullArmed && pullDist >= 44 &&
+        !model.syncing;
+      resetPullSync();
+      if (trigger) $("sync").click();
+    }, { passive: true });
+  }
+  conversation?.addEventListener("touchstart", (event) => {
+    if (
+      !isNarrowScreen() || !model.chatOpen || $("lightbox")?.open ||
+      document.querySelector("dialog[open]") || event.touches.length !== 1
+    ) {
+      swipeArmed = false;
+      return;
+    }
+    const touch = event.touches[0];
+    if (touch.clientX > 28) {
+      swipeArmed = false;
+      return;
+    }
+    swipeStartX = touch.clientX;
+    swipeStartY = touch.clientY;
+    swipeDx = 0;
+    swipeArmed = true;
+  }, { passive: true });
+  conversation?.addEventListener("touchmove", (event) => {
+    if (!swipeArmed) return;
+    if (event.touches.length !== 1) {
+      resetEdgeSwipe();
+      return;
+    }
+    const dx = event.touches[0].clientX - swipeStartX;
+    const dy = event.touches[0].clientY - swipeStartY;
+    if (dx > 12 && dx > Math.abs(dy) * 1.5) {
+      swipeDx = Math.min(dx, 240);
+      conversation.style.transition = "none";
+      conversation.style.transform = `translate3d(${
+        Math.round(swipeDx)
+      }px, 0, 0)`;
+    } else if (swipeDx > 0 && dx <= 12) {
+      swipeDx = 0;
+      conversation.style.transform = "";
+    } else if (Math.abs(dy) > Math.abs(dx) + 8 && swipeDx === 0) {
+      swipeArmed = false;
+    }
+  }, { passive: true });
+  for (const type of ["touchend", "touchcancel"]) {
+    conversation?.addEventListener(type, () => {
+      const goBack = type === "touchend" && swipeArmed && swipeDx >= 64;
+      resetEdgeSwipe();
+      if (goBack) ctx.backToList();
+    }, { passive: true });
+  }
   return {
     renderChats,
     renderActiveHeader,

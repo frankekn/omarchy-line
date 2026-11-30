@@ -62,7 +62,9 @@ export async function deletes(h) {
   const revivedRow = page.getByRole("button", { name: /STUB 家庭群組/ });
   await revivedRow.waitFor();
   await revivedRow.click();
-  await page.getByText("相約週末爬山嗎？").waitFor();
+  await page.locator("#messages").getByText("相約週末爬山嗎？", {
+    exact: true,
+  }).waitFor();
   assert.equal(await ownMsg.count(), 0);
   h.step("delete-chat-revives-on-incoming");
 }

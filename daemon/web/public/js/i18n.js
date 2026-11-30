@@ -59,6 +59,8 @@ const strings = {
   chats: ["聊天", "Chats"],
   search: ["搜尋聊天", "Search chats"],
   toggleSearch: ["搜尋與捷徑", "Search and shortcuts"],
+  pullToSync: ["下拉同步", "Pull to sync"],
+  releaseToSync: ["放開同步", "Release to sync"],
   emptyTitle: ["選擇一個聊天室", "Choose a conversation"],
   // {switch} and {next} become the platform's keys (js/view-switcher.js).
   emptyDescription: [

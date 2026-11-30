@@ -2,6 +2,25 @@
 import { $ } from "./dom.js";
 export function createUploadView(ctx) {
   const model = ctx.model, t = ctx.t;
+  const attach = $("attach");
+  const attachMenu = $("attach-menu");
+  const narrowScreen = typeof globalThis.matchMedia === "function"
+    ? globalThis.matchMedia("(max-width: 700px)")
+    : null;
+  function setAttachMenuOpen(open, { focusAttach = false } = {}) {
+    if (!attachMenu) return;
+    const narrow = Boolean(narrowScreen?.matches);
+    const next = Boolean(open && narrow);
+    attachMenu.hidden = !next;
+    if (narrow) {
+      attach?.setAttribute("aria-controls", "attach-menu");
+      attach?.setAttribute("aria-expanded", String(next));
+    } else {
+      attach?.removeAttribute("aria-controls");
+      attach?.removeAttribute("aria-expanded");
+    }
+    if (!next && focusAttach) attach?.focus();
+  }
   function openPicker(id) {
     const input = $(id);
     // Reset before opening instead of right after `change`: clearing `value`
@@ -28,7 +47,43 @@ export function createUploadView(ctx) {
   function showDropOverlay(show) {
     $("drop-overlay").hidden = !show;
   }
-  $("attach").addEventListener("click", () => ctx.selectFiles());
+  attach.addEventListener("click", () => {
+    if (attachMenu && narrowScreen?.matches) {
+      setAttachMenuOpen(attachMenu.hidden);
+      return;
+    }
+    ctx.selectFiles();
+  });
+  $("attach-menu-photo")?.addEventListener("click", () => {
+    setAttachMenuOpen(false);
+    ctx.selectPhotos();
+  });
+  $("attach-menu-file")?.addEventListener("click", () => {
+    setAttachMenuOpen(false);
+    ctx.selectFiles();
+  });
+  document.addEventListener("click", (event) => {
+    if (!attachMenu || attachMenu.hidden) return;
+    const target = event.target;
+    if (
+      target instanceof Node &&
+      !attachMenu.contains(target) && !attach.contains(target)
+    ) setAttachMenuOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      !attachMenu || attachMenu.hidden || event.key !== "Escape" ||
+      event.isComposing
+    ) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setAttachMenuOpen(false, { focusAttach: true });
+  }, true);
+  const syncNarrowMenu = () => {
+    setAttachMenuOpen(Boolean(narrowScreen?.matches && !attachMenu?.hidden));
+  };
+  narrowScreen?.addEventListener?.("change", syncNarrowMenu);
+  syncNarrowMenu();
   $("attach-photo").addEventListener("click", () => ctx.selectPhotos());
   for (const id of ["file-input", "photo-input"]) {
     $(id).addEventListener("change", (event) => {
@@ -65,11 +120,15 @@ export function createUploadView(ctx) {
     event.preventDefault();
     ctx.dropFiles([...(event.dataTransfer?.files || [])]);
   });
+  function closeAttachMenu() {
+    setAttachMenuOpen(false);
+  }
   return {
     openFilePicker,
     openPhotoPicker,
     showUploadStatus,
     hideUploadStatus,
     showDropOverlay,
+    closeAttachMenu,
   };
 }

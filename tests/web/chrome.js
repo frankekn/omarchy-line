@@ -49,9 +49,19 @@ async function bottomLeft(page, selector) {
   return box;
 }
 
+async function topLeft(page, selector, topInset = 0) {
+  const box = await page.locator(selector).boundingBox();
+  assert.ok(box, `${selector} has a box`);
+  assert.ok(box.width >= 44 && box.height >= 44, `${selector} target size`);
+  assert.ok(box.x >= 0 && box.x + box.width <= 64, `${selector} top-left x`);
+  assert.ok(box.y >= topInset, `${selector} clears top inset: ${box.y}`);
+  return box;
+}
+
 export async function chrome(h) {
   await desktop(h);
   await phone(h);
+  await phoneGestures(h);
   await crossBreakpoint(h);
   await narrow(h);
 }
@@ -274,8 +284,177 @@ async function desktop(h) {
     await outPage.evaluate(async () => (await fetch("/api/session")).json()),
     { signedIn: false },
   );
+  assert.equal(
+    await outPage.locator("#attach").getAttribute("aria-controls"),
+    null,
+  );
+  assert.equal(
+    await outPage.locator("#attach").getAttribute("aria-expanded"),
+    null,
+  );
   h.step("leave-web-page-from-settings");
   await context.close();
+}
+
+async function phoneGestures(h) {
+  const context = await h.context({
+    locale: "zh-TW",
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    const page = await context.newPage();
+    const tap = await tapSocket(page, {
+      server(frame) {
+        if (
+          frame.web === "state" && Array.isArray(frame.state?.chats) &&
+          !frame.state.chats.some((chat) => chat.mid === "c-scroll-0")
+        ) {
+          const base = Date.now();
+          const fillers = Array.from({ length: 24 }, (_, i) => ({
+            mid: `c-scroll-${i}`,
+            name: `Scroll fixture ${i}`,
+            lastTime: base + (30 - i) * 1000,
+            unread: 0,
+          }));
+          frame.state.chats.unshift(...fillers);
+        }
+        return true;
+      },
+    });
+    const cdp = h.browserName === "chromium"
+      ? await context.newCDPSession(page)
+      : null;
+    async function touchDrag(selector, fromX, fromY, toX, toY) {
+      if (cdp) {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x: fromX, y: fromY, id: 1 }],
+        });
+        for (let step = 1; step <= 4; step++) {
+          const ratio = step / 4;
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{
+              x: Math.round(fromX + (toX - fromX) * ratio),
+              y: Math.round(fromY + (toY - fromY) * ratio),
+              id: 1,
+            }],
+          });
+        }
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+        return;
+      }
+      await page.locator(selector).evaluate(
+        (target, { fromX, fromY, toX, toY }) => {
+          const dispatch = (type, x, y, hasTouch) => {
+            const ev = new Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperty(ev, "touches", {
+              value: hasTouch ? [{ clientX: x, clientY: y }] : [],
+            });
+            target.dispatchEvent(ev);
+          };
+          dispatch("touchstart", fromX, fromY, true);
+          for (let step = 1; step <= 4; step++) {
+            const ratio = step / 4;
+            dispatch(
+              "touchmove",
+              Math.round(fromX + (toX - fromX) * ratio),
+              Math.round(fromY + (toY - fromY) * ratio),
+              true,
+            );
+          }
+          dispatch("touchend", toX, toY, false);
+        },
+        { fromX, fromY, toX, toY },
+      );
+    }
+
+    await h.signIn(page);
+    await page.getByRole("button", { name: /Scroll fixture 23/ }).waitFor();
+    const family = page.getByRole("button", { name: /STUB 家庭群組/ });
+    await family.scrollIntoViewIfNeeded();
+    const beforeScrollTop = await page.locator("#chat-list").evaluate((el) =>
+      el.scrollTop
+    );
+    assert.ok(
+      beforeScrollTop >= 200,
+      `chat list scrolled before open: ${beforeScrollTop}`,
+    );
+
+    await family.tap();
+    await page.locator("#workspace.chat-open").waitFor();
+    const attach = page.locator("#attach");
+    assert.equal(await attach.getAttribute("aria-controls"), "attach-menu");
+    assert.equal(await attach.getAttribute("aria-expanded"), "false");
+    await attach.tap();
+    await page.locator("#attach-menu:not([hidden])").waitFor();
+    assert.equal(await attach.getAttribute("aria-expanded"), "true");
+
+    await page.locator("#back").tap();
+    await page.locator("#workspace:not(.chat-open)").waitFor();
+    assert.equal(await page.locator("#attach-menu").isVisible(), false);
+    assert.equal(await attach.getAttribute("aria-expanded"), "false");
+    const afterBackScrollTop = await page.locator("#chat-list").evaluate((el) =>
+      el.scrollTop
+    );
+    assert.ok(
+      Math.abs(afterBackScrollTop - beforeScrollTop) <= 2,
+      `scroll preserved across back: ${beforeScrollTop} -> ${afterBackScrollTop}`,
+    );
+    h.step("mobile-list-scroll-restore-390");
+
+    await family.tap();
+    await page.locator("#workspace.chat-open").waitFor();
+    const convBox = await page.locator("#conversation").boundingBox();
+    assert.ok(convBox, "conversation box");
+    const midY = Math.round(convBox.y + convBox.height / 2);
+    // Swiping from x > 28 must not trigger left-edge back navigation.
+    await touchDrag("#conversation", 80, midY, 220, midY);
+    assert.equal(
+      await page.locator("#workspace").evaluate((el) =>
+        el.classList.contains("chat-open")
+      ),
+      true,
+      "swipe outside left edge stays in chat",
+    );
+    // Swiping from x <= 28 with dx >= 64 returns to list and preserves scroll.
+    await touchDrag("#conversation", 12, midY, 130, midY);
+    await page.locator("#workspace:not(.chat-open)").waitFor();
+    const afterSwipeScrollTop = await page.locator("#chat-list").evaluate((
+      el,
+    ) => el.scrollTop);
+    assert.ok(
+      Math.abs(afterSwipeScrollTop - beforeScrollTop) <= 2,
+      `scroll preserved across swipe: ${beforeScrollTop} -> ${afterSwipeScrollTop}`,
+    );
+    h.step("mobile-edge-swipe-back-390");
+
+    await page.locator("#chat-list").evaluate((el) => el.scrollTop = 0);
+    const syncBefore = tap.sent.filter((frame) => frame.cmd === "sync").length;
+    const listBox = await page.locator("#chat-list").boundingBox();
+    assert.ok(listBox, "chat-list box");
+    const centerX = Math.round(listBox.x + listBox.width / 2);
+    await touchDrag(
+      "#chat-list",
+      centerX,
+      Math.round(listBox.y + 40),
+      centerX,
+      Math.round(listBox.y + 180),
+    );
+    await until(
+      () =>
+        tap.sent.filter((frame) => frame.cmd === "sync").length > syncBefore,
+      "pull-to-sync sends sync",
+    );
+    h.step("mobile-pull-to-sync-390");
+  } finally {
+    await context.close();
+  }
 }
 
 async function phone(h) {
@@ -308,8 +487,13 @@ async function phone(h) {
     });
   }
   await h.signIn(page);
-  const opener = await bottomLeft(page, "#settings-open");
+  await topLeft(
+    page,
+    "#settings-open",
+    h.browserName === "chromium" ? topInset : 0,
+  );
   assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+  assert.equal(await page.locator("#sync").isVisible(), false);
   const topBox = await page.locator(".sidebar-top").boundingBox();
   const firstRowBox = await page.locator("#chat-list .chat-row").first()
     .boundingBox();
@@ -318,10 +502,6 @@ async function phone(h) {
   assert.equal(topBox?.y, 0);
   assert.ok(toggleBox && toggleBox.width >= 44 && toggleBox.height >= 44);
   if (h.browserName === "chromium") {
-    assert.ok(
-      opener.y + opener.height <= 844 - inset,
-      `settings clears the home indicator: ${opener.y + opener.height}`,
-    );
     assert.ok(filterBox && filterBox.y >= topInset, "heading clears notch");
     assert.ok(toggleBox && toggleBox.y >= topInset, "toggle clears notch");
     assert.ok(
@@ -366,6 +546,30 @@ async function phone(h) {
   }
   assert.equal(await page.locator("#settings-open").isVisible(), false);
   assert.equal(await page.locator(".app-corner").isVisible(), false);
+  // Group messages show sender avatar and side-aligned metadata, and mobile
+  // composer folds photo + file pickers into the + menu.
+  const incomingRow = page.locator(
+    "#messages article.message-row:not(.own):not(.unsent):not(.event-notice)",
+  ).first();
+  const msgAvatar = await incomingRow.locator(".message-avatar").boundingBox();
+  const msgBubble = await incomingRow.locator(".bubble").boundingBox();
+  const msgMeta = await incomingRow.locator(".message-meta").boundingBox();
+  assert.ok(msgAvatar && msgAvatar.width === 28, "group sender avatar shown");
+  assert.ok(
+    msgBubble && msgMeta && msgMeta.x >= msgBubble.x + msgBubble.width,
+    "message metadata sits beside the bubble",
+  );
+  assert.equal(await page.locator("#attach-photo").isVisible(), false);
+  await page.locator("#attach").tap();
+  await page.locator("#attach-menu:not([hidden])").waitFor();
+  assert.equal(await page.locator("#attach-menu-photo").isVisible(), true);
+  assert.equal(await page.locator("#attach-menu-file").isVisible(), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#attach-menu").isVisible(), false);
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "attach",
+  );
   assert.deepEqual(await overflow(page), [], "390 chat");
   await axeScan(page, "390 chat");
   h.step("chat-has-only-its-header-390");
@@ -489,7 +693,7 @@ async function narrow(h) {
   const tap = await tapSocket(page);
   await h.signIn(page);
   await page.addScriptTag({ content: axe.source });
-  await bottomLeft(page, "#settings-open");
+  await topLeft(page, "#settings-open");
   const narrowToggle = await page.locator("#mobile-search-toggle")
     .boundingBox();
   assert.ok(

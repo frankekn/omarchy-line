@@ -36,7 +36,7 @@ the top of `app.css`. Check every change in a real browser.
   | `--muted` | `#6a6a6a` | `#a1a1a1` | Secondary text |
   | `--accent` | `#0066cc` | `#4da3ff` | Primary actions and key data |
   | `--bubble` | `#ffffff` | `#232323` | Messages from others |
-  | `--own` | `#ececee` | `#2e2e2e` | Your messages |
+  | `--own` | `#e7f0fb` | `#1b314b` | Your messages |
 
 - `#6a6a6a` meets WCAG AA (4.5:1) only on light surfaces. Every light surface
   that can hold secondary text must be `#ececee` or lighter. The `settings`
@@ -90,12 +90,26 @@ the top of `app.css`. Check every change in a real browser.
   `:focus-within`, so keyboard users can reach them.
   - On desktop (> 700px), the search box and list shortcuts under it always
     show. Hidden, they left an empty row between the search box and the list.
-  - On narrow/phone screens (<= 700px), search and list shortcuts
+  - On narrow/phone screens (<= 700px), search, sync, and list shortcuts
     (`#next-unread`, `#switcher-open`, and `#message-search-open`) collapse
     into the single-row sidebar heading (`#mobile-search-toggle`, "Search and
     shortcuts") so the chat list starts immediately under the header. This
     trades one extra tap for `#next-unread` on mobile in exchange for ~122px
     more visible chat list on open.
+  - On narrow/phone screens (<= 700px), the account avatar + live status dot
+    sits top-left as the settings trigger (freeing `.sidebar-bottom`, with
+    the standalone `#profile-switcher-open` button folded away because the
+    profile bar remains inside Settings), full-width chat rows preserve list
+    scroll position and support pull-to-sync, the composer folds photo and file
+    pickers into `+` (`#attach-menu`), swipe-right from the left edge returns
+    to the list, and toasts anchor below the top safe area so they do not cover
+    the composer.
+  - Group conversations display cached sender avatars beside incoming bubbles,
+    message timestamps and read counts align beside the outer bottom edge of
+    bubbles, and consecutive bubbles tighten inner corners on the 4px grid.
+  - Pointer hover effects stay inside `@media (hover: hover) and (pointer: fine)`
+    with explicit `:active` feedback and touch highlight/selection guards on UI
+    chrome.
   - The message actions button hides on every device. On a touch screen, a
     long press on the message opens the same menu.
 - Touch targets stay at least 44px. A smaller painted control sits inside the
