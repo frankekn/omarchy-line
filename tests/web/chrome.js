@@ -52,6 +52,7 @@ async function bottomLeft(page, selector) {
 export async function chrome(h) {
   await desktop(h);
   await phone(h);
+  await crossBreakpoint(h);
   await narrow(h);
 }
 
@@ -404,13 +405,19 @@ async function phone(h) {
     tap.socket.send(JSON.stringify({ web: "state", state: baseState }));
     await page.locator("#notices").waitFor({ state: "hidden" });
   }
+  await context.close();
+}
 
-  // Cross-breakpoint consistency: desktop filter stays visible when narrowed,
-  // and widening clears tools-open so Escape in #search stays focused there.
-  if (await page.locator("#back").isVisible()) {
-    await page.locator("#back").tap();
-  }
-  await page.setViewportSize({ width: 900, height: 800 });
+async function crossBreakpoint(h) {
+  const context = await h.context({
+    locale: "zh-TW",
+    viewport: { width: 1280, height: 800 },
+  });
+  const page = await context.newPage();
+  await h.signIn(page);
+  await page.locator("#chat-list .chat-row").first().waitFor();
+
+  // Desktop search filter stays visible when narrowed into mobile width.
   await page.locator("#search").fill("Alice");
   assert.equal(await page.locator("#chat-list .chat-row").count(), 1);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -419,7 +426,10 @@ async function phone(h) {
     await page.locator("#mobile-search-toggle").getAttribute("aria-expanded"),
     "true",
   );
-  await page.setViewportSize({ width: 900, height: 800 });
+  assert.equal(await page.locator("#search").inputValue(), "Alice");
+
+  // Widening back clears tools-open without erasing the active filter.
+  await page.setViewportSize({ width: 1280, height: 800 });
   await until(
     async () =>
       (await page.locator("#mobile-search-toggle").getAttribute(
@@ -427,13 +437,35 @@ async function phone(h) {
       )) === "false",
     "mobile-search-toggle aria-expanded resets on desktop",
   );
+  assert.equal(await page.locator("#search").inputValue(), "Alice");
+  assert.equal(await page.locator("#chat-list .chat-row").count(), 1);
+
+  // Opening mobile tools with empty search and widening to desktop must not
+  // let Escape move focus to the hidden mobile toggle (dropping to BODY).
+  await page.locator("#search").fill("");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#sidebar-tools").waitFor({ state: "hidden" });
+  await page.locator("#mobile-search-toggle").click();
+  await page.locator("#sidebar-tools").waitFor({ state: "visible" });
+  assert.equal(
+    await page.locator("#mobile-search-toggle").getAttribute("aria-expanded"),
+    "true",
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await until(
+    async () =>
+      (await page.locator("#mobile-search-toggle").getAttribute(
+        "aria-expanded",
+      )) === "false",
+    "mobile-search-toggle aria-expanded clears after empty mobile open",
+  );
   await page.locator("#search").focus();
   await page.keyboard.press("Escape");
   assert.equal(
     await page.evaluate(() => document.activeElement?.id),
     "search",
   );
-  await page.locator("#search").fill("");
+  h.step("cross-breakpoint-tools-state");
   await context.close();
 }
 

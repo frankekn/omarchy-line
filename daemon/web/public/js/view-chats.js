@@ -454,13 +454,16 @@ export function createChatsView(ctx) {
     const next = !isMobileToolsOpen();
     setMobileToolsOpen(next, { focus: next, clearSearch: !next });
   });
-  narrowScreen?.addEventListener?.("change", (event) => {
-    if (event.matches) {
+  function syncNarrowScreen() {
+    if (isNarrowScreen()) {
       if ($("search").value) setMobileToolsOpen(true);
-    } else {
+    } else if (sidebarTop?.classList.contains("tools-open")) {
       setMobileToolsOpen(false);
     }
-  });
+  }
+  narrowScreen?.addEventListener?.("change", syncNarrowScreen);
+  globalThis.addEventListener("resize", syncNarrowScreen);
+  globalThis.visualViewport?.addEventListener("resize", syncNarrowScreen);
   $("filter-unread")?.addEventListener("click", () => {
     setUnreadOnly(!unreadOnly);
   });
