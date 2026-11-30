@@ -544,6 +544,13 @@ async function narrow(h) {
     "legacy size applies to both controls before the first frame",
   );
   assert.deepEqual(await overflow(), [], "chat list");
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+  await page.locator("#mobile-search-toggle").tap();
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), true);
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "search",
+  );
   assert.equal(
     await page.locator(".nav-actions button:not([hidden])").evaluateAll(
       (buttons) =>
@@ -552,6 +559,9 @@ async function narrow(h) {
     1,
     "list shortcuts stay on one row at 320 px and 150% text",
   );
+  assert.deepEqual(await overflow(), [], "chat list tools expanded");
+  await page.locator("#mobile-search-toggle").tap();
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   await page.locator("article.message-row").first().waitFor();
   assert.deepEqual(await overflow(), [], "chat");

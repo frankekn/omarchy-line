@@ -198,7 +198,8 @@ a:focus-visible {
   min-height: 100%;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 24px
+    max(24px, env(safe-area-inset-bottom, 0px));
   background: var(--bg);
 }
 .auth-card {
@@ -239,19 +240,23 @@ a:focus-visible {
   line-height: 1.5;
 }
 .app {
+  --safe-top: env(safe-area-inset-top, 0px);
   height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding-top: env(safe-area-inset-top);
 }
 .notices {
   flex: none;
   background: var(--panel2);
-  padding: 12px 24px;
+  padding: calc(12px + var(--safe-top)) 24px 12px;
   color: var(--warn);
   font-size: calc(14rem / 14);
   line-height: 1.6;
+}
+.notices:not([hidden]) ~ .workspace,
+.notices:not([hidden]) ~ .line-login {
+  --safe-top: 0px;
 }
 .notice + .notice {
   margin-top: 4px;
@@ -308,6 +313,9 @@ a:focus-visible {
     animation: none;
   }
 }
+.mobile-search-toggle {
+  display: none;
+}
 .filter-unread-button {
   margin-left: auto;
 }
@@ -336,7 +344,7 @@ a:focus-visible {
   place-items: center;
   flex: 1;
   overflow: auto;
-  padding: 24px;
+  padding: calc(24px + var(--safe-top)) 24px 24px;
 }
 .login-card {
   text-align: center;
@@ -400,7 +408,7 @@ a:focus-visible {
   outline: 0;
 }
 .sidebar-top {
-  padding: 20px 20px 8px;
+  padding: calc(20px + var(--safe-top)) 20px 8px;
 }
 .section-heading {
   display: flex;
@@ -626,11 +634,11 @@ textarea::placeholder {
   flex-direction: column;
 }
 .chat-header {
-  min-height: 64px;
+  min-height: calc(64px + var(--safe-top));
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 8px 24px;
+  padding: calc(8px + var(--safe-top)) 24px 8px;
   background: var(--panel);
   flex: none;
 }
@@ -1529,7 +1537,7 @@ button.mention:hover {
     border-color: var(--accent);
   }
   .notices {
-    padding: 8px 16px;
+    padding: calc(8px + var(--safe-top)) 16px 8px;
   }
   .workspace {
     position: relative;
@@ -1543,7 +1551,56 @@ button.mention:hover {
     display: none;
   }
   .sidebar-top {
-    padding: 16px 16px 4px;
+    padding: max(4px, var(--safe-top)) 16px 0;
+  }
+  .section-heading {
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 0;
+  }
+  .section-heading h1 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-search-toggle {
+    display: grid;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin-left: auto;
+    position: relative;
+    isolation: isolate;
+  }
+  .mobile-search-toggle:hover {
+    background: transparent;
+  }
+  .mobile-search-toggle::before {
+    content: "";
+    position: absolute;
+    inset: 4px;
+    z-index: -1;
+    border-radius: 8px;
+  }
+  .mobile-search-toggle:hover::before {
+    background: var(--hover);
+  }
+  .mobile-search-toggle[aria-expanded="true"],
+  .mobile-search-toggle[aria-expanded="true"]:hover {
+    color: var(--accent-ink);
+  }
+  .mobile-search-toggle[aria-expanded="true"]::before {
+    background: var(--accent);
+  }
+  .filter-unread-button {
+    margin-left: 0;
+  }
+  .sidebar-tools {
+    padding-bottom: 4px;
+  }
+  .sidebar-top:not(.tools-open) .sidebar-tools {
+    display: none;
   }
   .sidebar-bottom {
     padding: 8px 8px max(8px, env(safe-area-inset-bottom)) 16px;
@@ -1560,8 +1617,8 @@ button.mention:hover {
     display: block;
   }
   .chat-header {
-    min-height: 56px;
-    padding: 0 12px;
+    min-height: calc(52px + var(--safe-top));
+    padding: var(--safe-top) 12px 0;
     gap: 8px;
   }
   .chat-options-panel {
@@ -1589,7 +1646,7 @@ button.mention:hover {
     font-size: max(16px, var(--message-font-size));
   }
   .drop-overlay {
-    inset: 56px 12px 80px;
+    inset: calc(52px + var(--safe-top)) 12px 80px;
   }
   .auth-card,
   .login-card {
@@ -2830,6 +2887,9 @@ button.mention:hover {
   outline-offset: -2px;
 }
 @media (max-width:360px) {
+  .sidebar-top {
+    padding-inline: 12px;
+  }
   /* The fill is the ::before layer here, so the transparent border only
      costs width. */
   .nav-actions .text-button {

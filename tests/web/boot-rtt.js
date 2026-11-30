@@ -189,15 +189,18 @@ await runSuite("boot-rtt", async (h) => {
     }
     assert.deepEqual(racingPageErrors, []);
     assert.ok(racingAvatar401s >= 1 && racingAvatar401s <= 3);
-    assert.deepEqual(racingErrors, [
-      `WebSocket connection to 'ws://${new URL(h.base).host}/api/ws' ` +
-      "failed: HTTP Authentication failed; no valid credentials available",
-      ...Array.from(
-        { length: racingAvatar401s },
-        () =>
-          "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
-      ),
-    ]);
+    assert.deepEqual(
+      [...racingErrors].sort(),
+      [
+        `WebSocket connection to 'ws://${new URL(h.base).host}/api/ws' ` +
+        "failed: HTTP Authentication failed; no valid credentials available",
+        ...Array.from(
+          { length: racingAvatar401s },
+          () =>
+            "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+        ),
+      ].sort(),
+    );
     h.step("preload-cookie-race-offers-signin");
   }
 

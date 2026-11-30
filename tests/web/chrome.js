@@ -286,23 +286,55 @@ async function phone(h) {
     bypassCSP: true,
   });
   const page = await context.newPage();
-  // The account row clears the iOS home indicator. Chromium can emulate the
+  // The account row clears the iOS home indicator, and the top bar sits cleanly
+  // under the status bar inset without an extra gap. Chromium can emulate the
   // safe area; WebKit here has no API for it.
+  const topInset = 54;
   const inset = 34;
   if (h.browserName === "chromium") {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", {
-      insets: { top: 0, bottom: inset, left: 0, right: 0 },
+      insets: { top: topInset, bottom: inset, left: 0, right: 0 },
     });
   }
   await h.signIn(page);
   const opener = await bottomLeft(page, "#settings-open");
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+  const topBox = await page.locator(".sidebar-top").boundingBox();
+  const firstRowBox = await page.locator("#chat-list .chat-row").first()
+    .boundingBox();
+  const filterBox = await page.locator("#filter-unread").boundingBox();
+  const toggleBox = await page.locator("#mobile-search-toggle").boundingBox();
+  assert.equal(topBox?.y, 0);
+  assert.ok(toggleBox && toggleBox.width >= 44 && toggleBox.height >= 44);
   if (h.browserName === "chromium") {
     assert.ok(
       opener.y + opener.height <= 844 - inset,
       `settings clears the home indicator: ${opener.y + opener.height}`,
     );
+    assert.ok(filterBox && filterBox.y >= topInset, "heading clears notch");
+    assert.ok(toggleBox && toggleBox.y >= topInset, "toggle clears notch");
+    assert.ok(
+      firstRowBox && firstRowBox.y <= 110,
+      `first chat starts directly under single-row header: ${firstRowBox?.y}`,
+    );
   }
+  await page.locator("#mobile-search-toggle").tap();
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), true);
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "search",
+  );
+  const initialCount = await page.locator("#chat-list .chat-row").count();
+  await page.locator("#search").fill("Alice");
+  assert.equal(await page.locator("#chat-list .chat-row").count(), 1);
+  await page.locator("#mobile-search-toggle").tap();
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+  assert.equal(await page.locator("#search").inputValue(), "");
+  assert.equal(
+    await page.locator("#chat-list .chat-row").count(),
+    initialCount,
+  );
   await page.addScriptTag({ content: axe.source });
   await axeScan(page, "390 list");
   await page.locator("#settings-open").tap();
@@ -317,7 +349,11 @@ async function phone(h) {
   await page.getByRole("button", { name: /STUB 家庭群組/ }).tap();
   await page.locator("article.message-row").first().waitFor();
   const header = await page.locator("#chat-view .chat-header").boundingBox();
+  const backBox = await page.locator("#back").boundingBox();
   assert.equal(header?.y, 0);
+  if (h.browserName === "chromium") {
+    assert.ok(backBox && backBox.y >= topInset, "back button clears notch");
+  }
   assert.equal(await page.locator("#settings-open").isVisible(), false);
   assert.equal(await page.locator(".app-corner").isVisible(), false);
   assert.deepEqual(await overflow(page), [], "390 chat");
@@ -347,6 +383,12 @@ async function narrow(h) {
   await h.signIn(page);
   await page.addScriptTag({ content: axe.source });
   await bottomLeft(page, "#settings-open");
+  const narrowToggle = await page.locator("#mobile-search-toggle")
+    .boundingBox();
+  assert.ok(
+    narrowToggle && narrowToggle.width >= 44 && narrowToggle.height >= 44,
+    "320 toggle target size",
+  );
   assert.deepEqual(await overflow(page), [], "320 list");
   await axeScan(page, "320 150% list");
   await page.locator("#settings-open").tap();

@@ -237,6 +237,17 @@
             <div class="section-heading">
               <h1 data-i18n="chats">聊天</h1>
               <span id="chat-count" class="count"></span>
+              <button id="mobile-search-toggle"
+                class="icon-button mobile-search-toggle" type="button"
+                aria-expanded="false" aria-controls="sidebar-tools"
+                data-i18n-title="toggleSearch" aria-label="展開搜尋"
+                title="展開搜尋">
+                <svg class="icon" aria-hidden="true">
+                  <use
+                    href="#i-search"
+                  />
+                </svg>
+              </button>
               <button id="filter-unread"
                 class="text-button filter-unread-button" type="button"
                 aria-pressed="false" data-i18n="unreadOnly">未讀</button>
@@ -245,17 +256,20 @@
                 title="同步" aria-keyshortcuts="R"
                 aria-live="polite">同步</button>
             </div>
-            <label
-              class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only" data-i18n="search">搜尋聊天</span><input id="search" type="search" data-placeholder="search" placeholder="搜尋聊天" autocomplete="off" aria-keyshortcuts="/"></label>
-            <div class="nav-actions">
-              <button id="switcher-open" class="text-button" type="button"
-                data-i18n="switcher" aria-haspopup="dialog">切換聊天室</button>
-              <button id="next-unread" class="text-button" type="button"
-                data-i18n="nextUnread" aria-keyshortcuts="Alt+ArrowDown ]"
-                hidden>下一個未讀</button>
-              <button id="message-search-open" class="text-button"
-                type="button" data-i18n="messageSearch"
-                aria-haspopup="dialog">搜尋訊息</button>
+            <div id="sidebar-tools" class="sidebar-tools">
+              <label
+                class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only" data-i18n="search">搜尋聊天</span><input id="search" type="search" data-placeholder="search" placeholder="搜尋聊天" autocomplete="off" aria-keyshortcuts="/"></label>
+              <div class="nav-actions">
+                <button id="switcher-open" class="text-button" type="button"
+                  data-i18n="switcher"
+                  aria-haspopup="dialog">切換聊天室</button>
+                <button id="next-unread" class="text-button" type="button"
+                  data-i18n="nextUnread" aria-keyshortcuts="Alt+ArrowDown ]"
+                  hidden>下一個未讀</button>
+                <button id="message-search-open" class="text-button"
+                  type="button" data-i18n="messageSearch"
+                  aria-haspopup="dialog">搜尋訊息</button>
+              </div>
             </div>
             <p id="list-warning" class="list-warning" hidden></p>
           </div>
