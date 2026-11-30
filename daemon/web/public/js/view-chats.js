@@ -445,7 +445,7 @@ export function createChatsView(ctx) {
     resetPullSync();
     resetEdgeSwipe();
     closeChatOptions();
-    ctx.closeAttachMenu?.();
+    ctx.closeAttachMenu();
     $("workspace").classList.add("chat-open");
     $("empty-chat").hidden = true;
     $("chat-view").hidden = false;
@@ -455,7 +455,7 @@ export function createChatsView(ctx) {
     resetPullSync();
     resetEdgeSwipe();
     closeChatOptions();
-    ctx.closeAttachMenu?.();
+    ctx.closeAttachMenu();
     $("workspace").classList.remove("chat-open");
     $("chat-view").hidden = true;
     $("empty-chat").hidden = false;
@@ -464,7 +464,7 @@ export function createChatsView(ctx) {
     resetPullSync();
     resetEdgeSwipe();
     closeChatOptions();
-    ctx.closeAttachMenu?.();
+    ctx.closeAttachMenu();
     $("workspace").classList.remove("chat-open");
     if (isNarrowScreen() && savedListScrollTop > 0) {
       list.scrollTop = savedListScrollTop;

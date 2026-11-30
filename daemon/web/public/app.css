@@ -977,6 +977,8 @@ button.mention:hover {
   align-self: stretch;
   position: relative;
   min-width: 44px;
+}
+.message-row:not(.unsent):not(.event-notice) .message-meta:has(.message-more) {
   min-height: 44px;
 }
 .own .message-meta {
@@ -1832,6 +1834,7 @@ button.mention:hover {
     padding: 0 0 max(12px, env(safe-area-inset-bottom));
   }
   .chat-row {
+    content-visibility: visible;
     padding: 12px 16px;
     border-radius: 0;
   }
