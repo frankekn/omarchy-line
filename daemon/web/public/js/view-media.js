@@ -12,6 +12,7 @@ import {
   sizeText,
 } from "./dom.js";
 const AUDIO_URL_MAX = 16;
+const MAX_SHARE_BYTES = 25 * 1024 * 1024;
 /** The name a saved attachment gets; the cache stores it by message id. */
 export function downloadName(message) {
   if (message.fileName) return String(message.fileName);
@@ -31,6 +32,7 @@ export function createMediaView(ctx) {
   const downloads = new Map(), originals = new Map();
   const cachedFiles = new Set();
   const audioUrls = new Map();
+  let preparedShare = null;
   let pinch = null, touchDrag = null, mouseDrag = null;
   // A gesture that moved the picture must not also count as a dismissing tap;
   // swipe tracks a one-finger drag at normal size, which closes when it is a
@@ -83,24 +85,75 @@ export function createMediaView(ctx) {
       displayError(error);
     }
   }
-  async function shareMessage(chat, message) {
+  function canShareMessage(chat, message) {
+    if (
+      typeof navigator?.share !== "function" ||
+      typeof navigator?.canShare !== "function"
+    ) return false;
+    if (!chat || !message?.id) return false;
+    if (Number(message.fileSize) > MAX_SHARE_BYTES) return false;
+    const key = originalKey(model.account, chat, message);
+    return Boolean(message.mediaCached || cachedFiles.has(key));
+  }
+  async function fetchShareFile(account, chat, message, name, key) {
+    const response = await fetch(openFileUrl(chat, message.id, name), {
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(text || t("mediaFailed"));
+    }
+    const blob = await response.blob();
+    if (model.account === account) cachedFiles.add(key);
+    const rawType = (response.headers.get("content-type") || blob.type || "")
+      .split(";")[0]
+      .trim();
+    return {
+      blob,
+      file: new File([blob], name, rawType ? { type: rawType } : {}),
+    };
+  }
+  function prepareShare(chat, message) {
+    if (!canShareMessage(chat, message)) return;
     const account = model.account;
-    const name = downloadName(message);
-    try {
-      const response = await fetch(openFileUrl(chat, message.id, name), {
-        credentials: "same-origin",
-      });
-      if (!response.ok) {
-        const text = await response.text().catch(() => "");
-        throw new Error(text || t("mediaFailed"));
+    const key = originalKey(account, chat, message);
+    if (preparedShare?.account === account && preparedShare.key === key) return;
+    const entry = { account, key, file: null, promise: null };
+    preparedShare = entry;
+    entry.promise = fetchShareFile(
+      account,
+      chat,
+      message,
+      downloadName(message),
+      key,
+    ).then((res) => {
+      if (preparedShare === entry && model.account === account) {
+        entry.file = res.file;
       }
-      const blob = await response.blob();
+      return res;
+    }).catch((error) => {
+      if (preparedShare === entry) preparedShare = null;
+      throw error;
+    });
+    entry.promise.catch(() => {});
+  }
+  async function handleShareError(error, chat, message) {
+    if (error?.name === "AbortError") return;
+    if (error?.name === "NotAllowedError") {
+      await downloadMessage(chat, message);
+      return;
+    }
+    displayError(error);
+  }
+  async function shareMessageAsync(account, chat, message, name, key) {
+    try {
+      const pending =
+        preparedShare?.account === account && preparedShare.key === key
+          ? preparedShare.promise
+          : null;
+      const { blob, file } = await (pending ||
+        fetchShareFile(account, chat, message, name, key));
       if (model.account !== account) return;
-      cachedFiles.add(originalKey(account, chat, message));
-      const rawType = (response.headers.get("content-type") || blob.type || "")
-        .split(";")[0]
-        .trim();
-      const file = new File([blob], name, rawType ? { type: rawType } : {});
       if (
         typeof navigator?.share === "function" &&
         typeof navigator?.canShare === "function" &&
@@ -122,13 +175,27 @@ export function createMediaView(ctx) {
         setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
       }
     } catch (error) {
-      if (error?.name === "AbortError") return;
-      if (error?.name === "NotAllowedError") {
-        await downloadMessage(chat, message);
-        return;
-      }
-      displayError(error);
+      await handleShareError(error, chat, message);
     }
+  }
+  function shareMessage(chat, message) {
+    const account = model.account;
+    const name = downloadName(message);
+    const key = originalKey(account, chat, message);
+    if (
+      preparedShare?.account === account &&
+      preparedShare.key === key &&
+      preparedShare.file &&
+      typeof navigator?.share === "function" &&
+      typeof navigator?.canShare === "function" &&
+      navigator.canShare({ files: [preparedShare.file] })
+    ) {
+      return navigator.share({ files: [preparedShare.file], title: name })
+        .catch(
+          (error) => handleShareError(error, chat, message),
+        );
+    }
+    return shareMessageAsync(account, chat, message, name, key);
   }
   function applyPan(x, y) {
     const image = $("lightbox-image"), stage = $("lightbox-stage");
@@ -836,12 +903,6 @@ export function createMediaView(ctx) {
       const meta = el("small", "", metaText());
       meta.hidden = !meta.textContent;
       info.append(meta);
-      const markCached = () => {
-        cachedFiles.add(key);
-        const text = metaText();
-        meta.textContent = text;
-        meta.hidden = !text;
-      };
       const openLink = el("a", "file-open-main");
       openLink.href = openFileUrl(chat, message.id, name);
       openLink.target = "_blank";
@@ -855,7 +916,6 @@ export function createMediaView(ctx) {
         info,
         el("span", "file-action-label", t("openFile")),
       );
-      openLink.addEventListener("click", markCached);
 
       const saveLink = el("a", "icon-button file-save-link");
       saveLink.href = openFileUrl(chat, message.id, name, true);
@@ -863,7 +923,6 @@ export function createMediaView(ctx) {
       saveLink.title = t("download");
       saveLink.setAttribute("aria-label", `${t("download")} ${name}`);
       saveLink.append(icon("download"));
-      saveLink.addEventListener("click", markCached);
       card.append(openLink, saveLink);
       bubble.append(card);
     }
@@ -941,7 +1000,9 @@ export function createMediaView(ctx) {
   }
   return {
     addMedia,
+    canShareMessage,
     downloadMessage,
+    prepareShare,
     shareMessage,
     unobservePreviews,
     refreshLightbox,

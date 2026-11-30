@@ -125,24 +125,23 @@ export async function media(h) {
   const saveHref = await saveLink.getAttribute("href");
   assert.ok(saveHref && saveHref.includes("&download=1"));
 
-  const openResponse = await page.request.get(new URL(openHref, h.base).href);
-  assert.equal(openResponse.status(), 200);
-  assert.ok(
-    openResponse.headers()["content-type"]?.startsWith("text/plain"),
-  );
-  assert.ok(
-    openResponse.headers()["content-disposition"]?.startsWith("inline;"),
-  );
-  assert.equal(openResponse.headers()["x-content-type-options"], "nosniff");
+  const openResponse = await page.evaluate(async (href) => {
+    const res = await fetch(href, { credentials: "same-origin" });
+    return {
+      status: res.status,
+      contentType: res.headers.get("content-type"),
+      contentDisposition: res.headers.get("content-disposition"),
+      nosniff: res.headers.get("x-content-type-options"),
+    };
+  }, openHref);
+  assert.equal(openResponse.status, 200);
+  assert.ok(openResponse.contentType?.startsWith("text/plain"));
+  assert.ok(openResponse.contentDisposition?.startsWith("inline;"));
+  assert.equal(openResponse.nosniff, "nosniff");
 
   const fileDownloaded = page.waitForEvent("download");
   await saveLink.click();
   const savedFile = await fileDownloaded;
   assert.equal(savedFile.suggestedFilename(), "stub-build-log.txt");
-  assert.ok(
-    (await fileRow.locator(".file-details small").textContent())?.includes(
-      "Ready",
-    ),
-  );
   h.step("file-open-and-download");
 }

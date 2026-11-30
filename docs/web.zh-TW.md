@@ -91,7 +91,10 @@ WebSocket 會保持授權直到斷線；新的 HTTP 請求與 WebSocket 握手�
   magic bytes 驗證安全白名單（圖片、MP4／WebM／QuickTime／音訊、PDF、Office
   `.docx`／`.xlsx`／`.pptx`／`.doc`／`.xls`／`.ppt`，以及不含 NUL 的純文字
   `.txt`／`.md`／`.csv`／`.json`／`.log`——絕不內嵌 HTML、SVG 或可執行內容），並拒絕
-  跨站 `Sec-Fetch-Site` 請求。是否能直接預覽或播放取決於瀏覽器與系統。
+  跨站 `Sec-Fetch-Site` 請求。通過 magic bytes 驗證的 PDF 在 `open=1` 時刻意省略
+  CSP `sandbox`，讓瀏覽器內建 PDF 檢視器能正常繪製；這個同源 PDF 文件取捨以 `%PDF-`
+  檔頭驗證、`nosniff`、`default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'`
+  以及檢視器隔離機制緩解。是否能直接預覽或播放取決於瀏覽器與系統。
 - 圖片和 GIF 上限為 20 MiB，影片和檔案上限為 1 GiB；網頁會在上傳前檢查內容和檔名。
 - 瀏覽器直接從 HTTPS 網址載入貼圖和 FLEX 圖片。那些主機看得到瀏覽器的 IP 位址與
   請求的網址。
@@ -255,12 +258,14 @@ daemon 沒有寫的欄位就不顯示。`state.json` 沒有 daemon 版本或 com
   API，網頁會把文字放進隱藏欄位、選取後用瀏覽器的複製指令複製。如果兩種方式都被
   瀏覽器拒絕，會開一個對話框，文字已經選取好，可以手動複製。成功時會短暫顯示
   「已複製」。
-- **另存**：透過 `/api/file` 下載圖片、影片、檔案或語音，和其他媒體一樣經過
-  session cookie 和 Host 檢查。檔名使用 LINE 的檔名；沒有檔名時使用像
-  `line-image-<id>.png` 的名稱，副檔名依檔案內容決定。檔案泡泡會透過
-  `/api/open` 提供主要「開啟」連結（支援格式可在 iOS Quick Look 或瀏覽器分頁直接預覽，
-  已快取時顯示「已下載」，旁附獨立下載圖示鈕；瀏覽器支援 Web Share Files 時於訊息選單另提供「分享」）。
-  圖片檢視器也有「下載原圖」。
+- **另存**：透過 WS `download` → `/api/file?download=1` 下載圖片、影片、檔案或語音
+  （與圖片檢視器的「下載原圖」共用同一路徑），和其他媒體一樣經過 session cookie
+  和 Host 檢查。檔名使用 LINE 的檔名；沒有檔名時使用像 `line-image-<id>.png` 的名稱，
+  副檔名依檔案內容決定。檔案泡泡會透過 `/api/open` 提供主要「開啟」連結（支援格式可在
+  iOS Quick Look 或瀏覽器分頁直接預覽，已快取時顯示「已下載」，旁附獨立
+  `/api/open?download=1` 下載圖示鈕）；若瀏覽器支援 Web Share Files，25 MB 以內的
+  已快取附件會在訊息選單提供「分享」，於開啟選單時預先抓取檔案以便在點擊手勢內同步呼叫
+  `navigator.share`（若遇 `NotAllowedError` 則改走下載）。
 - **轉傳**：只有文字訊息有。它會開啟聊天室選擇器，排序方式和「切換聊天室」相同；
   確認後把相同的文字當成新訊息送到選定的聊天室。已隱藏的聊天室不會列出。目前還
   不能轉傳媒體。

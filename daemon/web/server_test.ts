@@ -1196,22 +1196,45 @@ Deno.test("/api/open serves whitelisted files inline and keeps download/CSRF gua
     ["m-pdf", pdfPath],
     ["m-fake", fakeDocxPath],
   ]);
+  let releaseSlow: (() => void) | undefined;
+  const slowGate = new Promise<void>((resolve) => {
+    releaseSlow = resolve;
+  });
   const web = await createWeb({
     addr: ADDR,
     key: KEY,
     stateDir,
     log: () => {},
     localBus: {
-      dispatch: (req) => {
+      dispatch: async (req) => {
         if (req.cmd === "download") {
-          const p = paths.get(String(req.messageId || ""));
-          return Promise.resolve(
-            p
-              ? { ok: true, data: { path: p } }
-              : { ok: false, error: "訊息不在快取裡" },
-          );
+          const id = String(req.messageId || "");
+          if (id === "m-expired") {
+            return {
+              ok: false,
+              error: "檔案已過期（LINE 只保留 7 天）",
+              errorCode: "FILE_EXPIRED",
+            };
+          }
+          if (id === "m-unsent") {
+            return {
+              ok: false,
+              error: "訊息已收回",
+              errorCode: "MESSAGE_ALREADY_UNSENT",
+            };
+          }
+          if (id === "m-slow") {
+            await slowGate;
+            return { ok: true, data: { path: docxPath } };
+          }
+          const p = paths.get(id);
+          return p ? { ok: true, data: { path: p } } : {
+            ok: false,
+            error: "訊息不在快取裡",
+            errorCode: "MESSAGE_NOT_IN_CACHE",
+          };
         }
-        return Promise.resolve({ ok: true, data: {} });
+        return { ok: true, data: {} };
       },
       subscribe: () => () => {},
       eventsFrame: () => null,
@@ -1299,7 +1322,50 @@ Deno.test("/api/open serves whitelisted files inline and keeps download/CSRF gua
     await dlRes.body?.cancel();
     assertEquals(dlRes.status, 200);
     assert(dlRes.headers.get("content-disposition")?.startsWith("attachment;"));
+
+    const missingRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-missing", { headers: { cookie } }),
+    );
+    await missingRes.body?.cancel();
+    assertEquals(missingRes.status, 404);
+
+    const unsentRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-unsent", { headers: { cookie } }),
+    );
+    await unsentRes.body?.cancel();
+    assertEquals(unsentRes.status, 404);
+
+    const expiredRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-expired", { headers: { cookie } }),
+    );
+    await expiredRes.body?.cancel();
+    assertEquals(expiredRes.status, 410);
+
+    const slowRequests = Array.from(
+      { length: 8 },
+      () =>
+        web.handle(
+          get("/api/open?chat=c1&messageId=m-slow&name=slow.docx", {
+            headers: { cookie },
+          }),
+        ),
+    );
+    await Promise.resolve();
+    const busyRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-docx&name=busy.docx", {
+        headers: { cookie },
+      }),
+    );
+    await busyRes.body?.cancel();
+    assertEquals(busyRes.status, 503);
+    releaseSlow?.();
+    const slowResponses = await Promise.all(slowRequests);
+    for (const r of slowResponses) {
+      await r.body?.cancel();
+      assertEquals(r.status, 200);
+    }
   } finally {
+    releaseSlow?.();
     web.close();
     await Deno.remove(stateDir, { recursive: true });
   }

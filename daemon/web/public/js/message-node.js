@@ -54,6 +54,7 @@ export function makeMessageNodeBuilder(deps) {
     retrySend,
     suspendPaging,
     copyText,
+    canShareMessage,
     downloadMessage,
     shareMessage,
     forwardText,
@@ -111,10 +112,7 @@ export function makeMessageNodeBuilder(deps) {
         void downloadMessage(chat, current || message);
       });
       actions.append(save);
-      if (
-        typeof navigator?.share === "function" &&
-        typeof navigator?.canShare === "function"
-      ) {
+      if (canShareMessage?.(chat, message)) {
         const share = messageAction("shareFile", "forward");
         share.addEventListener("click", () => {
           const current = rowMessages.get(share.closest(".message-row"));

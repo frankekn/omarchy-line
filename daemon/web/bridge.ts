@@ -37,7 +37,7 @@ import {
   BRIDGE_ORDINARY_QUEUE_MAX,
   bridgeMustAdmitRequest,
 } from "../bridge-contract.ts";
-import { enrichWireError } from "../wire-errors.ts";
+import { classifyWireError, enrichWireError } from "../wire-errors.ts";
 export type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
 
 const STATE_POLL_MS = 500;
@@ -498,6 +498,13 @@ export interface BridgeDeps {
 const HISTORY_HTTP_TIMEOUT_MS = 10_000;
 const OPEN_HTTP_TIMEOUT_MS = 60_000;
 const MESSAGE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const OPEN_NOT_FOUND_CODES = new Set([
+  "MESSAGE_NOT_FOUND",
+  "MESSAGE_ALREADY_UNSENT",
+  "MESSAGE_NOT_IN_CACHE",
+  "MESSAGE_NOT_IN_CHAT",
+]);
+const OPEN_GONE_CODES = new Set(["FILE_EXPIRED", "FILE_GONE"]);
 
 async function queryDaemon(
   deps: Pick<BridgeDeps, "sockPath" | "localBus">,
@@ -506,7 +513,8 @@ async function queryDaemon(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<
-  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+  | { ok: true; data: unknown }
+  | { ok: false; error: string; errorCode?: string; status: number }
 > {
   if (deps.localBus) {
     try {
@@ -519,6 +527,9 @@ async function queryDaemon(
       return {
         ok: false,
         error: String(reply.error || `${label} unavailable`),
+        errorCode: typeof reply.errorCode === "string"
+          ? reply.errorCode
+          : undefined,
         status: 502,
       };
     } catch {
@@ -574,6 +585,9 @@ async function queryDaemon(
       return {
         ok: false,
         error: String(reply.error || `${label} unavailable`),
+        errorCode: typeof reply.errorCode === "string"
+          ? reply.errorCode
+          : undefined,
         status: 502,
       };
     }
@@ -646,14 +660,11 @@ export async function queryDownload(
   );
   if (!res.ok) {
     if (res.status !== 502) return res;
-    if (
-      res.error.includes("已收回") ||
-      res.error.includes("不在快取") ||
-      res.error.includes("不在這個聊天室")
-    ) {
+    const code = res.errorCode ?? classifyWireError(res.error)?.code;
+    if (code && OPEN_NOT_FOUND_CODES.has(code)) {
       return { ok: false, error: res.error, status: 404 };
     }
-    if (res.error.includes("過期")) {
+    if (code && OPEN_GONE_CODES.has(code)) {
       return { ok: false, error: res.error, status: 410 };
     }
     return res;

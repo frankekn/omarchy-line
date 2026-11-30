@@ -16,9 +16,12 @@ export const PAGE_CSP =
 export const FILE_CSP = "default-src 'none'; sandbox";
 
 /**
- * For byte-verified PDFs opened via `/api/file?...&open=1`: omits `sandbox`
- * (which disables Chrome/Firefox/Safari built-in PDF viewers) while still
- * forbidding scripts, styles, and framing.
+ * For byte-verified PDFs opened via `/api/file?...&open=1`: intentionally omits
+ * `sandbox` (which disables Chrome/Firefox/Safari built-in PDF viewers) as an
+ * accepted tradeoff — a same-origin PDF viewer document with session cookies is
+ * mitigated by `%PDF-` magic-byte verification, `X-Content-Type-Options: nosniff`,
+ * browser PDF viewer sandboxing, and `default-src 'none'; object-src 'self';
+ * frame-ancestors 'none'; base-uri 'none'`.
  */
 export const PDF_OPEN_CSP =
   "default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'";
