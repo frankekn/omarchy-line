@@ -716,6 +716,11 @@ export function createMessagesView(ctx) {
         desired.push(item);
       }
     }
+    for (let i = 0; i < desired.length; i++) {
+      if (desired[i].type === "message") {
+        desired[i].continuesNext = Boolean(desired[i + 1]?.continuation);
+      }
+    }
     renderedTail = lastConfirmed(rows);
     renderedRows = rows;
     renderedDesired = desired;
@@ -734,7 +739,8 @@ export function createMessagesView(ctx) {
           hasPreview = model.previews.has(id);
         const unchanged = prior?.message === item.message &&
           prior.preview === preview && prior.hasPreview === hasPreview &&
-          prior.continuation === item.continuation;
+          prior.continuation === item.continuation &&
+          prior.continuesNext === item.continuesNext;
         if (unchanged) continue;
         const signature = messageSignature(item.message, preview, hasPreview);
         if (prior?.signature === signature) {
@@ -742,8 +748,12 @@ export function createMessagesView(ctx) {
           if (prior.continuation !== item.continuation) {
             prior.node.classList.toggle("continuation", item.continuation);
           }
+          if (prior.continuesNext !== item.continuesNext) {
+            prior.node.classList.toggle("group-continued", item.continuesNext);
+          }
           prior.message = item.message;
           prior.continuation = item.continuation;
+          prior.continuesNext = item.continuesNext;
           continue;
         }
         const mediaSignature = mediaKeySignature(
@@ -754,6 +764,7 @@ export function createMessagesView(ctx) {
         const keepMedia = prior?.mediaSignature === mediaSignature;
         let node = messageNode(item.message, !keepMedia);
         node.classList.toggle("continuation", item.continuation);
+        node.classList.toggle("group-continued", item.continuesNext);
         if (prior) {
           if (!keepMedia) ctx.unobservePreviews(prior.node);
           updateMessageParts(
@@ -772,6 +783,7 @@ export function createMessagesView(ctx) {
           message: item.message,
           signature,
           continuation: item.continuation,
+          continuesNext: item.continuesNext,
           mediaSignature,
           preview,
           hasPreview,

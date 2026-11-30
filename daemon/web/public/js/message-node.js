@@ -1,5 +1,5 @@
 // Message row DOM construction and surgical patching for view-messages.js.
-import { $, el, formatClock, icon, richText } from "./dom.js";
+import { $, el, formatClock, icon, richText, setAvatar } from "./dom.js";
 
 export const reactionTypes = {
   NICE: "👍",
@@ -195,12 +195,19 @@ export function makeMessageNodeBuilder(deps) {
       footer = el("div", "message-footer");
     rowMessages.set(row, message);
     row.dataset.messageId = String(message.id || "");
-    if (
-      !own && !(eventNotice && message.chatEvent) &&
-      (chat.startsWith("c") || chat.startsWith("r")) && message.fromName
-    ) column.append(el("div", "sender", message.fromName));
     const system = message.unsent || message.decryptFailed ||
       ["CHATEVENT", "POSTNOTIFICATION"].includes(message.contentType);
+    const showGroupSender = !own && !(eventNotice && message.chatEvent) &&
+      (chat.startsWith("c") || chat.startsWith("r")) && message.fromName;
+    if (showGroupSender) {
+      if (!system) {
+        const avatar = el("span", "avatar message-avatar");
+        avatar.setAttribute("aria-hidden", "true");
+        setAvatar(avatar, message.fromAvatar, message.fromName);
+        row.append(avatar);
+      }
+      column.append(el("div", "sender", message.fromName));
+    }
     const bubble = el("div", `bubble${system ? " system" : ""}`);
     if (message.replyTo && !message.unsent) {
       const quote = message.replyTo,
@@ -500,8 +507,17 @@ export function makeMessageNodeBuilder(deps) {
     oldMessage,
     message,
   ) {
-    const oldColumn = oldRow.firstElementChild;
-    const newColumn = newRow.firstElementChild;
+    const oldColumn = oldRow.querySelector(":scope > .message-column");
+    const newColumn = newRow.querySelector(":scope > .message-column");
+    const oldAvatar = oldRow.querySelector(":scope > .message-avatar");
+    const newAvatar = newRow.querySelector(":scope > .message-avatar");
+    if (oldAvatar && newAvatar) {
+      setAvatar(oldAvatar, message.fromAvatar, message.fromName);
+    } else if (oldAvatar) {
+      oldAvatar.remove();
+    } else if (newAvatar) {
+      oldRow.insertBefore(newAvatar, oldColumn);
+    }
     const oldBubble = oldColumn.querySelector(":scope > .bubble");
     const newBubble = newColumn.querySelector(":scope > .bubble");
     const oldFooter = oldColumn.querySelector(":scope > .message-footer");

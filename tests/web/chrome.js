@@ -49,6 +49,15 @@ async function bottomLeft(page, selector) {
   return box;
 }
 
+async function topLeft(page, selector, topInset = 0) {
+  const box = await page.locator(selector).boundingBox();
+  assert.ok(box, `${selector} has a box`);
+  assert.ok(box.width >= 44 && box.height >= 44, `${selector} target size`);
+  assert.ok(box.x >= 0 && box.x + box.width <= 64, `${selector} top-left x`);
+  assert.ok(box.y >= topInset, `${selector} clears top inset: ${box.y}`);
+  return box;
+}
+
 export async function chrome(h) {
   await desktop(h);
   await phone(h);
@@ -308,8 +317,13 @@ async function phone(h) {
     });
   }
   await h.signIn(page);
-  const opener = await bottomLeft(page, "#settings-open");
+  await topLeft(
+    page,
+    "#settings-open",
+    h.browserName === "chromium" ? topInset : 0,
+  );
   assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+  assert.equal(await page.locator("#sync").isVisible(), false);
   const topBox = await page.locator(".sidebar-top").boundingBox();
   const firstRowBox = await page.locator("#chat-list .chat-row").first()
     .boundingBox();
@@ -318,10 +332,6 @@ async function phone(h) {
   assert.equal(topBox?.y, 0);
   assert.ok(toggleBox && toggleBox.width >= 44 && toggleBox.height >= 44);
   if (h.browserName === "chromium") {
-    assert.ok(
-      opener.y + opener.height <= 844 - inset,
-      `settings clears the home indicator: ${opener.y + opener.height}`,
-    );
     assert.ok(filterBox && filterBox.y >= topInset, "heading clears notch");
     assert.ok(toggleBox && toggleBox.y >= topInset, "toggle clears notch");
     assert.ok(
@@ -366,6 +376,30 @@ async function phone(h) {
   }
   assert.equal(await page.locator("#settings-open").isVisible(), false);
   assert.equal(await page.locator(".app-corner").isVisible(), false);
+  // Group messages show sender avatar and side-aligned metadata, and mobile
+  // composer folds photo + file pickers into the + menu.
+  const incomingRow = page.locator(
+    "#messages article.message-row:not(.own):not(.unsent):not(.event-notice)",
+  ).first();
+  const msgAvatar = await incomingRow.locator(".message-avatar").boundingBox();
+  const msgBubble = await incomingRow.locator(".bubble").boundingBox();
+  const msgMeta = await incomingRow.locator(".message-meta").boundingBox();
+  assert.ok(msgAvatar && msgAvatar.width === 28, "group sender avatar shown");
+  assert.ok(
+    msgBubble && msgMeta && msgMeta.x >= msgBubble.x + msgBubble.width,
+    "message metadata sits beside the bubble",
+  );
+  assert.equal(await page.locator("#attach-photo").isVisible(), false);
+  await page.locator("#attach").tap();
+  await page.locator("#attach-menu:not([hidden])").waitFor();
+  assert.equal(await page.locator("#attach-menu-photo").isVisible(), true);
+  assert.equal(await page.locator("#attach-menu-file").isVisible(), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#attach-menu").isVisible(), false);
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "attach",
+  );
   assert.deepEqual(await overflow(page), [], "390 chat");
   await axeScan(page, "390 chat");
   h.step("chat-has-only-its-header-390");
@@ -489,7 +523,7 @@ async function narrow(h) {
   const tap = await tapSocket(page);
   await h.signIn(page);
   await page.addScriptTag({ content: axe.source });
-  await bottomLeft(page, "#settings-open");
+  await topLeft(page, "#settings-open");
   const narrowToggle = await page.locator("#mobile-search-toggle")
     .boundingBox();
   assert.ok(
