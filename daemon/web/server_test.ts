@@ -15,10 +15,12 @@ import {
   sniffAlphaImage,
   sniffHeif,
   sniffInline,
+  sniffOpenType,
   thumbTranscodeArgs,
   uploadName,
   Uploads,
 } from "./files.ts";
+import { PDF_OPEN_CSP } from "./http.ts";
 import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
 import {
@@ -179,6 +181,79 @@ Deno.test("only images and mp4 are served inline", () => {
   assertEquals(sniffInline(ftyp("heic")), null);
   assertEquals(sniffInline(ftyp("mif1")), null);
   assertEquals(sniffInline(new TextEncoder().encode("<html><script>")), null);
+});
+
+Deno.test("sniffOpenType validates whitelisted formats against magic bytes", () => {
+  const enc = new TextEncoder();
+  const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]);
+  const ole = new Uint8Array([
+    0xd0,
+    0xcf,
+    0x11,
+    0xe0,
+    0xa1,
+    0xb1,
+    0x1a,
+    0xe1,
+  ]);
+  const pdf = enc.encode("%PDF-1.7\n");
+  assertEquals(sniffOpenType(pdf, "doc"), "application/pdf");
+  assertEquals(
+    sniffOpenType(zip, "4.docx"),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  );
+  assertEquals(
+    sniffOpenType(zip, "budget.xlsx"),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  );
+  assertEquals(
+    sniffOpenType(zip, "deck.pptx"),
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  );
+  assertEquals(sniffOpenType(zip, "archive.zip"), null);
+  assertEquals(sniffOpenType(ole, "legacy.doc"), "application/msword");
+  assertEquals(sniffOpenType(ole, "legacy.xls"), "application/vnd.ms-excel");
+  assertEquals(
+    sniffOpenType(ole, "legacy.ppt"),
+    "application/vnd.ms-powerpoint",
+  );
+  assertEquals(
+    sniffOpenType(new Uint8Array([0x49, 0x44, 0x33, 3, 0]), "song.mp3"),
+    "audio/mpeg",
+  );
+  assertEquals(
+    sniffOpenType(
+      enc.encode("RIFF\x00\x00\x00\x00WAVE"),
+      "sound.wav",
+    ),
+    "audio/wav",
+  );
+  assertEquals(
+    sniffOpenType(enc.encode("OggS\x00\x02"), "clip.ogg"),
+    "audio/ogg",
+  );
+  assertEquals(
+    sniffOpenType(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0]), "clip.webm"),
+    "video/webm",
+  );
+  assertEquals(
+    sniffOpenType(enc.encode("build ok\n"), "build.log"),
+    "text/plain; charset=utf-8",
+  );
+  // Active formats and spoofed bytes must stay rejected.
+  assertEquals(
+    sniffOpenType(enc.encode("<html><script>alert(1)</script>"), "page.html"),
+    null,
+  );
+  assertEquals(
+    sniffOpenType(enc.encode("<svg onload=alert(1)>"), "vec.svg"),
+    null,
+  );
+  assertEquals(sniffOpenType(enc.encode("<html>"), "fake.docx"), null);
+  assertEquals(
+    sniffOpenType(new Uint8Array([0x41, 0x00, 0x42]), "bin.txt"),
+    null,
+  );
 });
 
 Deno.test("sign-in: wrong key, right key, then too many tries", async () => {
@@ -1091,6 +1166,139 @@ Deno.test("/api/file names a download as the page asks", async () => {
     );
     await denied.body?.cancel();
     assertEquals(denied.status, 401);
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("/api/open serves whitelisted files inline and keeps download/CSRF guards", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-open-" });
+  await Deno.mkdir(`${stateDir}/media`, { recursive: true });
+  await Deno.writeTextFile(
+    `${stateDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  const docxPath = `${stateDir}/media/m-docx`;
+  const pdfPath = `${stateDir}/media/m-pdf`;
+  const fakeDocxPath = `${stateDir}/media/m-fake`;
+  await Deno.writeFile(
+    docxPath,
+    new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0, 0, 0]),
+  );
+  await Deno.writeFile(pdfPath, new TextEncoder().encode("%PDF-1.7\n"));
+  await Deno.writeTextFile(
+    fakeDocxPath,
+    "<html><script>alert(1)</script></html>",
+  );
+  const paths = new Map([
+    ["m-docx", docxPath],
+    ["m-pdf", pdfPath],
+    ["m-fake", fakeDocxPath],
+  ]);
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir,
+    log: () => {},
+    localBus: {
+      dispatch: (req) => {
+        if (req.cmd === "download") {
+          const p = paths.get(String(req.messageId || ""));
+          return Promise.resolve(
+            p
+              ? { ok: true, data: { path: p } }
+              : { ok: false, error: "訊息不在快取裡" },
+          );
+        }
+        return Promise.resolve({ ok: true, data: {} });
+      },
+      subscribe: () => () => {},
+      eventsFrame: () => null,
+    },
+  });
+  try {
+    const cookie = await signedInCookie(web);
+    assertEquals(
+      (await web.handle(get("/api/open?chat=c1&messageId=m-docx"))).status,
+      401,
+    );
+    const cross = await web.handle(
+      get("/api/open?chat=c1&messageId=m-docx", {
+        headers: { cookie, "sec-fetch-site": "cross-site" },
+      }),
+    );
+    await cross.body?.cancel();
+    assertEquals(cross.status, 403);
+    const bad = await web.handle(
+      get("/api/open?chat=bad/chat&messageId=m-docx", { headers: { cookie } }),
+    );
+    await bad.body?.cancel();
+    assertEquals(bad.status, 400);
+
+    const docxRes = await web.handle(
+      get(
+        `/api/open?chat=c1&messageId=m-docx&name=${
+          encodeURIComponent("報告4.docx")
+        }`,
+        { headers: { cookie, "sec-fetch-site": "same-origin" } },
+      ),
+    );
+    await docxRes.body?.cancel();
+    assertEquals(docxRes.status, 200);
+    assertEquals(
+      docxRes.headers.get("content-type"),
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    assert(docxRes.headers.get("content-disposition")?.startsWith("inline;"));
+
+    const pdfRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-pdf&name=report.pdf", {
+        headers: { cookie },
+      }),
+    );
+    await pdfRes.body?.cancel();
+    assertEquals(pdfRes.status, 200);
+    assertEquals(pdfRes.headers.get("content-type"), "application/pdf");
+    assertEquals(pdfRes.headers.get("content-security-policy"), PDF_OPEN_CSP);
+    assert(pdfRes.headers.get("content-disposition")?.startsWith("inline;"));
+
+    const pdfNoExtRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-pdf&name=report", {
+        headers: { cookie },
+      }),
+    );
+    await pdfNoExtRes.body?.cancel();
+    assertEquals(pdfNoExtRes.status, 200);
+    assertEquals(pdfNoExtRes.headers.get("content-type"), "application/pdf");
+    assertEquals(
+      pdfNoExtRes.headers.get("content-disposition"),
+      `inline; filename="report.pdf"; filename*=UTF-8''report.pdf`,
+    );
+
+    const fakeRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-fake&name=fake.docx", {
+        headers: { cookie },
+      }),
+    );
+    await fakeRes.body?.cancel();
+    assertEquals(fakeRes.status, 200);
+    assertEquals(
+      fakeRes.headers.get("content-type"),
+      "application/octet-stream",
+    );
+    assert(
+      fakeRes.headers.get("content-disposition")?.startsWith("attachment;"),
+    );
+
+    const dlRes = await web.handle(
+      get("/api/open?chat=c1&messageId=m-docx&name=4.docx&download=1", {
+        headers: { cookie },
+      }),
+    );
+    await dlRes.body?.cancel();
+    assertEquals(dlRes.status, 200);
+    assert(dlRes.headers.get("content-disposition")?.startsWith("attachment;"));
   } finally {
     web.close();
     await Deno.remove(stateDir, { recursive: true });

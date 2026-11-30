@@ -1015,6 +1015,8 @@ async function hydrateLocalMediaState(
     needsPreview ? lookup(message.id, true) : Promise.resolve(null),
   ]);
 
+  if (original !== null) message.mediaCached = true;
+
   if (message.mediaState === "expired") {
     if (
       original !== null ||

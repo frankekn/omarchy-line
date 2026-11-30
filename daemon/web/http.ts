@@ -15,6 +15,14 @@ export const PAGE_CSP =
 /** For files from the media cache: never a document of this origin. */
 export const FILE_CSP = "default-src 'none'; sandbox";
 
+/**
+ * For byte-verified PDFs opened via `/api/file?...&open=1`: omits `sandbox`
+ * (which disables Chrome/Firefox/Safari built-in PDF viewers) while still
+ * forbidding scripts, styles, and framing.
+ */
+export const PDF_OPEN_CSP =
+  "default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+
 export function securityHeaders(extra: HeadersInit = {}): Headers {
   const h = new Headers(extra);
   if (!h.has("Content-Security-Policy")) {

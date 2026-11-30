@@ -110,6 +110,9 @@ the top of `app.css`. Check every change in a real browser.
   - Pointer hover effects stay inside `@media (hover: hover) and (pointer: fine)`
     with explicit `:active` feedback and touch highlight/selection guards on UI
     chrome.
+  - File and non-previewable media cards pair a primary full-card Open link
+    (`/api/open`, showing a `Ready` badge when cached locally) with a 44px
+    secondary Download icon link rather than nesting buttons inside links.
   - The message actions button hides on every device. On a touch screen, a
     long press on the message opens the same menu.
 - Touch targets stay at least 44px. A smaller painted control sits inside the

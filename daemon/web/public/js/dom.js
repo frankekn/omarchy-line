@@ -32,6 +32,11 @@ export const fileUrl = (path, download = false, name = "", thumb = false) =>
   `${profileApiBase()}/api/file?path=${encodeURIComponent(String(path))}${
     download ? "&download=1" : thumb ? "&thumb=1" : ""
   }${download && name ? `&name=${encodeURIComponent(String(name))}` : ""}`;
+export const openFileUrl = (chat, messageId, name = "", download = false) =>
+  `${profileApiBase()}/api/open?chat=${encodeURIComponent(String(chat))}` +
+  `&messageId=${encodeURIComponent(String(messageId))}` +
+  `${name ? `&name=${encodeURIComponent(String(name))}` : ""}` +
+  `${download ? "&download=1" : ""}`;
 /** Minutes and seconds of a clip length in milliseconds. */
 export function durationText(ms) {
   const total = Math.round(Number(ms) / 1000);

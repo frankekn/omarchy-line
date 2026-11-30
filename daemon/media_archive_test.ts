@@ -219,6 +219,7 @@ Deno.test("hydrateLocalMediaState bypasses expiry only for archived files and ne
   );
   assertEquals(fileMsg.mediaState, "ok");
   assertEquals(fileMsg.mediaPath, undefined);
+  assertEquals(fileMsg.mediaCached, true);
 
   // Expired IMAGE with archived original only -> ok + mediaPath + previewable.
   const imgOrig = baseMsg({
@@ -287,6 +288,7 @@ Deno.test("hydrateLocalMediaState bypasses expiry only for archived files and ne
   );
   assertEquals(vidPrevOnly.mediaState, "expired");
   assertEquals(vidPrevOnly.mediaPath, "/media/v3-preview");
+  assertEquals(vidPrevOnly.mediaCached, undefined);
 
   // Recalled media remains unsent even if cached on disk.
   const unsent = baseMsg({

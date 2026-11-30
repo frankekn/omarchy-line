@@ -86,8 +86,12 @@ WebSocket 會保持授權直到斷線；新的 HTTP 請求與 WebSocket 握手�
 - WebSocket 只轉送網頁本身會送出的指令，其他 daemon 指令一律拒絕。
 - 網頁只能讀 media 快取和登入 QR。這個邊界假設 state 目錄沒有被不可信任的本機程式
   更動。以 daemon 使用者身分執行的程式本來就能直接讀取 `storage.json`。
-- 伺服器可直接顯示 JPEG、PNG、GIF、WebP 和有 ISO-BMFF `ftyp` 標記的檔案；其他
-  檔案會下載。能否播放取決於瀏覽器。
+- 伺服器可透過 `/api/file` 直接顯示 JPEG、PNG、GIF、WebP 和有 ISO-BMFF `ftyp`
+  標記的檔案；其他檔案預設下載。透過 `/api/open`（`?open=1`）開啟檔案時，會先以
+  magic bytes 驗證安全白名單（圖片、MP4／WebM／QuickTime／音訊、PDF、Office
+  `.docx`／`.xlsx`／`.pptx`／`.doc`／`.xls`／`.ppt`，以及不含 NUL 的純文字
+  `.txt`／`.md`／`.csv`／`.json`／`.log`——絕不內嵌 HTML、SVG 或可執行內容），並拒絕
+  跨站 `Sec-Fetch-Site` 請求。是否能直接預覽或播放取決於瀏覽器與系統。
 - 圖片和 GIF 上限為 20 MiB，影片和檔案上限為 1 GiB；網頁會在上傳前檢查內容和檔名。
 - 瀏覽器直接從 HTTPS 網址載入貼圖和 FLEX 圖片。那些主機看得到瀏覽器的 IP 位址與
   請求的網址。
@@ -253,7 +257,10 @@ daemon 沒有寫的欄位就不顯示。`state.json` 沒有 daemon 版本或 com
   「已複製」。
 - **另存**：透過 `/api/file` 下載圖片、影片、檔案或語音，和其他媒體一樣經過
   session cookie 和 Host 檢查。檔名使用 LINE 的檔名；沒有檔名時使用像
-  `line-image-<id>.png` 的名稱，副檔名依檔案內容決定。圖片檢視器也有「下載原圖」。
+  `line-image-<id>.png` 的名稱，副檔名依檔案內容決定。檔案泡泡會透過
+  `/api/open` 提供主要「開啟」連結（支援格式可在 iOS Quick Look 或瀏覽器分頁直接預覽，
+  已快取時顯示「已下載」，旁附獨立下載圖示鈕；瀏覽器支援 Web Share Files 時於訊息選單另提供「分享」）。
+  圖片檢視器也有「下載原圖」。
 - **轉傳**：只有文字訊息有。它會開啟聊天室選擇器，排序方式和「切換聊天室」相同；
   確認後把相同的文字當成新訊息送到選定的聊天室。已隱藏的聊天室不會列出。目前還
   不能轉傳媒體。

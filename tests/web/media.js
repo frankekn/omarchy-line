@@ -109,4 +109,40 @@ export async function media(h) {
   );
   assert.ok(tap.sent.filter((m) => m.cmd === "sendFile").length >= 2);
   h.step("paste-drop-upload");
+
+  await page.getByRole("button", { name: /STUB 工作 \/ Deploy/ }).click();
+  const fileRow = log.locator('article[data-message-id="cstub-work-m3"]');
+  await fileRow.scrollIntoViewIfNeeded();
+  const openLink = fileRow.locator("a.file-open-main");
+  const saveLink = fileRow.locator("a.file-save-link");
+  await openLink.waitFor();
+  assert.equal(await openLink.getAttribute("target"), "_blank");
+  assert.equal(await openLink.getAttribute("rel"), "noopener");
+  const openHref = await openLink.getAttribute("href");
+  assert.ok(openHref && openHref.includes("/api/open?"));
+  assert.equal(openHref.includes("download=1"), false);
+  assert.equal(await saveLink.getAttribute("download"), "stub-build-log.txt");
+  const saveHref = await saveLink.getAttribute("href");
+  assert.ok(saveHref && saveHref.includes("&download=1"));
+
+  const openResponse = await page.request.get(new URL(openHref, h.base).href);
+  assert.equal(openResponse.status(), 200);
+  assert.ok(
+    openResponse.headers()["content-type"]?.startsWith("text/plain"),
+  );
+  assert.ok(
+    openResponse.headers()["content-disposition"]?.startsWith("inline;"),
+  );
+  assert.equal(openResponse.headers()["x-content-type-options"], "nosniff");
+
+  const fileDownloaded = page.waitForEvent("download");
+  await saveLink.click();
+  const savedFile = await fileDownloaded;
+  assert.equal(savedFile.suggestedFilename(), "stub-build-log.txt");
+  assert.ok(
+    (await fileRow.locator(".file-details small").textContent())?.includes(
+      "Ready",
+    ),
+  );
+  h.step("file-open-and-download");
 }

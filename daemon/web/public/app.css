@@ -1232,11 +1232,34 @@ button.mention:hover {
 .file-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-width: 180px;
+  gap: 4px;
+  min-width: min(180px, 100%);
+  max-width: 100%;
+}
+.file-open-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 4px;
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+@media (hover:hover) and (pointer:fine) {
+  .file-open-main:hover {
+    background: var(--hover);
+  }
+}
+.file-open-main:active {
+  background: var(--hover);
 }
 .file-icon {
   display: grid;
+  flex: none;
   color: var(--accent);
 }
 .file-details {
@@ -1250,7 +1273,54 @@ button.mention:hover {
   font-weight: 500;
 }
 .file-details small {
+  display: block;
   color: var(--muted);
+  overflow-wrap: break-word;
+}
+.file-action-label {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-size: calc(12rem / 14);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.file-save-link {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  text-decoration: none;
+}
+@media (max-width: 360px) {
+  .file-card {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .file-open-main {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    flex: 1 1 auto;
+  }
+  .file-details {
+    flex-basis: 80px;
+  }
+}
+@media (max-width: 480px) {
+  :root[data-text-size="150"] .file-card,
+  :root[data-message-text-size="150"] .file-card {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  :root[data-text-size="150"] .file-open-main,
+  :root[data-message-text-size="150"] .file-open-main {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    flex: 1 1 auto;
+  }
+  :root[data-text-size="150"] .file-details,
+  :root[data-message-text-size="150"] .file-details {
+    flex-basis: 80px;
+  }
 }
 .download-button,
 .retry-button {

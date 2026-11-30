@@ -55,6 +55,7 @@ export function createMessagesView(ctx) {
       suspendPaging,
       copyText: (text) => ctx.copyText(text),
       downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
+      shareMessage: (chat, message) => ctx.shareMessage(chat, message),
       forwardText: (text, focus) => ctx.forwardText(text, focus),
       startReply: (message) => ctx.startReply(message),
       closeReactionPicker: (id) => ctx.closeReactionPicker(id),

@@ -7,6 +7,7 @@ import {
   fileUrl,
   httpsUrl,
   icon,
+  openFileUrl,
   safeImage,
   sizeText,
 } from "./dom.js";
@@ -28,6 +29,7 @@ export function createMediaView(ctx) {
   let lightboxChat = "", lightboxAccount = "";
   let lightboxGeneration = 0, pictureGeneration = 0;
   const downloads = new Map(), originals = new Map();
+  const cachedFiles = new Set();
   const audioUrls = new Map();
   let pinch = null, touchDrag = null, mouseDrag = null;
   // A gesture that moved the picture must not also count as a dismissing tap;
@@ -68,6 +70,7 @@ export function createMediaView(ctx) {
           inViewer ? lightboxGeneration : null,
         ).promise;
       if (model.account !== account) return;
+      cachedFiles.add(originalKey(account, chat, message));
       const link = el("a");
       const name = downloadName(message);
       link.href = fileUrl(path, true, name);
@@ -77,6 +80,53 @@ export function createMediaView(ctx) {
       link.click();
       link.remove();
     } catch (error) {
+      displayError(error);
+    }
+  }
+  async function shareMessage(chat, message) {
+    const account = model.account;
+    const name = downloadName(message);
+    try {
+      const response = await fetch(openFileUrl(chat, message.id, name), {
+        credentials: "same-origin",
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new Error(text || t("mediaFailed"));
+      }
+      const blob = await response.blob();
+      if (model.account !== account) return;
+      cachedFiles.add(originalKey(account, chat, message));
+      const rawType = (response.headers.get("content-type") || blob.type || "")
+        .split(";")[0]
+        .trim();
+      const file = new File([blob], name, rawType ? { type: rawType } : {});
+      if (
+        typeof navigator?.share === "function" &&
+        typeof navigator?.canShare === "function" &&
+        navigator.canShare({ files: [file] })
+      ) {
+        await navigator.share({ files: [file], title: name });
+        return;
+      }
+      const blobUrl = URL.createObjectURL(blob);
+      try {
+        const link = el("a");
+        link.href = blobUrl;
+        link.download = name;
+        link.hidden = true;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+      if (error?.name === "NotAllowedError") {
+        await downloadMessage(chat, message);
+        return;
+      }
       displayError(error);
     }
   }
@@ -759,7 +809,10 @@ export function createMediaView(ctx) {
       }
     }
     if (type === "FILE" || type === "VIDEO" || !message.previewable) {
-      const card = el("div", "file-card"), info = el("span", "file-details");
+      const card = el("div", "file-card");
+      const info = el("span", "file-details");
+      const name = downloadName(message);
+      const key = originalKey(model.account, chat, message);
       info.append(
         el(
           "strong",
@@ -772,15 +825,46 @@ export function createMediaView(ctx) {
               : t("file")),
         ),
       );
-      if (message.fileSize !== undefined) {
-        info.append(el("small", "", sizeText(message.fileSize)));
-      }
-      const button = el("button", "download-button", t("download"));
-      button.type = "button";
-      button.addEventListener("click", () => downloadMessage(chat, message));
+      const sizeLabel = message.fileSize !== undefined
+        ? sizeText(message.fileSize)
+        : "";
+      const metaText = () => {
+        const cached = Boolean(message.mediaCached || cachedFiles.has(key));
+        if (sizeLabel && cached) return `${sizeLabel} · ${t("cachedFile")}`;
+        return cached ? t("cachedFile") : sizeLabel;
+      };
+      const meta = el("small", "", metaText());
+      meta.hidden = !meta.textContent;
+      info.append(meta);
+      const markCached = () => {
+        cachedFiles.add(key);
+        const text = metaText();
+        meta.textContent = text;
+        meta.hidden = !text;
+      };
+      const openLink = el("a", "file-open-main");
+      openLink.href = openFileUrl(chat, message.id, name);
+      openLink.target = "_blank";
+      openLink.rel = "noopener";
       const mark = el("span", "file-icon");
-      mark.append(icon(type === "VIDEO" ? "play" : "download"));
-      card.append(mark, info, button);
+      mark.append(
+        icon(type === "VIDEO" ? "play" : type === "IMAGE" ? "photo" : "file"),
+      );
+      openLink.append(
+        mark,
+        info,
+        el("span", "file-action-label", t("openFile")),
+      );
+      openLink.addEventListener("click", markCached);
+
+      const saveLink = el("a", "icon-button file-save-link");
+      saveLink.href = openFileUrl(chat, message.id, name, true);
+      saveLink.download = name;
+      saveLink.title = t("download");
+      saveLink.setAttribute("aria-label", `${t("download")} ${name}`);
+      saveLink.append(icon("download"));
+      saveLink.addEventListener("click", markCached);
+      card.append(openLink, saveLink);
       bubble.append(card);
     }
   }
@@ -858,6 +942,7 @@ export function createMediaView(ctx) {
   return {
     addMedia,
     downloadMessage,
+    shareMessage,
     unobservePreviews,
     refreshLightbox,
     visiblePreviewIds,

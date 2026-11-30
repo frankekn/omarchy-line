@@ -24,6 +24,7 @@ export function mediaSignatureFor(
     message.mediaState,
     message.previewable,
     message.mediaPath,
+    Boolean(message.mediaCached),
     message.hasMedia,
     message.stickerUrl,
     message.flexImages,
@@ -54,6 +55,7 @@ export function makeMessageNodeBuilder(deps) {
     suspendPaging,
     copyText,
     downloadMessage,
+    shareMessage,
     forwardText,
     startReply,
     closeReactionPicker,
@@ -109,6 +111,17 @@ export function makeMessageNodeBuilder(deps) {
         void downloadMessage(chat, current || message);
       });
       actions.append(save);
+      if (
+        typeof navigator?.share === "function" &&
+        typeof navigator?.canShare === "function"
+      ) {
+        const share = messageAction("shareFile", "forward");
+        share.addEventListener("click", () => {
+          const current = rowMessages.get(share.closest(".message-row"));
+          void shareMessage(chat, current || message);
+        });
+        actions.append(share);
+      }
     }
     if (
       text && message.contentType === "NONE" && !message.decryptFailed

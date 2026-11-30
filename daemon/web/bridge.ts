@@ -496,33 +496,18 @@ export interface BridgeDeps {
 }
 
 const HISTORY_HTTP_TIMEOUT_MS = 10_000;
+const OPEN_HTTP_TIMEOUT_MS = 60_000;
+const MESSAGE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
-/**
- * Read-only history query for HTTP pre-WS bootstrap (`GET /api/history`).
- * Always forces `markRead: false` so prefetching never mutates LINE read state.
- */
-export async function queryHistory(
+async function queryDaemon(
   deps: Pick<BridgeDeps, "sockPath" | "localBus">,
-  chat: string,
-  count = 50,
+  req: Record<string, unknown>,
+  label: string,
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<
   { ok: true; data: unknown } | { ok: false; error: string; status: number }
 > {
-  if (!CHAT_ID_RE.test(chat)) {
-    return { ok: false, error: "invalid chat", status: 400 };
-  }
-  const safeCount = Math.min(
-    200,
-    Math.max(1, Number.isFinite(count) ? Math.floor(count) : 50),
-  );
-  const req = {
-    id: 1,
-    cmd: "history",
-    chat,
-    count: safeCount,
-    markRead: false,
-  };
   if (deps.localBus) {
     try {
       const reply = await deps.localBus.dispatch(
@@ -533,11 +518,11 @@ export async function queryHistory(
       if (reply.ok === true) return { ok: true, data: reply.data };
       return {
         ok: false,
-        error: String(reply.error || "history unavailable"),
+        error: String(reply.error || `${label} unavailable`),
         status: 502,
       };
     } catch {
-      return { ok: false, error: "history unavailable", status: 502 };
+      return { ok: false, error: `${label} unavailable`, status: 502 };
     }
   }
   let conn: Deno.UnixConn | null = null;
@@ -545,11 +530,11 @@ export async function queryHistory(
   const timeout = new AbortController();
   const onAbort = () => timeout.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => timeout.abort(), HISTORY_HTTP_TIMEOUT_MS);
+  const timer = setTimeout(() => timeout.abort(), timeoutMs);
   try {
     conn = await Deno.connect({ transport: "unix", path: deps.sockPath });
     if (timeout.signal.aborted) {
-      return { ok: false, error: "history aborted", status: 504 };
+      return { ok: false, error: `${label} aborted`, status: 504 };
     }
     const bytes = new TextEncoder().encode(JSON.stringify(req) + "\n");
     let off = 0;
@@ -573,7 +558,7 @@ export async function queryHistory(
     for (;;) {
       const next = await Promise.race([reader.read(), abortPromise]);
       if (timeout.signal.aborted) {
-        return { ok: false, error: "history timed out", status: 504 };
+        return { ok: false, error: `${label} timed out`, status: 504 };
       }
       if (next.done) {
         return { ok: false, error: "daemon offline", status: 503 };
@@ -588,7 +573,7 @@ export async function queryHistory(
       if (reply.ok === true) return { ok: true, data: reply.data };
       return {
         ok: false,
-        error: String(reply.error || "history unavailable"),
+        error: String(reply.error || `${label} unavailable`),
         status: 502,
       };
     }
@@ -599,7 +584,7 @@ export async function queryHistory(
     ) {
       return { ok: false, error: "daemon offline", status: 503 };
     }
-    return { ok: false, error: "history unavailable", status: 502 };
+    return { ok: false, error: `${label} unavailable`, status: 502 };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
@@ -610,6 +595,75 @@ export async function queryHistory(
       conn?.close();
     } catch { /* closed */ }
   }
+}
+
+/**
+ * Read-only history query for HTTP pre-WS bootstrap (`GET /api/history`).
+ * Always forces `markRead: false` so prefetching never mutates LINE read state.
+ */
+export async function queryHistory(
+  deps: Pick<BridgeDeps, "sockPath" | "localBus">,
+  chat: string,
+  count = 50,
+  signal?: AbortSignal,
+): Promise<
+  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+> {
+  if (!CHAT_ID_RE.test(chat)) {
+    return { ok: false, error: "invalid chat", status: 400 };
+  }
+  const safeCount = Math.min(
+    200,
+    Math.max(1, Number.isFinite(count) ? Math.floor(count) : 50),
+  );
+  return await queryDaemon(
+    deps,
+    { id: 1, cmd: "history", chat, count: safeCount, markRead: false },
+    "history",
+    HISTORY_HTTP_TIMEOUT_MS,
+    signal,
+  );
+}
+
+/** Resolve or fetch an archived attachment path for `GET /api/open`. */
+export async function queryDownload(
+  deps: Pick<BridgeDeps, "sockPath" | "localBus">,
+  chat: string,
+  messageId: string,
+  signal?: AbortSignal,
+): Promise<
+  { ok: true; path: string } | { ok: false; error: string; status: number }
+> {
+  if (!CHAT_ID_RE.test(chat) || !MESSAGE_ID_RE.test(messageId)) {
+    return { ok: false, error: "invalid request", status: 400 };
+  }
+  const res = await queryDaemon(
+    deps,
+    { id: 1, cmd: "download", chat, messageId },
+    "download",
+    OPEN_HTTP_TIMEOUT_MS,
+    signal,
+  );
+  if (!res.ok) {
+    if (res.status !== 502) return res;
+    if (
+      res.error.includes("已收回") ||
+      res.error.includes("不在快取") ||
+      res.error.includes("不在這個聊天室")
+    ) {
+      return { ok: false, error: res.error, status: 404 };
+    }
+    if (res.error.includes("過期")) {
+      return { ok: false, error: res.error, status: 410 };
+    }
+    return res;
+  }
+  const data = asObject(res.data);
+  const path = typeof data?.path === "string" ? data.path : "";
+  if (!path.startsWith("/")) {
+    return { ok: false, error: "download unavailable", status: 502 };
+  }
+  return { ok: true, path };
 }
 
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */

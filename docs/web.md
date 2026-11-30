@@ -168,7 +168,12 @@ daemon connects to its own socket. These are different from the panel:
   process. A program running as the daemon's user can already read
   `storage.json` directly.
 - The server can serve JPEG, PNG, GIF, WebP and files with an ISO-BMFF `ftyp`
-  signature inline; other files download. Playback depends on the browser.
+  signature inline via `/api/file`; other files download unless opened
+  through `/api/open` (`?open=1`), which verifies magic bytes against a safe
+  whitelist (images, MP4/WebM/QuickTime/audio, PDF, Office `.docx`/`.xlsx`/`.pptx`/`.doc`/`.xls`/`.ppt`,
+  and NUL-free plain text `.txt`/`.md`/`.csv`/`.json`/`.log` — never HTML, SVG,
+  or active content) and rejects cross-site `Sec-Fetch-Site` requests. Playback
+  and Quick Look support depend on the browser.
 - Image and GIF uploads stop at 20 MiB; videos and files stop at 1 GiB. The
   page checks the file's contents and name before uploading it.
 - The browser loads stickers and FLEX images directly from their HTTPS URLs.
@@ -392,7 +397,11 @@ message area. The menu can also offer:
   `/api/file`, with the same session cookie and host checks as other media.
   The file gets its LINE file name; without one it gets a name such as
   `line-image-<id>.png`, where the extension comes from the file's contents.
-  The image viewer also has **Download original**.
+  File bubbles open via `/api/open` (`Open`, triggering iOS Quick Look or a
+  browser preview tab for supported formats, plus a secondary download icon link
+  and a message-menu **Share** action when Web Share Files is supported) and
+  display `Ready` once cached locally. The image viewer also has **Download
+  original**.
 - **Forward** is on text messages only. It opens a chat picker with the same
   ranking as the chat switcher, asks for confirmation, and sends the same text
   to the chosen chat as a new message. Hidden chats are not listed. Media
