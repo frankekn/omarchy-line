@@ -58,6 +58,7 @@ const strings = {
   confirmLogout: ["確定要登出 LINE？", "Sign out of LINE?"],
   chats: ["聊天", "Chats"],
   search: ["搜尋聊天", "Search chats"],
+  toggleSearch: ["搜尋與捷徑", "Search and shortcuts"],
   emptyTitle: ["選擇一個聊天室", "Choose a conversation"],
   // {switch} and {next} become the platform's keys (js/view-switcher.js).
   emptyDescription: [

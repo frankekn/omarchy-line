@@ -52,6 +52,7 @@ async function bottomLeft(page, selector) {
 export async function chrome(h) {
   await desktop(h);
   await phone(h);
+  await crossBreakpoint(h);
   await narrow(h);
 }
 
@@ -286,23 +287,64 @@ async function phone(h) {
     bypassCSP: true,
   });
   const page = await context.newPage();
-  // The account row clears the iOS home indicator. Chromium can emulate the
+  let suppressServerState = false;
+  const tap = await tapSocket(page, {
+    server(frame) {
+      return !(
+        suppressServerState &&
+        (frame.web === "state" || frame.web === "state-delta")
+      );
+    },
+  });
+  // The account row clears the iOS home indicator, and the top bar sits cleanly
+  // under the status bar inset without an extra gap. Chromium can emulate the
   // safe area; WebKit here has no API for it.
+  const topInset = 54;
   const inset = 34;
   if (h.browserName === "chromium") {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", {
-      insets: { top: 0, bottom: inset, left: 0, right: 0 },
+      insets: { top: topInset, bottom: inset, left: 0, right: 0 },
     });
   }
   await h.signIn(page);
   const opener = await bottomLeft(page, "#settings-open");
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+  const topBox = await page.locator(".sidebar-top").boundingBox();
+  const firstRowBox = await page.locator("#chat-list .chat-row").first()
+    .boundingBox();
+  const filterBox = await page.locator("#filter-unread").boundingBox();
+  const toggleBox = await page.locator("#mobile-search-toggle").boundingBox();
+  assert.equal(topBox?.y, 0);
+  assert.ok(toggleBox && toggleBox.width >= 44 && toggleBox.height >= 44);
   if (h.browserName === "chromium") {
     assert.ok(
       opener.y + opener.height <= 844 - inset,
       `settings clears the home indicator: ${opener.y + opener.height}`,
     );
+    assert.ok(filterBox && filterBox.y >= topInset, "heading clears notch");
+    assert.ok(toggleBox && toggleBox.y >= topInset, "toggle clears notch");
+    assert.ok(
+      firstRowBox && firstRowBox.y <= 110,
+      `first chat starts directly under single-row header: ${firstRowBox?.y}`,
+    );
   }
+  await page.locator("#mobile-search-toggle").tap();
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), true);
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "search",
+  );
+  const initialCount = await page.locator("#chat-list .chat-row").count();
+  await page.locator("#search").fill("Alice");
+  assert.equal(await page.locator("#chat-list .chat-row").count(), 1);
+  await page.locator("#mobile-search-toggle").tap();
+  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+  assert.equal(await page.locator("#search").inputValue(), "");
+  assert.equal(
+    await page.locator("#chat-list .chat-row").count(),
+    initialCount,
+  );
   await page.addScriptTag({ content: axe.source });
   await axeScan(page, "390 list");
   await page.locator("#settings-open").tap();
@@ -317,12 +359,113 @@ async function phone(h) {
   await page.getByRole("button", { name: /STUB 家庭群組/ }).tap();
   await page.locator("article.message-row").first().waitFor();
   const header = await page.locator("#chat-view .chat-header").boundingBox();
+  const backBox = await page.locator("#back").boundingBox();
   assert.equal(header?.y, 0);
+  if (h.browserName === "chromium") {
+    assert.ok(backBox && backBox.y >= topInset, "back button clears notch");
+  }
   assert.equal(await page.locator("#settings-open").isVisible(), false);
   assert.equal(await page.locator(".app-corner").isVisible(), false);
   assert.deepEqual(await overflow(page), [], "390 chat");
   await axeScan(page, "390 chat");
   h.step("chat-has-only-its-header-390");
+
+  // Visible #notices absorbs --safe-top once; neither header doubles it.
+  if (h.browserName === "chromium") {
+    const baseState = await h.state();
+    suppressServerState = true;
+    tap.socket.send(JSON.stringify({
+      web: "state",
+      state: {
+        ...baseState,
+        refresh: { ...(baseState.refresh || {}), failures: 2 },
+      },
+    }));
+    await page.locator("#notices:not([hidden])").waitFor();
+    assert.equal(
+      await page.locator("#notices").evaluate((n) =>
+        getComputedStyle(n).paddingTop
+      ),
+      `${8 + topInset}px`,
+    );
+    assert.equal(
+      await page.locator("#chat-view .chat-header").evaluate((n) =>
+        getComputedStyle(n).paddingTop
+      ),
+      "0px",
+    );
+    await page.locator("#back").tap();
+    assert.equal(
+      await page.locator(".sidebar-top").evaluate((n) =>
+        getComputedStyle(n).paddingTop
+      ),
+      "4px",
+    );
+    suppressServerState = false;
+    tap.socket.send(JSON.stringify({ web: "state", state: baseState }));
+    await page.locator("#notices").waitFor({ state: "hidden" });
+  }
+  await context.close();
+}
+
+async function crossBreakpoint(h) {
+  const context = await h.context({
+    locale: "zh-TW",
+    viewport: { width: 1280, height: 800 },
+  });
+  const page = await context.newPage();
+  await h.signIn(page);
+  await page.locator("#chat-list .chat-row").first().waitFor();
+
+  // Desktop search filter stays visible when narrowed into mobile width.
+  await page.locator("#search").fill("Alice");
+  assert.equal(await page.locator("#chat-list .chat-row").count(), 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#sidebar-tools").waitFor({ state: "visible" });
+  assert.equal(
+    await page.locator("#mobile-search-toggle").getAttribute("aria-expanded"),
+    "true",
+  );
+  assert.equal(await page.locator("#search").inputValue(), "Alice");
+
+  // Widening back clears tools-open without erasing the active filter.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await until(
+    async () =>
+      (await page.locator("#mobile-search-toggle").getAttribute(
+        "aria-expanded",
+      )) === "false",
+    "mobile-search-toggle aria-expanded resets on desktop",
+  );
+  assert.equal(await page.locator("#search").inputValue(), "Alice");
+  assert.equal(await page.locator("#chat-list .chat-row").count(), 1);
+
+  // Opening mobile tools with empty search and widening to desktop must not
+  // let Escape move focus to the hidden mobile toggle (dropping to BODY).
+  await page.locator("#search").fill("");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#sidebar-tools").waitFor({ state: "hidden" });
+  await page.locator("#mobile-search-toggle").click();
+  await page.locator("#sidebar-tools").waitFor({ state: "visible" });
+  assert.equal(
+    await page.locator("#mobile-search-toggle").getAttribute("aria-expanded"),
+    "true",
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await until(
+    async () =>
+      (await page.locator("#mobile-search-toggle").getAttribute(
+        "aria-expanded",
+      )) === "false",
+    "mobile-search-toggle aria-expanded clears after empty mobile open",
+  );
+  await page.locator("#search").focus();
+  await page.keyboard.press("Escape");
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "search",
+  );
+  h.step("cross-breakpoint-tools-state");
   await context.close();
 }
 
@@ -347,6 +490,12 @@ async function narrow(h) {
   await h.signIn(page);
   await page.addScriptTag({ content: axe.source });
   await bottomLeft(page, "#settings-open");
+  const narrowToggle = await page.locator("#mobile-search-toggle")
+    .boundingBox();
+  assert.ok(
+    narrowToggle && narrowToggle.width >= 44 && narrowToggle.height >= 44,
+    "320 toggle target size",
+  );
   assert.deepEqual(await overflow(page), [], "320 list");
   await axeScan(page, "320 150% list");
   await page.locator("#settings-open").tap();

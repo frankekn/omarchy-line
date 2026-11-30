@@ -17,6 +17,32 @@ export function createChatsView(ctx) {
   let order = [], initialFocusDone = false, unreadOnly = false;
   let lastActivity = Date.now();
   const list = $("chat-list");
+  const sidebarTop = document.querySelector(".sidebar-top");
+  const mobileSearchToggle = $("mobile-search-toggle");
+  const narrowScreen = typeof globalThis.matchMedia === "function"
+    ? globalThis.matchMedia("(max-width: 700px)")
+    : null;
+  function isNarrowScreen() {
+    return narrowScreen ? narrowScreen.matches : globalThis.innerWidth <= 700;
+  }
+  function isMobileToolsOpen() {
+    return Boolean(
+      isNarrowScreen() && sidebarTop?.classList.contains("tools-open"),
+    );
+  }
+  function setMobileToolsOpen(
+    open,
+    { focus = false, clearSearch = false } = {},
+  ) {
+    const next = Boolean(open);
+    sidebarTop?.classList.toggle("tools-open", next);
+    mobileSearchToggle?.setAttribute("aria-expanded", String(next));
+    if (!next && clearSearch && $("search").value) {
+      $("search").value = "";
+      renderChats();
+    }
+    if (next && focus) $("search").focus();
+  }
   let pressed = null;
   list.addEventListener("pointerdown", (event) => {
     const target = event.target instanceof Element ? event.target : null;
@@ -413,6 +439,31 @@ export function createChatsView(ctx) {
     renderChats();
   }
   $("search").addEventListener("input", renderChats);
+  $("search").addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !isMobileToolsOpen()) return;
+    event.preventDefault();
+    if ($("search").value) {
+      $("search").value = "";
+      renderChats();
+    } else {
+      setMobileToolsOpen(false);
+      mobileSearchToggle?.focus();
+    }
+  });
+  mobileSearchToggle?.addEventListener("click", () => {
+    const next = !isMobileToolsOpen();
+    setMobileToolsOpen(next, { focus: next, clearSearch: !next });
+  });
+  function syncNarrowScreen() {
+    if (isNarrowScreen()) {
+      if ($("search").value) setMobileToolsOpen(true);
+    } else if (sidebarTop?.classList.contains("tools-open")) {
+      setMobileToolsOpen(false);
+    }
+  }
+  narrowScreen?.addEventListener?.("change", syncNarrowScreen);
+  globalThis.addEventListener("resize", syncNarrowScreen);
+  globalThis.visualViewport?.addEventListener("resize", syncNarrowScreen);
   $("filter-unread")?.addEventListener("click", () => {
     setUnreadOnly(!unreadOnly);
   });
@@ -512,6 +563,8 @@ export function createChatsView(ctx) {
         renderChats();
       } else if (unreadOnly) {
         setUnreadOnly(false);
+      } else if (isMobileToolsOpen()) {
+        setMobileToolsOpen(false);
       } else return;
       event.preventDefault();
       return;
@@ -532,6 +585,7 @@ export function createChatsView(ctx) {
     }
     if (event.key === "/" && !event.shiftKey) {
       if (model.chatOpen) ctx.backToList();
+      if (isNarrowScreen()) setMobileToolsOpen(true);
       $("search").focus();
       event.preventDefault();
       return;
