@@ -90,9 +90,12 @@ the top of `app.css`. Check every change in a real browser.
   `:focus-within`, so keyboard users can reach them.
   - On desktop (> 700px), the search box and list shortcuts under it always
     show. Hidden, they left an empty row between the search box and the list.
-  - On narrow/phone screens (<= 700px), search and list shortcuts collapse into
-    the single-row sidebar heading (`#mobile-search-toggle`) so the chat list
-    starts immediately under the header.
+  - On narrow/phone screens (<= 700px), search and list shortcuts
+    (`#next-unread`, `#switcher-open`, and `#message-search-open`) collapse
+    into the single-row sidebar heading (`#mobile-search-toggle`, "Search and
+    shortcuts") so the chat list starts immediately under the header. This
+    trades one extra tap for `#next-unread` on mobile in exchange for ~122px
+    more visible chat list on open.
   - The message actions button hides on every device. On a touch screen, a
     long press on the message opens the same menu.
 - Touch targets stay at least 44px. A smaller painted control sits inside the

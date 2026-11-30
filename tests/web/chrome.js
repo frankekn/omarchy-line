@@ -286,6 +286,15 @@ async function phone(h) {
     bypassCSP: true,
   });
   const page = await context.newPage();
+  let suppressServerState = false;
+  const tap = await tapSocket(page, {
+    server(frame) {
+      return !(
+        suppressServerState &&
+        (frame.web === "state" || frame.web === "state-delta")
+      );
+    },
+  });
   // The account row clears the iOS home indicator, and the top bar sits cleanly
   // under the status bar inset without an extra gap. Chromium can emulate the
   // safe area; WebKit here has no API for it.
@@ -359,6 +368,72 @@ async function phone(h) {
   assert.deepEqual(await overflow(page), [], "390 chat");
   await axeScan(page, "390 chat");
   h.step("chat-has-only-its-header-390");
+
+  // Visible #notices absorbs --safe-top once; neither header doubles it.
+  if (h.browserName === "chromium") {
+    const baseState = await h.state();
+    suppressServerState = true;
+    tap.socket.send(JSON.stringify({
+      web: "state",
+      state: {
+        ...baseState,
+        refresh: { ...(baseState.refresh || {}), failures: 2 },
+      },
+    }));
+    await page.locator("#notices:not([hidden])").waitFor();
+    assert.equal(
+      await page.locator("#notices").evaluate((n) =>
+        getComputedStyle(n).paddingTop
+      ),
+      `${8 + topInset}px`,
+    );
+    assert.equal(
+      await page.locator("#chat-view .chat-header").evaluate((n) =>
+        getComputedStyle(n).paddingTop
+      ),
+      "0px",
+    );
+    await page.locator("#back").tap();
+    assert.equal(
+      await page.locator(".sidebar-top").evaluate((n) =>
+        getComputedStyle(n).paddingTop
+      ),
+      "4px",
+    );
+    suppressServerState = false;
+    tap.socket.send(JSON.stringify({ web: "state", state: baseState }));
+    await page.locator("#notices").waitFor({ state: "hidden" });
+  }
+
+  // Cross-breakpoint consistency: desktop filter stays visible when narrowed,
+  // and widening clears tools-open so Escape in #search stays focused there.
+  if (await page.locator("#back").isVisible()) {
+    await page.locator("#back").tap();
+  }
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.locator("#search").fill("Alice");
+  assert.equal(await page.locator("#chat-list .chat-row").count(), 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#sidebar-tools").waitFor({ state: "visible" });
+  assert.equal(
+    await page.locator("#mobile-search-toggle").getAttribute("aria-expanded"),
+    "true",
+  );
+  await page.setViewportSize({ width: 900, height: 800 });
+  await until(
+    async () =>
+      (await page.locator("#mobile-search-toggle").getAttribute(
+        "aria-expanded",
+      )) === "false",
+    "mobile-search-toggle aria-expanded resets on desktop",
+  );
+  await page.locator("#search").focus();
+  await page.keyboard.press("Escape");
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "search",
+  );
+  await page.locator("#search").fill("");
   await context.close();
 }
 

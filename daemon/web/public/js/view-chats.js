@@ -19,8 +19,16 @@ export function createChatsView(ctx) {
   const list = $("chat-list");
   const sidebarTop = document.querySelector(".sidebar-top");
   const mobileSearchToggle = $("mobile-search-toggle");
+  const narrowScreen = typeof globalThis.matchMedia === "function"
+    ? globalThis.matchMedia("(max-width: 700px)")
+    : null;
+  function isNarrowScreen() {
+    return narrowScreen ? narrowScreen.matches : globalThis.innerWidth <= 700;
+  }
   function isMobileToolsOpen() {
-    return Boolean(sidebarTop?.classList.contains("tools-open"));
+    return Boolean(
+      isNarrowScreen() && sidebarTop?.classList.contains("tools-open"),
+    );
   }
   function setMobileToolsOpen(
     open,
@@ -446,6 +454,13 @@ export function createChatsView(ctx) {
     const next = !isMobileToolsOpen();
     setMobileToolsOpen(next, { focus: next, clearSearch: !next });
   });
+  narrowScreen?.addEventListener?.("change", (event) => {
+    if (event.matches) {
+      if ($("search").value) setMobileToolsOpen(true);
+    } else {
+      setMobileToolsOpen(false);
+    }
+  });
   $("filter-unread")?.addEventListener("click", () => {
     setUnreadOnly(!unreadOnly);
   });
@@ -567,7 +582,7 @@ export function createChatsView(ctx) {
     }
     if (event.key === "/" && !event.shiftKey) {
       if (model.chatOpen) ctx.backToList();
-      if (globalThis.innerWidth <= 700) setMobileToolsOpen(true);
+      if (isNarrowScreen()) setMobileToolsOpen(true);
       $("search").focus();
       event.preventDefault();
       return;

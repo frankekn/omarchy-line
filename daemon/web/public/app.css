@@ -1124,7 +1124,7 @@ button.mention:hover {
 }
 .drop-overlay {
   position: absolute;
-  inset: 64px 24px 96px;
+  inset: calc(64px + var(--safe-top)) 24px 96px;
   z-index: 4;
   display: grid;
   place-items: center;
