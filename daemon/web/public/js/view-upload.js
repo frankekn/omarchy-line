@@ -9,11 +9,14 @@ export function createUploadView(ctx) {
     : null;
   function setAttachMenuOpen(open, { focusAttach = false } = {}) {
     if (!attachMenu) return;
-    const next = Boolean(open && narrowScreen?.matches);
+    const narrow = Boolean(narrowScreen?.matches);
+    const next = Boolean(open && narrow);
     attachMenu.hidden = !next;
-    if (narrowScreen?.matches) {
+    if (narrow) {
+      attach?.setAttribute("aria-controls", "attach-menu");
       attach?.setAttribute("aria-expanded", String(next));
     } else {
+      attach?.removeAttribute("aria-controls");
       attach?.removeAttribute("aria-expanded");
     }
     if (!next && focusAttach) attach?.focus();
@@ -77,11 +80,10 @@ export function createUploadView(ctx) {
     setAttachMenuOpen(false, { focusAttach: true });
   }, true);
   const syncNarrowMenu = () => {
-    if (!narrowScreen?.matches) setAttachMenuOpen(false);
+    setAttachMenuOpen(Boolean(narrowScreen?.matches && !attachMenu?.hidden));
   };
   narrowScreen?.addEventListener?.("change", syncNarrowMenu);
-  globalThis.addEventListener("resize", syncNarrowMenu);
-  globalThis.visualViewport?.addEventListener("resize", syncNarrowMenu);
+  syncNarrowMenu();
   $("attach-photo").addEventListener("click", () => ctx.selectPhotos());
   for (const id of ["file-input", "photo-input"]) {
     $(id).addEventListener("change", (event) => {
@@ -118,11 +120,15 @@ export function createUploadView(ctx) {
     event.preventDefault();
     ctx.dropFiles([...(event.dataTransfer?.files || [])]);
   });
+  function closeAttachMenu() {
+    setAttachMenuOpen(false);
+  }
   return {
     openFilePicker,
     openPhotoPicker,
     showUploadStatus,
     hideUploadStatus,
     showDropOverlay,
+    closeAttachMenu,
   };
 }

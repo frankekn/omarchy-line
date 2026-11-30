@@ -97,11 +97,13 @@ the top of `app.css`. Check every change in a real browser.
     trades one extra tap for `#next-unread` on mobile in exchange for ~122px
     more visible chat list on open.
   - On narrow/phone screens (<= 700px), the account avatar + live status dot
-    sits top-left as the settings trigger (freeing `.sidebar-bottom`), full-width
-    chat rows support pull-to-sync, the composer folds photo and file pickers
-    into `+` (`#attach-menu`), swipe-right from the left edge returns to the
-    list, and toasts anchor below the top safe area so they do not cover the
-    composer.
+    sits top-left as the settings trigger (freeing `.sidebar-bottom`, with
+    the standalone `#profile-switcher-open` button folded away because the
+    profile bar remains inside Settings), full-width chat rows preserve list
+    scroll position and support pull-to-sync, the composer folds photo and file
+    pickers into `+` (`#attach-menu`), swipe-right from the left edge returns
+    to the list, and toasts anchor below the top safe area so they do not cover
+    the composer.
   - Group conversations display cached sender avatars beside incoming bubbles,
     message timestamps and read counts align beside the outer bottom edge of
     bubbles, and consecutive bubbles tighten inner corners on the 4px grid.

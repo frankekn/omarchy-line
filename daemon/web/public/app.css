@@ -735,7 +735,7 @@ textarea::placeholder {
   width: 28px;
   height: 28px;
   font-size: calc(12rem / 14);
-  align-self: flex-end;
+  align-self: flex-start;
 }
 .message-row.continuation .message-avatar {
   visibility: hidden;
@@ -977,6 +977,7 @@ button.mention:hover {
   align-self: stretch;
   position: relative;
   min-width: 44px;
+  min-height: 44px;
 }
 .own .message-meta {
   align-items: flex-end;
@@ -995,7 +996,7 @@ button.mention:hover {
 .message-actions {
   display: flex;
   position: absolute;
-  top: 0;
+  bottom: 0;
   inset-inline-start: 0;
   z-index: 1;
 }
@@ -1034,25 +1035,41 @@ button.mention:hover {
   color: var(--text);
 }
 /* Shown on hover, focus or while open. On a phone a long press opens the
-   menu directly. */
+   menu directly. Cross-fades timestamp/state so 44x44 controls never overlap. */
 .message-more {
   opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.message-meta:has(.message-more) > time,
+.message-meta:has(.message-more) > .message-state {
   transition: opacity 120ms ease-out;
 }
 @media (hover:hover) and (pointer:fine) {
   .message-row:hover .message-more {
     opacity: 1;
   }
+  .message-row:hover .message-meta:has(.message-more) > time,
+  .message-row:hover .message-meta:has(.message-more) > .message-state {
+    opacity: 0;
+  }
 }
 .message-row:focus-within .message-more,
 .message-more[aria-expanded="true"] {
   opacity: 1;
 }
+.message-row:focus-within .message-meta:has(.message-more) > time,
+.message-row:focus-within .message-meta:has(.message-more) > .message-state,
+.message-meta:has(.message-more[aria-expanded="true"]) > time,
+.message-meta:has(.message-more[aria-expanded="true"]) > .message-state {
+  opacity: 0;
+}
 .message-more:focus-visible {
   transition: none;
 }
 @media (prefers-reduced-motion:reduce) {
-  .message-more {
+  .message-more,
+  .message-meta:has(.message-more) > time,
+  .message-meta:has(.message-more) > .message-state {
     transition: none;
   }
 }
