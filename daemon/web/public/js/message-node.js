@@ -302,7 +302,7 @@ export function makeMessageNodeBuilder(deps) {
       meta.append(
         el(
           "span",
-          "",
+          "message-read",
           message.readBy.all && chat.startsWith("u")
             ? t("read")
             : `${t("read")} ${message.readBy.count}`,

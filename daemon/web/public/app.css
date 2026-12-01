@@ -989,7 +989,8 @@ button.mention:hover {
 .message-row.own:not(.unsent):not(.event-notice) .message-meta {
   grid-column: 1;
 }
-.message-meta time {
+.message-meta time,
+.message-meta .message-read {
   white-space: nowrap;
 }
 .message-state.failed {
@@ -1037,21 +1038,16 @@ button.mention:hover {
   color: var(--text);
 }
 /* Shown on hover, focus or while open. On a phone a long press opens the
-   menu directly. Cross-fades timestamp/state so 44x44 controls never overlap. */
+   menu directly. Swaps immediately with all side metadata (read receipt,
+   timestamp, state) so the 44x44 control never overlaps or ghosts over text. */
 .message-more {
   opacity: 0;
-  transition: opacity 120ms ease-out;
-}
-.message-meta:has(.message-more) > time,
-.message-meta:has(.message-more) > .message-state {
-  transition: opacity 120ms ease-out;
 }
 @media (hover:hover) and (pointer:fine) {
   .message-row:hover .message-more {
     opacity: 1;
   }
-  .message-row:hover .message-meta:has(.message-more) > time,
-  .message-row:hover .message-meta:has(.message-more) > .message-state {
+  .message-row:hover .message-meta:has(.message-more) > :not(.message-actions) {
     opacity: 0;
   }
 }
@@ -1059,21 +1055,9 @@ button.mention:hover {
 .message-more[aria-expanded="true"] {
   opacity: 1;
 }
-.message-row:focus-within .message-meta:has(.message-more) > time,
-.message-row:focus-within .message-meta:has(.message-more) > .message-state,
-.message-meta:has(.message-more[aria-expanded="true"]) > time,
-.message-meta:has(.message-more[aria-expanded="true"]) > .message-state {
+.message-row:focus-within .message-meta:has(.message-more) > :not(.message-actions),
+.message-meta:has(.message-more[aria-expanded="true"]) > :not(.message-actions) {
   opacity: 0;
-}
-.message-more:focus-visible {
-  transition: none;
-}
-@media (prefers-reduced-motion:reduce) {
-  .message-more,
-  .message-meta:has(.message-more) > time,
-  .message-meta:has(.message-more) > .message-state {
-    transition: none;
-  }
 }
 .message-meta time,
 .chat-time {
