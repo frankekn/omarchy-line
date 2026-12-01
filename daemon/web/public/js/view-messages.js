@@ -54,7 +54,9 @@ export function createMessagesView(ctx) {
       retrySend,
       suspendPaging,
       copyText: (text) => ctx.copyText(text),
+      canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
       downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
+      shareMessage: (chat, message) => ctx.shareMessage(chat, message),
       forwardText: (text, focus) => ctx.forwardText(text, focus),
       startReply: (message) => ctx.startReply(message),
       closeReactionPicker: (id) => ctx.closeReactionPicker(id),
@@ -125,6 +127,10 @@ export function createMessagesView(ctx) {
     interruptFollowing();
     menuWasFollowing = resume;
     actionMenu.open(trigger);
+    const row = trigger.closest(".message-row");
+    if (row && renderedChat) {
+      ctx.prepareShare?.(renderedChat, rowMessages.get(row));
+    }
     updateNavigation();
   }
   function resumeMenuFollowing(allowed) {

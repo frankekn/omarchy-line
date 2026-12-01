@@ -11,7 +11,7 @@
  * Dependency direction: imports ./http.ts, ./media-sniff.ts, ./shared.ts,
  * ./transcode.ts, and ./uploads.ts.
  */
-import { FILE_CSP, securityHeaders, status } from "./http.ts";
+import { FILE_CSP, PDF_OPEN_CSP, securityHeaders, status } from "./http.ts";
 import {
   inspectAvifAlphaFile,
   inspectPngFile,
@@ -19,6 +19,7 @@ import {
   sniffAnimatedImage,
   sniffHeif,
   sniffInline,
+  sniffOpenType,
 } from "./media-sniff.ts";
 import { insideDir, realOrNull } from "./shared.ts";
 import {
@@ -42,6 +43,7 @@ export {
   sniffAnimatedImage,
   sniffHeif,
   sniffInline,
+  sniffOpenType,
   thumbTranscodeArgs,
   uploadName,
   Uploads,
@@ -52,9 +54,10 @@ const CACHE_IMMUTABLE = "private, max-age=604800, immutable";
 const CACHE_FALLBACK = "private, max-age=86400";
 const CACHE_QR = "no-store";
 
-function contentDisposition(name: string): string {
+function contentDisposition(name: string, inline = false): string {
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${
+  const mode = inline ? "inline" : "attachment";
+  return `${mode}; filename="${ascii}"; filename*=UTF-8''${
     encodeURIComponent(name)
   }`;
 }
@@ -150,6 +153,7 @@ export async function serveFile(
   const inline = n >= 12 ? sniffInline(head) : null;
   const heif = !inline && n >= 12 && sniffHeif(head);
   const download = url.searchParams.get("download") === "1";
+  const open = !isQr && !download && url.searchParams.get("open") === "1";
   const thumb = url.searchParams.get("thumb") === "1";
   let animated = inline !== null && sniffAnimatedImage(head, inline);
   let alpha = inline !== null && sniffAlphaImage(head, inline);
@@ -226,14 +230,22 @@ export async function serveFile(
     if (jpegPath) {
       const opened = await openRegularFile(jpegPath);
       if (opened) {
-        return new Response(opened.file.readable, {
-          headers: securityHeaders({
-            "Content-Type": "image/jpeg",
-            "Content-Length": String(opened.size),
-            "Cache-Control": CACHE_IMMUTABLE,
-            "Content-Security-Policy": FILE_CSP,
-          }),
+        const heifHeaders = securityHeaders({
+          "Content-Type": "image/jpeg",
+          "Content-Length": String(opened.size),
+          "Cache-Control": CACHE_IMMUTABLE,
+          "Content-Security-Policy": FILE_CSP,
         });
+        if (open) {
+          heifHeaders.set(
+            "Content-Disposition",
+            contentDisposition(
+              downloadName(url.searchParams.get("name"), name, "image/jpeg"),
+              true,
+            ),
+          );
+        }
+        return new Response(opened.file.readable, { headers: heifHeaders });
       }
     }
     const reopened = await openRegularFile(real);
@@ -250,19 +262,31 @@ export async function serveFile(
     return new Response(reopened.file.readable, { headers: fallbackHeaders });
   }
   if (!file) return status(404);
+  const askedName = url.searchParams.get("name");
+  const openType = open ? sniffOpenType(head, askedName) : null;
+  const contentType = open
+    ? (openType ?? "application/octet-stream")
+    : (inline ?? "application/octet-stream");
   const cacheControl = isQr ? CACHE_QR : CACHE_FALLBACK;
   const headers = securityHeaders({
-    "Content-Type": inline ?? "application/octet-stream",
+    "Content-Type": contentType,
     "Content-Length": String(sourceSize),
     "Cache-Control": cacheControl,
-    "Content-Security-Policy": FILE_CSP,
+    "Content-Security-Policy": openType === "application/pdf"
+      ? PDF_OPEN_CSP
+      : FILE_CSP,
   });
-  if (download || !inline) {
+  if (open && openType) {
+    const baseOpenName = downloadName(askedName, name, inline, heif);
+    const openName = openType === "application/pdf" &&
+        !baseOpenName.slice(1).includes(".")
+      ? uploadName(`${baseOpenName}.pdf`)
+      : baseOpenName;
+    headers.set("Content-Disposition", contentDisposition(openName, true));
+  } else if (download || !inline) {
     headers.set(
       "Content-Disposition",
-      contentDisposition(
-        downloadName(url.searchParams.get("name"), name, inline, heif),
-      ),
+      contentDisposition(downloadName(askedName, name, inline, heif)),
     );
   }
   return new Response(file.readable, { headers });

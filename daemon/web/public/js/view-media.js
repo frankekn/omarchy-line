@@ -7,10 +7,12 @@ import {
   fileUrl,
   httpsUrl,
   icon,
+  openFileUrl,
   safeImage,
   sizeText,
 } from "./dom.js";
 const AUDIO_URL_MAX = 16;
+const MAX_SHARE_BYTES = 25 * 1024 * 1024;
 /** The name a saved attachment gets; the cache stores it by message id. */
 export function downloadName(message) {
   if (message.fileName) return String(message.fileName);
@@ -28,7 +30,9 @@ export function createMediaView(ctx) {
   let lightboxChat = "", lightboxAccount = "";
   let lightboxGeneration = 0, pictureGeneration = 0;
   const downloads = new Map(), originals = new Map();
+  const cachedFiles = new Set();
   const audioUrls = new Map();
+  let preparedShare = null;
   let pinch = null, touchDrag = null, mouseDrag = null;
   // A gesture that moved the picture must not also count as a dismissing tap;
   // swipe tracks a one-finger drag at normal size, which closes when it is a
@@ -68,6 +72,7 @@ export function createMediaView(ctx) {
           inViewer ? lightboxGeneration : null,
         ).promise;
       if (model.account !== account) return;
+      cachedFiles.add(originalKey(account, chat, message));
       const link = el("a");
       const name = downloadName(message);
       link.href = fileUrl(path, true, name);
@@ -79,6 +84,118 @@ export function createMediaView(ctx) {
     } catch (error) {
       displayError(error);
     }
+  }
+  function canShareMessage(chat, message) {
+    if (
+      typeof navigator?.share !== "function" ||
+      typeof navigator?.canShare !== "function"
+    ) return false;
+    if (!chat || !message?.id) return false;
+    if (Number(message.fileSize) > MAX_SHARE_BYTES) return false;
+    const key = originalKey(model.account, chat, message);
+    return Boolean(message.mediaCached || cachedFiles.has(key));
+  }
+  async function fetchShareFile(account, chat, message, name, key) {
+    const response = await fetch(openFileUrl(chat, message.id, name), {
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(text || t("mediaFailed"));
+    }
+    const blob = await response.blob();
+    if (model.account === account) cachedFiles.add(key);
+    const rawType = (response.headers.get("content-type") || blob.type || "")
+      .split(";")[0]
+      .trim();
+    return {
+      blob,
+      file: new File([blob], name, rawType ? { type: rawType } : {}),
+    };
+  }
+  function prepareShare(chat, message) {
+    if (!canShareMessage(chat, message)) return;
+    const account = model.account;
+    const key = originalKey(account, chat, message);
+    if (preparedShare?.account === account && preparedShare.key === key) return;
+    const entry = { account, key, file: null, promise: null };
+    preparedShare = entry;
+    entry.promise = fetchShareFile(
+      account,
+      chat,
+      message,
+      downloadName(message),
+      key,
+    ).then((res) => {
+      if (preparedShare === entry && model.account === account) {
+        entry.file = res.file;
+      }
+      return res;
+    }).catch((error) => {
+      if (preparedShare === entry) preparedShare = null;
+      throw error;
+    });
+    entry.promise.catch(() => {});
+  }
+  async function handleShareError(error, chat, message) {
+    if (error?.name === "AbortError") return;
+    if (error?.name === "NotAllowedError") {
+      await downloadMessage(chat, message);
+      return;
+    }
+    displayError(error);
+  }
+  async function shareMessageAsync(account, chat, message, name, key) {
+    try {
+      const pending =
+        preparedShare?.account === account && preparedShare.key === key
+          ? preparedShare.promise
+          : null;
+      const { blob, file } = await (pending ||
+        fetchShareFile(account, chat, message, name, key));
+      if (model.account !== account) return;
+      if (
+        typeof navigator?.share === "function" &&
+        typeof navigator?.canShare === "function" &&
+        navigator.canShare({ files: [file] })
+      ) {
+        await navigator.share({ files: [file], title: name });
+        return;
+      }
+      const blobUrl = URL.createObjectURL(blob);
+      try {
+        const link = el("a");
+        link.href = blobUrl;
+        link.download = name;
+        link.hidden = true;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      }
+    } catch (error) {
+      await handleShareError(error, chat, message);
+    }
+  }
+  function shareMessage(chat, message) {
+    const account = model.account;
+    const name = downloadName(message);
+    const key = originalKey(account, chat, message);
+    if (
+      preparedShare?.account === account &&
+      preparedShare.key === key &&
+      preparedShare.file &&
+      typeof navigator?.share === "function" &&
+      typeof navigator?.canShare === "function" &&
+      navigator.canShare({ files: [preparedShare.file] })
+    ) {
+      return navigator.share({ files: [preparedShare.file], title: name })
+        .catch(
+          (error) => handleShareError(error, chat, message),
+        );
+    }
+    return shareMessageAsync(account, chat, message, name, key);
   }
   function applyPan(x, y) {
     const image = $("lightbox-image"), stage = $("lightbox-stage");
@@ -759,7 +876,10 @@ export function createMediaView(ctx) {
       }
     }
     if (type === "FILE" || type === "VIDEO" || !message.previewable) {
-      const card = el("div", "file-card"), info = el("span", "file-details");
+      const card = el("div", "file-card");
+      const info = el("span", "file-details");
+      const name = downloadName(message);
+      const key = originalKey(model.account, chat, message);
       info.append(
         el(
           "strong",
@@ -772,15 +892,38 @@ export function createMediaView(ctx) {
               : t("file")),
         ),
       );
-      if (message.fileSize !== undefined) {
-        info.append(el("small", "", sizeText(message.fileSize)));
-      }
-      const button = el("button", "download-button", t("download"));
-      button.type = "button";
-      button.addEventListener("click", () => downloadMessage(chat, message));
+      const sizeLabel = message.fileSize !== undefined
+        ? sizeText(message.fileSize)
+        : "";
+      const metaText = () => {
+        const cached = Boolean(message.mediaCached || cachedFiles.has(key));
+        if (sizeLabel && cached) return `${sizeLabel} · ${t("cachedFile")}`;
+        return cached ? t("cachedFile") : sizeLabel;
+      };
+      const meta = el("small", "", metaText());
+      meta.hidden = !meta.textContent;
+      info.append(meta);
+      const openLink = el("a", "file-open-main");
+      openLink.href = openFileUrl(chat, message.id, name);
+      openLink.target = "_blank";
+      openLink.rel = "noopener";
       const mark = el("span", "file-icon");
-      mark.append(icon(type === "VIDEO" ? "play" : "download"));
-      card.append(mark, info, button);
+      mark.append(
+        icon(type === "VIDEO" ? "play" : type === "IMAGE" ? "photo" : "file"),
+      );
+      openLink.append(
+        mark,
+        info,
+        el("span", "file-action-label", t("openFile")),
+      );
+
+      const saveLink = el("a", "icon-button file-save-link");
+      saveLink.href = openFileUrl(chat, message.id, name, true);
+      saveLink.download = name;
+      saveLink.title = t("download");
+      saveLink.setAttribute("aria-label", `${t("download")} ${name}`);
+      saveLink.append(icon("download"));
+      card.append(openLink, saveLink);
       bubble.append(card);
     }
   }
@@ -857,7 +1000,10 @@ export function createMediaView(ctx) {
   }
   return {
     addMedia,
+    canShareMessage,
     downloadMessage,
+    prepareShare,
+    shareMessage,
     unobservePreviews,
     refreshLightbox,
     visiblePreviewIds,

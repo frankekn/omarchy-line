@@ -84,6 +84,8 @@ interface PluginMessage {
   mediaState: MediaState;
   expiresAt?: number;
   mediaPath?: string;
+  /** True when the original attachment bytes exist in the local media cache. */
+  mediaCached?: boolean;
   /** Safe to fetch lazily without downloading an entire E2EE video. */
   previewable?: boolean;
   altText?: string;

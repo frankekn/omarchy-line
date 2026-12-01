@@ -15,6 +15,48 @@ const HEIF_IMAGE_BRANDS = new Set([
   "msf1",
 ]);
 
+const OPEN_ZIP_OFFICE_MIME = new Map<string, string>([
+  [
+    ".docx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ],
+  [
+    ".xlsx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ],
+  [
+    ".pptx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ],
+]);
+
+const OPEN_OLE_OFFICE_MIME = new Map<string, string>([
+  [".doc", "application/msword"],
+  [".xls", "application/vnd.ms-excel"],
+  [".ppt", "application/vnd.ms-powerpoint"],
+]);
+
+const OPEN_TEXT_EXTS = new Set([".txt", ".md", ".csv", ".json", ".log"]);
+
+function cleanExtension(askedName: string | null): string {
+  if (!askedName) return "";
+  const slash = Math.max(
+    askedName.lastIndexOf("/"),
+    askedName.lastIndexOf("\\"),
+  );
+  const base = askedName.slice(slash + 1);
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot).toLowerCase() : "";
+}
+
+function hasPrefix(b: Uint8Array, bytes: readonly number[]): boolean {
+  if (b.length < bytes.length) return false;
+  for (let i = 0; i < bytes.length; i++) {
+    if (b[i] !== bytes[i]) return false;
+  }
+  return true;
+}
+
 const ANIMATED_AVIF_BRANDS = new Set(["avis", "msf1", "hevs"]);
 const MAX_PNG_HEADER_CHUNKS = 64;
 const MAX_AVIF_HEADER_BOXES = 32;
@@ -57,6 +99,73 @@ export function sniffInline(b: Uint8Array): string | null {
     if (brand === "avif" || brand === "avis") return "image/avif";
     if (HEIF_IMAGE_BRANDS.has(brand)) return null;
     return "video/mp4";
+  }
+  return null;
+}
+
+/**
+ * Whitelisted inline-openable MIME types for `/api/open` & `/api/file?open=1`.
+ * Always verified against file magic bytes (plus extension where containers
+ * like ZIP or OLE2 share one header), never allowing active web formats
+ * (HTML/SVG/XML/JS).
+ */
+export function sniffOpenType(
+  b: Uint8Array,
+  askedName: string | null,
+): string | null {
+  const ext = cleanExtension(askedName);
+  const baseInline = b.length >= 12 ? sniffInline(b) : null;
+  if (baseInline) {
+    if (baseInline === "video/mp4") {
+      if (ext === ".m4a") return "audio/mp4";
+      if (asciiAt(b, 8, 4) === "qt  ") return "video/quicktime";
+    }
+    return baseInline;
+  }
+  // %PDF-
+  if (hasPrefix(b, [0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf";
+  // OOXML Office (PK\x03\x04 / \x05\x06 / \x07\x08)
+  const zipOfficeMime = OPEN_ZIP_OFFICE_MIME.get(ext);
+  if (
+    zipOfficeMime &&
+    (hasPrefix(b, [0x50, 0x4b, 0x03, 0x04]) ||
+      hasPrefix(b, [0x50, 0x4b, 0x05, 0x06]) ||
+      hasPrefix(b, [0x50, 0x4b, 0x07, 0x08]))
+  ) {
+    return zipOfficeMime;
+  }
+  // Legacy OLE2 Office
+  const oleOfficeMime = OPEN_OLE_OFFICE_MIME.get(ext);
+  if (
+    oleOfficeMime &&
+    hasPrefix(b, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+  ) {
+    return oleOfficeMime;
+  }
+  // Audio: MP3 (ID3 or MPEG frame sync), WAV (RIFF....WAVE), OGG (OggS)
+  if (
+    ext === ".mp3" && b.length >= 3 &&
+    (hasPrefix(b, [0x49, 0x44, 0x33]) ||
+      (b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 0x06) !== 0x00))
+  ) {
+    return "audio/mpeg";
+  }
+  if (
+    b.length >= 12 &&
+    hasPrefix(b, [0x52, 0x49, 0x46, 0x46]) &&
+    asciiAt(b, 8, 4) === "WAVE"
+  ) {
+    return "audio/wav";
+  }
+  if (hasPrefix(b, [0x4f, 0x67, 0x67, 0x53])) return "audio/ogg";
+  // WebM / WebA (EBML header)
+  if (hasPrefix(b, [0x1a, 0x45, 0xdf, 0xa3])) {
+    if (ext === ".webm") return "video/webm";
+    if (ext === ".weba") return "audio/webm";
+  }
+  // Plain text formats (never HTML/SVG/XML/JS) without NUL bytes in sample.
+  if (OPEN_TEXT_EXTS.has(ext) && b.length > 0 && !b.includes(0)) {
+    return "text/plain; charset=utf-8";
   }
   return null;
 }

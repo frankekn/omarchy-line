@@ -22,6 +22,7 @@
  *   GET  /api/push/key     VAPID public key for browser Web Push (push.ts)
  *   POST /api/push/*       Web Push status / subscribe / unsubscribe / test
  *   GET  /api/file         media cache and login QR (files.ts)
+ *   GET  /api/open         download/open archived attachment inline or as attachment
  *   POST /api/upload       a file for sendFile (files.ts)
  * Everything under /api except session and signin needs the cookie, and any
  * POST or WebSocket from another origin is refused. A request whose Host is
@@ -60,6 +61,7 @@ import {
   bridge,
   type BridgeDeps,
   type LocalBridgeBus,
+  queryDownload,
   queryHistory,
   StateFeed,
 } from "./bridge.ts";
@@ -75,12 +77,13 @@ export { pickCoding, startTailscaleHttps };
 
 const MAX_BRIDGES = 32;
 const MAX_HISTORY_PENDING = 8;
+const MAX_OPEN_PENDING = 8;
 const MAX_SIGNIN_BODY = 8192;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const PUSH_COOKIE = "enil_push";
 const PROFILE_API_RE =
-  /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|upload|bootstrap|history))$/;
+  /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|open|upload|bootstrap|history))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
 const PROFILE_ACTION_RE =
   /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})\/(start|stop)$/;
@@ -310,6 +313,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const signinReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
   let signinPending = 0;
   let historyPending = 0;
+  let openPending = 0;
   const bridgeDeps: BridgeDeps = {
     sockPath: `${opts.stateDir}/sock`,
     eventsPath: `${opts.stateDir}/events.json`,
@@ -664,6 +668,42 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     // Media paths do not change content, so files.ts lets the browser keep
     // them privately for a day instead of fetching them again on a phone.
     if (get && apiPath === "/api/file") return serveFile(rt.stateDir, url);
+    if (get && apiPath === "/api/open") {
+      const fetchSite = req.headers.get("sec-fetch-site");
+      if (
+        !originAllowed(req) ||
+        (fetchSite !== null && fetchSite !== "same-origin" &&
+          fetchSite !== "none")
+      ) {
+        return status(403);
+      }
+      if (openPending >= MAX_OPEN_PENDING) return status(503);
+      openPending++;
+      try {
+        const chat = url.searchParams.get("chat") ?? "";
+        const messageId = url.searchParams.get("messageId") ?? "";
+        const res = await queryDownload(
+          rt.bridgeDeps,
+          chat,
+          messageId,
+          req.signal,
+        );
+        if (closed) return status(503);
+        if (!res.ok) return status(res.status, res.error);
+        const fileUrl = new URL("/api/file", url);
+        fileUrl.searchParams.set("path", res.path);
+        const askedName = url.searchParams.get("name");
+        if (askedName) fileUrl.searchParams.set("name", askedName);
+        if (url.searchParams.get("download") === "1") {
+          fileUrl.searchParams.set("download", "1");
+        } else {
+          fileUrl.searchParams.set("open", "1");
+        }
+        return serveFile(rt.stateDir, fileUrl);
+      } finally {
+        openPending--;
+      }
+    }
     if (req.method === "POST" && apiPath === "/api/upload") {
       return rt.uploads.receive(req, url);
     }
