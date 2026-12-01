@@ -18,14 +18,7 @@ export interface SendCommandDeps {
   sessionIsCurrent(owner: Client, generation: number): boolean;
   midKind(mid: string): "user" | "chat";
   isMe(mid: string): boolean;
-  memberCache: Map<string, { at: number; list: PluginMember[] }>;
-  membersTtlMs: number;
-  warmNames(mids: string[]): Promise<void>;
-  resolveName(
-    mid: string,
-    owner: Client,
-    generation: number,
-  ): Promise<string>;
+  members(chat: string): Promise<PluginMember[]>;
   buildMentionMeta(
     mentions: unknown,
     text: string,
@@ -141,40 +134,10 @@ async function runSendCommand(
     if (!chatMid || deps.midKind(chatMid) === "user") {
       return { ok: false, error: "這不是群組，沒有成員名單" };
     }
-    const hit = deps.memberCache.get(chatMid);
-    if (hit && Date.now() - hit.at < deps.membersTtlMs) {
-      return { ok: true, data: hit.list };
-    }
-    const chat = await owner.getChat(chatMid);
+    const list = await deps.members(chatMid);
     if (!deps.sessionIsCurrent(owner, generation)) {
       return { ok: false, error: "尚未登入" };
     }
-    const group = chat?.raw?.extra?.groupExtra;
-    const mids: string[] = group?.memberMids
-      ? Object.keys(group.memberMids)
-      : [];
-    if (!mids.length) {
-      return {
-        ok: false,
-        error: chatMid.startsWith("r")
-          ? "多人聊天室（room）拿不到成員名單"
-          : "這個聊天室沒有成員名單",
-      };
-    }
-    await deps.warmNames(mids);
-    const list: PluginMember[] = [];
-    for (const mid of mids) {
-      if (deps.isMe(mid)) continue;
-      list.push({ mid, name: await deps.resolveName(mid, owner, generation) });
-      if (!deps.sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
-      }
-    }
-    list.sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
-    if (!deps.sessionIsCurrent(owner, generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
-    deps.memberCache.set(chatMid, { at: Date.now(), list });
     return { ok: true, data: list };
   }
 

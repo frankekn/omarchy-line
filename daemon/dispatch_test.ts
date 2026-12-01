@@ -6,6 +6,7 @@ import {
   PANEL_COMMAND_BUSY_TEXT,
   PANEL_MEDIA_BUSY_TEXT,
   PANEL_MEDIA_QUEUE_MAX,
+  PANEL_MEMBERS_QUEUE_MAX,
   PANEL_MESSAGE_COMMANDS,
   PANEL_ORDINARY_QUEUE_MAX,
   PANEL_SESSION_INDEPENDENT_COMMANDS,
@@ -17,9 +18,11 @@ import {
   BRIDGE_BACKGROUND_COMMANDS,
   BRIDGE_MEDIA_BUSY_TEXT,
   BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_MEMBERS_QUEUE_MAX,
   BRIDGE_ORDINARY_QUEUE_MAX,
 } from "./bridge-contract.ts";
 import { LatencyTracker, WorkLane } from "./runtime.ts";
+import { MemberLookup } from "./modules/members.ts";
 
 Deno.test("panel and embedded bridge share admission policy", () => {
   assertEquals(
@@ -27,9 +30,11 @@ Deno.test("panel and embedded bridge share admission policy", () => {
     [...BRIDGE_BACKGROUND_COMMANDS],
   );
   assertEquals(PANEL_MEDIA_QUEUE_MAX, BRIDGE_MEDIA_QUEUE_MAX);
+  assertEquals(PANEL_MEMBERS_QUEUE_MAX, BRIDGE_MEMBERS_QUEUE_MAX);
   assertEquals(PANEL_ORDINARY_QUEUE_MAX, BRIDGE_ORDINARY_QUEUE_MAX);
   assertEquals(PANEL_MEDIA_BUSY_TEXT, BRIDGE_MEDIA_BUSY_TEXT);
   assert(PANEL_BACKGROUND_COMMANDS.has("albumPhoto"));
+  assert(PANEL_BACKGROUND_COMMANDS.has("members"));
 });
 
 Deno.test("logout retires media slots before awaiting cleanup", async () => {
@@ -165,22 +170,24 @@ function options(
   };
 }
 
-Deno.test("background handlers receive disconnect cancellation", async () => {
-  let received: AbortSignal | undefined;
-  const config = options(async (_req, signal) => {
-    received = signal;
-    await new Promise<void>((resolve) =>
-      signal?.addEventListener("abort", () => resolve(), { once: true })
-    );
-    return { ok: true };
+for (const cmd of ["image", "members"]) {
+  Deno.test(`${cmd} handlers receive disconnect cancellation`, async () => {
+    let received: AbortSignal | undefined;
+    const config = options(async (_req, signal) => {
+      received = signal;
+      await new Promise<void>((resolve) =>
+        signal?.addEventListener("abort", () => resolve(), { once: true })
+      );
+      return { ok: true };
+    });
+    const conn = controlledConnection([JSON.stringify({ id: 1, cmd }) + "\n"]);
+    const serving = servePanelConnection(conn, config).catch(() => {});
+    await waitFor(() => received !== undefined, "handler received no signal");
+    conn.reset();
+    await serving;
+    assertEquals(received?.aborted, true);
   });
-  const conn = controlledConnection(['{"id":1,"cmd":"image"}\n']);
-  const serving = servePanelConnection(conn, config).catch(() => {});
-  await waitFor(() => received !== undefined, "handler received no signal");
-  conn.reset();
-  await serving;
-  assertEquals(received?.aborted, true);
-});
+}
 
 Deno.test("visible images can use the reserved media slot", async () => {
   const lane = new WorkLane(4, 16, 1);
@@ -244,6 +251,225 @@ Deno.test("a stalled image does not hold a later send reply", async () => {
     "cmd.image",
     "cmd.send",
   ]);
+});
+
+Deno.test("a stalled members lookup does not hold a later history reply", async () => {
+  const lane = new WorkLane(1);
+  let releaseMembers: () => void = () => {};
+  const membersGate = new Promise<void>((resolve) => releaseMembers = resolve);
+  const members = [{ mid: "ustub-member", name: "Stub member" }];
+  const history = [{ id: "100", text: "Stub message" }];
+  const starts: string[] = [];
+  const config = options(async (req) => {
+    starts.push(String(req.cmd));
+    if (req.cmd === "members") {
+      await membersGate;
+      return { ok: true, data: members };
+    }
+    return { ok: true, data: history };
+  }, lane);
+  const conn = controlledConnection([
+    '{"id":1,"cmd":"members","chat":"cstub-group"}\n',
+    '{"id":2,"cmd":"history","chat":"cstub-group"}\n',
+  ]);
+  const serving = servePanelConnection(conn, config);
+  try {
+    await waitFor(
+      () => conn.replies().length === 1,
+      "history reply was delayed",
+    );
+    assertEquals(starts, ["members", "history"]);
+    assertEquals(lane.active, 0);
+    assertEquals(conn.replies(), [{ ok: true, data: history, id: 2 }]);
+    releaseMembers();
+    await waitFor(
+      () => conn.replies().length === 2,
+      "members reply was missing",
+    );
+    assertEquals(conn.replies()[1], { ok: true, data: members, id: 1 });
+  } finally {
+    releaseMembers();
+    conn.finish();
+    await serving;
+    await waitFor(() => lane.active === 0, "members lookup did not finish");
+  }
+});
+
+Deno.test("members bypass a full media queue and leave history and send usable", async () => {
+  const lane = new WorkLane(4);
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => release = resolve);
+  const members = [{ mid: "ustub-member", name: "Stub member" }];
+  const config = options(async (req) => {
+    if (req.cmd === "image") await gate;
+    return { ok: true, data: req.cmd === "members" ? members : req.cmd };
+  }, lane);
+  const conn = controlledConnection(Array.from(
+    { length: PANEL_MEDIA_QUEUE_MAX },
+    (_, id) => JSON.stringify({ id, cmd: "image" }) + "\n",
+  ));
+  const serving = servePanelConnection(conn, config);
+  try {
+    await waitFor(
+      () => lane.active === 4 && lane.pending === 12,
+      "media queue did not fill",
+    );
+    conn.send('{"id":16,"cmd":"members","chat":"cstub-group"}\n');
+    await waitFor(
+      () => conn.replies().length === 1,
+      "members reply was blocked",
+    );
+    assertEquals(conn.replies(), [{ ok: true, data: members, id: 16 }]);
+    conn.send('{"id":17,"cmd":"history"}\n');
+    conn.send('{"id":18,"cmd":"send"}\n');
+    conn.send('{"id":19,"cmd":"image"}\n');
+    await waitFor(
+      () => conn.replies().length === 4,
+      "later replies were blocked",
+    );
+    assertEquals(conn.replies().find((reply) => reply.id === 17), {
+      ok: true,
+      data: "history",
+      id: 17,
+    });
+    assertEquals(conn.replies().find((reply) => reply.id === 18), {
+      ok: true,
+      data: "send",
+      id: 18,
+    });
+    assertEquals(conn.replies().find((reply) => reply.id === 19), {
+      ok: false,
+      code: "MEDIA_BUSY",
+      error: PANEL_MEDIA_BUSY_TEXT,
+      id: 19,
+    });
+    assertEquals(lane.active, 4);
+    assertEquals(lane.pending, 12);
+  } finally {
+    release();
+    conn.finish();
+    await serving;
+    await waitFor(() => lane.active === 0, "media work did not finish");
+  }
+});
+
+Deno.test("members have a separate bounded request budget", async () => {
+  const lane = new WorkLane(4);
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => release = resolve);
+  let calls = 0;
+  const config = options(async (req) => {
+    if (req.cmd === "members") {
+      calls++;
+      await gate;
+    }
+    return { ok: true, data: req.cmd };
+  }, lane);
+  const conn = controlledConnection(Array.from(
+    { length: PANEL_MEMBERS_QUEUE_MAX + 1 },
+    (_, id) => JSON.stringify({ id, cmd: "members" }) + "\n",
+  ));
+  const serving = servePanelConnection(conn, config);
+  try {
+    await waitFor(
+      () => conn.replies().length === 1,
+      "members overflow was missing",
+    );
+    assertEquals(calls, PANEL_MEMBERS_QUEUE_MAX);
+    assertEquals(conn.replies(), [{
+      ok: false,
+      code: "COMMAND_BUSY",
+      error: PANEL_COMMAND_BUSY_TEXT,
+      id: PANEL_MEMBERS_QUEUE_MAX,
+    }]);
+    assertEquals(lane.active, 0);
+    assertEquals(lane.pending, 0);
+    for (const [index, cmd] of ["image", "history", "send"].entries()) {
+      conn.send(JSON.stringify({ id: 17 + index, cmd }) + "\n");
+    }
+    await waitFor(
+      () => conn.replies().length === 4,
+      "members blocked other commands",
+    );
+    for (const id of [17, 18, 19]) {
+      assertEquals(conn.replies().find((reply) => reply.id === id)?.ok, true);
+    }
+    release();
+    await waitFor(() => conn.replies().length === 20, "members did not finish");
+    conn.send('{"id":20,"cmd":"members"}\n');
+    await waitFor(
+      () => conn.replies().length === 21,
+      "members budget was not released",
+    );
+    assertEquals(conn.replies().find((reply) => reply.id === 20)?.ok, true);
+    assertEquals(calls, PANEL_MEMBERS_QUEUE_MAX + 1);
+  } finally {
+    release();
+    conn.finish();
+    await serving;
+  }
+});
+
+Deno.test("members check the session before dispatch without entering the media lane", async () => {
+  let calls = 0;
+  const lane = new WorkLane(4);
+  const config = {
+    ...options(() => {
+      calls++;
+      return Promise.resolve({ ok: true });
+    }, lane),
+    captureValidity: () => () => false,
+    staleRequestError: "stale session",
+  };
+  const conn = controlledConnection(['{"id":1,"cmd":"members"}\n']);
+  const serving = servePanelConnection(conn, config);
+  try {
+    await waitFor(
+      () => conn.replies().length === 1,
+      "stale members reply was missing",
+    );
+    assertEquals(conn.replies(), [{
+      ok: false,
+      error: "stale session",
+      id: 1,
+    }]);
+    assertEquals(calls, 0);
+    assertEquals(lane.active, 0);
+  } finally {
+    conn.finish();
+    await serving;
+  }
+});
+
+Deno.test("members restriction errors reach the failure hook without retry", async () => {
+  for (const code of ["ABUSE_BLOCK", "BANNED", "EXCESSIVE_ACCESS"]) {
+    const refusal = new Error(code);
+    const failures: unknown[] = [];
+    let calls = 0;
+    const config = options(
+      () => {
+        calls++;
+        return Promise.reject(refusal);
+      },
+      new WorkLane(1),
+      failures,
+    );
+    const conn = controlledConnection([
+      '{"id":1,"cmd":"members","chat":"cstub-group"}\n',
+    ]);
+    const serving = servePanelConnection(conn, config);
+    try {
+      await waitFor(() => conn.replies().length === 1, "refusal was missing");
+      assertEquals(conn.replies(), [
+        { id: 1, ok: false, error: String(refusal) },
+      ]);
+      assertEquals(failures, [refusal]);
+      assertEquals(calls, 1);
+    } finally {
+      conn.finish();
+      await serving;
+    }
+  }
 });
 
 Deno.test("ordinary commands stay ordered and timing includes queue time", async () => {
@@ -1191,41 +1417,107 @@ Deno.test("lane retirement refuses queued media on an open socket", async () => 
   await serving;
 });
 
-Deno.test("session retirement suppresses a retired session's success", async () => {
-  const lane = new WorkLane(1);
-  const retirement = new AbortController();
-  let release: () => void = () => {};
-  const gate = new Promise<void>((resolve) => release = resolve);
-  const config = {
-    ...options(async () => {
-      await gate;
-      return { ok: true };
-    }, lane),
-    backgroundSignal: () => retirement.signal,
-  };
-  const conn = controlledConnection(['{"id":1,"cmd":"download"}\n']);
-  const serving = servePanelConnection(conn, config);
-  await waitFor(() => lane.active === 1, "media request did not start");
-  retirement.abort();
-  assertEquals(lane.active, 1);
-  release();
-  await waitFor(
-    () => lane.active === 0,
-    "retired media request did not settle",
-  );
-  // The download completed, but its session is gone: a late success must
-  // not land on the still-open socket, because the panel's download path
-  // delivers any reply that still finds an openWanted entry -- with no
-  // stale-session check to stop a logged-out account's file.
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assertEquals(
-    conn.replies(),
-    [],
-    "a retired session's successful reply was delivered",
-  );
-  conn.finish();
-  await serving;
-});
+for (const close of ["logout", "disconnect"] as const) {
+  Deno.test(`a real members lookup ${close} is cancellation, not a command failure`, async () => {
+    const lane = new WorkLane(1, 1);
+    const lookup = new MemberLookup(100, lane);
+    const retirement = new AbortController();
+    const failures: unknown[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => release = resolve);
+    const owner = {};
+    const config = {
+      ...options(
+        async (_req, signal) => {
+          const data = await lookup.get("cstub-group", {
+            owner,
+            generation: 1,
+            isCurrent: () => true,
+            sessionSignal: retirement.signal,
+            signal,
+            load: async () => {
+              await gate;
+              return [{ mid: "ustub-member", name: "Stub member" }];
+            },
+          });
+          return { ok: true, data };
+        },
+        new WorkLane(4),
+        failures,
+      ),
+      backgroundSignal: () => retirement.signal,
+    };
+    const conn = controlledConnection(['{"id":1,"cmd":"members"}\n']);
+    const serving = servePanelConnection(conn, config);
+    try {
+      await waitFor(() => lane.active === 1, "members lookup did not start");
+      if (close === "logout") {
+        retirement.abort();
+        await waitFor(
+          () => conn.replies().length === 1,
+          "cancel reply was missing",
+        );
+        assertEquals(conn.replies(), [{
+          id: 1,
+          ok: false,
+          code: "CANCELED",
+          error: "已取消",
+        }]);
+      } else {
+        conn.finish();
+        await serving;
+      }
+      release();
+      await waitFor(() => lane.active === 0, "members lookup did not settle");
+      assertEquals(failures, []);
+    } finally {
+      release();
+      conn.finish();
+      await serving;
+      await waitFor(() => lane.active === 0, "members work was left running");
+    }
+  });
+}
+
+for (const cmd of ["download", "members"]) {
+  Deno.test(`session retirement suppresses a retired ${cmd} success`, async () => {
+    const lane = new WorkLane(1);
+    const retirement = new AbortController();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => release = resolve);
+    let started = false;
+    let settled = false;
+    const config = {
+      ...options(async () => {
+        started = true;
+        await gate;
+        settled = true;
+        return { ok: true };
+      }, lane),
+      backgroundSignal: () => retirement.signal,
+    };
+    const conn = controlledConnection([JSON.stringify({ id: 1, cmd }) + "\n"]);
+    const serving = servePanelConnection(conn, config);
+    await waitFor(() => started, `${cmd} request did not start`);
+    retirement.abort();
+    assertEquals(lane.active, cmd === "members" ? 0 : 1);
+    release();
+    await waitFor(
+      () => settled && lane.active === 0,
+      `retired ${cmd} request did not settle`,
+    );
+    // The work completed after its session retired: the still-open socket
+    // must not receive the previous account's data.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assertEquals(
+      conn.replies(),
+      [],
+      "a retired session's successful reply was delivered",
+    );
+    conn.finish();
+    await serving;
+  });
+}
 
 Deno.test("a mid-write retirement closes the socket on its success", async () => {
   const lane = new WorkLane(1);

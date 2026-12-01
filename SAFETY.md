@@ -80,6 +80,10 @@ applies to `deno run` and to a compiled binary.
 
 - Stickers, profile pictures, and media come from LINE's hosts or from
   addresses that LINE gives the daemon.
+- Group member lists use a shared in-memory cache. Cached lists bypass network
+  queues; simultaneous lookups for the same group and session share one fetch.
+  Cache misses use a separate lane of at most two lookups with up to 16 queued,
+  without taking a media slot. Session checks and restriction handling still apply.
 - A FLEX message can name images on any public HTTPS host, and the daemon
   downloads them so the panel can show them. That host sees your IP address
   and roughly when the image was fetched. The request is a plain `GET` with

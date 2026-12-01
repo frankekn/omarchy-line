@@ -394,12 +394,14 @@ export async function resolveName(
  * user has finished typing the name. Members are usually not friends, which is
  * exactly the case getContactsV2 answers and getUser's V3 path does not.
  */
+// enil:members-warm-begin
 export async function warmNames(mids: string[]): Promise<void> {
   const owner = client;
   const generation = sessionGeneration;
   if (!owner || restriction) return;
   const cold = mids.filter((m) => !nameCache.has(m) && !isMe(m));
   for (let i = 0; i < cold.length; i += CONTACT_BATCH) {
+    if (!sessionIsCurrent(owner, generation) || restriction) return;
     const batch = cold.slice(i, i + CONTACT_BATCH);
     const epochs = new Map(
       batch.map((mid) => [mid, nameCacheEpoch.get(mid) ?? 0]),
@@ -432,6 +434,7 @@ export async function warmNames(mids: string[]): Promise<void> {
     }
   }
 }
+// enil:members-warm-end
 
 export function invalidateName(mid: string): void {
   nameCache.delete(mid);

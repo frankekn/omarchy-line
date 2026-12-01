@@ -1,4 +1,58 @@
 import { assertEquals } from "@std/assert";
+import { loadBlock } from "./slice_helper.ts";
+
+for (const change of ["restriction", "session"] as const) {
+  Deno.test(`name batches stop after an in-flight ${change} change`, async () => {
+    const m = await loadBlock<{
+      warmNames(mids: string[]): Promise<void>;
+      change(): void;
+      release(): void;
+      batches: string[][];
+    }>(
+      "members-warm",
+      `
+export const batches: string[][] = [];
+let release: () => void = () => {};
+const gate = new Promise<void>(resolve => release = resolve);
+const owner = {base: {talk: {async getContactsV2({mids}: {mids: string[]}) {
+  batches.push(mids);
+  if (batches.length === 1) await gate;
+  return {contacts: {}};
+}}}};
+type Client = typeof owner;
+const client: Client = owner;
+let sessionGeneration = 1;
+let restriction: object | null = null;
+const nameCache = new Map<string, string>();
+const nameCacheEpoch = new Map<string, number>();
+const CONTACT_BATCH = 100;
+function isMe(_mid: string) { return false; }
+function sessionIsCurrent(value: Client, generation: number) {
+  return value === client && generation === sessionGeneration;
+}
+function noteAvatar() {}
+function noteOfficial() {}
+function rememberName(mid: string, name: string) { nameCache.set(mid, name); }
+function noteNameFailure() {}
+function errorLine(error: unknown) { return String(error); }
+export function change() { ${
+        change === "restriction"
+          ? 'restriction = {code: "BANNED"};'
+          : "sessionGeneration++;"
+      } }
+export {release};
+`,
+    );
+    const loading = m.warmNames(
+      Array.from({ length: 101 }, (_, i) => `ustub-${i}`),
+    );
+    assertEquals(m.batches.length, 1);
+    m.change();
+    m.release();
+    await loading;
+    assertEquals(m.batches.length, 1);
+  });
+}
 
 Deno.test("an invalidated in-flight name lookup retries the current epoch", async () => {
   const source = await Deno.readTextFile(

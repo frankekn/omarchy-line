@@ -267,7 +267,7 @@ const B = {
   // properties, so it is driven under `with (msgList)` -- the way QML resolves
   // them -- rather than by rewriting the sliced source.
   onContentYChanged: nested("          onContentYChanged: {", "          }"),
-  onModelChanged: nested("          onModelChanged: {", "          }"),
+  onModelChanged: nested("          function restorePosition() {", "          }"),
   // U42: the message body is markup now, so the escaping, the link wrapping and
   // the two ways out of a bubble (xdg-open, wl-copy) are all root-level.
   bodyText: body("  function bodyText(m) {"),
@@ -1414,7 +1414,7 @@ function makeEnv(opts) {
     },
   };
   const searchField = { text: "", forceActiveFocus() {} };
-  const listFlick = { contentY: 99 };
+  const listFlick = { contentY: 99, originY: 0, positionViewAtBeginning() { this.contentY = this.originY; } };
   // originY is 0 on a settled list; it only drifts while a virtualised ListView
   // is still realising the items above the viewport.
   const positioned = [];
@@ -1423,6 +1423,9 @@ function makeEnv(opts) {
     contentY: 0,
     originY: 0,
     height: 100,
+    forceLayout() {},
+    itemAtIndex() { return null; },
+    indexAt() { return 0; },
     toBottom() {
       this.contentY = Math.max(this.originY, this.originY + this.contentHeight - this.height);
     },
@@ -8042,7 +8045,7 @@ ok(
 );
 
 group(
-  "(r8) the pane is a ListView over root.messages, with a section separator",
+  "(r8) the pane projects root.messages into a stable ListView model",
 );
 ok(
   !/Repeater \{\s*\n\s*model: root\.messages/.test(src),
@@ -8058,15 +8061,15 @@ const listBlock = src.slice(
 );
 ok(listBlock.length > 0, "the ListView block was found in Panel.qml");
 ok(
-  /^          model: root\.messages$/m.test(listBlock),
-  "its model is root.messages itself -- one source of truth, no ListModel to keep in sync",
+  /^          model: messageModel$/m.test(listBlock),
+  "its stable model projects the shared message array",
 );
 ok(
-  !/ListModel/.test(src),
-  "and there is no ListModel anywhere to drift from it",
+  /id: messageModel\s+rows: root\.messages\s+onUpdated: msgList\.restorePosition\(\)/.test(src),
+  "the projection restores the viewport after synchronizing its rows",
 );
 ok(
-  /^          section\.property: "day"$/m.test(listBlock) &&
+  /^          section\.property: "sectionKey"$/m.test(listBlock) &&
     /^          section\.delegate: Text \{$/m.test(listBlock),
   "the date separator is a real section header, not a row the delegate hides",
 );
@@ -8083,8 +8086,8 @@ ok(
   "oldest at the top, like every other chat window",
 );
 ok(
-  /onModelChanged: \{/.test(listBlock) &&
-    /positionViewAtIndex\(Math\.min\(root\.prependAnchorIndex/.test(listBlock),
+  /function restorePosition\(\) \{/.test(listBlock) &&
+    /positionViewAtIndex\(anchorIndex, ListView\.Beginning\)/.test(listBlock),
   "the prepend anchor is applied by index after the swap",
 );
 ok(
@@ -8100,8 +8103,9 @@ ok(
 );
 // Everything the rows did before still has to be wired to the same intents.
 ok(
-  /required property var modelData/.test(msgRows),
-  "the delegate takes modelData explicitly",
+  /required property string rowKey/.test(msgRows) &&
+    /readonly property var modelData: messageModel\.byKey\[rowKey\]/.test(msgRows),
+  "the delegate reads the original message object by its stable key",
 );
 // U51 gave the index back: which message in a run wears a face is a question
 // about the message before this one. The reason index was refused in U48 still
@@ -10326,7 +10330,7 @@ ok(
 );
 const listRows = src.slice(
   src.indexOf(
-    "            Rectangle {\n              required property var modelData",
+    "            Rectangle {\n              required property string rowKey",
   ),
   src.indexOf(
     "      // ----------------------------------------------------- conversation",
@@ -12337,9 +12341,9 @@ ok(
   "the conversation keeps `interactive`, so touch and drag still belong to Flickable",
 );
 ok(
-  /onModelChanged: \{/.test(listBlock64) &&
+  /function restorePosition\(\) \{/.test(listBlock64) &&
     /onContentHeightChanged: \{/.test(listBlock64),
-  "U48's two anchoring handlers are untouched -- the wheel writes the very property they read",
+  "the wheel and model synchronization share the existing viewport anchoring",
 );
 ok(
   /root\.nearOlderEdge\(contentY, originY, contentHeight, height\)\) root\.loadOlder\(\)/
@@ -12354,7 +12358,7 @@ const flickBlock64 = src.slice(
   ),
 );
 ok(
-  /model: root\.listModel/.test(flickBlock64) &&
+  /model: chatModel/.test(flickBlock64) &&
     /cacheBuffer: Style\.space\(600\)/.test(flickBlock64),
   "the chat list is virtualised and keeps a small row buffer",
 );
@@ -12635,7 +12639,7 @@ ok(
   "while an ordinary empty one stays empty, so the line keeps hiding itself",
 );
 const rowBlock66 = src.slice(
-  src.indexOf("        model: root.listModel"),
+  src.indexOf("        model: chatModel"),
   src.indexOf(
     "      // ------------------------------" +
       "----------------------- conversation",
@@ -13075,7 +13079,7 @@ ok(
 
 group("(x9a) the headers are the list's own sections and do not take a row number");
 ok(
-  /section\.property: "section"/.test(flickBlock64) &&
+  /section\.property: "sectionKey"/.test(flickBlock64) &&
     /section\.criteria: ViewSection\.FullString/.test(flickBlock64) &&
     /section\.delegate: Item \{/.test(flickBlock64),
   "the chat list groups by the section key, like the day dividers do",
@@ -13677,17 +13681,52 @@ ok(
     atTop,
 );
 ok(
-  /contentY = root\.anchoredContentY\(contentY, originY, keep, contentHeight, height\)/
+  /root\.anchoredContentY\(contentY, originY, keep, contentHeight, height\)/
     .test(listBlock),
-  "and the ListView really applies it right after the anchor",
+  "the existing offset calculation remains the fallback when the anchor is unavailable",
 );
 ok(
-  /positionViewAtIndex\(Math\.min\(root\.prependAnchorIndex, count - 1\), ListView\.Beginning\)/
+  /positionViewAtIndex\(anchorIndex, ListView\.Beginning\)/
     .test(listBlock),
   "which is still an index anchor -- contentHeight is an estimate, U48's reason stands",
 );
 
+e = makeEnv({});
+e.msgList.contentY = 500;
+e.msgList.contentHeight = 2000;
+e.msgList.height = 400;
+e.root.prependAnchorIndex = 2;
+e.msgList.itemAtIndex = (index) => index === 0 ? { y: 20 } : null;
+e.setMessages([{ id: "a" }, { id: "b" }, { id: "c" }], false);
+e.msgList.count = 3;
+e.msgList.itemAtIndex = (index) => index === 2 ? { y: 100 } : null;
+e.modelChanged();
+ok(
+  e.msgList.contentY === 580,
+  "prepending retains the anchor's actual pixel offset, including its previous date header",
+);
+
+e = makeEnv({});
+const beforePrepend = [1, 2, 3, 4, 5].map((id) => ({ id: String(id) }));
+e.root.messages = beforePrepend;
+e.msgList.contentY = 500;
+e.msgList.contentHeight = 2000;
+e.msgList.height = 400;
+e.msgList.indexAt = () => 4;
+e.msgList.itemAtIndex = (index) => index === 4 ? { y: 500 } : null;
+e.root.prependAnchorIndex = 2;
+e.setMessages([{ id: "a" }, { id: "b" }].concat(beforePrepend), false);
+ok(e.root.prependAnchorIndex === 6, "the anchor follows the visible message rather than the old first row");
+e.msgList.count = 7;
+e.msgList.itemAtIndex = (index) => index === 6 ? { y: 575 } : null;
+e.modelChanged();
+ok(e.msgList.contentY === 575, "a changed avatar height above the viewport cannot move the visible anchor");
+
 group("(y6) a conversation with nothing older left stops asking");
+e = makeEnv({ twoPane: true, activeChat: { mid: "C1" } });
+e.listFlick.originY = -364;
+e.back();
+ok(e.listFlick.contentY === -364, "returning to the list reaches its origin after incremental row moves");
 e = makeEnv({ activeChat: { mid: "C1" } });
 e.root.messages = e.withDay([{ id: "m9", time: NOW48 }]);
 e.msgList.contentY = 0;

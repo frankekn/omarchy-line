@@ -31,6 +31,7 @@ export interface LocalBridgeBus {
 }
 
 export const BRIDGE_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
+  "members",
   "image",
   "preview",
   "download",
@@ -106,6 +107,7 @@ export const BRIDGE_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
 
 export const BRIDGE_ORDINARY_QUEUE_MAX = 64;
 export const BRIDGE_MEDIA_QUEUE_MAX = 16;
+export const BRIDGE_MEMBERS_QUEUE_MAX = 16;
 export const BRIDGE_MEDIA_BUSY_TEXT = "媒體請求過多，請稍後再試";
 export const BRIDGE_COMMAND_BUSY_TEXT = "請求過多，請稍後再試";
 

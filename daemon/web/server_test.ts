@@ -25,6 +25,7 @@ import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
 import {
   BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_MEMBERS_QUEUE_MAX,
   BRIDGE_ORDINARY_QUEUE_MAX,
 } from "../bridge-contract.ts";
 
@@ -1735,7 +1736,7 @@ Deno.test("the bridge bounds frames and the queue behind a slow daemon", async (
       const slowClosed = new Promise<CloseEvent>((r) => slow.onclose = r);
       const frame = JSON.stringify({ cmd: "history" });
       const acceptedFrames = BRIDGE_ORDINARY_QUEUE_MAX +
-        BRIDGE_MEDIA_QUEUE_MAX;
+        BRIDGE_MEDIA_QUEUE_MAX + BRIDGE_MEMBERS_QUEUE_MAX;
       for (let i = 0; i < acceptedFrames + 1; i++) slow.send(frame);
       assertEquals((await slowClosed).code, 4004);
     } finally {

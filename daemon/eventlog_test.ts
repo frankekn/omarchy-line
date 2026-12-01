@@ -6,6 +6,10 @@ import {
 } from "./modules/eventlog.ts";
 import type { PluginEvent } from "./modules/types.ts";
 import { bridge, type LocalBridgeBus, StateFeed } from "./web/bridge.ts";
+import {
+  BRIDGE_COMMAND_BUSY_TEXT,
+  BRIDGE_MEMBERS_QUEUE_MAX,
+} from "./bridge-contract.ts";
 
 function ev(seq: number, kind: PluginEvent["kind"], chat = "c1"): PluginEvent {
   return {
@@ -289,6 +293,7 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
     const capturedValidity: Array<(() => boolean) | undefined> = [];
     const validityAtDispatch: boolean[] = [];
     const mediaReleases: Array<() => void> = [];
+    const membersReleases: Array<() => void> = [];
     const liveSinks = new Set<(line: string) => void>();
     let released = false;
     let aborted = false;
@@ -308,6 +313,10 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
           ok: true,
           data: { hits: [] },
         };
+        if (req.id === "late-members") {
+          queueMicrotask(() => session++);
+          return Promise.resolve(reply);
+        }
         if (req.id === "r1") {
           return new Promise((resolve) => {
             releaseFirst = () => resolve(reply);
@@ -316,6 +325,11 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
         if (req.cmd === "albumPhoto") {
           return new Promise((resolve) => {
             mediaReleases.push(() => resolve(reply));
+          });
+        }
+        if (req.cmd === "members" && req.id !== "cached-members") {
+          return new Promise((resolve) => {
+            membersReleases.push(() => resolve(reply));
           });
         }
         return Promise.resolve(reply);
@@ -440,7 +454,57 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
       ),
       true,
     );
+    // A full media budget still admits cached members, then history and send.
+    for (
+      const [id, cmd] of [
+        ["cached-members", "members"],
+        ["history-after-members", "history"],
+        ["send-after-members", "send"],
+      ]
+    ) {
+      fakeWs.onmessage?.({ data: JSON.stringify({ id, cmd }) });
+      await new Promise((r) => setTimeout(r, 0));
+      assertEquals(
+        fakeWs.sent.map((s) => JSON.parse(s))
+          .find((reply) => reply.id === id)?.ok,
+        true,
+        `${cmd} was blocked by media`,
+      );
+    }
+    for (let i = 0; i < BRIDGE_MEMBERS_QUEUE_MAX + 1; i++) {
+      fakeWs.onmessage?.({
+        data: JSON.stringify({ id: `m${i}`, cmd: "members" }),
+      });
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(membersReleases.length, BRIDGE_MEMBERS_QUEUE_MAX);
+    assertEquals(
+      fakeWs.sent.map((s) => JSON.parse(s))
+        .find((reply) => reply.id === `m${BRIDGE_MEMBERS_QUEUE_MAX}`),
+      {
+        id: `m${BRIDGE_MEMBERS_QUEUE_MAX}`,
+        ok: false,
+        code: "COMMAND_BUSY",
+        error: BRIDGE_COMMAND_BUSY_TEXT,
+      },
+    );
     for (const release of mediaReleases) release();
+    await new Promise((r) => setTimeout(r, 0));
+    // Saturated members do not take a media slot either.
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "a17", cmd: "albumPhoto" }),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(mediaReleases.length, 17);
+    mediaReleases.at(-1)?.();
+    for (const release of membersReleases) release();
+    await new Promise((r) => setTimeout(r, 0));
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "members-after-release", cmd: "members" }),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(membersReleases.length, BRIDGE_MEMBERS_QUEUE_MAX + 1);
+    membersReleases.at(-1)?.();
     await new Promise((r) => setTimeout(r, 0));
     for (const id of ["r2", "r3", "r4"]) {
       assertEquals(
@@ -452,6 +516,20 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
       );
     }
 
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ id: "late-members", cmd: "members" }),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(
+      fakeWs.sent.map((s) => JSON.parse(s))
+        .find((reply) => reply.id === "late-members"),
+      {
+        id: "late-members",
+        ok: false,
+        code: "NOT_LOGGED_IN",
+        error: "尚未登入",
+      },
+    );
     fakeWs.onclose?.();
     assertEquals(released, true);
     assertEquals(aborted, true);
