@@ -27,10 +27,7 @@ function fakeDeps(
     sessionIsCurrent: () => true,
     midKind: (mid) => mid.startsWith("u") ? "user" : "chat",
     isMe: (mid) => mid === "u" + "0".repeat(32),
-    memberCache: new Map(),
-    membersTtlMs: 60_000,
-    warmNames: () => Promise.resolve(),
-    resolveName: (mid) => Promise.resolve(mid),
+    members: () => Promise.resolve([]),
     buildMentionMeta: () => undefined,
     sendArgs: (to, text) =>
       ({ to, text }) as unknown as ReturnType<SendCommandDeps["sendArgs"]>,
@@ -51,6 +48,30 @@ function fakeDeps(
     ...overrides,
   };
 }
+
+Deno.test("members command returns the shared lookup and refuses a retired session", async () => {
+  let current = true;
+  const list = [{ mid: "ustub-member", name: "Stub member" }];
+  const chats: string[] = [];
+  const deps = fakeDeps({
+    sessionIsCurrent: () => current,
+    members: (chat) => {
+      chats.push(chat);
+      return Promise.resolve(list);
+    },
+  });
+  assertEquals(
+    await handleSendCommand({ cmd: "members", chat: "cstub-group" }, deps),
+    { ok: true, data: list },
+  );
+  const pending = handleSendCommand(
+    { cmd: "members", chat: "cstub-group" },
+    deps,
+  );
+  current = false;
+  assertEquals(await pending, { ok: false, error: "尚未登入" });
+  assertEquals(chats, ["cstub-group", "cstub-group"]);
+});
 
 Deno.test("pre-login clipboard command discards only discardClipboardImage", async () => {
   let discarded = "";

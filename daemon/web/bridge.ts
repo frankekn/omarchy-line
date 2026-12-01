@@ -33,6 +33,7 @@ import {
   BRIDGE_COMMAND_BUSY_TEXT,
   BRIDGE_MEDIA_BUSY_TEXT,
   BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_MEMBERS_QUEUE_MAX,
   BRIDGE_MESSAGE_COMMANDS,
   BRIDGE_ORDINARY_QUEUE_MAX,
   bridgeMustAdmitRequest,
@@ -62,7 +63,7 @@ const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const MAX_FRAME_BYTES = 1024 * 1024;
 const MAX_INBOUND_BYTES = 4 * 1024 * 1024;
 const MAX_INBOUND_QUEUE = BRIDGE_ORDINARY_QUEUE_MAX +
-  BRIDGE_MEDIA_QUEUE_MAX;
+  BRIDGE_MEDIA_QUEUE_MAX + BRIDGE_MEMBERS_QUEUE_MAX;
 const MAX_PENDING_COMMANDS = MAX_INBOUND_QUEUE;
 export const CLOSE_DAEMON_OFFLINE = 4001;
 const CLOSE_TOO_SLOW = 4002;
@@ -749,6 +750,7 @@ export function bridge(
   let localOrdinary: Promise<void> = Promise.resolve();
   let localOrdinaryDepth = 0;
   const localBackground = new Set<Promise<void>>();
+  const localMembers = new Set<Promise<void>>();
   let queued = 0;
   let queuedBytes = 0;
 
@@ -832,7 +834,18 @@ export function bridge(
             await deps.localBus!.dispatch(req, signal, valid);
           const line = JSON.stringify(reply);
           await releaseUpload(line);
-          if (!closed) send(line);
+          if (!closed) {
+            if (
+              cmd === "members" && reply.ok === true &&
+              requestValid?.() === false
+            ) {
+              send(
+                JSON.stringify(
+                  enrichWireError({ id: req.id, ok: false, error: "尚未登入" }),
+                ),
+              );
+            } else send(line);
+          }
         } catch {
           const line = JSON.stringify(
             enrichWireError({
@@ -846,12 +859,19 @@ export function bridge(
         }
       };
       if (LOCAL_BACKGROUND_CMDS.has(cmd)) {
-        if (localBackground.size >= BRIDGE_MEDIA_QUEUE_MAX) {
+        const isMembers = cmd === "members";
+        const background = isMembers ? localMembers : localBackground;
+        const queueMax = isMembers
+          ? BRIDGE_MEMBERS_QUEUE_MAX
+          : BRIDGE_MEDIA_QUEUE_MAX;
+        if (background.size >= queueMax) {
           const line = JSON.stringify(
             enrichWireError({
               id: req.id,
               ok: false,
-              error: BRIDGE_MEDIA_BUSY_TEXT,
+              error: isMembers
+                ? BRIDGE_COMMAND_BUSY_TEXT
+                : BRIDGE_MEDIA_BUSY_TEXT,
             }),
           );
           await releaseUpload(line);
@@ -860,8 +880,8 @@ export function bridge(
           return;
         }
         const job = dispatchLocal(localAbort.signal, requestValid);
-        localBackground.add(job);
-        void job.finally(() => localBackground.delete(job)).catch(() => {});
+        background.add(job);
+        void job.finally(() => background.delete(job)).catch(() => {});
       } else {
         if (localOrdinaryDepth >= BRIDGE_ORDINARY_QUEUE_MAX) {
           const refusal = enrichWireError({

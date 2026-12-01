@@ -483,10 +483,23 @@ For a head page, the daemon revalidates the cache in the background.
 
 `history` answers text and message fields without waiting for image
 downloads. The `preview` request only goes out when a ListView delegate nears
-the screen. `image`, `preview` and original `download` share one background
-lane of at most four across the daemon, with replies still matched by `id`.
+the screen. `image`, `preview`, original `download`, and `albumPhoto`
+share one background lane of at most four across the daemon, with replies
+still matched by `id`.
 They may come back after interactive commands sent later. State-changing
 commands (send, reply, unsend, …) still run in receive order.
+The lane and each connection have bounded queues; when full, these commands
+may answer `媒體請求過多，請稍後再試` instead of waiting.
+
+`members` also replies independently of ordinary commands. Its in-memory cache
+is shared across clients for ten minutes; cache hits bypass network queues.
+Concurrent lookups for the same group and session share one fetch. Cache misses
+use a separate lane with at most two active and 16 queued lookups, leaving all
+media slots available. Each connection admits up to 16 outstanding `members`
+requests separately from media; members overload answers `請求過多，請稍後再試`.
+Disconnecting one client leaves a shared lookup available to the others. With no
+remaining clients, queued work is cancelled; active work retains its slot until
+it settles. Logout and account restrictions still stop further LINE requests.
 
 The five send commands take an optional non-empty `requestId` string. The
 daemon puts it into the LINE message's `contentMetadata`. If LINE preserves

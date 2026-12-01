@@ -6,6 +6,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "DraftController.js" as DraftController
+import "qml"
 import "DraftStore.js" as DraftStore
 import "EventLog.js" as EventLog
 import "PanelKit.js" as PanelKit
@@ -385,9 +386,9 @@ Panel {
   // 前置更舊的訊息時，換完要把哪一則放回視窗頂端。記索引不記高度：虛擬化之後
   // contentHeight 只是估計值（沒生成的項目按平均值算），用高度差補位置會歪掉。
   property int prependAnchorIndex: -1
-  // 換模型之前使用者捲到哪（相對 originY）。ListView 一遇到 model reset 就把
-  // contentY 歸零（Qt 6.11 量過：捲到底 1034 → 0），換完得自己放回去。
-  // >= 0 同時代表「正在換模型」，這段期間的 contentY 都不是使用者捲的。
+  property real prependAnchorOffset: 0
+  // 同步清單之前使用者捲到哪（相對 originY）。>= 0 也用來擋住同步過程中
+  // 的翻頁觸發，等項目排好、位置還原後才放行。
   property real keepContentY: -1
   // 開聊天室時那間還有幾則未讀 —— 分隔線就畫在倒數第 N 則之上。歷史回來才算得出
   // 是哪一則（開的當下 messages 還是上一份），算完存 id：前置舊訊息會讓索引整批位移。
@@ -504,6 +505,19 @@ Panel {
   //（state.chats 本身就是最近 50 個）。鍵盤選取與滑鼠點的是同一份。
   property string search: ""
   readonly property var listModel: root.chatRows(root.chats, root.search, root.online, root.categoryNames)
+
+  RowModel {
+    id: chatModel
+    rows: root.listModel
+    keyField: "mid"
+    sectionField: "section"
+  }
+
+  RowModel {
+    id: messageModel
+    rows: root.messages
+    onUpdated: msgList.restorePosition()
+  }
 
   // 抽成函式而不是把整段留在綁定裡：隱藏之後這裡有三條路（離線、沒搜尋、有搜尋），
   // 而 tests/qml/run.js 是拿參數去餵函式來驗行為的，綁定它只能用正規表示式看一眼。
@@ -2897,8 +2911,7 @@ Panel {
           Array.isArray(res.data) ? res.data : [])
       var retainedRows = root.mergeFailedMessages(askedFor, historyRows)
       var fetched = root.withDay(root.preserveAmbiguousBubbles(askedFor, retainedRows))
-      // 開聊天室時快取那份早就貼上去了，抓回來多半一模一樣。照樣整份換的話
-      // ListView 會再 reset 一次，重新排版那一格看得到畫面跳開又跳回來（量過）。
+      // 快取已經貼上去；內容相同就略過同步與捲動定位。
       if (!EventLog.sameRows(root.messages, fetched)) root.setMessages(fetched, true)
       root.reconcileAmbiguous(askedFor, root.messages, Number(entry.gen || 0))
       var deferredReload = root.historyReloadChat === askedFor
@@ -3608,19 +3621,29 @@ Panel {
     Qt.callLater(root.clearSwap)
   }
 
-  // messages 一律從這裡換。ListView 每次 model reset 都會把 contentY 歸零
-  // （Qt 6.11 量過），所以「換完視窗停在哪」只有換之前這一刻的幾何說得準 ——
-  // 換完 msgList.onModelChanged 照這兩面旗子把視窗放回去。
+  // messages 一律從這裡換；RowModel 逐列同步完成後再還原位置。
   // follow 是「這次要不要跟到最後一則」：開聊天室、重抓歷史一律要，
   // 沒給就照使用者換之前在不在底部。
   function setMessages(list, follow) {
+    msgList.settlePrepend = null
     root.atBottom = follow === undefined
       ? msgList.contentY >= msgList.originY + msgList.contentHeight - msgList.height - Style.space(24)
       : !!follow
     root.keepContentY = Math.max(0, msgList.contentY - msgList.originY)
+    if (root.prependAnchorIndex >= 0) {
+      var visibleIndex = -1
+      for (var y = msgList.contentY; visibleIndex < 0 && y <= msgList.contentY + msgList.height; y++)
+        visibleIndex = msgList.indexAt(1, y)
+      var first = msgList.itemAtIndex(Math.max(0, visibleIndex))
+      root.prependAnchorOffset = first ? first.y - msgList.contentY : -root.keepContentY
+      if (visibleIndex > 0) {
+        var anchorId = String(root.messages[visibleIndex].id)
+        for (var i = 0; i < list.length; i++)
+          if (String(list[i].id) === anchorId) { root.prependAnchorIndex = i; break }
+      }
+    }
     root.messages = list
-    // 新舊內容一模一樣時 ListView 根本不換模型（QVariant 比對相等就直接 return），
-    // modelChanged 不發，旗子沒人收就會把「捲到頂要上一頁」永遠擋住。
+    // 相同內容可能不發變更訊號，下一輪仍要收回換頁旗子。
     Qt.callLater(root.clearSwap)
   }
 
@@ -3772,9 +3795,8 @@ Panel {
     if (incoming && root.viewingChat()) root.request("markRead", { chat: mid, upTo: incoming })
   }
 
-  // 改過的那一則要換成新物件：純 JS 物件就地改內容不會發變更訊號（QML 比的是參考，
-  // 內容改了參考沒變就當作沒變），而且 ListView 比對前後兩份模型時，元素還是同一個
-  // 參考就當作沒變、連 delegate 都不會重建。patch 裡的 undefined 是「拿掉這個欄位」
+  // 改過的那一則要換成新物件：純 JS 物件就地改內容不會發變更訊號，
+  // delegate 的綁定也不會更新。patch 裡的 undefined 是「拿掉這個欄位」
   // —— 契約說沒值的欄位是整個不存在。
   function withFields(m, patch) {
     return EventLog.withFields(m, patch)
@@ -4180,7 +4202,7 @@ Panel {
     root.loadingOlder = false
     // 焦點還給 keyCatcher，否則回到清單後方向鍵不會動。
     // 順便把清單捲回選取項附近 —— 停在上次離開的位置會讓人以為清單少了東西。
-    listFlick.contentY = 0
+    listFlick.positionViewAtBeginning()
     root.selectedIndex = 0
     Qt.callLater(function() { searchField.forceActiveFocus() })
     // twoPane 時右邊那半一直看得見，清掉就變成一片空白 —— Esc 只是把焦點交回清單。
@@ -4196,7 +4218,7 @@ Panel {
     else {
       // 時鐘關著時是停的，先對一次，「幾分鐘前」才不會停在上次關起來的那一刻。
       root.nowMs = Date.now()
-      listFlick.contentY = 0
+      listFlick.positionViewAtBeginning()
       searchField.text = ""
       if (root.activeChat && root.restoreDraft) root.restoreDraft(root.activeChat.mid)
       else {
@@ -5760,7 +5782,7 @@ Panel {
           font.family: root.fontFamily
           font.pixelSize: root.fontBody
 
-          onTextChanged: { root.search = text; root.selectedIndex = 0; listFlick.contentY = 0 }
+          onTextChanged: { root.search = text; root.selectedIndex = 0; listFlick.positionViewAtBeginning() }
           // 上下鍵在輸入框裡是移動游標，攔下來改成移動選取項。
           Keys.onDownPressed: root.moveSelection(1)
           Keys.onUpPressed: root.moveSelection(-1)
@@ -5789,7 +5811,7 @@ Panel {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         spacing: Style.space(8)
-        model: root.listModel
+        model: chatModel
         cacheBuffer: Style.space(600)
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -5801,7 +5823,7 @@ Panel {
         // 沒分類的官方帳號列帶 PanelKit.OFFICIAL_SECTION，畫成「官方帳號」。這兩個是自動的段，
         // 不是分類，標題不開選單。完全沒有標題時沒有那個欄位，讀出來是空字串，那一段不畫、高度 0。
         // 標題不佔列號：鍵盤選取與 hover 仍照列走。左鍵右鍵都開同一個選單（改名、上下移、刪除）。
-        section.property: "section"
+        section.property: "sectionKey"
         section.criteria: ViewSection.FullString
         section.delegate: Item {
           id: catHeader
@@ -5843,7 +5865,8 @@ Panel {
 
         delegate:
             Rectangle {
-              required property var modelData
+              required property string rowKey
+              readonly property var modelData: chatModel.byKey[rowKey] || ({})
               required property int index
               width: listFlick.width
               height: Math.round(Style.space(44) * root.fontScale)
@@ -6086,7 +6109,7 @@ Panel {
           anchors.right: parent.right
           clip: true
           spacing: Style.space(6)
-          model: root.messages
+          model: messageModel
           verticalLayoutDirection: ListView.TopToBottom
           // 快取一個畫面高度的上下文：捲動時不必邊捲邊生成，圖片也不會一離開
           // 畫面就被回收、捲回來又重載一次。
@@ -6096,25 +6119,41 @@ Panel {
           interactive: contentHeight > height
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-          // 換完模型視窗停在哪，只有這裡說了算。掛在 onModelChanged 而不是
-          // onCountChanged：重抓回來則數一樣時 countChanged 根本不發，只靠它
-          // 會被丟回對話最上面。
-          // keepContentY 要撐到放好位置才放：reset 之後第一次 positionViewAtEnd
-          // 會先經過靠頂端的位置（量過 contentY 0、74）才落到底，旗子先放掉的話
-          // onContentYChanged 會當成人捲到頂，白抓一頁舊訊息。
-          onModelChanged: {
+          // 同步完才定位，避免插入途中觸發往前翻頁。
+          function restorePosition() {
             var keep = root.keepContentY
+            forceLayout()
             msgList.seenContentHeight = contentHeight
             if (count === 0) root.prependAnchorIndex = -1
             else if (root.prependAnchorIndex >= 0) {
-              positionViewAtIndex(Math.min(root.prependAnchorIndex, count - 1), ListView.Beginning)
+              var anchorIndex = Math.min(root.prependAnchorIndex, count - 1)
+              positionViewAtIndex(anchorIndex, ListView.Beginning)
+              var anchor = itemAtIndex(anchorIndex)
               root.prependAnchorIndex = -1
-              // 錨點只放對「哪一則」，人離頂端多遠要自己補回去（理由見
-              // anchoredContentY）。捲到頂才翻頁時 keep 是 0，這一行等於不存在。
-              contentY = root.anchoredContentY(contentY, originY, keep, contentHeight, height)
+              if (anchor) {
+                var offset = root.prependAnchorOffset
+                var restoreAnchor = function() {
+                  if (anchor)
+                    contentY = Math.max(originY, Math.min(anchor.y - offset, originY + Math.max(0, contentHeight - height)))
+                }
+                restoreAnchor()
+                // 前一則的講者改變時，大頭貼會在下一幀排版才收起。
+                msgList.settlePrepend = restoreAnchor
+              } else contentY = root.anchoredContentY(contentY, originY, keep, contentHeight, height)
             } else if (root.atBottom) msgList.toBottom()
             else if (keep >= 0) contentY = originY + Math.max(0, Math.min(keep, contentHeight - height))
             root.keepContentY = -1
+          }
+
+          property var settlePrepend: null
+          Timer {
+            interval: 17
+            running: msgList.settlePrepend !== null
+            onTriggered: {
+              var restore = msgList.settlePrepend
+              msgList.settlePrepend = null
+              if (restore) restore()
+            }
           }
 
           // 縮圖、貼圖載完會把泡泡撐高。判斷用的是「變高之前」的高度：使用者捲動時
@@ -6169,7 +6208,7 @@ Panel {
           // 日期分隔線。section 讀的是 withDay() 蓋上去的 day 欄位（當天凌晨的
           // 毫秒，存成字串）—— section 只給得到字串，數字大到一定程度轉回來
           // 會變成 1.75717e+12。
-          section.property: "day"
+          section.property: "sectionKey"
           section.criteria: ViewSection.FullString
           section.delegate: Text {
             required property string section
@@ -6185,7 +6224,8 @@ Panel {
 
           delegate: Column {
             id: msgDelegate
-            required property var modelData
+            required property string rowKey
+            readonly property var modelData: messageModel.byKey[rowKey] || ({})
             // 大頭貼掛在一串連續發言的第一則，而「上一則是誰講的」只有索引問得到。
             required property int index
             readonly property bool withAvatar:
@@ -6471,6 +6511,9 @@ Panel {
               // 兩邊要是各判各的，就會出現一張看得到、←/→ 卻走不到的圖。
               source: msgDelegate.mediaOk && msgDelegate.thumbPath
                 ? PanelKit.fileUrl(msgDelegate.thumbPath) : ""
+              asynchronous: true
+              sourceSize.width: Math.round(Style.space(220) * Screen.devicePixelRatio)
+              sourceSize.height: Math.round(Style.space(220) * Screen.devicePixelRatio)
               fillMode: Image.PreserveAspectFit
               width: Math.min(parent.width, Style.space(220))
               height: Math.min(implicitHeight * (width / Math.max(1, implicitWidth)), Style.space(220))
@@ -6500,7 +6543,7 @@ Panel {
 
             Text {
               width: parent.width
-              visible: modelData.hasMedia
+              visible: modelData.hasMedia === true
                 && (!msgDelegate.thumbPath || thumb.status === Image.Error)
               // 過期的圖片沒有縮圖可看，但那不是「載入失敗」—— 那句話正是
               // U39 要拿掉的謊。過不了 mediaUsable 就一律走 📎 那條，

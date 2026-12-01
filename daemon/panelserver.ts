@@ -4,6 +4,7 @@ import {
   BRIDGE_COMMAND_BUSY_TEXT,
   BRIDGE_MEDIA_BUSY_TEXT,
   BRIDGE_MEDIA_QUEUE_MAX,
+  BRIDGE_MEMBERS_QUEUE_MAX,
   BRIDGE_MESSAGE_COMMANDS,
   BRIDGE_MUTATION_COMMANDS,
   BRIDGE_ORDINARY_QUEUE_MAX,
@@ -32,6 +33,7 @@ export function panelMustAdmitRequest(req: JsonReply): boolean {
 }
 export const PANEL_ORDINARY_QUEUE_MAX = BRIDGE_ORDINARY_QUEUE_MAX;
 export const PANEL_MEDIA_QUEUE_MAX = BRIDGE_MEDIA_QUEUE_MAX;
+export const PANEL_MEMBERS_QUEUE_MAX = BRIDGE_MEMBERS_QUEUE_MAX;
 export const PANEL_MEDIA_BUSY_TEXT = BRIDGE_MEDIA_BUSY_TEXT;
 export const PANEL_COMMAND_BUSY_TEXT = BRIDGE_COMMAND_BUSY_TEXT;
 export const PANEL_WRITE_TIMEOUT_MS = 5_000;
@@ -170,8 +172,8 @@ function lineLengthCap(max: number): TransformStream<string, string> {
 /**
  * Serves one panel connection.
  *
- * Ordinary commands remain ordered. Selected read-only commands run through
- * the shared lane and may reply out of order by request id. Writes are always
+ * Ordinary commands remain ordered. Background reads may reply out of order
+ * by request id; only media uses the shared lane. Writes are always
  * serialized. EOF or a reset cancels background reads and returns without
  * waiting, while ordinary commands already read from the socket keep draining
  * in order. That admission boundary matters for side effects: the panel can
@@ -197,6 +199,7 @@ export async function servePanelConnection(
   let closed = false;
   let closeReported = false;
   const background = new Set<Promise<void>>();
+  const members = new Set<Promise<void>>();
   const connection = new AbortController();
   type BufferedRead = {
     result: ReadableStreamReadResult<string>;
@@ -256,14 +259,18 @@ export async function servePanelConnection(
     });
   });
 
-  function trackBackground(job: Promise<void>, cmd: string): Promise<void> {
-    background.add(job);
+  function trackBackground(
+    job: Promise<void>,
+    cmd: string,
+    tracking: Set<Promise<void>>,
+  ): Promise<void> {
+    tracking.add(job);
     return job.then(
       () => {
-        background.delete(job);
+        tracking.delete(job);
       },
       (error) => {
-        background.delete(job);
+        tracking.delete(job);
         if (!(error instanceof DOMException && error.name === "AbortError")) {
           options.reportFailure(cmd, error, true);
         }
@@ -469,8 +476,8 @@ export async function servePanelConnection(
       if (signal?.aborted) return;
       let res: JsonReply;
       try {
-        // Background media work gets the dispatch signal so a disconnect or
-        // retirement aborts the in-flight download; ordinary commands pass
+        // Background reads get the dispatch signal so a disconnect or
+        // retirement cancels their work; ordinary commands pass
         // undefined and keep their ordered, unabortable path.
         res = preset ?? await options.handle(req, signal);
         if (res.ok === false) {
@@ -482,8 +489,12 @@ export async function servePanelConnection(
           delete res.logText;
         }
       } catch (error) {
-        options.reportFailure(cmd, error, false);
-        res = { ok: false, error: options.refusalText(error) };
+        if (cmd === "members" && signal?.aborted) {
+          res = { ok: false, error: "已取消" };
+        } else {
+          options.reportFailure(cmd, error, false);
+          res = { ok: false, error: options.refusalText(error) };
+        }
       }
       res.id = req.id;
       const bytes = encodeJsonReply(
@@ -552,34 +563,45 @@ export async function servePanelConnection(
       const queuedAt = buffered.queuedAt;
       const stillValid = buffered.stillValid;
       if (options.backgroundCommands.has(cmd)) {
+        const isMembers = cmd === "members";
+        const tracking = isMembers ? members : background;
+        const queueMax = isMembers
+          ? PANEL_MEMBERS_QUEUE_MAX
+          : PANEL_MEDIA_QUEUE_MAX;
+        const busyText = isMembers
+          ? PANEL_COMMAND_BUSY_TEXT
+          : PANEL_MEDIA_BUSY_TEXT;
         const retirementSignal = options.backgroundSignal?.();
         const backgroundSignal = retirementSignal
           ? AbortSignal.any([connection.signal, retirementSignal])
           : connection.signal;
-        // Bound each connection's contribution to the shared lane. An
+        // Bound members and media separately for each connection. An
         // explicit refusal keeps the request/reply contract intact. One
         // look-ahead read keeps EOF observable while its write is pending.
-        if (background.size >= PANEL_MEDIA_QUEUE_MAX) {
+        if (tracking.size >= queueMax) {
           const refusal = trackBackground(
             dispatch(req, queuedAt, undefined, {
               ok: false,
-              error: PANEL_MEDIA_BUSY_TEXT,
+              error: busyText,
             }),
             cmd,
+            tracking,
           );
           const waited = await waitForReplyOrInputEnd(refusal);
           if (!waited.open) break;
           if (waited.input) heldReads.push(...waited.input);
           continue;
         }
-        const job = options.lane.tryRun(
-          () =>
-            stillValid()
-              ? dispatch(req, queuedAt, backgroundSignal)
-              : dispatch(req, queuedAt, backgroundSignal, {
-                ok: false,
-                error: options.staleRequestError ?? "request is stale",
-              }),
+        const work = () =>
+          stillValid()
+            ? dispatch(req, queuedAt, backgroundSignal)
+            : dispatch(req, queuedAt, backgroundSignal, {
+              ok: false,
+              error: options.staleRequestError ?? "request is stale",
+            });
+        // Let the members handler check its cache before it queues network work.
+        const job = isMembers ? work() : options.lane.tryRun(
+          work,
           backgroundSignal,
           options.backgroundPriority?.(cmd) === true,
         );
@@ -590,6 +612,7 @@ export async function servePanelConnection(
               error: PANEL_MEDIA_BUSY_TEXT,
             }),
             cmd,
+            tracking,
           );
           const waited = await waitForReplyOrInputEnd(refusal);
           if (!waited.open) break;
@@ -613,7 +636,7 @@ export async function servePanelConnection(
           }
           throw error;
         });
-        trackBackground(answering, cmd);
+        trackBackground(answering, cmd, tracking);
       } else {
         if (ordinaryDepth >= PANEL_ORDINARY_QUEUE_MAX) {
           if (

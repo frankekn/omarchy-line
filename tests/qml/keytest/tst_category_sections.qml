@@ -7,12 +7,13 @@
 // PanelKit.OFFICIAL_SECTION (drawn as 「官方帳號」), after 未分類. With none drawn
 // no row carries a key and no header shows. Both halves
 // are Qt behaviour the node harness cannot see, so this drives the real PanelKit
-// function into a real ListView shaped like the panel's (JS-array model, FullString
+// function into the panel's stable row model and a real ListView (FullString
 // criteria, a section delegate with `required property string section`).
 //
 //   QT_QPA_PLATFORM=offscreen qmltestrunner -input tst_category_sections.qml
 import QtQuick 2.15
 import QtTest 1.15
+import "../../../qml" as Line
 import "../../../PanelKit.js" as PanelKit
 
 Item {
@@ -41,14 +42,21 @@ Item {
   property int rowHeight: 44
   property int gap: 8
 
+  Line.RowModel {
+    id: rowModel
+    rows: harness.rows
+    keyField: "mid"
+    sectionField: "section"
+  }
+
   ListView {
     id: list
     width: parent.width
     height: 600
     spacing: harness.gap
     cacheBuffer: 2000
-    model: harness.rows
-    section.property: "section"
+    model: rowModel
+    section.property: "sectionKey"
     section.criteria: ViewSection.FullString
     section.delegate: Item {
       required property string section
@@ -57,7 +65,7 @@ Item {
       visible: section.length > 0
     }
     delegate: Rectangle {
-      required property var modelData
+      required property string rowKey
       required property int index
       width: list.width
       height: harness.rowHeight

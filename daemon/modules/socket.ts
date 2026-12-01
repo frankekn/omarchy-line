@@ -51,6 +51,7 @@ import {
   ENCODE_ERROR,
   errorLine,
   refusalText,
+  RESTRICTED_TEXT,
 } from "./text.ts";
 import {
   BOOT_ID,
@@ -74,7 +75,6 @@ import {
   cursors,
   isMe,
   memberCache,
-  MEMBERS_TTL_MS,
   midKind,
   nameCache,
   rawsById,
@@ -120,10 +120,10 @@ import {
 } from "./refresh.ts";
 import { notePanelClosed, notePanelOpened } from "./notify.ts";
 import type { Client } from "@evex/linejs";
-import type { Json } from "./types.ts";
+import type { Json, PluginMember } from "./types.ts";
 import { resolveName, warmNames } from "./names.ts";
 import { publishNotice } from "./notices.ts";
-import { haltForRestriction } from "./restriction.ts";
+import { haltForRestriction, restriction } from "./restriction.ts";
 import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
 import {
   asMessageId,
@@ -522,10 +522,16 @@ async function handle(
     sessionIsCurrent,
     midKind,
     isMe,
-    memberCache,
-    membersTtlMs: MEMBERS_TTL_MS,
-    warmNames,
-    resolveName,
+    members: (chatMid) =>
+      memberCache.get(chatMid, {
+        owner,
+        generation,
+        isCurrent: () => sessionIsCurrent(owner, generation),
+        sessionSignal: panelMediaRetirementSignal(),
+        signal,
+        load: (loadSignal) =>
+          fetchMembers(chatMid, owner, generation, loadSignal),
+      }),
     buildMentionMeta,
     sendArgs,
     localDeletes,
@@ -594,6 +600,53 @@ async function handle(
 
   return { ok: false, error: `unknown cmd: ${cmd}` };
 }
+
+// enil:members-fetch-begin
+async function fetchMembers(
+  chatMid: string,
+  owner: Client,
+  generation: number,
+  signal: AbortSignal,
+): Promise<PluginMember[]> {
+  const check = () => {
+    signal.throwIfAborted();
+    if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
+    if (restriction) throw new Error(RESTRICTED_TEXT);
+  };
+  try {
+    check();
+    // getChat asks withMembers; rooms may omit groupExtra entirely.
+    const chat = await owner.getChat(chatMid);
+    check();
+    const group = chat?.raw?.extra?.groupExtra;
+    const mids = group?.memberMids ? Object.keys(group.memberMids) : [];
+    if (!mids.length) {
+      throw new Error(
+        chatMid.startsWith("r")
+          ? "多人聊天室（room）拿不到成員名單"
+          : "這個聊天室沒有成員名單",
+      );
+    }
+    await warmNames(mids);
+    check();
+    const list: PluginMember[] = [];
+    for (const mid of mids) {
+      if (isMe(mid)) continue;
+      list.push({ mid, name: await resolveName(mid, owner, generation) });
+      check();
+    }
+    list.sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
+    return list;
+  } catch (error) {
+    if (!sessionIsCurrent(owner, generation)) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    if (classifyLoginError(error) === "restricted") haltForRestriction(error);
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    throw error;
+  }
+}
+// enil:members-fetch-end
 
 /**
  * TalkMessage gives us text/getFlex/getData; the raw Thrift struct does not.
@@ -781,6 +834,7 @@ async function servePanel(
   }
 }
 
+// enil:localbridge-begin
 export function createLocalBridgeBus(): LocalBridgeBus {
   return {
     async dispatch(req, signal, requestValid) {
@@ -802,6 +856,16 @@ export function createLocalBridgeBus(): LocalBridgeBus {
             await handle(req, runSignal),
             isBg,
           );
+          if (
+            cmd === "members" && reply.ok === true &&
+            (runSignal?.aborted || !valid())
+          ) {
+            return enrichWireError({
+              id: req.id,
+              ok: false,
+              error: valid() ? "已取消" : "尚未登入",
+            });
+          }
           return { id: req.id, ...reply };
         } catch (error) {
           if (error instanceof DOMException && error.name === "AbortError") {
@@ -826,6 +890,7 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         const bgSignal = signal
           ? AbortSignal.any([signal, panelMediaRetirementSignal()])
           : panelMediaRetirementSignal();
+        if (cmd === "members") return await run(bgSignal);
         const queued = panelMediaLane.tryRun(
           () => run(bgSignal),
           bgSignal,
@@ -916,5 +981,6 @@ export function createLocalBridgeBus(): LocalBridgeBus {
     },
   };
 }
+// enil:localbridge-end
 
 export { handle, serve };

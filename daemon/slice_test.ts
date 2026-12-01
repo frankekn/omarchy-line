@@ -47,6 +47,9 @@ Deno.test("every marker pair used by the suite is present and ordered", async ()
       "pushsummary",
       "storageguard",
       "restriction",
+      "members-fetch",
+      "members-warm",
+      "localbridge",
     ]
   ) {
     const block = await sliceBlock(name);

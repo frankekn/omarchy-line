@@ -22,7 +22,8 @@ import {
 import { me } from "./state.ts";
 import { sessionIsCurrent } from "./session.ts";
 import type { Client, TalkMessage } from "@evex/linejs";
-import type { MessageCursor, PluginMember } from "./types.ts";
+import type { MessageCursor } from "./types.ts";
+import { MemberLookup } from "./members.ts";
 
 function midKind(mid: string): "user" | "chat" {
   return mid.startsWith("u") ? "user" : "chat";
@@ -41,8 +42,8 @@ const NAME_CACHE_MAX = 5_000;
  * is opened, and the list only changes when somebody joins or leaves, so a
  * short cache turns re-opening the same chat all afternoon into one round trip.
  */
-const memberCache = new Map<string, { at: number; list: PluginMember[] }>();
 const MEMBERS_TTL_MS = 10 * 60_000;
+const memberCache = new MemberLookup(MEMBERS_TTL_MS);
 /** getContactsV2 takes a batch; a group can hold 500 members. */
 const CONTACT_BATCH = 100;
 
