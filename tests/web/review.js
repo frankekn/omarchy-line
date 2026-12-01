@@ -1,4 +1,5 @@
 // Regression cases for history races, acknowledged sends and group members.
+import { storedDrafts } from "./drafts-fixture.js";
 import { assert, CHAT, tapSocket, until } from "./harness.js";
 
 const family = /STUB 家庭群組/;
@@ -347,11 +348,8 @@ async function acknowledgedSend(h) {
   await page.getByText("Sent", { exact: true }).waitFor();
   assert.equal(await stable.evaluate((node) => node.isConnected), true);
   assert.equal(
-    await page.evaluate(() =>
-      JSON.parse(
-        localStorage.getItem("enil.web.drafts.v1") || "{}",
-      )["ustub-me-0000"]?.["cstub-family"]?.pending?.length || 0
-    ),
+    (await page.evaluate(storedDrafts))["ustub-me-0000"]?.["cstub-family"]
+      ?.pending?.length || 0,
     0,
   );
   await page.getByRole("button", { name: /STUB Alice/ }).click();

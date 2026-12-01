@@ -1,0 +1,142 @@
+import { assert, CHAT, tapSocket } from "./harness.js";
+
+export async function composerLayout(h) {
+  const context = await h.context({
+    viewport: { width: 390, height: 844 },
+    locale: "en-US",
+    isMobile: true,
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  const longText = "請確認下週的會議時間。".repeat(120);
+  const members = Array.from({ length: 21 }, (_, i) => ({
+    mid: "u" + (i + 1).toString(16).padStart(32, "0"),
+    name: `Member ${i + 1}`,
+  }));
+  const tap = await tapSocket(page, {
+    client(frame, { socket }) {
+      if (frame.cmd === "members" || frame.cmd === "draftDismiss") {
+        socket.send(JSON.stringify({
+          id: frame.id,
+          ok: true,
+          data: frame.cmd === "members" ? members : {},
+        }));
+        return false;
+      }
+      return true;
+    },
+  });
+  await h.signIn(page);
+  await page.locator(`[data-chat-id="${CHAT}"]`).click();
+  const input = page.locator("#message-input");
+  const picker = page.locator("#mention-picker");
+  await input.fill("@");
+  await picker.getByRole("button", { name: "@Member 19" }).waitFor();
+  assert.equal(await picker.getByRole("button").count(), 20);
+  const firstOption = await picker.getByRole("button").first().elementHandle();
+  await input.press("ArrowUp");
+  assert.ok(await firstOption.evaluate((button) => button.isConnected));
+  assert.ok(await input.evaluate((node) => document.activeElement === node));
+  assert.ok(
+    await picker.evaluate((node) => {
+      const last = node.querySelector(".selected").getBoundingClientRect();
+      const bounds = node.getBoundingClientRect();
+      return node.scrollTop > 0 && last.top >= bounds.top &&
+        last.bottom <= bounds.bottom;
+    }),
+  );
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "@Member 19 ");
+  await input.fill("before @Member");
+  await input.press("Home");
+  await picker.waitFor({ state: "hidden" });
+  await input.press("End");
+  await picker.getByRole("button", { name: "@Member 20" }).waitFor();
+  await input.press("Shift+ArrowLeft");
+  await picker.waitFor({ state: "hidden" });
+  await input.press("ArrowRight");
+  await picker.waitFor();
+  await input.press("Escape");
+  await picker.waitFor({ state: "hidden" });
+  await input.fill("");
+
+  const state = await h.state();
+  let seq = Math.max(
+    0,
+    ...tap.received.map((frame) => frame.event?.seq || 0),
+    ...(state.events || []).map((event) => event.seq),
+  ) + 1;
+  const emit = (event) =>
+    tap.socket.send(JSON.stringify({
+      boot: state.bootId,
+      event: { seq: seq++, chat: CHAT, ...event },
+    }));
+  emit({
+    kind: "message",
+    message: {
+      id: "long-layout-fixture",
+      chat: CHAT,
+      from: "u-other",
+      text: longText,
+      time: Date.now(),
+      contentType: "NONE",
+    },
+  });
+  await page.locator('[data-message-id="long-layout-fixture"] .message-more')
+    .click({ force: true });
+  await page.getByRole("menuitem", { name: "Reply", exact: true }).click();
+  const header = await page.locator(".chat-header").boundingBox();
+  const messages = await page.locator("#messages").boundingBox();
+  assert.ok(header.y >= 0 && messages.height > header.height);
+
+  emit({
+    kind: "draft",
+    draftAction: "suggest",
+    draftId: "long-suggestion",
+    suggestion: { id: "long-suggestion", chat: CHAT, text: longText },
+  });
+  const suggestions = page.locator("#draft-suggestions");
+  await suggestions.waitFor();
+  const box = await input.boundingBox();
+  assert.ok(box.y + box.height <= page.viewportSize().height);
+  const dismiss = suggestions.getByRole("button").last();
+  const controls = await dismiss.boundingBox();
+  assert.ok(controls.y >= 0 && controls.y + controls.height <= box.y);
+  assert.ok(
+    await suggestions.evaluate((node) => node.scrollHeight > node.clientHeight),
+  );
+  await suggestions.focus();
+  await suggestions.press("ArrowDown");
+  await page.waitForFunction(() =>
+    document.querySelector("#draft-suggestions").scrollTop > 0
+  );
+  // A keyboard can shorten the chat while the quote and suggestion are open.
+  await page.setViewportSize({ width: 390, height: 340 });
+  await input.fill("Another line\n".repeat(20));
+  const shortInput = await input.boundingBox();
+  assert.ok(shortInput.y + shortInput.height <= page.viewportSize().height);
+  await dismiss.click();
+  await suggestions.waitFor({ state: "hidden" });
+  await page.locator("#cancel-reply").click();
+  await input.fill("");
+
+  await page.setViewportSize({ width: 667, height: 375 });
+  await page.locator("#stickers").click();
+  const sticker = page.locator("#sticker-picker");
+  await sticker.locator(".sticker-cell").first().waitFor();
+  const panel = await sticker.boundingBox();
+  assert.ok(
+    panel.y >= 0 && panel.y + panel.height <= page.viewportSize().height,
+  );
+  const firstSticker = sticker.locator(".sticker-cell").first();
+  assert.ok(
+    await firstSticker.locator("img").evaluate(async (img) => {
+      await img.decode();
+      return img.naturalWidth > 0;
+    }),
+  );
+  await firstSticker.click();
+  await page.locator(".message-row.own .sticker-image").first().waitFor();
+  await context.close();
+  h.step("keyboard mentions and bounded mobile composer panels");
+}

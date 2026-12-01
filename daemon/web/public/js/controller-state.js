@@ -431,7 +431,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       if (model.account && model.active) {
         ctx.cacheHistoryEvent(model.active, event);
       }
-      ctx.renderMessages("follow");
+      ctx.renderMessages(event.kind === "history" ? "history" : "follow");
     }
   }
   function onFrame(frame) {

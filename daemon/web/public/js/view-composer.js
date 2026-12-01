@@ -9,16 +9,20 @@ export function shouldAutoFocusComposer(
 }
 export function createComposerView(ctx) {
   const model = ctx.model, t = ctx.t;
+  let composing = false;
+  let selectionBeforeKey = null;
   function readComposer() {
     const input = $("message-input");
     return {
       text: input.value,
       cursor: input.selectionStart,
       end: input.selectionEnd,
+      composing,
     };
   }
   function writeComposer(text, pos) {
     const input = $("message-input");
+    composing = false;
     input.value = text;
     input.setSelectionRange(pos, pos);
   }
@@ -129,24 +133,48 @@ export function createComposerView(ctx) {
   $("message-input").addEventListener("focus", fitComposerViewport);
   $("message-input").addEventListener("blur", fitComposerViewport);
   $("cancel-reply").addEventListener("click", () => ctx.cancelReply());
-  $("message-input").addEventListener("input", () => ctx.composerInput());
+  $("message-input").addEventListener("compositionstart", () => {
+    composing = true;
+  });
+  $("message-input").addEventListener("compositionend", () => {
+    if (!composing) return;
+    composing = false;
+    ctx.composerInput();
+  });
+  $("message-input").addEventListener("input", () => {
+    selectionBeforeKey = null;
+    ctx.composerInput();
+  });
   $("message-input").addEventListener("click", () => {
     ctx.saveComposer();
     ctx.updateMentionPicker();
   });
   $("message-input").addEventListener("keyup", (event) => {
+    const before = selectionBeforeKey;
+    selectionBeforeKey = null;
+    const input = event.currentTarget;
+    if (
+      !before || composing || event.isComposing ||
+      (input.selectionStart === before[0] && input.selectionEnd === before[1])
+    ) return;
     ctx.saveComposer();
-    if (event.key !== "Escape") ctx.updateMentionPicker();
+    ctx.updateMentionPicker();
   });
   $("message-input").addEventListener("keydown", (event) => {
+    // WebKit can report the confirming key after compositionend with code 229.
+    if (composing || event.isComposing || event.keyCode === 229) return;
     if (ctx.handleMentionKey(event)) return;
     if (
-      event.key === "Enter" && !event.shiftKey && !event.isComposing &&
+      event.key === "Enter" && !event.shiftKey &&
       globalThis.matchMedia("(min-width: 701px) and (pointer: fine)").matches
     ) {
       event.preventDefault();
       $("composer").requestSubmit();
+      return;
     }
+    // Input handles text edits. A native key can also move just the caret.
+    const input = event.currentTarget;
+    selectionBeforeKey ??= [input.selectionStart, input.selectionEnd];
   });
   // Keep focus in the composer when send is pressed: on a phone a blur
   // closes the keyboard, and the refocus after sending opens it again.
@@ -155,7 +183,7 @@ export function createComposerView(ctx) {
   });
   $("composer").addEventListener("submit", (event) => {
     event.preventDefault();
-    ctx.submitText($("message-input").value);
+    if (!composing) ctx.submitText($("message-input").value);
   });
   return {
     readComposer,

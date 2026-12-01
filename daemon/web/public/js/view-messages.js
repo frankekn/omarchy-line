@@ -501,8 +501,15 @@ export function createMessagesView(ctx) {
     return anchor ? { anchor, top: anchor.getBoundingClientRect().top } : null;
   }
   function renderMessages(mode = "preserve") {
-    keepSelectedNewestVisible($("messages"));
+    const list = $("messages");
+    keepSelectedNewestVisible(list);
     if (model.noOlder) ctx.refreshOlderAvailability();
+    const wasFollowing = isFollowing(list);
+    // History can prepend rows above the reader or append to a live tail.
+    // Choose at render time: the reader can scroll while the request runs.
+    if (mode === "history") {
+      mode = wasFollowing && !quoteJumpTarget ? "follow" : "anchor";
+    }
     if (mode === "bottom") {
       menuWasFollowing = false;
       actionMenu.close(false);
@@ -512,8 +519,7 @@ export function createMessagesView(ctx) {
       cancelAnimationFrame(trimFrame);
       trimFrame = 0;
     }
-    const list = $("messages"),
-      oldHeight = list.scrollHeight,
+    const oldHeight = list.scrollHeight,
       oldTop = list.scrollTop;
     let anchor, anchorTop;
     if (mode === "anchor") {
@@ -524,7 +530,6 @@ export function createMessagesView(ctx) {
     }
     // Deferred layout can grow the list without moving its scroll position.
     // A user who moved away from the last pinned position is reading history.
-    const wasFollowing = isFollowing(list);
     if (
       mode === "follow" && programmaticScroll && !programmaticMoved &&
       wasFollowing && Math.abs(oldTop - programmaticTop) <= 2
@@ -879,7 +884,7 @@ export function createMessagesView(ctx) {
         if (distance) list.scrollTop += distance;
         alignQuoteTarget(target);
       }
-    } else if (mode === "anchor" && !programmaticScroll) {
+    } else if (mode === "anchor") {
       if (!anchor?.isConnected) {
         const position = oldTop + list.scrollHeight - oldHeight;
         if (position !== list.scrollTop) {

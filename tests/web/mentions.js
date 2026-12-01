@@ -1,7 +1,9 @@
 // Mentions, hidden chats, and the stub's LINE login flow.
 import { assert, tapSocket, until } from "./harness.js";
+import { composerLayout } from "./composer-layout.js";
 
 export async function mentions(h) {
+  await composerLayout(h);
   const context = await h.context({ locale: "zh-TW", colorScheme: "dark" });
   const page = await context.newPage();
   // A person with no chat row yet: the stub has no such chat, so intercept sends.

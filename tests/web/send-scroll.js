@@ -1,6 +1,80 @@
 import { Buffer } from "node:buffer";
 import { assert, CHAT, tapSocket, until } from "./harness.js";
 
+async function readingDuringHistory(h) {
+  const context = await h.context({ viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    let hold = false, refresh;
+    const tap = await tapSocket(page, {
+      client(frame) {
+        if (hold && frame.cmd === "history" && !frame.before) {
+          refresh = frame;
+          return false;
+        }
+      },
+    });
+    await h.signIn(page);
+    await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+    const list = page.getByRole("log");
+    await list.getByText("Scroll row 39", { exact: true }).waitFor();
+    const anchor = list.getByText("Scroll row 20", { exact: true });
+    await anchor.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await page.locator("#jump-latest").waitFor();
+    const top = () =>
+      anchor.evaluate((node) => node.getBoundingClientRect().top);
+    const before = await top();
+
+    hold = true;
+    await tap.socket.close({ code: 4001, reason: "test reconnect" });
+    await until(() => refresh, "reconnected history request");
+    assert.ok(Math.abs(await top() - before) <= 2, "refresh starts in place");
+    hold = false;
+    tap.server.send(JSON.stringify(refresh));
+    await until(
+      () => tap.received.some((frame) => frame.id === refresh.id && frame.ok),
+      "reconnected history reply",
+    );
+
+    const state = await h.state();
+    const seq = Math.max(0, ...(state.events || []).map((event) => event.seq)) +
+      1;
+    tap.socket.send(JSON.stringify({
+      boot: state.bootId,
+      event: {
+        seq,
+        kind: "history",
+        chat: CHAT,
+        messages: Array.from({ length: 12 }, (_, i) => ({
+          id: String(770000 + i),
+          chat: CHAT,
+          from: "u-test",
+          contentType: "NONE",
+          time: 1 + i,
+          text: `Background page ${i}`,
+        })),
+      },
+    }));
+    await list.getByText("Background page 0", { exact: true }).waitFor({
+      state: "attached",
+    });
+    await page.evaluate(() =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve))
+        )
+      )
+    );
+    assert.ok(
+      Math.abs(await top() - before) <= 2,
+      "visible message stays in place",
+    );
+  } finally {
+    await context.close();
+  }
+  h.step("reconnection and unsolicited history retain the visible message");
+}
+
 export async function sendScroll(h) {
   for (let i = 0; i < 40; i++) {
     await h.request({
@@ -10,6 +84,7 @@ export async function sendScroll(h) {
       text: `Scroll row ${i}`,
     });
   }
+  await readingDuringHistory(h);
   const image = Buffer.from(
     await Deno.readFile(
       new URL("../../docs/images/demo/sticker.png", import.meta.url),

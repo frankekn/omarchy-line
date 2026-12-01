@@ -1,4 +1,5 @@
 // Only an echo from our account may reconcile an unconfirmed send.
+import { storedDrafts } from "./drafts-fixture.js";
 import { assert, CHAT, tapSocket, until } from "./harness.js";
 
 export async function reconcile(h) {
@@ -40,11 +41,9 @@ export async function reconcile(h) {
     .waitFor();
   await page.getByRole("log").getByText("unconfirmed original", { exact: true })
     .waitFor();
-  const pending = await page.evaluate(() =>
-    JSON.parse(
-      localStorage.getItem("enil.web.drafts.v1"),
-    )["ustub-me-0000"]["cstub-family"].pending
-  );
+  const pending =
+    (await page.evaluate(storedDrafts))["ustub-me-0000"]["cstub-family"]
+      .pending;
   assert.equal(pending.length, 1);
   tap.socket.send(JSON.stringify({
     event: {
@@ -61,10 +60,11 @@ export async function reconcile(h) {
     },
     boot: state.bootId,
   }));
-  await page.waitForFunction(() =>
-    (JSON.parse(
-      localStorage.getItem("enil.web.drafts.v1") || "{}",
-    )["ustub-me-0000"]?.["cstub-family"]?.pending?.length || 0) === 0
+  await until(
+    async () =>
+      ((await page.evaluate(storedDrafts))["ustub-me-0000"]?.["cstub-family"]
+        ?.pending?.length || 0) === 0,
+    "echo clears pending",
   );
   assert.equal(
     await page.getByRole("log").getByText("unconfirmed original", {

@@ -1,13 +1,29 @@
 // Account-scoped draft and pending storage. The storage and shared model are
 // injected.
+const PREFIX = "enil.web.draft.v2:";
+const LEGACY_KEY = "enil.web.drafts.v1";
 const browserStorage = {
+  get length() {
+    return globalThis.localStorage.length;
+  },
+  key: (index) => globalThis.localStorage.key(index),
   getItem: (key) => globalThis.localStorage.getItem(key),
   setItem: (key, value) => globalThis.localStorage.setItem(key, value),
   removeItem: (key) => globalThis.localStorage.removeItem(key),
 };
+// A composer and each pending request have independent keys. Typing in one
+// tab cannot replace another chat or an unrelated request in the same chat.
+function editorKey(account, chat) {
+  return PREFIX + encodeURIComponent(account) + ":" + encodeURIComponent(chat);
+}
+function storedKeys(storage) {
+  return Array.from({ length: storage.length }, (_, i) => storage.key(i))
+    .filter((key) => key?.startsWith(PREFIX));
+}
+
 /**
  * @param {ReturnType<typeof import("./model.js").createModel>} model
- * @param {Pick<Storage, "getItem" | "setItem" | "removeItem">} [storage]
+ * @param {Pick<Storage, "getItem" | "setItem" | "removeItem" | "length" | "key">} [storage]
  * @param {() => void} [onError]
  * @param {string} [profile]
  */
@@ -17,58 +33,222 @@ export function createDraftStore(
   onError = () => {},
   profile = "default",
 ) {
-  const key = "enil.web.drafts.v1";
   const lastKey = profile && profile !== "default"
     ? `enil.web.lastAccount:${profile}`
     : "enil.web.lastAccount";
   model.drafts = Object.create(null);
-  let loaded = false;
+  const snapshots = new WeakMap();
+  function snapshotFor(draft) {
+    if (!snapshots.has(draft)) {
+      snapshots.set(draft, { values: new Map(), embeddedPending: undefined });
+    }
+    return snapshots.get(draft);
+  }
+
+  function warn(deferred = false) {
+    if (model.storageWarningShown) return;
+    model.storageWarningShown = true;
+    if (deferred) queueMicrotask(onError);
+    else onError();
+  }
+
+  // Load the v1 fallback first, then overlay records already copied to v2.
+  let legacy;
   try {
-    const saved = JSON.parse(storage.getItem(key) || "{}");
-    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
-      for (const [account, chats] of Object.entries(saved)) {
-        if (chats && typeof chats === "object" && !Array.isArray(chats)) {
-          model.drafts[account] = Object.assign(Object.create(null), chats);
+    legacy = JSON.parse(storage.getItem(LEGACY_KEY));
+  } catch { /* A missing or malformed legacy store starts empty. */ }
+  if (legacy && typeof legacy === "object" && !Array.isArray(legacy)) {
+    for (const [account, chats] of Object.entries(legacy)) {
+      if (
+        !account || !chats || typeof chats !== "object" || Array.isArray(chats)
+      ) continue;
+      for (const [chat, draft] of Object.entries(chats)) {
+        if (
+          chat && draft && typeof draft === "object" && !Array.isArray(draft)
+        ) {
+          Object.assign(chatDraft(account, chat), draft);
         }
       }
-      loaded = true;
     }
-  } catch { /* A missing or malformed store starts empty. */ }
-  // The UI registry is still assembling while this store is constructed.
-  if (loaded && pruneEmptyDrafts()) saveStorage(true);
-  function emptyDraft(draft) {
-    return draft && typeof draft === "object" && !Array.isArray(draft) &&
-      (draft.text === "" || draft.text == null) && draft.reply == null &&
-      (draft.pending == null ||
-        (Array.isArray(draft.pending) && draft.pending.length === 0));
   }
-  function pruneEmptyDrafts() {
-    let changed = false;
+  try {
+    for (const key of storedKeys(storage)) {
+      let account, chat, requestId, raw, value;
+      try {
+        [account, chat, requestId] = key.slice(PREFIX.length).split(":").map(
+          decodeURIComponent,
+        );
+        raw = storage.getItem(key);
+        value = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (
+        !account || !chat || !value || typeof value !== "object" ||
+        Array.isArray(value)
+      ) continue;
+      const draft = chatDraft(account, chat);
+      const snapshot = snapshotFor(draft);
+      const migrating = Object.hasOwn(legacy?.[account] ?? {}, chat);
+      if (requestId) {
+        if (!Array.isArray(draft.pending)) draft.pending = [];
+        if (migrating) {
+          draft.pending = draft.pending.filter((row) =>
+            row?.requestId !== requestId
+          );
+        }
+        draft.pending.push(value);
+      } else {
+        snapshot.embeddedPending = value.pending;
+        const pending = draft.pending;
+        Object.assign(draft, value);
+        if (Array.isArray(value.pending) && Array.isArray(pending)) {
+          draft.pending = [
+            ...value.pending,
+            ...pending.filter((row) => row?.requestId),
+          ];
+        }
+      }
+      snapshot.values.set(key, raw);
+      if (!migrating) snapshot.pending = draft.pending;
+    }
+    if (legacy) finishMigration();
+  } catch {
+    warn(true);
+  }
+
+  function persistChat(account, chat, draft) {
+    const key = editorKey(account, chat);
+    const snapshot = snapshotFor(draft);
+    const previous = snapshot.values, next = new Map();
+    const { pending, ...editor } = draft;
+    // writePending replaces the row list. A keystroke only changes the editor.
+    const pendingChanged = snapshot.pending !== pending;
+    if (pendingChanged) {
+      snapshot.embeddedPending = undefined;
+      if (Array.isArray(pending)) {
+        for (const row of pending) {
+          if (row?.requestId) {
+            next.set(
+              key + ":" + encodeURIComponent(row.requestId),
+              JSON.stringify(row),
+            );
+          } else (snapshot.embeddedPending ??= []).push(row);
+        }
+      } else snapshot.embeddedPending = pending;
+    }
+    if (snapshot.embeddedPending != null) {
+      editor.pending = snapshot.embeddedPending;
+    }
+    if (editor.text || editor.reply || editor.pending) {
+      next.set(key, JSON.stringify(editor));
+    }
+    // A confirmed/cancelled request must disappear even if another record
+    // cannot be written because the origin is out of space.
+    for (const keyToRemove of pendingChanged ? previous.keys() : [key]) {
+      if (!previous.has(keyToRemove) || next.has(keyToRemove)) continue;
+      storage.removeItem(keyToRemove);
+      previous.delete(keyToRemove);
+    }
+    for (const [key, value] of next) {
+      if (previous.get(key) === value) continue;
+      storage.setItem(key, value);
+      previous.set(key, value);
+    }
+    snapshot.pending = pending;
+    if (!previous.size) {
+      const chats = model.drafts[account];
+      delete chats[chat];
+      if (!Object.keys(chats).length) delete model.drafts[account];
+    }
+  }
+  function persistAll() {
     for (const [account, chats] of Object.entries(model.drafts)) {
       for (const [chat, draft] of Object.entries(chats)) {
-        if (!emptyDraft(draft)) continue;
-        delete chats[chat];
-        changed = true;
-      }
-      if (Object.keys(chats).length === 0) {
-        delete model.drafts[account];
-        changed = true;
+        persistChat(account, chat, draft);
       }
     }
-    return changed;
   }
-  function saveStorage(deferWarning = false) {
-    pruneEmptyDrafts();
-    try {
-      if (Object.keys(model.drafts).length) {
-        storage.setItem(key, JSON.stringify(model.drafts));
-      } else storage.removeItem(key);
-    } catch {
-      if (!model.storageWarningShown) {
-        model.storageWarningShown = true;
-        if (deferWarning) queueMicrotask(onError);
-        else onError();
+  // Release copied v1 chats in batches. A nearly full origin may have room
+  // for some records but not for two complete copies of the old store.
+  function finishMigration() {
+    let copied = [];
+    function checkpoint() {
+      if (!copied.length) return;
+      const remaining = JSON.parse(storage.getItem(LEGACY_KEY)) ?? {};
+      for (const [account, chat] of copied) {
+        const chats = remaining[account];
+        if (!Object.hasOwn(remaining, account) || !chats) continue;
+        delete chats[chat];
+        if (!Object.keys(chats).length) delete remaining[account];
       }
+      if (Object.keys(remaining).length) {
+        storage.setItem(LEGACY_KEY, JSON.stringify(remaining));
+      } else storage.removeItem(LEGACY_KEY);
+      copied = [];
+    }
+    for (const [account, chats] of Object.entries(legacy)) {
+      for (const chat of Object.keys(chats ?? {})) {
+        const draft = model.drafts[account]?.[chat];
+        if (draft) {
+          try {
+            persistChat(account, chat, draft);
+          } catch {
+            checkpoint();
+            try {
+              persistChat(account, chat, draft);
+            } catch {
+              warn(true);
+              continue;
+            }
+          }
+        }
+        copied.push([account, chat]);
+      }
+    }
+    checkpoint();
+    legacy = JSON.parse(storage.getItem(LEGACY_KEY));
+  }
+  function saveStorage(account, chat) {
+    try {
+      // If a legacy chat could not migrate (e.g. quota), update that
+      // fallback in place before trying again. Other rooms remain writable.
+      if (
+        account && chat && legacy && Object.hasOwn(legacy, account) &&
+        Object.hasOwn(legacy[account] ?? {}, chat)
+      ) {
+        const remaining = JSON.parse(storage.getItem(LEGACY_KEY));
+        if (
+          remaining && Object.hasOwn(remaining, account) &&
+          Object.hasOwn(remaining[account], chat)
+        ) {
+          remaining[account][chat] = model.drafts[account]?.[chat] ?? {};
+          storage.setItem(LEGACY_KEY, JSON.stringify(remaining));
+        }
+        legacy = remaining;
+        if (legacy) finishMigration();
+      }
+      if (!account || !chat) persistAll();
+      else if (model.drafts[account]?.[chat]) {
+        persistChat(account, chat, model.drafts[account][chat]);
+      }
+    } catch {
+      warn();
+    }
+  }
+  function isStoredEditorCurrent(account, chat) {
+    const key = editorKey(account, chat);
+    const draft = model.drafts[account]?.[chat];
+    try {
+      const previous = snapshots.get(draft)?.values.get(key) ?? null;
+      const current = storage.getItem(key);
+      if (previous === current) return true;
+      // Another tab can move its caret without superseding a text sync.
+      const before = JSON.parse(previous), after = JSON.parse(current);
+      return before?.text === after?.text &&
+        before?.reply?.id === after?.reply?.id;
+    } catch {
+      return true;
     }
   }
   function chatDraft(
@@ -83,7 +263,11 @@ export function createDraftStore(
     const chats = model.drafts[account];
     if (!chats || typeof chats !== "object") return null;
     if (!chats[chat] && create) {
-      chats[chat] = { text: "", reply: null, pending: [] };
+      chats[chat] = Object.assign(Object.create(null), {
+        text: "",
+        reply: null,
+        pending: [],
+      });
     }
     return chats[chat] || null;
   }
@@ -100,8 +284,9 @@ export function createDraftStore(
         model.files.delete(old.requestId);
       }
     }
+    delete snapshotFor(draft).pending;
     draft.pending = rows;
-    saveStorage();
+    saveStorage(account, chat);
   }
   function forgetPending(chat, requestId, account = model.account) {
     model.files.delete(requestId);
@@ -124,14 +309,29 @@ export function createDraftStore(
     try {
       account ||= storage.getItem(lastKey) || "";
     } catch { /* no durable account */ }
-    if (account && model.drafts[account]) {
-      for (const chat of Object.keys(model.drafts[account])) {
+    if (account) {
+      for (const chat of Object.keys(model.drafts[account] ?? {})) {
         for (const row of pendingFor(chat, account)) {
           if (row?.requestId) model.files.delete(row.requestId);
         }
       }
       delete model.drafts[account];
-      saveStorage();
+      try {
+        const prefix = PREFIX + encodeURIComponent(account) + ":";
+        for (const key of storedKeys(storage)) {
+          if (key.startsWith(prefix)) storage.removeItem(key);
+        }
+        const remaining = JSON.parse(storage.getItem(LEGACY_KEY));
+        if (remaining && Object.hasOwn(remaining, account)) {
+          delete remaining[account];
+          if (Object.keys(remaining).length) {
+            storage.setItem(LEGACY_KEY, JSON.stringify(remaining));
+          } else storage.removeItem(LEGACY_KEY);
+        }
+        if (legacy) delete legacy[account];
+      } catch {
+        warn();
+      }
     }
     try {
       storage.removeItem(lastKey);
@@ -139,6 +339,7 @@ export function createDraftStore(
   }
   return {
     saveStorage,
+    isStoredEditorCurrent,
     chatDraft,
     pendingFor,
     writePending,

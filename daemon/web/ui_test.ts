@@ -1255,6 +1255,12 @@ Deno.test("avatar initials preserve graphemes or a complete code point", () => {
 });
 class MemoryStorage {
   values = new Map<string, string>();
+  get length() {
+    return this.values.size;
+  }
+  key(index: number) {
+    return [...this.values.keys()][index] ?? null;
+  }
   getItem(key: string) {
     return this.values.get(key) ?? null;
   }
@@ -1301,10 +1307,86 @@ Deno.test("loading removes only empty drafts and preserves recoverable sends", (
     requestId: "keep",
   });
   assertEquals(store.chatDraft("other", "chat", false)?.text, "other account");
-  const saved = JSON.parse(storage.getItem("enil.web.drafts.v1") || "{}");
-  assertEquals(saved.a.empty, undefined);
-  assertEquals(saved.b, undefined);
-  assertEquals(saved.a.failed.pending[0].requestId, "f");
+  assertEquals(storage.getItem("enil.web.drafts.v1"), null);
+  const reopened = createDraftStore(createModel(), storage);
+  assertEquals(reopened.chatDraft("a", "empty", false), null);
+  assertEquals(reopened.pendingFor("failed", "a")[0].requestId, "f");
+});
+
+Deno.test("partial draft migration cannot resurrect a cleared request or block another chat", () => {
+  const storage = new MemoryStorage();
+  const write = storage.setItem.bind(storage);
+  const failed = { requestId: "failed", status: "failed" };
+  storage.setItem(
+    "enil.web.drafts.v1",
+    JSON.stringify({
+      account: {
+        small: { text: "", pending: [failed] },
+        large: { text: "old text", pending: [failed] },
+      },
+    }),
+  );
+  storage.setItem = (key, value) => {
+    if (key === "enil.web.draft.v2:account:large") {
+      throw new DOMException("Full", "QuotaExceededError");
+    }
+    write(key, value);
+  };
+  const first = createDraftStore(createModel(), storage);
+  for (const chat of ["small", "large"]) {
+    first.forgetPending(chat, "failed", "account");
+  }
+  first.chatDraft("account", "large").text = "changed";
+  first.saveStorage("account", "large");
+  first.chatDraft("account", "other").text = "new";
+  first.saveStorage("account", "other");
+  storage.setItem = write;
+  const reopened = createDraftStore(createModel(), storage);
+  assertEquals(reopened.pendingFor("small", "account"), []);
+  assertEquals(reopened.pendingFor("large", "account"), []);
+  assertEquals(reopened.chatDraft("account", "large").text, "changed");
+  assertEquals(reopened.chatDraft("account", "other").text, "new");
+  assertEquals(storage.getItem("enil.web.drafts.v1"), null);
+});
+
+Deno.test("tabs updating pending requests in the same chat retain unrelated sends", () => {
+  const storage = new MemoryStorage();
+  const first = createDraftStore(createModel(), storage);
+  const second = createDraftStore(createModel(), storage);
+  const rows = (id: string) => [{ requestId: id, status: "failed" }];
+  first.writePending("chat", rows("first"), "a");
+  second.writePending("chat", rows("second"), "a");
+  first.forgetPending("chat", "first", "a");
+  const reopened = createDraftStore(createModel(), storage);
+  assertEquals(reopened.pendingFor("chat", "a"), rows("second"));
+  first.clearLastAccount("a");
+  assertEquals(storage.length, 0);
+});
+
+Deno.test("editor saves retry a failed pending write and then leave it alone", () => {
+  const storage = new MemoryStorage();
+  const store = createDraftStore(createModel(), storage);
+  const write = storage.setItem.bind(storage);
+  storage.setItem = () => {
+    throw new DOMException("Full", "QuotaExceededError");
+  };
+  let serializations = 0;
+  const record = { requestId: "r", status: "failed" };
+  store.writePending("chat", [{
+    ...record,
+    toJSON() {
+      serializations++;
+      return record;
+    },
+  }], "a");
+  storage.setItem = write;
+  for (const text of ["first edit", "second edit", ""]) {
+    store.chatDraft("a", "chat").text = text;
+    store.saveStorage("a", "chat");
+  }
+  assertEquals(serializations, 2);
+  const reopened = createDraftStore(createModel(), storage);
+  assertEquals(reopened.pendingFor("chat", "a"), [record]);
 });
 
 Deno.test("empty composer and cleared pending rows leave no empty drafts", () => {
@@ -1336,7 +1418,7 @@ Deno.test("empty composer and cleared pending rows leave no empty drafts", () =>
   store.forgetPending("one", "f", "a");
   assertEquals(store.chatDraft("a", "one", false), null);
   assertEquals(Object.hasOwn(model.drafts, "a"), false);
-  assertEquals(JSON.parse(storage.getItem("enil.web.drafts.v1") || "{}"), {});
+  assertEquals(storage.length, 0);
 });
 
 Deno.test("draft keys cannot resolve to inherited properties", () => {
@@ -1440,6 +1522,8 @@ Deno.test("acknowledged sends stay visible until their own echo", async () => {
 });
 Deno.test("storage failures preserve the in-memory draft and report once", () => {
   const storage = {
+    length: 0,
+    key: (_index: number) => null,
     getItem(_key: string): string | null {
       throw new Error("unavailable");
     },
@@ -1465,6 +1549,7 @@ Deno.test("drafts and pending sends remain isolated by account and chat", () => 
   store.chatDraft("a", "one").text = "first";
   store.chatDraft("a", "two").text = "second";
   store.chatDraft("b", "one").text = "other";
+  store.saveStorage();
   store.writePending("one", [{ requestId: "r" }], "a");
   const restored = createDraftStore(createModel(), storage);
   assertEquals(restored.chatDraft("a", "one").text, "first");
@@ -2553,16 +2638,7 @@ Deno.test("fileUrl appends thumb=1 only for non-download URLs and localPreviews 
 });
 
 Deno.test("draft lastAccount is isolated per profile so a logged-out profile keeps default drafts", () => {
-  const store = new Map<string, string>();
-  const storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      store.set(k, v);
-    },
-    removeItem: (k: string) => {
-      store.delete(k);
-    },
-  };
+  const storage = new MemoryStorage();
   const m1 = createModel();
   m1.account = "u-default";
   const d1 = createDraftStore(m1, storage, () => {}, "default");
@@ -5011,16 +5087,7 @@ Deno.test("login view clears caches only on 401/unauthenticated session or signo
 });
 
 Deno.test("submitText queues offline messages in FIFO order, marks timeout failures, and preserves uncertain on mid-flight drop", async () => {
-  const storageMap = new Map<string, string>();
-  const storage = {
-    getItem: (k: string) => storageMap.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      storageMap.set(k, v);
-    },
-    removeItem: (k: string) => {
-      storageMap.delete(k);
-    },
-  };
+  const storage = new MemoryStorage();
   const model = createModel();
   model.account = "u-me";
   model.active = "c1";
@@ -6022,16 +6089,7 @@ Deno.test("applyState clears A hydrated cache when B starting frame arrives and 
   assertEquals(accounts.at(-1), "u-B");
 
   // Hydrated send gating: connected + hydrated queues text instead of premature RPC, then dispatches on flushSendQueue().
-  const storageMap = new Map<string, string>();
-  const storage = {
-    getItem: (k: string) => storageMap.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      storageMap.set(k, v);
-    },
-    removeItem: (k: string) => {
-      storageMap.delete(k);
-    },
-  };
+  const storage = new MemoryStorage();
   const hModel = createModel();
   hModel.account = "u-A";
   hModel.active = "c-A";

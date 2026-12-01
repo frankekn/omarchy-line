@@ -50,13 +50,13 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       historyStore.replace(model.account, model.active, model.messages);
     }
   }
-  function syncHydratedMessages(account, chat, rows, scroll = "follow") {
+  function syncHydratedMessages(account, chat, rows) {
     if (
       model.account !== account || model.active !== chat || historyLiveLoaded
     ) return;
     const pending = model.messages.filter((m) => m?.pending);
     model.messages = mergeHistory(rows, pending, model.account);
-    ctx.renderMessages(scroll);
+    ctx.renderMessages("history");
   }
   function cacheHistoryEvent(chat, event) {
     const account = model.account;
@@ -70,7 +70,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       return;
     }
     historyStore.applyEvent(account, chat, event, (rows) => {
-      syncHydratedMessages(account, chat, rows, "follow");
+      syncHydratedMessages(account, chat, rows);
     });
   }
   function clearHistoryCache() {
@@ -226,7 +226,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         cachedIds = new Set(
           rows.map((m) => String(m.id || "")).filter(Boolean),
         );
-        syncHydratedMessages(account, chat, rows, "bottom");
+        syncHydratedMessages(account, chat, rows);
       });
     }
     model.loading = false;
@@ -302,7 +302,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     model.loadingOlder = false;
     model.noOlder = false;
     if (!continuing) model.historyEvents = [];
-    ctx.renderMessages("bottom");
+    ctx.renderMessages("history");
     const useHttpBootstrap = Boolean(
       model.bootstrapState && !model.connected && !model.everConnected &&
         (fetchHistory ||
@@ -404,7 +404,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
             const account = model.account;
             for (const entry of events) {
               historyStore.applyEvent(account, chat, entry.event, (rows) => {
-                syncHydratedMessages(account, chat, rows, "bottom");
+                syncHydratedMessages(account, chat, rows);
               });
             }
           } else {
@@ -416,7 +416,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     } finally {
       if (generation === model.historyGeneration && model.active === chat) {
         model.loading = false;
-        ctx.renderMessages("bottom");
+        ctx.renderMessages("history");
       }
     }
   }

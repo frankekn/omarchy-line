@@ -1,6 +1,6 @@
 // A delayed pointer click must not cross an account change.
 import { assert, CHAT, tapSocket } from "./harness.js";
-import { withoutReadUpdates } from "./drafts-fixture.js";
+import { storedDrafts, withoutReadUpdates } from "./drafts-fixture.js";
 
 export async function draftPointer(h, account, alice) {
   const other = "u-draft-pointer-other";
@@ -234,9 +234,7 @@ export async function draftPointer(h, account, alice) {
   assert.equal(clicked.pointerType, pressed.pointerType);
   assert.equal(clicked.prevented, true);
   assert.equal(await page.locator(".chat-row.active").count(), 0);
-  const saved = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("enil.web.drafts.v1") || "{}")
-  );
+  const saved = await page.evaluate(storedDrafts);
   assert.equal(saved[account][alice].text, "Alice draft");
   assert.equal(saved[other][CHAT].text, "Other draft");
   await family.press("Enter");

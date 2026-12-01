@@ -1,4 +1,5 @@
 // A late failure stays with the account that initiated the send.
+import { storedDrafts } from "./drafts-fixture.js";
 import { assert, CHAT, tapSocket, until } from "./harness.js";
 
 export async function account(h) {
@@ -30,16 +31,12 @@ export async function account(h) {
   tap.socket.send(
     JSON.stringify({ id: blocked.id, ok: false, error: "test refusal" }),
   );
-  await page.waitForFunction(() => {
-    const drafts = JSON.parse(
-      localStorage.getItem("enil.web.drafts.v1") || "{}",
-    );
+  await until(async () => {
+    const drafts = await page.evaluate(storedDrafts);
     return drafts["ustub-me-0000"]?.["cstub-family"]?.pending?.[0]?.status ===
       "failed";
-  });
-  const drafts = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("enil.web.drafts.v1"))
-  );
+  }, "failed send persisted");
+  const drafts = await page.evaluate(storedDrafts);
   assert.equal(
     drafts["ustub-me-0000"][CHAT].pending[0].requestId,
     blocked.requestId,

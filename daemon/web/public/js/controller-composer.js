@@ -13,25 +13,27 @@ export function createComposerController(ctx) {
   // restore the text that was just sent.
   const ownEchoes = new Map();
   let syncSeq = 0;
-  let draftsGeneration = 0;
+  let refreshing = null;
 
   function syncDraftToDaemon(chat, text, replyTo) {
-    if (
-      !chat || typeof ctx.command !== "function" || !model.connected ||
-      model.hydrated
-    ) return;
+    if (!chat || typeof ctx.command !== "function") return;
     const account = model.account;
     const sig = `${account}\0${text}\0${replyTo}`;
-    if (lastSynced.get(chat) === sig || pendingSigs.get(chat) === sig) return;
-    pendingSigs.set(chat, sig);
-    const attemptId = ++syncSeq;
-    syncAttempts.set(chat, attemptId);
+    if (pendingSigs.get(chat) === sig) return;
     const pendingTimer = syncTimers.get(chat);
     if (pendingTimer !== undefined) {
       clearTimeout(pendingTimer);
       syncTimers.delete(chat);
+      pendingSigs.delete(chat);
     }
+    if (!model.connected || model.hydrated || lastSynced.get(chat) === sig) {
+      return;
+    }
+    pendingSigs.set(chat, sig);
+    const attemptId = ++syncSeq;
+    syncAttempts.set(chat, attemptId);
     if (!text && !replyTo) {
+      lastSynced.delete(chat);
       ctx.command("draftClear", { chat }).then(() => {
         if (syncAttempts.get(chat) !== attemptId) return;
         pendingSigs.delete(chat);
@@ -43,13 +45,19 @@ export function createComposerController(ctx) {
     }
     const timer = setTimeout(() => {
       syncTimers.delete(chat);
-      if (model.account !== account || !model.connected) {
+      if (
+        model.account !== account || !model.connected ||
+        ctx.isStoredEditorCurrent?.(account, chat) === false
+      ) {
         if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
         return;
       }
       const echoes = ownEchoes.get(chat) ?? [];
       echoes.push(sig);
       ownEchoes.set(chat, echoes);
+      // Once this write is in flight, reverting to the last acknowledged
+      // value needs a new write too.
+      lastSynced.delete(chat);
       ctx.command("draftSet", {
         chat,
         text,
@@ -78,16 +86,33 @@ export function createComposerController(ctx) {
   }
 
   function saveComposer() {
-    const { text, cursor } = ctx.readComposer();
+    const { text, cursor, composing } = ctx.readComposer();
+    if (composing) return;
     const existing = ctx.chatDraft(undefined, undefined, false);
     if (!existing && !text && !model.reply) return;
     const draft = existing || ctx.chatDraft();
     if (!draft) return;
-    draft.text = text;
-    draft.reply = model.reply;
-    draft.mentions = model.mentions;
-    draft.cursor = cursor;
-    ctx.saveStorage();
+    const changed = draft.text !== text || draft.reply?.id !== model.reply?.id;
+    // A different tab may have edited or cleared this chat since it opened.
+    // Only a content edit may replace that newer draft.
+    if (ctx.isStoredEditorCurrent?.(model.account, model.active) === false) {
+      lastSynced.delete(model.active);
+      if (!changed) return;
+    }
+    if (changed) {
+      delete draft.fromShared;
+      refreshing?.add(model.active);
+    }
+    if (
+      changed || draft.cursor !== cursor || draft.mentions !== model.mentions
+    ) {
+      draft.text = text;
+      draft.reply = model.reply;
+      draft.mentions = model.mentions;
+      draft.cursor = cursor;
+      ctx.saveStorage(model.account, model.active);
+    }
+    if (draft.fromShared) return;
     syncDraftToDaemon(
       model.active,
       text,
@@ -113,6 +138,8 @@ export function createComposerController(ctx) {
     ctx.updateMentionPicker();
   }
   function adjustMentions(previous, next) {
+    model.mentionText = next;
+    if (!model.mentions.length) return;
     let start = 0;
     while (
       start < previous.length && start < next.length &&
@@ -132,11 +159,12 @@ export function createComposerController(ctx) {
       if (start >= item.end) return [item];
       return [];
     });
-    model.mentionText = next;
   }
   function composerInput() {
-    adjustMentions(model.mentionText, ctx.readComposer().text);
+    const { text, composing } = ctx.readComposer();
     ctx.resizeComposer();
+    if (composing) return;
+    if (text !== model.mentionText) adjustMentions(model.mentionText, text);
     saveComposer();
     ctx.updateMentionPicker();
   }
@@ -171,13 +199,16 @@ export function createComposerController(ctx) {
       return;
     }
     const query = match[1].toLocaleLowerCase();
-    const choices = [
-      { name: "All", all: true },
-      ...model.members.filter((item) =>
-        /^u[0-9a-f]{32}$/.test(String(item.mid || "")) && item.name
-      ),
-    ].filter((item) => String(item.name).toLocaleLowerCase().includes(query))
-      .slice(0, 20);
+    const choices = "all".includes(query) ? [{ name: "All", all: true }] : [];
+    for (const item of model.members) {
+      if (
+        item.name && /^u[0-9a-f]{32}$/.test(String(item.mid || "")) &&
+        String(item.name).toLocaleLowerCase().includes(query)
+      ) {
+        choices.push(item);
+        if (choices.length === 20) break;
+      }
+    }
     setMentionChoices(start, choices);
     ctx.renderMentionChoices(choices);
     setMentionOpen(choices.length > 0 || !!model.membersError);
@@ -186,7 +217,6 @@ export function createComposerController(ctx) {
     const n = model.mentionChoices.length;
     if (!n) return;
     model.mentionIndex = (model.mentionIndex + (step > 0 ? 1 : n - 1)) % n;
-    ctx.updateMentionPicker();
   }
   function chooseMention(index) {
     const item = model.mentionChoices[index];
@@ -244,19 +274,29 @@ export function createComposerController(ctx) {
     const sig = `${model.account}\0${text}\0${replyTo}`;
     if (live && takeOwnEcho(draft.chat, sig)) return;
     const existing = ctx.chatDraft(model.account, draft.chat, false);
-    if (existing && (existing.text || existing.reply)) return;
-    const target = ctx.chatDraft(model.account, draft.chat, true);
-    if (!target) return;
+    // Adopt further edits to an imported draft until this client actually
+    // changes its content. Moving the cursor does not take ownership.
+    if (!existing?.fromShared && (existing?.text || existing?.reply)) return;
+    const active = draft.chat === model.active;
+    if (active && ctx.readComposer().composing) return;
+    const hasContent = Boolean(text || replyTo);
+    if (!hasContent && !existing) return;
+    adoptRemoteSync(draft.chat, sig);
+    if (
+      existing && existing.text === text &&
+      (existing.reply?.id || "") === replyTo
+    ) return;
+    const target = existing || ctx.chatDraft(model.account, draft.chat, true);
     target.text = text;
     target.reply = replyTo ? { id: replyTo, fromName: "", text: "" } : null;
-    adoptRemoteSync(draft.chat, sig);
-    ctx.saveStorage();
-    if (draft.chat === model.active && !ctx.readComposer().text) {
-      restoreComposer();
-    }
+    target.fromShared = hasContent;
+    target.mentions = [];
+    target.cursor = text.length;
+    ctx.saveStorage(model.account, draft.chat);
+    if (active) restoreComposer();
   }
 
-  function applyDaemonDrafts(data) {
+  function applyDaemonDrafts(data, newer) {
     if (!model.suggestions) model.suggestions = new Map();
     model.suggestions.clear();
     const suggestions = Array.isArray(data?.suggestions)
@@ -268,8 +308,20 @@ export function createComposerController(ctx) {
       list.push(item);
       model.suggestions.set(item.chat, list);
     }
-    const drafts = Array.isArray(data?.drafts) ? data.drafts : [];
-    for (const draft of drafts) hydrateRemoteDraft(draft);
+    if (Array.isArray(data?.drafts)) {
+      for (const draft of data.drafts) {
+        if (!draft?.chat) continue;
+        if (!newer.has(draft.chat)) hydrateRemoteDraft(draft);
+        newer.add(draft.chat);
+      }
+      // Clears can be missed while disconnected. Only reconcile drafts
+      // originally imported from the shared store.
+      for (
+        const [chat, saved] of Object.entries(model.drafts[model.account] || {})
+      ) {
+        if (saved?.fromShared && !newer.has(chat)) hydrateRemoteDraft({ chat });
+      }
+    }
     ctx.renderSuggestions?.();
   }
 
@@ -283,18 +335,11 @@ export function createComposerController(ctx) {
     ) {
       removeSuggestionLocal(event.chat, event.draftId);
     } else if (event.draftAction === "set" && event.draft) {
+      refreshing?.add(event.draft.chat);
       hydrateRemoteDraft(event.draft, true);
-    } else if (
-      event.draftAction === "clear" && event.chat &&
-      event.chat !== model.active && model.account
-    ) {
-      const existing = ctx.chatDraft(model.account, event.chat, false);
-      if (existing) {
-        existing.text = "";
-        existing.reply = null;
-        adoptRemoteSync(event.chat, `${model.account}\0\0`);
-        ctx.saveStorage();
-      }
+    } else if (event.draftAction === "clear" && event.chat) {
+      refreshing?.add(event.chat);
+      hydrateRemoteDraft({ chat: event.chat });
     }
   }
 
@@ -303,11 +348,14 @@ export function createComposerController(ctx) {
       !model.connected || !model.account || typeof ctx.command !== "function"
     ) return Promise.resolve();
     const account = model.account;
-    const gen = ++draftsGeneration;
+    const newer = new Set();
+    refreshing = newer;
     return ctx.command("draftsList", {}).then((data) => {
-      if (gen !== draftsGeneration || model.account !== account) return;
-      if (data) applyDaemonDrafts(data);
-    }).catch(() => {});
+      if (refreshing !== newer || model.account !== account) return;
+      if (data) applyDaemonDrafts(data, newer);
+    }).catch(() => {}).finally(() => {
+      if (refreshing === newer) refreshing = null;
+    });
   }
 
   function useSuggestion(item) {
@@ -326,8 +374,8 @@ export function createComposerController(ctx) {
         fromName: hit ? String(hit.fromName || "") : "",
         text: hit ? String(hit.text || hit.altText || "") : "",
       };
-      ctx.updateReply();
-    }
+    } else model.reply = null;
+    ctx.updateReply();
     ctx.resizeComposer();
     saveComposer();
     ctx.focusComposer();

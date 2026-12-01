@@ -36,7 +36,17 @@ export function createMentionsView(ctx) {
     if (!model.mentionChoices.length) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      const options = $("mention-picker").getElementsByClassName(
+        "mention-option",
+      );
+      options[model.mentionIndex].classList.remove("selected");
       ctx.moveMention(event.key === "ArrowDown" ? 1 : -1);
+      const selected = options[model.mentionIndex];
+      selected.classList.add("selected");
+      selected.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
       return true;
     }
     if (event.key === "Enter" && !event.shiftKey) {

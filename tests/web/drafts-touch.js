@@ -1,6 +1,6 @@
 // Interleave a touch gesture with a chat-list reorder.
 import { assert, CHAT, tapSocket } from "./harness.js";
-import { withoutReadUpdates } from "./drafts-fixture.js";
+import { storedDrafts, withoutReadUpdates } from "./drafts-fixture.js";
 
 export async function draftsTouch(h, account, alice) {
   const context = await h.context({
@@ -148,9 +148,7 @@ export async function draftsTouch(h, account, alice) {
     ),
     false,
   );
-  const stored = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("enil.web.drafts.v1") || "{}")
-  );
+  const stored = await page.evaluate(storedDrafts);
   assert.equal(stored[account][alice].text, "Alice draft");
   assert.equal(stored[account][CHAT], undefined);
   assert.equal(stored[account][misdirected.chat], undefined);

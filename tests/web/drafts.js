@@ -1,5 +1,7 @@
 // Empty drafts are removed while text, replies and pending sends stay scoped.
+import { storedDrafts } from "./drafts-fixture.js";
 import { assert, CHAT, tapSocket, until } from "./harness.js";
+import { sharedDrafts } from "./drafts-shared.js";
 import { draftPointer } from "./drafts-pointer.js";
 import { draftsTouch } from "./drafts-touch.js";
 
@@ -64,20 +66,16 @@ export async function drafts(h) {
       return true;
     },
   });
-  const saved = () =>
-    page.evaluate(() =>
-      JSON.parse(localStorage.getItem("enil.web.drafts.v1") || "{}")
-    );
+  const saved = () => page.evaluate(storedDrafts);
   await h.signIn(page);
-  await page.waitForFunction(
-    ({ a, chat }) => {
-      const data = JSON.parse(
-        localStorage.getItem("enil.web.drafts.v1") || "{}",
-      );
-      return !data[a]?.[chat] && !data["u-draft-empty"];
+  await until(
+    async () => {
+      const data = await saved();
+      return !data[accountA]?.[CHAT] && !data["u-draft-empty"] &&
+        data[accountB]?.[CHAT];
     },
-    { a: accountA, chat: CHAT },
-    { timeout: 3000 },
+    "legacy migration",
+    3000,
   );
   let data = await saved();
   assert.equal(data[accountA][alice.mid].text, "Alice draft");
@@ -137,10 +135,10 @@ export async function drafts(h) {
   tap.socket.send(
     JSON.stringify({ id: blocked.id, ok: false, error: "test refusal" }),
   );
-  await page.waitForFunction(({ a, chat }) => {
-    const data = JSON.parse(localStorage.getItem("enil.web.drafts.v1") || "{}");
-    return data[a]?.[chat]?.pending?.[0]?.status === "failed";
-  }, { a: accountA, chat: CHAT });
+  await until(async () => {
+    const data = await saved();
+    return data[accountA]?.[CHAT]?.pending?.[0]?.status === "failed";
+  }, "persisted failed send");
   activeAccount = { mid: accountB, displayName: "Other account" };
   tap.socket.send(
     JSON.stringify({ web: "state", state: { ...state, me: activeAccount } }),
@@ -170,6 +168,7 @@ export async function drafts(h) {
   await context.close();
   h.step("draft-pruning-preserves-account-and-pending");
 
+  await pendingAcrossTabs(h);
   await draftPointer(h, accountA, alice.mid);
   await draftsTouch(h, accountA, alice.mid);
   await delayedHistory(h, accountA, alice.mid);
@@ -198,6 +197,7 @@ export async function drafts(h) {
   ).waitFor();
   await unavailable.close();
   h.step("draft-cleanup-storage-failure-keeps-startup-working");
+  await sharedDrafts(h);
 }
 async function delayedHistory(h, account, alice) {
   const context = await h.context({ locale: "en-US" });
@@ -251,13 +251,53 @@ async function delayedHistory(h, account, alice) {
   tap.socket.send(JSON.stringify({ web: "state", state }));
   await page.getByText("Late history delivered", { exact: true }).waitFor();
   assert.equal(await input.inputValue(), "Alice updated");
-  const stored = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("enil.web.drafts.v1") || "{}")
-  );
+  const stored = await page.evaluate(storedDrafts);
   assert.equal(stored[account][CHAT].text, "Family updated");
   assert.equal(stored[account][alice].text, "Alice updated");
   await openChat(page, family, CHAT);
   assert.equal(await input.inputValue(), "Family updated");
   await context.close();
   h.step("late-history-keeps-drafts-in-their-chats");
+}
+
+async function pendingAcrossTabs(h) {
+  const context = await h.context({ locale: "en-US" });
+  const first = await context.newPage();
+  let attempts = 0;
+  await tapSocket(first, {
+    client(frame, channel) {
+      if (frame.cmd !== "send" || frame.text !== "Retry across tabs") {
+        return true;
+      }
+      attempts++;
+      if (attempts > 1) return true;
+      channel.socket.send(
+        JSON.stringify({ id: frame.id, ok: false, error: "fixture refusal" }),
+      );
+      return false;
+    },
+  });
+  await h.signIn(first);
+  const second = await context.newPage();
+  await second.goto(h.base);
+  await second.getByRole("button", { name: /STUB Alice/ }).click();
+  const family = first.getByRole("button", { name: /STUB 家庭群組/ });
+  await family.click();
+  await first.locator("#message-input").fill("Retry across tabs");
+  await first.locator("#send").click();
+  const row = first.locator("article").filter({ hasText: "Retry across tabs" });
+  await row.locator(".retry-button").waitFor();
+  await second.locator("#message-input").fill("Draft in the other tab");
+  await first.reload();
+  await family.click();
+  await row.locator(".retry-button").click();
+  await until(() => attempts === 2, "retry dispatch after reload");
+  await row.locator(".retry-button").waitFor({ state: "detached" });
+  await first.getByRole("button", { name: /STUB Alice/ }).click();
+  assert.equal(
+    await first.locator("#message-input").inputValue(),
+    "Draft in the other tab",
+  );
+  await context.close();
+  h.step("separate tabs keep drafts and failed sends recoverable");
 }

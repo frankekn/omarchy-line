@@ -155,8 +155,11 @@ store.
 | `qr-<time>.png` | The login QR code. The last one stays after you log in. |
 
 Each browser also stores its web sign-in cookie and local drafts, reply
-targets, mentions and unconfirmed sends, and may cache media. While
-connected, the web page also syncs drafts with daemon `drafts.json` and can
+targets, mentions and unconfirmed sends, and may cache media. Each chat draft
+and each unconfirmed send has a separate local storage record so other tabs
+can update their own records independently. While connected, the web page
+syncs committed draft text with daemon `drafts.json` after IME composition
+finishes. It can
 review, edit, dismiss, or approve Agent suggested drafts. Leaving the web
 page clears its cookie but does not clear those drafts or revoke copied
 cookies. Clear the site's data and browser cache on each device to remove its

@@ -1,5 +1,6 @@
 // Verify early session loading and the authentication lifecycle in a browser.
 // Run: CHROMIUM=/usr/bin/chromium deno run -A tests/web/boot-rtt.js
+import { storedDrafts } from "./drafts-fixture.js";
 import { assert, KEY, runSuite, until } from "./harness.js";
 
 await runSuite("boot-rtt", async (h) => {
@@ -422,10 +423,14 @@ await runSuite("boot-rtt", async (h) => {
   await livePage.locator("#message-input").evaluate((input) => {
     input.dataset.retained = "yes";
   });
-  const savedDrafts = await livePage.evaluate(() =>
-    localStorage.getItem("enil.web.drafts.v1")
+  const savedDrafts = await livePage.evaluate(storedDrafts);
+  assert.ok(
+    Object.values(savedDrafts).some((chats) =>
+      Object.values(chats).some((draft) =>
+        draft.text === "draft survives web expiry"
+      )
+    ),
   );
-  assert.ok(savedDrafts?.includes("draft survives web expiry"));
   const endLiveExpiry = h.allowExpiredImage401(livePage);
   await setCookieFromBrowser(live, "cookie-from-previous-key");
   const liveSession = canInspectCookies
@@ -477,8 +482,8 @@ await runSuite("boot-rtt", async (h) => {
     await livePage.locator("#message-input").inputValue(),
     "draft survives web expiry",
   );
-  assert.equal(
-    await livePage.evaluate(() => localStorage.getItem("enil.web.drafts.v1")),
+  assert.deepEqual(
+    await livePage.evaluate(storedDrafts),
     savedDrafts,
   );
   assert.equal(liveAttempts, 2);

@@ -480,6 +480,9 @@ export function createChatsView(ctx) {
   $("search").addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !isMobileToolsOpen()) return;
     event.preventDefault();
+    // A search input also clears itself on Escape. Leave the committed query
+    // intact when the IME uses this key to dismiss its candidate list.
+    if (event.isComposing || event.keyCode === 229) return;
     if ($("search").value) {
       $("search").value = "";
       renderChats();
@@ -644,6 +647,7 @@ export function createChatsView(ctx) {
       ? -1
       : 0;
     if (step && !event.shiftKey) {
+      if ($("draft-suggestions").contains(target)) return;
       if (inList) {
         const rows = [...$("chat-list").querySelectorAll(".chat-row")];
         if (!rows.length) return;
