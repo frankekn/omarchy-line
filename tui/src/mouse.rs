@@ -12,6 +12,8 @@ fn modal_blocks_mouse(app: &App) -> bool {
         || app.cat_prompt.is_some()
         || app.theme_picker.is_some()
         || app.sticker_pick.is_some()
+        || app.confirm.is_some()
+        || app.albums.is_some()
 }
 
 pub(crate) fn handle_mouse(app: &mut App, m: MouseEvent, hand: &mut bool) {

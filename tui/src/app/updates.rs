@@ -2,7 +2,7 @@ use super::composer::{discard_stage, system_open};
 use crate::model::Msg;
 use crate::stickers::{STICKER_CELL};
 use crate::ui::fit;
-use crate::{model, App, Attach, Update, UNCONFIRMED};
+use crate::{model, App, Attach, Update, SYNCED, UNCONFIRMED};
 use ratatui::prelude::Size;
 use ratatui_image::Resize;
 use serde_json::Value;
@@ -20,6 +20,13 @@ pub(super) fn merge_by_id(msgs: &mut Vec<Msg>, rows: Vec<Msg>) {
             }
         }
     }
+}
+
+/// 本機刪掉的一則（deleteMessage）從畫面上拿掉。回傳有沒有拿掉東西：自己的回覆與推送的事件各會來一次。
+pub(super) fn remove_msg(msgs: &mut Vec<Msg>, id: &str) -> bool {
+    let before = msgs.len();
+    msgs.retain(|m| m.id != id);
+    msgs.len() < before
 }
 
 impl App {
@@ -52,12 +59,12 @@ impl App {
         }
         let is_open = self.open.as_deref() == Some(chat.as_str());
         match kind {
-            // 本機刪掉了整個聊天室：開著的就回清單；清單靠 state.json 更新。
+            // 本機刪掉了整個聊天室：開著的就回清單，清單上先拿掉；之後照樣靠 state.json 對齊。
             "deleteChat" => {
                 if is_open {
-                    self.leave_chat();
                     self.status = "這個聊天室的本機紀錄已刪除".into();
                 }
+                self.forget_chat(&chat);
                 self.load_chats();
             }
             // 背景重新驗證過的一頁：照 id 換掉或補上，其餘不動（docs/protocol.md 的 history 事件）。
@@ -84,10 +91,7 @@ impl App {
             }
             // 本機刪掉的一則：拿掉就好。游標的索引會跟著錯開，取消選取。
             "deleteMessage" => {
-                let id = field("messageId");
-                if self.msgs.iter().any(|m| m.id == id) {
-                    self.msgs.retain(|m| m.id != id);
-                }
+                remove_msg(&mut self.msgs, &field("messageId"));
             }
             // 已讀、表情、編輯：開著的那個過一下重讀，一次收齊。
             _ if is_open => {
@@ -271,7 +275,10 @@ impl App {
                 self.fetch_media(&chat, &mut m);
                 self.msgs = m; // 選取是記 id 的：那則還在就還選著
                 self.busy = false;
-                self.status.clear();
+                // 手動同步完的重讀：「已同步 …」留著，那是使用者要看的結果。
+                if !self.status.starts_with(SYNCED) {
+                    self.status.clear();
+                }
             }
             Update::Older(chat, page, m) => {
                 self.busy = false;
@@ -351,6 +358,23 @@ impl App {
                 self.reload_open();
             }
             Update::Status(text) => self.status = text,
+            Update::Synced(result) => self.on_synced(result),
+            Update::DeletedMessage(chat, id) => {
+                if self.msgs_chat().as_deref() == Some(chat.as_str()) {
+                    remove_msg(&mut self.msgs, &id);
+                }
+                self.peek_cache.remove(&chat);
+                self.status = "已從這台電腦刪除這則（LINE 上沒有收回）".into();
+            }
+            Update::DeletedChat(mid, name) => {
+                self.forget_chat(&mid);
+                self.load_chats();
+                self.status = format!("已刪除 {name} 在這台電腦的紀錄（LINE 上的聊天室還在）");
+            }
+            Update::LoggedOut(Ok(())) => self.reset_after_logout(),
+            Update::LoggedOut(Err(e)) => self.status = format!("登出失敗：{e}"),
+            Update::AlbumList(seq, next, result) => self.on_album_list(seq, next, result),
+            Update::AlbumPhotos(seq, next, result) => self.on_album_photos(seq, next, result),
             Update::SendFailed { chat, unsent, error } => {
                 self.status = if self.restore_unsent(&chat, unsent) {
                     format!("沒送出去（內容放回輸入框了）：{error}")

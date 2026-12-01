@@ -275,6 +275,55 @@ pub fn members(chat: &str) -> Result<Value, String> {
     request(json!({ "cmd": "members", "chat": chat }))
 }
 
+/// 手動同步：daemon 重建推送連線、重抓聊天室清單，回傳 { chats, link, at }。
+/// 它會先等進行中的那一輪跑完再跑自己的一輪，兩輪加起來可能超過一般的 30 秒，給長一點。
+pub fn sync() -> Result<Value, String> {
+    call(json!({ "cmd": "sync" }), TRANSFER_TIMEOUT).map_err(|e| e.to_string())
+}
+
+/// 只刪這台電腦上的一則（daemon 的本機歷史、索引、快取的媒體）。不會從 LINE 收回 —— 收回是 unsend。
+pub fn delete_message(chat: &str, message_id: &str) -> Result<Value, String> {
+    request(json!({ "cmd": "deleteMessage", "chat": chat, "messageId": message_id }))
+}
+
+/// 只刪這台電腦上這個聊天室的紀錄（歷史、草稿、快取的媒體），並從清單拿掉，直到有新訊息。
+/// LINE 上的聊天室不受影響。
+pub fn delete_chat(chat: &str) -> Result<Value, String> {
+    request(json!({ "cmd": "deleteChat", "chat": chat }))
+}
+
+/// 聊天室的相簿 { albums, hasMore?, nextCursor? }。refresh 是不用 daemon 30 秒的快取。
+pub fn albums_list(chat: &str, refresh: bool, cursor: Option<&str>) -> Result<Value, String> {
+    let mut req = json!({ "cmd": "albumsList", "chat": chat, "refresh": refresh });
+    if let Some(c) = cursor {
+        req["cursor"] = json!(c);
+    }
+    request(req)
+}
+
+/// 一本相簿的照片 { albumId, photos, nextCursor }。
+pub fn album_photos(chat: &str, album_id: &str, cursor: Option<&str>) -> Result<Value, String> {
+    let mut req = json!({ "cmd": "albumPhotos", "chat": chat, "albumId": album_id });
+    if let Some(c) = cursor {
+        req["cursor"] = json!(c);
+    }
+    request(req)
+}
+
+/// 相簿裡的一張照片或影片：daemon 下載到 media/albums/，回傳 { path }。要整個檔案，給長一點。
+pub fn album_photo(chat: &str, album_id: &str, oid: &str, sid: &str) -> Result<Value, String> {
+    let mut req = json!({ "cmd": "albumPhoto", "chat": chat, "albumId": album_id, "oid": oid });
+    if !sid.is_empty() {
+        req["sid"] = json!(sid);
+    }
+    call(req, TRANSFER_TIMEOUT).map_err(|e| e.to_string())
+}
+
+/// 登出 LINE。daemon 清掉憑證與聊天室清單，state.json 回到 idle，面板、網頁、TUI 都要重新登入。
+pub fn logout() -> Result<Value, String> {
+    request(json!({ "cmd": "logout" }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

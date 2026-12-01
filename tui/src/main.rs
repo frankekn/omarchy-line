@@ -140,6 +140,18 @@ enum Update {
     Error(String),
     /// 只是要在狀態列顯示一句話（不是錯誤）。
     Status(String),
+    /// 手動同步（Ctrl-R）的結果：daemon 的 { chats, link, at }，或錯誤。
+    Synced(Result<Value, String>),
+    /// 只從這台電腦刪掉了一則（聊天室、訊息 id）。
+    DeletedMessage(String, String),
+    /// 只從這台電腦刪掉了整個聊天室（mid、名稱）。
+    DeletedChat(String, String),
+    /// 登出的結果。
+    LoggedOut(Result<(), String>),
+    /// 相簿清單的一頁（請求代號（見 Albums::want）、是不是接在後面的下一頁、相簿與下一頁的游標）。
+    AlbumList(u64, bool, Result<(Vec<model::Album>, Option<String>), String>),
+    /// 一本相簿的照片的一頁（請求代號、是不是下一頁、照片與下一頁的游標）。
+    AlbumPhotos(u64, bool, Result<(Vec<model::AlbumPhoto>, Option<String>), String>),
 }
 
 /// Ctrl-S：搜尋訊息（daemon 的 search 指令）。
@@ -210,6 +222,45 @@ enum Sidebar {
 
 /// 送出結果不明時狀態列的開頭。確認之後靠它判斷狀態列上的是不是這句。
 const UNCONFIRMED: &str = "送出未確認";
+
+/// 手動同步成功時狀態列的開頭。同步完會重讀開著的聊天室，那一頁回來時不要把這句擦掉。
+const SYNCED: &str = "已同步";
+
+/// 要按 y 才做的事。本機刪除與登出都回不去，先開一個確認框把後果講清楚。
+enum Confirm {
+    /// 只刪這台電腦上的一則（daemon 的 deleteMessage）。這不是收回，LINE 上還在。
+    DeleteMessage { chat: String, id: String, quote: String },
+    /// 只刪這台電腦上這個聊天室的紀錄（daemon 的 deleteChat）。
+    DeleteChat { mid: String, name: String },
+    Logout,
+}
+
+/// Ctrl-O：聊天室的相簿。先列相簿，Enter 開一本列它的照片，再 Enter 看圖。
+struct Albums {
+    chat: String,
+    name: String,
+    list: Vec<model::Album>,
+    /// 還有下一頁相簿時的游標。
+    more: Option<String>,
+    pick: usize,
+    /// 開著的那本。None 是在看相簿清單。
+    open: Option<AlbumView>,
+    /// 有請求在路上：游標到底時不重複要下一頁。
+    loading: bool,
+    /// daemon 的錯誤（多人聊天室、不支援的聊天室…）原樣顯示在框裡。
+    error: Option<String>,
+    /// 只收這個代號（App::album_seq）的回覆。換相簿、重新整理、返回之後，晚到的對不上就丟掉。
+    want: u64,
+}
+
+/// 開著的那本相簿。
+struct AlbumView {
+    id: String,
+    title: String,
+    photos: Vec<model::AlbumPhoto>,
+    more: Option<String>,
+    pick: usize,
+}
 
 /// 清單上的一列。
 #[derive(Clone)]
@@ -445,6 +496,14 @@ struct App {
     images: HashMap<String, Option<StatefulProtocol>>,
     /// 大頭貼，依發話者 mid 快取。固定 4×2 格，同一張會在畫面上出現很多次。
     avatars: HashMap<String, Option<Protocol>>,
+    /// 手動同步（Ctrl-R）的請求還在路上：不重複送。
+    syncing: bool,
+    /// 等使用者按 y 的確認框（本機刪除、登出）。
+    confirm: Option<Confirm>,
+    /// 相簿（Ctrl-O）。None 是沒開。
+    albums: Option<Albums>,
+    /// 相簿請求的流水號，見 Albums::want。關掉再開也不歸零，上一次晚到的回覆才對不上。
+    album_seq: u64,
 }
 
 /// 換滑鼠指標的形狀（OSC 22，名稱同 CSS cursor）。ghostty、kitty、foot 認得，
@@ -628,6 +687,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         picker,
         images: HashMap::new(),
         avatars: HashMap::new(),
+        syncing: false,
+        confirm: None,
+        albums: None,
+        album_seq: 0,
     };
     app.watch_state();
     app.spawn(|| {

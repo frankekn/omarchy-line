@@ -214,6 +214,94 @@ pub fn parse_chats(v: &Value) -> Vec<Chat> {
         .unwrap_or_default()
 }
 
+/// 聊天室相簿（albumsList 的一筆）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Album {
+    pub id: String,
+    /// 沒有標題時是 albumId（跟網頁一樣）。
+    pub title: String,
+    pub count: i64,
+    /// 最後更新的時間（沒有就是建立的時間），epoch 毫秒。
+    pub time: i64,
+}
+
+/// 相簿裡的一張照片或影片（albumPhotos 的一筆）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlbumPhoto {
+    pub oid: String,
+    /// albumPhoto 要帶回去的 sid（"a" 照片、"v" 影片）。
+    pub sid: String,
+    pub video: bool,
+    pub shot_time: i64,
+    pub owner: String,
+    /// daemon 已經快取好的檔案：有的話不必再要 albumPhoto。
+    pub local_path: Option<String>,
+}
+
+/// 下一頁的游標：只認非空字串（null、空字串都是沒有下一頁）。
+fn next_cursor(v: &Value) -> Option<String> {
+    v.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(String::from)
+}
+
+/// albumsList 的回覆 → （相簿, 下一頁的游標）。跟網頁一樣，hasMore 是 true 才算有下一頁。
+pub fn parse_albums(v: &Value) -> (Vec<Album>, Option<String>) {
+    let albums = v
+        .get("albums")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|x| !s(x, "albumId").is_empty())
+                .map(|x| {
+                    let (id, title) = (s(x, "albumId"), s(x, "title"));
+                    Album {
+                        title: if title.is_empty() { id.clone() } else { title },
+                        id,
+                        count: n(x, "photoCount"),
+                        time: match n(x, "updateTime") {
+                            0 => n(x, "createTime"),
+                            t => t,
+                        },
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (albums, if flag(v, "hasMore") { next_cursor(v) } else { None })
+}
+
+/// albumPhotos 的回覆 → （照片, 下一頁的游標）。
+pub fn parse_album_photos(v: &Value) -> (Vec<AlbumPhoto>, Option<String>) {
+    let photos = v
+        .get("photos")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|x| !s(x, "oid").is_empty())
+                .map(|x| AlbumPhoto {
+                    oid: s(x, "oid"),
+                    sid: s(x, "sid"),
+                    video: flag(x, "isVideo"),
+                    shot_time: n(x, "shotTime"),
+                    owner: s(x, "ownerName"),
+                    local_path: Some(s(x, "localPath")).filter(|p| !p.is_empty()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (photos, next_cursor(v))
+}
+
+/// 相簿的下一頁併進已有的：同一本換成新的，整份照最近更新的在前排（跟網頁一樣）。
+pub fn merge_albums(have: &mut Vec<Album>, more: Vec<Album>) {
+    for a in more {
+        match have.iter_mut().find(|h| h.id == a.id) {
+            Some(h) => *h = a,
+            None => have.push(a),
+        }
+    }
+    have.sort_by_key(|a| std::cmp::Reverse(a.time)); // 穩定排序：一樣新的維持原本的順序
+}
+
 pub fn parse_msgs(v: &Value, me: &str) -> Vec<Msg> {
     v.as_array()
         .map(|arr| {
@@ -466,6 +554,49 @@ mod tests {
 
     fn one(v: Value) -> Msg {
         parse_msgs(&json!([v]), "uME").pop().unwrap()
+    }
+
+    #[test]
+    fn albums_and_their_pages() {
+        // 沒標題用 albumId；沒有 updateTime 用 createTime；沒有 albumId 的不收。
+        let (albums, more) = parse_albums(&json!({
+            "albums": [
+                {"albumId": "1", "title": "出遊", "photoCount": 3, "createTime": 10, "updateTime": 50},
+                {"albumId": "2", "createTime": 40},
+                {"title": "壞的"},
+            ],
+            "hasMore": true, "nextCursor": "c1",
+        }));
+        assert_eq!(albums.iter().map(|a| (a.id.as_str(), a.title.as_str(), a.time)).collect::<Vec<_>>(), [("1", "出遊", 50), ("2", "2", 40)]);
+        assert_eq!(more.as_deref(), Some("c1"));
+        // hasMore 不是 true、或游標是空的：沒有下一頁。
+        assert_eq!(parse_albums(&json!({"albums": [], "nextCursor": "c1"})).1, None);
+        assert_eq!(parse_albums(&json!({"albums": [], "hasMore": true, "nextCursor": ""})).1, None);
+
+        // 下一頁：同一本換成新的，整份照最近更新的在前。
+        let mut have = albums;
+        let (next, _) = parse_albums(&json!({"albums": [
+            {"albumId": "3", "title": "聚餐", "updateTime": 45},
+            {"albumId": "1", "title": "出遊（改名）", "updateTime": 60},
+        ]}));
+        merge_albums(&mut have, next);
+        assert_eq!(have.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["出遊（改名）", "聚餐", "2"]);
+
+        // 照片：nextCursor 是 null 就是最後一頁；localPath 有才帶。
+        let (photos, more) = parse_album_photos(&json!({
+            "albumId": "1",
+            "photos": [
+                {"oid": "o1", "sid": "a", "isVideo": false, "shotTime": 5, "localPath": "/m/o1"},
+                {"oid": "o2", "sid": "v", "isVideo": true, "ownerName": "小安"},
+                {"sid": "a"},
+            ],
+            "nextCursor": null,
+        }));
+        assert_eq!(photos.len(), 2);
+        assert_eq!(photos[0].local_path.as_deref(), Some("/m/o1"));
+        assert!(photos[1].video && photos[1].owner == "小安" && photos[1].local_path.is_none());
+        assert_eq!(more, None);
+        assert_eq!(parse_album_photos(&json!({"photos": [], "nextCursor": "p2"})).1.as_deref(), Some("p2"));
     }
 
     #[test]

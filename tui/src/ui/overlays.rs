@@ -1,6 +1,6 @@
 use crate::model;
 use crate::stickers::STICKER_CELL;
-use crate::{theme, App, CatChoice};
+use crate::{theme, App, CatChoice, Confirm};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui_image::{Resize, StatefulImage};
@@ -190,6 +190,88 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
         }
     }
 
+    // 相簿在看圖之前畫：從相簿開的圖是全螢幕，蓋在它上面，Esc 關掉看圖就回到這裡。
+    if let Some(a) = &app.albums {
+        let area = centered(f.area(), 72, 22);
+        f.render_widget(Clear, area);
+        let (title, hint) = match &a.open {
+            Some(v) => (format!(" {} ", fit(&v.title, 48)), " Enter 看圖   o 外部程式開   r 重新整理   Esc 返回 "),
+            None => (format!(" {} · 相簿 ", fit(&a.name, 40)), " Enter 開啟   r 重新整理   Esc 關閉 "),
+        };
+        let block = pane(Line::from(Span::styled(title, bold)), true, accent).title_bottom(Line::from(hint).right_aligned());
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        if inner.height >= 2 && inner.width > 12 {
+            let w = inner.width as usize;
+            // 每一列：左邊名稱，右邊補充（張數與日期；照片是拍攝時間與誰放的）。
+            let (rows, pick, more): (Vec<(String, String)>, usize, bool) = match &a.open {
+                None => (
+                    a.list
+                        .iter()
+                        .map(|al| {
+                            let when = if al.time > 0 { format!(" · {}", model::day_label(al.time)) } else { String::new() };
+                            (al.title.clone(), format!("{} 張{when}", al.count))
+                        })
+                        .collect(),
+                    a.pick,
+                    a.more.is_some(),
+                ),
+                Some(v) => (
+                    v.photos
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            let when = (p.shot_time > 0).then(|| format!("{} {}", model::day_label(p.shot_time), model::clock(p.shot_time)));
+                            let note = when.into_iter().chain((!p.owner.is_empty()).then(|| p.owner.clone())).collect::<Vec<_>>().join(" · ");
+                            (format!("{:>3}. {}", i + 1, if p.video { "影片" } else { "照片" }), note)
+                        })
+                        .collect(),
+                    v.pick,
+                    v.more.is_some(),
+                ),
+            };
+            let mut top: Vec<Line> = Vec::new();
+            // daemon 的錯誤（多人聊天室、不支援的聊天室…）原樣顯示。
+            if let Some(e) = &a.error {
+                for piece in wrap_width(e, w.saturating_sub(2)) {
+                    top.push(Line::from(Span::styled(format!(" {piece}"), Style::new().fg(app.theme.warning))));
+                }
+            }
+            let empty = if a.open.is_some() { "  這本相簿沒有照片" } else { "  這個聊天室沒有相簿" };
+            let note = match (a.loading, rows.is_empty(), more) {
+                (true, true, _) => Some("  載入中…"),
+                (true, false, _) => Some("  載入更多…"),
+                (false, true, true) => Some("  這一頁是空的，按 ↓ 載入更多"),
+                (false, true, false) if a.error.is_none() => Some(empty),
+                (false, false, true) => Some("  ↓ 還有更多"),
+                _ => None,
+            };
+            let room = (inner.height as usize).saturating_sub(top.len() + usize::from(note.is_some()));
+            let start = (pick + 1).saturating_sub(room); // 選中的那筆永遠看得到
+            let mut lines = top;
+            for (i, (label, side)) in rows.iter().enumerate().skip(start).take(room) {
+                let picked = i == pick;
+                let side = fit(side, w / 2);
+                let label = fit(label, w.saturating_sub(4 + side.width()));
+                let pad = w.saturating_sub(3 + label.width() + side.width());
+                let line = Line::from(vec![
+                    Span::styled(if picked { "▌ " } else { "  " }, Style::new().fg(accent)),
+                    Span::styled(label, if picked { bold.fg(accent) } else { Style::new() }),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(side, dim()),
+                ]);
+                lines.push(match app.theme.selection {
+                    Some(bg) if picked => line.style(Style::new().bg(bg)),
+                    _ => line,
+                });
+            }
+            if let Some(n) = note {
+                lines.push(Line::from(Span::styled(n, dim())));
+            }
+            f.render_widget(Paragraph::new(lines), inner);
+        }
+    }
+
     if let Some(v) = app.viewer.as_mut() {
         let area = f.area();
         f.render_widget(Clear, area);
@@ -346,6 +428,53 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
         }
     }
 
+    // 確認框：本機刪除與登出都回不去。把會發生什麼、不會發生什麼寫清楚，特別是「本機刪除不是收回」。
+    if let Some(c) = &app.confirm {
+        let (title, body): (String, Vec<String>) = match c {
+            Confirm::DeleteMessage { quote, .. } => (
+                " 從這台電腦刪除這則訊息 ".into(),
+                vec![
+                    format!("「{quote}」"),
+                    String::new(),
+                    "只刪掉這台電腦上的紀錄（daemon 存的歷史、索引與快取的檔案）。".into(),
+                    "這不是收回：LINE 上的訊息還在，對方和你的手機都還看得到。".into(),
+                    "要從 LINE 收回自己的訊息，請改按 d。".into(),
+                ],
+            ),
+            Confirm::DeleteChat { name, .. } => (
+                format!(" 刪除「{}」的本機紀錄 ", fit(name, 24)),
+                vec![
+                    "只刪掉這台電腦上這個聊天室的歷史、草稿與快取的檔案，並從清單拿掉。".into(),
+                    "這不是退出或刪除 LINE 上的聊天室：訊息都還在，對方不會收到任何通知。".into(),
+                    "之後有新訊息時，它會再出現在清單上。".into(),
+                ],
+            ),
+            Confirm::Logout => (
+                " 登出 LINE ".into(),
+                vec![
+                    "daemon 會登出這個帳號，清掉這台電腦上的登入憑證與聊天室清單。".into(),
+                    "面板、網頁和 TUI 都會回到登入畫面，之後要用手機重新掃 QR 登入。".into(),
+                ],
+            ),
+        };
+        let w = 68.min(f.area().width);
+        let text_w = (w as usize).saturating_sub(4).max(1);
+        let mut lines: Vec<Line> = Vec::new();
+        for (n, l) in body.iter().enumerate() {
+            // 刪除訊息時第一行是那則的引言：一行就好，放不下就截掉。
+            if n == 0 && matches!(c, Confirm::DeleteMessage { .. }) {
+                lines.push(Line::from(Span::styled(format!(" {}", fit(l, text_w)), dim())));
+                continue;
+            }
+            lines.extend(wrap_width(l, text_w).into_iter().map(|p| Line::from(format!(" {p}"))));
+        }
+        let area = centered(f.area(), w, lines.len() as u16 + 2);
+        f.render_widget(Clear, area);
+        let block = pane(Line::from(Span::styled(title, bold.fg(app.theme.warning))), true, accent)
+            .title_bottom(Line::from(" y 確定   其他鍵取消 ").right_aligned());
+        f.render_widget(Paragraph::new(lines).block(block), area);
+    }
+
     if let Some(prompt) = &app.path_prompt {
         let area = centered(f.area(), 72, 14);
         f.render_widget(Clear, area);
@@ -391,6 +520,10 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
                 ("Ctrl-X", "隱藏選中的聊天室；在 / 的結果裡是隱藏／取消隱藏"),
                 ("Ctrl-S", "搜尋訊息內容（daemon 存著的純文字訊息）"),
                 ("r", "重整清單"),
+                ("Ctrl-R", "手動同步：daemon 重抓聊天室清單、重建推送連線（任何時候）"),
+                ("Ctrl-D", "刪除畫面上那個聊天室在這台電腦的紀錄（不影響 LINE，要按 y 確認）"),
+                ("Ctrl-O", "畫面上那個聊天室的相簿（Enter 開相簿、看圖）"),
+                ("L", "登出 LINE（要按 y 確認，之後回到登入畫面）"),
                 ("c", "幫選中的聊天室選分類（聊天室裡用 Ctrl-T）"),
                 ("n", "打開下一個有未讀的聊天室（任何時候都可以按 Ctrl-N）"),
                 ("空白鍵", "收合／展開游標所在的分區"),
@@ -401,7 +534,7 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
                 ("← →  ^← ^→", "輸入框：移一個字／跳一個詞"),
                 ("Home End", "輸入框：開頭／結尾（也可 Ctrl-A、Ctrl-E）"),
                 ("^W ^U ^K", "刪前一個詞／刪到開頭／刪到結尾"),
-                ("Tab  ⇧Tab", "選訊息（之後 R 回覆、r 表情、f 轉傳、s 跟著貼貼圖、d 收回、Enter 開）"),
+                ("Tab  ⇧Tab", "選訊息（之後 R 回覆、r 表情、f 轉傳、s 跟著貼貼圖、d 收回、x 本機刪除、Enter 開）"),
                 ("PgUp PgDn", "捲動訊息"),
                 ("g", "載入更舊的訊息（輸入框空的時候）"),
                 ("/", "搜尋全部聊天室（輸入框空的時候）"),
@@ -412,6 +545,7 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
                 ("  R", "回覆：輸入框上面出現引言，Enter 送出"),
                 ("  r", "表情回應（1–6 選，0 取消回應）"),
                 ("  d", "收回自己的訊息（按兩次）"),
+                ("  x", "只從這台電腦刪除（不是收回，LINE 上還在；要按 y 確認）"),
                 ("  Enter", "開附件或連結（標 ↗ 的）；回覆的訊息跳到被回覆的那則"),
                 ("@", "群組裡打 @ 挑人提及"),
             ]),

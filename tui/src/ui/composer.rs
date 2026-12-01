@@ -95,7 +95,15 @@ pub(super) fn draw_status_bar(
     on_accent: Color,
 ) {
     // 左：模式標籤＋目前聊天室＋按鍵提示（或狀態訊息）。右：跟 daemon 的連線。
-    let (mode, hints) = if app.theme_picker.is_some() {
+    let (mode, hints) = if app.confirm.is_some() {
+        ("確認", keys(&[("y", "確定"), ("其他鍵", "取消")]))
+    } else if let Some(a) = &app.albums {
+        if a.open.is_some() {
+            ("相簿", keys(&[("↑↓", "選擇"), ("Enter", "看圖"), ("o", "外部程式開"), ("r", "重新整理"), ("Esc", "回相簿清單")]))
+        } else {
+            ("相簿", keys(&[("↑↓", "選擇"), ("Enter", "開啟"), ("r", "重新整理"), ("Esc", "關閉")]))
+        }
+    } else if app.theme_picker.is_some() {
         ("主題", keys(&[("↑↓", "預覽"), ("Enter", "套用"), ("Esc", "還原")]))
     } else if app.cat_prompt.is_some() {
         ("分類", keys(&[("↑↓", "選擇"), ("Enter", "確定"), ("Esc", "取消")]))
@@ -108,7 +116,7 @@ pub(super) fn draw_status_bar(
     } else if peeking {
         ("預覽", keys(&[("↑↓", "選擇"), ("Enter", "進入"), ("Esc", "回到這個聊天室")]))
     } else if app.cursor().is_some() {
-        ("選取", keys(&[("R", "回覆"), ("r", "表情"), ("f", "轉傳"), ("s", "跟著貼"), ("d", "收回"), ("Enter", "開啟"), ("Esc", "取消")]))
+        ("選取", keys(&[("R", "回覆"), ("r", "表情"), ("f", "轉傳"), ("s", "跟著貼"), ("d", "收回"), ("x", "本機刪除"), ("Enter", "開啟"), ("Esc", "取消")]))
     } else if in_chat {
         if tight {
             // 放不下全部：先給離開這個畫面的鍵，其餘看 F1。

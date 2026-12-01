@@ -1,6 +1,7 @@
 //! App 的行為：背景執行緒回來的 Update 怎麼套上畫面、按鍵與滑鼠怎麼變成動作，
 //! 以及這些用到的小函式（剪貼簿、路徑、通知…）。
 
+mod albums;
 mod chat;
 mod composer;
 mod sidebar;
@@ -10,7 +11,8 @@ pub(crate) use composer::{complete_path, human_size, system_open};
 pub(crate) use updates::{retry_read, selection_after_edit};
 
 use crate::model::Chat;
-use crate::{client, load_state, App, HideAnchor, ListRow, Update};
+use crate::{client, load_state, App, Confirm, HideAnchor, ListRow, Update, SYNCED};
+use serde_json::Value;
 use std::thread;
 
 pub(crate) const PEEK_HINT: &str = "預覽中：Enter 進入，Esc 回到原本的聊天室";
@@ -213,6 +215,8 @@ impl App {
             || self.theme_picker.is_some()
             || self.sticker_pick.is_some()
             || self.viewer.is_some()
+            || self.confirm.is_some()
+            || self.albums.is_some()
     }
 
     /// 使用者現在真的在看開著的聊天室嗎？是才標已讀 —— 標了對方就看到「已讀」。
@@ -230,6 +234,121 @@ impl App {
     pub(crate) fn chat_name(&self, mid: &str) -> Option<String> {
         self.chats.iter().chain(self.all_chats.iter()).find(|c| c.mid == mid).map(|c| c.name.clone())
     }
+}
+
+/// 手動同步、本機刪除、登出：daemon 的 sync／deleteMessage／deleteChat／logout。
+impl App {
+    /// Ctrl-R：手動同步（daemon 重建推送連線、重抓聊天室清單）。上一次還沒回來就不再送。
+    pub(crate) fn start_sync(&mut self) {
+        if self.syncing {
+            self.status = "同步中，請稍候…".into();
+            return;
+        }
+        self.syncing = true;
+        self.status = "同步中…".into();
+        self.spawn(|| Update::Synced(client::sync()));
+    }
+
+    /// 同步回來了。成功就跟網頁一樣重讀開著的聊天室（標不標已讀照「正在看」決定，見 reload_open）。
+    pub(super) fn on_synced(&mut self, result: Result<Value, String>) {
+        self.syncing = false;
+        match result {
+            Ok(v) => {
+                self.status = sync_summary(&v);
+                self.load_chats();
+                // 預覽快取是同步之前的樣子：丟掉，清單上預覽中的那個重抓。
+                self.peek_cache.clear();
+                if self.open.is_none() {
+                    self.preview = None;
+                }
+                self.reload_open();
+            }
+            // daemon 的錯誤已經寫成「同步失敗：…」；連不上 daemon 之類的才補上開頭。
+            Err(e) if e.starts_with("同步失敗") => self.status = e,
+            Err(e) => self.status = format!("同步失敗：{e}"),
+        }
+    }
+
+    /// 確認框按了 y：真的去做。
+    pub(crate) fn run_confirm(&mut self, c: Confirm) {
+        match c {
+            Confirm::DeleteMessage { chat, id, .. } => {
+                self.status = "從這台電腦刪除中…".into();
+                self.spawn(move || match client::delete_message(&chat, &id) {
+                    Ok(_) => Update::DeletedMessage(chat, id),
+                    Err(e) => Update::Error(format!("本機刪除失敗：{e}")),
+                });
+            }
+            Confirm::DeleteChat { mid, name } => {
+                self.status = format!("刪除 {name} 的本機紀錄中…");
+                self.spawn(move || match client::delete_chat(&mid) {
+                    Ok(_) => Update::DeletedChat(mid, name),
+                    Err(e) => Update::Error(format!("本機刪除失敗：{e}")),
+                });
+            }
+            Confirm::Logout => {
+                self.status = "登出中…".into();
+                self.spawn(|| Update::LoggedOut(client::logout().map(drop)));
+            }
+        }
+    }
+
+    /// Ctrl-D：刪除畫面上那個聊天室在這台電腦的紀錄。先開確認框。
+    pub(crate) fn ask_delete_chat(&mut self) {
+        if let Some((mid, name)) = self.screen_chat() {
+            self.confirm = Some(Confirm::DeleteChat { mid, name });
+        }
+    }
+
+    /// 這個聊天室的本機紀錄刪掉了（自己刪的，或推送來的 deleteChat 事件）：開著的回清單，從清單拿掉，
+    /// 它的草稿與預覽快取一起丟。清單之後照樣靠 state.json 對齊；有新訊息時 daemon 會再列回來。
+    pub(super) fn forget_chat(&mut self, mid: &str) {
+        if self.open.as_deref() == Some(mid) {
+            self.leave_chat();
+        }
+        self.drafts.remove(mid);
+        self.peek_cache.remove(mid);
+        if self.preview.as_deref() == Some(mid) {
+            self.preview = None;
+        }
+        // 游標在它上面：跟隱藏一樣停到畫面上接替它位置的那一列。
+        let on_cursor = self.chats.get(self.selected).is_some_and(|c| c.mid == mid);
+        let next = if on_cursor { self.neighbor_in_list(mid) } else { None };
+        let all = self.all_chats.iter().filter(|c| c.mid != mid).cloned().collect();
+        self.set_chats(all);
+        if let Some(i) = next.and_then(|n| self.chats.iter().position(|c| c.mid == n)) {
+            self.selected = i;
+            self.on_header = None;
+        }
+    }
+
+    /// 登出成功：手上的聊天室、訊息、草稿都是上一個帳號的，全部丟掉。主迴圈看到 needs_login 就切去登入畫面。
+    pub(super) fn reset_after_logout(&mut self) {
+        self.leave_chat();
+        self.drafts.clear();
+        self.peek_cache.clear();
+        self.members.clear();
+        self.unconfirmed.clear();
+        self.pending_mentions.clear();
+        self.reply_to = None;
+        self.albums = None;
+        self.set_chats(vec![]);
+        self.selected = 0;
+        self.on_header = None;
+        // 下一次登入（可能是別的帳號）的第一份 state.json 一定要收，不能被這個帳號的 chatsRevision 擋掉。
+        self.chats_rev = None;
+        self.me.clear();
+        self.needs_login = true;
+        self.status = "已登出".into();
+    }
+}
+
+/// 同步成功時狀態列的那句：完成的時間、抓到幾個聊天室；推送連線在同步開始時是斷的就補一句。
+pub(super) fn sync_summary(v: &Value) -> String {
+    let at = v.get("at").and_then(Value::as_i64).unwrap_or_else(crate::now_ms);
+    let chats = v.get("chats").and_then(Value::as_i64).unwrap_or(0);
+    let down = v.get("link").and_then(Value::as_str) == Some("down");
+    format!("{SYNCED} {}，{chats} 個聊天室{}", crate::model::clock(at), if down { "（推送連線重新連線中）" } else { "" })
 }
 
 /// 在 App 上實作的隱藏/取消隱藏（需要同時讀取 `neighbor_in_list` 與 `HideAnchor`）。
@@ -259,7 +378,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::composer::{local_path, mention_spans, percent_decode};
-    use super::updates::{merge_by_id, repick, resolve_selection, viewing};
+    use super::albums::wants_next_page;
+    use super::updates::{merge_by_id, remove_msg, repick, resolve_selection, viewing};
     use super::*;
     use crate::model;
     use serde_json::Value;
@@ -403,6 +523,38 @@ mod tests {
         assert_ne!(p.page(), page); // 往前翻的那頁晚到：接不上重開後的頁
         assert!(p.fresh(again));
         assert!(!p.fresh(a));
+    }
+
+    #[test]
+    fn sync_summary_reports_time_count_and_link() {
+        let at = 1_735_000_000_000;
+        let ok = sync_summary(&serde_json::json!({ "chats": 12, "link": "up", "at": at }));
+        assert_eq!(ok, format!("已同步 {}，12 個聊天室", model::clock(at)));
+        assert!(ok.starts_with(crate::SYNCED)); // Messages 回來時靠這個開頭留著這句
+        let down = sync_summary(&serde_json::json!({ "chats": 0, "link": "down", "at": at }));
+        assert!(down.ends_with("（推送連線重新連線中）"), "{down}");
+    }
+
+    #[test]
+    fn local_delete_removes_only_that_message() {
+        let mut msgs = model::parse_msgs(
+            &serde_json::json!([{"id": "1", "time": 1}, {"id": "2", "time": 2}, {"id": "3", "time": 3}]),
+            "me",
+        );
+        assert!(remove_msg(&mut msgs, "2"));
+        assert_eq!(msgs.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["1", "3"]);
+        // 推送的事件與自己的回覆都會走一次：第二次沒東西可刪，不出錯。
+        assert!(!remove_msg(&mut msgs, "2"));
+        assert_eq!(msgs.len(), 2);
+    }
+
+    #[test]
+    fn album_paging_waits_for_the_last_row() {
+        assert!(!wants_next_page(0, 3, true, false)); // 還沒到底
+        assert!(wants_next_page(2, 3, true, false)); // 到底、還有下一頁
+        assert!(!wants_next_page(2, 3, false, false)); // 沒有下一頁
+        assert!(!wants_next_page(2, 3, true, true)); // 已經在要了
+        assert!(wants_next_page(0, 0, true, false)); // 這一頁是空的但還有下一頁：往下就去要
     }
 
     #[test]

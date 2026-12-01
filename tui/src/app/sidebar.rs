@@ -189,6 +189,16 @@ impl App {
         }
     }
 
+    /// 畫面上的那個聊天室（mid、名稱）：正在預覽的、開著的，或清單選中的。
+    /// 跟 Ctrl-P 同一個對象，只是清單游標停在分區標題上時不算（Ctrl-D、Ctrl-O 不能落到看不見的那個上）。
+    pub(crate) fn screen_chat(&self) -> Option<(String, String)> {
+        match (self.peeking(), &self.open) {
+            (Some(c), _) => Some((c.mid.clone(), c.name.clone())),
+            (None, Some(mid)) => Some((mid.clone(), self.open_name.clone())),
+            (None, None) => self.chats.get(self.selected).filter(|_| self.on_header.is_none()).map(|c| (c.mid.clone(), c.name.clone())),
+        }
+    }
+
     fn is_pinned(&self, mid: &str) -> bool {
         self.all_chats.iter().chain(self.chats.iter()).any(|c| c.mid == mid && c.pinned)
     }
