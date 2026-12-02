@@ -236,11 +236,79 @@ Deno.test("a send without a token is not tracked", async () => {
   }
 });
 
-Deno.test("a damaged file starts empty instead of failing", async () => {
+Deno.test("a damaged file starts empty instead of failing, and is rewritten", async () => {
   const t = await setup();
   try {
-    await Deno.writeTextFile(t.path, "{not json");
-    assertEquals(t.reopen().lookup("9001"), undefined);
+    for (const damage of ["{not json", "null", '{"bindings":7}']) {
+      await Deno.writeTextFile(t.path, damage);
+      const store = t.reopen();
+      assertEquals(store.lookup("9001"), undefined);
+      await store.flushed();
+      assertEquals(JSON.parse(await Deno.readTextFile(t.path)).bindings, []);
+    }
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("a store that was never written does not create its file", async () => {
+  const t = await setup();
+  try {
+    assertEquals(t.store.lookup("9001"), undefined);
+    t.store.prune();
+    await t.store.flushed();
+    let exists = true;
+    try {
+      await Deno.stat(t.path);
+    } catch {
+      exists = false;
+    }
+    assertEquals(exists, false);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("prune removes bindings past 30 days from the file of a running store", async () => {
+  const t = await setup();
+  try {
+    const bound = (id: string, requestId: string) =>
+      t.store.track(
+        CHAT,
+        requestId,
+        TEXT,
+        () => Promise.resolve({ id }),
+        (m) => m.id,
+      );
+    await bound("9001", "req-1");
+    t.advance(20 * 24 * 60 * 60 * 1000);
+    await bound("9002", "req-2");
+    t.advance(11 * 24 * 60 * 60 * 1000);
+    t.store.prune();
+    await t.store.flushed();
+    const file = await Deno.readTextFile(t.path);
+    assertEquals(file.includes("9001"), false);
+    assertEquals(file.includes("9002"), true);
+    assertEquals(t.store.lookup("9002"), "req-2");
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("past 2000 bindings the oldest leave first", async () => {
+  const t = await setup();
+  try {
+    for (let i = 0; i <= 2000; i++) {
+      t.store.settle(t.store.begin(CHAT, `req-${i}`, TEXT), {
+        messageId: String(10_000 + i),
+      });
+    }
+    assertEquals(t.store.lookup("10000"), undefined);
+    assertEquals(t.store.lookup("10001"), "req-1");
+    assertEquals(t.store.lookup("12000"), "req-2000");
+    await t.store.flushed();
+    const rows = JSON.parse(await Deno.readTextFile(t.path)).bindings;
+    assertEquals(rows.length, 2000);
   } finally {
     await t.cleanup();
   }

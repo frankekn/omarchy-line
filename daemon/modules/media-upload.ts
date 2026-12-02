@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 // @ts-types="thrift-types"
 import * as thrift from "thrift";
 import type { Client } from "@evex/linejs";
+import type { SendOutcome } from "./sentrequests.ts";
 import { restrictionCode } from "./text.ts";
 
 /** Upload failures known to have created no message. */
@@ -23,6 +24,25 @@ export function uploadNeverSent(error: unknown): boolean {
 }
 
 type UploadArgs = Parameters<Client["base"]["obs"]["uploadMediaByE2EE"]>[0];
+type UploadResult = Awaited<ReturnType<typeof uploadMedia>>;
+
+/** How one `uploadMedia` call ended, for the send it carried. */
+export function uploadOutcome(
+  ended: { result: UploadResult } | { error: unknown },
+): SendOutcome {
+  if ("error" in ended) {
+    return uploadNeverSent(ended.error)
+      ? { notSent: true }
+      : { error: ended.error };
+  }
+  const { result } = ended;
+  if (!result.sent) return { notSent: true };
+  // The plain OBS path answers with an object id, not the message id, so
+  // that send is bound by its echo instead.
+  return result.messageId
+    ? { messageId: result.messageId }
+    : { sentWithoutId: true };
+}
 
 /** OBS accepts a binary Message struct inside its base64 JSON X-Talk-Meta. */
 function talkMetadata(metadata: Record<string, string>): string {
@@ -113,8 +133,10 @@ export async function uploadMedia(
 ): Promise<{ sent: boolean; messageId?: string; previewError?: unknown }> {
   let encrypted = true;
   try {
-    // Preflight repeats key negotiation on encrypted sends so LINE's plain
-    // refusal is known before uploading a potentially large encrypted object.
+    // The preflight is the send's one key negotiation (a user's key is asked
+    // of LINE every time; the encrypted upload then uses the key it stored),
+    // so LINE's plain refusal is known before uploading a potentially large
+    // encrypted object.
     await owner.base.e2ee.getE2EELocalPublicKey(args.to);
   } catch (error) {
     if (!allowsPlainMedia(error, args.to)) throw notSent(error);

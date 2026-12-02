@@ -275,6 +275,7 @@ async function main() {
     ).catch(() => {});
     sweepMedia(IMAGE_DIR).catch(() => {});
     sweepAvatars().catch(() => {});
+    sentRequests.prune();
   };
   sweep();
   setInterval(sweep, MEDIA_SWEEP_MS);

@@ -118,6 +118,11 @@ export interface SentRequestStore {
    * account's own messages answer none of them.
    */
   forgetInFlight(): void;
+  /**
+   * Removes bindings past their age from the file. A long-running daemon
+   * otherwise keeps them on disk until its next send.
+   */
+  prune(): void;
   /** Resolves once every queued write has finished (for tests). */
   flushed(): Promise<void>;
 }
@@ -162,8 +167,9 @@ export function createSentRequests(
     try {
       const parsed = JSON.parse(Deno.readTextFileSync(path)) as {
         bindings?: unknown;
-      };
-      if (Array.isArray(parsed.bindings)) {
+      } | null;
+      if (!Array.isArray(parsed?.bindings)) dropped = true;
+      else {
         for (const row of parsed.bindings) {
           if (!Array.isArray(row) || row.length !== 3) {
             dropped = true;
@@ -181,12 +187,13 @@ export function createSentRequests(
           }
         }
       }
-    } catch {
+    } catch (error) {
       // Missing or unreadable: start empty. Old messages then match the way
       // they did before this file existed, by the legacy metadata token.
+      if (!(error instanceof Deno.errors.NotFound)) dropped = true;
     }
-    // Expired rows leave the file at the first use after a restart, not only
-    // at the next send.
+    // Expired or damaged rows leave the file at the first use after a
+    // restart, not only at the next send.
     if (dropped) save();
     return bindings;
   }
@@ -324,6 +331,18 @@ export function createSentRequests(
 
     forgetInFlight() {
       flights.length = 0;
+    },
+
+    prune() {
+      const t = table();
+      const cutoff = now() - KEEP_MS;
+      let dropped = false;
+      for (const [id, b] of t) {
+        if (b.at >= cutoff) break;
+        t.delete(id);
+        dropped = true;
+      }
+      if (dropped) save();
     },
 
     flushed() {
