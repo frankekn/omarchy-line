@@ -60,6 +60,7 @@ export function createComposerController(ctx) {
         replyTo,
         sig,
         inFlight: true,
+        allowLiveSet: true,
         promise: clearPromise,
       });
       return;
@@ -85,7 +86,7 @@ export function createComposerController(ctx) {
       // Once this write is in flight, reverting to the last acknowledged
       // value needs a new write too.
       lastSynced.delete(chat);
-      ctx.command("draftSet", {
+      const setPromise = ctx.command("draftSet", {
         chat,
         text,
         ...(replyTo ? { replyTo } : {}),
@@ -97,8 +98,27 @@ export function createComposerController(ctx) {
         if (model.account === account) lastSynced.set(chat, sig);
       }).catch(() => {
         takeOwnEcho(chat, sig);
-        if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
+        if (syncAttempts.get(chat) === attemptId) {
+          pendingSigs.delete(chat);
+          if (pendingSync.get(key)?.sig === sig) {
+            pendingSync.set(key, { account, chat, text, replyTo, sig });
+          }
+        }
       });
+      if (
+        syncAttempts.get(chat) === attemptId &&
+        pendingSync.get(key)?.sig === sig
+      ) {
+        pendingSync.set(key, {
+          account,
+          chat,
+          text,
+          replyTo,
+          sig,
+          inFlight: true,
+          promise: setPromise,
+        });
+      }
     }, DRAFT_SYNC_DELAY_MS);
     syncTimers.set(chat, timer);
   }
@@ -134,8 +154,8 @@ export function createComposerController(ctx) {
       lastSynced.delete(entry.chat);
       refreshing?.add(entry.chat);
       if (!entry.text && !entry.replyTo) {
-        jobs.push(
-          ctx.command("draftClear", { chat: entry.chat }).then(() => {
+        const clearPromise = ctx.command("draftClear", { chat: entry.chat })
+          .then(() => {
             if (syncAttempts.get(entry.chat) !== attemptId) return;
             pendingSigs.delete(entry.chat);
             if (pendingSync.get(key)?.sig === entry.sig) {
@@ -147,35 +167,71 @@ export function createComposerController(ctx) {
           }).catch(() => {
             if (syncAttempts.get(entry.chat) === attemptId) {
               pendingSigs.delete(entry.chat);
+              if (pendingSync.get(key)?.sig === entry.sig) {
+                pendingSync.set(key, {
+                  account: entry.account,
+                  chat: entry.chat,
+                  text: entry.text,
+                  replyTo: entry.replyTo,
+                  sig: entry.sig,
+                });
+              }
             }
-          }),
-        );
+          });
+        pendingSync.set(key, {
+          account: entry.account,
+          chat: entry.chat,
+          text: entry.text,
+          replyTo: entry.replyTo,
+          sig: entry.sig,
+          inFlight: true,
+          allowLiveSet: true,
+          promise: clearPromise,
+        });
+        jobs.push(clearPromise);
       } else {
         const echoes = ownEchoes.get(entry.chat) ?? [];
         echoes.push(entry.sig);
         ownEchoes.set(entry.chat, echoes);
-        jobs.push(
-          ctx.command("draftSet", {
-            chat: entry.chat,
-            text: entry.text,
-            ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
-            source: "human",
-          }).then(() => {
-            if (syncAttempts.get(entry.chat) !== attemptId) return;
+        const setPromise = ctx.command("draftSet", {
+          chat: entry.chat,
+          text: entry.text,
+          ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+          source: "human",
+        }).then(() => {
+          if (syncAttempts.get(entry.chat) !== attemptId) return;
+          pendingSigs.delete(entry.chat);
+          if (pendingSync.get(key)?.sig === entry.sig) {
+            pendingSync.delete(key);
+          }
+          if (model.account === entry.account) {
+            lastSynced.set(entry.chat, entry.sig);
+          }
+        }).catch(() => {
+          takeOwnEcho(entry.chat, entry.sig);
+          if (syncAttempts.get(entry.chat) === attemptId) {
             pendingSigs.delete(entry.chat);
             if (pendingSync.get(key)?.sig === entry.sig) {
-              pendingSync.delete(key);
+              pendingSync.set(key, {
+                account: entry.account,
+                chat: entry.chat,
+                text: entry.text,
+                replyTo: entry.replyTo,
+                sig: entry.sig,
+              });
             }
-            if (model.account === entry.account) {
-              lastSynced.set(entry.chat, entry.sig);
-            }
-          }).catch(() => {
-            takeOwnEcho(entry.chat, entry.sig);
-            if (syncAttempts.get(entry.chat) === attemptId) {
-              pendingSigs.delete(entry.chat);
-            }
-          }),
-        );
+          }
+        });
+        pendingSync.set(key, {
+          account: entry.account,
+          chat: entry.chat,
+          text: entry.text,
+          replyTo: entry.replyTo,
+          sig: entry.sig,
+          inFlight: true,
+          promise: setPromise,
+        });
+        jobs.push(setPromise);
       }
     }
     if (jobs.length) await Promise.allSettled(jobs);
@@ -454,7 +510,7 @@ export function createComposerController(ctx) {
     const pending = pendingSync.get(`${model.account}\0${draft.chat}`);
     if (
       pending &&
-      (!live || pending.text || pending.replyTo || !pending.inFlight)
+      (!live || pending.text || pending.replyTo || !pending.allowLiveSet)
     ) {
       return;
     }

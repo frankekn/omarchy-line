@@ -156,6 +156,88 @@ export function createAlbumsView(ctx) {
     }, { root: dialog, rootMargin: "120px" })
     : null;
 
+  function attachAlbumThumbError(
+    img,
+    tile,
+    photo,
+    chat,
+    albumId,
+    thumbUrl,
+    retriesLeft = 2,
+  ) {
+    const run = generation;
+    img.addEventListener("error", async () => {
+      if (
+        run !== generation || !img.isConnected || !dialog.open ||
+        activeChat !== chat || activeAlbum?.albumId !== albumId
+      ) return;
+      if (retriesLeft > 0) {
+        try {
+          const res = await fetch(thumbUrl, { cache: "no-store" });
+          const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
+          await res.body?.cancel?.();
+          if (res.status === 503 || res.ok) {
+            const delayMs = res.ok ? 0 : Math.min(
+              3000,
+              Math.max(250, Math.round(retryAfter * 1000) || 1000),
+            );
+            setTimeout(() => {
+              if (
+                run !== generation || !img.isConnected || !dialog.open ||
+                activeChat !== chat || activeAlbum?.albumId !== albumId
+              ) return;
+              attachAlbumThumbError(
+                img,
+                tile,
+                photo,
+                chat,
+                albumId,
+                thumbUrl,
+                retriesLeft - 1,
+              );
+              img.removeAttribute("src");
+              img.src = thumbUrl;
+            }, delayMs);
+            return;
+          }
+        } catch {
+          /* fall through to re-fetch cache path */
+        }
+      }
+      photo.localPath = "";
+      if (albumId) photoPaths.delete(cacheKey(chat, albumId, photo.oid));
+      if (tile.dataset.retried || !albumId || !chat) {
+        tile.classList.add("failed");
+        return;
+      }
+      tile.dataset.retried = "1";
+      ensurePhotoPath(chat, albumId, photo).then((freshPath) => {
+        if (
+          run !== generation || !freshPath || !dialog.open ||
+          activeChat !== chat || activeAlbum?.albumId !== albumId
+        ) return;
+        tile.replaceChildren();
+        const retryUrl = fileUrl(freshPath, false, "", true);
+        const retryImg = safeImage(retryUrl, "album-thumb", "");
+        attachAlbumThumbError(
+          retryImg,
+          tile,
+          photo,
+          chat,
+          albumId,
+          retryUrl,
+          1,
+        );
+        tile.append(retryImg);
+      }).catch(() => {
+        if (
+          run === generation && activeChat === chat &&
+          activeAlbum?.albumId === albumId
+        ) tile.classList.add("failed");
+      });
+    }, { once: true });
+  }
+
   function fillTilePreview(
     tile,
     photo,
@@ -170,40 +252,9 @@ export function createAlbumsView(ctx) {
       tile.append(badge);
       return;
     }
-    const img = safeImage(fileUrl(path, false, "", true), "album-thumb", "");
-    img.addEventListener("error", () => {
-      photo.localPath = "";
-      if (albumId) photoPaths.delete(cacheKey(chat, albumId, photo.oid));
-      if (tile.dataset.retried || !albumId || !chat) {
-        tile.classList.add("failed");
-        return;
-      }
-      tile.dataset.retried = "1";
-      const run = generation;
-      ensurePhotoPath(chat, albumId, photo).then((freshPath) => {
-        if (
-          run !== generation || !freshPath || !dialog.open ||
-          activeChat !== chat || activeAlbum?.albumId !== albumId
-        ) return;
-        tile.replaceChildren();
-        const retryImg = safeImage(
-          fileUrl(freshPath, false, "", true),
-          "album-thumb",
-          "",
-        );
-        retryImg.addEventListener(
-          "error",
-          () => tile.classList.add("failed"),
-          { once: true },
-        );
-        tile.append(retryImg);
-      }).catch(() => {
-        if (
-          run === generation && activeChat === chat &&
-          activeAlbum?.albumId === albumId
-        ) tile.classList.add("failed");
-      });
-    }, { once: true });
+    const thumbUrl = fileUrl(path, false, "", true);
+    const img = safeImage(thumbUrl, "album-thumb", "");
+    attachAlbumThumbError(img, tile, photo, chat, albumId, thumbUrl);
     tile.append(img);
   }
 

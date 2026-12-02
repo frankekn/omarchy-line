@@ -176,11 +176,14 @@ export function makeSlot(max: number, maxQueue = 32): SlotRunner {
 
 export const withHeifSlot = makeSlot(HEIF_MAX_CONCURRENT);
 export const withThumbSlot = makeSlot(HEIF_MAX_CONCURRENT);
+export const TRANSCODE_BUSY = Symbol("transcode-busy");
+export type JpegCacheResult = string | typeof TRANSCODE_BUSY | null;
 
 interface PendingJpeg {
-  promise: Promise<string | null>;
+  promise: Promise<JpegCacheResult>;
   controller: AbortController;
   waiters: number;
+  started: boolean;
 }
 
 const jpegPending = new Map<string, PendingJpeg>();
@@ -190,7 +193,7 @@ function waitForPendingJpeg(
   key: string,
   entry: PendingJpeg,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<JpegCacheResult> {
   if (signal?.aborted) return Promise.resolve(null);
   entry.waiters++;
   let done = false;
@@ -202,13 +205,13 @@ function waitForPendingJpeg(
     if (signal && onAbort) {
       signal.removeEventListener("abort", onAbort);
     }
-    if (aborted && entry.waiters === 0) {
+    if (aborted && entry.waiters === 0 && !entry.started) {
       if (jpegPending.get(key) === entry) jpegPending.delete(key);
       entry.controller.abort();
     }
     return true;
   };
-  return new Promise<string | null>((resolve, reject) => {
+  return new Promise<JpegCacheResult>((resolve, reject) => {
     if (signal) {
       onAbort = () => {
         if (release(true)) resolve(null);
@@ -275,7 +278,7 @@ export async function ensureCachedJpeg(
   transcode: HeifTranscoder,
   withSlot: SlotRunner,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<JpegCacheResult> {
   if (signal?.aborted) return null;
   const slash = real.lastIndexOf("/");
   const parent = real.slice(0, slash);
@@ -294,6 +297,7 @@ export async function ensureCachedJpeg(
       await isValidJpegFile(cachePath)
     ) return cachePath;
   } catch { /* cache miss */ }
+  if (signal?.aborted) return null;
 
   const key = `${suffix}\0${real}\0${sourceMtimeMs}`;
   if (hasRecentJpegFailure(key)) return null;
@@ -303,8 +307,15 @@ export async function ensureCachedJpeg(
   }
 
   const controller = new AbortController();
-  const promise = withSlot(async () => {
+  const entry: PendingJpeg = {
+    promise: Promise.resolve(null),
+    controller,
+    waiters: 0,
+    started: false,
+  };
+  const promise: Promise<JpegCacheResult> = withSlot(async () => {
     if (controller.signal.aborted) return null;
+    entry.started = true;
     const tmp = `${parent}/.${tmpPrefix}-${crypto.randomUUID()}.jpg`;
     let renamed = false;
     try {
@@ -327,18 +338,19 @@ export async function ensureCachedJpeg(
       if (!renamed) await Deno.remove(tmp).catch(() => {});
     }
   }, controller.signal).catch((error) => {
-    if (
-      error instanceof DOMException && error.name === "AbortError" ||
-      (error instanceof Error && error.message === "transcode queue full")
-    ) {
+    if (error instanceof DOMException && error.name === "AbortError") {
       return null;
+    }
+    if (error instanceof Error && error.message === "transcode queue full") {
+      return TRANSCODE_BUSY;
     }
     throw error;
   });
-  const entry: PendingJpeg = { promise, controller, waiters: 0 };
+  entry.promise = promise;
   jpegPending.set(key, entry);
-  void promise.finally(() => {
+  const cleanup = () => {
     if (jpegPending.get(key) === entry) jpegPending.delete(key);
-  });
+  };
+  promise.then(cleanup, cleanup);
   return await waitForPendingJpeg(key, entry, signal);
 }

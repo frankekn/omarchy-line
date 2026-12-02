@@ -58,6 +58,7 @@ export function startTailscaleHttps(
   let renewTimer: ReturnType<typeof setInterval> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeRetry: (() => void) | null = null;
+  let clearRotationTimers: (() => void) | null = null;
   const sleep = (ms: number) =>
     new Promise<void>((resolve) => {
       wakeRetry = resolve;
@@ -104,53 +105,78 @@ export function startTailscaleHttps(
     let boundPort = httpsPort;
     let pendingTls: typeof tls | null = null;
     let lastRenewReason = "";
+    let rotating = false;
+    let activeGraceTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeDrainTimer: ReturnType<typeof setTimeout> | undefined;
+    let wakeDrain: (() => void) | null = null;
     renewTimer = setInterval(async () => {
-      if (stopped || !domain) return;
-      const next = await ensureTailscaleCert(domain, tlsDir, opts.tlsRunner);
-      if (stopped) return;
-      if (!next.ok) {
-        if (next.reason !== lastRenewReason) {
-          lastRenewReason = next.reason;
-          log(`[web] https renewal failed: ${next.reason}`);
-        }
-        return;
-      }
-      lastRenewReason = "";
-      if (tls && (next.value.cert !== tls.cert || next.value.key !== tls.key)) {
-        pendingTls = next.value;
-        log(`[web] https certificate rotated for ${next.value.domain}`);
-        const server = activeServer;
-        if (server) {
-          const graceMs = timing?.rotateGraceMs ?? 2_000;
-          const drainMs = timing?.rotateDrainMs ?? 1_000;
-          let graceTimer: ReturnType<typeof setTimeout> | undefined;
-          let drainTimer: ReturnType<typeof setTimeout> | undefined;
-          let settled = false;
-          try {
-            drainingServers.add(server);
-            const shutting = server.shutdown()
-              .catch(() => {})
-              .finally(() => {
-                drainingServers.delete(server);
-              });
-            if (graceMs > 0) {
-              graceTimer = setTimeout(() => {
-                if (!settled) web.closeHttpsConnections?.();
-              }, graceMs);
-            } else {
-              web.closeHttpsConnections?.();
-            }
-            const drained = new Promise<void>((resolve) => {
-              drainTimer = setTimeout(resolve, Math.max(graceMs, 0) + drainMs);
-            });
-            await Promise.race([shutting, drained]);
-          } finally {
-            settled = true;
-            clearTimeout(graceTimer);
-            clearTimeout(drainTimer);
+      if (stopped || !domain || rotating || pendingTls) return;
+      rotating = true;
+      try {
+        const next = await ensureTailscaleCert(domain, tlsDir, opts.tlsRunner);
+        if (stopped) return;
+        if (!next.ok) {
+          if (next.reason !== lastRenewReason) {
+            lastRenewReason = next.reason;
+            log(`[web] https renewal failed: ${next.reason}`);
           }
-          if (wakeServer?.server === server) wakeServer.wake();
+          return;
         }
+        lastRenewReason = "";
+        if (
+          tls && (next.value.cert !== tls.cert || next.value.key !== tls.key)
+        ) {
+          pendingTls = next.value;
+          log(`[web] https certificate rotated for ${next.value.domain}`);
+          const server = activeServer;
+          if (server) {
+            const graceMs = timing?.rotateGraceMs ?? 2_000;
+            const drainMs = timing?.rotateDrainMs ?? 1_000;
+            let settled = false;
+            try {
+              drainingServers.add(server);
+              const shutting = server.shutdown()
+                .catch(() => {})
+                .finally(() => {
+                  drainingServers.delete(server);
+                });
+              if (graceMs > 0) {
+                activeGraceTimer = setTimeout(() => {
+                  if (!settled && !stopped) web.closeHttpsConnections?.();
+                }, graceMs);
+              } else if (!stopped) {
+                web.closeHttpsConnections?.();
+              }
+              const drained = new Promise<void>((resolve) => {
+                wakeDrain = resolve;
+                activeDrainTimer = setTimeout(
+                  resolve,
+                  Math.max(graceMs, 0) + drainMs,
+                );
+              });
+              clearRotationTimers = () => {
+                clearTimeout(activeGraceTimer);
+                clearTimeout(activeDrainTimer);
+                activeGraceTimer = undefined;
+                activeDrainTimer = undefined;
+                wakeDrain?.();
+                wakeDrain = null;
+              };
+              await Promise.race([shutting, drained]);
+            } finally {
+              settled = true;
+              clearTimeout(activeGraceTimer);
+              clearTimeout(activeDrainTimer);
+              activeGraceTimer = undefined;
+              activeDrainTimer = undefined;
+              wakeDrain = null;
+              clearRotationTimers = null;
+            }
+            if (!stopped && wakeServer?.server === server) wakeServer.wake();
+          }
+        }
+      } finally {
+        rotating = false;
       }
     }, renewIntervalMs);
 
@@ -220,6 +246,8 @@ export function startTailscaleHttps(
     clearTimeout(retryTimer);
     wakeRetry?.();
     wakeRetry = null;
+    clearRotationTimers?.();
+    clearRotationTimers = null;
     wakeServer?.wake();
     wakeServer = null;
     web.closeHttpsConnections?.();

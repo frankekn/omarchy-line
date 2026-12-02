@@ -1,4 +1,4 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
 import { pathToFileURL } from "node:url";
 import {
@@ -22,7 +22,12 @@ import {
 } from "./files.ts";
 import { PDF_OPEN_CSP } from "./http.ts";
 import { queryHistory, StateFeed } from "./bridge.ts";
-import { ensureCachedJpeg, makeSlot } from "./transcode.ts";
+import {
+  ensureCachedJpeg,
+  makeSlot,
+  THUMB_SKIP_BYTES,
+  TRANSCODE_BUSY,
+} from "./transcode.ts";
 import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
 import {
@@ -4872,13 +4877,15 @@ Deno.test("/api/file and /api/open support single-byte HTTP Range requests", asy
     assertEquals(invalid.headers.get("content-range"), "bytes */16");
     await invalid.body?.cancel();
 
-    const malformed = await web.handle(
-      get(`/api/file?path=${encodeURIComponent(mediaPath)}`, {
-        headers: { cookie, range: "bytes=abc" },
-      }),
-    );
-    assertEquals(malformed.status, 200);
-    assertEquals(new Uint8Array(await malformed.arrayBuffer()), mediaBytes);
+    for (const badRange of ["bytes=abc", "bytes=5-2", "bytes=99-10"]) {
+      const malformed = await web.handle(
+        get(`/api/file?path=${encodeURIComponent(mediaPath)}`, {
+          headers: { cookie, range: badRange },
+        }),
+      );
+      assertEquals(malformed.status, 200);
+      assertEquals(new Uint8Array(await malformed.arrayBuffer()), mediaBytes);
+    }
   } finally {
     web.close();
     await Deno.remove(stateDir, { recursive: true });
@@ -5427,4 +5434,290 @@ Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notification
   await runClick({ profile: "default", chat: "c-99" });
   assertEquals(posted, []);
   assertEquals(opened, ["/?chat=c-99"]);
+});
+
+Deno.test("ensureCachedJpeg prevents duplicate started jobs, handles post-stat abort, throwing SlotRunner, and queue-full busy", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-transcode-hardening-" });
+  try {
+    const mediaDir = `${dir}/media`;
+    await Deno.mkdir(mediaDir, { recursive: true });
+    const realMedia = await Deno.realPath(mediaDir);
+    const srcA = `${realMedia}/started.jpg`;
+    const srcAbort = `${realMedia}/poststat.jpg`;
+    const srcThrow = `${realMedia}/throw.jpg`;
+    const srcBusy = `${realMedia}/busy.jpg`;
+    await Promise.all([
+      Deno.writeFile(srcA, new Uint8Array([1, 2, 3, 4])),
+      Deno.writeFile(srcAbort, new Uint8Array([1, 2, 3, 4])),
+      Deno.writeFile(srcThrow, new Uint8Array([1, 2, 3, 4])),
+      Deno.writeFile(srcBusy, new Uint8Array([1, 2, 3, 4])),
+    ]);
+    const [stA, stAbort, stThrow, stBusy] = await Promise.all([
+      Deno.stat(srcA),
+      Deno.stat(srcAbort),
+      Deno.stat(srcThrow),
+      Deno.stat(srcBusy),
+    ]);
+    const validJpeg = new Uint8Array([
+      0xff,
+      0xd8,
+      0xff,
+      0xe0,
+      0x00,
+      0xff,
+      0xd9,
+    ]);
+
+    // 1. started=true: caller A aborts after transcode enters slot -> B joins without spawning a 2nd run.
+    let releaseTranscode: (() => void) | null = null;
+    let enteredTranscode = 0;
+    let transcodeRuns = 0;
+    const slot1 = makeSlot(1);
+    const transcodeA = async (_src: string, out: string) => {
+      transcodeRuns++;
+      enteredTranscode++;
+      await new Promise<void>((r) => {
+        releaseTranscode = r;
+      });
+      await Deno.writeFile(out, validJpeg);
+      return true;
+    };
+    const acA = new AbortController();
+    const callA = ensureCachedJpeg(
+      srcA,
+      realMedia,
+      stA.mtime?.getTime() ?? 1,
+      ".thumb.jpg",
+      "thumb",
+      transcodeA,
+      slot1,
+      acA.signal,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assertEquals(enteredTranscode, 1);
+    acA.abort();
+    assertEquals(await callA, null);
+
+    const callB = ensureCachedJpeg(
+      srcA,
+      realMedia,
+      stA.mtime?.getTime() ?? 1,
+      ".thumb.jpg",
+      "thumb",
+      transcodeA,
+      slot1,
+    );
+    releaseTranscode!();
+    assertEquals(await callB, `${srcA}.thumb.jpg`);
+    assertEquals(transcodeRuns, 1);
+
+    // 2. Post-stat abort: abort signal while async cache stat is paused -> 0 transcode runs.
+    let abortRuns = 0;
+    const acPost = new AbortController();
+    const origLstat = Deno.lstat;
+    let abortedOnStat = false;
+    (Deno as { lstat: typeof Deno.lstat }).lstat = async (path) => {
+      if (!abortedOnStat && String(path).endsWith("poststat.jpg.thumb.jpg")) {
+        abortedOnStat = true;
+        acPost.abort();
+      }
+      return await origLstat(path);
+    };
+    try {
+      const resPost = await ensureCachedJpeg(
+        srcAbort,
+        realMedia,
+        stAbort.mtime?.getTime() ?? 2,
+        ".thumb.jpg",
+        "thumb",
+        () => {
+          abortRuns++;
+          return Promise.resolve(true);
+        },
+        makeSlot(1),
+        acPost.signal,
+      );
+      assertEquals(resPost, null);
+      assertEquals(abortRuns, 0);
+    } finally {
+      (Deno as { lstat: typeof Deno.lstat }).lstat = origLstat;
+    }
+
+    // 3. Throwing injected SlotRunner cleans jpegPending without leaked rejection, so next call runs cleanly.
+    let throwOnce = true;
+    const badSlot: typeof slot1 = async (task, sig) => {
+      if (throwOnce) {
+        throwOnce = false;
+        throw new Error("slot boom");
+      }
+      return await slot1(task, sig);
+    };
+    await assertRejects(
+      () =>
+        ensureCachedJpeg(
+          srcThrow,
+          realMedia,
+          stThrow.mtime?.getTime() ?? 3,
+          ".thumb.jpg",
+          "thumb",
+          async (_s, o) => {
+            await Deno.writeFile(o, validJpeg);
+            return true;
+          },
+          badSlot,
+        ),
+      Error,
+      "slot boom",
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    const recovered = await ensureCachedJpeg(
+      srcThrow,
+      realMedia,
+      stThrow.mtime?.getTime() ?? 3,
+      ".thumb.jpg",
+      "thumb",
+      async (_s, o) => {
+        await Deno.writeFile(o, validJpeg);
+        return true;
+      },
+      badSlot,
+    );
+    assertEquals(recovered, `${srcThrow}.thumb.jpg`);
+
+    // 4. Queue-full returns TRANSCODE_BUSY.
+    const tinySlot = makeSlot(1, 0);
+    let releaseBusy: (() => void) | null = null;
+    const hold = tinySlot(
+      () =>
+        new Promise<string>((r) => {
+          releaseBusy = () => r("done");
+        }),
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    const busyRes = await ensureCachedJpeg(
+      srcBusy,
+      realMedia,
+      stBusy.mtime?.getTime() ?? 4,
+      ".thumb.jpg",
+      "thumb",
+      () => Promise.resolve(true),
+      tinySlot,
+    );
+    assertEquals(busyRes, TRANSCODE_BUSY);
+    releaseBusy!();
+    await hold;
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("serveFile returns 503 Retry-After when thumbnail transcode queue is full", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-thumb-503-" });
+  const mediaDir = `${stateDir}/media`;
+  await Deno.mkdir(mediaDir, { recursive: true });
+  // Minimal valid 1x1 JPEG padded past THUMB_SKIP_BYTES to trigger thumb transcoding.
+  const paddedJpeg = new Uint8Array(THUMB_SKIP_BYTES + 64);
+  paddedJpeg.set([
+    0xff,
+    0xd8,
+    0xff,
+    0xe0,
+    0x00,
+    0x10,
+    0x4a,
+    0x46,
+    0x49,
+    0x46,
+    0x00,
+    0x01,
+    0x01,
+    0x00,
+    0x00,
+    0x01,
+    0x00,
+    0x01,
+    0x00,
+    0x00,
+  ]);
+  paddedJpeg[paddedJpeg.length - 2] = 0xff;
+  paddedJpeg[paddedJpeg.length - 1] = 0xd9;
+  const validThumb = new Uint8Array([
+    0xff,
+    0xd8,
+    0xff,
+    0xe0,
+    0x00,
+    0xff,
+    0xd9,
+  ]);
+
+  const releases: Array<() => void> = [];
+  const blockerThumb = async (_src: string, out: string) => {
+    await new Promise<void>((r) => {
+      releases.push(r);
+    });
+    await Deno.writeFile(out, validThumb);
+    return true;
+  };
+  const files: string[] = [];
+  for (let i = 0; i < 35; i++) {
+    const p = `${mediaDir}/img-${i}.jpg`;
+    await Deno.writeFile(p, paddedJpeg);
+    files.push(p);
+  }
+  const pending: Array<Promise<Response>> = [];
+  try {
+    // Fill HEIF_MAX_CONCURRENT (2) + default maxQueue (32) = 34 blocked thumb requests.
+    for (let i = 0; i < 34; i++) {
+      pending.push(
+        serveFile(
+          stateDir,
+          new URL(
+            `http://localhost/api/file?path=${
+              encodeURIComponent(files[i])
+            }&thumb=1`,
+          ),
+          undefined,
+          blockerThumb,
+        ),
+      );
+    }
+    const deadline = Date.now() + 2_000;
+    while (releases.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const overflow = await serveFile(
+      stateDir,
+      new URL(
+        `http://localhost/api/file?path=${
+          encodeURIComponent(files[34])
+        }&thumb=1`,
+      ),
+      undefined,
+      blockerThumb,
+    );
+    assertEquals(overflow.status, 503);
+    assertEquals(overflow.headers.get("retry-after"), "1");
+    assertEquals(overflow.headers.get("cache-control"), "no-store");
+    await overflow.body?.cancel();
+  } finally {
+    const doneDeadline = Date.now() + 3_000;
+    let settled = 0;
+    const all = Promise.allSettled(
+      pending.map((p) =>
+        p.then(async (res) => {
+          settled++;
+          await res.body?.cancel();
+        })
+      ),
+    );
+    while (settled < pending.length && Date.now() < doneDeadline) {
+      while (releases.length) releases.shift()!();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    while (releases.length) releases.shift()!();
+    await all;
+    await Deno.remove(stateDir, { recursive: true });
+  }
 });

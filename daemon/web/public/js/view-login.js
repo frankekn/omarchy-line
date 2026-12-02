@@ -1,6 +1,7 @@
 // Authentication, LINE login and connection notices. Uses shared model and DOM
 // helpers.
 import { $, currentProfile, el, fileUrl, icon, setAvatar } from "./dom.js";
+import { isRestricted } from "./model.js";
 
 // While the computer that runs the daemon is unreachable the page keeps asking.
 // Nothing on the phone fires when that computer comes back, so a timer must.
@@ -53,7 +54,7 @@ export function createLoginView(ctx) {
       );
     const offline = (!model.connected && connectionPhase !== "connecting") ||
       staleDaemon;
-    const restricted = state?.link?.reason === "restricted";
+    const restricted = isRestricted(state);
     const pushDown = !restricted && state?.link?.push === "down";
     const stale = Number(state?.refresh?.failures || 0) >= 2;
     // The daemon drops `call` after a minute at most. The age check only

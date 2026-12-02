@@ -1,3 +1,10 @@
+export function isRestricted(modelOrState) {
+  const state = modelOrState && "state" in modelOrState
+    ? modelOrState.state
+    : modelOrState;
+  return state?.link?.reason === "restricted";
+}
+
 // Initial shared application state. No dependencies.
 export function createModel() {
   const model = {

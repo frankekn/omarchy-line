@@ -704,16 +704,35 @@ export function createMediaView(ctx) {
   $("messages").addEventListener("scroll", retryDeferredPreviews);
   globalThis.addEventListener("resize", retryDeferredPreviews);
   globalThis.visualViewport?.addEventListener("resize", retryDeferredPreviews);
-  function attachPreviewError(image, id, chat, path, url) {
+  function attachPreviewError(image, id, chat, path, url, retriesLeft = 2) {
     image.addEventListener("error", async () => {
-      if (model.previewPending.has(id)) return;
+      if (model.previewPending.has(id) || !image.isConnected) return;
+      let retryDelayMs = -1;
+      let statusCode = 0;
       try {
         const res = await fetch(url, { cache: "no-store" });
+        statusCode = res.status;
+        const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
         await res.body?.cancel?.();
-        if (res.status !== 404) return;
+        if ((res.status === 503 || res.ok) && retriesLeft > 0) {
+          retryDelayMs = res.ok ? 0 : Math.min(
+            3000,
+            Math.max(250, Math.round(retryAfter * 1000) || 1000),
+          );
+        }
       } catch {
         return;
       }
+      if (retryDelayMs >= 0) {
+        setTimeout(() => {
+          if (!image.isConnected) return;
+          attachPreviewError(image, id, chat, path, url, retriesLeft - 1);
+          image.removeAttribute("src");
+          image.src = url;
+        }, retryDelayMs);
+        return;
+      }
+      if (statusCode !== 404) return;
       ctx.requestPreview(id, chat, path);
     }, { once: true });
   }

@@ -1,7 +1,7 @@
 // Assemble the shared model, protocol services and views. Views receive actions
 // through ctx.
 import { makeRegistry } from "./registry.js";
-import { createModel } from "./model.js";
+import { createModel, isRestricted } from "./model.js";
 import { createTranslator, isEnglish, wireErrorFormatter } from "./i18n.js";
 import { createDraftStore } from "./drafts.js";
 import { createLocalCache } from "./local-cache.js";
@@ -128,7 +128,7 @@ provide(
       ctx.refreshDaemonDrafts?.();
       if (
         model.active && !model.hydrated &&
-        model.state?.link?.reason !== "restricted"
+        !isRestricted(model)
       ) {
         ctx.loadHistory(model.active, ctx.isViewingChat(), true);
       }
