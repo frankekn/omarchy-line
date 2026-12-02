@@ -14,7 +14,7 @@ jobs:
     # the EYPC runner (omarchy-x64) goes offline and jobs then queue for a
     # day. Exactly this one label: pool runners carry no default labels, so
     # adding self-hosted would leave the job unserved.
-    runs-on: x64-ci
+    runs-on: checklane-4vcpu
     steps:
       - name: Install check dependencies
         run: |
@@ -74,7 +74,7 @@ jobs:
     # the EYPC runner (omarchy-x64) goes offline and jobs then queue for a
     # day. Exactly this one label: pool runners carry no default labels, so
     # adding self-hosted would leave the job unserved.
-    runs-on: x64-ci
+    runs-on: checklane-4vcpu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
