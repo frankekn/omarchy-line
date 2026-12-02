@@ -9,7 +9,7 @@ const CHAT = "c" + "1".repeat(32);
 const OTHER = "c" + "2".repeat(32);
 const TEXT: SentContent = { contentType: "NONE", text: "好" };
 
-async function setup() {
+async function setup(neverSent?: (error: unknown) => boolean) {
   const dir = await Deno.makeTempDir();
   const path = `${dir}/sent-requests.json`;
   let clock = 1_000_000;
@@ -18,7 +18,7 @@ async function setup() {
   // the directory goes, or the removal races a write still in flight.
   const stores: SentRequestStore[] = [];
   const open = () => {
-    const store = createSentRequests(path, now);
+    const store = createSentRequests(path, now, neverSent);
     stores.push(store);
     return store;
   };
@@ -386,6 +386,28 @@ Deno.test("past 2000 bindings the oldest leave first", async () => {
     await t.store.flushed();
     const rows = JSON.parse(await Deno.readTextFile(t.path)).bindings;
     assertEquals(rows.length, 2000);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("a send that failed before it reached LINE is never claimed", async () => {
+  const stopped = new Error("client closed");
+  const t = await setup((error) => error === stopped);
+  try {
+    const first = t.store.begin(CHAT, "req-1", TEXT);
+    t.store.settle(first, { error: stopped });
+    assertEquals(
+      t.store.claim(CHAT, { id: "9001", time: t.at(), ...TEXT }),
+      undefined,
+    );
+    // Any other failure without an answer still leaves the outcome open.
+    const second = t.store.begin(CHAT, "req-2", TEXT);
+    t.store.settle(second, { error: new Error("timed out") });
+    assertEquals(
+      t.store.claim(CHAT, { id: "9002", time: t.at(), ...TEXT }),
+      "req-2",
+    );
   } finally {
     await t.cleanup();
   }

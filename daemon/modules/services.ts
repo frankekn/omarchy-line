@@ -5,6 +5,7 @@
  * JSONL/draft/delete stores and creates caches/lanes without relying on
  * process-wide module singletons.
  */
+import { sendNeverDispatched } from "@evex/linejs/base";
 import { createClipboardStages } from "../clipboard.ts";
 import { ImageCache } from "../imagecache.ts";
 import { LatencyTracker, SizeTracker, WorkLane } from "../runtime.ts";
@@ -40,7 +41,11 @@ export function createDaemonServices(paths: DaemonPaths) {
       ),
   });
   const draftStore = createDraftStore(paths.DRAFTS_PATH);
-  const sentRequests = createSentRequests(paths.SENT_REQUESTS_PATH);
+  const sentRequests = createSentRequests(
+    paths.SENT_REQUESTS_PATH,
+    Date.now,
+    sendNeverDispatched,
+  );
 
   return {
     eventLog,
