@@ -694,7 +694,15 @@ export function createMediaView(ctx) {
     swipe = null;
     const target = lightboxReturnFocus;
     lightboxReturnFocus = null;
-    if (target?.isConnected) target.focus({ preventScroll: true });
+    const active = document.activeElement;
+    if (
+      target?.isConnected &&
+      (!active || active === document.body ||
+        active === document.documentElement ||
+        $("lightbox").contains?.(active))
+    ) {
+      target.focus({ preventScroll: true });
+    }
   });
   $("lightbox").addEventListener("click", (event) => {
     // The margin always closes the viewer. At normal size the dark space

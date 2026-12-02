@@ -9724,6 +9724,8 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
       right: number;
       bottom: number;
     };
+    focusCalls: number;
+    contains: (node: unknown) => boolean;
     focus: () => void;
     showModal: () => void;
     close: () => void;
@@ -9805,7 +9807,12 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
       right: 100,
       bottom: 100,
     });
-    el.focus = () => {};
+    el.focusCalls = 0;
+    el.focus = () => {
+      el.focusCalls++;
+    };
+    el.contains = (node: unknown) =>
+      node === el || el.children.some((c) => c.contains(node));
     el.showModal = () => {
       el.open = true;
     };
@@ -9822,7 +9829,9 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     return elements.get(id)!;
   };
   const docMock = Object.assign(new EventTarget(), {
-    activeElement: null,
+    activeElement: null as MockEl | null,
+    body: makeMockEl("body"),
+    documentElement: makeMockEl("html"),
     getElementById: getEl,
     createElement: (tag: string) => makeMockEl(tag),
   });
@@ -10148,6 +10157,25 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
       path: "/media/evict.jpg",
     });
     assertEquals(imgEvict.srcRemovals, 1);
+
+    // 5. Lightbox close restores focus only if focus is still unset/body/inside lightbox.
+    docMock.activeElement = lbThumb;
+    lbThumb.dispatchEvent(new Event("click"));
+    assertEquals(getEl("lightbox").open, true);
+    const focusBefore = lbThumb.focusCalls;
+    docMock.activeElement = docMock.body;
+    getEl("lightbox").close();
+    assertEquals(lbThumb.focusCalls, focusBefore + 1);
+
+    docMock.activeElement = lbThumb;
+    lbThumb.dispatchEvent(new Event("click"));
+    assertEquals(getEl("lightbox").open, true);
+    const otherInput = makeMockEl("message-input");
+    docMock.activeElement = otherInput;
+    getEl("lightbox").close();
+    assertEquals(lbThumb.focusCalls, focusBefore + 1);
+    docMock.activeElement = null;
+    await new Promise((r) => setTimeout(r, 0));
   } finally {
     globalThis.fetch = origFetch;
     if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
