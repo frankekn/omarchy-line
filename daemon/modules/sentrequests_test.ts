@@ -1,5 +1,9 @@
 import { assertEquals } from "@std/assert";
-import { createSentRequests, type SentContent } from "./sentrequests.ts";
+import {
+  createSentRequests,
+  type SentContent,
+  type SentRequestStore,
+} from "./sentrequests.ts";
 
 const CHAT = "c" + "1".repeat(32);
 const OTHER = "c" + "2".repeat(32);
@@ -10,15 +14,26 @@ async function setup() {
   const path = `${dir}/sent-requests.json`;
   let clock = 1_000_000;
   const now = () => clock;
+  // Bindings are written in the background; every store must finish before
+  // the directory goes, or the removal races a write still in flight.
+  const stores: SentRequestStore[] = [];
+  const open = () => {
+    const store = createSentRequests(path, now);
+    stores.push(store);
+    return store;
+  };
   return {
     path,
-    store: createSentRequests(path, now),
-    reopen: () => createSentRequests(path, now),
+    store: open(),
+    reopen: open,
     advance(ms: number) {
       clock += ms;
     },
     at: () => clock,
-    cleanup: () => Deno.remove(dir, { recursive: true }),
+    cleanup: async () => {
+      await Promise.all(stores.map((store) => store.flushed()));
+      await Deno.remove(dir, { recursive: true });
+    },
   };
 }
 
