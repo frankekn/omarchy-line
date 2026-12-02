@@ -465,8 +465,11 @@ URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 `https://`；任何一項不成立或抓不回來都回 `{ok:false, error:"圖片下載失敗"}`。面板
 不會改成自己去連 HTTPS，那正是這支指令要避開的那條路。
 
-`send`／`reply` 不指定要不要加密，交給 LINE 決定：先照明文送，對方要求加密時才由
-linejs 自己改用 E2EE 重送一次（`mentions` 和引言都跟著過去）。反過來硬指定加密的話，
+`send`／`reply` 不指定要不要加密，由 linejs 依它對聊天室的紀錄決定，規則見
+SAFETY.zh-TW.md：紀錄為使用 Letter Sealing 的聊天室、沒有紀錄的聯絡人，或 daemon 持有
+金鑰的群組，第一次就加密；紀錄為明文的聊天室，或沒有紀錄也沒有金鑰的群組，第一次送
+明文。LINE 以 E2EE 錯誤碼拒收時，linejs 改用 LINE 要求的方式重送（`mentions` 和引言
+都跟著過去）。反過來硬指定加密的話，
 對方把 Letter Sealing 關掉時金鑰查詢會直接回 `E2EE_RETRY_PLAIN`，訊息連送都送不出去。
 
 `reply` 就是帶引言的 `send`：一樣的 `mentions` 驗證、一樣的加密、一樣的拒絕，只多一個

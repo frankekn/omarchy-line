@@ -39,12 +39,13 @@ of them must update this page in the same commit.
 - **Text follows what the daemon knows about each chat's encryption.** The
   daemon remembers, for each chat, whether LINE takes end-to-end encrypted
   messages there and the contact's current public key. A text message to a
-  chat known to use Letter Sealing is encrypted on the first attempt. The
-  first message to a new contact asks LINE for that contact's key before
-  sending. A group that the daemon has not decrypted before gets the first
-  attempt unencrypted; LINE refuses it if the group uses Letter Sealing, and
-  the daemon sends it again encrypted. LINE's E2EE error codes update the
-  record, and one message is sent at most three times.
+  chat recorded as using Letter Sealing, or to a group whose key the daemon
+  holds, is encrypted on the first attempt. The first message to a contact
+  without a record asks LINE for that contact's key before sending. A chat
+  recorded as not using Letter Sealing, and a group with no record and no
+  group key, get the first attempt unencrypted; if LINE refuses it, the
+  daemon sends it again encrypted. LINE's E2EE error codes can update or
+  clear the record, and one message is sent at most three times.
 - **Media follows LINE's encryption negotiation.** Photos, videos and files
   use end-to-end encryption when supported. If LINE explicitly answers
   `E2EE_RETRY_PLAIN`, or reports that the recipient does not support E2EE,
