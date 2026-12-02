@@ -323,3 +323,39 @@ Deno.test("two plain uploads keep their own echoes when the first finishes befor
     await t.cleanup();
   }
 });
+
+Deno.test("sends still in flight at logout are not echoes of the next account's messages", async () => {
+  const t = await setup();
+  try {
+    const ticket = t.store.begin(CHAT, "req-1", TEXT);
+    t.store.forgetInFlight();
+    assertEquals(
+      t.store.claim(CHAT, { id: "9001", time: t.at(), ...TEXT }),
+      undefined,
+    );
+    // The forgotten send's reply still binds its own message by id.
+    t.store.settle(ticket, { messageId: "9002" });
+    assertEquals(t.store.lookup("9002"), "req-1");
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("a damaged row leaves the file at the first read", async () => {
+  const t = await setup();
+  try {
+    await Deno.writeTextFile(
+      t.path,
+      JSON.stringify({ version: 1, bindings: [["9001", "req-1"], "x"] }),
+    );
+    const store = t.reopen();
+    assertEquals(store.lookup("9001"), undefined);
+    await store.flushed();
+    assertEquals(
+      JSON.parse(await Deno.readTextFile(t.path)).bindings,
+      [],
+    );
+  } finally {
+    await t.cleanup();
+  }
+});

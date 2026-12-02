@@ -24,7 +24,10 @@ function messageRequestId(meta: Json): string | undefined {
   return typeof value === "string" && value ? value : undefined;
 }
 
-/** A panel-supplied token ready to place on an outgoing LINE message. */
+/**
+ * A panel-supplied send token. It stays on this machine (see
+ * `sentrequests.ts`) and is never placed on the LINE message.
+ */
 function panelRequestId(req: Json): string {
   return typeof req.requestId === "string" && req.requestId
     ? req.requestId

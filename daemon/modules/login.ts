@@ -16,6 +16,7 @@ import {
   linejsInit,
   retireClipboardStages,
   retirePanelMediaLane,
+  sentRequests,
   STATE_DIR,
   STORAGE_PATH,
 } from "./env.ts";
@@ -655,6 +656,9 @@ async function logoutClaimed(
   // Box and message ids are LINE-global like the rest of the caches above,
   // and the next session's first round is a full one regardless.
   dirtyMids.clear();
+  // A send still in flight would otherwise claim the next account's own
+  // message with the same content as its echo.
+  sentRequests.forgetInFlight();
   setForceFullRefresh(true);
   clearSessionCaches();
   // A different account owns different packages, and the picker is the one

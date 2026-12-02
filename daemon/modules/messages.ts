@@ -113,8 +113,11 @@ async function toPluginMessage(
   // wrap() it back instead of re-fetching it from LINE.
   rememberRaw(out.id, raw);
   // Messages sent before the binding file existed carry the token in their
-  // stored metadata; everything newer is bound locally by message id.
-  const requestId = messageRequestId(meta) ?? sentRequests.lookup(out.id);
+  // stored metadata; everything newer is bound locally by message id. Message
+  // ids are LINE-global, so after an account switch a binding can name a
+  // message the current account sees in a shared group but did not send.
+  const requestId = messageRequestId(meta) ??
+    (isMe(out.from) ? sentRequests.lookup(out.id) : undefined);
   if (requestId) out.requestId = requestId;
 
   try {
