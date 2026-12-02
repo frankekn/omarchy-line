@@ -156,6 +156,9 @@ export function createSentRequests(
 ): SentRequestStore {
   // Insertion order is binding order: a rebinding deletes before it sets.
   let bindings: Map<string, { requestId: string; at: number }> | null = null;
+  // A file this run could not read may still hold a month of matches, so the
+  // run never writes over it. Its own bindings then live in memory only.
+  let unreadable = false;
   const flights: Flight[] = [];
   let writing: Promise<void> = Promise.resolve();
 
@@ -164,33 +167,39 @@ export function createSentRequests(
     bindings = new Map();
     const cutoff = now() - KEEP_MS;
     let dropped = false;
+    let text: string;
     try {
-      const parsed = JSON.parse(Deno.readTextFileSync(path)) as {
-        bindings?: unknown;
-      } | null;
-      if (!Array.isArray(parsed?.bindings)) dropped = true;
-      else {
-        for (const row of parsed.bindings) {
-          if (!Array.isArray(row) || row.length !== 3) {
-            dropped = true;
-            continue;
-          }
-          const [id, requestId, at] = row;
-          if (
-            typeof id === "string" && MESSAGE_ID_RE.test(id) &&
-            typeof requestId === "string" && REQUEST_ID_RE.test(requestId) &&
-            typeof at === "number" && Number.isFinite(at) && at >= cutoff
-          ) {
-            bindings.set(id, { requestId, at });
-          } else {
-            dropped = true;
-          }
+      text = Deno.readTextFileSync(path);
+    } catch (error) {
+      // Missing: start empty. Old messages then match the way they did before
+      // this file existed, by the legacy metadata token.
+      if (!(error instanceof Deno.errors.NotFound)) unreadable = true;
+      return bindings;
+    }
+    let parsed: { bindings?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(text) as { bindings?: unknown } | null;
+    } catch {
+      // Damaged: handled with a wrong shape below.
+    }
+    if (!Array.isArray(parsed?.bindings)) dropped = true;
+    else {
+      for (const row of parsed.bindings) {
+        if (!Array.isArray(row) || row.length !== 3) {
+          dropped = true;
+          continue;
+        }
+        const [id, requestId, at] = row;
+        if (
+          typeof id === "string" && MESSAGE_ID_RE.test(id) &&
+          typeof requestId === "string" && REQUEST_ID_RE.test(requestId) &&
+          typeof at === "number" && Number.isFinite(at) && at >= cutoff
+        ) {
+          bindings.set(id, { requestId, at });
+        } else {
+          dropped = true;
         }
       }
-    } catch (error) {
-      // Missing or unreadable: start empty. Old messages then match the way
-      // they did before this file existed, by the legacy metadata token.
-      if (!(error instanceof Deno.errors.NotFound)) dropped = true;
     }
     // Expired or damaged rows leave the file at the first use after a
     // restart, not only at the next send.
@@ -199,6 +208,7 @@ export function createSentRequests(
   }
 
   function save(): void {
+    if (unreadable) return;
     const rows = [...table()].map(([id, b]) => [id, b.requestId, b.at]);
     const data = JSON.stringify({ version: 1, bindings: rows });
     writing = writing.then(() => writeAtomic(path, data)).catch(() => {

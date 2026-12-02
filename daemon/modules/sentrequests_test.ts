@@ -251,6 +251,42 @@ Deno.test("a damaged file starts empty instead of failing, and is rewritten", as
   }
 });
 
+Deno.test("a file the store cannot read is never written over", async () => {
+  const t = await setup();
+  try {
+    const sent = await t.store.track(
+      CHAT,
+      "req-1",
+      TEXT,
+      () => Promise.resolve({ id: "9001" }),
+      (m) => m.id,
+    );
+    assertEquals(sent, { id: "9001" });
+    await t.store.flushed();
+    const before = await Deno.readTextFile(t.path);
+    await Deno.chmod(t.path, 0o200);
+    try {
+      const store = t.reopen();
+      store.prune();
+      await store.track(
+        CHAT,
+        "req-2",
+        TEXT,
+        () => Promise.resolve({ id: "9002" }),
+        (m) => m.id,
+      );
+      assertEquals(store.lookup("9002"), "req-2");
+      await store.flushed();
+    } finally {
+      await Deno.chmod(t.path, 0o600);
+    }
+    assertEquals(await Deno.readTextFile(t.path), before);
+    assertEquals(t.reopen().lookup("9001"), "req-1");
+  } finally {
+    await t.cleanup();
+  }
+});
+
 Deno.test("a store that was never written does not create its file", async () => {
   const t = await setup();
   try {
