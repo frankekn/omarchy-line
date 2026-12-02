@@ -191,3 +191,88 @@ export function stopMediaIn(root) {
     } catch { /* ignore detached media errors */ }
   }
 }
+
+/**
+ * Re-probe an image URL after an `<img>` load failure. Retries transient `503`
+ * responses with bounded randomized backoff while aborting cleanly if the
+ * caller cancels via `signal` or `isAlive()`.
+ *
+ * @param {string} url
+ * @param {{
+ *   maxRetries?: number,
+ *   isAlive?: () => boolean,
+ *   signal?: AbortSignal,
+ *   fetchImpl?: typeof fetch,
+ *   random?: () => number,
+ *   schedule?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>,
+ *   cancelSchedule?: (id: ReturnType<typeof setTimeout>) => void,
+ * }} [options]
+ */
+export async function probeImageRetry(url, {
+  maxRetries = 2,
+  isAlive = () => true,
+  signal = undefined,
+  fetchImpl = globalThis.fetch,
+  random = Math.random,
+  schedule = (fn, ms) => setTimeout(fn, ms),
+  cancelSchedule = (id) => clearTimeout(id),
+} = {}) {
+  if (!url || typeof fetchImpl !== "function") return "failed";
+  const sleep = (ms) =>
+    new Promise((resolve) => {
+      if (signal?.aborted) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        resolve(ok);
+      };
+      const onAbort = () => {
+        cancelSchedule(timer);
+        done(false);
+      };
+      const timer = schedule(() => done(true), ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted || !isAlive()) return "aborted";
+    let res;
+    try {
+      res = await fetchImpl(url, { cache: "reload", signal });
+    } catch {
+      return signal?.aborted || !isAlive() ? "aborted" : "failed";
+    }
+    if (res.ok) {
+      try {
+        if (typeof res.arrayBuffer === "function") {
+          await res.arrayBuffer();
+        } else {
+          await res.body?.cancel?.();
+        }
+      } catch {
+        return signal?.aborted || !isAlive() ? "aborted" : "failed";
+      }
+      if (signal?.aborted || !isAlive()) return "aborted";
+      return "ready";
+    }
+    const status = res.status;
+    const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
+    try {
+      await res.body?.cancel?.();
+    } catch { /* ignore cancel error */ }
+    if (status === 404) return "not-found";
+    if (status !== 503 || attempt >= maxRetries) return "failed";
+    const baseMs = Math.min(
+      3000,
+      Math.max(250, Math.round(retryAfter * 1000) || 1000),
+    );
+    const delayMs = baseMs + Math.round(random() * baseMs);
+    if (!await sleep(delayMs)) return "aborted";
+  }
+  return "failed";
+}

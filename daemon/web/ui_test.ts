@@ -25,6 +25,7 @@ import { createDraftStore } from "./public/js/drafts.js";
 import { createConnection } from "./public/js/connection.js";
 import { createModel } from "./public/js/model.js";
 import { makeRegistry } from "./public/js/registry.js";
+import { probeImageRetry } from "./public/js/dom.js";
 import {
   createTranslator,
   isEnglish,
@@ -9379,4 +9380,137 @@ Deno.test("composer does not overwrite newer offline edit when earlier online dr
     { cmd: "draftsList" },
   ]);
   composer.resetComposerSync();
+});
+
+Deno.test("probeImageRetry retries 503 with jittered single probes, handles 404/exhaustion, and cancels timers on abort", async () => {
+  // 1. 503 Retry-After: 1 -> 503 -> 200 OK issues 3 probes total, drains 200 body, and uses jittered delay.
+  const calls: Array<{ url: string; cache?: RequestCache }> = [];
+  const delays: number[] = [];
+  let drained = false;
+  let step = 0;
+  const outcome1 = await probeImageRetry(
+    "https://box.tail.ts.net/api/file?path=a&thumb=1",
+    {
+      maxRetries: 2,
+      random: () => 0.5,
+      schedule: (fn, ms) => {
+        delays.push(ms);
+        fn();
+        return delays.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      cancelSchedule: () => {},
+      fetchImpl: (url: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(url), cache: init?.cache });
+        step++;
+        if (step < 3) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            headers: new Headers({ "retry-after": "1" }),
+            body: { cancel: () => Promise.resolve() },
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          arrayBuffer: () => {
+            drained = true;
+            return Promise.resolve(new ArrayBuffer(4));
+          },
+        } as unknown as Response);
+      },
+    },
+  );
+  assertEquals(outcome1, "ready");
+  assertEquals(drained, true);
+  assertEquals(delays, [1500, 1500]);
+  assertEquals(calls, [
+    { url: "https://box.tail.ts.net/api/file?path=a&thumb=1", cache: "reload" },
+    { url: "https://box.tail.ts.net/api/file?path=a&thumb=1", cache: "reload" },
+    { url: "https://box.tail.ts.net/api/file?path=a&thumb=1", cache: "reload" },
+  ]);
+
+  // 2. 404 cancels body and stops immediately without retries.
+  let fetch404 = 0;
+  let canceled404 = false;
+  const outcome404 = await probeImageRetry(
+    "https://box.tail.ts.net/api/file?path=missing",
+    {
+      maxRetries: 2,
+      fetchImpl: () => {
+        fetch404++;
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          headers: new Headers(),
+          body: {
+            cancel: () => {
+              canceled404 = true;
+              return Promise.resolve();
+            },
+          },
+        } as unknown as Response);
+      },
+    },
+  );
+  assertEquals(outcome404, "not-found");
+  assertEquals(fetch404, 1);
+  assertEquals(canceled404, true);
+
+  // 3. Aborting during backoff cancels pending scheduled timer cleanly.
+  const ac = new AbortController();
+  const canceledTimers: unknown[] = [];
+  let pendingTimerFn: (() => void) | null = null;
+  const abortPromise = probeImageRetry(
+    "https://box.tail.ts.net/api/file?path=slow",
+    {
+      maxRetries: 2,
+      signal: ac.signal,
+      schedule: (fn) => {
+        pendingTimerFn = fn;
+        return 42 as unknown as ReturnType<typeof setTimeout>;
+      },
+      cancelSchedule: (id) => {
+        canceledTimers.push(id);
+      },
+      fetchImpl: () =>
+        Promise.resolve({
+          ok: false,
+          status: 503,
+          headers: new Headers({ "retry-after": "2" }),
+          body: { cancel: () => Promise.resolve() },
+        } as unknown as Response),
+    },
+  );
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(typeof pendingTimerFn, "function");
+  ac.abort();
+  assertEquals(await abortPromise, "aborted");
+  assertEquals(canceledTimers, [42]);
+
+  // 4. Exhausted 503 retries return "failed".
+  let persistentCalls = 0;
+  const exhausted = await probeImageRetry(
+    "https://box.tail.ts.net/api/file?path=busy",
+    {
+      maxRetries: 2,
+      schedule: (fn) => {
+        fn();
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      cancelSchedule: () => {},
+      fetchImpl: () => {
+        persistentCalls++;
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          headers: new Headers({ "retry-after": "1" }),
+          body: { cancel: () => Promise.resolve() },
+        } as unknown as Response);
+      },
+    },
+  );
+  assertEquals(exhausted, "failed");
+  assertEquals(persistentCalls, 3);
 });

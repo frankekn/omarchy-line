@@ -8,6 +8,7 @@ import {
   httpsUrl,
   icon,
   openFileUrl,
+  probeImageRetry,
   safeImage,
   sizeText,
 } from "./dom.js";
@@ -33,6 +34,13 @@ export function createMediaView(ctx) {
   const downloads = new Map(), originals = new Map();
   const cachedFiles = new Set();
   const audioUrls = new Map();
+  const previewRetryAborts = new WeakMap();
+  const lightboxRetried = new Set();
+  let lightboxRetryAbort = null;
+  function cancelLightboxRetry() {
+    lightboxRetryAbort?.abort();
+    lightboxRetryAbort = null;
+  }
   let preparedShare = null;
   let pinch = null, touchDrag = null, mouseDrag = null;
   // A gesture that moved the picture must not also count as a dismissing tap;
@@ -336,6 +344,8 @@ export function createMediaView(ctx) {
     }
   }
   function showPicture() {
+    cancelLightboxRetry();
+    lightboxRetried.clear();
     pictureGeneration++;
     pinch = null;
     touchDrag = null;
@@ -474,6 +484,30 @@ export function createMediaView(ctx) {
   $("lightbox-prev").addEventListener("click", () => stepPicture(-1));
   $("lightbox-image").addEventListener("error", () => {
     $("lightbox-error").hidden = false;
+    const src = $("lightbox-image").getAttribute("src") || "";
+    if (!src.includes("/api/file?") || !$("lightbox").open) return;
+    const retryKey = `${lightboxGeneration}:${pictureGeneration}:${src}`;
+    if (lightboxRetried.has(retryKey)) return;
+    lightboxRetried.add(retryKey);
+    cancelLightboxRetry();
+    const session = lightboxGeneration, version = pictureGeneration;
+    const ac = new AbortController();
+    lightboxRetryAbort = ac;
+    void probeImageRetry(src, {
+      signal: ac.signal,
+      isAlive: () =>
+        $("lightbox").open &&
+        lightboxGeneration === session &&
+        pictureGeneration === version &&
+        $("lightbox-image").getAttribute("src") === src,
+    }).then((outcome) => {
+      if (lightboxRetryAbort === ac) lightboxRetryAbort = null;
+      if (outcome === "ready") {
+        const img = $("lightbox-image");
+        img.removeAttribute("src");
+        img.src = src;
+      }
+    });
   });
   $("lightbox-image").addEventListener("load", () => {
     $("lightbox-error").hidden = true;
@@ -643,6 +677,8 @@ export function createMediaView(ctx) {
   $("lightbox-stage").addEventListener("touchcancel", endTouch);
   $("lightbox-close").addEventListener("click", () => $("lightbox").close());
   $("lightbox").addEventListener("close", () => {
+    cancelLightboxRetry();
+    lightboxRetried.clear();
     gestureMoved = false;
     swipe = null;
     const target = lightboxReturnFocus;
@@ -704,39 +740,30 @@ export function createMediaView(ctx) {
   $("messages").addEventListener("scroll", retryDeferredPreviews);
   globalThis.addEventListener("resize", retryDeferredPreviews);
   globalThis.visualViewport?.addEventListener("resize", retryDeferredPreviews);
-  function attachPreviewError(image, id, chat, path, url, retriesLeft = 2) {
+  function attachPreviewError(image, id, chat, path, url) {
     image.addEventListener("error", async () => {
       if (model.previewPending.has(id) || !image.isConnected) return;
-      let retryDelayMs = -1;
-      let statusCode = 0;
+      previewRetryAborts.get(image)?.abort();
+      const ac = new AbortController();
+      previewRetryAborts.set(image, ac);
       try {
-        const res = await fetch(url, { cache: "reload" });
-        statusCode = res.status;
-        const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
-        await res.body?.cancel?.();
-        if ((res.status === 503 || res.ok) && retriesLeft > 0) {
-          const baseMs = Math.min(
-            3000,
-            Math.max(250, Math.round(retryAfter * 1000) || 1000),
-          );
-          retryDelayMs = res.ok
-            ? 0
-            : baseMs + Math.round(Math.random() * baseMs);
-        }
-      } catch {
-        return;
-      }
-      if (retryDelayMs >= 0) {
-        setTimeout(() => {
-          if (!image.isConnected) return;
-          attachPreviewError(image, id, chat, path, url, retriesLeft - 1);
+        const outcome = await probeImageRetry(url, {
+          signal: ac.signal,
+          isAlive: () => image.isConnected && !model.previewPending.has(id),
+        });
+        if (outcome === "ready") {
           image.removeAttribute("src");
           image.src = url;
-        }, retryDelayMs);
-        return;
+          return;
+        }
+        if (outcome === "not-found") {
+          ctx.requestPreview(id, chat, path);
+        }
+      } finally {
+        if (previewRetryAborts.get(image) === ac) {
+          previewRetryAborts.delete(image);
+        }
       }
-      if (statusCode !== 404) return;
-      ctx.requestPreview(id, chat, path);
     }, { once: true });
   }
   // A post notification: its note picture when the daemon can fetch one,
@@ -1065,6 +1092,10 @@ export function createMediaView(ctx) {
     ) {
       previewObserver.unobserve(node);
       deferredPreviews.delete(node.dataset.messageId);
+    }
+    for (const img of row.querySelectorAll("img.media-image")) {
+      previewRetryAborts.get(img)?.abort();
+      previewRetryAborts.delete(img);
     }
   }
   return {

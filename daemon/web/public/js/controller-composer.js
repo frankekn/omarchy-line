@@ -48,7 +48,7 @@ export function createComposerController(ctx) {
       }).catch(() => {
         if (syncAttempts.get(chat) === attemptId) {
           pendingSigs.delete(chat);
-          if (model.account === account && pendingSync.get(key)?.sig === sig) {
+          if (pendingSync.get(key)?.sig === sig) {
             pendingSync.set(key, { account, chat, text, replyTo, sig });
           }
         }

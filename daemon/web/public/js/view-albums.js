@@ -5,6 +5,7 @@ import {
   fileUrl,
   formatTime,
   icon,
+  probeImageRetry,
   safeImage,
   stopMediaIn,
 } from "./dom.js";
@@ -44,6 +45,16 @@ export function createAlbumsView(ctx) {
   let gridActive = 0;
   const photoPaths = new Map(); // `${chat}\0${albumId}\0${oid}` -> local path
   const photoPromises = new Map();
+  let gridRetryAbort = new AbortController();
+  let detailRetryAbort = new AbortController();
+  function resetGridRetries() {
+    gridRetryAbort.abort();
+    gridRetryAbort = new AbortController();
+  }
+  function resetDetailRetries() {
+    detailRetryAbort.abort();
+    detailRetryAbort = new AbortController();
+  }
 
   function cacheKey(chat, albumId, oid) {
     return `${model.account}\0${chat}\0${albumId}\0${oid}`;
@@ -163,49 +174,31 @@ export function createAlbumsView(ctx) {
     chat,
     albumId,
     thumbUrl,
-    retriesLeft = 2,
+    maxRetries = 2,
   ) {
     const run = generation;
+    const isAlive = () =>
+      run === generation && img.isConnected && dialog.open &&
+      activeChat === chat && activeAlbum?.albumId === albumId;
     img.addEventListener("error", async () => {
-      if (
-        run !== generation || !img.isConnected || !dialog.open ||
-        activeChat !== chat || activeAlbum?.albumId !== albumId
-      ) return;
-      if (retriesLeft > 0) {
-        try {
-          const res = await fetch(thumbUrl, { cache: "reload" });
-          const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
-          await res.body?.cancel?.();
-          if (res.status === 503 || res.ok) {
-            const baseMs = Math.min(
-              3000,
-              Math.max(250, Math.round(retryAfter * 1000) || 1000),
-            );
-            const delayMs = res.ok
-              ? 0
-              : baseMs + Math.round(Math.random() * baseMs);
-            setTimeout(() => {
-              if (
-                run !== generation || !img.isConnected || !dialog.open ||
-                activeChat !== chat || activeAlbum?.albumId !== albumId
-              ) return;
-              attachAlbumThumbError(
-                img,
-                tile,
-                photo,
-                chat,
-                albumId,
-                thumbUrl,
-                retriesLeft - 1,
-              );
-              img.removeAttribute("src");
-              img.src = thumbUrl;
-            }, delayMs);
-            return;
-          }
-        } catch {
-          /* fall through to re-fetch cache path */
-        }
+      if (!isAlive()) return;
+      const outcome = await probeImageRetry(thumbUrl, {
+        maxRetries,
+        signal: gridRetryAbort.signal,
+        isAlive,
+      });
+      if (outcome === "aborted" || !isAlive()) return;
+      if (outcome === "ready") {
+        img.addEventListener(
+          "error",
+          () => {
+            if (isAlive()) tile.classList.add("failed");
+          },
+          { once: true },
+        );
+        img.removeAttribute("src");
+        img.src = thumbUrl;
+        return;
       }
       photo.localPath = "";
       if (albumId) photoPaths.delete(cacheKey(chat, albumId, photo.oid));
@@ -344,6 +337,7 @@ export function createAlbumsView(ctx) {
 
   async function loadAlbumsList(chat, refresh = false, cursor = null) {
     const run = ++generation;
+    resetGridRetries();
     clearAlbumGridQueue();
     tileObserver?.disconnect();
     activeChat = chat;
@@ -394,6 +388,7 @@ export function createAlbumsView(ctx) {
     const run = ++generation;
     activeChat = chat;
     if (!append) {
+      resetGridRetries();
       clearAlbumGridQueue();
       tileObserver?.disconnect();
       activeAlbum = { albumId, title: title || albumId };
@@ -441,6 +436,7 @@ export function createAlbumsView(ctx) {
     const photo = photos[index];
     const albumId = activeAlbum?.albumId;
     if (!photo || !albumId) return;
+    resetDetailRetries();
     const run = ++generation;
     activePhotoIndex = index;
     showMode("detail");
@@ -479,21 +475,37 @@ export function createAlbumsView(ctx) {
         video.src = fileUrl(path);
         photoStageEl.append(video);
       } else {
+        const chat = activeChat;
+        const detailUrl = fileUrl(path);
         const img = el("img", "album-detail-image");
         img.alt = "";
         img.loading = "lazy";
         img.decoding = "async";
-        img.addEventListener("error", () => {
+        const isAlive = () =>
+          run === generation && mode === "detail" && dialog.open &&
+          activePhotoIndex === index && activeChat === chat &&
+          activeAlbum?.albumId === albumId;
+        const failDetail = () => {
           photo.localPath = "";
-          photoPaths.delete(cacheKey(activeChat, albumId, photo.oid));
-          if (
-            run === generation && mode === "detail" && dialog.open &&
-            activePhotoIndex === index
-          ) {
-            setStatus(t("mediaFailed"));
+          photoPaths.delete(cacheKey(chat, albumId, photo.oid));
+          if (isAlive()) setStatus(t("mediaFailed"));
+        };
+        img.addEventListener("error", async () => {
+          if (!isAlive()) return;
+          const outcome = await probeImageRetry(detailUrl, {
+            signal: detailRetryAbort.signal,
+            isAlive,
+          });
+          if (outcome === "aborted" || !isAlive()) return;
+          if (outcome === "ready") {
+            img.addEventListener("error", failDetail, { once: true });
+            img.removeAttribute("src");
+            img.src = detailUrl;
+            return;
           }
+          failDetail();
         }, { once: true });
-        img.src = fileUrl(path);
+        img.src = detailUrl;
         photoStageEl.append(img);
       }
       const ext = photo.isVideo ? "mp4" : "jpg";
@@ -523,6 +535,8 @@ export function createAlbumsView(ctx) {
   function closeAlbums() {
     if (!dialog.open) return;
     generation++;
+    resetGridRetries();
+    resetDetailRetries();
     clearAlbumGridQueue();
     tileObserver?.disconnect();
     stopMediaIn(photoStageEl);
@@ -536,6 +550,7 @@ export function createAlbumsView(ctx) {
     if (activeChat) loadAlbumsList(activeChat, false);
   });
   photoBackBtn.addEventListener("click", () => {
+    resetDetailRetries();
     stopMediaIn(photoStageEl);
     photoStageEl.replaceChildren();
     showMode("photos");
