@@ -444,7 +444,7 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
             Confirm::DeleteChat { name, .. } => (
                 format!(" 刪除「{}」的本機紀錄 ", fit(name, 24)),
                 vec![
-                    "只刪掉這台電腦上這個聊天室的歷史、草稿與快取的檔案，並從清單拿掉。".into(),
+                    "只刪掉這台電腦上這個聊天室的歷史、草稿、快取的檔案與相簿，並從清單拿掉；釘選、靜音、隱藏與分類也會一起清掉。".into(),
                     "這不是退出或刪除 LINE 上的聊天室：訊息都還在，對方不會收到任何通知。".into(),
                     "之後有新訊息時，它會再出現在清單上。".into(),
                 ],
@@ -471,7 +471,7 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
         let area = centered(f.area(), w, lines.len() as u16 + 2);
         f.render_widget(Clear, area);
         let block = pane(Line::from(Span::styled(title, bold.fg(app.theme.warning))), true, accent)
-            .title_bottom(Line::from(" y 確定   其他鍵取消 ").right_aligned());
+            .title_bottom(Line::from(" Enter 確定   其他鍵取消 ").right_aligned());
         f.render_widget(Paragraph::new(lines).block(block), area);
     }
 
@@ -521,9 +521,9 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
                 ("Ctrl-S", "搜尋訊息內容（daemon 存著的純文字訊息）"),
                 ("r", "重整清單"),
                 ("Ctrl-R", "手動同步：daemon 重抓聊天室清單、重建推送連線（任何時候）"),
-                ("Ctrl-D", "刪除畫面上那個聊天室在這台電腦的紀錄（不影響 LINE，要按 y 確認）"),
+                ("Ctrl-D", "刪除畫面上那個聊天室在這台電腦的紀錄（不影響 LINE，要按 Enter 確認；輸入框有字時是刪游標後一個字）"),
                 ("Ctrl-O", "畫面上那個聊天室的相簿（Enter 開相簿、看圖）"),
-                ("L", "登出 LINE（要按 y 確認，之後回到登入畫面）"),
+                ("L", "登出 LINE（要按 Enter 確認，之後回到登入畫面）"),
                 ("c", "幫選中的聊天室選分類（聊天室裡用 Ctrl-T）"),
                 ("n", "打開下一個有未讀的聊天室（任何時候都可以按 Ctrl-N）"),
                 ("空白鍵", "收合／展開游標所在的分區"),
@@ -545,7 +545,7 @@ pub(super) fn draw_overlays(f: &mut Frame, app: &mut App) {
                 ("  R", "回覆：輸入框上面出現引言，Enter 送出"),
                 ("  r", "表情回應（1–6 選，0 取消回應）"),
                 ("  d", "收回自己的訊息（按兩次）"),
-                ("  x", "只從這台電腦刪除（不是收回，LINE 上還在；要按 y 確認）"),
+                ("  x", "只從這台電腦刪除（不是收回，LINE 上還在；要按 Enter 確認）"),
                 ("  Enter", "開附件或連結（標 ↗ 的）；回覆的訊息跳到被回覆的那則"),
                 ("@", "群組裡打 @ 挑人提及"),
             ]),

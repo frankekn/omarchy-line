@@ -43,6 +43,12 @@ fn handle_sticker_key(app: &mut App, key: KeyEvent) -> bool {
     true
 }
 
+/// 確認框（本機刪除、登出）只認沒按 Ctrl／Alt 的 Enter，其他鍵一律取消。
+/// 不用字母：Ctrl-D 之後接著打的字（例如 yes 的 y）不能變成確認。
+fn confirms(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Enter && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
 /// 相簿（Ctrl-O）開著時，按鍵全部歸它。
 fn handle_albums_key(app: &mut App, key: KeyEvent) -> bool {
     if app.albums.is_none() {
@@ -158,10 +164,9 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         }
         return ControlFlow::Continue(());
     }
-    // 確認框（本機刪除、登出）：只有 y 是確定，其他鍵一律取消。
+    // 確認框（本機刪除、登出）：只有 Enter 是確定，其他鍵一律取消（見 confirms）。
     if let Some(c) = app.confirm.take() {
-        // Ctrl-Y（換主題）也是 Char('y')：只認沒按 Ctrl／Alt 的。
-        if matches!(key.code, KeyCode::Char('y' | 'Y')) && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        if confirms(&key) {
             app.run_confirm(c);
         } else {
             app.status = "已取消".into();
@@ -395,7 +400,12 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         return ControlFlow::Continue(());
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
-        app.ask_delete_chat();
+        // 輸入框有字：照 readline 刪游標後一個字，不開確認框。
+        if app.peeking().is_none() && !app.input.is_empty() {
+            edit(&mut app.input, &mut app.caret, Edit::Delete);
+        } else {
+            app.ask_delete_chat();
+        }
         return ControlFlow::Continue(());
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
@@ -584,4 +594,30 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         _ => {}
     }
     ControlFlow::Continue(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+
+    #[test]
+    fn only_plain_enter_confirms() {
+        assert!(confirms(&key(KeyCode::Enter, KeyModifiers::NONE)));
+        // 打字流裡的字、Ctrl-Y（換主題）、帶 Ctrl／Alt 的 Enter、Esc：全部是取消。
+        for (code, mods) in [
+            (KeyCode::Char('y'), KeyModifiers::NONE),
+            (KeyCode::Char('Y'), KeyModifiers::SHIFT),
+            (KeyCode::Char('y'), KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::ALT),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+        ] {
+            assert!(!confirms(&key(code, mods)), "{code:?} {mods:?}");
+        }
+    }
 }

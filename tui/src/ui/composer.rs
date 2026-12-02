@@ -96,7 +96,7 @@ pub(super) fn draw_status_bar(
 ) {
     // 左：模式標籤＋目前聊天室＋按鍵提示（或狀態訊息）。右：跟 daemon 的連線。
     let (mode, hints) = if app.confirm.is_some() {
-        ("確認", keys(&[("y", "確定"), ("其他鍵", "取消")]))
+        ("確認", keys(&[("Enter", "確定"), ("其他鍵", "取消")]))
     } else if let Some(a) = &app.albums {
         if a.open.is_some() {
             ("相簿", keys(&[("↑↓", "選擇"), ("Enter", "看圖"), ("o", "外部程式開"), ("r", "重新整理"), ("Esc", "回相簿清單")]))

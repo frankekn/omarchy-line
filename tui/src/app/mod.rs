@@ -11,7 +11,7 @@ pub(crate) use composer::{complete_path, human_size, system_open};
 pub(crate) use updates::{retry_read, selection_after_edit};
 
 use crate::model::Chat;
-use crate::{client, load_state, App, Confirm, HideAnchor, ListRow, Update, SYNCED};
+use crate::{client, load_state, App, Confirm, HideAnchor, ListRow, Update};
 use serde_json::Value;
 use std::thread;
 
@@ -262,6 +262,8 @@ impl App {
                     self.preview = None;
                 }
                 self.reload_open();
+                // 這一次重讀回來時不要把「已同步 …」擦掉（只放過這一次）。
+                self.sync_reload = self.open.is_some().then_some(self.pages.last);
             }
             // daemon 的錯誤已經寫成「同步失敗：…」；連不上 daemon 之類的才補上開頭。
             Err(e) if e.starts_with("同步失敗") => self.status = e,
@@ -322,7 +324,8 @@ impl App {
         }
     }
 
-    /// 登出成功：手上的聊天室、訊息、草稿都是上一個帳號的，全部丟掉。主迴圈看到 needs_login 就切去登入畫面。
+    /// 確定登出了（state.json 的 signed_out）：手上的聊天室、訊息、草稿都是上一個帳號的，全部丟掉。
+    /// needs_login 由 State 決定，主迴圈看到就切去登入畫面。
     pub(super) fn reset_after_logout(&mut self) {
         self.leave_chat();
         self.drafts.clear();
@@ -338,7 +341,6 @@ impl App {
         // 下一次登入（可能是別的帳號）的第一份 state.json 一定要收，不能被這個帳號的 chatsRevision 擋掉。
         self.chats_rev = None;
         self.me.clear();
-        self.needs_login = true;
         self.status = "已登出".into();
     }
 }
@@ -348,7 +350,7 @@ pub(super) fn sync_summary(v: &Value) -> String {
     let at = v.get("at").and_then(Value::as_i64).unwrap_or_else(crate::now_ms);
     let chats = v.get("chats").and_then(Value::as_i64).unwrap_or(0);
     let down = v.get("link").and_then(Value::as_str) == Some("down");
-    format!("{SYNCED} {}，{chats} 個聊天室{}", crate::model::clock(at), if down { "（推送連線重新連線中）" } else { "" })
+    format!("已同步 {}，{chats} 個聊天室{}", crate::model::clock(at), if down { "（推送連線重新連線中）" } else { "" })
 }
 
 /// 在 App 上實作的隱藏/取消隱藏（需要同時讀取 `neighbor_in_list` 與 `HideAnchor`）。
@@ -530,7 +532,6 @@ mod tests {
         let at = 1_735_000_000_000;
         let ok = sync_summary(&serde_json::json!({ "chats": 12, "link": "up", "at": at }));
         assert_eq!(ok, format!("已同步 {}，12 個聊天室", model::clock(at)));
-        assert!(ok.starts_with(crate::SYNCED)); // Messages 回來時靠這個開頭留著這句
         let down = sync_summary(&serde_json::json!({ "chats": 0, "link": "down", "at": at }));
         assert!(down.ends_with("（推送連線重新連線中）"), "{down}");
     }
@@ -555,6 +556,146 @@ mod tests {
         assert!(!wants_next_page(2, 3, false, false)); // 沒有下一頁
         assert!(!wants_next_page(2, 3, true, true)); // 已經在要了
         assert!(wants_next_page(0, 0, true, false)); // 這一頁是空的但還有下一頁：往下就去要
+    }
+
+    /// 測試用的 App（App::new 只讀主題、收合狀態、最近貼圖這幾個檔，不連 daemon）。
+    /// 收端留著回傳，背景執行緒送回來的 Update 才不會因為沒人收而出錯。
+    fn test_app() -> (App, std::sync::mpsc::Receiver<Update>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (media_tx, _) = std::sync::mpsc::channel();
+        let app = App::new("uOLD".into(), true, ratatui_image::picker::Picker::halfblocks(), tx, media_tx);
+        (app, rx)
+    }
+
+    fn snap(revision: i64, me: Option<&str>, signed_out: bool) -> crate::StateSnap {
+        crate::StateSnap {
+            boot: "b1".into(),
+            revision,
+            me: me.map(String::from),
+            chats: model::parse_chats(&serde_json::json!([{ "mid": "cA", "name": "A" }])),
+            categories: vec![],
+            restricted: None,
+            signed_out,
+        }
+    }
+
+    #[test]
+    fn signed_out_needs_a_settled_teardown() {
+        let s = |v: Value| crate::signed_out(&serde_json::json!({ "login": v }));
+        assert!(s(serde_json::json!({ "status": "idle", "attempt": "logout", "settled": true })));
+        assert!(s(serde_json::json!({ "status": "error", "reason": "token_expired", "settled": true })));
+        // daemon 重啟中、網路暫時失敗、還在登入：都不是登出，草稿與未確認的送出要留著。
+        assert!(!s(serde_json::json!({ "status": "starting", "attempt": "resume" })));
+        assert!(!s(serde_json::json!({ "status": "error", "reason": "network", "settled": true })));
+        assert!(!s(serde_json::json!({ "status": "ok" })));
+        // 舊的 daemon 沒有 settled：只認 idle 與 token_expired。
+        assert!(s(serde_json::json!({ "status": "idle" })));
+        assert!(!s(serde_json::json!({ "status": "error", "reason": "network" })));
+    }
+
+    #[test]
+    fn logout_cleanup_runs_on_state_not_on_the_reply() {
+        let (mut app, _rx) = test_app();
+        app.open = Some("cA".into());
+        app.drafts.insert("cB".into(), "打到一半".into());
+        app.unconfirmed.insert("rid-1".into());
+        app.members.insert("cA".into(), vec![("u1".into(), "小安".into())]);
+
+        // daemon 重啟中（還沒登入，但不是登出）：切去登入畫面，東西都留著。
+        app.apply(Update::State(snap(1, None, false)));
+        assert!(app.needs_login);
+        assert_eq!(app.me, "uOLD");
+        assert!(app.drafts.contains_key("cB") && app.unconfirmed.contains("rid-1"));
+
+        // 確定登出（自己按的、網頁或面板按的都一樣）：上一個帳號的東西全部丟掉。
+        app.apply(Update::State(snap(2, None, true)));
+        assert!(app.needs_login);
+        assert!(app.me.is_empty() && app.open.is_none());
+        assert!(app.drafts.is_empty() && app.unconfirmed.is_empty() && app.members.is_empty());
+
+        // 重新登入之後，登出的回覆才被處理（登入畫面期間不收 Update）：不能把新的登入清掉。
+        app.me = "uNEW".into();
+        app.needs_login = false;
+        app.drafts.insert("cA".into(), "新的草稿".into());
+        app.apply(Update::LoggedOut(Ok(())));
+        assert_eq!(app.me, "uNEW");
+        assert!(!app.needs_login && app.drafts.contains_key("cA"));
+        // 同一份登出的 state.json 晚到也只清一次：me 已經清過、又設回來之前不會再跑。
+        app.me.clear();
+        app.drafts.insert("cA".into(), "還在".into());
+        app.apply(Update::State(snap(3, None, true)));
+        assert!(app.drafts.contains_key("cA"));
+    }
+
+    fn albums_with(want: u64) -> crate::Albums {
+        crate::Albums {
+            chat: "cA".into(),
+            name: "A".into(),
+            list: vec![],
+            more: None,
+            pick: 0,
+            open: None,
+            loading: true,
+            error: None,
+            want,
+        }
+    }
+
+    #[test]
+    fn late_album_replies_are_dropped() {
+        let (mut app, _rx) = test_app();
+        let album = |id: &str| model::Album { id: id.into(), title: id.into(), count: 1, time: 1 };
+        app.albums = Some(albums_with(2));
+        // 舊的請求（例如重新整理之前送的）晚到：丟掉，還在等新的。
+        app.on_album_list(1, false, Ok((vec![album("old")], None)));
+        let a = app.albums.as_ref().unwrap();
+        assert!(a.list.is_empty() && a.loading);
+        app.on_album_list(2, false, Ok((vec![album("101")], None)));
+        let a = app.albums.as_ref().unwrap();
+        assert_eq!(a.list, [album("101")]);
+        assert!(!a.loading);
+
+        // 開了一本、照片還在路上就返回：那個回覆對不上了，相簿清單不受影響。
+        let a = app.albums.as_mut().unwrap();
+        a.open = Some(crate::AlbumView { id: "101".into(), title: "101".into(), photos: vec![], more: None, pick: 0 });
+        a.want = 3;
+        a.loading = true;
+        app.album_back();
+        let a = app.albums.as_ref().unwrap();
+        assert!(a.open.is_none() && !a.loading && a.want == 0);
+        let photo = model::AlbumPhoto { oid: "o1".into(), sid: "a".into(), video: false, shot_time: 0, owner: String::new(), local_path: None };
+        app.on_album_photos(3, false, Ok((vec![photo.clone()], None)));
+        app.on_album_list(3, false, Ok((vec![], None)));
+        assert_eq!(app.albums.as_ref().unwrap().list, [album("101")]);
+
+        // 照片清單開著時，比它舊的照片回覆一樣丟掉。
+        let a = app.albums.as_mut().unwrap();
+        a.open = Some(crate::AlbumView { id: "101".into(), title: "101".into(), photos: vec![], more: None, pick: 0 });
+        a.want = 5;
+        app.on_album_photos(4, false, Ok((vec![photo.clone()], None)));
+        assert!(app.albums.as_ref().unwrap().open.as_ref().unwrap().photos.is_empty());
+        app.on_album_photos(5, false, Ok((vec![photo], None)));
+        assert_eq!(app.albums.as_ref().unwrap().open.as_ref().unwrap().photos.len(), 1);
+        // Esc 兩次：先回相簿清單，再關掉。
+        app.album_back();
+        app.album_back();
+        assert!(app.albums.is_none());
+    }
+
+    #[test]
+    fn synced_status_survives_only_its_own_reload() {
+        let (mut app, _rx) = test_app();
+        app.open = Some("cA".into());
+        let first = app.pages.reload();
+        app.status = "已同步 12:00，3 個聊天室".into();
+        app.sync_reload = Some(first);
+        app.apply(Update::Messages("cA".into(), first, vec![], None));
+        assert_eq!(app.status, "已同步 12:00，3 個聊天室");
+        assert_eq!(app.sync_reload, None);
+        // 之後推送觸發的重讀照常清掉狀態列。
+        let next = app.pages.reload();
+        app.apply(Update::Messages("cA".into(), next, vec![], None));
+        assert!(app.status.is_empty());
     }
 
     #[test]
