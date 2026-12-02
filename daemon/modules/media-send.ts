@@ -186,15 +186,15 @@ async function readAndUpload(
     );
     throw error;
   }
-  // The plain OBS path answers with an object id, not proof of the message
-  // id, so that send stays claimable by its echo instead.
+  // The plain OBS path answers with an object id, not the message id, so
+  // that send is bound by its echo instead.
   sentRequests.settle(
     ticket,
     !result.sent
       ? { notSent: true }
       : result.messageId
       ? { messageId: result.messageId }
-      : { error: null },
+      : { sentWithoutId: true },
   );
   if (!result.sent) return { ok: false, error: "尚未登入" };
   // Once sent, a thumbnail failure or logout cannot invite a duplicate retry.

@@ -54,13 +54,20 @@ export interface PushedOwnMessage extends SentContent {
 
 /**
  * How a send ended, as far as the daemon can tell: LINE named the message,
- * the daemon knows nothing went out, or the call failed or returned without
- * an id (then `error` decides: LINE's own refusal means nothing was stored).
+ * the daemon knows nothing went out, LINE accepted it without naming the
+ * message (a plain media upload answers with an object id only), or the call
+ * failed (then `error` decides: LINE's own refusal means nothing was stored).
  */
 export type SendOutcome =
-  | { messageId: string; notSent?: undefined }
-  | { messageId?: undefined; notSent: true }
-  | { messageId?: undefined; notSent?: undefined; error: unknown };
+  | { messageId: string; notSent?: undefined; sentWithoutId?: undefined }
+  | { messageId?: undefined; notSent: true; sentWithoutId?: undefined }
+  | { messageId?: undefined; notSent?: undefined; sentWithoutId: true }
+  | {
+    messageId?: undefined;
+    notSent?: undefined;
+    sentWithoutId?: undefined;
+    error: unknown;
+  };
 
 interface Flight {
   readonly requestId: string;
@@ -68,6 +75,8 @@ interface Flight {
   readonly content: SentContent;
   readonly startedAt: number;
   settledAt?: number;
+  /** LINE accepted the send, so its echo is on the way. */
+  delivered?: boolean;
   /** Set once a message id is known for this request. */
   bound: boolean;
   /** The pushed message a content match bound before the send settled. */
@@ -251,6 +260,7 @@ export function createSentRequests(
         unclaim(flight);
       } else if (!flight.bound) {
         flight.settledAt = now();
+        flight.delivered = outcome.sentWithoutId === true;
       }
       expire();
     },
@@ -265,14 +275,14 @@ export function createSentRequests(
         sameContent(f.content, message)
       );
       if (!candidates.length) return undefined;
-      // A send still in flight before one that already failed: a retry of
-      // the same text must not have its echo spent on the failed attempt,
-      // which would show a send that never left as delivered.
-      candidates.sort((a, b) =>
-        (a.settledAt === undefined ? 0 : 1) -
-          (b.settledAt === undefined ? 0 : 1) ||
-        a.startedAt - b.startedAt
-      );
+      // A send LINE already accepted comes first: its echo is the one due,
+      // and a second upload still running must not take it. A send still in
+      // flight comes before one that failed: a retry of the same text must
+      // not have its echo spent on the failed attempt, which would show a
+      // send that never left as delivered.
+      const rank = (f: Flight) =>
+        f.delivered ? 0 : f.settledAt === undefined ? 1 : 2;
+      candidates.sort((a, b) => rank(a) - rank(b) || a.startedAt - b.startedAt);
       const flight = candidates[0];
       flight.bound = true;
       flight.claimedId = message.id;
@@ -292,7 +302,9 @@ export function createSentRequests(
       const id = messageIdOf(result);
       store.settle(
         ticket,
-        typeof id === "string" && id ? { messageId: id } : { error: null },
+        typeof id === "string" && id
+          ? { messageId: id }
+          : { sentWithoutId: true },
       );
       return result;
     },

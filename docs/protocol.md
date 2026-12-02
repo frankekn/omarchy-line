@@ -512,18 +512,23 @@ history or message events for that message return the token under the same
 name, also after a daemon restart. When the socket drops after LINE accepted
 the message, a matching value confirms the outcome.
 
-The binding comes from the message id that LINE returns for the send. When
-the message's own push arrives before that reply, or the reply never
-arrives, the daemon binds the first own message in the same chat with the
-same content (text, sticker id, or media type) while the send is in flight,
-or up to 2 minutes after it failed without an answer from LINE. A send that
-LINE refused is never matched. If the reply then names a different message,
-the reply wins and the token moves to that message. Content matching only
-considers sends from this daemon; the client never guesses by text or time.
-Messages stored before this change can still carry the token in their
-metadata (`ENIL_REQUEST_ID`), and the daemon still reads it there. The field
-is absent if the client omitted it, or if the daemon restarted while the
-send was in flight and the reply never arrived.
+The binding comes from the message id that LINE returns for the send. A
+plain (not end-to-end encrypted) media upload gets no message id back, and
+the message's own push can arrive before the reply or the reply can be lost.
+In those cases the daemon binds the first own message pushed to the same
+chat with the same content (text, sticker id, or media type) while the send
+is in flight, or up to 2 minutes after LINE accepted it without an id or it
+failed without an answer from LINE. A send LINE accepted is matched first,
+then one in flight, then one that failed, oldest first in each group. A send
+that LINE refused is never matched. If the reply then names a different
+message, the reply wins: later history returns the token on that message,
+but an event already sent is not corrected. Content matching only considers
+sends from this daemon; the client never guesses by text or time. Messages
+stored before this change can still carry the token in their metadata
+(`ENIL_REQUEST_ID`), and the daemon still reads it there. The field is absent
+if the client omitted it, if the daemon restarted while the send was in
+flight and the reply never arrived, or if no matching push arrived within
+those 2 minutes for a send without a message id.
 
 ## Drafts and unconfirmed sends
 

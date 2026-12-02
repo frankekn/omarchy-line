@@ -300,3 +300,26 @@ Deno.test("only opaque tokens are tracked, never pasted text", async () => {
     await t.cleanup();
   }
 });
+
+Deno.test("two plain uploads keep their own echoes when the first finishes before the second", async () => {
+  const t = await setup();
+  const image = { contentType: "IMAGE" };
+  try {
+    const first = t.store.begin(CHAT, "req-1", image);
+    t.advance(10);
+    const second = t.store.begin(CHAT, "req-2", image);
+    // LINE took the first upload but named no message; the second still runs.
+    t.store.settle(first, { sentWithoutId: true });
+    assertEquals(
+      t.store.claim(CHAT, { id: "9001", time: t.at(), ...image }),
+      "req-1",
+    );
+    t.store.settle(second, { sentWithoutId: true });
+    assertEquals(
+      t.store.claim(CHAT, { id: "9002", time: t.at(), ...image }),
+      "req-2",
+    );
+  } finally {
+    await t.cleanup();
+  }
+});
