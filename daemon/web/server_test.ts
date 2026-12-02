@@ -4877,7 +4877,9 @@ Deno.test("/api/file and /api/open support single-byte HTTP Range requests", asy
     assertEquals(invalid.headers.get("content-range"), "bytes */16");
     await invalid.body?.cancel();
 
-    for (const badRange of ["bytes=abc", "bytes=5-2", "bytes=99-10"]) {
+    for (
+      const badRange of ["bytes=abc", "bytes=abc-", "bytes=5-2", "bytes=99-10"]
+    ) {
       const malformed = await web.handle(
         get(`/api/file?path=${encodeURIComponent(mediaPath)}`, {
           headers: { cookie, range: badRange },
@@ -4886,6 +4888,25 @@ Deno.test("/api/file and /api/open support single-byte HTTP Range requests", asy
       assertEquals(malformed.status, 200);
       assertEquals(new Uint8Array(await malformed.arrayBuffer()), mediaBytes);
     }
+
+    const emptyPath = `${stateDir}/media/empty.bin`;
+    await Deno.writeFile(emptyPath, new Uint8Array(0));
+    const emptyMalformed = await web.handle(
+      get(`/api/file?path=${encodeURIComponent(emptyPath)}`, {
+        headers: { cookie, range: "bytes=5-2" },
+      }),
+    );
+    assertEquals(emptyMalformed.status, 200);
+    assertEquals((await emptyMalformed.arrayBuffer()).byteLength, 0);
+
+    const emptyUnsat = await web.handle(
+      get(`/api/file?path=${encodeURIComponent(emptyPath)}`, {
+        headers: { cookie, range: "bytes=0-0" },
+      }),
+    );
+    assertEquals(emptyUnsat.status, 416);
+    assertEquals(emptyUnsat.headers.get("content-range"), "bytes */0");
+    await emptyUnsat.body?.cancel();
   } finally {
     web.close();
     await Deno.remove(stateDir, { recursive: true });

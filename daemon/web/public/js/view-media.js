@@ -710,15 +710,18 @@ export function createMediaView(ctx) {
       let retryDelayMs = -1;
       let statusCode = 0;
       try {
-        const res = await fetch(url, { cache: "no-store" });
+        const res = await fetch(url, { cache: "reload" });
         statusCode = res.status;
         const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
         await res.body?.cancel?.();
         if ((res.status === 503 || res.ok) && retriesLeft > 0) {
-          retryDelayMs = res.ok ? 0 : Math.min(
+          const baseMs = Math.min(
             3000,
             Math.max(250, Math.round(retryAfter * 1000) || 1000),
           );
+          retryDelayMs = res.ok
+            ? 0
+            : baseMs + Math.round(Math.random() * baseMs);
         }
       } catch {
         return;

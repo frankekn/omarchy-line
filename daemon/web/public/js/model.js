@@ -1,7 +1,4 @@
-export function isRestricted(modelOrState) {
-  const state = modelOrState && "state" in modelOrState
-    ? modelOrState.state
-    : modelOrState;
+export function isRestricted(state) {
   return state?.link?.reason === "restricted";
 }
 

@@ -173,14 +173,17 @@ export function createAlbumsView(ctx) {
       ) return;
       if (retriesLeft > 0) {
         try {
-          const res = await fetch(thumbUrl, { cache: "no-store" });
+          const res = await fetch(thumbUrl, { cache: "reload" });
           const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
           await res.body?.cancel?.();
           if (res.status === 503 || res.ok) {
-            const delayMs = res.ok ? 0 : Math.min(
+            const baseMs = Math.min(
               3000,
               Math.max(250, Math.round(retryAfter * 1000) || 1000),
             );
+            const delayMs = res.ok
+              ? 0
+              : baseMs + Math.round(Math.random() * baseMs);
             setTimeout(() => {
               if (
                 run !== generation || !img.isConnected || !dialog.open ||

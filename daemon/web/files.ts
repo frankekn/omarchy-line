@@ -136,10 +136,10 @@ function parseSingleRange(
   if (!match) return null;
   const [, startRaw, endRaw] = match;
   if (!startRaw && !endRaw) return null;
-  if (size <= 0) return "invalid";
   if (!startRaw) {
     const suffix = Number(endRaw);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
+    if (!Number.isSafeInteger(suffix)) return null;
+    if (suffix <= 0 || size <= 0) return "invalid";
     return { start: Math.max(0, size - suffix), end: size - 1 };
   }
   const start = Number(startRaw);
@@ -147,10 +147,10 @@ function parseSingleRange(
   if (endRaw) {
     const end = Number(endRaw);
     if (!Number.isSafeInteger(end) || end < start) return null;
-    if (start >= size) return "invalid";
+    if (size <= 0 || start >= size) return "invalid";
     return { start, end: Math.min(end, size - 1) };
   }
-  if (start >= size) return "invalid";
+  if (size <= 0 || start >= size) return "invalid";
   return { start, end: size - 1 };
 }
 

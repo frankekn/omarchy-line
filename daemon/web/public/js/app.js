@@ -128,7 +128,7 @@ provide(
       ctx.refreshDaemonDrafts?.();
       if (
         model.active && !model.hydrated &&
-        !isRestricted(model)
+        !isRestricted(model.state)
       ) {
         ctx.loadHistory(model.active, ctx.isViewingChat(), true);
       }

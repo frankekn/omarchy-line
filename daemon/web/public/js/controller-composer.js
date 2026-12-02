@@ -48,7 +48,7 @@ export function createComposerController(ctx) {
       }).catch(() => {
         if (syncAttempts.get(chat) === attemptId) {
           pendingSigs.delete(chat);
-          if (model.account === account) {
+          if (model.account === account && pendingSync.get(key)?.sig === sig) {
             pendingSync.set(key, { account, chat, text, replyTo, sig });
           }
         }
@@ -60,7 +60,6 @@ export function createComposerController(ctx) {
         replyTo,
         sig,
         inFlight: true,
-        allowLiveSet: true,
         promise: clearPromise,
       });
       return;
@@ -185,7 +184,6 @@ export function createComposerController(ctx) {
           replyTo: entry.replyTo,
           sig: entry.sig,
           inFlight: true,
-          allowLiveSet: true,
           promise: clearPromise,
         });
         jobs.push(clearPromise);
@@ -510,7 +508,7 @@ export function createComposerController(ctx) {
     const pending = pendingSync.get(`${model.account}\0${draft.chat}`);
     if (
       pending &&
-      (!live || pending.text || pending.replyTo || !pending.allowLiveSet)
+      (!live || pending.text || pending.replyTo || !pending.inFlight)
     ) {
       return;
     }
