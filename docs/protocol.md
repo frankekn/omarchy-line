@@ -502,12 +502,33 @@ remaining clients, queued work is cancelled; active work retains its slot until
 it settles. Logout and account restrictions still stop further LINE requests.
 
 The five send commands take an optional non-empty `requestId` string. The
-daemon puts it into the LINE message's `contentMetadata`. If LINE preserves
-it, later history or message events return it under the same name. The panel
-and web page create one per send. When the socket drops after LINE accepted
-the message, a matching value precisely confirms the outcome, with no
-guessing by identical text or time. The field can be absent if the client
-omitted it or LINE did not preserve it.
+panel and web page create one per send. Use a new value for every send: an
+opaque id of up to 128 printable ASCII characters without spaces, such as a
+UUID. The daemon sends any other value's message normally but does not
+return the value. The token stays on this machine: the daemon does not put
+it in the LINE message. It records which LINE message
+answers the send in `$XDG_STATE_HOME/enil/sent-requests.json`, and later
+history or message events for that message return the token under the same
+name, also after a daemon restart. When the socket drops after LINE accepted
+the message, a matching value confirms the outcome.
+
+The binding comes from the message id that LINE returns for the send. A
+plain (not end-to-end encrypted) media upload gets no message id back, and
+the message's own push can arrive before the reply or the reply can be lost.
+In those cases the daemon binds the first own message pushed to the same
+chat with the same content (text, sticker id, or media type) while the send
+is in flight, or up to 2 minutes after LINE accepted it without an id or it
+failed without an answer from LINE. A send LINE accepted is matched first,
+then one in flight, then one that failed, oldest first in each group. A send
+that LINE refused is never matched. If the reply then names a different
+message, the reply wins: later history returns the token on that message,
+but an event already sent is not corrected. Content matching only considers
+sends from this daemon; the client never guesses by text or time. Messages
+stored before this change can still carry the token in their metadata
+(`ENIL_REQUEST_ID`), and the daemon still reads it there. The field is absent
+if the client omitted it, if the daemon restarted while the send was in
+flight and the reply never arrived, or if no matching push arrived within
+those 2 minutes for a send without a message id.
 
 ## Drafts and unconfirmed sends
 
@@ -752,7 +773,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `reactions` | object[] | the message has reactions; `[{ type, count, mine }]` in LINE's enum order |
 | `readBy` | object | **own messages only**; `{ count, all }` |
 | `fromAvatar` | string | the sender has an avatar already cached; local file path |
-| `requestId` | string | the send carried a non-empty `requestId` and LINE kept the metadata |
+| `requestId` | string | the message answers a send from this daemon that carried a non-empty `requestId` (see the send contract above) |
 
 `replyTo`'s `fromName`/`text` is **best effort**: LINE doesn't send the quoted
 message along, and fetching per message means a round trip per bubble, so the

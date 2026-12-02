@@ -32,6 +32,7 @@ export interface DaemonPaths {
   STORAGE_PATH: string;
   INDEX_PATH: string;
   DELETES_PATH: string;
+  SENT_REQUESTS_PATH: string;
   MESSAGES_DIR: string;
   HIDDEN_PATH: string;
   PINNED_PATH: string;
@@ -217,6 +218,7 @@ export function resolveStatePaths(env: EnvReader = Deno.env): DaemonPaths {
     STORAGE_PATH: `${stateDir}/storage.json`,
     INDEX_PATH: `${stateDir}/index.db`,
     DELETES_PATH: `${stateDir}/deleted.json`,
+    SENT_REQUESTS_PATH: `${stateDir}/sent-requests.json`,
     MESSAGES_DIR: `${stateDir}/messages`,
     HIDDEN_PATH: `${stateDir}/hidden.json`,
     PINNED_PATH: `${stateDir}/pinned.json`,

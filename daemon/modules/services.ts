@@ -13,6 +13,7 @@ import { createLocalDeletes } from "./deletes.ts";
 import { createDraftStore } from "./drafts.ts";
 import { createEventLog } from "./eventlog.ts";
 import { createMessageIndex } from "./index.ts";
+import { createSentRequests } from "./sentrequests.ts";
 import { createMessageStore } from "./store.ts";
 import { errorLine } from "./text.ts";
 
@@ -39,6 +40,7 @@ export function createDaemonServices(paths: DaemonPaths) {
       ),
   });
   const draftStore = createDraftStore(paths.DRAFTS_PATH);
+  const sentRequests = createSentRequests(paths.SENT_REQUESTS_PATH);
 
   return {
     eventLog,
@@ -51,6 +53,7 @@ export function createDaemonServices(paths: DaemonPaths) {
     localDeletes,
     messageStore,
     draftStore,
+    sentRequests,
     close(): void {
       eventLog.close();
       messageIndex.close();

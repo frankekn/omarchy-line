@@ -1,5 +1,6 @@
 import { assertEquals } from "@std/assert";
 import type { Client } from "@evex/linejs";
+import { sendArgs } from "./media-rules.ts";
 import {
   handlePreLoginClipboardCommand,
   handleSendCommand,
@@ -31,6 +32,7 @@ function fakeDeps(
     buildMentionMeta: () => undefined,
     sendArgs: (to, text) =>
       ({ to, text }) as unknown as ReturnType<SendCommandDeps["sendArgs"]>,
+    sentRequests: { track: (_chat, _requestId, _content, send) => send() },
     localDeletes: { reviveChat: () => false, save: () => Promise.resolve() },
     refreshChat: () => {},
     stickerPackages: () => Promise.resolve([]),
@@ -136,4 +138,41 @@ Deno.test("send handler validates reply target, react type, unsend owner, and me
     ),
     { ok: false, error: "只能收回自己傳的訊息" },
   );
+});
+
+Deno.test("a send keeps its request token off the wire and binds LINE's message id", async () => {
+  const wire: unknown[] = [];
+  const tracked: unknown[] = [];
+  const deps = fakeDeps({
+    owner: {
+      base: {
+        talk: {
+          sendMessage: (args: unknown) => {
+            wire.push(args);
+            return Promise.resolve({ id: "7001" });
+          },
+        },
+      },
+    } as unknown as Client,
+    sendArgs,
+    sentRequests: {
+      async track(chat, requestId, content, send, messageIdOf) {
+        const result = await send();
+        tracked.push({ chat, requestId, content, id: messageIdOf(result) });
+        return result;
+      },
+    },
+  });
+  const reply = await handleSendCommand(
+    { cmd: "send", chat: "c1", text: "hi" },
+    deps,
+  );
+  assertEquals(reply, { ok: true });
+  assertEquals(wire, [{ to: "c1", text: "hi" }]);
+  assertEquals(tracked, [{
+    chat: "c1",
+    requestId: "req-1",
+    content: { contentType: "NONE", text: "hi" },
+    id: "7001",
+  }]);
 });

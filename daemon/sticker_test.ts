@@ -384,16 +384,6 @@ Deno.test("an animated package sends STKOPT, or it arrives frozen", async () => 
   });
 });
 
-Deno.test("a sticker carries the panel request token", async () => {
-  const m = await mod();
-  assertEquals(meta(m.stickerArgs(GROUP, STILL, "13", "panel-request-9")), {
-    ENIL_REQUEST_ID: "panel-request-9",
-    STKPKGID: "1",
-    STKID: "13",
-    STKVER: "5",
-  });
-});
-
 Deno.test("a sticker the package never listed follows the package", async () => {
   const m = await mod();
   // stub.py's sendSticker says the same: the flag is read once for the whole

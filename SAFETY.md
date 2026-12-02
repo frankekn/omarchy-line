@@ -153,6 +153,7 @@ store.
 | `events.json` | The newest 200 live events, including full recent messages. |
 | `drafts.json` | Daemon-shared chat drafts and Agent suggested-draft queue scoped to the logged-in account (`ownerMid`), cleared on logout or account switch, mode `0600`. |
 | `agent-rate-limit.json` | Timestamps of Agent outbound sends used to enforce `ENIL_AGENT_RATE_LIMIT` across CLI (`enil-ctl`) and MCP (`enil-mcp`) invocations, mode `0600`. |
+| `sent-requests.json` | Which LINE message answers which of your sends: message ids and the panel's or web page's send tokens only, no text and no chat ids, mode `0600`. Entries are dropped after 30 days, and at most 2000 are kept. The tokens stay on this machine; they are not sent to LINE. |
 | `panel-drafts.json` | Text you typed but did not send. |
 | `panel-stickers.json` | Your recently used stickers. |
 | `avatars.json` | Which profile picture versions are already downloaded. |

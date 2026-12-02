@@ -119,6 +119,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `events.json` | 最新 200 筆即時事件，包含最近訊息的完整內容。 |
 | `drafts.json` | daemon 共用的聊天室草稿與 Agent 建議草稿佇列，會綁定目前登入帳號（`ownerMid`）並在登出或切換帳號時清除，權限 `0600`。 |
 | `agent-rate-limit.json` | 記錄 Agent 外發送訊的時間戳記，供 CLI（`enil-ctl`）與 MCP（`enil-mcp`）共同執行 `ENIL_AGENT_RATE_LIMIT`，權限 `0600`。 |
+| `sent-requests.json` | 哪一則 LINE 訊息對應你的哪一次傳送：只有訊息 id 與面板或網頁的傳送代號，沒有文字也沒有聊天室 id，權限 `0600`。項目 30 天後刪除，最多保留 2000 筆。傳送代號只留在本機，不會送到 LINE。 |
 | `panel-drafts.json` | 打了但還沒送出的文字。 |
 | `panel-stickers.json` | 最近用過的貼圖。 |
 | `avatars.json` | 哪些版本的大頭貼已經下載過。 |

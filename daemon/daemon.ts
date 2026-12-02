@@ -32,6 +32,7 @@ import {
   POLL_MS,
   PROFILE,
   recoverClipboardStages,
+  sentRequests,
   SOCK_PATH,
   STATE_DIR,
   STATE_PATH,
@@ -240,13 +241,17 @@ async function main() {
       Deno.removeSync(SOCK_PATH);
     } catch { /* already gone */ }
     // Store appends coalesce for 150ms; a signal inside that window would
-    // drop records the daemon already confirmed it had seen. The timer caps
-    // the wait so a stalled write cannot hold the process past it.
-    void messageStore.flush().finally(() => {
-      messageIndex.close();
-      eventLog.close();
-      Deno.exit(0);
-    });
+    // drop records the daemon already confirmed it had seen. A send's
+    // binding is written the same way, and a client reconnecting after the
+    // restart needs it. The timer caps the wait so a stalled write cannot
+    // hold the process past it.
+    void Promise.all([messageStore.flush(), sentRequests.flushed()]).finally(
+      () => {
+        messageIndex.close();
+        eventLog.close();
+        Deno.exit(0);
+      },
+    );
     setTimeout(() => Deno.exit(0), 2_000);
   };
   Deno.addSignalListener("SIGINT", stop);

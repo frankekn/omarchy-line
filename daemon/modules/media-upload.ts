@@ -5,6 +5,23 @@ import * as thrift from "thrift";
 import type { Client } from "@evex/linejs";
 import { restrictionCode } from "./text.ts";
 
+/** Upload failures known to have created no message. */
+const failedBeforeSend = new WeakSet<object>();
+
+function notSent(error: unknown): unknown {
+  if (error && typeof error === "object") failedBeforeSend.add(error);
+  return error;
+}
+
+/**
+ * True when `uploadMedia` threw before anything could reach the chat: the
+ * preflight or reqseq request failed, or LINE's media server refused the
+ * upload with a 4xx. A timeout, a dropped connection or a 5xx stays open.
+ */
+export function uploadNeverSent(error: unknown): boolean {
+  return !!error && typeof error === "object" && failedBeforeSend.has(error);
+}
+
 type UploadArgs = Parameters<Client["base"]["obs"]["uploadMediaByE2EE"]>[0];
 
 /** OBS accepts a binary Message struct inside its base64 JSON X-Talk-Meta. */
@@ -51,7 +68,8 @@ function allowsPlainMedia(error: unknown, target: string): boolean {
 
 /**
  * The normal OBS reqseq endpoint uploads AND sends. Unlike uploadObjTalk,
- * this carries our request id in X-Talk-Meta and checks the HTTP response.
+ * this carries the file's metadata in X-Talk-Meta and checks the HTTP
+ * response.
  */
 async function uploadPlainObject(
   owner: Client,
@@ -75,9 +93,12 @@ async function uploadPlainObject(
     // Keep restrictions visible to the daemon without exposing response
     // headers, tokens or arbitrary server response bodies in logs/replies.
     const code = restrictionCode(new Error(await response.text()));
-    throw new Error(
+    const error = new Error(
       `LINE 媒體上傳失敗（HTTP ${response.status}${code ? ` / ${code}` : ""}）`,
     );
+    throw response.status >= 400 && response.status < 500
+      ? notSent(error)
+      : error;
   }
   const oid = response.headers.get("x-obs-oid");
   await response.body?.cancel();
@@ -89,24 +110,30 @@ export async function uploadMedia(
   owner: Client,
   args: UploadArgs,
   isCurrent: () => boolean,
-): Promise<{ sent: boolean; previewError?: unknown }> {
+): Promise<{ sent: boolean; messageId?: string; previewError?: unknown }> {
   let encrypted = true;
   try {
     // Preflight repeats key negotiation on encrypted sends so LINE's plain
     // refusal is known before uploading a potentially large encrypted object.
     await owner.base.e2ee.getE2EELocalPublicKey(args.to);
   } catch (error) {
-    if (!allowsPlainMedia(error, args.to)) throw error;
+    if (!allowsPlainMedia(error, args.to)) throw notSent(error);
     encrypted = false;
   }
   if (!isCurrent()) return { sent: false };
   if (encrypted) {
     // Errors from this point onward are never a reason to send again.
-    await owner.base.obs.uploadMediaByE2EE(args);
-    return { sent: true };
+    const message = await owner.base.obs.uploadMediaByE2EE(args);
+    const id = message?.id;
+    return {
+      sent: true,
+      ...(id === undefined || id === null ? {} : { messageId: String(id) }),
+    };
   }
 
-  const reqseq = await owner.base.getReqseq("talk");
+  const reqseq = await owner.base.getReqseq("talk").catch((error) => {
+    throw notSent(error);
+  });
   if (!isCurrent()) return { sent: false };
   const filename = args.filename ?? "file";
   const metadata: Record<string, string> = {

@@ -74,6 +74,7 @@ const {
   localDeletes,
   messageStore,
   draftStore,
+  sentRequests,
 } = services;
 
 const {
@@ -155,6 +156,7 @@ export {
   REFRESH_RETRY_MS,
   REQUEST_TIMEOUT_MS,
   RESUME_DELAY_MS,
+  sentRequests,
   shouldSendReadReceipt,
   SOCK_PATH,
   STATE_DIR,

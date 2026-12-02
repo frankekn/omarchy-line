@@ -412,11 +412,25 @@ URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 沒有 client 等待時，排隊工作會取消，已開始的工作則保留名額直到結束。
 登出與帳號限制仍會阻止後續 LINE 請求。
 
-五個傳送指令的 `requestId` 是選用的非空字串。daemon 會把它放進 LINE 訊息的
-`contentMetadata`；若 LINE 保留這個值，之後的 history 或 message event 就會以同名
-欄位回傳。面板和網頁替每次傳送產生唯一值；socket 在 LINE 已接受訊息後斷線時，可以
-用相同的值精確確認結果，不以相同文字或時間猜測。client 沒有提供，或 LINE 沒有保留
-時，這個欄位可能不存在。
+五個傳送指令的 `requestId` 是選用的非空字串。面板和網頁替每次傳送產生唯一值。
+每次傳送都要用新的值：最多 128 個、不含空白的可列印 ASCII 字元組成的不透明代號，例如
+UUID。其他值的訊息仍會正常送出，但 daemon 不會回傳這個值。
+這個值只留在本機，daemon 不會把它放進 LINE 訊息；daemon 在
+`$XDG_STATE_HOME/enil/sent-requests.json` 記下哪一則 LINE 訊息對應這次傳送，之後
+該訊息的 history 或 message event 就以同名欄位回傳，daemon 重啟後也一樣。socket 在
+LINE 已接受訊息後斷線時，可以用相同的值確認結果。
+
+對應關係來自 LINE 對這次傳送回覆的訊息 id。未使用端對端加密的媒體上傳不會拿到訊息
+id；自己訊息的推播也可能比回覆先到，或回覆遺失。這些情況下，daemon 會在傳送進行中，
+或在 LINE 已接受但沒有給 id、或傳送在 LINE 沒有回答的情況下失敗後 2 分鐘內，把推播到
+同一聊天室、第一則內容相同（文字、貼圖 id 或媒體類型）的自己訊息對應到這次傳送。比對
+順序是 LINE 已接受的傳送優先，其次是進行中的，最後是失敗的；同一組內先開始的優先。
+LINE 已拒絕的傳送不會被對應。若之後回覆指出的是另一則訊息，以回覆為準：之後的
+history 會在那一則回傳這個值，但已經送出的事件不會更正。內容比對只考慮這個 daemon
+自己的傳送；client 不以相同文字或時間猜測。這次變更前存下的訊息，metadata 裡可能仍帶
+有這個值（`ENIL_REQUEST_ID`），daemon 仍會讀取。client 沒有提供、傳送進行中 daemon
+重啟而回覆沒有到達，或沒有訊息 id 的傳送在那 2 分鐘內沒有收到相符的推播時，這個欄位
+不存在。
 
 ## 草稿與未確認的傳送
 
@@ -613,7 +627,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `reactions` | object[] | 這則有表情；`[{ type, count, mine }]`，照 LINE 列舉的順序 |
 | `readBy` | object | **只有自己傳的**訊息才有；`{ count, all }` |
 | `fromAvatar` | string | 送出者有大頭貼而且已經抓下來了；本機檔案路徑 |
-| `requestId` | string | 傳送請求帶了非空 `requestId`，而且 LINE 保留了該 metadata |
+| `requestId` | string | 這則訊息對應這個 daemon 一次帶非空 `requestId` 的傳送（見上方傳送約定） |
 
 `replyTo` 的 `fromName`／`text` 是**盡力而為**：LINE 不會把被引用的那則跟著送過來，
 每一則都去補抓等於一個泡泡一趟往返，所以 daemon 只從自己這輪渲染過的訊息裡查
