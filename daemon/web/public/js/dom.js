@@ -236,7 +236,7 @@ export async function probeImageRetry(url, {
         done(false);
       };
       const timer = schedule(() => done(true), ms);
-      signal?.addEventListener("abort", onAbort, { once: true });
+      if (!settled) signal?.addEventListener("abort", onAbort, { once: true });
     });
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -248,6 +248,15 @@ export async function probeImageRetry(url, {
       return signal?.aborted || !isAlive() ? "aborted" : "failed";
     }
     if (res.ok) {
+      const ct = (res.headers?.get?.("content-type") || "")
+        .trim()
+        .toLowerCase();
+      if (ct && !ct.startsWith("image/")) {
+        try {
+          await res.body?.cancel?.();
+        } catch { /* ignore cancel error */ }
+        return "failed";
+      }
       try {
         if (typeof res.arrayBuffer === "function") {
           await res.arrayBuffer();
@@ -261,16 +270,20 @@ export async function probeImageRetry(url, {
       return "ready";
     }
     const status = res.status;
-    const retryAfter = Number(res.headers?.get?.("retry-after") || "1");
+    const rawRetry = res.headers?.get?.("retry-after");
+    const parsedRetry = rawRetry !== null && rawRetry !== undefined &&
+        rawRetry.trim() !== ""
+      ? Number(rawRetry)
+      : NaN;
+    const retryMs = Number.isFinite(parsedRetry) && parsedRetry >= 0
+      ? Math.round(parsedRetry * 1000)
+      : 1000;
     try {
       await res.body?.cancel?.();
     } catch { /* ignore cancel error */ }
     if (status === 404) return "not-found";
     if (status !== 503 || attempt >= maxRetries) return "failed";
-    const baseMs = Math.min(
-      3000,
-      Math.max(250, Math.round(retryAfter * 1000) || 1000),
-    );
+    const baseMs = Math.min(3000, Math.max(250, retryMs));
     const delayMs = baseMs + Math.round(random() * baseMs);
     if (!await sleep(delayMs)) return "aborted";
   }

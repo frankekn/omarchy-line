@@ -39,6 +39,7 @@ import { planKeyChanges } from "./public/js/keyed.js";
 import { createChatController } from "./public/js/controller-chat.js";
 import { createStateController } from "./public/js/controller-state.js";
 import { createLoginView } from "./public/js/view-login.js";
+import { createMediaView } from "./public/js/view-media.js";
 import { statusRows, statusTime } from "./public/js/view-status.js";
 import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
@@ -9513,4 +9514,676 @@ Deno.test("probeImageRetry retries 503 with jittered single probes, handles 404/
   );
   assertEquals(exhausted, "failed");
   assertEquals(persistentCalls, 3);
+
+  // 5. 200 OK with non-image Content-Type cancels body and returns "failed" without arrayBuffer().
+  let octetCanceled = false;
+  let octetDrained = false;
+  const nonImage = await probeImageRetry(
+    "https://box.tail.ts.net/api/file?path=heic",
+    {
+      fetchImpl: () =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/octet-stream" }),
+          body: {
+            cancel: () => {
+              octetCanceled = true;
+              return Promise.resolve();
+            },
+          },
+          arrayBuffer: () => {
+            octetDrained = true;
+            return Promise.resolve(new ArrayBuffer(4));
+          },
+        } as unknown as Response),
+    },
+  );
+  assertEquals(nonImage, "failed");
+  assertEquals(octetCanceled, true);
+  assertEquals(octetDrained, false);
+
+  // 6. 200 OK with image/jpeg drains arrayBuffer() and returns "ready".
+  let imageDrained = false;
+  const validImage = await probeImageRetry(
+    "https://box.tail.ts.net/api/file?path=img.jpg",
+    {
+      fetchImpl: () =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/jpeg" }),
+          arrayBuffer: () => {
+            imageDrained = true;
+            return Promise.resolve(new ArrayBuffer(8));
+          },
+        } as unknown as Response),
+    },
+  );
+  assertEquals(validImage, "ready");
+  assertEquals(imageDrained, true);
+
+  // 7. Retry-After: 0 uses 250ms floor, not 1000ms.
+  const zeroDelays: number[] = [];
+  let zeroAttempt = 0;
+  const zeroRetry = await probeImageRetry(
+    "https://box.tail.ts.net/api/file?path=z",
+    {
+      maxRetries: 1,
+      random: () => 0,
+      schedule: (fn, ms) => {
+        zeroDelays.push(ms);
+        fn();
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      cancelSchedule: () => {},
+      fetchImpl: () => {
+        zeroAttempt++;
+        if (zeroAttempt === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            headers: new Headers({ "retry-after": "0" }),
+            body: { cancel: () => Promise.resolve() },
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/jpeg" }),
+          arrayBuffer: () => Promise.resolve(new ArrayBuffer(2)),
+        } as unknown as Response);
+      },
+    },
+  );
+  assertEquals(zeroRetry, "ready");
+  assertEquals(zeroDelays, [250]);
+
+  // 8. isAlive() === false returns "aborted" without fetching; HTTP 500 stops immediately.
+  let abortedFetches = 0;
+  assertEquals(
+    await probeImageRetry("https://box.tail.ts.net/api/file?path=dead", {
+      isAlive: () => false,
+      fetchImpl: () => {
+        abortedFetches++;
+        return Promise.resolve(new Response(null, { status: 200 }));
+      },
+    }),
+    "aborted",
+  );
+  assertEquals(abortedFetches, 0);
+
+  let serverErrCalls = 0;
+  let serverErrCanceled = false;
+  assertEquals(
+    await probeImageRetry("https://box.tail.ts.net/api/file?path=err", {
+      fetchImpl: () => {
+        serverErrCalls++;
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          headers: new Headers(),
+          body: {
+            cancel: () => {
+              serverErrCanceled = true;
+              return Promise.resolve();
+            },
+          },
+        } as unknown as Response);
+      },
+    }),
+    "failed",
+  );
+  assertEquals(serverErrCalls, 1);
+  assertEquals(serverErrCanceled, true);
+
+  // 9. Synchronous schedule does not leave dangling abort listener on signal.
+  const syncAc = new AbortController();
+  let syncCancelCalled = false;
+  assertEquals(
+    await probeImageRetry("https://box.tail.ts.net/api/file?path=sync", {
+      maxRetries: 1,
+      signal: syncAc.signal,
+      schedule: (fn) => {
+        fn();
+        return 7 as unknown as ReturnType<typeof setTimeout>;
+      },
+      cancelSchedule: () => {
+        syncCancelCalled = true;
+      },
+      fetchImpl: (() => {
+        let n = 0;
+        return () => {
+          n++;
+          if (n === 1) {
+            return Promise.resolve({
+              ok: false,
+              status: 503,
+              headers: new Headers({ "retry-after": "1" }),
+              body: { cancel: () => Promise.resolve() },
+            } as unknown as Response);
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "image/png" }),
+            arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)),
+          } as unknown as Response);
+        };
+      })(),
+    }),
+    "ready",
+  );
+  syncAc.abort();
+  assertEquals(syncCancelCalled, false);
+});
+
+Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/retry/close lifecycle", async () => {
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origIO = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "IntersectionObserver",
+  );
+  const origFetch = globalThis.fetch;
+
+  type MockEl = EventTarget & {
+    id: string;
+    hidden: boolean;
+    disabled: boolean;
+    open: boolean;
+    textContent: string;
+    isConnected: boolean;
+    className: string;
+    src: string;
+    alt: string;
+    loading: string;
+    decoding: string;
+    dataset: Record<string, string>;
+    attributes: Map<string, string>;
+    children: MockEl[];
+    srcRemovals: number;
+    srcAssignments: string[];
+    classList: {
+      toggle: () => void;
+      add: () => void;
+      remove: () => void;
+      contains: () => boolean;
+    };
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | null;
+    removeAttribute: (k: string) => void;
+    append: (...nodes: MockEl[]) => void;
+    replaceChildren: (...nodes: MockEl[]) => void;
+    querySelectorAll: (sel: string) => MockEl[];
+    closest: () => MockEl | null;
+    getBoundingClientRect: () => {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      right: number;
+      bottom: number;
+    };
+    focusCalls: number;
+    contains: (node: unknown) => boolean;
+    focus: () => void;
+    showModal: () => void;
+    close: () => void;
+    style: Record<string, string>;
+  };
+
+  const makeMockEl = (tagOrId: string): MockEl => {
+    const attrs = new Map<string, string>();
+    const el = new EventTarget() as MockEl;
+    el.id = tagOrId;
+    el.hidden = true;
+    el.disabled = false;
+    el.open = false;
+    el.textContent = "";
+    el.isConnected = true;
+    el.className = "";
+    el.loading = "";
+    el.decoding = "";
+    el.dataset = {};
+    el.attributes = attrs;
+    el.children = [];
+    el.style = {};
+    el.srcRemovals = 0;
+    el.srcAssignments = [];
+    let srcVal = "";
+    Object.defineProperty(el, "src", {
+      get: () => srcVal,
+      set: (v: string) => {
+        srcVal = String(v);
+        attrs.set("src", srcVal);
+        el.srcAssignments.push(srcVal);
+      },
+    });
+    el.classList = {
+      toggle: () => {},
+      add: () => {},
+      remove: () => {},
+      contains: () => false,
+    };
+    el.setAttribute = (k: string, v: string) => {
+      attrs.set(k, v);
+    };
+    el.getAttribute = (k: string) => attrs.get(k) ?? null;
+    el.removeAttribute = (k: string) => {
+      attrs.delete(k);
+      if (k === "src") {
+        srcVal = "";
+        el.srcRemovals++;
+      }
+    };
+    el.append = (...nodes: MockEl[]) => {
+      el.children.push(...nodes);
+    };
+    el.replaceChildren = (...nodes: MockEl[]) => {
+      el.children = [...nodes];
+    };
+    el.querySelectorAll = (sel: string) => {
+      const wantImg = sel.includes("img");
+      const out: MockEl[] = [];
+      const walk = (n: MockEl) => {
+        for (const c of n.children) {
+          if (
+            wantImg && (c.id === "img" || c.className.includes("media-image"))
+          ) {
+            out.push(c);
+          }
+          walk(c);
+        }
+      };
+      walk(el);
+      return out;
+    };
+    el.closest = () => null;
+    el.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 100,
+      height: 100,
+      right: 100,
+      bottom: 100,
+    });
+    el.focusCalls = 0;
+    el.focus = () => {
+      el.focusCalls++;
+    };
+    el.contains = (node: unknown) =>
+      node === el || el.children.some((c) => c.contains(node));
+    el.showModal = () => {
+      el.open = true;
+    };
+    el.close = () => {
+      el.open = false;
+      el.dispatchEvent(new Event("close"));
+    };
+    return el;
+  };
+
+  const elements = new Map<string, MockEl>();
+  const getEl = (id: string) => {
+    if (!elements.has(id)) elements.set(id, makeMockEl(id));
+    return elements.get(id)!;
+  };
+  const docMock = Object.assign(new EventTarget(), {
+    activeElement: null as MockEl | null,
+    body: makeMockEl("body"),
+    documentElement: makeMockEl("html"),
+    getElementById: getEl,
+    createElement: (tag: string) => makeMockEl(tag),
+  });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: docMock,
+  });
+  Object.defineProperty(globalThis, "IntersectionObserver", {
+    configurable: true,
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+
+  const model = createModel();
+  model.account = "me";
+  model.active = "c-1";
+  const requestedPreviews: Array<{ id: string; chat: string; path: string }> =
+    [];
+  let fetchMode:
+    | "404"
+    | "503-hang"
+    | "503-then-200"
+    | "200-octet"
+    | "200-image" = "404";
+  const observedSignals: AbortSignal[] = [];
+  const pending503Resolvers: Array<(res: Response) => void> = [];
+  let seqCount = 0;
+  let fetchCalls = 0;
+  let imageReads = 0;
+
+  const waitUntil = async (
+    pred: () => boolean,
+    label: string,
+    timeoutMs = 1500,
+  ) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(pred(), true, label);
+  };
+
+  globalThis.fetch = ((_url: RequestInfo | URL, init?: RequestInit) => {
+    fetchCalls++;
+    if (init?.signal) observedSignals.push(init.signal);
+    if (fetchMode === "404") {
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        headers: new Headers(),
+        body: { cancel: () => Promise.resolve() },
+      } as unknown as Response);
+    }
+    if (fetchMode === "503-hang") {
+      return new Promise<Response>((resolve) => {
+        pending503Resolvers.push(resolve);
+      });
+    }
+    if (fetchMode === "200-octet") {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/octet-stream" }),
+        body: { cancel: () => Promise.resolve() },
+      } as unknown as Response);
+    }
+    if (fetchMode === "200-image") {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "image/jpeg" }),
+        arrayBuffer: () => {
+          imageReads++;
+          return Promise.resolve(new ArrayBuffer(2));
+        },
+      } as unknown as Response);
+    }
+    seqCount++;
+    if (seqCount === 1) {
+      return Promise.resolve({
+        ok: false,
+        status: 503,
+        headers: new Headers({ "retry-after": "0" }),
+        body: { cancel: () => Promise.resolve() },
+      } as unknown as Response);
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "image/jpeg" }),
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(2)),
+    } as unknown as Response);
+  }) as typeof fetch;
+
+  try {
+    const view = createMediaView({
+      model,
+      t: (k: string) => k,
+      displayError: () => {},
+      command: () => Promise.resolve({}),
+      clearImageCache: () => {},
+      downloadFailed: () => {},
+      mediaUrl: () => "",
+      requestPreview: (id: string, chat: string, path: string) => {
+        requestedPreviews.push({ id, chat, path });
+      },
+    });
+
+    // 1. Preview 404 calls ctx.requestPreview(id, chat, path).
+    const row1 = makeMockEl("div");
+    view.addMedia(row1, {
+      id: "m-404",
+      contentType: "IMAGE",
+      mediaPath: "/media/m404.jpg",
+      previewable: true,
+      mediaState: "ok",
+    }, "c-1");
+    const img404 = row1.querySelectorAll("img.media-image")[0];
+    assertEquals(Boolean(img404), true);
+    img404.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () => requestedPreviews.length === 1,
+      "preview 404 triggers requestPreview",
+    );
+    assertEquals(requestedPreviews, [
+      { id: "m-404", chat: "c-1", path: "/media/m404.jpg" },
+    ]);
+
+    // 2. Preview 503 in-flight probe is aborted cleanly when unobservePreviews(row) runs.
+    fetchMode = "503-hang";
+    const row2 = makeMockEl("div");
+    view.addMedia(row2, {
+      id: "m-abort",
+      contentType: "IMAGE",
+      mediaPath: "/media/abort.jpg",
+      previewable: true,
+      mediaState: "ok",
+    }, "c-1");
+    const imgAbort = row2.querySelectorAll("img.media-image")[0];
+    imgAbort.dispatchEvent(new Event("error"));
+    await new Promise((r) => setTimeout(r, 0));
+    const abortSignal = observedSignals.at(-1)!;
+    assertEquals(abortSignal.aborted, false);
+    view.unobservePreviews(row2);
+    assertEquals(abortSignal.aborted, true);
+    pending503Resolvers.shift()?.({
+      ok: false,
+      status: 500,
+      headers: new Headers(),
+      body: { cancel: () => Promise.resolve() },
+    } as unknown as Response);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 3. Lightbox error hides #lightbox-error during 503 retry, reloads on 200 image/jpeg,
+    // and shows #lightbox-error on terminal non-image 200; close() aborts active probe.
+    fetchMode = "503-then-200";
+    seqCount = 0;
+    const msgLb = {
+      id: "m-lb",
+      contentType: "IMAGE",
+      hasMedia: true,
+      mediaPath: "/media/lb.jpg",
+      previewable: true,
+      mediaState: "ok",
+    };
+    const msgLb2 = {
+      id: "m-lb2",
+      contentType: "IMAGE",
+      hasMedia: true,
+      mediaPath: "/media/lb2.heic",
+      previewable: true,
+      mediaState: "ok",
+    };
+    const msgLb3 = {
+      id: "m-lb3",
+      contentType: "IMAGE",
+      hasMedia: true,
+      mediaPath: "/media/lb3.jpg",
+      previewable: true,
+      mediaState: "ok",
+    };
+    model.messages = [
+      msgLb,
+      msgLb2,
+      msgLb3,
+    ] as unknown as typeof model.messages;
+    const row3 = makeMockEl("div");
+    view.addMedia(row3, msgLb, "c-1");
+    const lbThumb = row3.querySelectorAll("img.media-image")[0];
+    lbThumb.dispatchEvent(new Event("click"));
+    const lightboxError = getEl("lightbox-error");
+    const lightboxImg = getEl("lightbox-image");
+    assertEquals(getEl("lightbox").open, true);
+    assertEquals(lightboxError.hidden, true);
+    const lbSrcBefore = lightboxImg.src;
+    const lbRemovalsBefore = lightboxImg.srcRemovals;
+    const lbAssignsBefore = lightboxImg.srcAssignments.length;
+    lightboxImg.dispatchEvent(new Event("error"));
+    // Remains hidden while 503 retry probe is pending.
+    assertEquals(lightboxError.hidden, true);
+    await waitUntil(
+      () =>
+        seqCount === 2 &&
+        lightboxImg.srcRemovals === lbRemovalsBefore + 1 &&
+        lightboxImg.srcAssignments.length === lbAssignsBefore + 1,
+      "lightbox 503->200 resets src and reloads image",
+    );
+    assertEquals(seqCount, 2);
+    assertEquals(lightboxImg.src, lbSrcBefore);
+    assertEquals(lightboxImg.srcAssignments.at(-1), lbSrcBefore);
+    assertEquals(lightboxError.hidden, true);
+
+    // Repeat with non-image 200: lightbox error turns visible once probe fails.
+    fetchMode = "200-octet";
+    const row4 = makeMockEl("div");
+    view.addMedia(row4, msgLb2, "c-1");
+    row4.querySelectorAll("img.media-image")[0].dispatchEvent(
+      new Event("click"),
+    );
+    const octetRemovalsBefore = lightboxImg.srcRemovals;
+    lightboxImg.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () => lightboxError.hidden === false,
+      "lightbox 200-octet shows error",
+    );
+    assertEquals(lightboxError.hidden, false);
+    assertEquals(lightboxImg.srcRemovals, octetRemovalsBefore);
+
+    // Lightbox close aborts active probe.
+    fetchMode = "503-hang";
+    const row5 = makeMockEl("div");
+    view.addMedia(row5, msgLb3, "c-1");
+    row5.querySelectorAll("img.media-image")[0].dispatchEvent(
+      new Event("click"),
+    );
+    lightboxImg.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () => pending503Resolvers.length > 0,
+      "lightbox 503-hang registers pending fetch",
+    );
+    const lbSignal = observedSignals.at(-1)!;
+    assertEquals(lbSignal.aborted, false);
+    getEl("lightbox").close();
+    assertEquals(lbSignal.aborted, true);
+    pending503Resolvers.shift()?.({
+      ok: false,
+      status: 500,
+      headers: new Headers(),
+      body: { cancel: () => Promise.resolve() },
+    } as unknown as Response);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 4. Preview maxRetries = 0 terminal paths after 200 reload:
+    // (a) corrupt 200 image/jpeg reloads once, second error stops without looping.
+    fetchMode = "200-image";
+    const reqCountBeforeCorrupt = requestedPreviews.length;
+    const rowCorrupt = makeMockEl("div");
+    view.addMedia(rowCorrupt, {
+      id: "m-corrupt",
+      contentType: "IMAGE",
+      mediaPath: "/media/corrupt.jpg",
+      previewable: true,
+      mediaState: "ok",
+    }, "c-1");
+    const imgCorrupt = rowCorrupt.querySelectorAll("img.media-image")[0];
+    const corruptSrc = imgCorrupt.src;
+    const corruptAssignsBefore = imgCorrupt.srcAssignments.length;
+    imgCorrupt.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () =>
+        imgCorrupt.srcRemovals === 1 &&
+        imgCorrupt.srcAssignments.length === corruptAssignsBefore + 1,
+      "corrupt preview reloads once",
+    );
+    assertEquals(imgCorrupt.srcAssignments.at(-1), corruptSrc);
+    const readsBeforeSecondError = imageReads;
+    const callsBeforeSecondError = fetchCalls;
+    imgCorrupt.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () =>
+        fetchCalls === callsBeforeSecondError + 1 &&
+        imageReads === readsBeforeSecondError + 1,
+      "corrupt preview second error completes maxRetries=0 probe",
+    );
+    assertEquals(imgCorrupt.srcRemovals, 1);
+    assertEquals(imgCorrupt.srcAssignments.length, corruptAssignsBefore + 1);
+    assertEquals(requestedPreviews.length, reqCountBeforeCorrupt);
+    imgCorrupt.dispatchEvent(new Event("error"));
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(fetchCalls, callsBeforeSecondError + 1);
+
+    // (b) 200 image/jpeg reload followed by 404 eviction triggers ctx.requestPreview.
+    const rowEvict = makeMockEl("div");
+    view.addMedia(rowEvict, {
+      id: "m-evict",
+      contentType: "IMAGE",
+      mediaPath: "/media/evict.jpg",
+      previewable: true,
+      mediaState: "ok",
+    }, "c-1");
+    const imgEvict = rowEvict.querySelectorAll("img.media-image")[0];
+    const evictAssignsBefore = imgEvict.srcAssignments.length;
+    imgEvict.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () =>
+        imgEvict.srcRemovals === 1 &&
+        imgEvict.srcAssignments.length === evictAssignsBefore + 1,
+      "evictable preview reloads once before 404",
+    );
+    fetchMode = "404";
+    imgEvict.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () => requestedPreviews.length === reqCountBeforeCorrupt + 1,
+      "evictable preview 404 on retry triggers requestPreview",
+    );
+    assertEquals(requestedPreviews.at(-1), {
+      id: "m-evict",
+      chat: "c-1",
+      path: "/media/evict.jpg",
+    });
+    assertEquals(imgEvict.srcRemovals, 1);
+
+    // 5. Lightbox close restores focus only if focus is still unset/body/inside lightbox.
+    docMock.activeElement = lbThumb;
+    lbThumb.dispatchEvent(new Event("click"));
+    assertEquals(getEl("lightbox").open, true);
+    const focusBefore = lbThumb.focusCalls;
+    docMock.activeElement = docMock.body;
+    getEl("lightbox").close();
+    assertEquals(lbThumb.focusCalls, focusBefore + 1);
+
+    docMock.activeElement = lbThumb;
+    lbThumb.dispatchEvent(new Event("click"));
+    assertEquals(getEl("lightbox").open, true);
+    const otherInput = makeMockEl("message-input");
+    docMock.activeElement = otherInput;
+    getEl("lightbox").close();
+    assertEquals(lbThumb.focusCalls, focusBefore + 1);
+    docMock.activeElement = null;
+    await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete (globalThis as Record<string, unknown>).document;
+    if (origIO) {
+      Object.defineProperty(globalThis, "IntersectionObserver", origIO);
+    } else {
+      delete (globalThis as Record<string, unknown>).IntersectionObserver;
+    }
+  }
 });

@@ -793,6 +793,7 @@ export async function lightboxFailure(h) {
     "invalid image decode",
   );
   const error = page.locator("#lightbox-error");
+  await error.waitFor({ state: "visible" });
   assert.equal(await error.count(), 1);
   assert.equal(await error.getAttribute("role"), "alert");
   assert.equal(await error.isVisible(), true);

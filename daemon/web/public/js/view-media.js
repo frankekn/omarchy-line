@@ -273,6 +273,7 @@ export function createMediaView(ctx) {
     }
   }
   function setPictureSource(url) {
+    cancelLightboxRetry();
     $("lightbox-error").hidden = true;
     $("lightbox-image").src = url;
   }
@@ -483,30 +484,40 @@ export function createMediaView(ctx) {
   }
   $("lightbox-prev").addEventListener("click", () => stepPicture(-1));
   $("lightbox-image").addEventListener("error", () => {
-    $("lightbox-error").hidden = false;
+    if (!$("lightbox").open) return;
     const src = $("lightbox-image").getAttribute("src") || "";
-    if (!src.includes("/api/file?") || !$("lightbox").open) return;
+    if (!src.includes("/api/file?")) {
+      $("lightbox-error").hidden = false;
+      return;
+    }
     const retryKey = `${lightboxGeneration}:${pictureGeneration}:${src}`;
-    if (lightboxRetried.has(retryKey)) return;
+    if (lightboxRetried.has(retryKey)) {
+      $("lightbox-error").hidden = false;
+      return;
+    }
     lightboxRetried.add(retryKey);
     cancelLightboxRetry();
     const session = lightboxGeneration, version = pictureGeneration;
     const ac = new AbortController();
     lightboxRetryAbort = ac;
+    const isAlive = () =>
+      $("lightbox").open &&
+      lightboxGeneration === session &&
+      pictureGeneration === version &&
+      $("lightbox-image").getAttribute("src") === src;
     void probeImageRetry(src, {
       signal: ac.signal,
-      isAlive: () =>
-        $("lightbox").open &&
-        lightboxGeneration === session &&
-        pictureGeneration === version &&
-        $("lightbox-image").getAttribute("src") === src,
+      isAlive,
     }).then((outcome) => {
       if (lightboxRetryAbort === ac) lightboxRetryAbort = null;
+      if (ac.signal.aborted || !isAlive()) return;
       if (outcome === "ready") {
         const img = $("lightbox-image");
         img.removeAttribute("src");
         img.src = src;
+        return;
       }
+      $("lightbox-error").hidden = false;
     });
   });
   $("lightbox-image").addEventListener("load", () => {
@@ -683,7 +694,15 @@ export function createMediaView(ctx) {
     swipe = null;
     const target = lightboxReturnFocus;
     lightboxReturnFocus = null;
-    if (target?.isConnected) target.focus({ preventScroll: true });
+    const active = document.activeElement;
+    if (
+      target?.isConnected &&
+      (!active || active === document.body ||
+        active === document.documentElement ||
+        $("lightbox").contains?.(active))
+    ) {
+      target.focus({ preventScroll: true });
+    }
   });
   $("lightbox").addEventListener("click", (event) => {
     // The margin always closes the viewer. At normal size the dark space
@@ -740,18 +759,22 @@ export function createMediaView(ctx) {
   $("messages").addEventListener("scroll", retryDeferredPreviews);
   globalThis.addEventListener("resize", retryDeferredPreviews);
   globalThis.visualViewport?.addEventListener("resize", retryDeferredPreviews);
-  function attachPreviewError(image, id, chat, path, url) {
+  function attachPreviewError(image, id, chat, path, url, maxRetries = 2) {
+    const isAlive = () => image.isConnected && !model.previewPending.has(id);
     image.addEventListener("error", async () => {
-      if (model.previewPending.has(id) || !image.isConnected) return;
+      if (!isAlive()) return;
       previewRetryAborts.get(image)?.abort();
       const ac = new AbortController();
       previewRetryAborts.set(image, ac);
       try {
         const outcome = await probeImageRetry(url, {
+          maxRetries,
           signal: ac.signal,
-          isAlive: () => image.isConnected && !model.previewPending.has(id),
+          isAlive,
         });
-        if (outcome === "ready") {
+        if (ac.signal.aborted || !isAlive()) return;
+        if (outcome === "ready" && maxRetries > 0) {
+          attachPreviewError(image, id, chat, path, url, 0);
           image.removeAttribute("src");
           image.src = url;
           return;
