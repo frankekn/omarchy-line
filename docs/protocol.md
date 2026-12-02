@@ -520,9 +520,12 @@ chat with the same content (text, sticker id, or media type) while the send
 is in flight, or up to 2 minutes after LINE accepted it without an id or it
 failed without an answer from LINE. A send LINE accepted is matched first,
 then one in flight, then one that failed, oldest first in each group. A send
-that LINE refused is never matched. If the reply then names a different
-message, the reply wins: later history returns the token on that message,
-but an event already sent is not corrected. Content matching only considers
+that LINE refused, or that failed before it reached LINE, is not matched
+after it fails. A match made while it was still in flight is taken back:
+later history no longer returns the token on that message, but an event
+already sent is not corrected. If the reply names a different message, the
+reply wins: later history returns the token on that message, and again an
+event already sent is not corrected. Content matching only considers
 sends from this daemon; the client never guesses by text or time. Messages
 stored before this change can still carry the token in their metadata
 (`ENIL_REQUEST_ID`), and the daemon still reads it there. The field is absent
@@ -599,8 +602,10 @@ command exists to avoid.
 `send`/`reply` don't pick a cipher. linejs picks it from what it knows about
 the chat, as SAFETY.md describes: a chat recorded as using Letter Sealing, a
 contact without a record, or a group whose key the daemon holds gets the
-first attempt encrypted; a chat recorded as plain, or a group with no record
-and no key, gets it plain. When LINE refuses with an E2EE code, linejs sends
+first attempt encrypted; a group with no record and no key is first asked
+for its current key and goes encrypted if it has one; a chat recorded as
+plain, a group LINE says has no key, or an older multi-person room with no
+record and no key gets it plain. When LINE refuses with an E2EE code, linejs sends
 again in the mode LINE asks for (`mentions` and the quote ride along). Forcing E2EE instead makes the key exchange answer
 `E2EE_RETRY_PLAIN` when the peer has Letter Sealing off, and the message
 can't be sent at all.

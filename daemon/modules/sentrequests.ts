@@ -150,9 +150,15 @@ function sameContent(sent: SentContent, seen: SentContent): boolean {
   return true;
 }
 
+/**
+ * `neverSent` names failures that left no request at LINE (linejs marks them,
+ * for example a closed client or a failed key lookup). Like a refusal, such a
+ * send is never the source of a later echo.
+ */
 export function createSentRequests(
   path: string,
   now: () => number = Date.now,
+  neverSent: (error: unknown) => boolean = () => false,
 ): SentRequestStore {
   // Insertion order is binding order: a rebinding deletes before it sets.
   let bindings: Map<string, { requestId: string; at: number }> | null = null;
@@ -295,7 +301,9 @@ export function createSentRequests(
         bind(outcome.messageId, flight.requestId);
         flight.bound = true;
       } else if (
-        outcome.notSent || ("error" in outcome && lineAnswered(outcome.error))
+        outcome.notSent ||
+        ("error" in outcome &&
+          (lineAnswered(outcome.error) || neverSent(outcome.error)))
       ) {
         // No message will ever answer this request, so an earlier content
         // match was another device's message.

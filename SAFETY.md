@@ -44,11 +44,21 @@ of them must update this page in the same commit.
   messages there and the contact's current public key. A text message to a
   chat recorded as using Letter Sealing, or to a group whose key the daemon
   holds, is encrypted on the first attempt. The first message to a contact
-  without a record asks LINE for that contact's key before sending. A chat
-  recorded as not using Letter Sealing, and a group with no record and no
-  group key, get the first attempt unencrypted; if LINE refuses it, the
-  daemon sends it again encrypted. LINE's E2EE error codes can update or
-  clear the record, and one message is sent at most three times.
+  without a record asks LINE for that contact's key before sending. The
+  first message to a group without a record or key asks LINE for the
+  group's current key before sending: with a key it goes encrypted; if LINE
+  answers that the group has none, it goes unencrypted and the group is
+  recorded as not using Letter Sealing until the daemon receives one of the
+  group's keys. Any other answer, or no answer, stops the send. This lookup never creates a
+  group key, and the daemon has no switch for your own Letter Sealing
+  setting. Encrypting for a group that has no key still creates one, as
+  before: for example for a photo, video or file sent to such a group, and
+  for the encrypted resend after LINE refuses an unencrypted message. A chat
+  recorded as not using Letter Sealing, and an older multi-person room
+  without a record or key, get the first attempt unencrypted; if LINE
+  refuses it, the daemon sends it again encrypted. LINE's E2EE error codes
+  can update or clear the record, and one message is sent at most three
+  times.
 - **Media follows LINE's encryption negotiation.** Photos, videos and files
   use end-to-end encryption when supported. If LINE explicitly answers
   `E2EE_RETRY_PLAIN`, or reports that the recipient does not support E2EE,
