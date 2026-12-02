@@ -176,3 +176,42 @@ Deno.test("a send keeps its request token off the wire and binds LINE's message 
     id: "7001",
   }]);
 });
+
+Deno.test("a sticker send is tracked by its sticker id", async () => {
+  const tracked: unknown[] = [];
+  const deps = fakeDeps({
+    sentRequests: {
+      async track(chat, requestId, content, send, messageIdOf) {
+        const result = await send();
+        tracked.push({ chat, requestId, content, id: messageIdOf(result) });
+        return result;
+      },
+    },
+    owner: {
+      base: {
+        talk: { sendMessage: () => Promise.resolve({ id: "7002" }) },
+      },
+    } as unknown as Client,
+    sendSticker: async (_req, _packages, send) => {
+      await send(
+        {
+          to: "c1",
+          contentType: "STICKER",
+          contentMetadata: { STKID: "13", STKPKGID: "1", STKVER: "1" },
+        } as unknown as Parameters<typeof send>[0],
+      );
+      return { ok: true };
+    },
+  });
+  const reply = await handleSendCommand(
+    { cmd: "sendSticker", chat: "c1", packageId: "1", stickerId: "13" },
+    deps,
+  );
+  assertEquals(reply, { ok: true });
+  assertEquals(tracked, [{
+    chat: "c1",
+    requestId: "req-1",
+    content: { contentType: "STICKER", sticker: "13" },
+    id: "7002",
+  }]);
+});

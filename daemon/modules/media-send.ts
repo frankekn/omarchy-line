@@ -35,7 +35,7 @@ import { sessionIsCurrent } from "./session.ts";
 import { limiter } from "./caches.ts";
 import { errorLine, refusal, restrictionCode } from "./text.ts";
 import { haltForRestriction } from "./restriction.ts";
-import { uploadMedia, uploadNeverSent } from "./media-upload.ts";
+import { uploadMedia, uploadOutcome } from "./media-upload.ts";
 import type { Client } from "@evex/linejs";
 import type { Json } from "./types.ts";
 
@@ -180,22 +180,10 @@ async function readAndUpload(
       ...uploadExtras(jpeg, durationMs),
     }, () => sessionIsCurrent(owner, generation));
   } catch (error) {
-    sentRequests.settle(
-      ticket,
-      uploadNeverSent(error) ? { notSent: true } : { error },
-    );
+    sentRequests.settle(ticket, uploadOutcome({ error }));
     throw error;
   }
-  // The plain OBS path answers with an object id, not the message id, so
-  // that send is bound by its echo instead.
-  sentRequests.settle(
-    ticket,
-    !result.sent
-      ? { notSent: true }
-      : result.messageId
-      ? { messageId: result.messageId }
-      : { sentWithoutId: true },
-  );
+  sentRequests.settle(ticket, uploadOutcome({ result }));
   if (!result.sent) return { ok: false, error: "尚未登入" };
   // Once sent, a thumbnail failure or logout cannot invite a duplicate retry.
   const restricted = restrictionCode(result.previewError) !== null;

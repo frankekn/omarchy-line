@@ -5,7 +5,11 @@ import * as thrift from "thrift";
 import { Thrift } from "@evex/linejs/thrift";
 import { BaseClient, InternalError } from "@evex/linejs/base";
 import type { Client } from "@evex/linejs";
-import { uploadMedia, uploadNeverSent } from "./modules/media-upload.ts";
+import {
+  uploadMedia,
+  uploadNeverSent,
+  uploadOutcome,
+} from "./modules/media-upload.ts";
 
 type Args = Parameters<typeof uploadMedia>[1];
 const plainRefusal = () =>
@@ -408,4 +412,27 @@ Deno.test("only failures that created no message are marked as never sent", asyn
     ),
     false,
   );
+});
+
+Deno.test("an upload's end maps to the outcome its send is tracked with", async () => {
+  assertEquals(
+    uploadOutcome({ result: { sent: true, messageId: "9001" } }),
+    { messageId: "9001" },
+  );
+  // Plain OBS: LINE took it but named only the object, so the echo binds it.
+  assertEquals(uploadOutcome({ result: { sent: true } }), {
+    sentWithoutId: true,
+  });
+  // The session ended before anything was uploaded.
+  assertEquals(uploadOutcome({ result: { sent: false } }), { notSent: true });
+  const refused = await assertRejects(() =>
+    uploadMedia(
+      harness({ negotiate: () => Promise.reject(new Error("x")) }).owner,
+      args(),
+      () => true,
+    )
+  );
+  assertEquals(uploadOutcome({ error: refused }), { notSent: true });
+  const lost = new Error("connection reset");
+  assertEquals(uploadOutcome({ error: lost }), { error: lost });
 });

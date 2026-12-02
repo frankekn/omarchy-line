@@ -60,10 +60,9 @@ async function resolveName(mid, owner, generation) {
 }
 const goneMedia = new Set();
 function rememberRaw() {}
-function messageRequestId(meta) {
-  const value = meta.ENIL_REQUEST_ID;
-  return typeof value === "string" && value ? value : undefined;
-}
+import { messageRequestId } from ${
+    JSON.stringify(new URL("./protocol.ts", import.meta.url).href)
+  };
 export const bindings = new Map();
 const sentRequests = { lookup(id) { return bindings.get(id); } };
 let myMid = ${JSON.stringify(ACTOR)};
@@ -235,4 +234,7 @@ Deno.test("a legacy metadata token counts only on this account's own message", a
   const meta = { ENIL_REQUEST_ID: "req-legacy" };
   assertEquals((await m.convert(ownText(ACTOR, meta))).requestId, "req-legacy");
   assertEquals((await m.convert(ownText(SENDER, meta))).requestId, undefined);
+  // A message stored with the token keeps it even if a binding names it too.
+  m.bindings.set("1", "req-local");
+  assertEquals((await m.convert(ownText(ACTOR, meta))).requestId, "req-legacy");
 });
