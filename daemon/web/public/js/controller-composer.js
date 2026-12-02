@@ -40,8 +40,7 @@ export function createComposerController(ctx) {
     syncAttempts.set(chat, attemptId);
     if (!text && !replyTo) {
       lastSynced.delete(chat);
-      pendingSync.delete(key);
-      ctx.command("draftClear", { chat }).then(() => {
+      const clearPromise = ctx.command("draftClear", { chat }).then(() => {
         if (syncAttempts.get(chat) !== attemptId) return;
         pendingSigs.delete(chat);
         if (pendingSync.get(key)?.sig === sig) pendingSync.delete(key);
@@ -53,6 +52,15 @@ export function createComposerController(ctx) {
             pendingSync.set(key, { account, chat, text, replyTo, sig });
           }
         }
+      });
+      pendingSync.set(key, {
+        account,
+        chat,
+        text,
+        replyTo,
+        sig,
+        inFlight: true,
+        promise: clearPromise,
       });
       return;
     }
@@ -104,6 +112,11 @@ export function createComposerController(ctx) {
     const jobs = [];
     for (const [key, entry] of [...pendingSync.entries()]) {
       if (entry.account !== account) continue;
+      if (entry.inFlight && entry.promise) {
+        refreshing?.add(entry.chat);
+        jobs.push(entry.promise);
+        continue;
+      }
       const timer = syncTimers.get(entry.chat);
       if (timer !== undefined) {
         if (!immediate) continue;
@@ -426,6 +439,7 @@ export function createComposerController(ctx) {
       clearTimeout(pendingTimer);
       syncTimers.delete(chat);
     }
+    if (model.account) pendingSync.delete(`${model.account}\0${chat}`);
     pendingSigs.delete(chat);
     syncAttempts.set(chat, ++syncSeq);
     lastSynced.set(chat, sig);
@@ -433,11 +447,17 @@ export function createComposerController(ctx) {
 
   function hydrateRemoteDraft(draft, live = false) {
     if (!model.account || !draft?.chat) return;
-    if (pendingSync.has(`${model.account}\0${draft.chat}`)) return;
     const text = String(draft.text || "");
     const replyTo = draft.replyTo ? String(draft.replyTo) : "";
     const sig = `${model.account}\0${text}\0${replyTo}`;
     if (live && takeOwnEcho(draft.chat, sig)) return;
+    const pending = pendingSync.get(`${model.account}\0${draft.chat}`);
+    if (
+      pending &&
+      (!live || pending.text || pending.replyTo || !pending.inFlight)
+    ) {
+      return;
+    }
     const existing = ctx.chatDraft(model.account, draft.chat, false);
     // Adopt further edits to an imported draft until this client actually
     // changes its content. Moving the cursor does not take ownership.

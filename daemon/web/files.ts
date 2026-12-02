@@ -132,9 +132,9 @@ function parseSingleRange(
   const spec = trimmed.slice(6).trim();
   if (spec.includes(",")) return null;
   const match = /^(\d*)-(\d*)$/.exec(spec);
-  if (!match) return "invalid";
+  if (!match) return null;
   const [, startRaw, endRaw] = match;
-  if (!startRaw && !endRaw) return "invalid";
+  if (!startRaw && !endRaw) return null;
   if (size <= 0) return "invalid";
   if (!startRaw) {
     const suffix = Number(endRaw);
@@ -151,20 +151,99 @@ function parseSingleRange(
   return { start, end: Math.min(end, size - 1) };
 }
 
+function createFileStream(
+  file: Deno.FsFile,
+  maxBytes: number | null,
+  activeConnections?: Set<() => void>,
+): ReadableStream<Uint8Array> {
+  let remaining = maxBytes;
+  let closed = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+    null;
+  let forceClose: (() => void) | undefined;
+  const closeFile = () => {
+    if (!closed) {
+      closed = true;
+      if (forceClose) activeConnections?.delete(forceClose);
+      try {
+        file.close();
+      } catch { /* already closed */ }
+    }
+  };
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+      if (activeConnections) {
+        forceClose = () => {
+          closeFile();
+          try {
+            streamController?.error(new Error("https server closing"));
+          } catch { /* stream already closed */ }
+        };
+        activeConnections.add(forceClose);
+      }
+    },
+    async pull(controller) {
+      if (remaining !== null && remaining <= 0) {
+        closeFile();
+        controller.close();
+        return;
+      }
+      const nextSize = remaining === null
+        ? RANGE_CHUNK_BYTES
+        : Math.min(RANGE_CHUNK_BYTES, remaining);
+      const chunk = new Uint8Array(nextSize);
+      let n: number | null;
+      try {
+        n = await file.read(chunk);
+      } catch (e) {
+        closeFile();
+        try {
+          controller.error(e);
+        } catch { /* stream already closed */ }
+        return;
+      }
+      if (n === null || n === 0) {
+        closeFile();
+        controller.close();
+        return;
+      }
+      if (remaining !== null) remaining -= n;
+      controller.enqueue(n === chunk.length ? chunk : chunk.subarray(0, n));
+      if (remaining !== null && remaining <= 0) {
+        closeFile();
+        controller.close();
+      }
+    },
+    cancel() {
+      closeFile();
+    },
+  });
+}
+
 async function fileResponse(
   file: Deno.FsFile,
   size: number,
   headers: Headers,
   req?: Request,
   allowRange = true,
+  activeConnections?: Set<() => void>,
 ): Promise<Response> {
   if (!allowRange) {
-    return new Response(file.readable, { headers });
+    const body = activeConnections
+      ? createFileStream(file, null, activeConnections)
+      : file.readable;
+    return new Response(body, { headers });
   }
+  // Media files stored under media/ are immutable per path, so If-Range/ETag
+  // checks are unnecessary here.
   headers.set("Accept-Ranges", "bytes");
   const range = parseSingleRange(req?.headers.get("range") ?? null, size);
   if (range === null) {
-    return new Response(file.readable, { headers });
+    const body = activeConnections
+      ? createFileStream(file, null, activeConnections)
+      : file.readable;
+    return new Response(body, { headers });
   }
   if (range === "invalid") {
     file.close();
@@ -178,48 +257,11 @@ async function fileResponse(
     file.close();
     return status(500);
   }
-  let remaining = range.end - range.start + 1;
-  let closed = false;
-  const closeFile = () => {
-    if (!closed) {
-      closed = true;
-      try {
-        file.close();
-      } catch { /* already closed */ }
-    }
-  };
-  const body = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (remaining <= 0) {
-        closeFile();
-        controller.close();
-        return;
-      }
-      const chunk = new Uint8Array(Math.min(RANGE_CHUNK_BYTES, remaining));
-      let n: number | null;
-      try {
-        n = await file.read(chunk);
-      } catch (e) {
-        closeFile();
-        controller.error(e);
-        return;
-      }
-      if (n === null || n === 0) {
-        closeFile();
-        controller.close();
-        return;
-      }
-      remaining -= n;
-      controller.enqueue(n === chunk.length ? chunk : chunk.subarray(0, n));
-      if (remaining <= 0) {
-        closeFile();
-        controller.close();
-      }
-    },
-    cancel() {
-      closeFile();
-    },
-  });
+  const body = createFileStream(
+    file,
+    range.end - range.start + 1,
+    activeConnections,
+  );
   headers.set("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
   headers.set("Content-Length", String(range.end - range.start + 1));
   return new Response(body, { status: 206, headers });
@@ -232,6 +274,7 @@ export async function serveFile(
   transcodeHeif: HeifTranscoder = defaultHeifTranscode,
   transcodeThumb: HeifTranscoder = defaultThumbTranscode,
   req?: Request,
+  activeConnections?: Set<() => void>,
 ): Promise<Response> {
   const asked = url.searchParams.get("path");
   if (!asked || !asked.startsWith("/")) return status(404);
@@ -325,6 +368,8 @@ export async function serveFile(
             "Content-Security-Policy": FILE_CSP,
           }),
           req,
+          true,
+          activeConnections,
         );
       }
     }
@@ -341,6 +386,8 @@ export async function serveFile(
           "Content-Security-Policy": FILE_CSP,
         }),
         req,
+        true,
+        activeConnections,
       );
     }
   }
@@ -375,7 +422,14 @@ export async function serveFile(
             ),
           );
         }
-        return await fileResponse(opened.file, opened.size, heifHeaders, req);
+        return await fileResponse(
+          opened.file,
+          opened.size,
+          heifHeaders,
+          req,
+          true,
+          activeConnections,
+        );
       }
     }
     const reopened = await openRegularFile(real);
@@ -395,6 +449,7 @@ export async function serveFile(
       fallbackHeaders,
       req,
       false,
+      activeConnections,
     );
   }
   if (!file) return status(404);
@@ -425,5 +480,12 @@ export async function serveFile(
       contentDisposition(downloadName(askedName, name, inline, heif)),
     );
   }
-  return await fileResponse(file, sourceSize, headers, req, !isQr && !download);
+  return await fileResponse(
+    file,
+    sourceSize,
+    headers,
+    req,
+    !isQr && !download,
+    activeConnections,
+  );
 }

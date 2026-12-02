@@ -726,7 +726,14 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     // them privately for a day instead of fetching them again on a phone.
     if (get && apiPath === "/api/file") {
       if (!sameOriginFetch(req)) return status(403);
-      return serveFile(rt.stateDir, url, undefined, undefined, req);
+      return serveFile(
+        rt.stateDir,
+        url,
+        undefined,
+        undefined,
+        req,
+        secure ? httpsConnections : undefined,
+      );
     }
     if (get && apiPath === "/api/open") {
       if (!sameOriginFetch(req)) {
@@ -754,7 +761,14 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         } else {
           fileUrl.searchParams.set("open", "1");
         }
-        return serveFile(rt.stateDir, fileUrl, undefined, undefined, req);
+        return serveFile(
+          rt.stateDir,
+          fileUrl,
+          undefined,
+          undefined,
+          req,
+          secure ? httpsConnections : undefined,
+        );
       } finally {
         openPending--;
       }

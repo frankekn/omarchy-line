@@ -30,7 +30,10 @@ of them must update this page in the same commit.
   LINE request on its own until you act. It ends the push loop instead of
   only ignoring its events. The panel shows `LINE restricted this account
   (<code>); connection paused — tap to retry`. Automatic traffic starts again
-  only when you tap that line, which runs a manual sync, or log in. A message
+  only when you tap that line, which runs a manual sync, or log in. While
+  restricted, locally cached history and media remain readable, while uncached
+  history fetches, uncached media downloads/previews, and read receipts pause
+  until you manually sync or log in. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the

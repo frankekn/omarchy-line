@@ -196,7 +196,11 @@ export function createUploadController(ctx) {
     }
     const original = ctx.sendOriginalPhotos();
     const items = await snapshotFiles(files, original);
-    if (!items.length || model.account !== account) return;
+    if (!items.length) return;
+    if (model.account !== account) {
+      for (const item of items) clearLocalPreview(item.requestId);
+      return;
+    }
     const baseTime = Date.now();
     for (let i = 0; i < items.length; i++) {
       const item = items[i];

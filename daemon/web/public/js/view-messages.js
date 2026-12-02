@@ -571,6 +571,7 @@ export function createMessagesView(ctx) {
       renderedUnread = "";
       renderedTail = null;
       followedTop = null;
+      wasAtBottom = true;
       renderedChat = model.active;
       renderedAccount = model.account;
     }

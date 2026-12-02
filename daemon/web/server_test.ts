@@ -22,7 +22,7 @@ import {
 } from "./files.ts";
 import { PDF_OPEN_CSP } from "./http.ts";
 import { queryHistory, StateFeed } from "./bridge.ts";
-import { makeSlot } from "./transcode.ts";
+import { ensureCachedJpeg, makeSlot } from "./transcode.ts";
 import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
 import {
@@ -4871,6 +4871,14 @@ Deno.test("/api/file and /api/open support single-byte HTTP Range requests", asy
     assertEquals(invalid.status, 416);
     assertEquals(invalid.headers.get("content-range"), "bytes */16");
     await invalid.body?.cancel();
+
+    const malformed = await web.handle(
+      get(`/api/file?path=${encodeURIComponent(mediaPath)}`, {
+        headers: { cookie, range: "bytes=abc" },
+      }),
+    );
+    assertEquals(malformed.status, 200);
+    assertEquals(new Uint8Array(await malformed.arrayBuffer()), mediaBytes);
   } finally {
     web.close();
     await Deno.remove(stateDir, { recursive: true });
@@ -5182,6 +5190,122 @@ Deno.test("transcode makeSlot keeps concurrency within max and aborts waiting ta
   }
   assertEquals(await Promise.all([p1, p2, p4]), ["ok", "ok", "ok"]);
   assertEquals(peak, 2);
+});
+
+Deno.test("ensureCachedJpeg aborts only when last waiter aborts and serves remaining waiters", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-transcode-waiters-" });
+  try {
+    const mediaDir = `${dir}/media`;
+    await Deno.mkdir(mediaDir, { recursive: true });
+    const realMedia = await Deno.realPath(mediaDir);
+    const src1 = `${realMedia}/a.jpg`;
+    const src2 = `${realMedia}/b.jpg`;
+    await Deno.writeFile(src1, new Uint8Array([1, 2, 3, 4]));
+    await Deno.writeFile(src2, new Uint8Array([5, 6, 7, 8]));
+    const st1 = await Deno.stat(src1);
+    const st2 = await Deno.stat(src2);
+    const validJpeg = new Uint8Array([
+      0xff,
+      0xd8,
+      0xff,
+      0xe0,
+      0x00,
+      0xff,
+      0xd9,
+    ]);
+
+    const slot = makeSlot(1);
+    let releaseBlocker: (() => void) | null = null;
+    const blockerDone = slot(
+      () =>
+        new Promise<string>((r) => {
+          releaseBlocker = () => r("released");
+        }),
+    );
+    await new Promise((r) => setTimeout(r, 5));
+
+    let runs1 = 0;
+    const transcode1 = async (_src: string, out: string) => {
+      runs1++;
+      await Deno.writeFile(out, validJpeg);
+      return true;
+    };
+    const acA = new AbortController();
+    const callA = ensureCachedJpeg(
+      src1,
+      realMedia,
+      st1.mtime?.getTime() ?? 1,
+      ".thumb.jpg",
+      "thumb",
+      transcode1,
+      slot,
+      acA.signal,
+    );
+    const callB = ensureCachedJpeg(
+      src1,
+      realMedia,
+      st1.mtime?.getTime() ?? 1,
+      ".thumb.jpg",
+      "thumb",
+      transcode1,
+      slot,
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    acA.abort();
+    releaseBlocker!();
+    await blockerDone;
+
+    assertEquals(await callA, null);
+    assertEquals(await callB, `${src1}.thumb.jpg`);
+    assertEquals(runs1, 1);
+
+    // Second file: lone waiter aborts while queued -> 0 transcodes; follow-up succeeds.
+    let releaseBlocker2: (() => void) | null = null;
+    const blockerDone2 = slot(
+      () =>
+        new Promise<string>((r) => {
+          releaseBlocker2 = () => r("released");
+        }),
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    let runs2 = 0;
+    const transcode2 = async (_src: string, out: string) => {
+      runs2++;
+      await Deno.writeFile(out, validJpeg);
+      return true;
+    };
+    const acC = new AbortController();
+    const callC = ensureCachedJpeg(
+      src2,
+      realMedia,
+      st2.mtime?.getTime() ?? 2,
+      ".thumb.jpg",
+      "thumb",
+      transcode2,
+      slot,
+      acC.signal,
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    acC.abort();
+    releaseBlocker2!();
+    await blockerDone2;
+    assertEquals(await callC, null);
+    assertEquals(runs2, 0);
+
+    const callD = await ensureCachedJpeg(
+      src2,
+      realMedia,
+      st2.mtime?.getTime() ?? 2,
+      ".thumb.jpg",
+      "thumb",
+      transcode2,
+      slot,
+    );
+    assertEquals(callD, `${src2}.thumb.jpg`);
+    assertEquals(runs2, 1);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notificationclick ignores /api/open and ?key= tabs", async () => {

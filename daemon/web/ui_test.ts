@@ -9052,3 +9052,127 @@ Deno.test("createTranslator guards prototype keys and wireErrorFormatter uses si
     "“{max}” already has 100 chats",
   );
 });
+
+Deno.test("composer keeps pendingSync tombstone while online draftClear is in flight", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "c-1";
+  model.connected = true;
+  model.hydrated = false;
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    get length() {
+      return storageData.size;
+    },
+    key: (i: number) => [...storageData.keys()][i] ?? null,
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  let composerText = "shared-before-clear";
+  let resolveClear: (() => void) | null = null;
+  let rejectClear: ((err: Error) => void) | null = null;
+  let clearMode: "hold" | "resolve" = "hold";
+  const rpcOrder: string[] = [];
+  let serverDrafts = [{ chat: "c-1", text: "stale-list" }];
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+      composing: false,
+    }),
+    writeComposer: (value: string) => {
+      composerText = value;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: (cmd: string) => {
+      rpcOrder.push(cmd);
+      if (cmd === "draftClear") {
+        if (clearMode === "resolve") {
+          serverDrafts = [];
+          return Promise.resolve({});
+        }
+        return new Promise<Record<string, unknown>>((resolve, reject) => {
+          resolveClear = () => {
+            serverDrafts = [];
+            resolve({});
+          };
+          rejectClear = reject;
+        });
+      }
+      if (cmd === "draftsList") {
+        return Promise.resolve({ drafts: serverDrafts, suggestions: [] });
+      }
+      return Promise.resolve({});
+    },
+  });
+
+  const draft = store.chatDraft("me", "c-1", true)!;
+  draft.text = "shared-before-clear";
+  draft.fromShared = true;
+  store.saveStorage("me", "c-1");
+
+  // 1. Clear while online and hold draftClear in flight: refreshDaemonDrafts
+  // waits for the in-flight draftClear without sending a duplicate, so stale
+  // draftsList cannot resurrect the cleared draft.
+  composerText = "";
+  composer.saveComposer();
+  assertEquals(typeof resolveClear, "function");
+  const refreshJob = composer.refreshDaemonDrafts();
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(rpcOrder, ["draftClear"]);
+  assertEquals(composerText, "");
+
+  resolveClear!();
+  assertEquals(await refreshJob, true);
+  assertEquals(rpcOrder, ["draftClear", "draftsList"]);
+  assertEquals(composerText, "");
+
+  // 2. If online draftClear fails, the non-inFlight tombstone blocks even live
+  // remote "set" until flush succeeds, after which a fresh remote draft applies.
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "c-1",
+    draftAction: "set",
+    draft: { chat: "c-1", text: "retry-clear" },
+  });
+  assertEquals(composerText, "retry-clear");
+  composerText = "";
+  resolveClear = null;
+  rejectClear = null;
+  composer.saveComposer();
+  assertEquals(typeof rejectClear, "function");
+  rejectClear!(new Error("offline blip"));
+  await new Promise((r) => setTimeout(r, 0));
+
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "c-1",
+    draftAction: "set",
+    draft: { chat: "c-1", text: "stale-after-fail" },
+  });
+  assertEquals(composerText, "");
+
+  clearMode = "resolve";
+  assertEquals(await composer.refreshDaemonDrafts(), true);
+  composer.applyDraftEvent({
+    kind: "draft",
+    chat: "c-1",
+    draftAction: "set",
+    draft: { chat: "c-1", text: "new-remote" },
+  });
+  assertEquals(composerText, "new-remote");
+  composer.resetComposerSync();
+});

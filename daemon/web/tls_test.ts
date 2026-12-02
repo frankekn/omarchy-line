@@ -586,7 +586,12 @@ Deno.test("startTailscaleHttps closes lingering SSE connections to complete cert
       },
       false,
       (line) => logs.push(line),
-      { initDelayMs: 20, renewIntervalMs: 80, rotateGraceMs: 40 },
+      {
+        initDelayMs: 20,
+        renewIntervalMs: 80,
+        rotateGraceMs: 40,
+        rotateDrainMs: 60,
+      },
     );
     await waitFor(
       () =>
@@ -645,6 +650,129 @@ Deno.test("startTailscaleHttps closes lingering SSE connections to complete cert
     } catch { /* closed */ }
     stop();
     web.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("startTailscaleHttps rotates certificate even when an open /api/file Range stream stops reading", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-tls-range-test-" });
+  const stateDir = `${dir}/state`;
+  const mediaDir = `${stateDir}/media`;
+  const mediaPath = `${mediaDir}/video.bin`;
+  await Deno.mkdir(mediaDir, { recursive: true });
+  await Deno.writeFile(mediaPath, new Uint8Array(2 * 1024 * 1024).fill(0x41));
+  await Deno.writeTextFile(
+    `${stateDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  const web = await createWeb({
+    addr: "127.0.0.1:3440",
+    key: "test-key-0123456789abcdef",
+    stateDir,
+    log: () => {},
+  });
+  let stop = () => {};
+  let rangeConn: Deno.TlsConn | null = null;
+  try {
+    const [pair1, pair2] = await Promise.all([
+      testCertPair(dir, "range1"),
+      testCertPair(dir, "range2"),
+    ]);
+    let activePair = pair1;
+    const logs: string[] = [];
+    const runner: TailscaleRunner = async (args) => {
+      if (args[0] === "status") {
+        return {
+          ok: true,
+          stdout: JSON.stringify({ CertDomains: ["box.tail1.ts.net"] }),
+          stderr: "",
+        };
+      }
+      const certIdx = args.indexOf("--cert-file");
+      const keyIdx = args.indexOf("--key-file");
+      await Deno.writeTextFile(args[certIdx + 1], activePair.cert);
+      await Deno.writeTextFile(args[keyIdx + 1], activePair.key);
+      return { ok: true, stdout: "", stderr: "" };
+    };
+    stop = startTailscaleHttps(
+      { hostname: "127.0.0.1", port: 3440 },
+      web,
+      {
+        addr: "127.0.0.1:3440",
+        key: web.key,
+        stateDir,
+        httpsPort: 0,
+        tlsRunner: runner,
+      },
+      false,
+      (line) => logs.push(line),
+      {
+        initDelayMs: 20,
+        renewIntervalMs: 80,
+        rotateGraceMs: 40,
+        rotateDrainMs: 60,
+      },
+    );
+    await waitFor(
+      () =>
+        logs.some((l) =>
+          l.startsWith("[web] https: https://box.tail1.ts.net:")
+        ),
+      "initial HTTPS listen",
+    );
+    const listenLine = logs.find((l) =>
+      l.startsWith("[web] https: https://box.tail1.ts.net:")
+    )!;
+    const port = Number(listenLine.match(/:(\d+)\/$/)?.[1]);
+    const signin = await web.handle(
+      new Request(`https://box.tail1.ts.net:${port}/?key=${web.key}`, {
+        headers: { host: `box.tail1.ts.net:${port}` },
+      }),
+      "127.0.0.1",
+      `box.tail1.ts.net:${port}`,
+    );
+    const cookie = (signin.headers.get("set-cookie") ?? "").split(";")[0];
+    await signin.body?.cancel();
+
+    rangeConn = await Deno.connectTls({
+      hostname: "127.0.0.1",
+      port,
+      caCerts: [pair1.ca],
+    });
+    await rangeConn.write(
+      new TextEncoder().encode(
+        `GET /api/file?path=${
+          encodeURIComponent(mediaPath)
+        } HTTP/1.1\r\nHost: box.tail1.ts.net:${port}\r\nCookie: ${cookie}\r\nRange: bytes=0-\r\n\r\n`,
+      ),
+    );
+    const buf = new Uint8Array(1024);
+    const n = await rangeConn.read(buf);
+    const head = new TextDecoder().decode(buf.subarray(0, n ?? 0));
+    assert(head.includes("206 Partial Content"), head);
+
+    const listensBefore = logs.filter((l) =>
+      l.startsWith("[web] https: https://")
+    ).length;
+    activePair = pair2;
+    await waitFor(
+      () =>
+        logs.some((l) => l.includes("certificate rotated")) &&
+        logs.filter((l) => l.startsWith("[web] https: https://")).length >
+          listensBefore,
+      "HTTPS rotation while Range stream open",
+    );
+    assertEquals(
+      await tlsGetStatus(port, pair2.ca, `box.tail1.ts.net:${port}`),
+      200,
+    );
+  } finally {
+    try {
+      rangeConn?.close();
+    } catch { /* closed */ }
+    stop();
+    web.close();
+    await new Promise((r) => setTimeout(r, 30));
     await Deno.remove(dir, { recursive: true });
   }
 });
