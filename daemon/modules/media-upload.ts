@@ -5,6 +5,23 @@ import * as thrift from "thrift";
 import type { Client } from "@evex/linejs";
 import { restrictionCode } from "./text.ts";
 
+/** Upload failures known to have created no message. */
+const failedBeforeSend = new WeakSet<object>();
+
+function notSent(error: unknown): unknown {
+  if (error && typeof error === "object") failedBeforeSend.add(error);
+  return error;
+}
+
+/**
+ * True when `uploadMedia` threw before anything could reach the chat: the
+ * preflight or reqseq request failed, or LINE's media server refused the
+ * upload with a 4xx. A timeout, a dropped connection or a 5xx stays open.
+ */
+export function uploadNeverSent(error: unknown): boolean {
+  return !!error && typeof error === "object" && failedBeforeSend.has(error);
+}
+
 type UploadArgs = Parameters<Client["base"]["obs"]["uploadMediaByE2EE"]>[0];
 
 /** OBS accepts a binary Message struct inside its base64 JSON X-Talk-Meta. */
@@ -76,9 +93,12 @@ async function uploadPlainObject(
     // Keep restrictions visible to the daemon without exposing response
     // headers, tokens or arbitrary server response bodies in logs/replies.
     const code = restrictionCode(new Error(await response.text()));
-    throw new Error(
+    const error = new Error(
       `LINE 媒體上傳失敗（HTTP ${response.status}${code ? ` / ${code}` : ""}）`,
     );
+    throw response.status >= 400 && response.status < 500
+      ? notSent(error)
+      : error;
   }
   const oid = response.headers.get("x-obs-oid");
   await response.body?.cancel();
@@ -97,7 +117,7 @@ export async function uploadMedia(
     // refusal is known before uploading a potentially large encrypted object.
     await owner.base.e2ee.getE2EELocalPublicKey(args.to);
   } catch (error) {
-    if (!allowsPlainMedia(error, args.to)) throw error;
+    if (!allowsPlainMedia(error, args.to)) throw notSent(error);
     encrypted = false;
   }
   if (!isCurrent()) return { sent: false };
@@ -111,7 +131,9 @@ export async function uploadMedia(
     };
   }
 
-  const reqseq = await owner.base.getReqseq("talk");
+  const reqseq = await owner.base.getReqseq("talk").catch((error) => {
+    throw notSent(error);
+  });
   if (!isCurrent()) return { sent: false };
   const filename = args.filename ?? "file";
   const metadata: Record<string, string> = {

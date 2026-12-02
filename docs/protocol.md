@@ -502,8 +502,11 @@ remaining clients, queued work is cancelled; active work retains its slot until
 it settles. Logout and account restrictions still stop further LINE requests.
 
 The five send commands take an optional non-empty `requestId` string. The
-panel and web page create one per send. The token stays on this machine: the
-daemon does not put it in the LINE message. It records which LINE message
+panel and web page create one per send. Use a new value for every send: an
+opaque id of up to 128 printable ASCII characters without spaces, such as a
+UUID. The daemon sends any other value's message normally but does not
+return the value. The token stays on this machine: the daemon does not put
+it in the LINE message. It records which LINE message
 answers the send in `$XDG_STATE_HOME/enil/sent-requests.json`, and later
 history or message events for that message return the token under the same
 name, also after a daemon restart. When the socket drops after LINE accepted

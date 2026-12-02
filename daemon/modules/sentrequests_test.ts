@@ -230,3 +230,58 @@ Deno.test("a damaged file starts empty instead of failing", async () => {
     await t.cleanup();
   }
 });
+
+Deno.test("a content match is taken back when LINE then refuses the send", async () => {
+  const t = await setup();
+  try {
+    const ticket = t.store.begin(CHAT, "req-1", TEXT);
+    // Another device sent the same word while this send waited for LINE.
+    assertEquals(
+      t.store.claim(CHAT, { id: "9001", time: t.at(), ...TEXT }),
+      "req-1",
+    );
+    t.store.settle(ticket, { error: lineRefusal("NOT_A_MEMBER") });
+    assertEquals(t.store.lookup("9001"), undefined);
+    await t.store.flushed();
+    assertEquals(t.reopen().lookup("9001"), undefined);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("bindings older than 30 days are not returned and leave the file", async () => {
+  const t = await setup();
+  try {
+    await t.store.track(
+      CHAT,
+      "req-1",
+      TEXT,
+      () => Promise.resolve({ id: "9001" }),
+      (m) => m.id,
+    );
+    await t.store.flushed();
+    t.advance(31 * 24 * 60 * 60 * 1000);
+    assertEquals(t.store.lookup("9001"), undefined);
+    const later = t.reopen();
+    assertEquals(later.lookup("9001"), undefined);
+    await later.flushed();
+    assertEquals((await Deno.readTextFile(t.path)).includes("9001"), false);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("only opaque tokens are tracked, never pasted text", async () => {
+  const t = await setup();
+  try {
+    assertEquals(t.store.begin(CHAT, "hello there", TEXT), null);
+    assertEquals(t.store.begin(CHAT, "好", TEXT), null);
+    assertEquals(t.store.begin(CHAT, "x".repeat(129), TEXT), null);
+    assertEquals(
+      t.store.begin(CHAT, crypto.randomUUID(), TEXT)?.requestId.length,
+      36,
+    );
+  } finally {
+    await t.cleanup();
+  }
+});

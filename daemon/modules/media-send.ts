@@ -35,7 +35,7 @@ import { sessionIsCurrent } from "./session.ts";
 import { limiter } from "./caches.ts";
 import { errorLine, refusal, restrictionCode } from "./text.ts";
 import { haltForRestriction } from "./restriction.ts";
-import { uploadMedia } from "./media-upload.ts";
+import { uploadMedia, uploadNeverSent } from "./media-upload.ts";
 import type { Client } from "@evex/linejs";
 import type { Json } from "./types.ts";
 
@@ -180,7 +180,10 @@ async function readAndUpload(
       ...uploadExtras(jpeg, durationMs),
     }, () => sessionIsCurrent(owner, generation));
   } catch (error) {
-    sentRequests.settle(ticket, { error });
+    sentRequests.settle(
+      ticket,
+      uploadNeverSent(error) ? { notSent: true } : { error },
+    );
     throw error;
   }
   // The plain OBS path answers with an object id, not proof of the message

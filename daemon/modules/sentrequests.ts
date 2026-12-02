@@ -33,6 +33,12 @@ const UNANSWERED_CLAIM_MS = 2 * 60 * 1000;
 const CLOCK_SKEW_MS = 60 * 1000;
 
 const MESSAGE_ID_RE = /^[0-9]{1,24}$/;
+/**
+ * Client tokens are opaque ids (the panel's and web page's are short ASCII).
+ * Anything else is not tracked, so message text pasted into the field never
+ * reaches the file.
+ */
+const REQUEST_ID_RE = /^[\x21-\x7e]{1,128}$/;
 
 /** What an own message pushed back from LINE has to look like to match. */
 export interface SentContent {
@@ -64,6 +70,8 @@ interface Flight {
   settledAt?: number;
   /** Set once a message id is known for this request. */
   bound: boolean;
+  /** The pushed message a content match bound before the send settled. */
+  claimedId?: string;
 }
 
 export type SendTicket = Readonly<Flight>;
@@ -135,6 +143,8 @@ export function createSentRequests(
   function table(): Map<string, { requestId: string; at: number }> {
     if (bindings) return bindings;
     bindings = new Map();
+    const cutoff = now() - KEEP_MS;
+    let dropped = false;
     try {
       const parsed = JSON.parse(Deno.readTextFileSync(path)) as {
         bindings?: unknown;
@@ -145,10 +155,12 @@ export function createSentRequests(
           const [id, requestId, at] = row;
           if (
             typeof id === "string" && MESSAGE_ID_RE.test(id) &&
-            typeof requestId === "string" && requestId &&
-            typeof at === "number" && Number.isFinite(at)
+            typeof requestId === "string" && REQUEST_ID_RE.test(requestId) &&
+            typeof at === "number" && Number.isFinite(at) && at >= cutoff
           ) {
             bindings.set(id, { requestId, at });
+          } else {
+            dropped = true;
           }
         }
       }
@@ -156,6 +168,9 @@ export function createSentRequests(
       // Missing or unreadable: start empty. Old messages then match the way
       // they did before this file existed, by the legacy metadata token.
     }
+    // Expired rows leave the file at the first use after a restart, not only
+    // at the next send.
+    if (dropped) save();
     return bindings;
   }
 
@@ -186,6 +201,14 @@ export function createSentRequests(
     save();
   }
 
+  /** Takes back a token a content match gave a message the send never made. */
+  function unclaim(flight: Flight): void {
+    const id = flight.claimedId;
+    if (!id || table().get(id)?.requestId !== flight.requestId) return;
+    table().delete(id);
+    save();
+  }
+
   function expire(): void {
     const cutoff = now() - UNANSWERED_CLAIM_MS;
     for (let i = flights.length - 1; i >= 0; i--) {
@@ -198,7 +221,7 @@ export function createSentRequests(
 
   const store: SentRequestStore = {
     begin(chat, requestId, content) {
-      if (!requestId || !chat) return null;
+      if (!chat || !REQUEST_ID_RE.test(requestId)) return null;
       expire();
       const flight: Flight = {
         requestId,
@@ -212,26 +235,29 @@ export function createSentRequests(
     },
 
     settle(ticket, outcome) {
-      const flight = flights.find((f) => f === ticket);
-      if (!ticket) return;
+      // A ticket is the flight itself; a claimed one may already be expired
+      // from the list and still needs its outcome.
+      const flight = ticket as Flight | null;
+      if (!flight) return;
       if (outcome.messageId) {
-        bind(outcome.messageId, ticket.requestId);
-        if (flight) flight.bound = true;
-      } else if (
-        flight &&
-        (outcome.notSent || ("error" in outcome && lineAnswered(outcome.error)))
-      ) {
-        // LINE refused it: no message will ever answer this request.
+        bind(outcome.messageId, flight.requestId);
         flight.bound = true;
-      } else if (flight) {
+      } else if (
+        outcome.notSent || ("error" in outcome && lineAnswered(outcome.error))
+      ) {
+        // No message will ever answer this request, so an earlier content
+        // match was another device's message.
+        flight.bound = true;
+        unclaim(flight);
+      } else if (!flight.bound) {
         flight.settledAt = now();
       }
       expire();
     },
 
     claim(chat, message) {
-      const known = table().get(message.id);
-      if (known) return known.requestId;
+      const known = store.lookup(message.id);
+      if (known) return known;
       expire();
       const candidates = flights.filter((f) =>
         !f.bound && f.chat === chat &&
@@ -249,6 +275,7 @@ export function createSentRequests(
       );
       const flight = candidates[0];
       flight.bound = true;
+      flight.claimedId = message.id;
       bind(message.id, flight.requestId);
       return flight.requestId;
     },
@@ -271,7 +298,8 @@ export function createSentRequests(
     },
 
     lookup(messageId) {
-      return table().get(messageId)?.requestId;
+      const b = table().get(messageId);
+      return b && b.at >= now() - KEEP_MS ? b.requestId : undefined;
     },
 
     flushed() {

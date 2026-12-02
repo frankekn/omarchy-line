@@ -5,7 +5,7 @@ import * as thrift from "thrift";
 import { Thrift } from "@evex/linejs/thrift";
 import { BaseClient, InternalError } from "@evex/linejs/base";
 import type { Client } from "@evex/linejs";
-import { uploadMedia } from "./modules/media-upload.ts";
+import { uploadMedia, uploadNeverSent } from "./modules/media-upload.ts";
 
 type Args = Parameters<typeof uploadMedia>[1];
 const plainRefusal = () =>
@@ -357,4 +357,55 @@ Deno.test("logout after a successful plain send skips preview and still reports 
     { sent: true },
   );
   assertEquals(h.requests.length, 1);
+});
+
+Deno.test("an E2EE upload reports the id of the message LINE created", async () => {
+  const h = harness({ encrypted: () => Promise.resolve({ id: 9001n }) });
+  assertEquals(await uploadMedia(h.owner, args(), () => true), {
+    sent: true,
+    messageId: "9001",
+  });
+});
+
+Deno.test("only failures that created no message are marked as never sent", async () => {
+  const fail = async (h: ReturnType<typeof harness>) =>
+    uploadNeverSent(
+      await assertRejects(() => uploadMedia(h.owner, args(), () => true)),
+    );
+  const plain = () => Promise.reject(plainRefusal());
+  // The preflight or the sequence request failed: nothing was uploaded.
+  assert(
+    await fail(harness({ negotiate: () => Promise.reject(new Error("x")) })),
+  );
+  assert(
+    await fail(
+      harness({ negotiate: plain, seq: () => Promise.reject(new Error("x")) }),
+    ),
+  );
+  // LINE's media server refused the object.
+  assert(
+    await fail(
+      harness({
+        negotiate: plain,
+        respond: () => new Response("", { status: 403 }),
+      }),
+    ),
+  );
+  // The server may have stored it before failing, or the send may have
+  // reached LINE before the reply was lost.
+  assertEquals(
+    await fail(
+      harness({
+        negotiate: plain,
+        respond: () => new Response("", { status: 503 }),
+      }),
+    ),
+    false,
+  );
+  assertEquals(
+    await fail(
+      harness({ encrypted: () => Promise.reject(new Error("socket closed")) }),
+    ),
+    false,
+  );
 });

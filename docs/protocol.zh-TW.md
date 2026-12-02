@@ -413,6 +413,8 @@ URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 登出與帳號限制仍會阻止後續 LINE 請求。
 
 五個傳送指令的 `requestId` 是選用的非空字串。面板和網頁替每次傳送產生唯一值。
+每次傳送都要用新的值：最多 128 個、不含空白的可列印 ASCII 字元組成的不透明代號，例如
+UUID。其他值的訊息仍會正常送出，但 daemon 不會回傳這個值。
 這個值只留在本機，daemon 不會把它放進 LINE 訊息；daemon 在
 `$XDG_STATE_HOME/enil/sent-requests.json` 記下哪一則 LINE 訊息對應這次傳送，之後
 該訊息的 history 或 message event 就以同名欄位回傳，daemon 重啟後也一樣。socket 在
