@@ -245,10 +245,18 @@ export function createDraftStore(
       if (previous === current) return true;
       // Another tab can move its caret without superseding a text sync.
       const before = JSON.parse(previous), after = JSON.parse(current);
-      return before?.text === after?.text &&
-        before?.reply?.id === after?.reply?.id;
+      return (before?.text || "") === (after?.text || "") &&
+        (before?.reply?.id || "") === (after?.reply?.id || "");
     } catch {
       return true;
+    }
+  }
+  function readStoredEditor(account, chat) {
+    try {
+      const raw = storage.getItem(editorKey(account, chat));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
     }
   }
   function chatDraft(
@@ -340,6 +348,7 @@ export function createDraftStore(
   return {
     saveStorage,
     isStoredEditorCurrent,
+    readStoredEditor,
     chatDraft,
     pendingFor,
     writePending,

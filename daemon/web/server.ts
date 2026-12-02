@@ -133,6 +133,8 @@ export interface WebOptions {
   unbundled?: boolean;
   /** Pre-compress startup-critical static assets in the background. */
   prewarm?: boolean;
+  /** Optional callback receiving the created WebHandler on startWeb(). */
+  onReady?: (web: WebHandler) => void;
 }
 
 export interface WebHandler {
@@ -145,6 +147,10 @@ export interface WebHandler {
   key: string;
   /** Update the VAPID subject once the Tailscale HTTPS domain is known. */
   setPushSubject?(subjectOrDomain: string): void;
+  /** Close active connections served over the companion HTTPS listener. */
+  closeHttpsConnections?(): void;
+  /** Dispose runtime state, active sockets, and push watchers for a deleted profile. */
+  removeProfile?(name: string): Promise<void>;
   close(): void;
 }
 
@@ -195,6 +201,12 @@ export function canonicalHost(
 function crossSite(req: Request): boolean {
   const site = req.headers.get("sec-fetch-site");
   return site === "cross-site" || site === "same-site";
+}
+
+function sameOriginFetch(req: Request): boolean {
+  const site = req.headers.get("sec-fetch-site");
+  return originAllowed(req) &&
+    (site === null || site === "same-origin" || site === "none");
 }
 
 function signedInRedirect(auth: WebAuth, secure = false): Response {
@@ -310,6 +322,17 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     opts.readStateMemory,
   );
   const connections = new Set<() => void>();
+  const httpsConnections = new Set<() => void>();
+  const profileConnections = new Map<string, Set<() => void>>();
+  const removingProfiles = new Set<string>();
+  const profileConnSet = (name: string): Set<() => void> => {
+    let set = profileConnections.get(name);
+    if (!set) {
+      set = new Set<() => void>();
+      profileConnections.set(name, set);
+    }
+    return set;
+  };
   const signinReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
   let signinPending = 0;
   let historyPending = 0;
@@ -332,6 +355,11 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   }
   const profileRuntimes = new Map<string, Promise<ProfileRuntime>>();
   const disposeProfileRuntime = (name: string) => {
+    const conns = profileConnections.get(name);
+    if (conns) {
+      profileConnections.delete(name);
+      for (const close of [...conns]) close();
+    }
     const existing = profileRuntimes.get(name);
     if (!existing) return;
     profileRuntimes.delete(name);
@@ -344,12 +372,20 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (name === "default") {
       return { stateDir: opts.stateDir, feed, uploads, bridgeDeps };
     }
+    if (removingProfiles.has(name)) return null;
     const dir = opts.profiles?.stateDirOf(name) ?? null;
     if (!dir) return null;
     let pending = profileRuntimes.get(name);
     if (!pending) {
       pending = (async () => {
         const pUploads = await Uploads.open(dir);
+        if (
+          closed || removingProfiles.has(name) ||
+          opts.profiles?.stateDirOf(name) !== dir
+        ) {
+          pUploads.close();
+          throw new Error("profile removed");
+        }
         const pFeed = new StateFeed(`${dir}/state.json`);
         return {
           stateDir: dir,
@@ -371,7 +407,13 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         if (profileRuntimes.get(name) === pending) profileRuntimes.delete(name);
       });
     }
-    return await pending;
+    try {
+      const rt = await pending;
+      if (removingProfiles.has(name)) return null;
+      return rt;
+    } catch {
+      return null;
+    }
   };
 
   async function handle(
@@ -485,6 +527,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       return new Response(null, { status: 204, headers });
     }
     if (get && path === "/api/profiles") {
+      if (!sameOriginFetch(req)) return status(403);
       const profiles = opts.profiles
         ? await opts.profiles.list()
         : [{ name: "default", isDefault: true, enabled: true, running: true }];
@@ -517,14 +560,17 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (deleteProfile) {
       if (!opts.profiles) return status(404);
       const name = deleteProfile[1];
+      removingProfiles.add(name);
       try {
+        if (name !== "default") disposeProfileRuntime(name);
         await opts.profiles.remove(name, url.searchParams.get("purge") === "1");
-        disposeProfileRuntime(name);
         await push.removeProfile(name);
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "cannot remove profile";
         return status(msg.includes("找不到") ? 404 : 400, msg);
+      } finally {
+        removingProfiles.delete(name);
       }
     }
     const profileAction = req.method === "POST"
@@ -544,7 +590,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       }
     }
     if (get && path === "/api/push/key") {
-      if (!originAllowed(req)) return status(403);
+      if (!sameOriginFetch(req)) return status(403);
       return json({ publicKey: push.publicKey });
     }
     if (
@@ -606,23 +652,28 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (get && path === "/api/notices") {
       // The cookie is SameSite=Strict, but a Tailscale owner needs none, so
       // another page's request is refused here as it is for the socket.
-      if (!opts.notices || !originAllowed(req)) {
+      if (!opts.notices || !sameOriginFetch(req)) {
         return status(opts.notices ? 403 : 404);
       }
       if (connections.size >= MAX_BRIDGES) return status(503);
-      return noticesResponse(req, opts.notices, connections);
+      return noticesResponse(
+        req,
+        opts.notices,
+        connections,
+        secure ? httpsConnections : undefined,
+      );
     }
     const targetProfile = profileRoute ? profileRoute[1] : "default";
     const apiPath = profileRoute ? profileRoute[2] : path;
     const rt = await runtimeFor(targetProfile);
     if (!rt) return status(404);
     if (get && apiPath === "/api/bootstrap") {
-      if (!originAllowed(req)) return status(403);
+      if (!sameOriginFetch(req)) return status(403);
       const stateText = await rt.feed.snapshot();
       return compressedJson(req, stateText ? `{"state":${stateText}}` : "{}");
     }
     if (get && apiPath === "/api/history") {
-      if (!originAllowed(req)) return status(403);
+      if (!sameOriginFetch(req)) return status(403);
       if (historyPending >= MAX_HISTORY_PENDING) return status(503);
       historyPending++;
       try {
@@ -652,10 +703,16 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       if (connections.size >= MAX_BRIDGES) return status(503);
       const pushId = cookieValue(req, PUSH_COOKIE);
       const connId = Symbol("ws");
-      const deps = {
+      const extraConnections: Array<Set<() => void>> = [];
+      if (secure) extraConnections.push(httpsConnections);
+      if (targetProfile !== "default") {
+        extraConnections.push(profileConnSet(targetProfile));
+      }
+      const deps: BridgeDeps = {
         ...rt.bridgeDeps,
+        ...(extraConnections.length ? { extraConnections } : {}),
         onFocus: (chat: string, endpoint: string) => {
-          const subId = pushId || push.idForEndpoint(endpoint);
+          const subId = push.idForEndpoint(endpoint) || pushId;
           if (subId && chat) {
             push.setFocusedChat(connId, subId, targetProfile, chat);
           } else {
@@ -667,14 +724,12 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     }
     // Media paths do not change content, so files.ts lets the browser keep
     // them privately for a day instead of fetching them again on a phone.
-    if (get && apiPath === "/api/file") return serveFile(rt.stateDir, url);
+    if (get && apiPath === "/api/file") {
+      if (!sameOriginFetch(req)) return status(403);
+      return serveFile(rt.stateDir, url, undefined, undefined, req);
+    }
     if (get && apiPath === "/api/open") {
-      const fetchSite = req.headers.get("sec-fetch-site");
-      if (
-        !originAllowed(req) ||
-        (fetchSite !== null && fetchSite !== "same-origin" &&
-          fetchSite !== "none")
-      ) {
+      if (!sameOriginFetch(req)) {
         return status(403);
       }
       if (openPending >= MAX_OPEN_PENDING) return status(503);
@@ -699,7 +754,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         } else {
           fileUrl.searchParams.set("open", "1");
         }
-        return serveFile(rt.stateDir, fileUrl);
+        return serveFile(rt.stateDir, fileUrl, undefined, undefined, req);
       } finally {
         openPending--;
       }
@@ -717,11 +772,26 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     setPushSubject(subjectOrDomain: string) {
       push.setSubject(subjectOrDomain);
     },
+    closeHttpsConnections() {
+      for (const close of [...httpsConnections]) close();
+    },
+    async removeProfile(name: string) {
+      if (name === "default") return;
+      removingProfiles.add(name);
+      try {
+        disposeProfileRuntime(name);
+        await push.removeProfile(name);
+      } finally {
+        removingProfiles.delete(name);
+      }
+    },
     close() {
       if (closed) return;
       closed = true;
       push.close();
-      for (const close of connections) close();
+      for (const close of [...connections]) close();
+      httpsConnections.clear();
+      profileConnections.clear();
       for (const reader of signinReaders) void reader.cancel().catch(() => {});
       for (const name of [...profileRuntimes.keys()]) {
         disposeProfileRuntime(name);
@@ -745,6 +815,7 @@ export async function startWeb(opts: WebOptions): Promise<void> {
     return;
   }
   const web = await createWeb({ prewarm: true, ...opts });
+  opts.onReady?.(web);
   // A key from the environment stays out of the log: the log can go to the
   // journal, which other accounts may read. Only a minted key is printed,
   // because the log is the only place to find it.

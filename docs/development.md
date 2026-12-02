@@ -245,14 +245,12 @@ The separate boot authentication suite uses the same settings:
 deno run --frozen -A tests/web/boot-rtt.js
 ```
 
-`run.js` registers 16 suites. To run the same 12 WebKit suites and startup
+`run.js` registers 34 suites. To run the same 34 WebKit suites and startup
 test as CI, install Playwright's matching WebKit and run:
 
 ```bash
 npx --yes playwright@1.64.1 install webkit
-ENIL_WEB_BROWSER=webkit deno run --frozen -A tests/web/run.js \
-  main edge media mentions parity review a11y state-wire state-wire-resync \
-  preview-cache drafts message-window
+ENIL_WEB_BROWSER=webkit deno run --frozen -A tests/web/run.js
 ENIL_WEB_BROWSER=webkit deno run --frozen -A tests/web/boot-rtt.js
 ```
 

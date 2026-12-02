@@ -23,7 +23,7 @@ export async function mentions(h) {
   const input = page.getByLabel("訊息", { exact: true });
   await input.fill("😀 @ST");
   const picker = page.locator("#mention-picker");
-  await picker.getByRole("button", { name: "@STUB 媽" }).waitFor();
+  await picker.getByRole("option", { name: "@STUB 媽" }).waitFor();
   const mentionBox = await page.locator("#mention-picker").boundingBox();
   const composerBox = await page.locator(".composer").boundingBox();
   assert.ok(mentionBox && composerBox);
@@ -31,12 +31,12 @@ export async function mentions(h) {
     Math.abs(mentionBox.x - composerBox.x) < 1,
     "mention picker aligns with the composer",
   );
-  await picker.getByRole("button", { name: "@STUB 媽" }).click();
+  await picker.getByRole("option", { name: "@STUB 媽" }).click();
   await input.press("Home");
   await page.keyboard.insertText("hi ");
   await input.press("End");
   await page.keyboard.insertText("@Al");
-  await picker.getByRole("button", { name: "@All" }).click();
+  await picker.getByRole("option", { name: "@All" }).click();
   const expected = "hi 😀 @STUB 媽 @All ";
   assert.equal(await input.inputValue(), expected);
   await page.getByRole("button", { name: /STUB Alice/ }).click();

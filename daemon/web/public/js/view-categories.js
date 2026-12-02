@@ -11,7 +11,7 @@ export function createCategoriesView(ctx) {
   const title = $("category-title"), label = $("category-name-label");
   const submit = $("category-submit");
   const run = (cmd, args) => ctx.command(cmd, args).catch(ctx.displayError);
-  const named = (key, name) => t(key).replace("{name}", name);
+  const named = (key, name) => t(key).replace("{name}", () => name);
 
   // What the dialog is doing: { chat } picks a category for that chat,
   // { rename } renames that category.
@@ -100,14 +100,12 @@ export function createCategoriesView(ctx) {
     event.preventDefault();
     closeDialog();
   });
-  // The page's own shortcuts must not act while the dialog is open.
+  // Keep Escape in the open dialog from closing background popups/views.
   globalThis.addEventListener("keydown", (event) => {
-    if (!dialog.open) return;
+    if (!dialog.open || event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
     event.stopPropagation();
-    if (event.key === "Escape" && !event.isComposing) {
-      event.preventDefault();
-      closeDialog();
-    }
+    closeDialog();
   }, true);
 
   // One floating menu, shared by every section header.
@@ -168,6 +166,8 @@ export function createCategoriesView(ctx) {
       }),
     );
     trigger.setAttribute("aria-expanded", "true");
+    menu.style.left = "";
+    menu.style.top = "";
     menu.showPopover({ source: trigger });
     const anchor = trigger.getBoundingClientRect();
     anchorPosition = { left: anchor.left, top: anchor.top };

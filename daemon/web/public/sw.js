@@ -270,6 +270,10 @@ async function networkFirst(event, request, cacheKey, isNavigate = false) {
       request,
       controller ? { signal: controller.signal } : undefined,
     );
+    if (response.status >= 500 && cached) {
+      if (isNavigate) shellFallbackUntil = Date.now() + 15000;
+      return cached;
+    }
     if (response.ok && !response.redirected) {
       if (isNavigate) shellFallbackUntil = 0;
       if (response.type === "basic") {
@@ -385,11 +389,16 @@ self.addEventListener("notificationclick", (event) => {
         continue;
       }
       if (url.origin !== self.location.origin) continue;
+      if (url.pathname !== "/" || url.searchParams.has("key")) continue;
       const clientProfile = safeProfile(url.searchParams.get("profile"));
       if (clientProfile !== profile) continue;
-      if ("focus" in client) await client.focus();
-      if (chat) client.postMessage({ type: "open-chat", chat });
-      return;
+      try {
+        if ("focus" in client) await client.focus();
+        if (chat) client.postMessage({ type: "open-chat", chat });
+        return;
+      } catch {
+        continue;
+      }
     }
     if (self.clients.openWindow) await self.clients.openWindow(targetUrl);
   })());

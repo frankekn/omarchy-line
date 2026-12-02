@@ -206,3 +206,17 @@ Deno.test("closing the page ends every stream", async () => {
   const reader = res.body!.getReader();
   for (;;) if ((await reader.read()).done) break;
 });
+
+Deno.test("noticesResponse handles enqueue errors after stream close without leaking listener", async () => {
+  const { feed, publish, listeners } = fakeFeed();
+  const { web, cookie, done } = await fixture(feed);
+  try {
+    const res = await open(web, "/api/notices", { cookie });
+    await res.body!.cancel();
+    assertEquals(listeners.size, 0);
+    // Publishing after stream cancel should not throw.
+    publish({ ...NOTICE, id: "boot.2" });
+  } finally {
+    await done();
+  }
+});

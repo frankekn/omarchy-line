@@ -104,15 +104,125 @@ async function openRegularFile(
   } catch {
     return null;
   }
-  const info = await file.stat();
-  if (
-    !info.isFile || info.nlink !== 1 || info.dev !== expected.dev ||
-    info.ino !== expected.ino || await realOrNull(real) !== real
-  ) {
+  try {
+    const info = await file.stat();
+    if (
+      !info.isFile || info.nlink !== 1 || info.dev !== expected.dev ||
+      info.ino !== expected.ino || await realOrNull(real) !== real
+    ) {
+      file.close();
+      return null;
+    }
+    return { file, size: info.size, mtimeMs: info.mtime?.getTime() ?? 0 };
+  } catch {
     file.close();
     return null;
   }
-  return { file, size: info.size, mtimeMs: info.mtime?.getTime() ?? 0 };
+}
+
+const RANGE_CHUNK_BYTES = 64 * 1024;
+
+function parseSingleRange(
+  header: string | null,
+  size: number,
+): { start: number; end: number } | "invalid" | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (!/^bytes=/i.test(trimmed)) return null;
+  const spec = trimmed.slice(6).trim();
+  if (spec.includes(",")) return null;
+  const match = /^(\d*)-(\d*)$/.exec(spec);
+  if (!match) return "invalid";
+  const [, startRaw, endRaw] = match;
+  if (!startRaw && !endRaw) return "invalid";
+  if (size <= 0) return "invalid";
+  if (!startRaw) {
+    const suffix = Number(endRaw);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(startRaw);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= size) {
+    return "invalid";
+  }
+  if (!endRaw) return { start, end: size - 1 };
+  const end = Number(endRaw);
+  if (!Number.isSafeInteger(end) || end < start) return "invalid";
+  return { start, end: Math.min(end, size - 1) };
+}
+
+async function fileResponse(
+  file: Deno.FsFile,
+  size: number,
+  headers: Headers,
+  req?: Request,
+  allowRange = true,
+): Promise<Response> {
+  if (!allowRange) {
+    return new Response(file.readable, { headers });
+  }
+  headers.set("Accept-Ranges", "bytes");
+  const range = parseSingleRange(req?.headers.get("range") ?? null, size);
+  if (range === null) {
+    return new Response(file.readable, { headers });
+  }
+  if (range === "invalid") {
+    file.close();
+    headers.set("Content-Range", `bytes */${size}`);
+    headers.delete("Content-Length");
+    return new Response(null, { status: 416, headers });
+  }
+  try {
+    await file.seek(range.start, Deno.SeekMode.Start);
+  } catch {
+    file.close();
+    return status(500);
+  }
+  let remaining = range.end - range.start + 1;
+  let closed = false;
+  const closeFile = () => {
+    if (!closed) {
+      closed = true;
+      try {
+        file.close();
+      } catch { /* already closed */ }
+    }
+  };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (remaining <= 0) {
+        closeFile();
+        controller.close();
+        return;
+      }
+      const chunk = new Uint8Array(Math.min(RANGE_CHUNK_BYTES, remaining));
+      let n: number | null;
+      try {
+        n = await file.read(chunk);
+      } catch (e) {
+        closeFile();
+        controller.error(e);
+        return;
+      }
+      if (n === null || n === 0) {
+        closeFile();
+        controller.close();
+        return;
+      }
+      remaining -= n;
+      controller.enqueue(n === chunk.length ? chunk : chunk.subarray(0, n));
+      if (remaining <= 0) {
+        closeFile();
+        controller.close();
+      }
+    },
+    cancel() {
+      closeFile();
+    },
+  });
+  headers.set("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
+  headers.set("Content-Length", String(range.end - range.start + 1));
+  return new Response(body, { status: 206, headers });
 }
 
 /** GET /api/file?path=…[&thumb=1][&download=1[&name=…]] */
@@ -121,6 +231,7 @@ export async function serveFile(
   url: URL,
   transcodeHeif: HeifTranscoder = defaultHeifTranscode,
   transcodeThumb: HeifTranscoder = defaultThumbTranscode,
+  req?: Request,
 ): Promise<Response> {
   const asked = url.searchParams.get("path");
   if (!asked || !asked.startsWith("/")) return status(404);
@@ -147,8 +258,14 @@ export async function serveFile(
   const sourceSize = openedSource.size;
   const sourceMtimeMs = openedSource.mtimeMs;
   const rawHead = new Uint8Array(1024);
-  const n = await file.read(rawHead) ?? 0;
-  await file.seek(0, Deno.SeekMode.Start);
+  let n: number;
+  try {
+    n = await file.read(rawHead) ?? 0;
+    await file.seek(0, Deno.SeekMode.Start);
+  } catch (e) {
+    closeSource();
+    throw e;
+  }
   const head = rawHead.subarray(0, n);
   const inline = n >= 12 ? sniffInline(head) : null;
   const heif = !inline && n >= 12 && sniffHeif(head);
@@ -157,19 +274,24 @@ export async function serveFile(
   const thumb = url.searchParams.get("thumb") === "1";
   let animated = inline !== null && sniffAnimatedImage(head, inline);
   let alpha = inline !== null && sniffAlphaImage(head, inline);
-  if (
-    !isQr && !download && thumb && inline === "image/png" &&
-    sourceSize > THUMB_SKIP_BYTES && (!animated || !alpha)
-  ) {
-    const inspected = await inspectPngFile(file);
-    animated = animated || inspected.animated;
-    alpha = alpha || inspected.alpha;
-  }
-  if (
-    !isQr && !download && thumb && inline === "image/avif" &&
-    sourceSize > THUMB_SKIP_BYTES && !alpha
-  ) {
-    alpha = await inspectAvifAlphaFile(file);
+  try {
+    if (
+      !isQr && !download && thumb && inline === "image/png" &&
+      sourceSize > THUMB_SKIP_BYTES && (!animated || !alpha)
+    ) {
+      const inspected = await inspectPngFile(file);
+      animated = animated || inspected.animated;
+      alpha = alpha || inspected.alpha;
+    }
+    if (
+      !isQr && !download && thumb && inline === "image/avif" &&
+      sourceSize > THUMB_SKIP_BYTES && !alpha
+    ) {
+      alpha = await inspectAvifAlphaFile(file);
+    }
+  } catch (e) {
+    closeSource();
+    throw e;
   }
 
   if (
@@ -188,31 +310,38 @@ export async function serveFile(
       "thumb",
       transcodeThumb,
       withThumbSlot,
+      req?.signal,
     );
     if (thumbPath) {
       const opened = await openRegularFile(thumbPath);
       if (opened) {
-        return new Response(opened.file.readable, {
-          headers: securityHeaders({
+        return await fileResponse(
+          opened.file,
+          opened.size,
+          securityHeaders({
             "Content-Type": "image/jpeg",
             "Content-Length": String(opened.size),
             "Cache-Control": CACHE_IMMUTABLE,
             "Content-Security-Policy": FILE_CSP,
           }),
-        });
+          req,
+        );
       }
     }
     if (!heif && inline) {
       const reopened = await openRegularFile(real);
       if (!reopened) return status(404);
-      return new Response(reopened.file.readable, {
-        headers: securityHeaders({
+      return await fileResponse(
+        reopened.file,
+        reopened.size,
+        securityHeaders({
           "Content-Type": inline,
           "Content-Length": String(reopened.size),
           "Cache-Control": CACHE_FALLBACK,
           "Content-Security-Policy": FILE_CSP,
         }),
-      });
+        req,
+      );
     }
   }
 
@@ -226,6 +355,7 @@ export async function serveFile(
       "heif",
       transcodeHeif,
       withHeifSlot,
+      req?.signal,
     );
     if (jpegPath) {
       const opened = await openRegularFile(jpegPath);
@@ -245,7 +375,7 @@ export async function serveFile(
             ),
           );
         }
-        return new Response(opened.file.readable, { headers: heifHeaders });
+        return await fileResponse(opened.file, opened.size, heifHeaders, req);
       }
     }
     const reopened = await openRegularFile(real);
@@ -259,7 +389,13 @@ export async function serveFile(
         downloadName(url.searchParams.get("name"), name, null, true),
       ),
     });
-    return new Response(reopened.file.readable, { headers: fallbackHeaders });
+    return await fileResponse(
+      reopened.file,
+      reopened.size,
+      fallbackHeaders,
+      req,
+      false,
+    );
   }
   if (!file) return status(404);
   const askedName = url.searchParams.get("name");
@@ -289,5 +425,5 @@ export async function serveFile(
       contentDisposition(downloadName(askedName, name, inline, heif)),
     );
   }
-  return new Response(file.readable, { headers });
+  return await fileResponse(file, sourceSize, headers, req, !isQr && !download);
 }

@@ -281,3 +281,22 @@ Deno.test("the user actions that lift the halt are login and sync", async () => 
   );
   assertEquals(daemon.includes("liftRestriction("), false);
 });
+
+Deno.test("restriction blocks automatic history, media, and markRead commands", async () => {
+  const [history, media, socket] = await Promise.all([
+    Deno.readTextFile(new URL("./modules/history.ts", import.meta.url)),
+    Deno.readTextFile(new URL("./modules/mediacommands.ts", import.meta.url)),
+    Deno.readTextFile(new URL("./modules/socket.ts", import.meta.url)),
+  ]);
+  assert(
+    history.includes("!restriction && (!before || !readRanges.has(chatMid))"),
+  );
+  assert(history.includes("if (!restriction) {"));
+  assert(history.includes("else if (restriction) {"));
+  assert(history.includes("!restriction && req.markRead"));
+  assert(media.includes("else if (restriction) {"));
+  assert(socket.includes("if (restriction) return false;"));
+  assert(
+    socket.includes("if (restriction) {\n      return req.force === true"),
+  );
+});

@@ -338,10 +338,14 @@ export class StateFeed {
   }
 
   #sendInitial(): void {
-    for (const [send, subscriber] of this.#subscribers) {
+    for (const [send, subscriber] of [...this.#subscribers]) {
       if (subscriber.initialized) continue;
       subscriber.initialized = true;
-      send(subscriber.delta ? this.#fullFrame() : this.#legacyFrame());
+      try {
+        send(subscriber.delta ? this.#fullFrame() : this.#legacyFrame());
+      } catch {
+        this.#subscribers.delete(send);
+      }
     }
   }
 
@@ -398,12 +402,16 @@ export class StateFeed {
       ? delta
       : full;
     const legacy = this.#legacyFrame();
-    for (const [send, subscriber] of this.#subscribers) {
+    for (const [send, subscriber] of [...this.#subscribers]) {
       const next = subscriber.delta
         ? subscriber.initialized ? frame : full
         : legacy;
       subscriber.initialized = true;
-      send(next);
+      try {
+        send(next);
+      } catch {
+        this.#subscribers.delete(send);
+      }
     }
   }
 }
@@ -488,6 +496,7 @@ export interface BridgeDeps {
   feed: StateFeed;
   uploads: Uploads;
   connections: Set<() => void>;
+  extraConnections?: Array<Set<() => void>>;
   assetsVersion?: string;
   log?: (line: string) => void;
   /** Optional hook reporting the chat currently focused in the browser tab. */
@@ -518,23 +527,52 @@ async function queryDaemon(
   | { ok: false; error: string; errorCode?: string; status: number }
 > {
   if (deps.localBus) {
+    const timeout = new AbortController();
+    const onAbort = () => timeout.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => timeout.abort(), timeoutMs);
+    const timedOut = new Promise<
+      { ok: false; error: string; status: number }
+    >((resolve) => {
+      const finish = () =>
+        resolve({
+          ok: false,
+          error: signal?.aborted ? `${label} aborted` : `${label} timed out`,
+          status: 504,
+        });
+      if (timeout.signal.aborted) finish();
+      else timeout.signal.addEventListener("abort", finish, { once: true });
+    });
     try {
-      const reply = await deps.localBus.dispatch(
+      if (timeout.signal.aborted) return await timedOut;
+      const dispatch = deps.localBus.dispatch(
         req,
-        signal,
+        timeout.signal,
         deps.localBus.captureValidity?.(),
+      ).then(
+        (
+          reply,
+        ):
+          | { ok: true; data: unknown }
+          | { ok: false; error: string; errorCode?: string; status: number } =>
+          reply.ok === true ? { ok: true, data: reply.data } : {
+            ok: false,
+            error: String(reply.error || `${label} unavailable`),
+            errorCode: typeof reply.errorCode === "string"
+              ? reply.errorCode
+              : undefined,
+            status: 502,
+          },
+        () => ({
+          ok: false as const,
+          error: `${label} unavailable`,
+          status: 502,
+        }),
       );
-      if (reply.ok === true) return { ok: true, data: reply.data };
-      return {
-        ok: false,
-        error: String(reply.error || `${label} unavailable`),
-        errorCode: typeof reply.errorCode === "string"
-          ? reply.errorCode
-          : undefined,
-        status: 502,
-      };
-    } catch {
-      return { ok: false, error: `${label} unavailable`, status: 502 };
+      return await Promise.race([dispatch, timedOut]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
   let conn: Deno.UnixConn | null = null;
@@ -621,6 +659,7 @@ export async function queryHistory(
   chat: string,
   count = 50,
   signal?: AbortSignal,
+  timeoutMs = HISTORY_HTTP_TIMEOUT_MS,
 ): Promise<
   { ok: true; data: unknown } | { ok: false; error: string; status: number }
 > {
@@ -635,7 +674,7 @@ export async function queryHistory(
     deps,
     { id: 1, cmd: "history", chat, count: safeCount, markRead: false },
     "history",
-    HISTORY_HTTP_TIMEOUT_MS,
+    timeoutMs,
     signal,
   );
 }
@@ -709,7 +748,11 @@ export function bridge(
       shut(CLOSE_TOO_SLOW, "too slow");
       return;
     }
-    ws.send(frame);
+    try {
+      ws.send(frame);
+    } catch {
+      shut(1011, "send failed");
+    }
   };
   const shut = (code: number, reason: string) => {
     if (closed) return;
@@ -718,6 +761,7 @@ export function bridge(
     deps.onFocus?.("", "");
     ready();
     deps.connections.delete(close);
+    for (const set of deps.extraConnections ?? []) set.delete(close);
     deps.feed.delete(send);
     try {
       localUnsub?.();
@@ -1016,5 +1060,6 @@ export function bridge(
   ws.onclose = () => shut(1000, "");
   ws.onerror = () => shut(1011, "");
   deps.connections.add(close);
+  for (const set of deps.extraConnections ?? []) set.add(close);
   return response;
 }

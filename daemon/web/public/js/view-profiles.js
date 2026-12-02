@@ -29,10 +29,7 @@ export function createProfilesView(ctx) {
       const badge = item.unread > 0 ? ` [${item.unread}]` : "";
       const btn = el("button", style, `${display}${badge}`);
       btn.type = "button";
-      if (style === "profile-pill") {
-        btn.setAttribute("role", "tab");
-        btn.setAttribute("aria-selected", String(name === active));
-      } else if (name === active) {
+      if (name === active) {
         btn.setAttribute("aria-current", "page");
         btn.classList.add("active");
       }
@@ -120,10 +117,6 @@ export function createProfilesView(ctx) {
   }
 
   opener?.addEventListener("click", () => void openQuickSwitcher());
-  document.querySelector(".sidebar-bottom .account")?.addEventListener(
-    "click",
-    () => void openQuickSwitcher(),
-  );
   $("profile-switcher-close")?.addEventListener("click", closeQuickSwitcher);
   dialog?.addEventListener("click", (event) => {
     if (event.target === dialog) closeQuickSwitcher();
@@ -133,12 +126,10 @@ export function createProfilesView(ctx) {
     closeQuickSwitcher();
   });
   globalThis.addEventListener("keydown", (event) => {
-    if (!dialog?.open) return;
+    if (!dialog?.open || event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
     event.stopPropagation();
-    if (event.key === "Escape" && !event.isComposing) {
-      event.preventDefault();
-      closeQuickSwitcher();
-    }
+    closeQuickSwitcher();
   }, true);
 
   $("add-profile")?.addEventListener("click", () => void addProfile());
@@ -156,6 +147,8 @@ export function createProfilesView(ctx) {
         const text = await res.text();
         throw new Error(text || `${res.status}`);
       }
+      await ctx.clearAllLocalCache?.();
+      ctx.clearLastAccount?.(ctx.model?.account);
       location.href = profileUrl("default");
     } catch (error) {
       ctx.displayError(error);

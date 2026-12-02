@@ -3,28 +3,70 @@
 import { $, el } from "./dom.js";
 export function createMentionsView(ctx) {
   const model = ctx.model, t = ctx.t;
+  function syncInputAria(open) {
+    const input = $("message-input");
+    if (!input) return;
+    if (open && model.mentionChoices.length > 0) {
+      input.setAttribute("role", "combobox");
+      input.setAttribute("aria-autocomplete", "list");
+      input.setAttribute(
+        "aria-controls",
+        $("mention-options") ? "mention-options" : "mention-picker",
+      );
+      input.setAttribute("aria-expanded", "true");
+      input.setAttribute(
+        "aria-activedescendant",
+        `mention-option-${model.mentionIndex}`,
+      );
+      return;
+    }
+    input.removeAttribute("role");
+    input.removeAttribute("aria-autocomplete");
+    input.removeAttribute("aria-controls");
+    input.removeAttribute("aria-expanded");
+    input.removeAttribute("aria-activedescendant");
+  }
   function setMentionVisibility(visible) {
-    $("mention-picker").setAttribute("aria-label", t("mention"));
+    if (visible) ctx.closeAttachMenu?.();
+    ($("mention-options") ?? $("mention-picker")).setAttribute(
+      "aria-label",
+      t("mention"),
+    );
     $("mention-picker").hidden = !visible;
+    syncInputAria(visible);
   }
   function renderMentionChoices(choices) {
     const nodes = choices.map((item, index) => {
+      const selected = index === model.mentionIndex;
       const button = el(
         "button",
-        `mention-option${index === model.mentionIndex ? " selected" : ""}`,
+        `mention-option${selected ? " selected" : ""}`,
         `@${item.name}`,
       );
       button.type = "button";
+      button.id = `mention-option-${index}`;
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", String(selected));
       button.addEventListener("mousedown", (event) => event.preventDefault());
       button.addEventListener("click", () => ctx.chooseMention(index));
       return button;
     });
-    if (model.membersError) {
-      const error = el("div", "mention-error", model.membersError);
-      error.setAttribute("role", "status");
-      nodes.unshift(error);
+    const list = $("mention-options");
+    const errNode = $("mention-error");
+    if (list && errNode) {
+      errNode.textContent = model.membersError || "";
+      errNode.hidden = !model.membersError;
+      list.replaceChildren(...nodes);
+      list.hidden = nodes.length === 0;
+    } else {
+      if (model.membersError) {
+        const error = el("div", "mention-error", model.membersError);
+        error.setAttribute("role", "status");
+        nodes.unshift(error);
+      }
+      $("mention-picker").replaceChildren(...nodes);
     }
-    $("mention-picker").replaceChildren(...nodes);
+    syncInputAria(model.mentionOpen);
   }
   function handleMentionKey(event) {
     if (!model.mentionOpen || event.isComposing) return false;
@@ -39,11 +81,17 @@ export function createMentionsView(ctx) {
       const options = $("mention-picker").getElementsByClassName(
         "mention-option",
       );
-      options[model.mentionIndex].classList.remove("selected");
+      const prev = options[model.mentionIndex];
+      prev?.classList.remove("selected");
+      prev?.setAttribute("aria-selected", "false");
       ctx.moveMention(event.key === "ArrowDown" ? 1 : -1);
       const selected = options[model.mentionIndex];
-      selected.classList.add("selected");
-      selected.scrollIntoView({
+      selected?.classList.add("selected");
+      selected?.setAttribute("aria-selected", "true");
+      if (selected?.id) {
+        $("message-input")?.setAttribute("aria-activedescendant", selected.id);
+      }
+      selected?.scrollIntoView({
         block: "nearest",
         inline: "nearest",
       });

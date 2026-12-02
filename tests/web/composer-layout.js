@@ -31,9 +31,9 @@ export async function composerLayout(h) {
   const input = page.locator("#message-input");
   const picker = page.locator("#mention-picker");
   await input.fill("@");
-  await picker.getByRole("button", { name: "@Member 19" }).waitFor();
-  assert.equal(await picker.getByRole("button").count(), 20);
-  const firstOption = await picker.getByRole("button").first().elementHandle();
+  await picker.getByRole("option", { name: "@Member 19" }).waitFor();
+  assert.equal(await picker.getByRole("option").count(), 20);
+  const firstOption = await picker.getByRole("option").first().elementHandle();
   await input.press("ArrowUp");
   assert.ok(await firstOption.evaluate((button) => button.isConnected));
   assert.ok(await input.evaluate((node) => document.activeElement === node));
@@ -51,7 +51,7 @@ export async function composerLayout(h) {
   await input.press("Home");
   await picker.waitFor({ state: "hidden" });
   await input.press("End");
-  await picker.getByRole("button", { name: "@Member 20" }).waitFor();
+  await picker.getByRole("option", { name: "@Member 20" }).waitFor();
   await input.press("Shift+ArrowLeft");
   await picker.waitFor({ state: "hidden" });
   await input.press("ArrowRight");

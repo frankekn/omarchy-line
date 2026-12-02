@@ -674,7 +674,7 @@ export async function reactionEscape(h) {
   assert.equal(await page.locator(".reaction-picker").count(), 1);
   const input = page.locator("#message-input");
   await input.fill("@ST");
-  await page.getByRole("button", { name: "@STUB 媽" }).waitFor();
+  await page.getByRole("option", { name: "@STUB 媽" }).waitFor();
   const composing = await input.evaluate((node) => {
     const event = new KeyboardEvent("keydown", {
       key: "Escape",
@@ -948,17 +948,18 @@ export async function lightboxOriginal(h) {
     event: { seq: 999999, kind: "message", chat: CHAT, message: flex },
     boot: fixture.state.bootId,
   }));
-  await fixture.page.locator('article[data-message-id="flex-image"] img')
-    .first()
-    .waitFor({ state: "attached" });
+  const flexImg = fixture.page
+    .locator('article[data-message-id="flex-image"] img')
+    .first();
+  await flexImg.waitFor({ state: "visible" });
+  await flexImg.scrollIntoViewIfNeeded();
+  await until(
+    () => flexImg.evaluate((img) => img.complete && img.naturalWidth > 0),
+    "flex image loaded",
+  );
   // Card images keep their own size; only previews use the fixed box.
   assert.equal(
-    await fixture.page.locator('article[data-message-id="flex-image"] img')
-      .first()
-      .evaluate(async (img) => {
-        await img.decode();
-        return img.getBoundingClientRect().height;
-      }),
+    await flexImg.evaluate((img) => img.getBoundingClientRect().height),
     160,
   );
   await fixture.page.locator('article[data-message-id="flex-before"] img')
@@ -1034,15 +1035,30 @@ export async function mixedGestures(h) {
   await page.mouse.move(x + 10, y);
   assert.equal(await pan(), 10);
   await stage.evaluate((node, point) => {
-    const touch = new Touch({
-      identifier: 7,
-      target: node,
-      clientX: point.x + 100,
-      clientY: point.y,
-    });
-    node.dispatchEvent(
-      new TouchEvent("touchstart", { touches: [touch], bubbles: true }),
-    );
+    const mkTouch = (identifier, clientX) => {
+      try {
+        return new Touch({
+          identifier,
+          target: node,
+          clientX,
+          clientY: point.y,
+        });
+      } catch {
+        return { identifier, target: node, clientX, clientY: point.y };
+      }
+    };
+    const dispatch = (type, touches) => {
+      try {
+        node.dispatchEvent(
+          new TouchEvent(type, { touches, bubbles: true, cancelable: true }),
+        );
+      } catch {
+        const ev = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "touches", { value: touches });
+        node.dispatchEvent(ev);
+      }
+    };
+    dispatch("touchstart", [mkTouch(7, point.x + 100)]);
   }, { x, y });
   await page.mouse.move(x + 20, y);
   assert.equal(await pan(), 20);
@@ -1054,9 +1070,15 @@ export async function mixedGestures(h) {
         bubbles: true,
       }),
     );
-    node.dispatchEvent(
-      new TouchEvent("touchend", { touches: [], bubbles: true }),
-    );
+    try {
+      node.dispatchEvent(
+        new TouchEvent("touchend", { touches: [], bubbles: true }),
+      );
+    } catch {
+      const ev = new Event("touchend", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: [] });
+      node.dispatchEvent(ev);
+    }
   });
   await page.mouse.move(x + 30, y);
   assert.equal(await pan(), 30);
@@ -1065,23 +1087,36 @@ export async function mixedGestures(h) {
   await stage.dblclick();
   for (let i = 0; i < 8; i++) await page.locator("#lightbox-zoom-in").click();
   await stage.evaluate((node, point) => {
-    const touch = (dx) =>
-      new Touch({
-        identifier: 9,
-        target: node,
-        clientX: point.x + dx,
-        clientY: point.y,
-      });
-    node.dispatchEvent(
-      new TouchEvent("touchstart", { touches: [touch(0)], bubbles: true }),
-    );
-    node.dispatchEvent(
-      new TouchEvent("touchmove", {
-        touches: [touch(10)],
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+    const touch = (dx) => {
+      try {
+        return new Touch({
+          identifier: 9,
+          target: node,
+          clientX: point.x + dx,
+          clientY: point.y,
+        });
+      } catch {
+        return {
+          identifier: 9,
+          target: node,
+          clientX: point.x + dx,
+          clientY: point.y,
+        };
+      }
+    };
+    const dispatch = (type, touches) => {
+      try {
+        node.dispatchEvent(
+          new TouchEvent(type, { touches, bubbles: true, cancelable: true }),
+        );
+      } catch {
+        const ev = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "touches", { value: touches });
+        node.dispatchEvent(ev);
+      }
+    };
+    dispatch("touchstart", [touch(0)]);
+    dispatch("touchmove", [touch(10)]);
     node.dispatchEvent(
       new PointerEvent("pointerup", {
         pointerType: "mouse",
@@ -1089,58 +1124,58 @@ export async function mixedGestures(h) {
         bubbles: true,
       }),
     );
-    const move = new TouchEvent("touchmove", {
-      touches: [touch(20)],
-      bubbles: true,
-      cancelable: true,
-    });
+    let move;
+    try {
+      move = new TouchEvent("touchmove", {
+        touches: [touch(20)],
+        bubbles: true,
+        cancelable: true,
+      });
+    } catch {
+      move = new Event("touchmove", { bubbles: true, cancelable: true });
+    }
     Object.defineProperty(move, "touches", {
       value: { 0: touch(20), length: 1 },
     });
     node.dispatchEvent(move);
-    node.dispatchEvent(
-      new TouchEvent("touchend", { touches: [], bubbles: true }),
-    );
+    dispatch("touchend", []);
   }, { x, y });
   assert.equal(await pan(), 20);
   await stage.dblclick();
   await stage.evaluate((node, point) => {
-    const touch = (id, dx) =>
-      new Touch({
-        identifier: id,
-        target: node,
-        clientX: point.x + dx,
-        clientY: point.y,
-      });
-    node.dispatchEvent(
-      new TouchEvent("touchstart", {
-        touches: [touch(11, -50), touch(12, 50)],
-        bubbles: true,
-      }),
-    );
-    node.dispatchEvent(
-      new TouchEvent("touchmove", {
-        touches: [touch(12, 100), touch(11, -100)],
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    node.dispatchEvent(
-      new TouchEvent("touchend", {
-        touches: [touch(11, -100)],
-        bubbles: true,
-      }),
-    );
-    node.dispatchEvent(
-      new TouchEvent("touchmove", {
-        touches: [touch(11, -90)],
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    node.dispatchEvent(
-      new TouchEvent("touchend", { touches: [], bubbles: true }),
-    );
+    const touch = (id, dx) => {
+      try {
+        return new Touch({
+          identifier: id,
+          target: node,
+          clientX: point.x + dx,
+          clientY: point.y,
+        });
+      } catch {
+        return {
+          identifier: id,
+          target: node,
+          clientX: point.x + dx,
+          clientY: point.y,
+        };
+      }
+    };
+    const dispatch = (type, touches) => {
+      try {
+        node.dispatchEvent(
+          new TouchEvent(type, { touches, bubbles: true, cancelable: true }),
+        );
+      } catch {
+        const ev = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "touches", { value: touches });
+        node.dispatchEvent(ev);
+      }
+    };
+    dispatch("touchstart", [touch(11, -50), touch(12, 50)]);
+    dispatch("touchmove", [touch(12, 100), touch(11, -100)]);
+    dispatch("touchend", [touch(11, -100)]);
+    dispatch("touchmove", [touch(11, -90)]);
+    dispatch("touchend", []);
   }, { x, y });
   assert.equal(
     await page.locator("#lightbox-image").evaluate((node) =>

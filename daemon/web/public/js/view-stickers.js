@@ -12,6 +12,10 @@ export function createStickersView(ctx) {
     $("sticker-content").replaceChildren(el("div", "loading-message", error));
   }
   function setStickerVisible(visible) {
+    if (visible) {
+      ctx.closeAttachMenu?.();
+      ctx.setMentionOpen?.(false);
+    }
     $("sticker-picker").hidden = !visible;
   }
   function renderStickers() {

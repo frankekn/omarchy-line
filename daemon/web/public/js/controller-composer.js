@@ -12,34 +12,47 @@ export function createComposerController(ctx) {
   // echo can arrive after the composer was sent and cleared; it must not
   // restore the text that was just sent.
   const ownEchoes = new Map();
+  const pendingSync = new Map();
   let syncSeq = 0;
   let refreshing = null;
 
   function syncDraftToDaemon(chat, text, replyTo) {
-    if (!chat || typeof ctx.command !== "function") return;
     const account = model.account;
+    if (!chat || !account || typeof ctx.command !== "function") return;
+    const key = `${account}\0${chat}`;
     const sig = `${account}\0${text}\0${replyTo}`;
-    if (pendingSigs.get(chat) === sig) return;
+    if (pendingSigs.get(chat) === sig && pendingSync.get(key)?.sig === sig) {
+      return;
+    }
     const pendingTimer = syncTimers.get(chat);
     if (pendingTimer !== undefined) {
       clearTimeout(pendingTimer);
       syncTimers.delete(chat);
       pendingSigs.delete(chat);
     }
-    if (!model.connected || model.hydrated || lastSynced.get(chat) === sig) {
+    if (lastSynced.get(chat) === sig && !pendingSync.has(key)) {
       return;
     }
+    pendingSync.set(key, { account, chat, text, replyTo, sig });
+    if (!model.connected || model.hydrated) return;
     pendingSigs.set(chat, sig);
     const attemptId = ++syncSeq;
     syncAttempts.set(chat, attemptId);
     if (!text && !replyTo) {
       lastSynced.delete(chat);
+      pendingSync.delete(key);
       ctx.command("draftClear", { chat }).then(() => {
         if (syncAttempts.get(chat) !== attemptId) return;
         pendingSigs.delete(chat);
+        if (pendingSync.get(key)?.sig === sig) pendingSync.delete(key);
         if (model.account === account) lastSynced.set(chat, sig);
       }).catch(() => {
-        if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
+        if (syncAttempts.get(chat) === attemptId) {
+          pendingSigs.delete(chat);
+          if (model.account === account) {
+            pendingSync.set(key, { account, chat, text, replyTo, sig });
+          }
+        }
       });
       return;
     }
@@ -50,6 +63,12 @@ export function createComposerController(ctx) {
         ctx.isStoredEditorCurrent?.(account, chat) === false
       ) {
         if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
+        if (
+          ctx.isStoredEditorCurrent?.(account, chat) === false &&
+          pendingSync.get(key)?.sig === sig
+        ) {
+          pendingSync.delete(key);
+        }
         return;
       }
       const echoes = ownEchoes.get(chat) ?? [];
@@ -66,6 +85,7 @@ export function createComposerController(ctx) {
       }).then(() => {
         if (syncAttempts.get(chat) !== attemptId) return;
         pendingSigs.delete(chat);
+        if (pendingSync.get(key)?.sig === sig) pendingSync.delete(key);
         if (model.account === account) lastSynced.set(chat, sig);
       }).catch(() => {
         takeOwnEcho(chat, sig);
@@ -73,6 +93,108 @@ export function createComposerController(ctx) {
       });
     }, DRAFT_SYNC_DELAY_MS);
     syncTimers.set(chat, timer);
+  }
+
+  async function flushPendingDraftSync({ immediate = false } = {}) {
+    const account = model.account;
+    if (
+      !model.connected || model.hydrated || !account ||
+      typeof ctx.command !== "function"
+    ) return;
+    const jobs = [];
+    for (const [key, entry] of [...pendingSync.entries()]) {
+      if (entry.account !== account) continue;
+      const timer = syncTimers.get(entry.chat);
+      if (timer !== undefined) {
+        if (!immediate) continue;
+        clearTimeout(timer);
+        syncTimers.delete(entry.chat);
+      }
+      if (ctx.isStoredEditorCurrent?.(entry.account, entry.chat) === false) {
+        pendingSync.delete(key);
+        pendingSigs.delete(entry.chat);
+        continue;
+      }
+      const attemptId = ++syncSeq;
+      syncAttempts.set(entry.chat, attemptId);
+      pendingSigs.set(entry.chat, entry.sig);
+      lastSynced.delete(entry.chat);
+      refreshing?.add(entry.chat);
+      if (!entry.text && !entry.replyTo) {
+        jobs.push(
+          ctx.command("draftClear", { chat: entry.chat }).then(() => {
+            if (syncAttempts.get(entry.chat) !== attemptId) return;
+            pendingSigs.delete(entry.chat);
+            if (pendingSync.get(key)?.sig === entry.sig) {
+              pendingSync.delete(key);
+            }
+            if (model.account === entry.account) {
+              lastSynced.set(entry.chat, entry.sig);
+            }
+          }).catch(() => {
+            if (syncAttempts.get(entry.chat) === attemptId) {
+              pendingSigs.delete(entry.chat);
+            }
+          }),
+        );
+      } else {
+        const echoes = ownEchoes.get(entry.chat) ?? [];
+        echoes.push(entry.sig);
+        ownEchoes.set(entry.chat, echoes);
+        jobs.push(
+          ctx.command("draftSet", {
+            chat: entry.chat,
+            text: entry.text,
+            ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+            source: "human",
+          }).then(() => {
+            if (syncAttempts.get(entry.chat) !== attemptId) return;
+            pendingSigs.delete(entry.chat);
+            if (pendingSync.get(key)?.sig === entry.sig) {
+              pendingSync.delete(key);
+            }
+            if (model.account === entry.account) {
+              lastSynced.set(entry.chat, entry.sig);
+            }
+          }).catch(() => {
+            takeOwnEcho(entry.chat, entry.sig);
+            if (syncAttempts.get(entry.chat) === attemptId) {
+              pendingSigs.delete(entry.chat);
+            }
+          }),
+        );
+      }
+    }
+    if (jobs.length) await Promise.allSettled(jobs);
+  }
+
+  function resetComposerSync() {
+    for (const timer of syncTimers.values()) clearTimeout(timer);
+    syncTimers.clear();
+    lastSynced.clear();
+    pendingSigs.clear();
+    syncAttempts.clear();
+    ownEchoes.clear();
+    pendingSync.clear();
+    refreshing = null;
+  }
+
+  function clearComposerOwnEchoes() {
+    ownEchoes.clear();
+  }
+
+  function flushOnHide() {
+    if (syncTimers.size || pendingSync.size) {
+      void flushPendingDraftSync({ immediate: true });
+    }
+  }
+  if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("pagehide", flushOnHide);
+  }
+  if (typeof globalThis.document?.addEventListener === "function") {
+    globalThis.document.addEventListener("visibilitychange", () => {
+      if (globalThis.document.visibilityState === "hidden") flushOnHide();
+    });
   }
 
   // Consumes one pending echo of this client's own draftSet, if any.
@@ -85,14 +207,21 @@ export function createComposerController(ctx) {
     return true;
   }
 
-  function saveComposer() {
+  function saveComposer({ allowComposing = false, replyOnly = false } = {}) {
     const { text, cursor, composing } = ctx.readComposer();
-    if (composing) return;
+    if (composing && !allowComposing && !replyOnly) return;
     const existing = ctx.chatDraft(undefined, undefined, false);
-    if (!existing && !text && !model.reply) return;
+    const effectiveText = replyOnly && composing
+      ? (existing?.text || "")
+      : text;
+    if (!existing && !effectiveText && !model.reply) return;
     const draft = existing || ctx.chatDraft();
     if (!draft) return;
-    const changed = draft.text !== text || draft.reply?.id !== model.reply?.id;
+    if (allowComposing && effectiveText !== model.mentionText) {
+      adjustMentions(model.mentionText, effectiveText, cursor);
+    }
+    const changed = draft.text !== effectiveText ||
+      draft.reply?.id !== model.reply?.id;
     // A different tab may have edited or cleared this chat since it opened.
     // Only a content edit may replace that newer draft.
     if (ctx.isStoredEditorCurrent?.(model.account, model.active) === false) {
@@ -106,7 +235,7 @@ export function createComposerController(ctx) {
     if (
       changed || draft.cursor !== cursor || draft.mentions !== model.mentions
     ) {
-      draft.text = text;
+      draft.text = effectiveText;
       draft.reply = model.reply;
       draft.mentions = model.mentions;
       draft.cursor = cursor;
@@ -115,7 +244,7 @@ export function createComposerController(ctx) {
     if (draft.fromShared) return;
     syncDraftToDaemon(
       model.active,
-      text,
+      effectiveText,
       model.reply?.id ? String(model.reply.id) : "",
     );
   }
@@ -137,34 +266,61 @@ export function createComposerController(ctx) {
     ctx.resizeComposer();
     ctx.updateMentionPicker();
   }
-  function adjustMentions(previous, next) {
+  function adjustMentions(previous, next, caret) {
     model.mentionText = next;
     if (!model.mentions.length) return;
+    const bounded = typeof caret === "number" && Number.isFinite(caret) &&
+      caret >= 0 && caret <= next.length;
+    const delta = next.length - previous.length;
+    const maxPrefix = bounded
+      ? Math.min(
+        previous.length,
+        next.length,
+        Math.max(0, caret - Math.max(0, delta)),
+      )
+      : Math.min(previous.length, next.length);
     let start = 0;
-    while (
-      start < previous.length && start < next.length &&
-      previous[start] === next[start]
-    ) start++;
+    while (start < maxPrefix && previous[start] === next[start]) start++;
+    const maxSuffix = bounded
+      ? Math.min(
+        previous.length - start,
+        next.length - start,
+        next.length - caret,
+      )
+      : Math.min(previous.length - start, next.length - start);
     let suffix = 0;
     while (
-      suffix < previous.length - start && suffix < next.length - start &&
+      suffix < maxSuffix &&
       previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
     ) suffix++;
-    const oldEnd = previous.length - suffix,
-      delta = next.length - previous.length;
+    const oldEnd = previous.length - suffix;
     model.mentions = model.mentions.flatMap((item) => {
+      let shifted = null;
       if (oldEnd <= item.start) {
-        return [{ ...item, start: item.start + delta, end: item.end + delta }];
+        shifted = {
+          ...item,
+          start: item.start + delta,
+          end: item.end + delta,
+        };
+      } else if (start >= item.end) {
+        shifted = item;
       }
-      if (start >= item.end) return [item];
+      if (
+        shifted && shifted.start >= 0 && shifted.end <= next.length &&
+        next.slice(shifted.start, shifted.end) === shifted.label
+      ) {
+        return [shifted];
+      }
       return [];
     });
   }
   function composerInput() {
-    const { text, composing } = ctx.readComposer();
+    const { text, cursor, composing } = ctx.readComposer();
     ctx.resizeComposer();
     if (composing) return;
-    if (text !== model.mentionText) adjustMentions(model.mentionText, text);
+    if (text !== model.mentionText) {
+      adjustMentions(model.mentionText, text, cursor);
+    }
     saveComposer();
     ctx.updateMentionPicker();
   }
@@ -222,9 +378,17 @@ export function createComposerController(ctx) {
     const item = model.mentionChoices[index];
     if (!item) return;
     const { text, cursor } = ctx.readComposer(), start = model.mentionStart;
+    if (
+      start < 0 || start >= text.length || start > cursor ||
+      cursor > text.length || text[start] !== "@"
+    ) {
+      setMentionOpen(false);
+      return;
+    }
     const label = `@${item.name}`;
     ctx.replaceComposerRange(`${label} `, start, cursor);
-    adjustMentions(text, ctx.readComposer().text);
+    const after = ctx.readComposer();
+    adjustMentions(text, after.text, after.cursor);
     model.mentions.push({
       start,
       end: start + label.length,
@@ -269,6 +433,7 @@ export function createComposerController(ctx) {
 
   function hydrateRemoteDraft(draft, live = false) {
     if (!model.account || !draft?.chat) return;
+    if (pendingSync.has(`${model.account}\0${draft.chat}`)) return;
     const text = String(draft.text || "");
     const replyTo = draft.replyTo ? String(draft.replyTo) : "";
     const sig = `${model.account}\0${text}\0${replyTo}`;
@@ -277,6 +442,15 @@ export function createComposerController(ctx) {
     // Adopt further edits to an imported draft until this client actually
     // changes its content. Moving the cursor does not take ownership.
     if (!existing?.fromShared && (existing?.text || existing?.reply)) return;
+    if (
+      !existing || existing.fromShared ||
+      ctx.isStoredEditorCurrent?.(model.account, draft.chat) === false
+    ) {
+      const stored = ctx.readStoredEditor?.(model.account, draft.chat);
+      if (stored && !stored.fromShared && (stored.text || stored.reply)) {
+        return;
+      }
+    }
     const active = draft.chat === model.active;
     if (active && ctx.readComposer().composing) return;
     const hasContent = Boolean(text || replyTo);
@@ -343,19 +517,27 @@ export function createComposerController(ctx) {
     }
   }
 
-  function refreshDaemonDrafts() {
+  async function refreshDaemonDrafts() {
     if (
       !model.connected || !model.account || typeof ctx.command !== "function"
-    ) return Promise.resolve();
+    ) return false;
     const account = model.account;
     const newer = new Set();
     refreshing = newer;
-    return ctx.command("draftsList", {}).then((data) => {
-      if (refreshing !== newer || model.account !== account) return;
+    try {
+      await flushPendingDraftSync({ immediate: true });
+      if (
+        refreshing !== newer || model.account !== account || !model.connected
+      ) return false;
+      const data = await ctx.command("draftsList", {});
+      if (refreshing !== newer || model.account !== account) return false;
       if (data) applyDaemonDrafts(data, newer);
-    }).catch(() => {}).finally(() => {
+      return true;
+    } catch {
+      return false;
+    } finally {
       if (refreshing === newer) refreshing = null;
-    });
+    }
   }
 
   function useSuggestion(item) {
@@ -364,6 +546,7 @@ export function createComposerController(ctx) {
     ctx.writeComposer(text, text.length);
     model.mentionText = text;
     model.mentions = [];
+    setMentionOpen(false);
     if (item.replyTo) {
       const targetId = String(item.replyTo);
       const hit = Array.isArray(model.messages)
@@ -433,5 +616,7 @@ export function createComposerController(ctx) {
     useSuggestion,
     approveSuggestion,
     dismissSuggestion,
+    resetComposerSync,
+    clearComposerOwnEchoes,
   };
 }

@@ -64,6 +64,7 @@ export async function chrome(h) {
   await phoneGestures(h);
   await crossBreakpoint(h);
   await narrow(h);
+  await modalsAxe(h);
 }
 
 async function desktop(h) {
@@ -674,63 +675,163 @@ async function crossBreakpoint(h) {
 }
 
 async function narrow(h) {
+  for (const locale of ["zh-TW", "en-US"]) {
+    const context = await h.context({
+      locale,
+      viewport: { width: 320, height: 640 },
+      isMobile: true,
+      hasTouch: true,
+      bypassCSP: true,
+    });
+    await context.addInitScript(() => {
+      if (location.protocol !== "http:") return;
+      localStorage["enil.settings"] = JSON.stringify({
+        theme: "system",
+        textSize: 150,
+        sound: false,
+      });
+    });
+    const page = await context.newPage();
+    const tap = await tapSocket(page);
+    await h.signIn(page);
+    await page.addScriptTag({ content: axe.source });
+    await topLeft(page, "#settings-open");
+    const narrowToggle = await page.locator("#mobile-search-toggle")
+      .boundingBox();
+    assert.ok(
+      narrowToggle && narrowToggle.width >= 44 && narrowToggle.height >= 44,
+      `320 toggle target size (${locale})`,
+    );
+    assert.deepEqual(await overflow(page), [], `320 list (${locale})`);
+    await axeScan(page, `320 150% list (${locale})`);
+    if (locale === "en-US") {
+      await page.locator("#mobile-search-toggle").tap();
+      await page.locator("#sidebar-tools").waitFor({ state: "visible" });
+      assert.deepEqual(await overflow(page), [], "320 list tools (en-US)");
+      await page.locator("#mobile-search-toggle").tap();
+    }
+    await page.locator("#settings-open").tap();
+    await page.locator("#web-signout").scrollIntoViewIfNeeded();
+    assert.deepEqual(await overflow(page), [], `320 settings (${locale})`);
+    await axeScan(page, `320 150% settings (${locale})`);
+    await page.locator("#settings-close").tap();
+    await page.getByRole("button", { name: /STUB 家庭群組/ }).tap();
+    await page.locator(`#messages article.message-row`).first().waitFor();
+    assert.equal(
+      await page.locator("#active-name").textContent(),
+      "STUB 家庭群組",
+    );
+    assert.deepEqual(await overflow(page), [], `320 chat (${locale})`);
+    await axeScan(page, `320 150% chat (${locale})`);
+    await page.locator("#back").tap();
+
+    if (locale === "zh-TW") {
+      const state = await h.state();
+      tap.socket.send(JSON.stringify({
+        web: "state",
+        state: {
+          ...state,
+          me: {},
+          login: { status: "qr", qrPng: `${h.stateDir}/media/stub-shot1.png` },
+        },
+      }));
+      await page.getByAltText("LINE login QR code").waitFor();
+      await bottomLeft(page, "#corner-settings");
+      assert.deepEqual(await overflow(page), [], "320 LINE sign-in");
+      await axeScan(page, "320 150% LINE sign-in");
+      tap.socket.send(JSON.stringify({ web: "state", state }));
+      await page.locator("#workspace:not([hidden])").waitFor();
+    }
+    await context.close();
+  }
+  h.step("no-overflow-320-150");
+}
+
+async function modalsAxe(h) {
   const context = await h.context({
-    locale: "zh-TW",
-    viewport: { width: 320, height: 640 },
-    isMobile: true,
-    hasTouch: true,
+    locale: "en-US",
+    viewport: { width: 1280, height: 800 },
     bypassCSP: true,
   });
-  await context.addInitScript(() => {
-    if (location.protocol !== "http:") return;
-    localStorage["enil.settings"] = JSON.stringify({
-      theme: "system",
-      textSize: 150,
-      sound: false,
-    });
-  });
+  await context.route("**/api/profiles", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        profiles: [
+          { name: "default", me: { displayName: "Stub User" }, unread: 0 },
+          { name: "work", me: { displayName: "Work" }, unread: 2 },
+        ],
+      }),
+    }));
   const page = await context.newPage();
-  const tap = await tapSocket(page);
-  await h.signIn(page);
-  await page.addScriptTag({ content: axe.source });
-  await topLeft(page, "#settings-open");
-  const narrowToggle = await page.locator("#mobile-search-toggle")
-    .boundingBox();
-  assert.ok(
-    narrowToggle && narrowToggle.width >= 44 && narrowToggle.height >= 44,
-    "320 toggle target size",
-  );
-  assert.deepEqual(await overflow(page), [], "320 list");
-  await axeScan(page, "320 150% list");
-  await page.locator("#settings-open").tap();
-  await page.locator("#web-signout").scrollIntoViewIfNeeded();
-  assert.deepEqual(await overflow(page), [], "320 settings");
-  await axeScan(page, "320 150% settings");
-  await page.locator("#settings-close").tap();
-  await page.getByRole("button", { name: /STUB 家庭群組/ }).tap();
-  await page.locator(`#messages article.message-row`).first().waitFor();
-  assert.equal(
-    await page.locator("#active-name").textContent(),
-    "STUB 家庭群組",
-  );
-  assert.deepEqual(await overflow(page), [], "320 chat");
-  await page.locator("#back").tap();
-
-  const state = await h.state();
-  tap.socket.send(JSON.stringify({
-    web: "state",
-    state: {
-      ...state,
-      me: {},
-      login: { status: "qr", qrPng: `${h.stateDir}/media/stub-shot1.png` },
+  await tapSocket(page, {
+    client(frame, { socket }) {
+      if (frame.cmd === "albums") {
+        socket.send(JSON.stringify({
+          id: frame.id,
+          ok: true,
+          data: {
+            albums: [{
+              id: "alb-axe",
+              title: "Team Photos",
+              photoCount: 1,
+              updatedAt: Date.now(),
+              photos: [],
+            }],
+          },
+        }));
+        return false;
+      }
+      return true;
     },
-  }));
-  await page.getByAltText("LINE login QR code").waitFor();
-  await bottomLeft(page, "#corner-settings");
-  assert.deepEqual(await overflow(page), [], "320 LINE sign-in");
-  await axeScan(page, "320 150% LINE sign-in");
-  tap.socket.send(JSON.stringify({ web: "state", state }));
-  await page.locator("#workspace:not([hidden])").waitFor();
-  h.step("no-overflow-320-150");
+  });
+  await page.goto(h.base, { waitUntil: "domcontentloaded" });
+  await page.addScriptTag({ content: axe.source });
+  await axeScan(page, "signin-screen");
+
+  await page.getByLabel("Web key").fill(KEY);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.locator("#connection.connected").waitFor();
+
+  await page.locator("#switcher-open").click();
+  await page.locator("#switcher[open]").waitFor();
+  await axeScan(page, "switcher");
+  await page.keyboard.press("Escape");
+
+  await page.locator("#message-search-open").click();
+  await page.locator("#message-search[open]").waitFor();
+  await axeScan(page, "message-search");
+  await page.keyboard.press("Escape");
+
+  await page.locator("#profile-switcher-open").click();
+  await page.locator("#profile-switcher[open]").waitFor();
+  await axeScan(page, "profile-switcher");
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await page.locator("article.message-row").first().waitFor();
+
+  await page.locator("#chat-options > summary").click();
+  await page.locator("#category-chat").click();
+  await page.locator("#category-dialog[open]").waitFor();
+  await axeScan(page, "category-dialog");
+  await page.keyboard.press("Escape");
+
+  await page.locator("#chat-options > summary").click();
+  await page.locator("#chat-albums").click();
+  await page.locator("#album-dialog[open]").waitFor();
+  await axeScan(page, "album-dialog");
+  await page.keyboard.press("Escape");
+
+  const img = page.locator("article.message-row img.media-image").first();
+  if (await img.count()) {
+    await img.scrollIntoViewIfNeeded();
+    await img.click();
+    await page.locator("#lightbox[open]").waitFor();
+    await axeScan(page, "lightbox");
+    await page.keyboard.press("Escape");
+  }
   await context.close();
+  h.step("modals-wcag-axe");
 }

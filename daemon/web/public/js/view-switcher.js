@@ -96,7 +96,7 @@ export function createSwitcherView(ctx) {
   function titleStatus() {
     if (!$("signin-screen").hidden) return "titleSignin";
     const text = $("connection-text").textContent;
-    if (text === (ctx.english ? "Sign-in required" : "需要重新登入")) {
+    if (text === t("signInRequired")) {
       return "titleSignin";
     }
     if (!$("app").hidden && !$("connection").classList.contains("connected")) {
@@ -179,7 +179,9 @@ export function createSwitcherView(ctx) {
     });
     list.replaceChildren(...nodes);
     if (!nodes.length) {
-      list.append(el("li", "switcher-empty", t("noChats")));
+      const empty = el("li", "switcher-empty", t("noChats"));
+      empty.setAttribute("role", "presentation");
+      list.append(empty);
     }
     select(index);
     status.textContent = `${results.length} ${t("switcherResults")}`;
@@ -198,7 +200,10 @@ export function createSwitcherView(ctx) {
     option.scrollIntoView({ block: "nearest" });
   }
   function open() {
-    if (dialog.open || $("workspace").hidden || $("lightbox").open) return;
+    if (
+      dialog.open || $("workspace").hidden ||
+      Boolean(document.querySelector("dialog[open]"))
+    ) return;
     returnFocus = document.activeElement;
     input.value = "";
     index = 0;
@@ -264,6 +269,7 @@ export function createSwitcherView(ctx) {
     if (event.target === dialog) close();
   });
   $("switcher-open").addEventListener("click", open);
+  $("switcher-close")?.addEventListener("click", () => close());
   $("next-unread").addEventListener("click", () => nextUnread());
   $("switcher-open").setAttribute(
     "aria-keyshortcuts",
@@ -285,12 +291,13 @@ export function createSwitcherView(ctx) {
       (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
     ) {
       if (dialog.open) close();
-      else open();
+      else if (!document.querySelector("dialog[open]")) open();
       if (dialog.open || !$("workspace").hidden) event.preventDefault();
       return;
     }
     if (
-      dialog.open || $("lightbox").open || $("workspace").hidden ||
+      Boolean(document.querySelector("dialog[open]")) ||
+      $("workspace").hidden ||
       event.ctrlKey || event.metaKey || event.shiftKey
     ) return;
     const target = event.target instanceof Element ? event.target : null;

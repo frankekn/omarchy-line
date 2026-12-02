@@ -444,10 +444,61 @@ async function contrast(h) {
       bypassCSP: true,
     });
     const page = await context.newPage();
+    const histories = new Set();
+    let meMid = "ustub-me";
+    await tapSocket(page, {
+      client(frame) {
+        if (frame.cmd === "history" && frame.chat === "cstub-family") {
+          histories.add(frame.id);
+        }
+        return true;
+      },
+      server(frame) {
+        if (frame.web === "state" && frame.state.me?.mid) {
+          meMid = frame.state.me.mid;
+        }
+        if (histories.delete(frame.id)) {
+          frame.data.push({
+            id: "contrast-own-link",
+            chat: "cstub-family",
+            from: meMid,
+            fromName: "Me",
+            own: true,
+            time: Date.now() + 5000,
+            contentType: "NONE",
+            text: "@STUB Alice https://example.com",
+            mentions: [{ start: 0, end: 11, mid: "u-alice" }],
+          });
+        }
+        return true;
+      },
+    });
     await h.signIn(page);
     await page.addScriptTag({ content: axe.source });
     await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
     await page.locator("article.message-row").first().waitFor();
+    await page.locator('article[data-message-id="contrast-own-link"] a')
+      .waitFor();
+    await page.evaluate(() => {
+      const bubble = document.querySelector(".message-row.own .bubble");
+      if (!bubble || bubble.querySelector(".media-upload-wrap")) return;
+      const wrap = document.createElement("div");
+      wrap.className = "media-upload-wrap";
+      const placeholder = document.createElement("div");
+      placeholder.className = "media-placeholder";
+      placeholder.textContent = "Uploading preview";
+      const progress = document.createElement("div");
+      progress.className = "media-upload-progress";
+      const bar = document.createElement("div");
+      bar.className = "media-upload-bar";
+      bar.style.width = "65%";
+      const pct = document.createElement("span");
+      pct.className = "media-upload-pct";
+      pct.textContent = "65%";
+      progress.append(bar, pct);
+      wrap.append(placeholder, progress);
+      bubble.append(wrap);
+    });
     // The system theme only differs by scheme; named themes need one pass.
     const themes = colorScheme === "dark" ? THEMES : ["system"];
     for (const theme of themes) {
@@ -501,145 +552,201 @@ async function contrast(h) {
 }
 
 async function narrow(h) {
-  const context = await h.context({
-    locale: "zh-TW",
-    viewport: { width: 320, height: 640 },
-    isMobile: true,
-    hasTouch: true,
-  });
-  await context.addInitScript(instrument);
-  await context.addInitScript(() => {
-    // about:blank denies storage; only the app origin needs the setting.
-    if (location.protocol !== "http:") return;
-    localStorage["enil.settings"] = JSON.stringify({
-      theme: "gruvbox",
-      textSize: 150,
-      sound: false,
-    });
-  });
-  const page = await context.newPage();
-  await h.signIn(page);
-  const overflow = () =>
-    page.evaluate(() =>
-      [
-        document.scrollingElement,
-        ...document.querySelectorAll(
-          ".sidebar, .sidebar-bottom, .chat-header, .composer, .settings",
-        ),
-      ].flatMap((node) =>
-        node && node.getClientRects().length &&
-          node.scrollWidth > node.clientWidth + 1
-          ? [`${node.className || node.tagName} ${node.scrollWidth}`]
-          : []
-      )
-    );
-  await until(
-    () => page.evaluate(() => globalThis.__firstFrame !== undefined),
-    "legacy first frame",
-  );
-  const first = await page.evaluate(() => globalThis.__firstFrame);
-  assert.deepEqual(
-    [first.size, first.messageSize, first.fontSize, first.composerFontSize],
-    ["150", "150", "21px", "21px"],
-    "legacy size applies to both controls before the first frame",
-  );
-  assert.deepEqual(await overflow(), [], "chat list");
-  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
-  await page.locator("#mobile-search-toggle").tap();
-  assert.equal(await page.locator("#sidebar-tools").isVisible(), true);
-  assert.equal(
-    await page.evaluate(() => document.activeElement?.id),
-    "search",
-  );
-  assert.equal(
-    await page.locator(".nav-actions button:not([hidden])").evaluateAll(
-      (buttons) =>
-        new Set(buttons.map((node) => node.getBoundingClientRect().top)).size,
-    ),
-    1,
-    "list shortcuts stay on one row at 320 px and 150% text",
-  );
-  assert.deepEqual(await overflow(), [], "chat list tools expanded");
-  await page.locator("#mobile-search-toggle").tap();
-  assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
-  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
-  await page.locator("article.message-row").first().waitFor();
-  assert.deepEqual(await overflow(), [], "chat");
-  await page.locator("#back").click();
-  await page.locator("#settings-open").click();
-  await page.locator("#settings").waitFor();
-  assert.deepEqual(await overflow(), [], "settings");
-  for (const group of ["#text-sizes", "#message-text-sizes"]) {
-    assert.equal(
-      await page.locator(`${group} input:checked`).inputValue(),
-      "150",
-    );
-  }
-  assert.equal(
-    await page.getByRole("group", { name: "介面字體", exact: true }).count(),
-    1,
-  );
-  assert.equal(
-    await page.getByRole("group", { name: "閱讀字體", exact: true }).count(),
-    1,
-  );
-  h.step("legacy text size preserves both saved sizes at 320 px");
   for (
-    const [
-      textSize,
-      messageTextSize,
-      bubbleSize,
-      composerSize,
-      previewSize,
-      nameSize,
-      headingSize,
-    ] of [
-      [85, 150, "21px", "21px", "21px", "24px", "27px"],
-      [150, 85, "11.9px", "16px", "11.9px", "13.6px", "15.3px"],
+    const {
+      locale,
+      textSizesLabel,
+      messageSizesLabel,
+    } of [
+      {
+        locale: "zh-TW",
+        textSizesLabel: "介面字體",
+        messageSizesLabel: "閱讀字體",
+      },
+      {
+        locale: "en-US",
+        textSizesLabel: "Interface text",
+        messageSizesLabel: "Reading text",
+      },
     ]
   ) {
-    await page.locator(`#text-sizes input[value="${textSize}"]`).check();
-    await page.locator(`#message-text-sizes input[value="${messageTextSize}"]`)
-      .check();
+    const context = await h.context({
+      locale,
+      viewport: { width: 320, height: 640 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    await context.addInitScript(instrument);
+    await context.addInitScript(() => {
+      // about:blank denies storage; only the app origin needs the setting.
+      if (location.protocol !== "http:") return;
+      localStorage["enil.settings"] = JSON.stringify({
+        theme: "gruvbox",
+        textSize: 150,
+        sound: false,
+      });
+    });
+    const page = await context.newPage();
+    await h.signIn(page);
+    const overflow = () =>
+      page.evaluate(() =>
+        [
+          document.scrollingElement,
+          ...document.querySelectorAll(
+            ".sidebar, .sidebar-bottom, .chat-header, .messages, " +
+              ".media-placeholder, .composer, .settings, #switcher[open], " +
+              "#message-search[open]",
+          ),
+        ].flatMap((node) =>
+          node && node.getClientRects().length &&
+            node.scrollWidth > node.clientWidth + 1
+            ? [
+              `${
+                node.id || node.className || node.tagName
+              } ${node.scrollWidth}`,
+            ]
+            : []
+        )
+      );
+    await until(
+      () => page.evaluate(() => globalThis.__firstFrame !== undefined),
+      `legacy first frame (${locale})`,
+    );
+    const first = await page.evaluate(() => globalThis.__firstFrame);
+    assert.deepEqual(
+      [first.size, first.messageSize, first.fontSize, first.composerFontSize],
+      ["150", "150", "21px", "21px"],
+      `legacy size applies to both controls before the first frame (${locale})`,
+    );
+    assert.deepEqual(await overflow(), [], `chat list (${locale})`);
+    assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
+    await page.locator("#mobile-search-toggle").tap();
+    assert.equal(await page.locator("#sidebar-tools").isVisible(), true);
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.id),
+      "search",
+    );
+    const shortcuts = await page.locator(".nav-actions button:not([hidden])")
+      .evaluateAll((buttons) => {
+        const rects = buttons.map((node) => node.getBoundingClientRect());
+        return {
+          rows: new Set(rects.map((rect) => rect.top)).size,
+          inBounds: rects.every((rect) => rect.left >= 0 && rect.right <= 320),
+        };
+      });
+    assert.ok(
+      shortcuts.inBounds &&
+        (locale === "zh-TW" ? shortcuts.rows === 1 : shortcuts.rows <= 2),
+      `list shortcuts fit cleanly at 320 px and 150% text (${locale}): ${
+        JSON.stringify(shortcuts)
+      }`,
+    );
     assert.deepEqual(
       await overflow(),
       [],
-      `settings ${textSize}/${messageTextSize}`,
+      `chat list tools expanded (${locale})`,
     );
-    assert.deepEqual(
-      await page.evaluate(() => JSON.parse(localStorage["enil.settings"])),
-      { theme: "gruvbox", textSize, messageTextSize, sound: false },
-    );
+    await page.locator("#switcher-open").tap();
+    await page.locator("#switcher[open]").waitFor();
+    assert.deepEqual(await overflow(), [], `switcher (${locale})`);
     await page.keyboard.press("Escape");
-    assert.deepEqual(
-      await overflow(),
-      [],
-      `chat list ${textSize}/${messageTextSize}`,
-    );
+    await page.locator("#switcher").waitFor({ state: "hidden" });
+    await page.locator("#message-search-open").tap();
+    await page.locator("#message-search[open]").waitFor();
+    assert.deepEqual(await overflow(), [], `message-search (${locale})`);
+    await page.keyboard.press("Escape");
+    await page.locator("#message-search").waitFor({ state: "hidden" });
+    await page.locator("#mobile-search-toggle").tap();
+    assert.equal(await page.locator("#sidebar-tools").isVisible(), false);
     await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
     await page.locator("article.message-row").first().waitFor();
-    assert.deepEqual(
-      await page.evaluate(() => [
-        getComputedStyle(document.querySelector(".bubble")).fontSize,
-        getComputedStyle(document.querySelector("#message-input")).fontSize,
-        getComputedStyle(document.querySelector(".row-preview")).fontSize,
-        getComputedStyle(document.querySelector(".row-name")).fontSize,
-        getComputedStyle(document.querySelector("#active-name")).fontSize,
-      ]).then((sizes) => sizes.map(roundedFontSize)),
-      [bubbleSize, composerSize, previewSize, nameSize, headingSize],
-    );
-    assert.deepEqual(
-      await overflow(),
-      [],
-      `chat ${textSize}/${messageTextSize}`,
-    );
+    assert.deepEqual(await overflow(), [], `chat (${locale})`);
     await page.locator("#back").click();
     await page.locator("#settings-open").click();
+    await page.locator("#settings").waitFor();
+    assert.deepEqual(await overflow(), [], `settings (${locale})`);
+    for (const group of ["#text-sizes", "#message-text-sizes"]) {
+      assert.equal(
+        await page.locator(`${group} input:checked`).inputValue(),
+        "150",
+      );
+    }
+    assert.equal(
+      await page.getByRole("group", { name: textSizesLabel, exact: true })
+        .count(),
+      1,
+    );
+    assert.equal(
+      await page.getByRole("group", { name: messageSizesLabel, exact: true })
+        .count(),
+      1,
+    );
+    if (locale === "zh-TW") {
+      h.step("legacy text size preserves both saved sizes at 320 px");
+    }
+    for (
+      const [
+        textSize,
+        messageTextSize,
+        bubbleSize,
+        composerSize,
+        previewSize,
+        nameSize,
+        headingSize,
+      ] of [
+        [85, 150, "21px", "21px", "21px", "24px", "27px"],
+        [150, 85, "11.9px", "16px", "11.9px", "13.6px", "15.3px"],
+      ]
+    ) {
+      await page.locator(`#text-sizes input[value="${textSize}"]`).check();
+      await page.locator(
+        `#message-text-sizes input[value="${messageTextSize}"]`,
+      )
+        .check();
+      assert.deepEqual(
+        await overflow(),
+        [],
+        `settings ${textSize}/${messageTextSize} (${locale})`,
+      );
+      assert.deepEqual(
+        await page.evaluate(() => JSON.parse(localStorage["enil.settings"])),
+        { theme: "gruvbox", textSize, messageTextSize, sound: false },
+      );
+      await page.keyboard.press("Escape");
+      assert.deepEqual(
+        await overflow(),
+        [],
+        `chat list ${textSize}/${messageTextSize} (${locale})`,
+      );
+      await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+      await page.locator("article.message-row").first().waitFor();
+      assert.deepEqual(
+        await page.evaluate(() => [
+          getComputedStyle(document.querySelector(".bubble")).fontSize,
+          getComputedStyle(document.querySelector("#message-input")).fontSize,
+          getComputedStyle(document.querySelector(".row-preview")).fontSize,
+          getComputedStyle(document.querySelector(".row-name")).fontSize,
+          getComputedStyle(document.querySelector("#active-name")).fontSize,
+        ]).then((sizes) => sizes.map(roundedFontSize)),
+        [bubbleSize, composerSize, previewSize, nameSize, headingSize],
+      );
+      assert.deepEqual(
+        await overflow(),
+        [],
+        `chat ${textSize}/${messageTextSize} (${locale})`,
+      );
+      await page.locator("#back").click();
+      await page.locator("#settings-open").click();
+    }
+    if (locale === "zh-TW") {
+      h.step(
+        "independent sizes at 320 px avoid overflow and keep the mobile input minimum",
+      );
+    } else {
+      h.step("narrow-en-US-dialogs-and-messages-320-150");
+    }
+    await context.close();
   }
-  h.step(
-    "independent sizes at 320 px avoid overflow and keep the mobile input minimum",
-  );
-  await context.close();
 }
 
 // Dragging the sidebar edge or its arrow keys sets a saved width that survives

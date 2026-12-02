@@ -206,7 +206,7 @@
         <form id="signin-form">
           <label for="web-key" data-i18n="webKey">Web key</label>
           <input id="web-key" name="key" type="password"
-            autocomplete="current-password"
+            autocomplete="current-password" enterkeyhint="go"
             required autofocus>
           <p id="signin-error" class="form-error" role="alert" hidden></p>
           <button class="primary wide" type="submit"
@@ -268,7 +268,7 @@
             </div>
             <div id="sidebar-tools" class="sidebar-tools">
               <label
-                class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only" data-i18n="search">搜尋聊天</span><input id="search" type="search" data-placeholder="search" placeholder="搜尋聊天" autocomplete="off" aria-keyshortcuts="/"></label>
+                class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only" data-i18n="search">搜尋聊天</span><input id="search" type="search" data-placeholder="search" placeholder="搜尋聊天" autocomplete="off" enterkeyhint="search" aria-keyshortcuts="/"></label>
               <div class="nav-actions">
                 <button id="switcher-open" class="text-button" type="button"
                   data-i18n="switcher"
@@ -301,7 +301,7 @@
           </div>
           <div id="chat-view" class="chat-view" hidden>
             <header
-              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h1 id="active-name"></h1><span id="active-subtitle" class="muted"></span></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
+              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h2 id="active-name"></h2><span id="active-subtitle" class="muted"></span></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
             <div id="messages" class="messages" role="log" aria-live="polite"
               aria-relevant="additions text" aria-labelledby="active-name"
               tabindex="0"></div>
@@ -310,8 +310,12 @@
             <div id="drop-overlay" class="drop-overlay" hidden
               data-i18n="dropFiles">放開以上傳檔案</div>
             <div class="composer-area">
-              <div id="mention-picker" class="mention-picker" role="group"
-                aria-label="Mentions" hidden></div>
+              <div id="mention-picker" class="mention-picker" hidden>
+                <div id="mention-error" class="mention-error" role="status"
+                  hidden></div>
+                <div id="mention-options" role="listbox"
+                  aria-label="Mentions"></div>
+              </div>
               <div id="upload-status" class="upload-status" role="status"
                 hidden></div>
               <div id="draft-suggestions" class="draft-suggestions"
@@ -341,7 +345,7 @@
            on the LINE sign-in screen. -->
       <div
         class="app-corner"><button id="corner-settings" class="icon-button settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" data-i18n-title="settings" aria-label="設定" title="設定"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button><span id="corner-connection" class="connection" role="status"><span class="status-dot"></span><span id="corner-connection-text"></span></span></div>
-      <div id="toast" class="toast" role="alert" hidden></div>
+      <div id="toast" class="toast" role="alert" popover="manual" hidden></div>
     </main>
     <dialog id="settings" class="settings" aria-labelledby="settings-title">
       <div class="settings-header">
@@ -391,14 +395,14 @@
           <dl id="daemon-status-list"></dl>
         </section>
         <fieldset id="profile-bar" class="profile-section" hidden>
-          <legend data-i18n="profile">帳號</legend>
+          <legend data-i18n="profiles">多帳號</legend>
           <div class="profile-bar">
             <div
               id="profile-list"
               class="profile-list"
-              role="tablist"
-              data-i18n-aria-label="profile"
-              aria-label="帳號"
+              role="group"
+              data-i18n-aria-label="profiles"
+              aria-label="多帳號"
             ></div>
             <button
               id="add-profile"
@@ -410,7 +414,7 @@
             </button>
             <button
               id="remove-profile"
-              class="text-button danger"
+              class="text-button danger-text"
               type="button"
               data-i18n="removeProfile"
               hidden
@@ -468,35 +472,45 @@
           <label id="category-name-label" class="sr-only"
             for="category-name">新分類名稱</label>
           <input id="category-name" type="text" autocomplete="off"
-            spellcheck="false">
+            enterkeyhint="done" spellcheck="false">
           <button id="category-submit" class="primary"
             type="submit">新增</button>
         </form>
       </div>
     </dialog>
     <dialog id="switcher" class="switcher" aria-labelledby="switcher-title">
-      <h2 id="switcher-title" class="sr-only"
-        data-i18n="switcher">切換聊天室</h2>
-      <input id="switcher-input" type="text" role="combobox"
-        aria-labelledby="switcher-title" aria-expanded="true"
-        aria-controls="switcher-list" aria-autocomplete="list"
-        autocomplete="off" spellcheck="false"
-        data-placeholder="switcherPlaceholder" placeholder="輸入聊天室名稱">
+      <div class="switcher-header">
+        <h2 id="switcher-title" class="sr-only"
+          data-i18n="switcher">切換聊天室</h2>
+        <input id="switcher-input" type="text" role="combobox"
+          aria-labelledby="switcher-title" aria-expanded="true"
+          aria-controls="switcher-list" aria-autocomplete="list"
+          autocomplete="off" enterkeyhint="search" spellcheck="false"
+          data-placeholder="switcherPlaceholder" placeholder="輸入聊天室名稱">
+        <button id="switcher-close" class="icon-button switcher-close"
+          type="button" data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
       <ul id="switcher-list" class="switcher-list" role="listbox"
         aria-labelledby="switcher-title"></ul>
       <p id="switcher-status" class="sr-only" role="status"></p>
     </dialog>
     <dialog id="message-search" class="switcher message-search"
       aria-labelledby="message-search-title">
-      <h2 id="message-search-title" class="sr-only"
-        data-i18n="messageSearch">搜尋訊息</h2>
-      <input id="message-search-input" type="text" role="combobox"
-        aria-labelledby="message-search-title" aria-expanded="true"
-        aria-controls="message-search-list" aria-autocomplete="list"
-        aria-describedby="message-search-scope" autocomplete="off"
-        spellcheck="false" maxlength="100"
-        data-placeholder="messageSearchPlaceholder"
-        placeholder="輸入要找的文字，按 Enter 搜尋">
+      <div class="switcher-header">
+        <h2 id="message-search-title" class="sr-only"
+          data-i18n="messageSearch">搜尋訊息</h2>
+        <input id="message-search-input" type="text" role="combobox"
+          aria-labelledby="message-search-title" aria-expanded="true"
+          aria-controls="message-search-list" aria-autocomplete="list"
+          aria-describedby="message-search-scope" autocomplete="off"
+          enterkeyhint="search" spellcheck="false" maxlength="100"
+          data-placeholder="messageSearchPlaceholder"
+          placeholder="輸入要找的文字，按 Enter 搜尋">
+        <button id="message-search-close" class="icon-button switcher-close"
+          type="button" data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
       <p id="message-search-scope" class="message-search-scope"><span
           data-i18n="messageSearchScope">只搜尋這台 daemon 已快取的訊息。</span>
         <span id="message-search-chat" hidden><span
@@ -509,7 +523,8 @@
         aria-labelledby="message-search-title"></ul>
       <p id="message-search-status" class="sr-only" role="status"></p>
     </dialog>
-    <dialog id="lightbox" class="lightbox">
+    <dialog id="lightbox" class="lightbox" data-i18n-aria-label="image"
+      aria-label="圖片">
       <div class="lightbox-toolbar">
         <div class="lightbox-navigation">
           <button id="lightbox-prev" class="icon-button" type="button"

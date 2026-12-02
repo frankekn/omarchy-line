@@ -34,6 +34,7 @@ export function securityHeaders(extra: HeadersInit = {}): Headers {
   h.set("X-Content-Type-Options", "nosniff");
   h.set("Referrer-Policy", "no-referrer");
   h.set("X-Frame-Options", "DENY");
+  h.set("Cross-Origin-Resource-Policy", "same-origin");
   if (!h.has("Cache-Control")) h.set("Cache-Control", "no-store");
   return h;
 }

@@ -12,6 +12,7 @@ import { profileApiBase } from "./dom.js";
 
 export function createStateController(ctx, { fetchBootstrap } = {}) {
   const model = ctx.model;
+  const isRestricted = () => model.state?.link?.reason === "restricted";
   let hydrateEpoch = 0;
   let resyncAfterHydration = false;
   let hydratedLinkChat = "";
@@ -175,11 +176,21 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         draftsLoadedFor = "";
         model.suggestions?.clear?.();
         ctx.renderSuggestions?.();
-        ctx.saveComposer();
+        ctx.saveComposer({ allowComposing: true });
+        ctx.abortUploads?.();
+        ctx.resetComposerSync?.();
+        model.retryFile = null;
+        model.files?.clear();
         ctx.closeChat();
         model.stickerPacks = null;
         ctx.clearAccountCache(previousAccount);
         ctx.clearMediaCache();
+        for (const [id, message] of model.sent) {
+          if (message.from === previousAccount) model.sent.delete(id);
+        }
+        for (const [id, entry] of model.sending ?? []) {
+          if (entry?.account === previousAccount) model.sending.delete(id);
+        }
         for (const [id, message] of model.queued) {
           if (message.from === previousAccount) model.queued.delete(id);
         }
@@ -194,9 +205,16 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       for (const [id, message] of model.sent) {
         if (message.from === previousAccount) model.sent.delete(id);
       }
+      for (const [id, entry] of model.sending ?? []) {
+        if (entry?.account === previousAccount) model.sending.delete(id);
+      }
       for (const [id, message] of model.queued) {
         if (message.from === previousAccount) model.queued.delete(id);
       }
+      model.files?.clear();
+      model.retryFile = null;
+      ctx.abortUploads?.();
+      ctx.resetComposerSync?.();
       model.account = "";
       draftsLoadedFor = "";
       model.suggestions?.clear?.();
@@ -231,8 +249,11 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       consumeEvents({ bootId: boot, events: state.events });
     }
     if (loggedIn && model.connected && draftsLoadedFor !== account) {
-      draftsLoadedFor = account;
-      ctx.refreshDaemonDrafts?.();
+      Promise.resolve(ctx.refreshDaemonDrafts?.()).then((ok) => {
+        if (ok !== false && model.account === account) {
+          draftsLoadedFor = account;
+        }
+      }).catch(() => {});
     }
     const clearCached = changedBoot || (becameReady && resyncAfterHydration);
     if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
@@ -243,8 +264,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       (clearCached || (becameReady && model.active && model.connected))
     ) {
       if (clearCached) ctx.clearHistoryCache();
-      if (model.active && model.connected) {
-        ctx.loadHistory(model.active, ctx.isViewingChat());
+      if (model.active && model.connected && !isRestricted()) {
+        ctx.loadHistory(model.active, ctx.isViewingChat(), clearCached);
       }
     }
   }
@@ -298,8 +319,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         resyncAfterHydration = true;
       } else {
         ctx.clearHistoryCache();
-        if (model.active && model.connected) {
-          ctx.loadHistory(model.active, ctx.isViewingChat());
+        if (model.active && model.connected && !isRestricted()) {
+          ctx.loadHistory(model.active, ctx.isViewingChat(), true);
         }
       }
     }
@@ -320,6 +341,10 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       const queued = model.queued.get(id);
       if (queued?.from === model.account && queued.chat === chat) {
         model.queued.delete(id);
+      }
+      const sending = model.sending?.get(id);
+      if (sending?.account === model.account && sending.chat === chat) {
+        model.sending.delete(id);
       }
       handOffLocalPreview(id, row);
     }
@@ -353,8 +378,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         resyncAfterHydration = true;
       } else {
         ctx.clearHistoryCache();
-        if (model.active && model.connected) {
-          ctx.loadHistory(model.active, ctx.isViewingChat());
+        if (model.active && model.connected && !isRestricted()) {
+          ctx.loadHistory(model.active, ctx.isViewingChat(), true);
         }
       }
     }
@@ -365,6 +390,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     }
     const chat = String(event.chat || "");
     if (event.kind === "deleteChat" && chat) {
+      ctx.abortUploads?.({ chat });
       ctx.removeChatCache?.(chat);
       model.chats = model.chats.filter((row) => String(row.mid) !== chat);
       ctx.renderChats();
@@ -383,6 +409,10 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       const queued = model.queued.get(id);
       if (queued?.from === model.account && queued.chat === chat) {
         model.queued.delete(id);
+      }
+      const sending = model.sending?.get(id);
+      if (sending?.account === model.account && sending.chat === chat) {
+        model.sending.delete(id);
       }
       handOffLocalPreview(id, event.message);
       ctx.forgetPending(chat, id);
@@ -420,7 +450,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (
       event.kind === "message" && event.message &&
       event.message.from !== model.account &&
-      event.message.id && ctx.isViewingChat()
+      event.message.id && ctx.isViewingChat() && !isRestricted() &&
+      ctx.isAtBottom?.() !== false
     ) {
       ctx.command("markRead", {
         chat: model.active,

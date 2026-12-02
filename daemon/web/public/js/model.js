@@ -41,6 +41,8 @@ export function createModel() {
     suggestions: new Map(),
     // Acknowledged bubbles stay in memory until their echo or history arrives.
     sent: new Map(),
+    // In-flight requests stay protected from history overwrites until resolved.
+    sending: new Map(),
     storageWarningShown: false,
     account: "",
     reply: null,

@@ -18,7 +18,10 @@ export type HeifTranscoder = (
   outputPath: string,
 ) => Promise<boolean>;
 
-export type SlotRunner = <T>(task: () => Promise<T>) => Promise<T>;
+export type SlotRunner = <T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+) => Promise<T>;
 
 function jpegTranscodeArgs(
   input: string,
@@ -130,19 +133,43 @@ export function defaultThumbTranscode(
   );
 }
 
-function makeSlot(max: number): SlotRunner {
+export function makeSlot(max: number, maxQueue = 32): SlotRunner {
   let active = 0;
-  const waiters: Array<() => void> = [];
-  return async <T>(task: () => Promise<T>): Promise<T> => {
-    if (active >= max) {
-      await new Promise<void>((resolve) => waiters.push(resolve));
+  const waiters: Array<{ resolve: () => void; cancel: () => void }> = [];
+  return async <T>(
+    task: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (active < max) {
+      active++;
+    } else {
+      if (waiters.length >= maxQueue) {
+        throw new Error("transcode queue full");
+      }
+      await new Promise<void>((resolve, reject) => {
+        const entry = {
+          resolve: () => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          cancel: () => {
+            const idx = waiters.indexOf(entry);
+            if (idx >= 0) waiters.splice(idx, 1);
+            reject(new DOMException("Aborted", "AbortError"));
+          },
+        };
+        const onAbort = () => entry.cancel();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        waiters.push(entry);
+      });
     }
-    active++;
     try {
       return await task();
     } finally {
-      active--;
-      waiters.shift()?.();
+      const next = waiters.shift();
+      if (next) next.resolve();
+      else active--;
     }
   };
 }
@@ -200,7 +227,9 @@ export async function ensureCachedJpeg(
   tmpPrefix: string,
   transcode: HeifTranscoder,
   withSlot: SlotRunner,
+  signal?: AbortSignal,
 ): Promise<string | null> {
+  if (signal?.aborted) return null;
   const slash = real.lastIndexOf("/");
   const parent = real.slice(0, slash);
   if (
@@ -225,6 +254,7 @@ export async function ensureCachedJpeg(
   if (inflight) return await inflight;
 
   const job = withSlot(async () => {
+    if (signal?.aborted) return null;
     const tmp = `${parent}/.${tmpPrefix}-${crypto.randomUUID()}.jpg`;
     let renamed = false;
     try {
@@ -246,6 +276,14 @@ export async function ensureCachedJpeg(
     } finally {
       if (!renamed) await Deno.remove(tmp).catch(() => {});
     }
+  }, signal).catch((error) => {
+    if (
+      error instanceof DOMException && error.name === "AbortError" ||
+      (error instanceof Error && error.message === "transcode queue full")
+    ) {
+      return null;
+    }
+    throw error;
   }).finally(() => {
     if (jpegPending.get(key) === job) jpegPending.delete(key);
   });

@@ -51,6 +51,7 @@ interface MarkReadModule {
   failSend(): void;
   retireDuringSend(): void;
   echoDuringSend(): void;
+  setRestriction(v: { code: string; since: number } | null): void;
 }
 
 const PRELUDE = `
@@ -74,6 +75,10 @@ let sendFails = false;
 let retire = false;
 let echo = false;
 let current = 1;
+let restriction: { code: string; since: number } | null = null;
+export function setRestriction(v: { code: string; since: number } | null) {
+  restriction = v;
+}
 export const owner = {
   base: {
     getReqseq: async () => ++calls.reqseq,
@@ -323,4 +328,13 @@ Deno.test("markRead arguments: a chat id and a decimal message id string", async
       String(upTo),
     );
   }
+});
+
+Deno.test("restriction stops markChatRead before touching LINE", async () => {
+  const m = await load();
+  m.seedRow(PEER, 3);
+  m.setRestriction({ code: "ABUSE_BLOCK", since: 1 });
+  assertEquals(await m.markChatRead(m.owner, 1, PEER, "18000000000010"), false);
+  assertEquals(m.calls.reqseq, 0);
+  assertEquals(m.calls.sent, []);
 });

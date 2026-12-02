@@ -1,5 +1,13 @@
 // Message row DOM construction and surgical patching for view-messages.js.
-import { $, el, formatClock, icon, richText, setAvatar } from "./dom.js";
+import {
+  $,
+  el,
+  formatClock,
+  icon,
+  richText,
+  setAvatar,
+  stopMediaIn,
+} from "./dom.js";
 
 export const reactionTypes = {
   NICE: "👍",
@@ -559,9 +567,13 @@ export function makeMessageNodeBuilder(deps) {
       const old = oldBubble.querySelector(`:scope > ${selector}`);
       const fresh = newBubble.querySelector(`:scope > ${selector}`);
       if (old && fresh && keep) return old;
-      if (old && fresh) old.replaceWith(fresh);
-      else if (old) old.remove();
-      else if (fresh) oldBubble.insertBefore(fresh, before);
+      if (old && fresh) {
+        stopMediaIn(old);
+        old.replaceWith(fresh);
+      } else if (old) {
+        stopMediaIn(old);
+        old.remove();
+      } else if (fresh) oldBubble.insertBefore(fresh, before);
       return fresh;
     }
     const oldText = oldBubble.querySelector(":scope > .message-text");

@@ -56,6 +56,20 @@ export function createUploadController(ctx) {
       );
     }
   }
+  const activeUploads = new Map();
+  function abortUploads({ chat = "" } = {}) {
+    let changed = false;
+    for (const [id, entry] of [...activeUploads.entries()]) {
+      if (chat && entry.chat !== chat) continue;
+      activeUploads.delete(id);
+      entry.controller.abort();
+      removeUploadingBubble(id, entry.chat);
+      changed = true;
+    }
+    if (changed && (!chat || model.active === chat)) {
+      ctx.renderMessages("preserve");
+    }
+  }
   function messageTypeFor(kind) {
     return kind === "image" || kind === "gif"
       ? "IMAGE"
@@ -63,9 +77,16 @@ export function createUploadController(ctx) {
       ? "VIDEO"
       : "FILE";
   }
-  function uploadFile(file, progress) {
+  function uploadFile(file, progress, signal) {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(Object.assign(new Error(t("uploadFailed")), { aborted: true }));
+        return;
+      }
       const xhr = new XMLHttpRequest();
+      const onAbort = () => xhr.abort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const cleanup = () => signal?.removeEventListener("abort", onAbort);
       xhr.open(
         "POST",
         `${profileApiBase()}/api/upload?name=${
@@ -78,6 +99,7 @@ export function createUploadController(ctx) {
         }
       });
       xhr.addEventListener("load", () => {
+        cleanup();
         if (xhr.status < 200 || xhr.status >= 300) {
           reject(new Error(`${t("uploadFailed")} (${xhr.status})`));
           return;
@@ -90,8 +112,14 @@ export function createUploadController(ctx) {
           reject(new Error(t("uploadFailed")));
         }
       });
-      xhr.addEventListener("error", () => reject(new Error(t("uploadFailed"))));
-      xhr.addEventListener("abort", () => reject(new Error(t("uploadFailed"))));
+      xhr.addEventListener("error", () => {
+        cleanup();
+        reject(new Error(t("uploadFailed")));
+      });
+      xhr.addEventListener("abort", () => {
+        cleanup();
+        reject(Object.assign(new Error(t("uploadFailed")), { aborted: true }));
+      });
       xhr.send(file);
     });
   }
@@ -150,8 +178,10 @@ export function createUploadController(ctx) {
     return items;
   }
   async function ensureConnected(account) {
-    if (!model.connected && !await ctx.waitConnected()) return false;
-    return model.connected && model.account === account;
+    const ready = () =>
+      ctx.isTransportReady ? ctx.isTransportReady() : model.connected;
+    if (!ready() && !await ctx.waitConnected()) return false;
+    return ready() && model.account === account;
   }
   /**
    * @param {File[] | FileList} files
@@ -159,13 +189,14 @@ export function createUploadController(ctx) {
    */
   async function sendFiles(files, retry = null) {
     const chat = retry?.chat || model.active, account = model.account;
+    if (retry?.account && retry.account !== account) return;
     if (!chat) {
       ctx.toast(t("offlineAction"));
       return;
     }
     const original = ctx.sendOriginalPhotos();
     const items = await snapshotFiles(files, original);
-    if (!items.length) return;
+    if (!items.length || model.account !== account) return;
     const baseTime = Date.now();
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -215,6 +246,10 @@ export function createUploadController(ctx) {
         if (item.compressible) {
           ready = await compressPhoto(item.file, item.head);
         }
+        if (model.account !== account) {
+          removeUploadingBubble(item.requestId, chat);
+          return;
+        }
         const refusal = sizeRefusal(item.kind, ready.size);
         if (refusal) {
           removeUploadingBubble(item.requestId, chat);
@@ -227,17 +262,29 @@ export function createUploadController(ctx) {
         }
         model.uploadCount++;
         ctx.showUploadStatus(ready.name);
+        const controller = new AbortController();
+        activeUploads.set(item.requestId, { chat, account, controller });
         try {
           const path = await uploadFile(ready, (percent) => {
+            if (controller.signal.aborted || model.account !== account) return;
             model.uploadProgress.set(item.requestId, percent);
-            if (model.account === account && model.active === chat) {
+            if (model.active === chat) {
               ctx.updateUploadProgress(item.requestId, percent);
             }
             ctx.showUploadStatus(ready.name, percent);
-          });
+          }, controller.signal);
+          activeUploads.delete(item.requestId);
           await previousGate;
+          if (controller.signal.aborted || model.account !== account) {
+            removeUploadingBubble(item.requestId, chat);
+            return;
+          }
           if (!await ensureConnected(account)) {
             throw new Error(t("offlineAction"));
+          }
+          if (controller.signal.aborted || model.account !== account) {
+            removeUploadingBubble(item.requestId, chat);
+            return;
           }
           const type = messageTypeFor(item.kind);
           model.uploads.delete(item.requestId);
@@ -265,12 +312,14 @@ export function createUploadController(ctx) {
           model.files.set(message.requestId, ready);
           ctx.sendOptimistic(chat, message);
         } finally {
+          activeUploads.delete(item.requestId);
           model.uploadCount--;
           if (!model.uploadCount) ctx.hideUploadStatus();
         }
       } catch (error) {
         removeUploadingBubble(item.requestId, chat);
         await previousGate;
+        if (error?.aborted || model.account !== account) return;
         if (model.account === account && model.active === chat) {
           ctx.renderMessages("preserve");
         }
@@ -300,6 +349,7 @@ export function createUploadController(ctx) {
   function filesChosen(files) {
     const retry = model.retryFile;
     model.retryFile = null;
+    if (retry?.account && retry.account !== model.account) return;
     if (files.length) sendFiles(retry ? files.slice(0, 1) : files, retry);
   }
   function cancelFileChoice() {
@@ -320,6 +370,7 @@ export function createUploadController(ctx) {
   }
   return {
     sendFiles,
+    abortUploads,
     selectFiles,
     selectPhotos,
     filesChosen,

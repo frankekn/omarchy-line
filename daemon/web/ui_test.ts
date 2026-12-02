@@ -41,6 +41,7 @@ import { createLoginView } from "./public/js/view-login.js";
 import { statusRows, statusTime } from "./public/js/view-status.js";
 import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
+import { createStickersController } from "./public/js/controller-stickers.js";
 import { createComposerController } from "./public/js/controller-composer.js";
 import {
   createLocalCache,
@@ -57,6 +58,7 @@ import { updateAppBadge } from "./public/js/view-switcher.js";
 import {
   COMPRESS_MIN_BYTES,
   compressPhoto,
+  isCompressiblePhoto,
   jpegFileName,
   scaledDimensions,
   shouldCompressPhoto,
@@ -4248,6 +4250,23 @@ Deno.test("local-cache persists snapshot and history, enforces caps/isolation, a
   assertEquals((await workCache.loadCachedSnapshot())?.account, "uW");
   assertEquals(fakeIdb.getAllCount(), 0);
 
+  // clearAllProfilesLocalCache wipes snapshots/histories/meta across all profiles.
+  await defCache.saveCachedSnapshot("uA", { me: { mid: "uA" }, chats: [] });
+  await defCache.clearAllProfilesLocalCache();
+  assertEquals(await defCache.loadCachedSnapshot(), null);
+  assertEquals(await workCache.loadCachedSnapshot(), null);
+  assertEquals(await workCache.loadCachedHistory("uW", "cW"), null);
+
+  // snapshot: coalesce cancellation uses a \0 delimiter ("u1" does not cancel "u10").
+  const snap10 = defCache.saveCachedSnapshot("u10", {
+    me: { mid: "u10" },
+    chats: [],
+  });
+  await defCache.clearAccountCache("u1");
+  await snap10;
+  assertEquals((await defCache.loadCachedSnapshot())?.account, "u10");
+  await defCache.clearAllProfilesLocalCache();
+
   // Per-account epoch: clearAccountCache(uA) does not drop concurrent saveCachedHistory(uB).
   const writeB = defCache.saveCachedHistory("uB", "cB-concurrent", [{
     id: "b-concurrent",
@@ -8236,5 +8255,800 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
   assert(
     orderBWs.some((w) => w.cmd === "members" && w.args.chat === "c-group"),
     `expected WS members for c-group, got ${JSON.stringify(orderBWs)}`,
+  );
+});
+
+Deno.test("restricted state halts automatic markRead, preview, and resync loadHistory", async () => {
+  const baseModel = createModel();
+  const model: Omit<typeof baseModel, "state" | "messages"> & {
+    state: Record<string, unknown>;
+    messages: Array<Record<string, unknown>>;
+  } = {
+    ...baseModel,
+    signedIn: true,
+    connected: true,
+    account: "u-me",
+    active: "c-1",
+    state: {
+      bootId: "b1",
+      login: { status: "ok" },
+      link: {
+        push: "down",
+        since: 1,
+        reason: "restricted",
+        code: "ABUSE_BLOCK",
+      },
+      me: { mid: "u-me", displayName: "Me" },
+      chats: [{ mid: "c-1", name: "Chat 1", unread: 2 }],
+    },
+    messages: [{ id: "m-1", chat: "c-1", from: "u-other", text: "hi" }],
+  };
+  const sent: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const ctx: Record<string, unknown> = {
+    model,
+    command(cmd: string, args: Record<string, unknown>) {
+      sent.push({ cmd, args });
+      return Promise.resolve({});
+    },
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    renderLogin: () => {},
+    renderAccount: () => {},
+    renderNotices: () => {},
+    renderChats: () => {},
+    renderActiveHeader: () => {},
+    renderMessages: () => {},
+    renderSuggestions: () => {},
+    setLastAccount: () => {},
+    clearLastAccount: () => {},
+    saveComposer: () => {},
+    restoreComposer: () => {},
+    showChat: () => {},
+    hideChat: () => {},
+    focusComposer: () => {},
+    reportFocus: () => {},
+    closeStickerPicker: () => {},
+    closeAlbums: () => {},
+    setMentionOpen: () => {},
+    updateMentionPicker: () => {},
+    reconcilePending: () => {},
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    updatePreviewRow: () => {},
+    visiblePreviewIds: () => new Set(),
+    deferPreview: () => {},
+    isViewingChat: () => true,
+    autoReadEnabled: () => true,
+    flushSendQueue: () => {},
+    displayError: () => {},
+    t: (k: string) => k,
+  };
+  const chat = createChatController(ctx);
+  const state = createStateController(ctx);
+  ctx.closeChat = () => chat.closeChat();
+  ctx.clearHistoryCache = () => chat.clearHistoryCache();
+  ctx.loadHistory = (c: string, m: boolean, r?: boolean) =>
+    chat.loadHistory(c, m, r);
+  ctx.openChat = (c: string) => chat.openChat(c);
+  ctx.cacheHistoryEvent = (c: string, ev: unknown) =>
+    chat.cacheHistoryEvent(c, ev);
+  ctx.applyEvent = (ev: unknown, render?: boolean) =>
+    state.applyEvent(ev, render);
+
+  chat.markCurrentRead(false);
+  chat.requestPreview("m-1", "c-1");
+  state.applyEvent({
+    kind: "message",
+    chat: "c-1",
+    message: { id: "m-2", chat: "c-1", from: "u-other", text: "new" },
+  });
+  state.onFrame({
+    web: "events",
+    events: { bootId: "b2", events: [{ seq: 1, kind: "noop" }] },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assertEquals(sent, []);
+  assertEquals(model.previews.has("m-1"), false);
+});
+
+Deno.test("in-flight sending messages survive loadHistory and openChat until ack or echo", async () => {
+  const model = createModel();
+  model.account = "u-me";
+  model.signedIn = true;
+  model.connected = true;
+  const mutable = model as unknown as {
+    chats: Array<Record<string, unknown>>;
+    messages: Array<Record<string, unknown>>;
+  };
+  mutable.chats = [{ mid: "u-1", name: "Peer", unread: 0 }];
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    get length() {
+      return storageData.size;
+    },
+    key: (i: number) => [...storageData.keys()][i] ?? null,
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  let resolveSend!: () => void;
+  let resolveHist!: (rows: unknown[]) => void;
+  const noop = () => {};
+  const ctx: Record<string, unknown> = {
+    model,
+    t: (k: string) => k,
+    ...store,
+    command: (cmd: string) => {
+      if (cmd === "send") {
+        return new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        });
+      }
+      if (cmd === "history") {
+        return new Promise<unknown[]>((resolve) => {
+          resolveHist = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    },
+    isTransportReady: () => true,
+    waitConnected: () => Promise.resolve(true),
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    isAtBottom: () => true,
+    saveComposer: noop,
+    clearComposer: noop,
+    restoreComposer: noop,
+    renderMessages: noop,
+    renderChats: noop,
+    renderActiveHeader: noop,
+    renderSuggestions: noop,
+    updateReply: noop,
+    focusComposer: noop,
+    clearComposerUi: noop,
+    closeStickerPicker: noop,
+    setMentionOpen: noop,
+    updateMentionPicker: noop,
+    hideChat: noop,
+    showChat: noop,
+    reportFocus: noop,
+    displayError: noop,
+    toast: noop,
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+  };
+  const chat = createChatController(ctx);
+  ctx.reconcilePending = (c: string, rows: unknown[]) => {
+    const remaining = reconcilePending(
+      store.pendingFor(c),
+      rows as Array<Record<string, unknown>>,
+      model.account,
+    );
+    if (remaining !== store.pendingFor(c)) store.writePending(c, remaining);
+  };
+  const send = createSendController(ctx);
+
+  chat.openChat("u-1");
+  resolveHist([{ id: "old-1", from: "u-1", time: 1, text: "old" }]);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  send.submitText("in-flight");
+  assertEquals(model.sending.size, 1);
+
+  // A concurrent history reload without our echo must keep the sending row.
+  const reload = chat.loadHistory("u-1", false, true);
+  resolveHist([{ id: "old-1", from: "u-1", time: 1, text: "old" }]);
+  await reload;
+  assert(
+    (model.messages as Array<Record<string, unknown>>).some((m) =>
+      m.text === "in-flight"
+    ),
+  );
+
+  // Switching away and reopening must also preserve the in-flight row.
+  chat.openChat("u-2");
+  resolveHist([]);
+  await Promise.resolve();
+  await Promise.resolve();
+  chat.openChat("u-1");
+  assert(
+    (model.messages as Array<Record<string, unknown>>).some((m) =>
+      m.text === "in-flight" && m.status === "sending"
+    ),
+  );
+
+  resolveSend();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(model.sending.size, 0);
+});
+
+Deno.test("HTTP bootstrap + WS reconnect closes tail gap with follow-up WS history", async () => {
+  const model = createModel();
+  model.signedIn = true;
+  const wsCmds: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  let releaseHttp!: (res: Response) => void;
+  const noop = () => {};
+  const ctx: Record<string, unknown> = {
+    model,
+    t: (k: string) => k,
+    command: (cmd: string, args: Record<string, unknown>) => {
+      wsCmds.push({ cmd, args });
+      if (cmd === "history") {
+        return Promise.resolve([
+          { id: "http-m2", chat: "c-g", from: "u-other", text: "http" },
+          { id: "ws-m3", chat: "c-g", from: "u-other", text: "tail" },
+        ]);
+      }
+      return Promise.resolve([]);
+    },
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    isViewingChat: () => true,
+    autoReadEnabled: () => true,
+    renderLogin: noop,
+    renderAccount: noop,
+    renderNotices: noop,
+    renderChats: noop,
+    renderActiveHeader: noop,
+    renderMessages: noop,
+    renderSuggestions: noop,
+    setLastAccount: noop,
+    clearLastAccount: noop,
+    saveComposer: noop,
+    clearComposer: noop,
+    restoreComposer: noop,
+    showChat: noop,
+    hideChat: noop,
+    focusComposer: noop,
+    reportFocus: noop,
+    closeStickerPicker: noop,
+    setMentionOpen: noop,
+    updateMentionPicker: noop,
+    reconcilePending: noop,
+    flushSendQueue: noop,
+    displayError: noop,
+  };
+  const state = createStateController(ctx, {
+    fetchBootstrap: () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            state: {
+              bootId: "b-gap",
+              login: { status: "ok" },
+              me: { mid: "u-me", displayName: "Me" },
+              chats: [{ mid: "c-g", name: "Group", unread: 1 }],
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+  });
+  const chat = createChatController(ctx, {
+    fetchHistory: () =>
+      new Promise<Response>((r) => {
+        releaseHttp = r;
+      }),
+  });
+  ctx.closeChat = () => chat.closeChat();
+  ctx.clearHistoryCache = () => chat.clearHistoryCache();
+  ctx.loadHistory = (c: string, m: boolean, r?: boolean) =>
+    chat.loadHistory(c, m, r);
+  ctx.openChat = (c: string) => chat.openChat(c);
+
+  await state.hydrateFromBootstrap();
+  chat.openChat("c-g");
+  await new Promise((r) => setTimeout(r, 5));
+
+  // WS finishes connecting while HTTP /api/history is still in flight on the same boot.
+  model.connected = true;
+  model.everConnected = true;
+  void chat.loadHistory("c-g", true, true);
+  assertEquals(
+    wsCmds.filter((w) => w.cmd === "history").length,
+    0,
+  );
+
+  releaseHttp(
+    new Response(
+      JSON.stringify({
+        ok: true,
+        data: [{ id: "http-m2", chat: "c-g", from: "u-other", text: "http" }],
+      }),
+      { status: 200 },
+    ),
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert(
+    wsCmds.some((w) => w.cmd === "markRead" && w.args.upTo === "http-m2"),
+  );
+  assert(
+    wsCmds.some((w) => w.cmd === "history" && w.args.chat === "c-g"),
+  );
+  assert(
+    (model.messages as Array<Record<string, unknown>>).some((m) =>
+      m.id === "ws-m3"
+    ),
+  );
+});
+
+Deno.test("quiet resync keeps connected UI while isTransportReady prevents immediate send and stickers", () => {
+  const model = createModel();
+  model.account = "u-me";
+  model.active = "u-1";
+  (model as unknown as { state: Record<string, unknown> }).state = {
+    login: { status: "ok" },
+  };
+  const sockets: Array<{
+    readyState: number;
+    send: () => void;
+    close: () => void;
+    addEventListener: (t: string, fn: (ev?: unknown) => void) => void;
+    listeners: Record<string, Array<(ev?: unknown) => void>>;
+  }> = [];
+  let nextReadyState = 1;
+  class FakeConnSocket {
+    static OPEN = 1;
+    readyState = nextReadyState;
+    listeners: Record<string, Array<(ev?: unknown) => void>> = {};
+    constructor() {
+      sockets.push(this);
+    }
+    addEventListener(type: string, fn: (ev?: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    }
+    send() {}
+    close() {
+      this.readyState = 3;
+    }
+  }
+  const fakeNow = 1000;
+  const network = new EventTarget();
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const conn = createConnection({
+    model,
+    url: "ws://localhost/api/ws",
+    WebSocketClass: FakeConnSocket as unknown as Parameters<
+      typeof createConnection
+    >[0]["WebSocketClass"],
+    now: () => fakeNow,
+    probeTimeoutMs: 0,
+    connectTimeoutMs: 5000,
+    schedule: () => 1,
+    cancel: () => {},
+    setTimer: () => 2,
+    clearTimer: () => {},
+    network,
+    visibility,
+  });
+  conn.start();
+  sockets[0].listeners.open?.forEach((fn) => fn());
+  sockets[0].listeners.message?.forEach((fn) =>
+    fn({
+      data: JSON.stringify({ web: "state", state: { updatedAt: fakeNow } }),
+    })
+  );
+  assertEquals(conn.isTransportReady(), true);
+
+  // Trigger quiet resync via a state-delta mismatch: model.connected stays true while replacement socket is CONNECTING.
+  nextReadyState = 0;
+  sockets[0].listeners.message?.forEach((fn) =>
+    fn({ data: JSON.stringify({ web: "state-delta", generation: "mismatch" }) })
+  );
+  assertEquals(model.connected, true);
+  assertEquals(conn.isTransportReady(), false);
+
+  const sent: string[] = [];
+  const toasts: string[] = [];
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    get length() {
+      return storageData.size;
+    },
+    key: (i: number) => [...storageData.keys()][i] ?? null,
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  const sendCtrl = createSendController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    command: (cmd: string) => {
+      sent.push(cmd);
+      return Promise.resolve({});
+    },
+    isTransportReady: () => conn.isTransportReady(),
+    waitConnected: () => Promise.resolve(false),
+    renderMessages: () => {},
+    renderChats: () => {},
+    clearComposer: () => {},
+    updateReply: () => {},
+    setMentionOpen: () => {},
+    saveComposer: () => {},
+    focusComposer: () => {},
+    displayError: () => {},
+    toast: (m: string) => toasts.push(m),
+    openFilePicker: () => {},
+    reconcilePending: () => {},
+  });
+  sendCtrl.submitText("queued-during-resync");
+  assertEquals(sent.length, 0);
+  assertEquals(model.queued.size, 1);
+
+  const stickerCtrl = createStickersController({
+    model,
+    t: (k: string) => k,
+    command: (cmd: string) => {
+      sent.push(cmd);
+      return Promise.resolve({});
+    },
+    isTransportReady: () => conn.isTransportReady(),
+    toast: (m: string) => toasts.push(m),
+    showStickerLoading: () => {},
+    renderStickers: () => {},
+    showStickerError: () => {},
+    closeStickerPicker: () => {},
+    renderMessages: () => {},
+    renderChats: () => {},
+    optimistic: () => ({ requestId: "r1" }),
+    sendOptimistic: () => {},
+  });
+  stickerCtrl.selectSticker("1", "10", "");
+  assertEquals(sent.length, 0);
+  assertEquals(toasts.includes("offlineAction"), true);
+});
+
+Deno.test("offline requestPreview defers cleanly, scroll markCurrentRead respects isAtBottom, and accountSwitch cleans uploads/sending", async () => {
+  const baseModel = createModel();
+  const model = {
+    ...baseModel,
+    account: "u-A",
+    active: "c-1",
+    everConnected: true,
+    connected: false,
+    messages: [{ id: "m-1", from: "u-2", text: "hi" }] as Array<
+      Record<string, unknown>
+    >,
+    retryFile: null as Record<string, unknown> | null,
+  };
+  const deferred: string[] = [];
+  const cmds: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const atBottom = false;
+  const abortedChats: Array<string | undefined> = [];
+  let composerReset = false;
+  const noop = () => {};
+  const ctx: Record<string, unknown> = {
+    model,
+    t: (k: string) => k,
+    command: (cmd: string, args: Record<string, unknown>) => {
+      cmds.push({ cmd, args });
+      if (cmd === "preview") {
+        return Promise.reject(
+          Object.assign(new Error("offline"), { offline: true }),
+        );
+      }
+      return Promise.resolve({});
+    },
+    deferPreview: (id: string) => deferred.push(id),
+    updatePreviewRow: noop,
+    visiblePreviewIds: () => new Set(),
+    isViewingChat: () => true,
+    isAtBottom: () => atBottom,
+    loadCachedHistory: () => Promise.resolve(null),
+    saveCachedHistory: () => Promise.resolve(),
+    loadCachedSnapshot: () => Promise.resolve(null),
+    saveCachedSnapshot: () => Promise.resolve(),
+    clearAccountCache: () => Promise.resolve(),
+    clearAllLocalCache: () => Promise.resolve(),
+    clearMediaCache: () => Promise.resolve(),
+    loadStorage: noop,
+    setLastAccount: noop,
+    clearLastAccount: noop,
+    renderLogin: noop,
+    renderAccount: noop,
+    renderNotices: noop,
+    renderChats: noop,
+    renderActiveHeader: noop,
+    renderMessages: noop,
+    renderSuggestions: noop,
+    saveComposer: noop,
+    clearComposer: noop,
+    restoreComposer: noop,
+    showChat: noop,
+    hideChat: noop,
+    focusComposer: noop,
+    reportFocus: noop,
+    closeStickerPicker: noop,
+    setMentionOpen: noop,
+    updateMentionPicker: noop,
+    reconcilePending: noop,
+    flushSendQueue: noop,
+    displayError: noop,
+    forgetPending: noop,
+    pendingFor: () => [],
+    writePending: noop,
+    abortUploads: (opts?: { chat?: string }) => abortedChats.push(opts?.chat),
+    resetComposerSync: () => {
+      composerReset = true;
+    },
+    removeChatCache: () => Promise.resolve(),
+  };
+  const chat = createChatController(ctx);
+  const state = createStateController(ctx);
+  ctx.closeChat = () => chat.closeChat();
+  ctx.clearHistoryCache = () => chat.clearHistoryCache();
+  ctx.loadHistory = (c: string, m: boolean, r?: boolean) =>
+    chat.loadHistory(c, m, r);
+  ctx.openChat = (c: string) => chat.openChat(c);
+  ctx.applyEvent = (ev: unknown, r?: boolean) => state.applyEvent(ev, r);
+
+  // Offline requestPreview defers without hitting RPC or poisoning model.previews.
+  chat.requestPreview("m-1", "c-1");
+  assertEquals(deferred, ["m-1"]);
+  assertEquals(cmds.length, 0);
+  assertEquals(model.previews.has("m-1"), false);
+
+  // Reconnected: RPC rejects with { offline: true } -> no "" poison, defers again.
+  model.connected = true;
+  chat.requestPreview("m-1", "c-1", "/stale.jpg");
+  await new Promise((r) => setTimeout(r, 10));
+  assertEquals(model.previews.has("m-1"), false);
+  assertEquals(deferred.length, 2);
+
+  // Scrolled up -> automatic markCurrentRead(false) skips; manual force sends.
+  chat.markCurrentRead(false);
+  assertEquals(cmds.some((c) => c.cmd === "markRead"), false);
+  chat.markCurrentRead(true);
+  assertEquals(
+    cmds.some((c) => c.cmd === "markRead" && c.args.force === true),
+    true,
+  );
+
+  // deleteChat aborts uploads for that chat, and accountSwitch clears sending/retryFile/files.
+  model.sending.set("req-1", { chat: "c-1", account: "u-A", message: {} });
+  model.retryFile = { chat: "c-1", requestId: "req-1" };
+  model.files.set("req-1", new File(["a"], "a.txt"));
+  state.onFrame({
+    boot: "b1",
+    event: { seq: 1, kind: "deleteChat", chat: "c-1" },
+  });
+  assertEquals(abortedChats, ["c-1"]);
+  state.onFrame({
+    web: "state",
+    state: {
+      bootId: "b1",
+      login: { status: "ok" },
+      me: { mid: "u-B", displayName: "B" },
+      chats: [],
+    },
+  });
+  assertEquals(model.sending.size, 0);
+  assertEquals(model.retryFile, null);
+  assertEquals(model.files.size, 0);
+  assertEquals(composerReset, true);
+  assertEquals(abortedChats, ["c-1", undefined]);
+});
+
+Deno.test("offline draft clear does not resurrect on draftsList, multi-tab unshared draft is protected, and @Bob @Bob mentions track caret bounds", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "c-1";
+  model.connected = false;
+  const mutable = model as unknown as {
+    mentions: Array<Record<string, unknown>>;
+    mentionChoices: Array<Record<string, unknown>>;
+  };
+  let composerText = "initial";
+  let composing = false;
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    get length() {
+      return storageData.size;
+    },
+    key: (i: number) => [...storageData.keys()][i] ?? null,
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  const rpcOrder: string[] = [];
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+      composing,
+    }),
+    writeComposer: (text: string) => {
+      composerText = text;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: (cmd: string) => {
+      rpcOrder.push(cmd);
+      if (cmd === "draftsList") {
+        return Promise.resolve({
+          drafts: [
+            { chat: "c-1", text: "stale-server-draft" },
+            { chat: "c-2", text: "other-tab-target" },
+          ],
+          suggestions: [],
+        });
+      }
+      return Promise.resolve({});
+    },
+  });
+
+  // Seed shared draft on c-1, then clear it offline -> tombstone must flush draftClear before draftsList.
+  const c1Draft = store.chatDraft("me", "c-1", true)!;
+  c1Draft.text = "initial";
+  c1Draft.fromShared = true;
+  store.saveStorage("me", "c-1");
+  composerText = "";
+  composer.saveComposer();
+
+  // Simulated other tab owns c-2 unshared draft in localStorage.
+  storageData.set(
+    "enil.web.draft.v2:me:c-2",
+    JSON.stringify({ text: "tab2-unsynced", reply: null, fromShared: false }),
+  );
+
+  model.connected = true;
+  const refreshed = await composer.refreshDaemonDrafts();
+  assertEquals(refreshed, true);
+  assertEquals(rpcOrder, ["draftClear", "draftsList"]);
+  assertEquals(composerText, "");
+  assertEquals(store.readStoredEditor("me", "c-2")?.text, "tab2-unsynced");
+
+  // IME composing text is preserved when saveComposer receives { allowComposing: true }.
+  composing = true;
+  composerText = "中文組字";
+  composer.saveComposer({ allowComposing: true });
+  assertEquals(store.chatDraft("me", "c-1", false)?.text, "中文組字");
+  composer.resetComposerSync();
+
+  // @Bob @Bob caret-bounded mention editing + stale chooseMention guard.
+  composing = false;
+  model.active = "c-1";
+  let boundText = "@Bob hi @Bob";
+  let boundCursor = 8;
+  const boundComposer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: boundText,
+      cursor: boundCursor,
+      end: boundCursor,
+      composing: false,
+    }),
+    writeComposer: () => {},
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: () => Promise.resolve({}),
+  });
+  model.mentionText = "@Bob @Bob";
+  mutable.mentions = [
+    { start: 0, end: 4, label: "@Bob", mid: "u-bob" },
+    { start: 5, end: 9, label: "@Bob", mid: "u-bob" },
+  ];
+  boundComposer.composerInput();
+  assertEquals(model.mentions, [
+    { start: 0, end: 4, label: "@Bob", mid: "u-bob" },
+    { start: 8, end: 12, label: "@Bob", mid: "u-bob" },
+  ]);
+
+  // Stale mentionStart (no longer points at '@') closes picker safely without mutating.
+  boundText = "hello";
+  boundCursor = 5;
+  model.mentionStart = 0;
+  mutable.mentionChoices = [{ name: "Bob", mid: "u-bob" }];
+  model.mentionOpen = true;
+  boundComposer.chooseMention(0);
+  assertEquals(model.mentionOpen, false);
+  boundComposer.resetComposerSync();
+});
+
+Deno.test("isCompressiblePhoto rejects VP8L and alpha VP8X WebP while keeping lossy and opaque VP8X WebP", () => {
+  const mkWebp = (chunk: string, flags = 0) => {
+    const b = new Uint8Array(32);
+    b.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    b.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    for (let i = 0; i < 4; i++) b[12 + i] = chunk.charCodeAt(i);
+    b[20] = flags;
+    return b;
+  };
+  assertEquals(isCompressiblePhoto(mkWebp("VP8 ")), true);
+  assertEquals(isCompressiblePhoto(mkWebp("VP8X", 0x00)), true);
+  assertEquals(isCompressiblePhoto(mkWebp("VP8X", 0x02)), false); // animated
+  assertEquals(isCompressiblePhoto(mkWebp("VP8X", 0x10)), false); // alpha
+  assertEquals(isCompressiblePhoto(mkWebp("VP8L")), false); // lossless
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, mkWebp("VP8X", 0x10)),
+    false,
+  );
+  assertEquals(
+    shouldCompressPhoto("image", COMPRESS_MIN_BYTES + 1, mkWebp("VP8X", 0x00)),
+    true,
+  );
+});
+
+Deno.test("splitText stops before CJK punctuation, keeps balanced parens, and ignores nullish mentions", () => {
+  const cjk = splitText("看這裡 https://example.com/a，謝謝！");
+  assertEquals(cjk.map((s) => [s.text, s.url]), [
+    ["看這裡 ", ""],
+    ["https://example.com/a", "https://example.com/a"],
+    ["，謝謝！", ""],
+  ]);
+
+  const wiki = splitText("https://en.wikipedia.org/wiki/Foo_(bar)");
+  assertEquals(wiki, [{
+    text: "https://en.wikipedia.org/wiki/Foo_(bar)",
+    url: "https://en.wikipedia.org/wiki/Foo_(bar)",
+    mention: false,
+    mid: "",
+  }]);
+
+  const wrapped = splitText("(https://example.com/a).");
+  assertEquals(wrapped.map((s) => [s.text, s.url]), [
+    ["(", ""],
+    ["https://example.com/a", "https://example.com/a"],
+    [").", ""],
+  ]);
+
+  const safeMentions = splitText(
+    "hi @Bob",
+    [null, undefined, { start: 3, end: 7, mid: "u-bob" }] as unknown as [],
+  );
+  assertEquals(safeMentions, [
+    { text: "hi ", url: "", mention: false, mid: "" },
+    { text: "@Bob", url: "", mention: true, mid: "u-bob" },
+  ]);
+});
+
+Deno.test("createTranslator guards prototype keys and wireErrorFormatter uses single-pass params", () => {
+  const zh = createTranslator("zh-TW");
+  assertEquals(zh("toString"), "toString");
+  assertEquals(zh("constructor"), "constructor");
+  assert(zh("sessionExpiredNotice").includes("重新登入"));
+
+  const fmtZh = wireErrorFormatter("zh-TW");
+  assertEquals(fmtZh("BAD_REQUEST", "bad request"), "請求格式錯誤");
+  assertEquals(fmtZh("BAD_REQUEST_ID", "bad request id"), "請求 ID 格式錯誤");
+  // Value containing "{max}" must not be re-expanded into a later placeholder.
+  const fmtEn = wireErrorFormatter("en");
+  assertEquals(
+    fmtEn("CATEGORY_FULL", "", { name: "{max}", max: 100 }),
+    "“{max}” already has 100 chats",
   );
 });

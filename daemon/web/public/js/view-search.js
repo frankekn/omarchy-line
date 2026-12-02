@@ -65,7 +65,9 @@ export function createSearchView(ctx) {
       if (!Number.isNaN(date.getTime())) {
         when.dateTime = date.toISOString();
         // formatTime only prints the clock for today's messages.
-        if (date.toDateString() === today) when.title = date.toLocaleString();
+        if (date.toDateString() === today) {
+          when.title = date.toLocaleString(english ? "en" : "zh-TW");
+        }
       }
       meta.append(when);
       node.append(meta);
@@ -83,7 +85,9 @@ export function createSearchView(ctx) {
     }
     list.replaceChildren(...nodes);
     if (!nodes.length && searched !== null && !busy) {
-      list.append(el("li", "switcher-empty", t("searchNoResults")));
+      const empty = el("li", "switcher-empty", t("searchNoResults"));
+      empty.setAttribute("role", "presentation");
+      list.append(empty);
     }
     select(index);
     status.textContent = busy
@@ -111,7 +115,8 @@ export function createSearchView(ctx) {
     all[index].scrollIntoView({ block: "nearest" });
   }
   async function search(append = false) {
-    const q = input.value.trim().slice(0, QUERY_MAX);
+    if (append && (busy || !searched)) return;
+    const q = append ? searched : input.value.trim().slice(0, QUERY_MAX);
     if (!q) return;
     const run = ++generation;
     const request = { q, limit: LIMIT };
@@ -148,7 +153,7 @@ export function createSearchView(ctx) {
     if (!dialog.open) returnFocus = document.activeElement;
     scope = chat;
     renderScope();
-    input.value = query;
+    input.value = String(query || "").slice(0, QUERY_MAX);
     results = [];
     searched = null;
     more = false;
@@ -224,8 +229,11 @@ export function createSearchView(ctx) {
     } else if (event.key === "Enter") {
       event.preventDefault();
       // A changed query searches; an unchanged one opens the selected hit.
-      if (input.value.trim() !== searched || !options().length) search();
-      else choose(index);
+      if (
+        input.value.trim().slice(0, QUERY_MAX) !== searched || !options().length
+      ) {
+        search();
+      } else choose(index);
     }
   });
   list.addEventListener("click", (event) => {
@@ -250,6 +258,7 @@ export function createSearchView(ctx) {
   $("message-search-open").addEventListener("click", () => {
     openMessageSearch($("search").value);
   });
+  $("message-search-close")?.addEventListener("click", () => close());
   $("chat-search").addEventListener("click", () => {
     if (model.active) openMessageSearch("", model.active);
   });

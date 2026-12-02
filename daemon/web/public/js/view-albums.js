@@ -1,5 +1,13 @@
 // Chat album list, lazy thumbnail grid, and single-photo/video viewer.
-import { $, el, fileUrl, formatTime, icon, safeImage } from "./dom.js";
+import {
+  $,
+  el,
+  fileUrl,
+  formatTime,
+  icon,
+  safeImage,
+  stopMediaIn,
+} from "./dom.js";
 
 export function createAlbumsView(ctx) {
   const model = ctx.model, t = ctx.t, english = ctx.english;
@@ -38,7 +46,7 @@ export function createAlbumsView(ctx) {
   const photoPromises = new Map();
 
   function cacheKey(chat, albumId, oid) {
-    return `${chat}\0${albumId}\0${oid}`;
+    return `${model.account}\0${chat}\0${albumId}\0${oid}`;
   }
 
   function clearAlbumGridQueue() {
@@ -67,7 +75,7 @@ export function createAlbumsView(ctx) {
           run !== generation || !path || !dialog.open ||
           activeChat !== chat || activeAlbum?.albumId !== albumId
         ) return;
-        fillTilePreview(tile, photo, path);
+        fillTilePreview(tile, photo, path, chat, albumId);
       }).catch(() => {
         if (
           run !== generation || activeChat !== chat ||
@@ -148,7 +156,13 @@ export function createAlbumsView(ctx) {
     }, { root: dialog, rootMargin: "120px" })
     : null;
 
-  function fillTilePreview(tile, photo, path) {
+  function fillTilePreview(
+    tile,
+    photo,
+    path,
+    chat = activeChat,
+    albumId = activeAlbum?.albumId || "",
+  ) {
     if (tile.querySelector("img, .album-video-badge")) return;
     tile.replaceChildren();
     if (photo.isVideo) {
@@ -157,6 +171,39 @@ export function createAlbumsView(ctx) {
       return;
     }
     const img = safeImage(fileUrl(path, false, "", true), "album-thumb", "");
+    img.addEventListener("error", () => {
+      photo.localPath = "";
+      if (albumId) photoPaths.delete(cacheKey(chat, albumId, photo.oid));
+      if (tile.dataset.retried || !albumId || !chat) {
+        tile.classList.add("failed");
+        return;
+      }
+      tile.dataset.retried = "1";
+      const run = generation;
+      ensurePhotoPath(chat, albumId, photo).then((freshPath) => {
+        if (
+          run !== generation || !freshPath || !dialog.open ||
+          activeChat !== chat || activeAlbum?.albumId !== albumId
+        ) return;
+        tile.replaceChildren();
+        const retryImg = safeImage(
+          fileUrl(freshPath, false, "", true),
+          "album-thumb",
+          "",
+        );
+        retryImg.addEventListener(
+          "error",
+          () => tile.classList.add("failed"),
+          { once: true },
+        );
+        tile.append(retryImg);
+      }).catch(() => {
+        if (
+          run === generation && activeChat === chat &&
+          activeAlbum?.albumId === albumId
+        ) tile.classList.add("failed");
+      });
+    }, { once: true });
     tile.append(img);
   }
 
@@ -194,16 +241,19 @@ export function createAlbumsView(ctx) {
     }
   }
 
-  function renderPhotosGrid() {
-    tileObserver?.disconnect();
-    photosEl.replaceChildren();
+  function renderPhotosGrid(startIndex = 0) {
+    if (startIndex === 0) {
+      tileObserver?.disconnect();
+      photosEl.replaceChildren();
+    }
     if (!photos.length) {
       setStatus(t("noAlbumPhotos"));
       moreBtn.hidden = true;
       return;
     }
     setStatus("");
-    photos.forEach((photo, i) => {
+    for (let i = startIndex; i < photos.length; i++) {
+      const photo = photos[i];
       const btn = el("button", "album-tile");
       btn.type = "button";
       btn.dataset.index = String(i);
@@ -234,7 +284,7 @@ export function createAlbumsView(ctx) {
       }
       btn.addEventListener("click", () => openPhotoDetail(i));
       photosEl.append(btn);
-    });
+    }
     moreBtn.hidden = mode !== "photos" || !nextCursor;
   }
 
@@ -298,6 +348,8 @@ export function createAlbumsView(ctx) {
       showMode("photos");
       photosEl.replaceChildren();
       setStatus(t("loading"));
+    } else {
+      moreBtn.disabled = true;
     }
     try {
       const data = await ctx.command("albumPhotos", {
@@ -310,14 +362,24 @@ export function createAlbumsView(ctx) {
         activeAlbum?.albumId !== albumId
       ) return;
       const incoming = Array.isArray(data?.photos) ? data.photos : [];
-      photos = append ? photos.concat(incoming) : incoming;
+      let startIndex = 0;
+      if (append) {
+        startIndex = photos.length;
+        const seen = new Set(photos.map((p) => p.oid));
+        const added = incoming.filter((p) => p?.oid && !seen.has(p.oid));
+        photos = photos.concat(added);
+      } else {
+        photos = incoming;
+      }
       nextCursor = typeof data?.nextCursor === "string" && data.nextCursor
         ? data.nextCursor
         : null;
-      renderPhotosGrid();
+      renderPhotosGrid(startIndex);
     } catch (error) {
       if (run !== generation || !dialog.open) return;
       setStatus(error?.message || t("albumUnavailable"));
+    } finally {
+      moreBtn.disabled = false;
     }
   }
 
@@ -343,6 +405,7 @@ export function createAlbumsView(ctx) {
       });
     }
     photoDownloadEl.hidden = true;
+    stopMediaIn(photoStageEl);
     photoStageEl.replaceChildren();
     try {
       const path = await ensurePhotoPath(activeChat, albumId, photo);
@@ -366,6 +429,16 @@ export function createAlbumsView(ctx) {
         img.alt = "";
         img.loading = "lazy";
         img.decoding = "async";
+        img.addEventListener("error", () => {
+          photo.localPath = "";
+          photoPaths.delete(cacheKey(activeChat, albumId, photo.oid));
+          if (
+            run === generation && mode === "detail" && dialog.open &&
+            activePhotoIndex === index
+          ) {
+            setStatus(t("mediaFailed"));
+          }
+        }, { once: true });
         img.src = fileUrl(path);
         photoStageEl.append(img);
       }
@@ -398,6 +471,7 @@ export function createAlbumsView(ctx) {
     generation++;
     clearAlbumGridQueue();
     tileObserver?.disconnect();
+    stopMediaIn(photoStageEl);
     photoStageEl.replaceChildren();
     dialog.close();
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
@@ -408,6 +482,7 @@ export function createAlbumsView(ctx) {
     if (activeChat) loadAlbumsList(activeChat, false);
   });
   photoBackBtn.addEventListener("click", () => {
+    stopMediaIn(photoStageEl);
     photoStageEl.replaceChildren();
     showMode("photos");
     renderPhotosGrid();

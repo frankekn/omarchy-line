@@ -16,8 +16,35 @@ export function avatarInitial(value, segmenter = graphemes) {
 
 export function splitText(input, mentions) {
   const text = String(input || ""), links = [];
-  for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
-    const raw = match[0].replace(/[.,!?;:)\]}]+$/, "");
+  for (
+    const match of text.matchAll(
+      /https?:\/\/[^\s<>"'\u2000-\u206F\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]+/gi,
+    )
+  ) {
+    let raw = match[0];
+    for (;;) {
+      const trimmed = raw.replace(/[.,!?;:]+$/, "");
+      if (trimmed !== raw) {
+        raw = trimmed;
+        continue;
+      }
+      const last = raw.slice(-1);
+      const pair = last === ")"
+        ? "("
+        : last === "]"
+        ? "["
+        : last === "}"
+        ? "{"
+        : "";
+      if (!pair) break;
+      let depth = 0;
+      for (const ch of raw) {
+        if (ch === pair) depth++;
+        else if (ch === last) depth--;
+      }
+      if (depth >= 0) break;
+      raw = raw.slice(0, -1);
+    }
     try {
       const url = new URL(raw);
       if (
@@ -32,6 +59,7 @@ export function splitText(input, mentions) {
     } catch { /* Invalid URLs stay as plain text. */ }
   }
   const spans = (Array.isArray(mentions) ? mentions : []).filter((m) =>
+    m && typeof m === "object" &&
     Number.isInteger(m.start) && Number.isInteger(m.end) && m.start >= 0 &&
     m.end > m.start && m.end <= text.length
   );

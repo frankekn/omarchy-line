@@ -21,6 +21,7 @@ export interface HttpsWebHandler {
   ): Promise<Response>;
   key: string;
   setPushSubject?(subjectOrDomain: string): void;
+  closeHttpsConnections?(): void;
 }
 
 export interface HttpsWebOptions {
@@ -37,7 +38,11 @@ export function startTailscaleHttps(
   opts: HttpsWebOptions,
   minted: boolean,
   log: (line: string) => void,
-  timing?: { initDelayMs?: number; renewIntervalMs?: number },
+  timing?: {
+    initDelayMs?: number;
+    renewIntervalMs?: number;
+    rotateGraceMs?: number;
+  },
 ): () => void {
   const httpsPort = opts.httpsPort ??
     (where.port < 65535 ? where.port + 1 : 3441);
@@ -108,9 +113,28 @@ export function startTailscaleHttps(
       if (tls && (next.value.cert !== tls.cert || next.value.key !== tls.key)) {
         pendingTls = next.value;
         log(`[web] https certificate rotated for ${next.value.domain}`);
-        try {
-          await activeServer?.shutdown();
-        } catch { /* server may already be restarting */ }
+        const server = activeServer;
+        if (server) {
+          const graceMs = timing?.rotateGraceMs ?? 2_000;
+          let graceTimer: ReturnType<typeof setTimeout> | undefined;
+          let settled = false;
+          try {
+            const shutting = server.shutdown();
+            if (graceMs > 0) {
+              graceTimer = setTimeout(() => {
+                if (!settled) web.closeHttpsConnections?.();
+              }, graceMs);
+            } else {
+              web.closeHttpsConnections?.();
+            }
+            await shutting;
+          } catch {
+            /* server may already be restarting */
+          } finally {
+            settled = true;
+            clearTimeout(graceTimer);
+          }
+        }
       }
     }, renewIntervalMs);
 
@@ -169,6 +193,7 @@ export function startTailscaleHttps(
     clearTimeout(retryTimer);
     wakeRetry?.();
     wakeRetry = null;
+    web.closeHttpsConnections?.();
     void activeServer?.shutdown().catch(() => {});
   };
 }

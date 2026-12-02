@@ -1,6 +1,6 @@
 // Message list DOM, actions and scroll anchoring. Uses protocol and DOM
 // helpers.
-import { $, el } from "./dom.js";
+import { $, el, stopMediaIn } from "./dom.js";
 import { compareMessages, trimHistory } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 import { continuesMessageRun } from "./message-grouping.js";
@@ -19,7 +19,8 @@ export function createMessagesView(ctx) {
   let renderedUnread = "";
   let followedTop = null, menuWasFollowing = false;
   let followFrame = 0, trimFrame = 0, quoteFrame = 0;
-  let suppressPaging = false, pagingTimer = 0, touchY = null;
+  let suppressPaging = false, pagingTimer = 0;
+  let touchX = null, touchY = null, touchStartX = null, touchStartY = null;
   let programmaticScroll = false, programmaticMoved = false;
   let programmaticTop = 0, programmaticTimer = 0;
   let quoteJumpTarget = "";
@@ -281,6 +282,7 @@ export function createMessagesView(ctx) {
       ctx.unobservePreviews(record.node);
       ctx.closeReactionPicker(String(record.message.id || ""));
     }
+    stopMediaIn(record.node);
     record.node.remove();
     records.delete(key);
   }
@@ -538,6 +540,8 @@ export function createMessagesView(ctx) {
     if (following && (touchPhase !== "idle")) followedTop = oldTop;
     const chatChanged = renderedChat !== model.active ||
       renderedAccount !== model.account;
+    const bulkUpdate = chatChanged || mode === "history" || mode === "anchor";
+    if (bulkUpdate) list.setAttribute("aria-busy", "true");
     if (chatChanged) {
       menuWasFollowing = false;
       actionMenu.close(false);
@@ -556,6 +560,7 @@ export function createMessagesView(ctx) {
         if (record.message) ctx.unobservePreviews(record.node);
       }
       // #messages holds only managed record nodes (no static children).
+      stopMediaIn(list);
       list.replaceChildren();
       records.clear();
       releaseSelectionVisibility();
@@ -640,7 +645,7 @@ export function createMessagesView(ctx) {
     let appendOnly = false, tail, tailTime = 0, tailDay = "";
     if (
       deferTrim && !pendingRows.length && !model.sent.size &&
-      !model.uploads.size &&
+      !model.sending?.size && !model.uploads.size &&
       rows.length === renderedRows.length + 1 && renderedToday === today &&
       renderedUnread === model.unreadMarkId &&
       (model.noOlder || records.has("control:older"))
@@ -862,6 +867,7 @@ export function createMessagesView(ctx) {
       for (const key of changes.added) list.append(records.get(key).node);
     } else placeKeyedNodes(list, keys, records, changes);
     order = keys;
+    if (bulkUpdate) list.removeAttribute("aria-busy");
     ctx.refreshLightbox();
     // A late preview redraws in "preserve" mode, often from cache with its
     // size known at once. A reader at the bottom stays there.
@@ -918,17 +924,26 @@ export function createMessagesView(ctx) {
     updateNavigation();
   }
   const list = $("messages"), jumpLatest = $("jump-latest");
-  function updateNavigation() {
-    const hidden = !model.active || isFollowing(list) ||
+  let wasAtBottom = true;
+  function isAtBottom() {
+    return isFollowing(list) ||
       list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+  }
+  function updateNavigation() {
+    const atBottom = isAtBottom();
+    if (!atBottom) wasAtBottom = false;
+    const hidden = !model.active || atBottom;
     if (jumpLatest.hidden !== hidden) jumpLatest.hidden = hidden;
   }
   jumpLatest.addEventListener("click", () => {
+    const returningToBottom = !wasAtBottom;
     resumePaging(false);
     suspendPaging(200);
     list.focus({ preventScroll: true });
     followBottom(list);
+    wasAtBottom = true;
     updateNavigation();
+    if (returningToBottom && !model.loading) ctx.markCurrentRead?.();
   });
   document.addEventListener("selectionchange", releaseSelectionVisibility);
   function loadNearTop() {
@@ -975,6 +990,13 @@ export function createMessagesView(ctx) {
       followedTop = Math.max(followedTop, list.scrollTop);
     }
     updateNavigation();
+    const atBottomNow = isAtBottom();
+    if (atBottomNow && !wasAtBottom && !model.loading) {
+      wasAtBottom = true;
+      ctx.markCurrentRead?.();
+    } else {
+      wasAtBottom = atBottomNow;
+    }
     if (touchPhase === "settling") waitForTouchScroll();
     // Layout can dispatch scroll during a tap without a paging gesture.
     if (touchPhase !== "idle" && !touchPaging) return;
@@ -988,6 +1010,11 @@ export function createMessagesView(ctx) {
     passive: true,
   });
   list.addEventListener("touchstart", (event) => {
+    const first = event.touches[0];
+    const startX = first?.clientX ?? null;
+    const startY = first?.clientY ?? null;
+    touchStartX = startX;
+    touchStartY = startY;
     if (touchPhase !== "active") {
       const following = isFollowing(list);
       if (trimFrame) trimAfterTouch = true;
@@ -997,21 +1024,41 @@ export function createMessagesView(ctx) {
       clearTimeout(touchTimer);
       if (following) followedTop = list.scrollTop;
     }
-    touchY = event.touches[0]?.clientY ?? null;
+    touchX = startX;
+    touchY = startY;
   }, { passive: true });
   list.addEventListener("touchmove", (event) => {
-    const y = event.touches[0]?.clientY;
+    const first = event.touches[0];
+    const x = first?.clientX;
+    const y = first?.clientY;
+    const edgeSwipe = touchStartX !== null && touchStartX <= 28 &&
+      touchStartY !== null && x !== undefined && y !== undefined &&
+      x - touchStartX > 12 &&
+      x - touchStartX > Math.abs(y - touchStartY) * 1.2;
+    const horizontalStep = x !== undefined && y !== undefined &&
+      touchX !== null && touchY !== null &&
+      Math.abs(x - touchX) > Math.abs(y - touchY) * 1.2;
+    if (edgeSwipe || horizontalStep) {
+      touchX = x ?? null;
+      touchY = y ?? null;
+      return;
+    }
     const up = touchY !== null && y > touchY;
     const following = isFollowing(list);
     if (up) touchPaging = true;
     resumePaging(up, true);
     if (up) followAfterTouch = false;
     else if (following) followedTop = list.scrollTop;
+    touchX = x ?? null;
     touchY = y ?? null;
   }, { passive: true });
   for (const type of ["touchend", "touchcancel"]) {
     document.addEventListener(type, (event) => {
-      if (touchPhase !== "active" || event.touches.length) return;
+      if (event.touches.length) return;
+      touchX = null;
+      touchStartX = null;
+      touchStartY = null;
+      if (touchPhase !== "active") return;
       touchPhase = "settling";
       touchY = null;
       waitForTouchScroll();
@@ -1110,10 +1157,22 @@ export function createMessagesView(ctx) {
     const bubble = targetRecord.node.querySelector(".message-column > .bubble");
     const oldMedia = bubble?.querySelector(":scope > .message-media");
     if (bubble) {
-      const freshMedia = el("div", "message-media");
-      addMedia(freshMedia, message, renderedChat);
-      if (oldMedia) oldMedia.replaceWith(freshMedia);
-      else bubble.append(freshMedia);
+      if (message.unsent) {
+        stopMediaIn(oldMedia);
+        oldMedia?.remove();
+      } else {
+        const freshMedia = el("div", "message-media");
+        addMedia(freshMedia, message, renderedChat);
+        if (!freshMedia.childElementCount) {
+          stopMediaIn(oldMedia);
+          oldMedia?.remove();
+        } else if (oldMedia) {
+          stopMediaIn(oldMedia);
+          oldMedia.replaceWith(freshMedia);
+        } else {
+          bubble.append(freshMedia);
+        }
+      }
     }
     targetRecord.preview = preview;
     targetRecord.hasPreview = hasPreview;
@@ -1150,6 +1209,7 @@ export function createMessagesView(ctx) {
     if (label) label.textContent = `${pct}%`;
   }
   return {
+    isAtBottom,
     renderMessages,
     updatePreviewRow,
     updateUploadProgress,
