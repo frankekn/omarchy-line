@@ -23,6 +23,7 @@ interface ConversionModule {
   clearAccount(): void;
   changeDuringLookup(): void;
   bindings: Map<string, string>;
+  becomeAccount(mid: string): void;
 }
 
 function event(
@@ -59,10 +60,15 @@ async function resolveName(mid, owner, generation) {
 }
 const goneMedia = new Set();
 function rememberRaw() {}
-function messageRequestId() {}
+function messageRequestId(meta) {
+  const value = meta.ENIL_REQUEST_ID;
+  return typeof value === "string" && value ? value : undefined;
+}
 export const bindings = new Map();
 const sentRequests = { lookup(id) { return bindings.get(id); } };
-function isMe(mid) { return mid === ${JSON.stringify(ACTOR)}; }
+let myMid = ${JSON.stringify(ACTOR)};
+export function becomeAccount(mid) { myMid = mid; }
+function isMe(mid) { return mid === myMid; }
 function applyPostNotification() {}
 function parseMentionMeta() { return []; }
 function fileNameOf() { return ""; }
@@ -207,15 +213,26 @@ Deno.test("event conversion does not publish names across account changes", asyn
   assertEquals(m.lookups, [SENDER, ACTOR, SENDER]);
 });
 
+function ownText(from: string, meta: Metadata = {}): Fixture {
+  return {
+    raw: { id: "1", from, contentType: "NONE", contentMetadata: meta },
+    text: "好",
+  };
+}
+
 Deno.test("a local send binding reaches only a message this account sent", async () => {
   const m = await converter();
   m.bindings.set("1", "req-1");
-  const message = (from: string): Fixture => ({
-    raw: { id: "1", from, contentType: "NONE", contentMetadata: {} },
-    text: "好",
-  });
-  assertEquals((await m.convert(message(ACTOR))).requestId, "req-1");
-  // Message ids are LINE-global: after an account switch the same id can be
-  // someone else's message in a group both accounts share.
-  assertEquals((await m.convert(message(SENDER))).requestId, undefined);
+  assertEquals((await m.convert(ownText(ACTOR))).requestId, "req-1");
+  // Message ids are LINE-global: after an account switch the same message
+  // is someone else's in a group both accounts share.
+  m.becomeAccount(SENDER);
+  assertEquals((await m.convert(ownText(ACTOR))).requestId, undefined);
+});
+
+Deno.test("a legacy metadata token counts only on this account's own message", async () => {
+  const m = await converter();
+  const meta = { ENIL_REQUEST_ID: "req-legacy" };
+  assertEquals((await m.convert(ownText(ACTOR, meta))).requestId, "req-legacy");
+  assertEquals((await m.convert(ownText(SENDER, meta))).requestId, undefined);
 });
