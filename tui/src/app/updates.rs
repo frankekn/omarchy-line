@@ -22,6 +22,13 @@ pub(super) fn merge_by_id(msgs: &mut Vec<Msg>, rows: Vec<Msg>) {
     }
 }
 
+/// 本機刪掉的一則（deleteMessage）從畫面上拿掉。回傳有沒有拿掉東西：自己的回覆與推送的事件各會來一次。
+pub(super) fn remove_msg(msgs: &mut Vec<Msg>, id: &str) -> bool {
+    let before = msgs.len();
+    msgs.retain(|m| m.id != id);
+    msgs.len() < before
+}
+
 impl App {
     /// 送出結果不明的那幾則：history 或推送帶回同一個 requestId，就是真的送到了。
     fn confirm_sent(&mut self, msgs: &[Msg]) {
@@ -52,12 +59,12 @@ impl App {
         }
         let is_open = self.open.as_deref() == Some(chat.as_str());
         match kind {
-            // 本機刪掉了整個聊天室：開著的就回清單；清單靠 state.json 更新。
+            // 本機刪掉了整個聊天室：開著的就回清單，清單上先拿掉；之後照樣靠 state.json 對齊。
             "deleteChat" => {
                 if is_open {
-                    self.leave_chat();
                     self.status = "這個聊天室的本機紀錄已刪除".into();
                 }
+                self.forget_chat(&chat);
                 self.load_chats();
             }
             // 背景重新驗證過的一頁：照 id 換掉或補上，其餘不動（docs/protocol.md 的 history 事件）。
@@ -84,10 +91,7 @@ impl App {
             }
             // 本機刪掉的一則：拿掉就好。游標的索引會跟著錯開，取消選取。
             "deleteMessage" => {
-                let id = field("messageId");
-                if self.msgs.iter().any(|m| m.id == id) {
-                    self.msgs.retain(|m| m.id != id);
-                }
+                remove_msg(&mut self.msgs, &field("messageId"));
             }
             // 已讀、表情、編輯：開著的那個過一下重讀，一次收齊。
             _ if is_open => {
@@ -103,6 +107,11 @@ impl App {
                 // 連得上 socket 不代表有登入：daemon 重啟後憑證失效、被踢下線都會在這裡看到。
                 // 主迴圈看到 needs_login 就切去登入畫面。
                 self.needs_login = snap.me.is_none();
+                // 確定登出了（自己按的、網頁或面板按的都走這裡）：上一個帳號的東西全部丟掉，只做一次
+                // （reset 會清掉 me，重新登入後主迴圈才會再設）。daemon 重啟中不算，見 signed_out。
+                if snap.signed_out && !self.me.is_empty() {
+                    self.reset_after_logout();
+                }
                 self.restricted = snap.restricted;
                 // 選取要跟著聊天室走，不是跟著位置。state.json 每次有新訊息都會重寫，期間誰收到
                 // 新訊息誰就排到前面 —— 只記位置的話，選取會自己跳到別的聊天室，右邊的預覽也跟著換
@@ -271,7 +280,11 @@ impl App {
                 self.fetch_media(&chat, &mut m);
                 self.msgs = m; // 選取是記 id 的：那則還在就還選著
                 self.busy = false;
-                self.status.clear();
+                // 手動同步完的那一次重讀：「已同步 …」留著，那是使用者要看的結果。之後的重讀照常清掉；
+                // 比它新的先回來（它被蓋過了）也一樣收掉，不留著等一個不會再來的回覆。
+                if self.sync_reload.take_if(|r| *r <= req) != Some(req) {
+                    self.status.clear();
+                }
             }
             Update::Older(chat, page, m) => {
                 self.busy = false;
@@ -351,6 +364,25 @@ impl App {
                 self.reload_open();
             }
             Update::Status(text) => self.status = text,
+            Update::Synced(result) => self.on_synced(result),
+            Update::DeletedMessage(chat, id) => {
+                if self.msgs_chat().as_deref() == Some(chat.as_str()) {
+                    remove_msg(&mut self.msgs, &id);
+                }
+                self.peek_cache.remove(&chat);
+                self.status = "已從這台電腦刪除這則（LINE 上沒有收回）".into();
+            }
+            Update::DeletedChat(mid, name) => {
+                self.forget_chat(&mid);
+                self.load_chats();
+                self.status = format!("已刪除 {name} 在這台電腦的紀錄（LINE 上的聊天室還在）");
+            }
+            // 清理與切到登入畫面都交給 State（signed_out）。這個回覆可能在重新登入之後才被處理
+            // （登入畫面期間不收 Update），所以這裡什麼都不動，免得把新的登入清掉。
+            Update::LoggedOut(Ok(())) => {}
+            Update::LoggedOut(Err(e)) => self.status = format!("登出失敗：{e}"),
+            Update::AlbumList(seq, next, result) => self.on_album_list(seq, next, result),
+            Update::AlbumPhotos(seq, next, result) => self.on_album_photos(seq, next, result),
             Update::SendFailed { chat, unsent, error } => {
                 self.status = if self.restore_unsent(&chat, unsent) {
                     format!("沒送出去（內容放回輸入框了）：{error}")

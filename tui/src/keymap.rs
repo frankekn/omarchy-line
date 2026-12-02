@@ -1,6 +1,6 @@
 use crate::app::{complete_path, system_open, PEEK_HINT};
 use crate::input::{edit, insert_at, Edit};
-use crate::{theme, App, PathPrompt, Sidebar, ThemePicker};
+use crate::{theme, App, Confirm, PathPrompt, Sidebar, ThemePicker};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::ops::ControlFlow;
 use std::time::Instant;
@@ -40,6 +40,29 @@ fn handle_sticker_key(app: &mut App, key: KeyEvent) -> bool {
         _ => pick,
     };
     app.sticker_pick = Some(next);
+    true
+}
+
+/// 確認框（本機刪除、登出）只認沒按 Ctrl／Alt 的 Enter，其他鍵一律取消。
+/// 不用字母：Ctrl-D 之後接著打的字（例如 yes 的 y）不能變成確認。
+fn confirms(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Enter && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// 相簿（Ctrl-O）開著時，按鍵全部歸它。
+fn handle_albums_key(app: &mut App, key: KeyEvent) -> bool {
+    if app.albums.is_none() {
+        return false;
+    }
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => app.album_move(-1),
+        KeyCode::Down | KeyCode::Char('j') => app.album_move(1),
+        KeyCode::Enter => app.album_enter(),
+        KeyCode::Char('o') if app.albums.as_ref().is_some_and(|a| a.open.is_some()) => app.album_external(),
+        KeyCode::Char('r') => app.album_refresh(),
+        KeyCode::Esc | KeyCode::Char('q') => app.album_back(),
+        _ => {}
+    }
     true
 }
 
@@ -139,6 +162,18 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => app.viewer = None,
             _ => {}
         }
+        return ControlFlow::Continue(());
+    }
+    // 確認框（本機刪除、登出）：只有 Enter 是確定，其他鍵一律取消（見 confirms）。
+    if let Some(c) = app.confirm.take() {
+        if confirms(&key) {
+            app.run_confirm(c);
+        } else {
+            app.status = "已取消".into();
+        }
+        return ControlFlow::Continue(());
+    }
+    if handle_albums_key(app, key) {
         return ControlFlow::Continue(());
     }
     // 主題選單開著時，按鍵全部歸它。
@@ -359,6 +394,24 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         app.toggle_pin();
         return ControlFlow::Continue(());
     }
+    // 手動同步、本機刪除聊天室、相簿：跟 Ctrl-P 一樣，對象是畫面上的那個（預覽中的也算）。
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('r') {
+        app.start_sync();
+        return ControlFlow::Continue(());
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
+        // 輸入框有字：照 readline 刪游標後一個字，不開確認框。
+        if app.peeking().is_none() && !app.input.is_empty() {
+            edit(&mut app.input, &mut app.caret, Edit::Delete);
+        } else {
+            app.ask_delete_chat();
+        }
+        return ControlFlow::Continue(());
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
+        app.open_albums();
+        return ControlFlow::Continue(());
+    }
     // 預覽別的聊天室時：只認移動、進入、回去。打字、貼上、附檔、送出都屬於開著的那個，
     // 這時畫面上卻是別人，一律不收。
     if let Some((pmid, pname)) = app.peeking().map(|c| (c.mid.clone(), c.name.clone())) {
@@ -475,6 +528,8 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         // Ctrl-D、Ctrl-R… 不是這些字母：只認沒按 Ctrl／Alt 的。
         KeyCode::Char('r') if plain && app.cursor().is_some() && app.input.is_empty() => app.react_picker = true,
         KeyCode::Char('d') if plain && app.cursor().is_some() && app.input.is_empty() => app.unsend_selected(),
+        // x：只從這台電腦刪掉（不是收回）。確認框裡講清楚。
+        KeyCode::Char('x') if plain && app.cursor().is_some() && app.input.is_empty() => app.ask_delete_message(),
         // 回覆可以接在打到一半的字上（Esc 拿掉引言後字還在，再選一則回覆），所以不要求輸入框是空的。
         KeyCode::Char('R') if plain && app.cursor().is_some() => app.start_reply(),
         KeyCode::Char('f') if plain && app.cursor().is_some() && app.input.is_empty() => app.start_forward(),
@@ -518,6 +573,8 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
                     'c' => app.start_cat_prompt(),
                     'n' => app.open_next_unread(),
                     'r' => app.load_chats(),
+                    // 登出：回不去（要重新掃 QR），先開確認框。
+                    'L' => app.confirm = Some(Confirm::Logout),
                     '/' => app.start_search(),
                     '?' => {
                         app.help = true;
@@ -537,4 +594,30 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         _ => {}
     }
     ControlFlow::Continue(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+
+    #[test]
+    fn only_plain_enter_confirms() {
+        assert!(confirms(&key(KeyCode::Enter, KeyModifiers::NONE)));
+        // 打字流裡的字、Ctrl-Y（換主題）、帶 Ctrl／Alt 的 Enter、Esc：全部是取消。
+        for (code, mods) in [
+            (KeyCode::Char('y'), KeyModifiers::NONE),
+            (KeyCode::Char('Y'), KeyModifiers::SHIFT),
+            (KeyCode::Char('y'), KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::ALT),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+        ] {
+            assert!(!confirms(&key(code, mods)), "{code:?} {mods:?}");
+        }
+    }
 }

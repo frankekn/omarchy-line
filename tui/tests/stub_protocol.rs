@@ -65,6 +65,18 @@ fn chat_row(mid: &str) -> Value {
     rows.into_iter().find(|c| c.get("mid").and_then(Value::as_str) == Some(mid)).unwrap_or(Value::Null)
 }
 
+/// 等推送帶來某個 kind 的事件，而且它的 key 欄位是 want。中間的其他推送跳過。
+fn wait_event(rx: &mpsc::Receiver<Value>, kind: &str, key: &str, want: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("推送沒有帶來 {kind} 事件"));
+        let Some(ev) = frame.get("event") else { continue };
+        if ev.get("kind").and_then(Value::as_str) == Some(kind) && ev.get(key).and_then(Value::as_str) == Some(want) {
+            return;
+        }
+    }
+}
+
 #[test]
 fn client_speaks_the_daemon_protocol() {
     let stub = start_stub("default");
@@ -151,6 +163,47 @@ fn client_speaks_the_daemon_protocol() {
 
     // lastFrom 是顯示名稱（自己是「我」），不是 mid。
     assert_eq!(chat_row(&chat).get("lastFrom").and_then(Value::as_str), Some("我"));
+
+    // 手動同步：{ chats, link, at }，chats 是抓到的聊天室數。
+    let synced = client::sync().unwrap();
+    let rows = client::read_state().unwrap().get("chats").and_then(Value::as_array).map_or(0, Vec::len);
+    assert_eq!(synced.get("chats").and_then(Value::as_u64), Some(rows as u64));
+    assert!(matches!(synced.get("link").and_then(Value::as_str), Some("up" | "down")), "{synced}");
+    assert!(synced.get("at").and_then(Value::as_i64).is_some_and(|t| t > 0), "{synced}");
+
+    // 相簿：清單 → 一本的照片 → 一張的本機檔案。
+    let group = "cstub-family";
+    let (albums, more) = model::parse_albums(&client::albums_list(group, false, None).unwrap());
+    assert!(!albums.is_empty(), "stub 的家庭群組應該有相簿");
+    assert_eq!(more, None);
+    assert_eq!(model::parse_albums(&client::albums_list(group, true, None).unwrap()).0, albums);
+    let (photos, _) = model::parse_album_photos(&client::album_photos(group, &albums[0].id, None).unwrap());
+    let photo = photos.first().expect("相簿裡沒有照片");
+    let got = client::album_photo(group, &albums[0].id, &photo.oid, &photo.sid).unwrap();
+    assert!(Path::new(got["path"].as_str().unwrap()).is_file(), "{got}");
+    // 不合法的相簿 id：daemon 拒絕，錯誤字串原樣給畫面。
+    assert!(client::album_photos(group, "../x", None).is_err());
+
+    // 本機刪除一則：history 不再有它，推送帶一個 deleteMessage 事件。
+    let page = model::parse_msgs(&client::history(group, 50, None, false).unwrap(), &me);
+    let target = page.first().expect("家庭群組沒有訊息").id.clone();
+    assert!(client::delete_message(group, "../bad").is_err());
+    client::delete_message(group, &target).unwrap();
+    let after = model::parse_msgs(&client::history(group, 50, None, false).unwrap(), &me);
+    assert!(!after.iter().any(|m| m.id == target));
+    wait_event(&rx, "deleteMessage", "messageId", &target);
+
+    // 本機刪除整個聊天室：推送帶 deleteChat 事件，state.json 的清單拿掉它。
+    client::delete_chat(group).unwrap();
+    wait_event(&rx, "deleteChat", "chat", group);
+    wait_for("state.json 拿掉刪掉的聊天室", || chat_row(group).is_null());
+
+    // 登出：state.json 沒有自己的 mid、不是 ok；之後要登入的指令 daemon 原樣拒絕。
+    client::logout().unwrap();
+    wait_for("登出後的 state.json", || {
+        client::read_state().is_ok_and(|s| s.pointer("/me/mid").is_none() && s.pointer("/login/status").and_then(Value::as_str) != Some("ok"))
+    });
+    assert_eq!(client::sync().unwrap_err(), "尚未登入");
 
     drop(stub);
 

@@ -56,6 +56,8 @@ struct StateSnap {
     categories: Vec<String>,
     /// LINE 限制了帳號、daemon 停掉自動連線時的代碼（`link.reason == "restricted"`）。
     restricted: Option<String>,
+    /// 確定登出了（見 signed_out）。daemon 重啟中、網路暫時失敗都不算。
+    signed_out: bool,
 }
 
 /// 掛著等送出的附件。
@@ -140,6 +142,18 @@ enum Update {
     Error(String),
     /// 只是要在狀態列顯示一句話（不是錯誤）。
     Status(String),
+    /// 手動同步（Ctrl-R）的結果：daemon 的 { chats, link, at }，或錯誤。
+    Synced(Result<Value, String>),
+    /// 只從這台電腦刪掉了一則（聊天室、訊息 id）。
+    DeletedMessage(String, String),
+    /// 只從這台電腦刪掉了整個聊天室（mid、名稱）。
+    DeletedChat(String, String),
+    /// 登出的結果。
+    LoggedOut(Result<(), String>),
+    /// 相簿清單的一頁（請求代號（見 Albums::want）、是不是接在後面的下一頁、相簿與下一頁的游標）。
+    AlbumList(u64, bool, Result<(Vec<model::Album>, Option<String>), String>),
+    /// 一本相簿的照片的一頁（請求代號、是不是下一頁、照片與下一頁的游標）。
+    AlbumPhotos(u64, bool, Result<(Vec<model::AlbumPhoto>, Option<String>), String>),
 }
 
 /// Ctrl-S：搜尋訊息（daemon 的 search 指令）。
@@ -211,6 +225,42 @@ enum Sidebar {
 /// 送出結果不明時狀態列的開頭。確認之後靠它判斷狀態列上的是不是這句。
 const UNCONFIRMED: &str = "送出未確認";
 
+/// 要按 Enter 才做的事。本機刪除與登出都回不去，先開一個確認框把後果講清楚。
+enum Confirm {
+    /// 只刪這台電腦上的一則（daemon 的 deleteMessage）。這不是收回，LINE 上還在。
+    DeleteMessage { chat: String, id: String, quote: String },
+    /// 只刪這台電腦上這個聊天室的紀錄（daemon 的 deleteChat）。
+    DeleteChat { mid: String, name: String },
+    Logout,
+}
+
+/// Ctrl-O：聊天室的相簿。先列相簿，Enter 開一本列它的照片，再 Enter 看圖。
+struct Albums {
+    chat: String,
+    name: String,
+    list: Vec<model::Album>,
+    /// 還有下一頁相簿時的游標。
+    more: Option<String>,
+    pick: usize,
+    /// 開著的那本。None 是在看相簿清單。
+    open: Option<AlbumView>,
+    /// 有請求在路上：游標到底時不重複要下一頁。
+    loading: bool,
+    /// daemon 的錯誤（多人聊天室、不支援的聊天室…）原樣顯示在框裡。
+    error: Option<String>,
+    /// 只收這個代號（App::album_seq）的回覆。換相簿、重新整理、返回之後，晚到的對不上就丟掉。
+    want: u64,
+}
+
+/// 開著的那本相簿。
+struct AlbumView {
+    id: String,
+    title: String,
+    photos: Vec<model::AlbumPhoto>,
+    more: Option<String>,
+    pick: usize,
+}
+
 /// 清單上的一列。
 #[derive(Clone)]
 enum ListRow {
@@ -230,6 +280,7 @@ fn load_state() -> Result<StateSnap, String> {
         categories: model::parse_categories(state.get("categories").unwrap_or(&Value::Null)),
         restricted: (state.pointer("/link/reason").and_then(Value::as_str) == Some("restricted"))
             .then(|| state.pointer("/link/code").and_then(Value::as_str).unwrap_or("?").to_string()),
+        signed_out: signed_out(&state),
     })
 }
 
@@ -445,6 +496,16 @@ struct App {
     images: HashMap<String, Option<StatefulProtocol>>,
     /// 大頭貼，依發話者 mid 快取。固定 4×2 格，同一張會在畫面上出現很多次。
     avatars: HashMap<String, Option<Protocol>>,
+    /// 手動同步（Ctrl-R）的請求還在路上：不重複送。
+    syncing: bool,
+    /// 同步成功後重讀開著的聊天室的那個請求序號（見 Pages）。只有它回來時留著「已同步 …」，之後的重讀照常清掉。
+    sync_reload: Option<u64>,
+    /// 等使用者按 Enter 的確認框（本機刪除、登出）。
+    confirm: Option<Confirm>,
+    /// 相簿（Ctrl-O）。None 是沒開。
+    albums: Option<Albums>,
+    /// 相簿請求的流水號，見 Albums::want。關掉再開也不歸零，上一次晚到的回覆才對不上。
+    album_seq: u64,
 }
 
 /// 換滑鼠指標的形狀（OSC 22，名稱同 CSS cursor）。ghostty、kitty、foot 認得，
@@ -476,6 +537,117 @@ fn logged_in_mid(state: &Value) -> Option<String> {
     let ok = state.pointer("/login/status").and_then(Value::as_str) == Some("ok");
     let mid = state.pointer("/me/mid").and_then(Value::as_str).unwrap_or("");
     (ok && !mid.is_empty()).then(|| mid.to_string())
+}
+
+impl App {
+    /// 剛啟動（已登入）時的 App。測試也從這裡建，不連 daemon。
+    fn new(me: String, focused: bool, picker: Picker, tx: Sender<Update>, media_tx: Sender<MediaJob>) -> App {
+        App {
+            chats: vec![],
+            selected: 0,
+            msgs: vec![],
+            scroll: 0,
+            input: String::new(),
+            caret: 0,
+            status: "載入聊天室…".into(),
+            me,
+            open: None,
+            busy: false,
+            focused,
+            online: false,
+            boot: String::new(),
+            chats_rev: None,
+            state_mtime: None,
+            needs_login: false,
+            restricted: None,
+            unconfirmed: HashSet::new(),
+            narrow: false,
+            peek_cache: HashMap::new(),
+            drafts: HashMap::new(),
+            peek: false,
+            preview: None,
+            preview_seen: None,
+            preview_moved: Instant::now(),
+            sidebar: Sidebar::Full,
+            open_name: String::new(),
+            search: None,
+            msg_search: None,
+            player: None,
+            reload_at: None,
+            owe_read: false,
+            pages: Pages::default(),
+            older_done: None,
+            hide_anchor: None,
+            preview_seq: 0,
+            preview_failed: None,
+            reply_to: None,
+            unread_count: 0,
+            unread_mark: None,
+            loading: None,
+            read_seq: 0,
+            was_viewing: false,
+            unsend_armed: None,
+            react_picker: false,
+            mention: None,
+            members: HashMap::new(),
+            pending_mentions: Vec::new(),
+            all_chats: vec![],
+            help: false,
+            help_scroll: 0,
+            help_max: std::cell::Cell::new(0),
+            attach: None,
+            path_prompt: None,
+            theme: theme::Theme::load(&theme::saved_choice()),
+            tx,
+            media_tx,
+            media_paths: HashMap::new(),
+            list_area: Rect::default(),
+            msg_area: Rect::default(),
+            list_offset: 0,
+            list_rows: vec![],
+            list_mids: vec![],
+            cats: categories::Categories::load(&store::dir()),
+            cat_prompt: None,
+            theme_picker: None,
+            viewer: None,
+            stickers: load_stickers(),
+            sticker_pick: None,
+            sticker_imgs: HashMap::new(),
+            sticker_pending: HashSet::new(),
+            anim_frames: HashMap::new(),
+            anim_protos: HashMap::new(),
+            anim_clock: Instant::now(),
+            anim_play: HashMap::new(),
+            packs: vec![],
+            packs_loading: false,
+            sticker_tab: 0,
+            on_header: None,
+            msg_rects: vec![],
+            msg_ids: vec![],
+            sel: None,
+            picker,
+            images: HashMap::new(),
+            avatars: HashMap::new(),
+            syncing: false,
+            sync_reload: None,
+            confirm: None,
+            albums: None,
+            album_seq: 0,
+        }
+    }
+}
+
+/// state.json 說這個帳號確定登出了：自己或網頁、面板按了登出，或憑證失效的 resume 跑完了。
+/// daemon 重啟中（starting）、網路暫時失敗不算 —— 那時候打到一半的字與未確認的送出要留著
+/// （docs/protocol.md 的 Drafts and unconfirmed sends）。面板 terminalTeardown 的簡化版：
+/// 有 settled 就看它，舊的 daemon 沒有這個欄位時只認 idle 與 token_expired。
+fn signed_out(state: &Value) -> bool {
+    let login = |k: &str| state.pointer(&format!("/login/{k}")).and_then(Value::as_str).unwrap_or("");
+    let terminal_error = login("status") == "error" && login("reason") != "network";
+    match state.pointer("/login/settled").and_then(Value::as_bool) {
+        Some(settled) => settled && (login("status") == "idle" || terminal_error),
+        None => login("status") == "idle" || (login("status") == "error" && login("reason") == "token_expired"),
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -542,93 +714,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = tx.send(job());
         });
     }
-    let mut app = App {
-        chats: vec![],
-        selected: 0,
-        msgs: vec![],
-        scroll: 0,
-        input: String::new(),
-        caret: 0,
-        status: "載入聊天室…".into(),
-        me,
-        open: None,
-        busy: false,
-        focused,
-        online: false,
-        boot: String::new(),
-        chats_rev: None,
-        state_mtime: None,
-        needs_login: false,
-        restricted: None,
-        unconfirmed: HashSet::new(),
-        narrow: false,
-        peek_cache: HashMap::new(),
-        drafts: HashMap::new(),
-        peek: false,
-        preview: None,
-        preview_seen: None,
-        preview_moved: Instant::now(),
-        sidebar: Sidebar::Full,
-        open_name: String::new(),
-        search: None,
-        msg_search: None,
-        player: None,
-        reload_at: None,
-        owe_read: false,
-        pages: Pages::default(),
-        older_done: None,
-        hide_anchor: None,
-        preview_seq: 0,
-        preview_failed: None,
-        reply_to: None,
-        unread_count: 0,
-        unread_mark: None,
-        loading: None,
-        read_seq: 0,
-        was_viewing: false,
-        unsend_armed: None,
-        react_picker: false,
-        mention: None,
-        members: HashMap::new(),
-        pending_mentions: Vec::new(),
-        all_chats: vec![],
-        help: false,
-        help_scroll: 0,
-        help_max: std::cell::Cell::new(0),
-        attach: None,
-        path_prompt: None,
-        theme: theme::Theme::load(&theme::saved_choice()),
-        tx,
-        media_tx,
-        media_paths: HashMap::new(),
-        list_area: Rect::default(),
-        msg_area: Rect::default(),
-        list_offset: 0,
-        list_rows: vec![],
-        list_mids: vec![],
-        cats: categories::Categories::load(&store::dir()),
-        cat_prompt: None,
-        theme_picker: None,
-        viewer: None,
-        stickers: load_stickers(),
-        sticker_pick: None,
-        sticker_imgs: HashMap::new(),
-        sticker_pending: HashSet::new(),
-        anim_frames: HashMap::new(),
-        anim_protos: HashMap::new(),
-        anim_clock: Instant::now(),
-        anim_play: HashMap::new(),
-        packs: vec![],
-        packs_loading: false,
-        sticker_tab: 0,
-        on_header: None,
-        msg_rects: vec![],
-        msg_ids: vec![],
-        sel: None,
-        picker,
-        images: HashMap::new(),
-        avatars: HashMap::new(),
-    };
+    let mut app = App::new(me, focused, picker, tx, media_tx);
     app.watch_state();
     app.spawn(|| {
         Update::Migrated(categories::migrate(

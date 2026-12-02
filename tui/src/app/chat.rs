@@ -3,13 +3,23 @@ use super::updates::set_media;
 use crate::client::CallError;
 use crate::model::{Chat, Msg};
 use crate::stickers::{decode_apng, parse_packs, stickers_path, STICKERS_MAX};
-use crate::{archive, client, model, store, App, Forward, MediaJob, MsgSearch, Search, Update, Viewer};
+use crate::{archive, client, model, store, App, Confirm, Forward, MediaJob, MsgSearch, Search, Update, Viewer};
 use ratatui::prelude::Size;
 use ratatui_image::protocol::Protocol;
 use ratatui_image::Resize;
 use serde_json::Value;
 use std::process::{Command, Stdio};
 use std::time::Instant;
+
+/// 讀檔並解碼成圖（看圖畫面用）。在背景執行緒呼叫：大圖解碼要好一陣子。
+pub(super) fn decode_image(path: &str) -> Result<image::DynamicImage, String> {
+    image::ImageReader::open(path)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|e| format!("圖片解不開：{e}"))
+}
 
 impl App {
     fn spawn_media(&self, job: MediaJob) {
@@ -292,15 +302,7 @@ impl App {
         self.spawn(move || {
             let got = client::download(&chat, &id)
                 .and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_string).ok_or("daemon 沒回路徑".into()))
-                .and_then(|path| {
-                    let img = image::ImageReader::open(&path)
-                        .map_err(|e| e.to_string())?
-                        .with_guessed_format()
-                        .map_err(|e| e.to_string())?
-                        .decode()
-                        .map_err(|e| format!("圖片解不開：{e}"))?;
-                    Ok((path, img))
-                });
+                .and_then(|path| decode_image(&path).map(|img| (path, img)));
             match got {
                 Ok((path, img)) => Update::ImageReady(id, path, Box::new(img)),
                 Err(e) => Update::Error(format!("看不了這張圖：{e}")),
@@ -310,6 +312,11 @@ impl App {
 
     /// 看圖時 ←→：這個聊天室的上一張／下一張圖（只算圖片訊息）。
     pub(crate) fn viewer_step(&mut self, older: bool) {
+        // 從相簿開的：在那本相簿的照片裡前後走。
+        if self.albums.as_ref().is_some_and(|a| a.open.is_some()) {
+            self.album_step(older);
+            return;
+        }
         let Some(v) = &self.viewer else { return };
         let Some(here) = self.msgs.iter().position(|m| m.id == v.id) else { return };
         let is_image = |m: &Msg| m.kind == "IMAGE" && m.has_media;
@@ -539,6 +546,24 @@ impl App {
             Ok(_) => Update::Error(String::new()),
             Err(e) => Update::Error(format!("收回失敗：{e}")),
         });
+    }
+
+    /// x：只從這台電腦刪掉選中的那則（daemon 的 deleteMessage）。不是收回，先開確認框講清楚。
+    pub(crate) fn ask_delete_message(&mut self) {
+        let Some(m) = self.cursor().and_then(|i| self.msgs.get(i)) else { return };
+        if m.id.is_empty() {
+            self.status = "這則還沒有 id，不能刪".into();
+            return;
+        }
+        let Some(chat) = self.msgs_chat() else { return };
+        let who = if m.mine { "我" } else { m.from_name.as_str() };
+        // 圖片與貼圖拿到圖之後文字是空的（見 set_media）：跟引言一樣補上標示。
+        let body = match (m.text.is_empty(), m.kind.as_str()) {
+            (true, "IMAGE") => "[圖片]",
+            (true, "STICKER") => "[貼圖]",
+            _ => m.text.as_str(),
+        };
+        self.confirm = Some(Confirm::DeleteMessage { chat, id: m.id.clone(), quote: model::quote_text(who, body) });
     }
 
     /// 打 @：開成員選單。群組的成員第一次用時才跟 daemon 要。
