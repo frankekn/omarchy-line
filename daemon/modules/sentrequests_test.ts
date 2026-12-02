@@ -336,6 +336,16 @@ Deno.test("sends still in flight at logout are not echoes of the next account's 
     // The forgotten send's reply still binds its own message by id.
     t.store.settle(ticket, { messageId: "9002" });
     assertEquals(t.store.lookup("9002"), "req-1");
+    // Outcomes that would otherwise keep a send claimable do not revive it.
+    const plain = t.store.begin(CHAT, "req-2", TEXT);
+    const lost = t.store.begin(CHAT, "req-3", TEXT);
+    t.store.forgetInFlight();
+    t.store.settle(plain, { sentWithoutId: true });
+    t.store.settle(lost, { error: new Error("timed out") });
+    assertEquals(
+      t.store.claim(CHAT, { id: "9003", time: t.at(), ...TEXT }),
+      undefined,
+    );
   } finally {
     await t.cleanup();
   }
