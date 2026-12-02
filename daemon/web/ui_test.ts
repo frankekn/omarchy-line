@@ -9701,6 +9701,8 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     dataset: Record<string, string>;
     attributes: Map<string, string>;
     children: MockEl[];
+    srcRemovals: number;
+    srcAssignments: string[];
     classList: {
       toggle: () => void;
       add: () => void;
@@ -9744,12 +9746,15 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     el.attributes = attrs;
     el.children = [];
     el.style = {};
+    el.srcRemovals = 0;
+    el.srcAssignments = [];
     let srcVal = "";
     Object.defineProperty(el, "src", {
       get: () => srcVal,
       set: (v: string) => {
         srcVal = String(v);
         attrs.set("src", srcVal);
+        el.srcAssignments.push(srcVal);
       },
     });
     el.classList = {
@@ -9764,7 +9769,10 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     el.getAttribute = (k: string) => attrs.get(k) ?? null;
     el.removeAttribute = (k: string) => {
       attrs.delete(k);
-      if (k === "src") srcVal = "";
+      if (k === "src") {
+        srcVal = "";
+        el.srcRemovals++;
+      }
     };
     el.append = (...nodes: MockEl[]) => {
       el.children.push(...nodes);
@@ -9836,12 +9844,33 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
   model.active = "c-1";
   const requestedPreviews: Array<{ id: string; chat: string; path: string }> =
     [];
-  let fetchMode: "404" | "503-hang" | "503-then-200" | "200-octet" = "404";
+  let fetchMode:
+    | "404"
+    | "503-hang"
+    | "503-then-200"
+    | "200-octet"
+    | "200-image" = "404";
   const observedSignals: AbortSignal[] = [];
   const pending503Resolvers: Array<(res: Response) => void> = [];
   let seqCount = 0;
+  let fetchCalls = 0;
+  let imageReads = 0;
+
+  const waitUntil = async (
+    pred: () => boolean,
+    label: string,
+    timeoutMs = 1500,
+  ) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(pred(), true, label);
+  };
 
   globalThis.fetch = ((_url: RequestInfo | URL, init?: RequestInit) => {
+    fetchCalls++;
     if (init?.signal) observedSignals.push(init.signal);
     if (fetchMode === "404") {
       return Promise.resolve({
@@ -9862,6 +9891,17 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
         status: 200,
         headers: new Headers({ "content-type": "application/octet-stream" }),
         body: { cancel: () => Promise.resolve() },
+      } as unknown as Response);
+    }
+    if (fetchMode === "200-image") {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "image/jpeg" }),
+        arrayBuffer: () => {
+          imageReads++;
+          return Promise.resolve(new ArrayBuffer(2));
+        },
       } as unknown as Response);
     }
     seqCount++;
@@ -9907,7 +9947,10 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     const img404 = row1.querySelectorAll("img.media-image")[0];
     assertEquals(Boolean(img404), true);
     img404.dispatchEvent(new Event("error"));
-    await new Promise((r) => setTimeout(r, 10));
+    await waitUntil(
+      () => requestedPreviews.length === 1,
+      "preview 404 triggers requestPreview",
+    );
     assertEquals(requestedPreviews, [
       { id: "m-404", chat: "c-1", path: "/media/m404.jpg" },
     ]);
@@ -9978,15 +10021,22 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     const lightboxImg = getEl("lightbox-image");
     assertEquals(getEl("lightbox").open, true);
     assertEquals(lightboxError.hidden, true);
+    const lbSrcBefore = lightboxImg.src;
+    const lbRemovalsBefore = lightboxImg.srcRemovals;
+    const lbAssignsBefore = lightboxImg.srcAssignments.length;
     lightboxImg.dispatchEvent(new Event("error"));
     // Remains hidden while 503 retry probe is pending.
     assertEquals(lightboxError.hidden, true);
-    const lbDeadline = Date.now() + 1500;
-    while (seqCount < 2 && Date.now() < lbDeadline) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
-    await new Promise((r) => setTimeout(r, 0));
+    await waitUntil(
+      () =>
+        seqCount === 2 &&
+        lightboxImg.srcRemovals === lbRemovalsBefore + 1 &&
+        lightboxImg.srcAssignments.length === lbAssignsBefore + 1,
+      "lightbox 503->200 resets src and reloads image",
+    );
     assertEquals(seqCount, 2);
+    assertEquals(lightboxImg.src, lbSrcBefore);
+    assertEquals(lightboxImg.srcAssignments.at(-1), lbSrcBefore);
     assertEquals(lightboxError.hidden, true);
 
     // Repeat with non-image 200: lightbox error turns visible once probe fails.
@@ -9996,9 +10046,14 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     row4.querySelectorAll("img.media-image")[0].dispatchEvent(
       new Event("click"),
     );
+    const octetRemovalsBefore = lightboxImg.srcRemovals;
     lightboxImg.dispatchEvent(new Event("error"));
-    await new Promise((r) => setTimeout(r, 20));
+    await waitUntil(
+      () => lightboxError.hidden === false,
+      "lightbox 200-octet shows error",
+    );
     assertEquals(lightboxError.hidden, false);
+    assertEquals(lightboxImg.srcRemovals, octetRemovalsBefore);
 
     // Lightbox close aborts active probe.
     fetchMode = "503-hang";
@@ -10008,7 +10063,10 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
       new Event("click"),
     );
     lightboxImg.dispatchEvent(new Event("error"));
-    await new Promise((r) => setTimeout(r, 0));
+    await waitUntil(
+      () => pending503Resolvers.length > 0,
+      "lightbox 503-hang registers pending fetch",
+    );
     const lbSignal = observedSignals.at(-1)!;
     assertEquals(lbSignal.aborted, false);
     getEl("lightbox").close();
@@ -10020,11 +10078,84 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
       body: { cancel: () => Promise.resolve() },
     } as unknown as Response);
     await new Promise((r) => setTimeout(r, 0));
+
+    // 4. Preview maxRetries = 0 terminal paths after 200 reload:
+    // (a) corrupt 200 image/jpeg reloads once, second error stops without looping.
+    fetchMode = "200-image";
+    const reqCountBeforeCorrupt = requestedPreviews.length;
+    const rowCorrupt = makeMockEl("div");
+    view.addMedia(rowCorrupt, {
+      id: "m-corrupt",
+      contentType: "IMAGE",
+      mediaPath: "/media/corrupt.jpg",
+      previewable: true,
+      mediaState: "ok",
+    }, "c-1");
+    const imgCorrupt = rowCorrupt.querySelectorAll("img.media-image")[0];
+    const corruptSrc = imgCorrupt.src;
+    const corruptAssignsBefore = imgCorrupt.srcAssignments.length;
+    imgCorrupt.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () =>
+        imgCorrupt.srcRemovals === 1 &&
+        imgCorrupt.srcAssignments.length === corruptAssignsBefore + 1,
+      "corrupt preview reloads once",
+    );
+    assertEquals(imgCorrupt.srcAssignments.at(-1), corruptSrc);
+    const readsBeforeSecondError = imageReads;
+    const callsBeforeSecondError = fetchCalls;
+    imgCorrupt.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () =>
+        fetchCalls === callsBeforeSecondError + 1 &&
+        imageReads === readsBeforeSecondError + 1,
+      "corrupt preview second error completes maxRetries=0 probe",
+    );
+    assertEquals(imgCorrupt.srcRemovals, 1);
+    assertEquals(imgCorrupt.srcAssignments.length, corruptAssignsBefore + 1);
+    assertEquals(requestedPreviews.length, reqCountBeforeCorrupt);
+    imgCorrupt.dispatchEvent(new Event("error"));
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(fetchCalls, callsBeforeSecondError + 1);
+
+    // (b) 200 image/jpeg reload followed by 404 eviction triggers ctx.requestPreview.
+    const rowEvict = makeMockEl("div");
+    view.addMedia(rowEvict, {
+      id: "m-evict",
+      contentType: "IMAGE",
+      mediaPath: "/media/evict.jpg",
+      previewable: true,
+      mediaState: "ok",
+    }, "c-1");
+    const imgEvict = rowEvict.querySelectorAll("img.media-image")[0];
+    const evictAssignsBefore = imgEvict.srcAssignments.length;
+    imgEvict.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () =>
+        imgEvict.srcRemovals === 1 &&
+        imgEvict.srcAssignments.length === evictAssignsBefore + 1,
+      "evictable preview reloads once before 404",
+    );
+    fetchMode = "404";
+    imgEvict.dispatchEvent(new Event("error"));
+    await waitUntil(
+      () => requestedPreviews.length === reqCountBeforeCorrupt + 1,
+      "evictable preview 404 on retry triggers requestPreview",
+    );
+    assertEquals(requestedPreviews.at(-1), {
+      id: "m-evict",
+      chat: "c-1",
+      path: "/media/evict.jpg",
+    });
+    assertEquals(imgEvict.srcRemovals, 1);
   } finally {
     globalThis.fetch = origFetch;
     if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete (globalThis as Record<string, unknown>).document;
     if (origIO) {
       Object.defineProperty(globalThis, "IntersectionObserver", origIO);
+    } else {
+      delete (globalThis as Record<string, unknown>).IntersectionObserver;
     }
   }
 });
