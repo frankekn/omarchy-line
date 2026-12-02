@@ -242,7 +242,7 @@ function normalizeMentions(list: unknown, text: string): Mention[] {
  * an empty MENTIONEES array is a key LINE has no use for. It travels in the
  * clear even on an E2EE message: talk.sendMessage merges contentMetadata with
  * the e2ee markers and never hands it to encryptE2EEMessage
- * (base/service/talk/mod.ts:116-139), so the offsets describe the plaintext
+ * (`#sendMessageOnce` in base/service/talk/mod.ts), so the offsets describe the plaintext
  * the recipient's client has after it decrypts, not the chunks on the wire.
  */
 function buildMentionMeta(

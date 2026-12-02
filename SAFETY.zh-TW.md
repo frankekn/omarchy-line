@@ -26,6 +26,12 @@
   手動同步）或重新登入，自動流量才會恢復。你自己傳的訊息還是會送到 LINE，LINE 拒絕
   的話，面板會顯示 LINE 的錯誤。其他錯誤，例如 `MAINTENANCE_ERROR`，不會讓 daemon 停下來。細節見
   [LINE 限制帳號的時候](docs/architecture.zh-TW.md#line-限制帳號的時候)。
+- **文字訊息依 daemon 對每個聊天室加密狀態的紀錄傳送。** daemon 會記住每個聊天室
+  是否接受端對端加密訊息，以及對方目前的公鑰。傳給已知使用 Letter Sealing 的聊天室時，
+  第一次就加密送出。傳給新聯絡人的第一則訊息，會先向 LINE 取得對方的公鑰再送出。
+  daemon 之前沒有解密過的群組，第一次會以未加密方式嘗試；如果該群組使用 Letter
+  Sealing，LINE 會拒收，daemon 再改用加密重送。LINE 的 E2EE 錯誤碼會更新這份紀錄，
+  同一則訊息最多送出三次。
 - **媒體依 LINE 的加密協商結果傳送。** 圖片、影片與檔案在支援時使用端對端加密。
   只有 LINE 明確回覆 `E2EE_RETRY_PLAIN`，或表示收件者不支援 E2EE 時，daemon 才改用
   LINE 的一般 HTTPS 上傳，不使用端對端加密。網路、金鑰與驗證錯誤不會觸發這個備援。
@@ -99,7 +105,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 
 | 路徑 | 內容 |
 |---|---|
-| `storage.json` | 你的登入 token、refresh token、E2EE 金鑰與登入憑證。**這個檔案就是你的 LINE 帳號。** |
+| `storage.json` | 你的登入 token、refresh token、E2EE 金鑰、登入憑證、聯絡人的 E2EE 公鑰，以及哪些聊天室使用 Letter Sealing。**這個檔案就是你的 LINE 帳號。** |
 | `storage.json.corrupt-<時間>` | daemon 讀不了而移到一旁的 session 檔，裡面可能還有你的金鑰。 |
 | `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。不會自動清理。 |
 | `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的可重建 SQLite + FTS5 搜尋索引（含解密後的 Letter Sealing 明文），權限同為 `0600`，不另加密。 |
