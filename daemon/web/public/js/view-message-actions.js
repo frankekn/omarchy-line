@@ -1,6 +1,6 @@
 // Copy and forward for a message's text. The forward picker reuses the quick
 // switcher's ranking; sending goes through the existing send command.
-import { el } from "./dom.js";
+import { el, icon } from "./dom.js";
 import { uuid } from "./ids.js";
 import { rankChats } from "./view-switcher.js";
 
@@ -98,12 +98,28 @@ export function createMessageActionsView(ctx) {
   }
 
   function buildForwardDialog() {
-    const { dialog } = dialogShell("forward-dialog switcher", t("forwardTo"));
+    const dialog = el("dialog", "forward-dialog switcher");
+    const header = el("div", "switcher-header forward-dialog-header");
+    const title = el("h2", "action-dialog-title", t("forwardTo"));
+    title.id = "forward-dialog-title";
+    dialog.setAttribute("aria-labelledby", title.id);
+    const closeBtn = el("button", "icon-button switcher-close");
+    closeBtn.type = "button";
+    closeBtn.title = t("close");
+    closeBtn.setAttribute("aria-label", t("close"));
+    closeBtn.append(icon("close"));
+    closeBtn.addEventListener("click", () => dialog.close());
+    header.append(title, closeBtn);
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+    document.body.append(dialog);
     const input = el("input");
     input.type = "text";
     input.id = "forward-input";
     input.placeholder = t("switcherPlaceholder");
     input.autocomplete = "off";
+    input.setAttribute("enterkeyhint", "search");
     input.spellcheck = false;
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-labelledby", "forward-dialog-title");
@@ -115,7 +131,7 @@ export function createMessageActionsView(ctx) {
     list.setAttribute("role", "listbox");
     list.setAttribute("aria-labelledby", "forward-dialog-title");
     const preview = el("p", "forward-preview");
-    dialog.append(preview, input, list);
+    dialog.append(header, preview, input, list);
     const state = {
       dialog,
       input,
@@ -147,7 +163,9 @@ export function createMessageActionsView(ctx) {
         return option;
       }));
       if (!state.results.length) {
-        list.append(el("li", "switcher-empty", t("noChats")));
+        const empty = el("li", "switcher-empty", t("noChats"));
+        empty.setAttribute("role", "presentation");
+        list.append(empty);
         input.removeAttribute("aria-activedescendant");
       } else select(state.index);
     }

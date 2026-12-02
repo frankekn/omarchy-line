@@ -207,6 +207,7 @@ async function markChatRead(
   upTo: string,
 ): Promise<boolean | null> {
   if (!sessionIsCurrent(owner, generation)) return null;
+  if (restriction) return false;
   const myMid = String(me.mid ?? "");
   const id = asMessageId(upTo);
   const mine = readRanges.get(chat)?.get(myMid);
@@ -453,6 +454,11 @@ async function handle(
   if (cmd === "markRead") {
     const args = markReadArgs(req);
     if ("error" in args) return { ok: false, error: args.error };
+    if (restriction) {
+      return req.force === true
+        ? { ok: false, error: RESTRICTED_TEXT }
+        : { ok: true, data: { marked: false, suppressed: true } };
+    }
     if (
       !shouldSendReadReceipt(READ_RECEIPT_MODE, "markRead", req.force === true)
     ) {
@@ -728,7 +734,9 @@ setLiveEventSink((ev, streamId) => {
       boot: BOOT_ID,
       ...(streamId ? { streamId } : {}),
     });
-    entry.send(line);
+    try {
+      entry.send(line);
+    } catch { /* isolate failing subscriber */ }
   }
 });
 
@@ -744,7 +752,9 @@ setChatSink((row, revision) => {
   });
   for (const entry of panelPushers) {
     if (entry.filter && !entry.filter.includeChats) continue;
-    entry.send(line);
+    try {
+      entry.send(line);
+    } catch { /* isolate failing subscriber */ }
   }
 });
 
@@ -922,7 +932,9 @@ export function createLocalBridgeBus(): LocalBridgeBus {
           throw error;
         }
       }
-      return await run(undefined);
+      return await run(
+        cmd === "history" && req.markRead !== true ? signal : undefined,
+      );
     },
     captureValidity: captureSessionValidity,
     subscribe(send) {

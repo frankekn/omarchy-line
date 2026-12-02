@@ -209,14 +209,12 @@ port；設定 `ENIL_WEB_TEST_PORT` 可以指定 port。成功時會刪除暫存 
 deno run --frozen -A tests/web/boot-rtt.js
 ```
 
-`run.js` 註冊了 16 個 suite。要執行與 CI 相同的 12 個 WebKit suite 和啟動測試，先安裝
+`run.js` 註冊了 34 個 suite。要執行與 CI 相同的 34 個 WebKit suite 和啟動測試，先安裝
 相同版本 Playwright 的 WebKit，再執行：
 
 ```bash
 npx --yes playwright@1.64.1 install webkit
-ENIL_WEB_BROWSER=webkit deno run --frozen -A tests/web/run.js \
-  main edge media mentions parity review a11y state-wire state-wire-resync \
-  preview-cache drafts message-window
+ENIL_WEB_BROWSER=webkit deno run --frozen -A tests/web/run.js
 ENIL_WEB_BROWSER=webkit deno run --frozen -A tests/web/boot-rtt.js
 ```
 

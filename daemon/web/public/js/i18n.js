@@ -349,6 +349,7 @@ const strings = {
   ],
   searchJumping: ["正在找這則訊息…", "Finding the message…"],
   // Account actions at the bottom of the settings dialog.
+  profiles: ["多帳號", "Profiles"],
   account: ["帳號", "Account"],
   webSignoutNote: [
     "只登出這個瀏覽器，LINE 保持登入。",
@@ -358,6 +359,12 @@ const strings = {
     "讓 daemon 登出 LINE。面板和所有瀏覽器都要重新掃描 QR code 才能使用。",
     "Signs the daemon out of LINE. The panel and every browser need a new QR code sign-in.",
   ],
+  sessionExpiredNotice: [
+    "網頁登入已失效。請先複製需要的草稿，再重新登入。",
+    "Your web session expired. Copy any draft before signing in again.",
+  ],
+  signInAgain: ["重新登入", "Sign in again"],
+  signInRequired: ["需要重新登入", "Sign-in required"],
 };
 
 export function isEnglish(language = "") {
@@ -366,7 +373,10 @@ export function isEnglish(language = "") {
 
 export function createTranslator(language = "") {
   const english = isEnglish(language);
-  return (key) => (strings[key] || [key, key])[english ? 1 : 0];
+  return (key) => {
+    const row = Object.hasOwn(strings, key) ? strings[key] : null;
+    return (row || [key, key])[english ? 1 : 0];
+  };
 }
 
 export const wireErrors = {
@@ -545,8 +555,8 @@ export const wireErrors = {
   BAD_SINCE_SEQ: ["sinceSeq 不對", "Invalid sinceSeq"],
   BAD_KINDS: ["kinds 不對", "Invalid kinds"],
   INVALID_CURSOR: ["無效的分頁游標", "Invalid pagination cursor"],
-  BAD_REQUEST: ["bad request", "Bad request"],
-  BAD_REQUEST_ID: ["bad request id", "Bad request id"],
+  BAD_REQUEST: ["請求格式錯誤", "Bad request"],
+  BAD_REQUEST_ID: ["請求 ID 格式錯誤", "Bad request id"],
   WEB_CLIPBOARD_FORBIDDEN: [
     "網頁版不能使用這台主機的剪貼簿",
     "Clipboard commands are disabled on the web page",
@@ -637,14 +647,15 @@ export function wireErrorFormatter(language = "") {
     if (!row) return String(fallbackText || "");
     let text = row[idx];
     if (params && typeof params === "object") {
-      for (const [key, value] of Object.entries(params)) {
-        let replacement = String(value);
+      text = text.replace(/\{([A-Za-z0-9_]+)\}/g, (match, key) => {
+        if (!Object.hasOwn(params, key)) return match;
+        let replacement = String(params[key]);
         if (english && key === "detail") {
           const nested = wireCodeByZh.get(replacement);
           if (nested) replacement = wireErrors[nested][1];
         }
-        text = text.replaceAll(`{${key}}`, replacement);
-      }
+        return replacement;
+      });
     }
     return text;
   };

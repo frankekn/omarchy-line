@@ -123,9 +123,14 @@ provide(
       ctx.flushSendQueue();
     },
     onReady: () => {
+      ctx.clearComposerOwnEchoes?.();
+      ctx.retryDeferredPreviews?.();
       ctx.refreshDaemonDrafts?.();
-      if (model.active && !model.hydrated) {
-        ctx.loadHistory(model.active, ctx.isViewingChat());
+      if (
+        model.active && !model.hydrated &&
+        model.state?.link?.reason !== "restricted"
+      ) {
+        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
       }
     },
   }),

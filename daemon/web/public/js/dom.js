@@ -172,3 +172,22 @@ export function richText(text, mentions, openMention, plain = []) {
   }
   return fragment;
 }
+
+/** Pause and clear media sources before removing or replacing elements. */
+export function stopMediaIn(root) {
+  if (!root) return;
+  const targets = [];
+  if (root.matches?.("video, audio")) targets.push(root);
+  if (typeof root.querySelectorAll === "function") {
+    for (const media of root.querySelectorAll("video, audio")) {
+      targets.push(media);
+    }
+  }
+  for (const media of targets) {
+    try {
+      media.pause?.();
+      media.removeAttribute?.("src");
+      media.load?.();
+    } catch { /* ignore detached media errors */ }
+  }
+}

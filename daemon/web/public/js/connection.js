@@ -249,6 +249,9 @@ export function createConnection(
       probeLiveSocket();
     }
   }
+  function isTransportReady() {
+    return model.connected && model.socket?.readyState === WebSocketClass.OPEN;
+  }
   function resolveConnectedWaiters(connected) {
     for (const finish of [...connectedWaiters]) finish(connected);
   }
@@ -352,7 +355,7 @@ export function createConnection(
       lastWakeAt = -Infinity;
     }
     const probeAfter = resumed ? RESUME_MIN_PROBE_MS : RESUME_PROBE_MS;
-    if (model.connected) {
+    if (isTransportReady()) {
       if (isStaleSocket(currentNow)) {
         lastWakeAt = currentNow;
         replaceLiveSocket(true);
@@ -709,5 +712,13 @@ export function createConnection(
       if (sessionCheck === check) sessionCheck = null;
     });
   }
-  return { command, start, stop, waitConnected, reportFocus, reconnectNow };
+  return {
+    command,
+    start,
+    stop,
+    waitConnected,
+    reportFocus,
+    reconnectNow,
+    isTransportReady,
+  };
 }

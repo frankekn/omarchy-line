@@ -274,7 +274,7 @@ async function quoteDuringOlder(h) {
   );
   let view = await Deno.readTextFile(viewUrl);
   const marker =
-    "  return {\n    renderMessages,\n    updatePreviewRow,\n    updateUploadProgress,\n    closeOpenReactions,\n    scrollToMessage,\n  };";
+    "  return {\n    isAtBottom,\n    renderMessages,\n    updatePreviewRow,\n    updateUploadProgress,\n    closeOpenReactions,\n    scrollToMessage,\n  };";
   assert.equal(view.split(marker).length, 2);
   view = view.replace(
     marker,

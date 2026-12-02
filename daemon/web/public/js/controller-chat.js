@@ -6,6 +6,7 @@ import { makeHistoryStore } from "./history-store.js";
 import { currentProfile, profileApiBase } from "./dom.js";
 export function createChatController(ctx, { fetchHistory } = {}) {
   const model = ctx.model;
+  const isRestricted = () => model.state?.link?.reason === "restricted";
   const historyStore = makeHistoryStore({
     loadCachedHistory: (account, chat) => ctx.loadCachedHistory(account, chat),
     saveCachedHistory: (account, chat, rows) =>
@@ -18,6 +19,9 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   let cachedIds = new Set();
   let historyLiveLoaded = false;
   let needsMembers = false;
+  let httpHistoryAbort = null;
+  let httpHistoryChat = "";
+  let revalidateAfterHttp = false;
   function clearTransientMediaState() {
     previewGeneration++;
     previewRetries.clear();
@@ -116,7 +120,12 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     }
   }
   function markCurrentRead(force = false) {
-    if (force ? !model.active : !ctx.isViewingChat()) return;
+    if (
+      force ? !model.active : (!ctx.isViewingChat() || isRestricted() ||
+        ctx.isAtBottom?.() === false)
+    ) {
+      return;
+    }
     const latest = [...model.messages].reverse().find((message) =>
       !message.pending && message.from !== model.account && message.id
     );
@@ -127,11 +136,18 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         upTo: String(latest.id),
         ...(force ? { force: true } : {}),
       })
-        .catch(() => console.debug("[markRead] failed"));
+        .catch((error) => {
+          if (force) ctx.displayError(error);
+          else console.debug("[markRead] failed");
+        });
     }
   }
   function closeChat() {
     membersGeneration++;
+    httpHistoryAbort?.abort();
+    httpHistoryAbort = null;
+    httpHistoryChat = "";
+    revalidateAfterHttp = false;
     stoppedBefore = null;
     cachedIds = new Set();
     historyLiveLoaded = false;
@@ -145,10 +161,14 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     model.unreadMarkCount = 0;
     model.unreadMarkId = "";
     model.reply = null;
+    model.retryFile = null;
+    model.mentions = [];
+    model.mentionText = "";
     model.loading = false;
     model.loadingOlder = false;
     model.historyEvents = [];
     clearTransientMediaState();
+    ctx.clearComposer?.();
     ctx.closeStickerPicker();
     ctx.closeAlbums?.();
     ctx.setMentionOpen(false);
@@ -175,6 +195,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         generation !== membersGeneration || model.account !== account ||
         model.active !== chat
       ) return;
+      if (!model.connected) needsMembers = true;
       model.membersError = error?.message || ctx.t("membersUnavailable");
       ctx.updateMentionPicker();
     });
@@ -186,6 +207,12 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     if (
       !model.chatOpen && !history.state?.chat && globalThis.innerWidth <= 700
     ) pushChatEntry();
+    if (httpHistoryChat && httpHistoryChat !== chat) {
+      httpHistoryAbort?.abort();
+      httpHistoryAbort = null;
+      httpHistoryChat = "";
+      revalidateAfterHttp = false;
+    }
     stoppedBefore = null;
     historyLiveLoaded = false;
     needsMembers = false;
@@ -197,7 +224,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
           cacheHistoryEvent(model.active, entry.event);
         }
       }
-      ctx.saveComposer();
+      ctx.saveComposer({ allowComposing: true });
     }
     model.historyGeneration++;
     model.active = chat;
@@ -205,13 +232,32 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     model.unreadMarkCount = Number(row?.unread || 0);
     model.unreadMarkId = "";
     model.chatOpen = true;
-    const sent = [
-      ...model.sent.values(),
-      ...model.uploads.values(),
-      ...model.queued.values(),
-    ].filter(
-      (message) => message.chat === chat && message.from === model.account,
-    );
+    const optimisticByKey = new Map();
+    for (
+      const message of [
+        ...model.sent.values(),
+        ...model.uploads.values(),
+        ...model.queued.values(),
+      ]
+    ) {
+      if (message.chat === chat && message.from === model.account) {
+        optimisticByKey.set(message.requestId || message.id, message);
+      }
+    }
+    if (model.sending?.size) {
+      for (const entry of model.sending.values()) {
+        if (
+          entry?.chat === chat && entry?.account === model.account &&
+          entry.message
+        ) {
+          optimisticByKey.set(
+            entry.message.requestId || entry.message.id,
+            entry.message,
+          );
+        }
+      }
+    }
+    const sent = [...optimisticByKey.values()];
     const cached = historyStore.getSync(account, chat);
     cachedIds = cached
       ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
@@ -238,7 +284,12 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     }
     model.members = [];
     model.membersError = "";
-    model.readerCount = chat.startsWith("u") ? 1 : 0;
+    const cachedReaders = account
+      ? historyStore.getReaderCount(account, chat)
+      : null;
+    model.readerCount = typeof cachedReaders === "number"
+      ? cachedReaders
+      : (chat.startsWith("u") ? 1 : 0);
     ctx.closeStickerPicker();
     ctx.closeAlbums?.();
     ctx.showChat();
@@ -252,7 +303,13 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     if (model.hydrated) {
       needsMembers = chat.startsWith("c") || chat.startsWith("r");
     } else {
-      loadHistory(chat, ctx.autoReadEnabled());
+      loadHistory(
+        chat,
+        Boolean(
+          ctx.isViewingChat ? ctx.isViewingChat() : ctx.autoReadEnabled?.(),
+        ) &&
+          !isRestricted(),
+      );
       if (!model.bootstrapState || model.connected) {
         loadMembers(chat, account, generation);
       } else {
@@ -270,7 +327,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   }
   function showList() {
     snapshotActiveHistory();
-    ctx.saveComposer();
+    ctx.saveComposer({ allowComposing: true });
     model.chatOpen = false;
     if (globalThis.innerWidth <= 700) {
       model.unreadMarkCount = 0;
@@ -295,7 +352,17 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   async function loadHistory(chat, markRead, replaceLoading = false) {
     const sameChat = model.active === chat;
     const continuing = sameChat && (model.loading || model.loadingOlder);
+    if (
+      sameChat && model.loading && httpHistoryAbort &&
+      httpHistoryChat === chat && model.connected && !isRestricted()
+    ) {
+      revalidateAfterHttp = true;
+      return;
+    }
     if (sameChat && model.loading && !replaceLoading) return;
+    httpHistoryAbort?.abort();
+    httpHistoryAbort = null;
+    httpHistoryChat = "";
     stoppedBefore = null;
     const generation = ++model.historyGeneration;
     model.loading = true;
@@ -310,14 +377,24 @@ export function createChatController(ctx, { fetchHistory } = {}) {
             (globalThis.location?.protocol === "http:" ||
               globalThis.location?.protocol === "https:"))),
     );
+    let httpAbort = null;
+    if (useHttpBootstrap) {
+      httpAbort = new AbortController();
+      httpHistoryAbort = httpAbort;
+      httpHistoryChat = chat;
+      revalidateAfterHttp = false;
+    }
     const historyReq = useHttpBootstrap
       ? (async () => {
-        const res = await (fetchHistory ? fetchHistory(chat, 50) : fetch(
-          `${profileApiBase()}/api/history?chat=${
-            encodeURIComponent(chat)
-          }&count=50`,
-          { cache: "no-store" },
-        ));
+        const res =
+          await (fetchHistory
+            ? fetchHistory(chat, 50, httpAbort.signal)
+            : fetch(
+              `${profileApiBase()}/api/history?chat=${
+                encodeURIComponent(chat)
+              }&count=50`,
+              { cache: "no-store", signal: httpAbort.signal },
+            ));
         if (!res.ok) {
           void res.body?.cancel?.().catch(() => {});
           throw new Error(ctx.t("genericError"));
@@ -329,24 +406,31 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       : ctx.command("history", {
         chat,
         count: 50,
-        markRead: !!markRead,
+        markRead: Boolean(markRead) && !isRestricted(),
       });
     if (needsMembers && model.active === chat && model.connected) {
       needsMembers = false;
       loadMembers(chat, model.account, ++membersGeneration);
     }
+    let httpSucceeded = false;
     try {
       const rows = await historyReq;
+      if (httpAbort && httpHistoryAbort === httpAbort) {
+        httpHistoryAbort = null;
+        httpHistoryChat = "";
+      }
       if (generation !== model.historyGeneration || model.active !== chat) {
         return;
       }
+      httpSucceeded = useHttpBootstrap;
       historyLiveLoaded = true;
       const fresh = Array.isArray(rows) ? rows : [];
       ctx.reconcilePending(chat, fresh);
       const base = model.messages.filter((m) =>
         !cachedIds.has(String(m.id || "")) &&
         (!m.pending || m.status === "sent" || m.status === "uploading" ||
-          (m.requestId && model.queued.has(m.requestId)))
+          (m.requestId &&
+            (model.queued.has(m.requestId) || model.sending?.has(m.requestId))))
       );
       cachedIds = new Set();
       model.messages = mergeHistory(base, fresh, model.account);
@@ -384,10 +468,16 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         }
       }
     } catch (error) {
+      if (httpAbort && httpHistoryAbort === httpAbort) {
+        httpHistoryAbort = null;
+        httpHistoryChat = "";
+      }
+      if (httpAbort?.signal.aborted) return;
       if (
         useHttpBootstrap && model.connected &&
         generation === model.historyGeneration && model.active === chat
       ) {
+        revalidateAfterHttp = false;
         void loadHistory(chat, markRead, true);
         return;
       }
@@ -414,9 +504,24 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         if (!error?.resync) ctx.displayError(error);
       }
     } finally {
+      if (httpAbort && httpHistoryAbort === httpAbort) {
+        httpHistoryAbort = null;
+        httpHistoryChat = "";
+      }
       if (generation === model.historyGeneration && model.active === chat) {
         model.loading = false;
         ctx.renderMessages("history");
+        if (
+          httpSucceeded && revalidateAfterHttp && model.connected &&
+          !isRestricted()
+        ) {
+          revalidateAfterHttp = false;
+          void loadHistory(
+            chat,
+            Boolean(markRead) && ctx.isViewingChat() && !isRestricted(),
+            true,
+          );
+        }
       }
     }
   }
@@ -500,7 +605,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     }
   }
   function requestPreview(id, chat, stalePath = "") {
-    if (!id || model.previewPending.has(id)) return;
+    if (!id || model.previewPending.has(id) || isRestricted()) return;
+    if ((model.bootstrapState || model.everConnected) && !model.connected) {
+      if (model.active === chat) ctx.deferPreview?.(id, chat);
+      return;
+    }
     if (!stalePath && model.previews.has(id)) return;
     const generation = previewGeneration, account = model.account;
     const retryKey = `${account}\0${id}`;
@@ -537,9 +646,26 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       ? { chat, messageId: id, invalidate: true }
       : { chat, messageId: id };
     ctx.command("preview", args).then((data) => {
-      remember(data?.path ? String(data.path) : "");
-    }).catch(() => remember("")).finally(() => {
       if (generation === previewGeneration) model.previewPending.delete(id);
+      remember(data?.path ? String(data.path) : "");
+    }).catch((error) => {
+      if (generation === previewGeneration) model.previewPending.delete(id);
+      const offlineOrResync = Boolean(
+        error?.offline || error?.resync ||
+          ((model.bootstrapState || model.everConnected) && !model.connected),
+      );
+      if (offlineOrResync) {
+        if (invalidate) previewRetries.delete(retryKey);
+        if (
+          generation === previewGeneration && model.account === account &&
+          model.active === chat
+        ) {
+          ctx.deferPreview?.(id, chat);
+          ctx.updatePreviewRow(id);
+        }
+        return;
+      }
+      remember("");
     });
   }
   function removeChatCache(chat) {

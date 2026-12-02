@@ -83,7 +83,7 @@ import {
   noticesSince,
   subscribeNotices,
 } from "./modules/notices.ts";
-import { startWeb } from "./web/server.ts";
+import { startWeb, type WebHandler } from "./web/server.ts";
 import { parseHttpsSetting } from "./web/tls.ts";
 import { notifyStateWritten } from "./web/bridge.ts";
 
@@ -169,6 +169,7 @@ async function main() {
   })();
   console.log(`enil: ${STATE_PATH} + ${SOCK_PATH}`);
   let profileManager: ProfileManager | null = null;
+  let webHandler: WebHandler | null = null;
   if (PROFILE === DEFAULT_PROFILE) {
     profileManager = new ProfileManager({
       baseStateDir: BASE_STATE_DIR,
@@ -176,6 +177,9 @@ async function main() {
         BASE_STATE_DIR,
         new URL("./daemon.ts", import.meta.url).pathname,
       ),
+      onRemoved: (name) => {
+        void webHandler?.removeProfile?.(name);
+      },
     });
     setProfileManager(profileManager);
     await profileManager.startAll().catch((e) =>
@@ -212,6 +216,9 @@ async function main() {
       profiles: profileManager ?? undefined,
       localBus: createLocalBridgeBus(),
       readStateMemory: () => latestStateSnapshot,
+      onReady: (handler) => {
+        webHandler = handler;
+      },
     }).catch((e) => console.error(`[web] failed: ${errorLine(e)}`));
   } else if (PROFILE !== DEFAULT_PROFILE) {
     // Child profiles persist their notice ring so the parent web server's

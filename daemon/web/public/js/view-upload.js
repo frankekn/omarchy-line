@@ -11,6 +11,10 @@ export function createUploadView(ctx) {
     if (!attachMenu) return;
     const narrow = Boolean(narrowScreen?.matches);
     const next = Boolean(open && narrow);
+    if (next) {
+      ctx.closeStickerPicker?.();
+      ctx.setMentionOpen?.(false);
+    }
     attachMenu.hidden = !next;
     if (narrow) {
       attach?.setAttribute("aria-controls", "attach-menu");

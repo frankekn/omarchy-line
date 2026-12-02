@@ -47,6 +47,7 @@ export function createComposerView(ctx) {
     $("message-input").focus();
   }
   function clearComposer() {
+    composing = false;
     $("message-input").value = "";
     updateReply();
     resizeComposer();
@@ -176,14 +177,27 @@ export function createComposerView(ctx) {
     const input = event.currentTarget;
     selectionBeforeKey ??= [input.selectionStart, input.selectionEnd];
   });
+  document.addEventListener("selectionchange", () => {
+    const input = $("message-input");
+    if (composing || document.activeElement !== input) return;
+    if (model.mentionOpen || input.value.includes("@")) {
+      ctx.updateMentionPicker();
+    }
+  });
   // Keep focus in the composer when send is pressed: on a phone a blur
   // closes the keyboard, and the refocus after sending opens it again.
   $("send").addEventListener("mousedown", (event) => {
-    if (document.activeElement === $("message-input")) event.preventDefault();
+    if (!composing && document.activeElement === $("message-input")) {
+      event.preventDefault();
+    }
   });
   $("composer").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!composing) ctx.submitText($("message-input").value);
+    if (composing) {
+      composing = false;
+      ctx.composerInput();
+    }
+    ctx.submitText($("message-input").value);
   });
   return {
     readComposer,

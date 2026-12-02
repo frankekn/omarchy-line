@@ -83,7 +83,11 @@ export async function a11y(h) {
     await page.addScriptTag({ content: axe.source });
     const targets = async (screen) => {
       const small = await page.evaluate(() =>
-        [...document.querySelectorAll("button")].flatMap((button) => {
+        [
+          ...document.querySelectorAll(
+            'button:not(.mention), a[href]:not(.message-text a), [role="option"], [role="menuitem"]',
+          ),
+        ].flatMap((button) => {
           const rect = button.getBoundingClientRect();
           const style = getComputedStyle(button);
           if (
@@ -271,7 +275,7 @@ export async function a11y(h) {
     await targets("stickers");
     await page.locator("#close-stickers").click();
     await page.getByLabel("Message", { exact: true }).fill("@");
-    await page.getByRole("button", { name: "@All" }).waitFor();
+    await page.getByRole("option", { name: "@All" }).waitFor();
     await targets("mention");
     await page.getByLabel("Message", { exact: true }).fill("");
     await page.getByRole("button", { name: "Message actions", exact: true })

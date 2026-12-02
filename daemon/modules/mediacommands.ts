@@ -16,13 +16,14 @@ import { imageCache, messageStore } from "./env.ts";
 import { mediaSource } from "./media-backfill.ts";
 import { cachedMediaPath, cacheMedia } from "./messages.ts";
 import { previewableMessage } from "./protocol.ts";
-import { haltForRestriction } from "./restriction.ts";
+import { haltForRestriction, restriction } from "./restriction.ts";
 import { sessionIsCurrent } from "./session.ts";
 import {
   classifyLoginError,
   downloadErrorText,
   EXPIRED_ERROR,
   mediaStateFrom,
+  RESTRICTED_TEXT,
   UNSENT_ERROR,
 } from "./text.ts";
 import type { Json, TalkMsg } from "./types.ts";
@@ -78,6 +79,8 @@ export async function handleMediaCommand(
     let cached: { path: string } | { error: Error };
     if (localPath) {
       cached = { path: localPath };
+    } else if (restriction) {
+      return { ok: false, error: RESTRICTED_TEXT };
     } else {
       // Both refusals are answered from what the message already said. Asking
       // LINE first buys a round trip, a request timeout and an error text from
@@ -134,6 +137,8 @@ export async function handleMediaCommand(
     let cached: { path: string } | { error: Error };
     if (localPath) {
       cached = { path: localPath };
+    } else if (restriction) {
+      return { ok: false, error: RESTRICTED_TEXT };
     } else {
       const state = mediaStateFor(
         id,

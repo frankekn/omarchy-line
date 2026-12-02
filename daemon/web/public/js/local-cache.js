@@ -235,7 +235,7 @@ export function createLocalCache(
       updatedAt: Date.now(),
     };
     const captured = captureEpoch(acct);
-    return runCoalesced(`snapshot:${acct}`, async () => {
+    return runCoalesced(`snapshot:${acct}\0`, async () => {
       if (isStale(acct, captured)) return;
       const db = await openDb();
       if (!db || isStale(acct, captured)) return;
@@ -367,7 +367,7 @@ export function createLocalCache(
     const acct = String(account || "");
     if (!acct) return;
     accountEpochs.set(acct, accountEpoch(acct) + 1);
-    await settlePendingWrites(`snapshot:${acct}`, acct);
+    await settlePendingWrites(`snapshot:${acct}\0`, acct);
     await settlePendingWrites(`history:${acct}\0`, acct);
     try {
       const db = await openDb();
@@ -441,6 +441,37 @@ export function createLocalCache(
     } catch { /* ignore storage errors */ }
   }
 
+  async function clearAllProfilesLocalCache() {
+    globalEpoch++;
+    accountEpochs.clear();
+    await settlePendingWrites();
+    try {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction(
+        [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES],
+        "readwrite",
+      );
+      const done = txDone(tx);
+      const stores = [
+        tx.objectStore(STORE_META),
+        tx.objectStore(STORE_SNAPSHOTS),
+        tx.objectStore(STORE_HISTORIES),
+      ];
+      const deletions = [];
+      for (const store of stores) {
+        if (typeof store.clear === "function") {
+          deletions.push(idbRequest(store.clear()));
+        } else {
+          const keys = await storeKeys(store);
+          for (const k of keys) deletions.push(idbRequest(store.delete(k)));
+        }
+      }
+      await Promise.all(deletions);
+      await done;
+    } catch { /* ignore storage errors */ }
+  }
+
   async function clearMediaCache() {
     try {
       await globalThis.caches?.delete?.(MEDIA_CACHE_NAME);
@@ -464,6 +495,7 @@ export function createLocalCache(
     saveCachedHistory,
     clearAccountCache,
     clearAllLocalCache,
+    clearAllProfilesLocalCache,
     clearMediaCache,
   };
 }

@@ -1,6 +1,6 @@
 // Authentication, LINE login and connection notices. Uses shared model and DOM
 // helpers.
-import { $, el, fileUrl, icon, setAvatar } from "./dom.js";
+import { $, currentProfile, el, fileUrl, icon, setAvatar } from "./dom.js";
 
 // While the computer that runs the daemon is unreachable the page keeps asking.
 // Nothing on the phone fires when that computer comes back, so a timer must.
@@ -27,11 +27,19 @@ export function createLoginView(ctx) {
   let connectionPhase = "connecting";
   let syncGeneration = 0, syncAccount = model.account;
   function toast(message, success = false) {
-    $("toast").classList.toggle("success", success);
-    $("toast").textContent = String(message || t("genericError"));
-    $("toast").hidden = false;
+    const elToast = $("toast");
+    elToast.setAttribute("role", success ? "status" : "alert");
+    elToast.classList.toggle("success", success);
+    elToast.textContent = String(message || t("genericError"));
+    elToast.hidden = false;
+    try {
+      if (!elToast.matches?.(":popover-open")) elToast.showPopover?.();
+    } catch { /* ignore unsupported popover */ }
     ctx.scheduleToastHide(() => {
-      $("toast").hidden = true;
+      try {
+        if (elToast.matches?.(":popover-open")) elToast.hidePopover?.();
+      } catch { /* ignore unsupported popover */ }
+      elToast.hidden = true;
     });
   }
   function displayError(error) {
@@ -71,19 +79,12 @@ export function createLoginView(ctx) {
     if (signature === noticeSignature) return;
     noticeSignature = signature;
     if (webSessionExpired) {
-      const notice = el(
-        "div",
-        "notice",
-        ctx.english
-          ? "Your web session expired. Copy any draft before signing in again."
-          : "網頁登入已失效。請先複製需要的草稿，再重新登入。",
-      );
-      const link = el(
-        "a",
-        "notice-action",
-        ctx.english ? "Sign in again" : "重新登入",
-      );
-      link.href = "/";
+      const notice = el("div", "notice", t("sessionExpiredNotice"));
+      const link = el("a", "notice-action", t("signInAgain"));
+      const profile = currentProfile();
+      link.href = profile !== "default"
+        ? `/?profile=${encodeURIComponent(profile)}`
+        : "/";
       notice.append(link);
       $("notices").replaceChildren(notice);
       $("notices").hidden = false;
@@ -157,7 +158,7 @@ export function createLoginView(ctx) {
       const at = Number(data?.at) || Date.now();
       toast(
         `${t("synced")} ${
-          new Date(at).toLocaleTimeString([], {
+          new Date(at).toLocaleTimeString(ctx.english ? "en" : "zh-TW", {
             hour: "2-digit",
             minute: "2-digit",
           })
@@ -185,9 +186,7 @@ export function createLoginView(ctx) {
   }
   function connectionStatus(status) {
     connectionPhase = status;
-    const text = webSessionExpired
-      ? ctx.english ? "Sign-in required" : "需要重新登入"
-      : t(status);
+    const text = webSessionExpired ? t("signInRequired") : t(status);
     // The sidebar shows the status when signed in to LINE; the corner shows
     // it before the first state and on the LINE sign-in screen.
     for (const id of ["connection", "corner-connection"]) {
@@ -295,6 +294,11 @@ export function createLoginView(ctx) {
     sessionController = null;
     setSessionRetryListeners(false);
     webSessionExpired = false;
+    const active = document.activeElement;
+    if (
+      typeof active?.blur === "function" &&
+      $("signin-screen")?.contains?.(active)
+    ) active.blur();
     $("signin-screen").hidden = true;
     showConnecting(false);
     $("app").hidden = false;
@@ -328,8 +332,8 @@ export function createLoginView(ctx) {
         if (signedIn !== false) throw new Error("invalid session response");
       }
       setSessionRetryListeners(false);
-      $("signin-error").hidden = true;
-      ctx.clearAllLocalCache();
+      if (!keyFormChosen) $("signin-error").hidden = true;
+      (ctx.clearAllProfilesLocalCache ?? ctx.clearAllLocalCache)();
       ctx.clearMediaCache();
     } catch {
       if (model.signedIn || sessionController !== controller) return;
@@ -352,8 +356,10 @@ export function createLoginView(ctx) {
         showConnecting(true);
       } else {
         showConnecting(false);
-        $("signin-error").textContent = t("signinFailed");
-        $("signin-error").hidden = false;
+        if (!keyFormChosen) {
+          $("signin-error").textContent = t("signinFailed");
+          $("signin-error").hidden = false;
+        }
         $("signin-screen").hidden = false;
       }
       ctx.renderTitle();
@@ -375,7 +381,7 @@ export function createLoginView(ctx) {
   }
   function sessionExpired() {
     webSessionExpired = true;
-    ctx.clearAllLocalCache();
+    (ctx.clearAllProfilesLocalCache ?? ctx.clearAllLocalCache)();
     ctx.clearMediaCache();
     connectionStatus("reconnecting");
   }
@@ -440,7 +446,10 @@ export function createLoginView(ctx) {
       const response = await fetch("/api/signout", init);
       if (!response.ok) throw new Error(t("genericError"));
       if (sub) await sub.unsubscribe().catch(() => {});
-      await Promise.all([ctx.clearAllLocalCache(), ctx.clearMediaCache()]);
+      await Promise.all([
+        (ctx.clearAllProfilesLocalCache ?? ctx.clearAllLocalCache)(),
+        ctx.clearMediaCache(),
+      ]);
       ctx.stop();
       location.href = "/";
     } catch (error) {

@@ -1112,3 +1112,39 @@ Deno.test("stale 410 from an old endpoint does not prune a rotated subscription"
     await Deno.remove(stateDir, { recursive: true });
   }
 });
+
+Deno.test("push fetch failure redacts endpoint credential URLs from logs and responses", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-push-redact-" });
+  const ua = await makeUaKeys();
+  const secretEp = "https://fcm.googleapis.com/fcm/send/SECRET-TOKEN-123";
+  const logs: string[] = [];
+  const manager = await WebPushManager.open({
+    stateDir,
+    log: (line) => logs.push(line),
+    fetch: () =>
+      Promise.reject(
+        new TypeError(`error sending request for url (${secretEp}): dns error`),
+      ),
+  });
+  try {
+    await manager.subscribe({
+      endpoint: secretEp,
+      keys: { p256dh: ua.p256dh, auth: ua.auth },
+      profile: "default",
+    });
+    const res = await manager.sendTest({
+      endpoint: secretEp,
+      profile: "default",
+    });
+    assertEquals(res.ok, false);
+    if (res.ok) throw new Error("expected sendTest failure");
+    assert(!res.error.includes("SECRET-TOKEN-123"), res.error);
+    assert(res.error.includes("fcm.googleapis.com"), res.error);
+    for (const line of logs) {
+      assert(!line.includes("SECRET-TOKEN-123"), line);
+    }
+  } finally {
+    manager.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});

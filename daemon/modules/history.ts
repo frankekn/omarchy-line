@@ -36,7 +36,7 @@ import { loadReadRange, mediaArchiveQueue } from "./push.ts";
 import { restriction } from "./restriction.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { isChatMid, me, pushEvent } from "./state.ts";
-import { errorLine } from "./text.ts";
+import { errorLine, RESTRICTED_TEXT } from "./text.ts";
 import type { Json, PluginMessage, TalkMsg } from "./types.ts";
 
 /**
@@ -429,7 +429,7 @@ export async function handleHistoryCommand(
   // converts, overlapped with its own fetch.
   let readRangeLoad: Promise<void> | null = null;
   const startReadRange = (): Promise<void> | null =>
-    !before || !readRanges.has(chatMid)
+    !restriction && (!before || !readRanges.has(chatMid))
       ? loadReadRange(chatMid, owner, generation)
       : null;
 
@@ -469,15 +469,17 @@ export async function handleHistoryCommand(
       pageRaws = tail;
       readRangeLoad = startReadRange();
       out = await convertHistoryPage(tail, chatMid, owner, generation);
-      void revalidateHistory(
-        chatMid,
-        count,
-        owner,
-        generation,
-        out,
-        tail,
-        readRangeLoad,
-      );
+      if (!restriction) {
+        void revalidateHistory(
+          chatMid,
+          count,
+          owner,
+          generation,
+          out,
+          tail,
+          readRangeLoad,
+        );
+      }
     }
   }
 
@@ -491,6 +493,8 @@ export async function handleHistoryCommand(
       } else {
         return { ok: false, error: "沒有這個聊天室的游標" };
       }
+    } else if (restriction) {
+      return { ok: false, error: RESTRICTED_TEXT };
     } else {
       readRangeLoad = startReadRange();
       const [raws] = await Promise.all([
@@ -533,7 +537,7 @@ export async function handleHistoryCommand(
   // either way. After the range, so a stale range cannot land on top of the
   // cursor markChatRead just moved forward.
   if (
-    req.markRead && out.length &&
+    !restriction && req.markRead && out.length &&
     shouldSendReadReceipt(READ_RECEIPT_MODE, "history", req.force === true)
   ) {
     const newest = out[out.length - 1];

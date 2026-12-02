@@ -252,6 +252,7 @@ export function makeHistoryStore({
 
   return {
     setReaderCount,
+    getReaderCount: readerCountFor,
     getSync,
     isHydrating,
     hydrate,

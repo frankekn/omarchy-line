@@ -122,6 +122,9 @@ async function olderSuperseded(h) {
     .waitFor();
   await page.getByRole("button", { name: "Load older messages" }).click();
   await until(() => older, "older request before sync");
+  if (await page.locator("#jump-latest").isVisible()) {
+    await page.locator("#jump-latest").click();
+  }
   let seq = Math.max(0, ...(state.events || []).map((event) => event.seq)) +
     10000;
   tap.socket.send(JSON.stringify({
@@ -435,7 +438,7 @@ async function membersRace(h) {
     data: [{ mid: `u${"a".repeat(32)}`, name: "New Member" }],
   }));
   await page.getByLabel("Message", { exact: true }).fill("@");
-  await page.getByRole("button", { name: "@New Member" }).waitFor();
+  await page.getByRole("option", { name: "@New Member" }).waitFor();
   tap.socket.send(JSON.stringify({
     id: requests[0].id,
     ok: true,
@@ -454,11 +457,11 @@ async function membersRace(h) {
   }));
   await page.getByText("Members barrier", { exact: true }).waitFor();
   assert.equal(
-    await page.getByRole("button", { name: "@New Member" }).count(),
+    await page.getByRole("option", { name: "@New Member" }).count(),
     1,
   );
   assert.equal(
-    await page.getByRole("button", { name: "@Stale Member" }).count(),
+    await page.getByRole("option", { name: "@Stale Member" }).count(),
     0,
   );
   await context.close();
@@ -485,7 +488,7 @@ async function membersFailure(h) {
   await until(() => failed, "members failure");
   const input = page.getByLabel("Message", { exact: true });
   await input.fill("@");
-  await page.getByRole("button", { name: "@All" }).waitFor();
+  await page.getByRole("option", { name: "@All" }).waitFor();
   await page.locator("#mention-picker").getByText(
     "Members unavailable for test",
   )

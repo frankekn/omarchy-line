@@ -65,20 +65,31 @@ export function createSendController(ctx) {
       renderMessages("bottom");
     }
   }
+  const retryingFiles = new Set();
+  function transportReady() {
+    return ctx.isTransportReady ? ctx.isTransportReady() : model.connected;
+  }
   function dispatchOptimistic(chat, message) {
     const account = message.from;
+    model.sending.set(message.requestId, {
+      chat,
+      account,
+      message: { ...message, status: "sending" },
+    });
     return command(message.cmd, {
       chat,
       ...message.payload,
       requestId: message.requestId,
     }).then(() => {
+      model.sending.delete(message.requestId);
       model.queued.delete(message.requestId);
       // Like the panel, a success spends the durable draft immediately, but
       // its bubble remains visible until LINE's echo or refreshed history.
       // An echo may already have removed the pending row before this reply.
-      if (
-        pendingFor(chat, account).some((m) => m.requestId === message.requestId)
-      ) {
+      const wasPending = pendingFor(chat, account).some((m) =>
+        m.requestId === message.requestId
+      );
+      if (wasPending) {
         model.sent.set(message.requestId, { ...message, status: "sent" });
         if (model.sent.size > 500) {
           model.sent.delete(model.sent.keys().next().value);
@@ -86,14 +97,27 @@ export function createSendController(ctx) {
       }
       forgetPending(chat, message.requestId, account);
       if (model.account === account && model.active === chat) {
-        model.messages = model.messages.map((m) =>
-          m.pending && m.requestId === message.requestId
-            ? { ...m, status: "sent" }
-            : m
-        );
+        let found = false;
+        const nextMessages = model.messages.map((m) => {
+          if (m.pending && m.requestId === message.requestId) {
+            found = true;
+            return { ...m, status: "sent" };
+          }
+          return m;
+        });
+        if (
+          !found && wasPending &&
+          !nextMessages.some((m) =>
+            m.requestId && m.requestId === message.requestId
+          )
+        ) {
+          nextMessages.push({ ...message, status: "sent" });
+        }
+        model.messages = nextMessages;
         renderMessages("preserve");
       }
     }).catch((error) => {
+      model.sending.delete(message.requestId);
       model.queued.delete(message.requestId);
       const status = error.ambiguous ? "uncertain" : "failed";
       const rows = pendingFor(chat, account);
@@ -210,9 +234,9 @@ export function createSendController(ctx) {
             failQueuedItems(state.items.splice(0));
             break;
           }
-          if (!model.connected) {
+          if (!transportReady()) {
             const ok = await ctx.waitConnected(0);
-            if (!ok || !model.connected || model.account !== head.account) {
+            if (!ok || !transportReady() || model.account !== head.account) {
               failQueuedItems(state.items.splice(0));
               break;
             }
@@ -243,16 +267,26 @@ export function createSendController(ctx) {
     })();
   }
   function retrySend(chat, message) {
+    if (model.sending?.has(message.requestId)) return;
     if (message.status === "uncertain" && !confirm(t("confirmRetry"))) return;
-    if (!model.connected || waitingForSession()) {
+    if (!transportReady() || waitingForSession()) {
       toast(t("offlineAction"));
       return;
     }
     if (message.cmd === "sendFile") {
-      const retry = { chat, requestId: message.requestId };
+      const retry = {
+        chat,
+        account: model.account,
+        requestId: message.requestId,
+      };
       const file = model.files.get(message.requestId);
-      if (file) sendFiles([file], retry);
-      else {
+      if (file) {
+        if (retryingFiles.has(message.requestId)) return;
+        retryingFiles.add(message.requestId);
+        Promise.resolve(sendFiles([file], retry)).finally(() => {
+          retryingFiles.delete(message.requestId);
+        });
+      } else {
         model.retryFile = retry;
         toast(t("reselectFile"));
         ctx.openFilePicker();
@@ -278,13 +312,13 @@ export function createSendController(ctx) {
       text: String(message.text || message.altText || ""),
     };
     ctx.updateReply();
-    ctx.saveComposer();
+    ctx.saveComposer({ replyOnly: true });
     ctx.focusComposer();
   }
   function cancelReply() {
     model.reply = null;
     ctx.updateReply();
-    ctx.saveComposer();
+    ctx.saveComposer({ replyOnly: true });
   }
   function submitText(text) {
     const chat = model.active;
@@ -308,7 +342,7 @@ export function createSendController(ctx) {
     if (mentions.length) payload.mentions = mentions;
     const time = Math.max(Date.now(), lastTextTime + 1);
     lastTextTime = time;
-    const immediate = model.connected && !waitingForSession() &&
+    const immediate = transportReady() && !waitingForSession() &&
       !hasQueued(account, chat);
     const message = optimistic(chat, cmd, payload, {
       text,

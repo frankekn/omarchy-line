@@ -13,22 +13,34 @@ export function createStickersController(ctx) {
       else loadStickers();
     }
   }
+  let loadGeneration = 0;
   async function loadStickers(refresh = false) {
+    const generation = ++loadGeneration;
+    const account = model.account;
+    if (!account || (ctx.isTransportReady && !ctx.isTransportReady())) {
+      ctx.showStickerError(t("offlineAction"));
+      return;
+    }
     ctx.showStickerLoading();
     try {
       const data = await ctx.command(
         "stickers",
         refresh ? { refresh: true } : {},
       );
+      if (generation !== loadGeneration || model.account !== account) return;
       model.stickerPacks = Array.isArray(data?.packages) ? data.packages : [];
       ctx.renderStickers();
     } catch (error) {
+      if (generation !== loadGeneration || model.account !== account) return;
       ctx.showStickerError(error.message || t("genericError"));
     }
   }
   function selectSticker(pack, sticker, url) {
     const chat = model.active;
-    if (!chat || !model.connected) {
+    const ready = ctx.isTransportReady
+      ? ctx.isTransportReady()
+      : model.connected;
+    if (!chat || !ready || model.state?.login?.status !== "ok") {
       ctx.toast(t("offlineAction"));
       return;
     }

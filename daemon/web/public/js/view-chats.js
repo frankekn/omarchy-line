@@ -129,7 +129,7 @@ export function createChatsView(ctx) {
     node.append(el("h2", "chat-section-name", label));
     if (category) {
       const menu = el("button", "icon-button chat-section-menu");
-      const text = t("categoryOptions").replace("{name}", category);
+      const text = t("categoryOptions").replace("{name}", () => category);
       menu.type = "button";
       menu.title = text;
       menu.setAttribute("aria-label", text);
@@ -335,8 +335,10 @@ export function createChatsView(ctx) {
     ctx.renderTitle();
     if (!initialFocusDone && !$("workspace").hidden) {
       initialFocusDone = true;
+      const active = document.activeElement;
       if (
-        document.activeElement === document.body &&
+        (!active || active === document.body ||
+          $("signin-screen")?.contains(active)) &&
         globalThis.innerWidth > 700 &&
         !globalThis.matchMedia("(pointer: coarse)").matches
       ) focusQuietly();
@@ -578,8 +580,8 @@ export function createChatsView(ctx) {
     if (
       event.key !== "Escape" || !model.openReactions.size ||
       event.defaultPrevented || event.isComposing || event.ctrlKey ||
-      event.metaKey || event.altKey || $("lightbox").open ||
-      $("workspace").hidden
+      event.metaKey || event.altKey ||
+      Boolean(document.querySelector("dialog[open]")) || $("workspace").hidden
     ) return;
     ctx.closeOpenReactions();
     event.preventDefault();
@@ -588,8 +590,8 @@ export function createChatsView(ctx) {
   document.addEventListener("keydown", (event) => {
     if (
       event.defaultPrevented || event.isComposing || event.ctrlKey ||
-      event.metaKey || event.altKey || $("lightbox").open ||
-      $("workspace").hidden
+      event.metaKey || event.altKey ||
+      Boolean(document.querySelector("dialog[open]")) || $("workspace").hidden
     ) return;
     const target = event.target;
     if (
@@ -718,7 +720,9 @@ export function createChatsView(ctx) {
   conversation?.addEventListener("touchstart", (event) => {
     if (
       !isNarrowScreen() || !model.chatOpen || $("lightbox")?.open ||
-      document.querySelector("dialog[open]") || event.touches.length !== 1
+      document.querySelector("dialog[open]") || event.touches.length !== 1 ||
+      (event.target instanceof Element &&
+        event.target.closest("input, textarea, audio, video"))
     ) {
       swipeArmed = false;
       return;
@@ -742,6 +746,7 @@ export function createChatsView(ctx) {
     const dx = event.touches[0].clientX - swipeStartX;
     const dy = event.touches[0].clientY - swipeStartY;
     if (dx > 12 && dx > Math.abs(dy) * 1.5) {
+      if (event.cancelable) event.preventDefault();
       swipeDx = Math.min(dx, 240);
       conversation.style.transition = "none";
       conversation.style.transform = `translate3d(${
@@ -753,7 +758,7 @@ export function createChatsView(ctx) {
     } else if (Math.abs(dy) > Math.abs(dx) + 8 && swipeDx === 0) {
       swipeArmed = false;
     }
-  }, { passive: true });
+  }, { passive: false });
   for (const type of ["touchend", "touchcancel"]) {
     conversation?.addEventListener(type, () => {
       const goBack = type === "touchend" && swipeArmed && swipeDx >= 64;

@@ -281,3 +281,166 @@ Deno.test("the user actions that lift the halt are login and sync", async () => 
   );
   assertEquals(daemon.includes("liftRestriction("), false);
 });
+
+Deno.test("restriction blocks LINE traffic for history, media, and markRead while serving stored cache", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-restrict-behavior-" });
+  const daemonDir = new URL(".", import.meta.url).pathname;
+  const me = "u" + "0".repeat(31) + "1";
+  const peerStored = "u" + "0".repeat(31) + "9";
+  const script = `
+    import type { Client } from "@evex/linejs";
+    import { cursors } from "./modules/caches.ts";
+    import { eventLog, messageIndex, messageStore, STATE_DIR } from "./modules/env.ts";
+    import { haltForRestriction } from "./modules/restriction.ts";
+    import { setClient } from "./modules/session.ts";
+    import { handle } from "./modules/socket.ts";
+    import { setMe } from "./modules/state.ts";
+    import { RESTRICTED_TEXT } from "./modules/text.ts";
+
+    await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+    setMe({ mid: "${me}", displayName: "Me" });
+    let reqseqCalls = 0;
+    let readRangeCalls = 0;
+    let fetchCalls = 0;
+    let sendChatCheckedCalls = 0;
+    let obsCalls = 0;
+    const fakeClient = {
+      base: {
+        getReqseq: async () => ++reqseqCalls,
+        push: {
+          conns: [],
+          initializeConn: () => Promise.resolve(),
+        },
+        talk: {
+          getMessageReadRange: async () => {
+            readRangeCalls++;
+            return [];
+          },
+          getPreviousMessagesV2WithRequest: async () => {
+            fetchCalls++;
+            return [];
+          },
+          sendChatChecked: async () => {
+            sendChatCheckedCalls++;
+            return {};
+          },
+          getContactsV2: async () => [],
+        },
+        obs: {
+          downloadMessageData: async () => {
+            obsCalls++;
+            return new Uint8Array();
+          },
+        },
+      },
+    } as unknown as Client;
+    setClient(fakeClient);
+
+    messageStore.append("${me}", "${peerStored}", [{
+      id: "101",
+      from: "${me}",
+      to: "${peerStored}",
+      createdTime: 1700000000000,
+      contentType: "NONE",
+      text: "cached-line",
+    }]);
+    await messageStore.flush();
+    cursors.set("101", {
+      chat: "${peerStored}",
+      deliveredTime: "1700000000000",
+      contentType: "NONE",
+    } as never);
+    cursors.set("202", {
+      chat: "${peerStored}",
+      deliveredTime: "1700000001000",
+      contentType: "IMAGE",
+      contentMetadata: {},
+    } as never);
+
+    haltForRestriction({ data: { code: "ABUSE_BLOCK" } });
+
+    const headHistory = await handle({
+      cmd: "history",
+      chat: "${peerStored}",
+      markRead: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const olderMiss = await handle({
+      cmd: "history",
+      chat: "${peerStored}",
+      before: "101",
+    });
+    const downloadMiss = await handle({
+      cmd: "download",
+      chat: "${peerStored}",
+      messageId: "202",
+    });
+    const previewMiss = await handle({
+      cmd: "preview",
+      chat: "${peerStored}",
+      messageId: "202",
+    });
+    const autoMarkRead = await handle({
+      cmd: "markRead",
+      chat: "${peerStored}",
+      upTo: "101",
+    });
+    const forceMarkRead = await handle({
+      cmd: "markRead",
+      chat: "${peerStored}",
+      upTo: "101",
+      force: true,
+    });
+
+    setClient(null);
+    eventLog.close();
+    messageIndex.close();
+    console.log(JSON.stringify({
+      headOk: headHistory.ok,
+      headIds: Array.isArray(headHistory.data)
+        ? headHistory.data.map((m) => (m as { id?: string }).id)
+        : [],
+      olderMiss,
+      downloadMiss,
+      previewMiss,
+      autoMarkRead,
+      forceMarkRead,
+      restrictedText: RESTRICTED_TEXT,
+      calls: { reqseqCalls, readRangeCalls, fetchCalls, sendChatCheckedCalls, obsCalls },
+    }));
+  `;
+  try {
+    const out = await new Deno.Command(Deno.execPath(), {
+      cwd: daemonDir,
+      args: ["eval", "--config=deno.json", script],
+      env: { ...Deno.env.toObject(), XDG_STATE_HOME: dir },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const stderr = new TextDecoder().decode(out.stderr);
+    const stdout = new TextDecoder().decode(out.stdout).trim();
+    assertEquals(out.success, true, stderr);
+    const lastLine = stdout.split("\n").pop() ?? "";
+    const parsed = JSON.parse(lastLine);
+    const expectedRestricted = { ok: false, error: parsed.restrictedText };
+    assertEquals(parsed.headOk, true);
+    assertEquals(parsed.headIds, ["101"]);
+    assertEquals(parsed.olderMiss, expectedRestricted);
+    assertEquals(parsed.downloadMiss, expectedRestricted);
+    assertEquals(parsed.previewMiss, expectedRestricted);
+    assertEquals(parsed.autoMarkRead, {
+      ok: true,
+      data: { marked: false, suppressed: true },
+    });
+    assertEquals(parsed.forceMarkRead, expectedRestricted);
+    assertEquals(parsed.calls, {
+      reqseqCalls: 0,
+      readRangeCalls: 0,
+      fetchCalls: 0,
+      sendChatCheckedCalls: 0,
+      obsCalls: 0,
+    });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

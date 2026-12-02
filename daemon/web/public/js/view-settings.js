@@ -40,6 +40,7 @@ export function createSettingsView(ctx) {
   const store = globalThis.enilSettings;
   let settings = store.read();
   let audio = null;
+  let audioUnlockArmed = false;
   const lastSound = new Map();
   const dialog = $("settings");
   // The sidebar button, or the corner button while the sidebar is hidden.
@@ -50,6 +51,14 @@ export function createSettingsView(ctx) {
     store.apply(settings);
     if (!store.write(settings)) ctx.toast(t("settingsSaveFailed"));
   }
+  function updateSetting(patch) {
+    const next = { ...store.read(), ...patch };
+    for (const [key, value] of Object.entries(next)) {
+      if (value === undefined) delete next[key];
+    }
+    settings = next;
+    save();
+  }
   function unlockAudio() {
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Context) return;
@@ -57,9 +66,37 @@ export function createSettingsView(ctx) {
     // The toggle's click is the user gesture that lets audio start.
     audio.resume?.().catch(() => console.debug("[sound] resume failed"));
   }
+  function onAudioGesture() {
+    audioUnlockArmed = false;
+    globalThis.removeEventListener("pointerdown", onAudioGesture, true);
+    globalThis.removeEventListener("keydown", onAudioGesture, true);
+    if (settings.sound) unlockAudio();
+  }
+  function armAudioUnlock() {
+    if (audioUnlockArmed || audio?.state === "running") return;
+    audioUnlockArmed = true;
+    globalThis.addEventListener("pointerdown", onAudioGesture, {
+      capture: true,
+      once: true,
+    });
+    globalThis.addEventListener("keydown", onAudioGesture, {
+      capture: true,
+      once: true,
+    });
+  }
+  if (settings.sound) armAudioUnlock();
   function beep() {
     if (!audio) unlockAudio();
     if (!audio) return;
+    if (
+      audio.state === "suspended" || audio.state === "interrupted" ||
+      audio.state === "closed"
+    ) {
+      if (audio.state !== "closed") {
+        audio.resume?.().catch(() => console.debug("[sound] resume failed"));
+      }
+      return;
+    }
     const now = audio.currentTime;
     const tone = audio.createOscillator(), gain = audio.createGain();
     tone.type = "sine";
@@ -111,10 +148,7 @@ export function createSettingsView(ctx) {
         String(size),
         `${size}%`,
         size === settings[key],
-        () => {
-          settings = { ...settings, [key]: size };
-          save();
-        },
+        () => updateSetting({ [key]: size }),
       );
     }
   }
@@ -128,27 +162,19 @@ export function createSettingsView(ctx) {
       id,
       id === "system" ? t("themeSystem") : THEME_NAMES[id] || id,
       id === settings.theme,
-      () => {
-        settings = { ...settings, theme: id };
-        save();
-      },
+      () => updateSetting({ theme: id }),
     );
   }
   const sound = $("sound-toggle");
   sound.checked = settings.sound;
   sound.addEventListener("change", () => {
-    settings = { ...settings, sound: sound.checked };
+    updateSetting({ sound: sound.checked });
     if (settings.sound) unlockAudio();
-    save();
   });
   const autoRead = $("auto-read-toggle");
   autoRead.checked = settings.autoRead !== false;
   autoRead.addEventListener("change", () => {
-    settings = {
-      ...settings,
-      autoRead: autoRead.checked ? undefined : false,
-    };
-    save();
+    updateSetting({ autoRead: autoRead.checked ? undefined : false });
     if (autoRead.checked) ctx.markCurrentRead();
   });
   function autoReadEnabled() {
@@ -157,11 +183,7 @@ export function createSettingsView(ctx) {
   const originalImage = $("original-image-toggle");
   originalImage.checked = settings.originalImage === true;
   originalImage.addEventListener("change", () => {
-    settings = {
-      ...settings,
-      originalImage: originalImage.checked ? true : undefined,
-    };
-    save();
+    updateSetting({ originalImage: originalImage.checked ? true : undefined });
   });
   function sendOriginalPhotos() {
     return settings.originalImage === true;
@@ -312,7 +334,7 @@ export function createSettingsView(ctx) {
         applyPushUi(true, pushHidePreview.checked);
         showPushHint("");
         ctx.reportFocus();
-        ctx.toast(t("pushEnabled"));
+        ctx.toast(t("pushEnabled"), true);
       } else {
         const reg = await navigator.serviceWorker.getRegistration();
         const sub = reg ? await reg.pushManager.getSubscription() : null;
@@ -330,7 +352,7 @@ export function createSettingsView(ctx) {
         model.pushEndpoint = "";
         applyPushUi(false, pushHidePreview.checked);
         ctx.reportFocus();
-        ctx.toast(t("pushDisabled"));
+        ctx.toast(t("pushDisabled"), true);
       }
     } catch (error) {
       console.error("[push] update failed:", error);
@@ -403,7 +425,7 @@ export function createSettingsView(ctx) {
         ctx.toast(t("pushExpired"));
         return;
       }
-      ctx.toast(res.ok ? t("pushTestSent") : t("pushTestFailed"));
+      ctx.toast(res.ok ? t("pushTestSent") : t("pushTestFailed"), res.ok);
     } catch (error) {
       console.error("[push] test failed:", error);
       ctx.toast(t("pushTestFailed"));
@@ -434,15 +456,13 @@ export function createSettingsView(ctx) {
     event.preventDefault();
     closeSettings();
   });
-  // Keep the app's global shortcuts away from the open dialog. Native controls
-  // still get their default key handling.
+  // Keep the app's Escape shortcut away from the open dialog while letting
+  // native dialog controls keep their default key handling.
   globalThis.addEventListener("keydown", (event) => {
-    if (!dialog.open) return;
+    if (!dialog.open || event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
     event.stopPropagation();
-    if (event.key === "Escape" && !event.isComposing) {
-      event.preventDefault();
-      closeSettings();
-    }
+    closeSettings();
   }, true);
   // A system theme follows the OS scheme, so keep theme-color in step.
   matchMedia("(prefers-color-scheme: light)").addEventListener(
@@ -460,11 +480,43 @@ export function createSettingsView(ctx) {
   function setSidebarWidth(width, persist) {
     const room = $("workspace").clientWidth - 360;
     const next = Math.round(Math.max(240, Math.min(width, room)));
-    settings.sidebarWidth = next;
-    store.apply(settings);
     resizer.setAttribute("aria-valuenow", String(next));
-    if (persist) save();
+    if (persist) {
+      updateSetting({ sidebarWidth: next });
+    } else {
+      settings = { ...settings, sidebarWidth: next };
+      store.apply(settings);
+    }
   }
+  function syncSettingControls() {
+    for (const input of sizes.querySelectorAll('input[name="text-size"]')) {
+      input.checked = Number(input.value) === settings.textSize;
+    }
+    for (
+      const input of $("message-text-sizes").querySelectorAll(
+        'input[name="message-text-size"]',
+      )
+    ) {
+      input.checked = Number(input.value) === settings.messageTextSize;
+    }
+    for (const input of themes.querySelectorAll('input[name="theme"]')) {
+      input.checked = input.value === settings.theme;
+    }
+    sound.checked = settings.sound;
+    autoRead.checked = settings.autoRead !== false;
+    originalImage.checked = settings.originalImage === true;
+    resizer.setAttribute(
+      "aria-valuenow",
+      String(settings.sidebarWidth ?? DEFAULT_SIDEBAR),
+    );
+  }
+  globalThis.addEventListener("storage", (event) => {
+    if (event.key !== "enil.settings") return;
+    settings = store.read();
+    store.apply(settings);
+    syncSettingControls();
+    if (settings.sound) armAudioUnlock();
+  });
   resizer.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -480,7 +532,7 @@ export function createSettingsView(ctx) {
       if (!resizer.hasPointerCapture(event.pointerId)) return;
       resizer.releasePointerCapture(event.pointerId);
       resizer.classList.remove("dragging");
-      save();
+      updateSetting({ sidebarWidth: settings.sidebarWidth });
     });
   }
   resizer.addEventListener("keydown", (event) => {
@@ -490,9 +542,8 @@ export function createSettingsView(ctx) {
     setSidebarWidth(sidebar.getBoundingClientRect().width + step, true);
   });
   resizer.addEventListener("dblclick", () => {
-    delete settings.sidebarWidth;
     resizer.setAttribute("aria-valuenow", String(DEFAULT_SIDEBAR));
-    save();
+    updateSetting({ sidebarWidth: undefined });
   });
   resizer.addEventListener("focus", () => {
     const width = Math.round(sidebar.getBoundingClientRect().width);

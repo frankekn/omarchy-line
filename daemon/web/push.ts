@@ -124,6 +124,22 @@ function endpointHost(endpoint: string): string {
   }
 }
 
+function sanitizePushError(error: unknown, endpoint: string): string {
+  if (
+    error instanceof DOMException &&
+    (error.name === "TimeoutError" || error.name === "AbortError")
+  ) {
+    return "request timed out";
+  }
+  const raw = error instanceof Error ? error.message : String(error);
+  const host = endpointHost(endpoint);
+  const withoutEndpoint = endpoint ? raw.replaceAll(endpoint, host) : raw;
+  return withoutEndpoint.replace(
+    /https?:\/\/[^\s)"'<>]+/gi,
+    (match) => endpointHost(match),
+  );
+}
+
 export class WebPushManager {
   readonly #storePath: string;
   readonly #vapid: VapidKeys;
@@ -741,7 +757,7 @@ export class WebPushManager {
       if (this.#closed || sub.endpoint !== targetEndpoint) {
         return { ok: false, error: "subscription rotated" };
       }
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = sanitizePushError(error, targetEndpoint);
       await this.#recordFailure(sub, msg);
       return { ok: false, error: msg };
     } finally {

@@ -55,6 +55,7 @@ export function noticesResponse(
   req: Request,
   feed: NoticeFeed,
   connections: Set<() => void>,
+  extraConnections?: Set<() => void>,
 ): Response {
   const hb = heartbeatSeconds(new URL(req.url).searchParams.get("hb"));
   if (hb === null) return status(400);
@@ -66,7 +67,11 @@ export function noticesResponse(
       const send = (text: string) => {
         if (!open) return;
         if ((controller.desiredSize ?? 0) < -MAX_QUEUED) return stop();
-        controller.enqueue(encoder.encode(text));
+        try {
+          controller.enqueue(encoder.encode(text));
+        } catch {
+          stop();
+        }
       };
       const timer = setInterval(() => send(":hb\n\n"), hb * 1000);
       // start() runs to the end before anything else can publish, so the
@@ -78,12 +83,14 @@ export function noticesResponse(
         unsubscribe();
         clearInterval(timer);
         connections.delete(stop);
+        extraConnections?.delete(stop);
         try {
           controller.close();
         } catch { /* already closed */ }
       };
       // A phone that drops off cancels the body; Deno.serve passes that on.
       connections.add(stop);
+      extraConnections?.add(stop);
       // The retry hint keeps a browser's EventSource from hammering a
       // restarting daemon; the app has its own backoff.
       send("retry: 5000\n\n");

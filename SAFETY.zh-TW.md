@@ -23,7 +23,9 @@
   `EXCESSIVE_ACCESS` 時，在你操作之前，daemon 不會自己發出任何 LINE 請求。它會
   結束 push 迴圈，不只是忽略收到的事件。面板會顯示
   `LINE 限制了這個帳號（<代碼>），已暫停連線，點此重試`。只有你點那一行（會執行一次
-  手動同步）或重新登入，自動流量才會恢復。你自己傳的訊息還是會送到 LINE，LINE 拒絕
+  手動同步）或重新登入，自動流量才會恢復。限制期間仍可讀取本地快取中的歷史訊息與媒體，
+  但未快取的歷史紀錄拉取、未快取媒體的下載／預覽，以及已讀回條都會暫停，直到你手動同步
+  或重新登入。你自己傳的訊息還是會送到 LINE，LINE 拒絕
   的話，面板會顯示 LINE 的錯誤。其他錯誤，例如 `MAINTENANCE_ERROR`，不會讓 daemon 停下來。細節見
   [LINE 限制帳號的時候](docs/architecture.zh-TW.md#line-限制帳號的時候)。
 - **文字訊息依 daemon 對每個聊天室加密狀態的紀錄傳送。** daemon 會記住每個聊天室
@@ -61,8 +63,8 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
 | 網路 | 任何主機 | FLEX 訊息和連結預覽可以指向任何 HTTPS 主機上的圖片，事先不知道會是哪些主機。 |
 | 讀檔 | 任何路徑 | 你可以傳送任何你選的檔案，縮圖程式直接在原位置讀它。 |
 | 寫檔 | 只有 state 目錄 | daemon 寫的所有東西，包括暫存檔，都在 `~/.local/state/enil/` 裡。 |
-| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`vips`、`omarchy-shell` 和 `notify-send` | 偵測睡醒、剪貼簿圖片、影片縮圖、把 HEIC 照片轉成 JPEG，以及通知。 |
-| 環境變數 | `HOME`、`XDG_STATE_HOME`、`ENIL_*` 變數、`Q_DEBUG` 和 `NODE_DEBUG` | daemon 的設定，加上兩個相依套件啟動時會讀的名稱。 |
+| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`vips`、`omarchy-shell`、`notify-send`、`tailscale`（macOS 上含 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`）、`deno` 與 `enil` | 偵測睡醒、剪貼簿圖片、影片縮圖、把 HEIC 照片轉成 JPEG、通知、Tailscale 擁有者驗證與 HTTPS 憑證申請／續期、原始碼模式前端打包，以及啟動多帳號子 daemon。 |
+| 環境變數 | `HOME`、`PATH`、`XDG_STATE_HOME`、`ENIL_*` 變數、`Q_DEBUG` 和 `NODE_DEBUG` | daemon 的設定、子程序搜尋路徑，加上兩個相依套件啟動時會讀的名稱。 |
 | 系統資訊 | 無 | |
 
 ## 其他網路請求
@@ -77,6 +79,11 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
   位址的主機。
 - 網頁版直接從 HTTPS 網址載入貼圖和 FLEX 圖片。那些主機看得到瀏覽器的 IP 位址和
   請求的網址；瀏覽器本身的第三方 cookie 設定也會生效。
+- 在網頁版「設定」啟用 Web Push 後，daemon 會將加密後的 HTTP `POST` 推播內容（依 RFC 8291
+  使用 `aes128gcm` 與 VAPID 驗證）傳送給瀏覽器的推播中繼服務（FCM、APNs、Mozilla、WNS 或
+  Samsung）。除非啟用「隱藏預覽」，否則內容包含聊天室名稱、傳送者與訊息預覽。
+- 當網頁版以 HTTPS 模式綁定在 Tailscale IP 上時，daemon 會呼叫 `tailscale cert`，向 Let's Encrypt
+  申請並定期續期該機器的 tailnet 網域 TLS 憑證。
 - `daemon/install.sh` 會以 git submodule 的方式從 GitHub 下載 linejs fork。
 - daemon 第一次從原始碼啟動時，Deno 會從 JSR 和 npm 下載 `daemon/deno.json` 列出的
   相依套件，版本以 `daemon/deno.lock` 鎖定的為準，存進 Deno 的快取（預設是
@@ -130,6 +137,9 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `sock` | 面板連線用的 socket。 |
 | `lock` | 空檔案，防止第二個 daemon 啟動。 |
 | `qr-<時間>.png` | 登入用的 QR 碼。登入後最後一張會留著。 |
+| `web-push.json` | Web Push 的 VAPID 金鑰對與瀏覽器推播訂閱憑證，權限 `0600`。 |
+| `tls/cert.pem`、`tls/key.pem` | Tailscale HTTPS 憑證與私鑰（`key.pem` 權限 `0600`）。 |
+| `profiles/<名稱>/notices.json` | 子帳號寫入的通知標題與預覽，由主網頁伺服器的多帳號 Web Push 監看。 |
 
 每個瀏覽器也會存網頁登入 cookie、本機草稿、回覆目標、mention 和未確認的傳送，
 並可能快取媒體。每個聊天室的草稿和每筆未確認的傳送各自儲存，讓各分頁獨立更新。
@@ -188,8 +198,8 @@ daemon 刪掉，不管送出成功或失敗。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、
-  `~/Library/Logs/enil/` 和它的 state 目錄。請清除各裝置的網站資料和瀏覽器快取，
-  並在手機 LINE 的已登入裝置清單裡移除這台裝置。
+  `~/Library/Logs/enil/` 和它的 state 目錄。請清除各裝置的網站資料和瀏覽器快取、在瀏覽器「設定」關閉 Web Push（或清除網站權限）以撤銷推播訂閱，
+  並在手機 LINE 的已登入裝置清單裡移除這台裝置。刪除 state 目錄也會一併移除 `web-push.json` 與 `tls/` 金鑰。
 - **只想清掉訊息歷史**，要先停掉 daemon。daemon 會把最近的聊天室留在記憶體裡，可能會
   再寫回去。在 Omarchy 使用預設 state 目錄時（若之前曾本機刪除聊天室或訊息，一併移除 `deleted.json` 才能重新向 LINE 拉回歷史紀錄）：
 

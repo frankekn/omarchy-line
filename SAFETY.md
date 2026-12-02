@@ -30,7 +30,10 @@ of them must update this page in the same commit.
   LINE request on its own until you act. It ends the push loop instead of
   only ignoring its events. The panel shows `LINE restricted this account
   (<code>); connection paused — tap to retry`. Automatic traffic starts again
-  only when you tap that line, which runs a manual sync, or log in. A message
+  only when you tap that line, which runs a manual sync, or log in. While
+  restricted, locally cached history and media remain readable, while uncached
+  history fetches, uncached media downloads/previews, and read receipts pause
+  until you manually sync or log in. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the
@@ -82,8 +85,8 @@ applies to `deno run` and to a compiled binary.
 | Network | Any host | FLEX messages and link previews name images on any HTTPS host, so the set of hosts is not known in advance. |
 | Read files | Any path | You can send any file you pick, and the thumbnailer reads it where it is. |
 | Write files | Only the state directory | Everything the daemon writes, temporary files included, lives in `~/.local/state/enil/`. |
-| Run programs | `dbus-monitor`, `wl-paste`, `ffmpegthumbnailer`, `ffmpeg`, `vips`, `omarchy-shell`, and `notify-send` | Wake detection, clipboard images, video thumbnails, converting HEIC photos to JPEG, and notifications. |
-| Environment variables | `HOME`, `XDG_STATE_HOME`, the `ENIL_*` variables, `Q_DEBUG`, and `NODE_DEBUG` | The daemon's settings, plus two names that dependencies read at startup. |
+| Run programs | `dbus-monitor`, `wl-paste`, `ffmpegthumbnailer`, `ffmpeg`, `vips`, `omarchy-shell`, `notify-send`, `tailscale` (plus `/Applications/Tailscale.app/Contents/MacOS/Tailscale` on macOS), `deno`, and `enil` | Wake detection, clipboard images, video thumbnails, converting HEIC photos to JPEG, notifications, Tailscale owner checks and HTTPS certificate issuance/renewal, source-mode bundling, and multi-profile daemon spawning. |
+| Environment variables | `HOME`, `PATH`, `XDG_STATE_HOME`, the `ENIL_*` variables, `Q_DEBUG`, and `NODE_DEBUG` | The daemon's settings, subprocess lookup, plus two names that dependencies read at startup. |
 | System information | None | |
 
 ## Other network requests
@@ -102,6 +105,14 @@ applies to `deno run` and to a compiled binary.
 - The web page loads stickers and FLEX images directly from their HTTPS
   URLs. Their hosts can see the browser's IP address and the requested URL;
   the browser's own third-party cookie settings also apply.
+- When Web Push is enabled in the web page's Settings, the daemon sends
+  encrypted HTTP `POST` payloads (`aes128gcm` per RFC 8291 with VAPID
+  authentication) to your browser's push relay (FCM, APNs, Mozilla, WNS, or
+  Samsung). Payloads include the chat name, sender, and message preview unless
+  "Hide preview" is enabled.
+- When the web page serves on a Tailscale IP with HTTPS enabled, the daemon
+  invokes `tailscale cert`, which contacts Let's Encrypt to issue and renew TLS
+  certificates for your machine's tailnet domain.
 - `daemon/install.sh` downloads the linejs fork from GitHub as a git
   submodule.
 - The first time the daemon starts from source, Deno downloads the JSR and
@@ -164,6 +175,9 @@ store.
 | `sock` | The socket the panel talks to. |
 | `lock` | An empty file that stops a second daemon from starting. |
 | `qr-<time>.png` | The login QR code. The last one stays after you log in. |
+| `web-push.json` | Web Push VAPID key pair and browser push subscription credentials, mode `0600`. |
+| `tls/cert.pem`, `tls/key.pem` | Tailscale HTTPS certificate and private key (`key.pem` mode `0600`). |
+| `profiles/<name>/notices.json` | Notification titles and previews written by child profiles and watched by the primary web server for multi-profile Web Push. |
 
 Each browser also stores its web sign-in cookie and local drafts, reply
 targets, mentions and unconfirmed sends, and may cache media. Each chat draft
@@ -243,8 +257,10 @@ session keys able to fetch it.
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then
   remove `~/Library/LaunchAgents/io.github.frankekn.enil.plist`,
   `~/Library/Logs/enil/`, and the agent's state directory. Clear the site's
-  data and browser cache on each device, and remove this device from the list
-  of logged-in devices in LINE on your phone.
+  data and browser cache on each device, turn off Web Push in browser Settings
+  (or clear site permissions) to revoke browser push subscriptions, and remove
+  this device from the list of logged-in devices in LINE on your phone. Deleting
+  the state directory also removes `web-push.json` and `tls/` keys.
 - **To drop only the message history**, stop the daemon first. The daemon
   keeps recent chats in memory and may write them back. On Omarchy with the
   default state directory (include `deleted.json` too if you previously deleted

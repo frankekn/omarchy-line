@@ -21,6 +21,7 @@ export interface HttpsWebHandler {
   ): Promise<Response>;
   key: string;
   setPushSubject?(subjectOrDomain: string): void;
+  closeHttpsConnections?(): void;
 }
 
 export interface HttpsWebOptions {
@@ -37,13 +38,23 @@ export function startTailscaleHttps(
   opts: HttpsWebOptions,
   minted: boolean,
   log: (line: string) => void,
-  timing?: { initDelayMs?: number; renewIntervalMs?: number },
+  timing?: {
+    initDelayMs?: number;
+    renewIntervalMs?: number;
+    rotateGraceMs?: number;
+    rotateDrainMs?: number;
+  },
 ): () => void {
   const httpsPort = opts.httpsPort ??
     (where.port < 65535 ? where.port + 1 : 3441);
   const renewIntervalMs = timing?.renewIntervalMs ?? CERT_RENEW_INTERVAL_MS;
   let stopped = false;
   let activeServer: Deno.HttpServer<Deno.NetAddr> | null = null;
+  const drainingServers = new Set<Deno.HttpServer<Deno.NetAddr>>();
+  let wakeServer: {
+    server: Deno.HttpServer<Deno.NetAddr>;
+    wake: () => void;
+  } | null = null;
   let renewTimer: ReturnType<typeof setInterval> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let wakeRetry: (() => void) | null = null;
@@ -108,9 +119,38 @@ export function startTailscaleHttps(
       if (tls && (next.value.cert !== tls.cert || next.value.key !== tls.key)) {
         pendingTls = next.value;
         log(`[web] https certificate rotated for ${next.value.domain}`);
-        try {
-          await activeServer?.shutdown();
-        } catch { /* server may already be restarting */ }
+        const server = activeServer;
+        if (server) {
+          const graceMs = timing?.rotateGraceMs ?? 2_000;
+          const drainMs = timing?.rotateDrainMs ?? 1_000;
+          let graceTimer: ReturnType<typeof setTimeout> | undefined;
+          let drainTimer: ReturnType<typeof setTimeout> | undefined;
+          let settled = false;
+          try {
+            drainingServers.add(server);
+            const shutting = server.shutdown()
+              .catch(() => {})
+              .finally(() => {
+                drainingServers.delete(server);
+              });
+            if (graceMs > 0) {
+              graceTimer = setTimeout(() => {
+                if (!settled) web.closeHttpsConnections?.();
+              }, graceMs);
+            } else {
+              web.closeHttpsConnections?.();
+            }
+            const drained = new Promise<void>((resolve) => {
+              drainTimer = setTimeout(resolve, Math.max(graceMs, 0) + drainMs);
+            });
+            await Promise.race([shutting, drained]);
+          } finally {
+            settled = true;
+            clearTimeout(graceTimer);
+            clearTimeout(drainTimer);
+          }
+          if (wakeServer?.server === server) wakeServer.wake();
+        }
       }
     }, renewIntervalMs);
 
@@ -123,6 +163,14 @@ export function startTailscaleHttps(
         let httpsHost = boundPort === 443
           ? tls.domain
           : `${tls.domain}:${boundPort}`;
+        let rotated = false;
+        let wake = () => {};
+        const rotatePromise = new Promise<void>((resolve) => {
+          wake = () => {
+            rotated = true;
+            resolve();
+          };
+        });
         const server = Deno.serve({
           hostname: where.hostname,
           port: boundPort,
@@ -143,10 +191,13 @@ export function startTailscaleHttps(
           },
         }, (req, info) => web.handle(req, info.remoteAddr.hostname, httpsHost));
         activeServer = server;
-        await server.finished;
-        activeServer = null;
-        if (stopped || !pendingTls) return;
+        wakeServer = { server, wake };
+        await Promise.race([server.finished.catch(() => {}), rotatePromise]);
+        if (wakeServer?.server === server) wakeServer = null;
+        if (activeServer === server) activeServer = null;
+        if (stopped || (!pendingTls && !rotated)) return;
       } catch (e) {
+        wakeServer = null;
         activeServer = null;
         if (stopped) return;
         console.error(
@@ -169,6 +220,12 @@ export function startTailscaleHttps(
     clearTimeout(retryTimer);
     wakeRetry?.();
     wakeRetry = null;
+    wakeServer?.wake();
+    wakeServer = null;
+    web.closeHttpsConnections?.();
     void activeServer?.shutdown().catch(() => {});
+    for (const s of [...drainingServers]) {
+      void s.shutdown().catch(() => {});
+    }
   };
 }

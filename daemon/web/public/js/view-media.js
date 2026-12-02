@@ -29,6 +29,7 @@ export function createMediaView(ctx) {
   let pictures = [], pictureIndex = 0, scale = 1, panX = 0, panY = 0;
   let lightboxChat = "", lightboxAccount = "";
   let lightboxGeneration = 0, pictureGeneration = 0;
+  let lightboxReturnFocus = null;
   const downloads = new Map(), originals = new Map();
   const cachedFiles = new Set();
   const audioUrls = new Map();
@@ -38,6 +39,20 @@ export function createMediaView(ctx) {
   // swipe tracks a one-finger drag at normal size, which closes when it is a
   // clear downward flick.
   let gestureMoved = false, swipe = null;
+  function formatFileMeta(sizeLabel, cached) {
+    if (sizeLabel && cached) return `${sizeLabel} · ${t("cachedFile")}`;
+    return cached ? t("cachedFile") : sizeLabel;
+  }
+  function markFileCached(key) {
+    cachedFiles.add(key);
+    for (
+      const node of $("messages")?.querySelectorAll?.(".file-meta") ?? []
+    ) {
+      if (node.dataset.fileKey !== key) continue;
+      node.textContent = formatFileMeta(node.dataset.sizeLabel || "", true);
+      node.hidden = !node.textContent;
+    }
+  }
   function originalKey(account, chat, message) {
     return JSON.stringify([account, chat, String(message.id)]);
   }
@@ -72,7 +87,7 @@ export function createMediaView(ctx) {
           inViewer ? lightboxGeneration : null,
         ).promise;
       if (model.account !== account) return;
-      cachedFiles.add(originalKey(account, chat, message));
+      markFileCached(originalKey(account, chat, message));
       const link = el("a");
       const name = downloadName(message);
       link.href = fileUrl(path, true, name);
@@ -104,7 +119,7 @@ export function createMediaView(ctx) {
       throw new Error(text || t("mediaFailed"));
     }
     const blob = await response.blob();
-    if (model.account === account) cachedFiles.add(key);
+    if (model.account === account) markFileCached(key);
     const rawType = (response.headers.get("content-type") || blob.type || "")
       .split(";")[0]
       .trim();
@@ -394,6 +409,7 @@ export function createMediaView(ctx) {
     return list;
   }
   function openLightbox(chat, message, url, key = "") {
+    if (!$("lightbox").open) lightboxReturnFocus = document.activeElement;
     pictures = pictureList(chat);
     pictureIndex = pictures.findIndex((item) =>
       item.id === String(message.id) && item.url === url &&
@@ -507,6 +523,7 @@ export function createMediaView(ctx) {
     setScale(scale > 1 ? 1 : 2, point.x, point.y);
   });
   $("lightbox-stage").addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "touch") gestureMoved = false;
     if (event.pointerType !== "mouse" || event.button !== 0 || scale <= 1) {
       return;
     }
@@ -625,6 +642,13 @@ export function createMediaView(ctx) {
   $("lightbox-stage").addEventListener("touchend", endTouch);
   $("lightbox-stage").addEventListener("touchcancel", endTouch);
   $("lightbox-close").addEventListener("click", () => $("lightbox").close());
+  $("lightbox").addEventListener("close", () => {
+    gestureMoved = false;
+    swipe = null;
+    const target = lightboxReturnFocus;
+    lightboxReturnFocus = null;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  });
   $("lightbox").addEventListener("click", (event) => {
     // The margin always closes the viewer. At normal size the dark space
     // around the picture does too, unless a touch gesture just moved; zoomed
@@ -666,7 +690,11 @@ export function createMediaView(ctx) {
   }
   function retryDeferredPreviews() {
     if (!deferredPreviews.size) return;
-    for (const node of $("messages").querySelectorAll(".media-placeholder")) {
+    for (
+      const node of $("messages").querySelectorAll(
+        ".media-placeholder, img[data-message-id]",
+      )
+    ) {
       const id = node.dataset.messageId, chat = node.dataset.chat;
       if (deferredPreviews.get(id) !== chat || chat !== model.active) continue;
       deferredPreviews.delete(id);
@@ -892,21 +920,26 @@ export function createMediaView(ctx) {
               : t("file")),
         ),
       );
+      if (message.mediaCached === false) cachedFiles.delete(key);
       const sizeLabel = message.fileSize !== undefined
         ? sizeText(message.fileSize)
         : "";
       const metaText = () => {
-        const cached = Boolean(message.mediaCached || cachedFiles.has(key));
-        if (sizeLabel && cached) return `${sizeLabel} · ${t("cachedFile")}`;
-        return cached ? t("cachedFile") : sizeLabel;
+        const cached = message.mediaCached === false
+          ? false
+          : Boolean(message.mediaCached || cachedFiles.has(key));
+        return formatFileMeta(sizeLabel, cached);
       };
-      const meta = el("small", "", metaText());
+      const meta = el("small", "file-meta", metaText());
+      meta.dataset.fileKey = key;
+      meta.dataset.sizeLabel = sizeLabel;
       meta.hidden = !meta.textContent;
       info.append(meta);
       const openLink = el("a", "file-open-main");
       openLink.href = openFileUrl(chat, message.id, name);
       openLink.target = "_blank";
       openLink.rel = "noopener";
+      openLink.addEventListener("click", () => markFileCached(key));
       const mark = el("span", "file-icon");
       mark.append(
         icon(type === "VIDEO" ? "play" : type === "IMAGE" ? "photo" : "file"),
@@ -922,6 +955,7 @@ export function createMediaView(ctx) {
       saveLink.download = name;
       saveLink.title = t("download");
       saveLink.setAttribute("aria-label", `${t("download")} ${name}`);
+      saveLink.addEventListener("click", () => markFileCached(key));
       saveLink.append(icon("download"));
       card.append(openLink, saveLink);
       bubble.append(card);
@@ -933,7 +967,11 @@ export function createMediaView(ctx) {
     const account = model.account;
     const key = originalKey(account, chat, message);
     const cached = audioUrls.get(key);
-    if (cached) return cached;
+    if (cached) {
+      audioUrls.delete(key);
+      audioUrls.set(key, cached);
+      return cached;
+    }
     const path = await requestOriginal(account, chat, message, null).promise;
     const response = await fetch(fileUrl(path));
     if (!response.ok) throw new Error(t("mediaFailed"));
@@ -944,9 +982,18 @@ export function createMediaView(ctx) {
     const url = URL.createObjectURL(new Blob([bytes], type ? { type } : {}));
     audioUrls.set(key, url);
     if (audioUrls.size > AUDIO_URL_MAX) {
-      const [oldest, old] = audioUrls.entries().next().value;
-      audioUrls.delete(oldest);
-      URL.revokeObjectURL(old);
+      const live = new Set();
+      for (const elAudio of document.querySelectorAll("audio")) {
+        const src = elAudio.currentSrc || elAudio.getAttribute("src") ||
+          elAudio.src;
+        if (src) live.add(src);
+      }
+      for (const [oldest, old] of audioUrls) {
+        if (audioUrls.size <= AUDIO_URL_MAX) break;
+        if (oldest === key || live.has(old)) continue;
+        audioUrls.delete(oldest);
+        URL.revokeObjectURL(old);
+      }
     }
     return url;
   }
@@ -1008,5 +1055,6 @@ export function createMediaView(ctx) {
     refreshLightbox,
     visiblePreviewIds,
     deferPreview,
+    retryDeferredPreviews,
   };
 }

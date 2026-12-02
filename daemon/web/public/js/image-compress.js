@@ -44,10 +44,14 @@ function isStaticWebp(head) {
   if (ascii(head, 0, 4) !== "RIFF" || ascii(head, 8, 4) !== "WEBP") {
     return false;
   }
-  if (ascii(head, 12, 4) === "VP8X") {
-    return head.length > 20 && (head[20] & 0x02) === 0;
+  const chunk = ascii(head, 12, 4);
+  if (chunk === "VP8X") {
+    // Reject animated (0x02) and alpha-bearing (0x10) extended WebP so
+    // transparent images are never flattened onto an opaque JPEG canvas.
+    return head.length > 20 && (head[20] & 0x12) === 0;
   }
-  return true;
+  if (chunk === "VP8L") return false;
+  return chunk === "VP8 ";
 }
 
 function isStaticIsoImage(head) {

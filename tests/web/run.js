@@ -33,6 +33,7 @@ import { albums } from "./albums.js";
 import { deletes } from "./deletes.js";
 import { categories } from "./categories.js";
 import { official } from "./official.js";
+import { coverageGaps } from "./coverage-gaps.js";
 
 const suites = {
   deletes,
@@ -68,6 +69,7 @@ const suites = {
   "send-scroll": sendScroll,
   categories,
   official,
+  "coverage-gaps": coverageGaps,
 };
 const UNBUNDLED_SUITES = new Set([
   "state-wire",

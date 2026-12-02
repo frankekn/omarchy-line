@@ -45,6 +45,8 @@ export function makeMessageMenu(t, onClose = () => {}) {
       menu.append(button);
     }
     trigger.setAttribute("aria-expanded", "true");
+    menu.style.left = "";
+    menu.style.top = "";
     menu.showPopover({ source: trigger });
     const anchor = trigger.getBoundingClientRect();
     anchorPosition = { left: anchor.left, top: anchor.top };
