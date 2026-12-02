@@ -4878,7 +4878,13 @@ Deno.test("/api/file and /api/open support single-byte HTTP Range requests", asy
     await invalid.body?.cancel();
 
     for (
-      const badRange of ["bytes=abc", "bytes=abc-", "bytes=5-2", "bytes=99-10"]
+      const badRange of [
+        "bytes=abc",
+        "bytes=abc-",
+        "bytes=-abc",
+        "bytes=5-2",
+        "bytes=99-10",
+      ]
     ) {
       const malformed = await web.handle(
         get(`/api/file?path=${encodeURIComponent(mediaPath)}`, {
