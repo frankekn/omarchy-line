@@ -528,7 +528,9 @@ stored before this change can still carry the token in their metadata
 (`ENIL_REQUEST_ID`), and the daemon still reads it there. The field is absent
 if the client omitted it, if the daemon restarted while the send was in
 flight and the reply never arrived, or if no matching push arrived within
-those 2 minutes for a send without a message id.
+those 2 minutes for a send without a message id. A logout ends content
+matching for sends still in flight, and the field is returned only on
+messages that the logged-in account sent.
 
 ## Drafts and unconfirmed sends
 

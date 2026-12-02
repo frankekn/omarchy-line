@@ -113,6 +113,11 @@ export interface SentRequestStore {
   ): Promise<T>;
   /** The request a stored message answers, by id only. */
   lookup(messageId: string): string | undefined;
+  /**
+   * Drops every send still waiting for its echo. On logout: the next
+   * account's own messages answer none of them.
+   */
+  forgetInFlight(): void;
   /** Resolves once every queued write has finished (for tests). */
   flushed(): Promise<void>;
 }
@@ -160,7 +165,10 @@ export function createSentRequests(
       };
       if (Array.isArray(parsed.bindings)) {
         for (const row of parsed.bindings) {
-          if (!Array.isArray(row) || row.length !== 3) continue;
+          if (!Array.isArray(row) || row.length !== 3) {
+            dropped = true;
+            continue;
+          }
           const [id, requestId, at] = row;
           if (
             typeof id === "string" && MESSAGE_ID_RE.test(id) &&
@@ -312,6 +320,10 @@ export function createSentRequests(
     lookup(messageId) {
       const b = table().get(messageId);
       return b && b.at >= now() - KEEP_MS ? b.requestId : undefined;
+    },
+
+    forgetInFlight() {
+      flights.length = 0;
     },
 
     flushed() {

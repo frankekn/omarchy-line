@@ -22,6 +22,7 @@ interface ConversionModule {
   switchAccount(): void;
   clearAccount(): void;
   changeDuringLookup(): void;
+  bindings: Map<string, string>;
 }
 
 function event(
@@ -59,7 +60,9 @@ async function resolveName(mid, owner, generation) {
 const goneMedia = new Set();
 function rememberRaw() {}
 function messageRequestId() {}
-const sentRequests = { lookup() {} };
+export const bindings = new Map();
+const sentRequests = { lookup(id) { return bindings.get(id); } };
+function isMe(mid) { return mid === ${JSON.stringify(ACTOR)}; }
 function applyPostNotification() {}
 function parseMentionMeta() { return []; }
 function fileNameOf() { return ""; }
@@ -202,4 +205,17 @@ Deno.test("event conversion does not publish names across account changes", asyn
   assertEquals(offline.chatEvent, undefined);
   assertEquals(offline.text, "");
   assertEquals(m.lookups, [SENDER, ACTOR, SENDER]);
+});
+
+Deno.test("a local send binding reaches only a message this account sent", async () => {
+  const m = await converter();
+  m.bindings.set("1", "req-1");
+  const message = (from: string): Fixture => ({
+    raw: { id: "1", from, contentType: "NONE", contentMetadata: {} },
+    text: "好",
+  });
+  assertEquals((await m.convert(message(ACTOR))).requestId, "req-1");
+  // Message ids are LINE-global: after an account switch the same id can be
+  // someone else's message in a group both accounts share.
+  assertEquals((await m.convert(message(SENDER))).requestId, undefined);
 });
