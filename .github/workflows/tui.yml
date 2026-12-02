@@ -16,7 +16,8 @@ permissions:
 
 jobs:
   cargo:
-    # Same pool as ci.yml; see the note there.
+    # Checklane hosted runner. 4 vCPU: clippy and tests keep every core busy,
+    # so it costs about the same as 2 vCPU and finishes sooner.
     runs-on: checklane-4vcpu
     defaults:
       run:

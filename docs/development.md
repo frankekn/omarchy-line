@@ -378,12 +378,10 @@ config, your state, and your daemon are not touched. A capture larger than
 
 ## CI
 
-`.github/workflows/ci.yml` runs on the owner's self-hosted runners for pushes to
-`main` and for every pull request. For now each job runs on a fresh Ubuntu 24.04
-amd64 machine from the owner's AWS ephemeral pool (label `x64-ci`, defined in
-`frankekn/gha-platform`), removed when the job ends. It used to run in a
-container on the EYPC server (label `omarchy-x64`); that runner goes offline,
-and jobs then wait in the queue for up to a day. The repository is private, so
+`.github/workflows/ci.yml` runs for pushes to `main` and for every pull request.
+Each job runs on a fresh Ubuntu amd64 machine hosted by Checklane (labels
+`checklane-2vcpu` and `checklane-4vcpu`), removed when the job ends. Checklane
+runs the job, so it can see the source and the job token. The repository is private, so
 only its owner can start a run. It uses no secrets and has read-only access to
 the repository; keep the workflow free of secrets. It runs the local checks except
 `omarchy plugin validate` and `qmllint`, which need the Omarchy shell. It runs

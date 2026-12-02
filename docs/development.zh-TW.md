@@ -321,11 +321,10 @@ dispatcher。另外還需要 `omarchy-shell`、`quickshell`、`grim`、`hyprctl`
 
 ## CI
 
-`.github/workflows/ci.yml` 在擁有者自己的 self-hosted runner 上跑，對象是推到
-`main` 的 commit，以及每一個 pull request。目前每個 job 都拿到一台全新的 Ubuntu
-24.04 amd64 機器，來自擁有者的 AWS 臨時 runner pool（標籤 `x64-ci`，定義在
-`frankekn/gha-platform`），job 結束就刪掉。之前是跑在 EYPC 伺服器的容器裡（標籤
-`omarchy-x64`），但那台 runner 會離線，離線時 job 最多會排隊一天。repo 是私有的，只有
+`.github/workflows/ci.yml` 的對象是推到 `main` 的 commit，以及每一個 pull request。
+每個 job 都拿到一台 Checklane 代管的全新 Ubuntu amd64 機器（標籤 `checklane-2vcpu`
+與 `checklane-4vcpu`），job 結束就刪掉。job 由 Checklane 執行，所以它看得到原始碼與
+job token。repo 是私有的，只有
 擁有者能觸發。它不用任何 secret，對 repo 只有唯讀權限；workflow 也不能放 secret。
 它跑本機檢查，但不跑需要 Omarchy
 shell 的 `omarchy plugin validate` 和 `qmllint`。它會跑 Chromium 瀏覽器測試、真
