@@ -251,7 +251,11 @@ Deno.test("a damaged file starts empty instead of failing, and is rewritten", as
   }
 });
 
-Deno.test("a file the store cannot read is never written over", async () => {
+Deno.test({
+  name: "a file the store cannot read is never written over",
+  // Root reads a 0200 file anyway, so the setup would not be unreadable.
+  ignore: Deno.uid() === 0,
+}, async () => {
   const t = await setup();
   try {
     const sent = await t.store.track(
@@ -326,6 +330,43 @@ Deno.test("prune removes bindings past 30 days from the file of a running store"
     assertEquals(file.includes("9001"), false);
     assertEquals(file.includes("9002"), true);
     assertEquals(t.store.lookup("9002"), "req-2");
+  } finally {
+    await t.cleanup();
+  }
+});
+
+Deno.test("a clock set back does not keep expired bindings behind a live one", async () => {
+  const t = await setup();
+  const DAY = 24 * 60 * 60 * 1000;
+  const bindAt = (id: string, requestId: string) =>
+    t.store.track(
+      CHAT,
+      requestId,
+      TEXT,
+      () => Promise.resolve({ id }),
+      (m) => m.id,
+    );
+  try {
+    t.advance(10 * DAY);
+    await bindAt("9001", "req-1");
+    t.advance(-2 * DAY);
+    await bindAt("9002", "req-2");
+    // 9001 is 29 days old and live; 9002, bound after it, is 31 days old.
+    t.advance(2 * DAY + 29 * DAY);
+    t.store.prune();
+    await t.store.flushed();
+    const ids = () =>
+      Deno.readTextFile(t.path).then((text) =>
+        JSON.parse(text).bindings.map((row: unknown[]) => row[0])
+      );
+    assertEquals(await ids(), ["9001"]);
+    // A send drops it the same way.
+    t.advance(-31 * DAY);
+    await bindAt("9003", "req-3");
+    t.advance(31 * DAY);
+    await bindAt("9004", "req-4");
+    await t.store.flushed();
+    assertEquals(await ids(), ["9001", "9004"]);
   } finally {
     await t.cleanup();
   }

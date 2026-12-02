@@ -227,12 +227,30 @@ export function createSentRequests(
     }
     t.delete(messageId);
     t.set(messageId, { requestId, at: now() });
-    const cutoff = now() - KEEP_MS;
-    for (const [id, b] of t) {
-      if (t.size <= MAX_BINDINGS && b.at >= cutoff) break;
+    dropExpired(t);
+    for (const id of t.keys()) {
+      if (t.size <= MAX_BINDINGS) break;
       t.delete(id);
     }
     save();
+  }
+
+  /**
+   * Scans every row. Insertion order is binding order, but a clock set back
+   * leaves an older `at` behind a newer one, so the first live row proves
+   * nothing about the rows after it.
+   */
+  function dropExpired(
+    t: Map<string, { requestId: string; at: number }>,
+  ): boolean {
+    const cutoff = now() - KEEP_MS;
+    let dropped = false;
+    for (const [id, b] of t) {
+      if (b.at >= cutoff) continue;
+      t.delete(id);
+      dropped = true;
+    }
+    return dropped;
   }
 
   /** Takes back a token a content match gave a message the send never made. */
@@ -344,15 +362,7 @@ export function createSentRequests(
     },
 
     prune() {
-      const t = table();
-      const cutoff = now() - KEEP_MS;
-      let dropped = false;
-      for (const [id, b] of t) {
-        if (b.at >= cutoff) break;
-        t.delete(id);
-        dropped = true;
-      }
-      if (dropped) save();
+      if (dropExpired(table())) save();
     },
 
     flushed() {
