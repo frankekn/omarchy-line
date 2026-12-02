@@ -11,7 +11,7 @@
  * (avatarNow), text, protocol and env (MEDIA_DIR). refresh.ts, push.ts and
  * socket.ts call into this module; nothing here reaches back up.
  */
-import { MEDIA_DIR } from "./env.ts";
+import { MEDIA_DIR, sentRequests } from "./env.ts";
 import {
   capCursors,
   capMap,
@@ -112,7 +112,9 @@ async function toPluginMessage(
   // Every converted message deposits its wire struct so preview/download can
   // wrap() it back instead of re-fetching it from LINE.
   rememberRaw(out.id, raw);
-  const requestId = messageRequestId(meta);
+  // Messages sent before the binding file existed carry the token in their
+  // stored metadata; everything newer is bound locally by message id.
+  const requestId = messageRequestId(meta) ?? sentRequests.lookup(out.id);
   if (requestId) out.requestId = requestId;
 
   try {

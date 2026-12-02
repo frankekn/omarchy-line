@@ -20,7 +20,6 @@ export function sendArgs(
   text: string,
   meta: { MENTION: string } | undefined,
   replyTo?: string,
-  requestId = "",
 ): {
   to: string;
   text: string;
@@ -30,14 +29,7 @@ export function sendArgs(
   return {
     to,
     text,
-    ...(meta || requestId
-      ? {
-        contentMetadata: {
-          ...(meta ?? {}),
-          ...(requestId ? { ENIL_REQUEST_ID: requestId } : {}),
-        },
-      }
-      : {}),
+    ...(meta ? { contentMetadata: { ...meta } } : {}),
     ...(replyTo ? { relatedMessageId: replyTo } : {}),
   };
 }
@@ -172,16 +164,13 @@ export async function readHead(path: string, n: number): Promise<Uint8Array> {
 export function uploadExtras(
   jpeg: Uint8Array | null,
   durationMs: number | null,
-  requestId = "",
 ): {
   preview?: Blob;
   durationMs?: number;
-  contentMetadata?: Record<string, string>;
 } {
   return {
     ...(jpeg ? { preview: new Blob([jpeg as BlobPart]) } : {}),
     ...(durationMs !== null ? { durationMs } : {}),
-    ...(requestId ? { contentMetadata: { ENIL_REQUEST_ID: requestId } } : {}),
   };
 }
 

@@ -570,23 +570,6 @@ Deno.test("the length reaches the upload, and only when there is one", async () 
   assertEquals(Object.keys(unreadable), ["preview"]);
 });
 
-Deno.test("media correlation survives beside video extras", async () => {
-  const m = await args();
-  const payload = m.uploadExtras(
-    new Uint8Array([0xff, 0xd8]),
-    15000.4,
-    "panel-request-12",
-  );
-  assert(payload.preview instanceof Blob);
-  assertEquals(payload.durationMs, 15000.4);
-  assertEquals(payload.contentMetadata, {
-    ENIL_REQUEST_ID: "panel-request-12",
-  });
-  assertEquals(m.uploadExtras(null, null, "panel-request-13"), {
-    contentMetadata: { ENIL_REQUEST_ID: "panel-request-13" },
-  });
-});
-
 Deno.test("imageThumbArgs uses -filter_complex and preserves width-bound scaling", () => {
   const args = imageThumbArgs("/in.heic", "/out.jpg");
   assert(args.includes("-filter_complex"));

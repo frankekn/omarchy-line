@@ -18,7 +18,6 @@ import * as sendRulesMod from "./modules/media-rules.ts";
 const GROUP = "c" + "f".repeat(32);
 const TARGET = "18000000000001";
 const META = { MENTION: '{"MENTIONEES":[{"S":"0","E":"4","A":"true"}]}' };
-const REQUEST_ID = "panel-1-1700000000000-7";
 
 function mod() {
   return Promise.resolve(sendRulesMod);
@@ -93,14 +92,4 @@ Deno.test("an empty replyTo is a send, not a reply to nothing", async () => {
     "relatedMessageId" in m.sendArgs(GROUP, "hi", undefined, ""),
     false,
   );
-});
-
-Deno.test("a stable request token shares metadata with mentions", async () => {
-  const m = await mod();
-  assertEquals(m.sendArgs(GROUP, "@All 收到", META, TARGET, REQUEST_ID), {
-    to: GROUP,
-    text: "@All 收到",
-    contentMetadata: { ...META, ENIL_REQUEST_ID: REQUEST_ID },
-    relatedMessageId: TARGET,
-  });
 });

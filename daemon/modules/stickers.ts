@@ -169,7 +169,6 @@ function stickerArgs(
   to: string,
   pkg: PluginStickerPackage,
   stickerId: string,
-  requestId = "",
 ): {
   to: string;
   text: string;
@@ -185,7 +184,6 @@ function stickerArgs(
     // wire, and the incoming metadata the panel already reads is spelled the
     // same way.
     contentMetadata: {
-      ...(requestId ? { ENIL_REQUEST_ID: requestId } : {}),
       STKPKGID: pkg.id,
       STKID: stickerId,
       STKVER: String(pkg.version > 0 ? pkg.version : STICKER_VERSION_FALLBACK),
@@ -244,7 +242,6 @@ async function sendSticker(
   req: Json,
   owned: (refresh: boolean) => Promise<PluginStickerPackage[]>,
   send: (args: ReturnType<typeof stickerArgs>) => Promise<unknown>,
-  requestId = "",
 ): Promise<Json> {
   const to = String(req.chat ?? "");
   const packageId = String(req.packageId ?? "");
@@ -277,7 +274,6 @@ async function sendSticker(
     to,
     { ...pkg, version },
     stickerId,
-    requestId,
   ));
   return { ok: true };
 }

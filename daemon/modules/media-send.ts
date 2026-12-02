@@ -16,7 +16,7 @@ import {
   videoLength,
   videoThumbnail,
 } from "./video.ts";
-import { MEDIA_DIR } from "./env.ts";
+import { MEDIA_DIR, sentRequests } from "./env.ts";
 import {
   fileTargetRefusal,
   isHeifBytes,
@@ -99,6 +99,14 @@ async function sendFilePath(
   );
 }
 
+/** The contentType LINE gives each kind once it is sent (a GIF is an IMAGE). */
+const SENT_CONTENT_TYPE: Record<MediaKind, string> = {
+  image: "IMAGE",
+  gif: "IMAGE",
+  video: "VIDEO",
+  file: "FILE",
+};
+
 /** Sends an image or file on disk after size and regular-file checks. */
 async function readAndUpload(
   to: string,
@@ -159,13 +167,32 @@ async function readAndUpload(
     return { ok: false, error: "尚未登入" };
   }
   // Both upload paths also send; neither needs a follow-up sendMessage.
-  const result = await uploadMedia(owner, {
-    data: new Blob([bytes as BlobPart]),
-    oType: kind,
-    to,
-    filename: uploadName,
-    ...uploadExtras(jpeg, durationMs, requestId),
-  }, () => sessionIsCurrent(owner, generation));
+  const ticket = sentRequests.begin(to, requestId, {
+    contentType: SENT_CONTENT_TYPE[kind],
+  });
+  let result: Awaited<ReturnType<typeof uploadMedia>>;
+  try {
+    result = await uploadMedia(owner, {
+      data: new Blob([bytes as BlobPart]),
+      oType: kind,
+      to,
+      filename: uploadName,
+      ...uploadExtras(jpeg, durationMs),
+    }, () => sessionIsCurrent(owner, generation));
+  } catch (error) {
+    sentRequests.settle(ticket, { error });
+    throw error;
+  }
+  // The plain OBS path answers with an object id, not proof of the message
+  // id, so that send stays claimable by its echo instead.
+  sentRequests.settle(
+    ticket,
+    !result.sent
+      ? { notSent: true }
+      : result.messageId
+      ? { messageId: result.messageId }
+      : { error: null },
+  );
   if (!result.sent) return { ok: false, error: "尚未登入" };
   // Once sent, a thumbnail failure or logout cannot invite a duplicate retry.
   const restricted = restrictionCode(result.previewError) !== null;

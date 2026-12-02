@@ -18,7 +18,7 @@ const args = (oType: Args["oType"] = "file"): Args => ({
   oType,
   to: "ctest",
   filename: "測試 file.pdf",
-  contentMetadata: { ENIL_REQUEST_ID: "web-file-1" },
+  contentMetadata: { CALLER_KEY: "web-file-1" },
 });
 
 function harness(options: {
@@ -116,7 +116,7 @@ Deno.test("member settings off selects one plain OBS send with filename, bytes a
     name: input.filename,
   });
   assertEquals(messageMetadata(headers), {
-    ENIL_REQUEST_ID: "web-file-1",
+    CALLER_KEY: "web-file-1",
     FILE_NAME: input.filename,
     FILE_SIZE: String(input.data.size),
   });
@@ -231,7 +231,7 @@ Deno.test("plain video preserves duration and uploads its preview against the se
   assertEquals(await uploadMedia(h.owner, input, () => true), { sent: true });
   assertEquals(h.requests.length, 2);
   assertEquals(messageMetadata(h.requests[0].headers), {
-    ENIL_REQUEST_ID: "web-file-1",
+    CALLER_KEY: "web-file-1",
     FILE_NAME: input.filename,
     FILE_SIZE: String(input.data.size),
     DURATION: "1235",
@@ -255,12 +255,12 @@ Deno.test("plain GIF remains animated and ignores inapplicable duration metadata
   await uploadMedia(h.owner, {
     ...args("gif"),
     durationMs: 500,
-    contentMetadata: { DURATION: "invalid", ENIL_REQUEST_ID: "gif-1" },
+    contentMetadata: { DURATION: "invalid", CALLER_KEY: "gif-1" },
   }, () => true);
   assertEquals(obsParams(h.requests[0].headers).cat, "original");
   assertEquals(obsParams(h.requests[0].headers).type, "image");
   assertEquals(messageMetadata(h.requests[0].headers), {
-    ENIL_REQUEST_ID: "gif-1",
+    CALLER_KEY: "gif-1",
     FILE_NAME: "測試 file.pdf",
     FILE_SIZE: "10",
   });

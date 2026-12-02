@@ -51,7 +51,8 @@ function allowsPlainMedia(error: unknown, target: string): boolean {
 
 /**
  * The normal OBS reqseq endpoint uploads AND sends. Unlike uploadObjTalk,
- * this carries our request id in X-Talk-Meta and checks the HTTP response.
+ * this carries the file's metadata in X-Talk-Meta and checks the HTTP
+ * response.
  */
 async function uploadPlainObject(
   owner: Client,
@@ -89,7 +90,7 @@ export async function uploadMedia(
   owner: Client,
   args: UploadArgs,
   isCurrent: () => boolean,
-): Promise<{ sent: boolean; previewError?: unknown }> {
+): Promise<{ sent: boolean; messageId?: string; previewError?: unknown }> {
   let encrypted = true;
   try {
     // Preflight repeats key negotiation on encrypted sends so LINE's plain
@@ -102,8 +103,12 @@ export async function uploadMedia(
   if (!isCurrent()) return { sent: false };
   if (encrypted) {
     // Errors from this point onward are never a reason to send again.
-    await owner.base.obs.uploadMediaByE2EE(args);
-    return { sent: true };
+    const message = await owner.base.obs.uploadMediaByE2EE(args);
+    const id = message?.id;
+    return {
+      sent: true,
+      ...(id === undefined || id === null ? {} : { messageId: String(id) }),
+    };
   }
 
   const reqseq = await owner.base.getReqseq("talk");

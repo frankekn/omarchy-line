@@ -45,6 +45,7 @@ import { handleQueryCommand } from "./querycommands.ts";
 import {
   handlePreLoginClipboardCommand,
   handleSendCommand,
+  sentMessageId,
 } from "./sendcommands.ts";
 import {
   classifyLoginError,
@@ -67,6 +68,7 @@ import {
   panelMediaRetirementSignal,
   probeClipboardForSession,
   READ_RECEIPT_MODE,
+  sentRequests,
   shouldSendReadReceipt,
   STATE_DIR,
   timings,
@@ -484,13 +486,16 @@ async function handle(
     const meta = buildMentionMeta(req.mentions, finalText);
     approvingDrafts.add(approvalKey);
     try {
-      await owner.base.talk.sendMessage(sendArgs(
+      await sentRequests.track(
         chat,
-        finalText,
-        meta,
-        finalReplyTo,
         requestId,
-      ));
+        { contentType: "NONE", text: finalText },
+        () =>
+          owner.base.talk.sendMessage(
+            sendArgs(chat, finalText, meta, finalReplyTo),
+          ),
+        sentMessageId,
+      );
       draftStore.dismiss(chat, draftId);
       await draftStore.save();
     } finally {
@@ -534,6 +539,7 @@ async function handle(
       }),
     buildMentionMeta,
     sendArgs,
+    sentRequests,
     localDeletes,
     refreshChat,
     stickerPackages,

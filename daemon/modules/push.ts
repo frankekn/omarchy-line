@@ -43,6 +43,7 @@ import {
   MEDIA_AUTO_DOWNLOAD_MODE,
   MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   messageStore,
+  sentRequests,
 } from "./env.ts";
 import {
   createMediaArchiveQueue,
@@ -79,6 +80,7 @@ import {
 import type { RawOperationFields } from "./protocol.ts";
 import type { Client } from "@evex/linejs";
 import type {
+  Json,
   PluginChat,
   PluginEvent,
   PluginMessage,
@@ -240,6 +242,19 @@ async function onIncomingMessage(
       void localDeletes.save();
     }
     finalizeMessageState(message, raw, chat);
+    if (isMe(message.from) && !message.requestId) {
+      // Only here, on the live push: an own message that overtook its send's
+      // reply, or whose reply never came, is matched to the send by content.
+      const meta = (raw.contentMetadata ?? {}) as Json;
+      const requestId = sentRequests.claim(chat, {
+        id: message.id,
+        time: message.time,
+        contentType: message.contentType,
+        text: message.text,
+        sticker: typeof meta.STKID === "string" ? meta.STKID : undefined,
+      });
+      if (requestId) message.requestId = requestId;
+    }
     // The persistent store sees everything the wire hands us: this message
     // now answers locally instead of paying a round trip on the next open.
     messageStore.append(myMid, chat, [raw]);

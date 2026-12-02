@@ -6,6 +6,7 @@
  * its source-pinned module-scope lock contract.
  */
 import type { Client } from "@evex/linejs";
+import type { SentRequestStore } from "./sentrequests.ts";
 import type { Json, MessageCursor, PluginMember } from "./types.ts";
 
 type TalkMessageArgs = Parameters<Client["base"]["talk"]["sendMessage"]>[0];
@@ -28,8 +29,8 @@ export interface SendCommandDeps {
     text: string,
     meta: Record<string, string> | undefined,
     replyTo: string,
-    requestId: string,
   ): TalkMessageArgs;
+  sentRequests: Pick<SentRequestStore, "track">;
   localDeletes: {
     reviveChat(myMid: string, chat: string): boolean;
     save(): Promise<void>;
@@ -41,7 +42,6 @@ export interface SendCommandDeps {
     req: Json,
     getPackages: (refresh: boolean) => Promise<unknown[]>,
     send: (args: TalkMessageArgs) => Promise<unknown>,
-    requestId: string,
   ): Promise<Json>;
   reactionPickable: readonly string[];
   asMessageId(raw: string): number | bigint | null;
@@ -103,6 +103,12 @@ export function handlePreLoginClipboardCommand(
   }));
 }
 
+/** The id of the message a sendMessage call resolved to, if it has one. */
+export function sentMessageId(message: unknown): string | undefined {
+  const id = (message as { id?: unknown } | null | undefined)?.id;
+  return id === undefined || id === null ? undefined : String(id);
+}
+
 function reviveAndRefresh(deps: SendCommandDeps, chat: string): void {
   if (deps.localDeletes.reviveChat(deps.myMid(), chat)) {
     void deps.localDeletes.save();
@@ -149,8 +155,12 @@ async function runSendCommand(
       return { ok: false, error: "沒有指定要回覆哪一則訊息" };
     }
     const meta = deps.buildMentionMeta(req.mentions, text);
-    await owner.base.talk.sendMessage(
-      deps.sendArgs(to, text, meta, replyTo, requestId),
+    await deps.sentRequests.track(
+      to,
+      requestId,
+      { contentType: "NONE", text },
+      () => owner.base.talk.sendMessage(deps.sendArgs(to, text, meta, replyTo)),
+      sentMessageId,
     );
     reviveAndRefresh(deps, to);
     return { ok: true };
@@ -170,8 +180,17 @@ async function runSendCommand(
       if (!deps.sessionIsCurrent(owner, generation)) {
         throw new Error("尚未登入");
       }
-      return owner.base.talk.sendMessage(args);
-    }, requestId);
+      return deps.sentRequests.track(
+        args.to,
+        requestId,
+        {
+          contentType: "STICKER",
+          sticker: String(args.contentMetadata?.STKID ?? ""),
+        },
+        () => owner.base.talk.sendMessage(args),
+        sentMessageId,
+      );
+    });
     if (res.ok) {
       const to = String(req.chat ?? "");
       if (to) reviveAndRefresh(deps, to);
