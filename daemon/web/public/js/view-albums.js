@@ -436,6 +436,7 @@ export function createAlbumsView(ctx) {
     const photo = photos[index];
     const albumId = activeAlbum?.albumId;
     if (!photo || !albumId) return;
+    resetGridRetries();
     resetDetailRetries();
     const run = ++generation;
     activePhotoIndex = index;
