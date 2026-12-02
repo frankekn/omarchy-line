@@ -49,10 +49,10 @@ of them must update this page in the same commit.
   group's current key before sending: with a key it goes encrypted; if LINE
   answers that the group has none, it goes unencrypted and the group is
   recorded as not using Letter Sealing until the daemon receives one of the
-  group's keys. Any other answer stops the send. This lookup never creates a
+  group's keys. Any other answer, or no answer, stops the send. This lookup never creates a
   group key, and the daemon has no switch for your own Letter Sealing
   setting. Encrypting for a group that has no key still creates one, as
-  before: this happens for a photo, video or file sent to such a group, and
+  before: for example for a photo, video or file sent to such a group, and
   for the encrypted resend after LINE refuses an unencrypted message. A chat
   recorded as not using Letter Sealing, and an older multi-person room
   without a record or key, get the first attempt unencrypted; if LINE
