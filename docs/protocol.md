@@ -573,9 +573,12 @@ a failed fetch answers `{ok:false, error:"圖片下載失敗"}`. The panel does
 not fall back to fetching HTTPS itself, which is exactly the path this
 command exists to avoid.
 
-`send`/`reply` don't pick a cipher. LINE decides. The message goes out plain first, and
-linejs itself resends via E2EE when the peer demands it (`mentions` and the
-quote ride along). Forcing E2EE instead makes the key exchange answer
+`send`/`reply` don't pick a cipher. linejs picks it from what it knows about
+the chat, as SAFETY.md describes: a chat recorded as using Letter Sealing, a
+contact without a record, or a group whose key the daemon holds gets the
+first attempt encrypted; a chat recorded as plain, or a group with no record
+and no key, gets it plain. When LINE refuses with an E2EE code, linejs sends
+again in the mode LINE asks for (`mentions` and the quote ride along). Forcing E2EE instead makes the key exchange answer
 `E2EE_RETRY_PLAIN` when the peer has Letter Sealing off, and the message
 can't be sent at all.
 

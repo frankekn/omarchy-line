@@ -36,6 +36,16 @@ of them must update this page in the same commit.
   not stop the daemon. [When LINE restricts the
   account](docs/architecture.md#when-line-restricts-the-account) has the
   details.
+- **Text follows what the daemon knows about each chat's encryption.** The
+  daemon remembers, for each chat, whether LINE takes end-to-end encrypted
+  messages there and the contact's current public key. A text message to a
+  chat recorded as using Letter Sealing, or to a group whose key the daemon
+  holds, is encrypted on the first attempt. The first message to a contact
+  without a record asks LINE for that contact's key before sending. A chat
+  recorded as not using Letter Sealing, and a group with no record and no
+  group key, get the first attempt unencrypted; if LINE refuses it, the
+  daemon sends it again encrypted. LINE's E2EE error codes can update or
+  clear the record, and one message is sent at most three times.
 - **Media follows LINE's encryption negotiation.** Photos, videos and files
   use end-to-end encryption when supported. If LINE explicitly answers
   `E2EE_RETRY_PLAIN`, or reports that the recipient does not support E2EE,
@@ -129,7 +139,7 @@ store.
 
 | Path | What it holds |
 |---|---|
-| `storage.json` | Your login token, refresh token, E2EE keys, and login certificate. **This file is your LINE account.** |
+| `storage.json` | Your login token, refresh token, E2EE keys, login certificate, your contacts' E2EE public keys, and which chats use Letter Sealing. **This file is your LINE account.** |
 | `storage.json.corrupt-<time>` | A session file the daemon could not read and moved aside. It may still hold your keys. |
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. It is never cleaned up automatically. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite + FTS5 search index built from `messages/` (including decrypted Letter Sealing text). Same permissions (`0600`) and plaintext trade-off as `messages/`. |
