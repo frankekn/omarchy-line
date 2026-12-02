@@ -231,7 +231,7 @@ async function notify(
     const raw = msg?.raw ?? {};
     const from = String(raw.from ?? "");
     // isMyMessage reads client.base.profile.mid -- a second source for the
-    // same question, in case getMyProfile() failed and me.mid is empty.
+    // same question, in case login set no profile and me.mid is empty.
     if (!from || isMe(from) || msg.isMyMessage) return;
 
     // toType is USER only for 1:1, where `to` is *us*; the chat the panel
