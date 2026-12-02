@@ -4,9 +4,9 @@ import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
 import { PREVIEW_CACHE_MAX, putPreview } from "./preview-cache.js";
 import { makeHistoryStore } from "./history-store.js";
 import { currentProfile, profileApiBase } from "./dom.js";
+import { isRestricted } from "./model.js";
 export function createChatController(ctx, { fetchHistory } = {}) {
   const model = ctx.model;
-  const isRestricted = () => model.state?.link?.reason === "restricted";
   const historyStore = makeHistoryStore({
     loadCachedHistory: (account, chat) => ctx.loadCachedHistory(account, chat),
     saveCachedHistory: (account, chat, rows) =>
@@ -121,8 +121,10 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   }
   function markCurrentRead(force = false) {
     if (
-      force ? !model.active : (!ctx.isViewingChat() || isRestricted() ||
-        ctx.isAtBottom?.() === false)
+      force
+        ? !model.active
+        : (!ctx.isViewingChat() || isRestricted(model.state) ||
+          ctx.isAtBottom?.() === false)
     ) {
       return;
     }
@@ -308,7 +310,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         Boolean(
           ctx.isViewingChat ? ctx.isViewingChat() : ctx.autoReadEnabled?.(),
         ) &&
-          !isRestricted(),
+          !isRestricted(model.state),
       );
       if (!model.bootstrapState || model.connected) {
         loadMembers(chat, account, generation);
@@ -354,7 +356,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     const continuing = sameChat && (model.loading || model.loadingOlder);
     if (
       sameChat && model.loading && httpHistoryAbort &&
-      httpHistoryChat === chat && model.connected && !isRestricted()
+      httpHistoryChat === chat && model.connected && !isRestricted(model.state)
     ) {
       revalidateAfterHttp = true;
       return;
@@ -406,7 +408,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       : ctx.command("history", {
         chat,
         count: 50,
-        markRead: Boolean(markRead) && !isRestricted(),
+        markRead: Boolean(markRead) && !isRestricted(model.state),
       });
     if (needsMembers && model.active === chat && model.connected) {
       needsMembers = false;
@@ -513,12 +515,13 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         ctx.renderMessages("history");
         if (
           httpSucceeded && revalidateAfterHttp && model.connected &&
-          !isRestricted()
+          !isRestricted(model.state)
         ) {
           revalidateAfterHttp = false;
           void loadHistory(
             chat,
-            Boolean(markRead) && ctx.isViewingChat() && !isRestricted(),
+            Boolean(markRead) && ctx.isViewingChat() &&
+              !isRestricted(model.state),
             true,
           );
         }
@@ -605,7 +608,9 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     }
   }
   function requestPreview(id, chat, stalePath = "") {
-    if (!id || model.previewPending.has(id) || isRestricted()) return;
+    if (!id || model.previewPending.has(id) || isRestricted(model.state)) {
+      return;
+    }
     if ((model.bootstrapState || model.everConnected) && !model.connected) {
       if (model.active === chat) ctx.deferPreview?.(id, chat);
       return;

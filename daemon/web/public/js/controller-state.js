@@ -9,10 +9,10 @@ import {
   resetBoot,
 } from "./protocol.js";
 import { profileApiBase } from "./dom.js";
+import { isRestricted } from "./model.js";
 
 export function createStateController(ctx, { fetchBootstrap } = {}) {
   const model = ctx.model;
-  const isRestricted = () => model.state?.link?.reason === "restricted";
   let hydrateEpoch = 0;
   let resyncAfterHydration = false;
   let hydratedLinkChat = "";
@@ -264,7 +264,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       (clearCached || (becameReady && model.active && model.connected))
     ) {
       if (clearCached) ctx.clearHistoryCache();
-      if (model.active && model.connected && !isRestricted()) {
+      if (model.active && model.connected && !isRestricted(model.state)) {
         ctx.loadHistory(model.active, ctx.isViewingChat(), clearCached);
       }
     }
@@ -319,7 +319,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         resyncAfterHydration = true;
       } else {
         ctx.clearHistoryCache();
-        if (model.active && model.connected && !isRestricted()) {
+        if (model.active && model.connected && !isRestricted(model.state)) {
           ctx.loadHistory(model.active, ctx.isViewingChat(), true);
         }
       }
@@ -378,7 +378,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         resyncAfterHydration = true;
       } else {
         ctx.clearHistoryCache();
-        if (model.active && model.connected && !isRestricted()) {
+        if (model.active && model.connected && !isRestricted(model.state)) {
           ctx.loadHistory(model.active, ctx.isViewingChat(), true);
         }
       }
@@ -450,7 +450,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (
       event.kind === "message" && event.message &&
       event.message.from !== model.account &&
-      event.message.id && ctx.isViewingChat() && !isRestricted() &&
+      event.message.id && ctx.isViewingChat() && !isRestricted(model.state) &&
       ctx.isAtBottom?.() !== false
     ) {
       ctx.command("markRead", {

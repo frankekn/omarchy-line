@@ -30,6 +30,7 @@ import {
   type HeifTranscoder,
   THUMB_SKIP_BYTES,
   thumbTranscodeArgs,
+  TRANSCODE_BUSY,
   vipsTranscodeArgs,
   withHeifSlot,
   withThumbSlot,
@@ -135,20 +136,32 @@ function parseSingleRange(
   if (!match) return null;
   const [, startRaw, endRaw] = match;
   if (!startRaw && !endRaw) return null;
-  if (size <= 0) return "invalid";
   if (!startRaw) {
     const suffix = Number(endRaw);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "invalid";
+    if (!Number.isSafeInteger(suffix)) return null;
+    if (suffix <= 0 || size <= 0) return "invalid";
     return { start: Math.max(0, size - suffix), end: size - 1 };
   }
   const start = Number(startRaw);
-  if (!Number.isSafeInteger(start) || start < 0 || start >= size) {
-    return "invalid";
+  if (!Number.isSafeInteger(start) || start < 0) return null;
+  if (endRaw) {
+    const end = Number(endRaw);
+    if (!Number.isSafeInteger(end) || end < start) return null;
+    if (size <= 0 || start >= size) return "invalid";
+    return { start, end: Math.min(end, size - 1) };
   }
-  if (!endRaw) return { start, end: size - 1 };
-  const end = Number(endRaw);
-  if (!Number.isSafeInteger(end) || end < start) return "invalid";
-  return { start, end: Math.min(end, size - 1) };
+  if (size <= 0 || start >= size) return "invalid";
+  return { start, end: size - 1 };
+}
+
+function busyResponse(): Response {
+  return new Response("busy", {
+    status: 503,
+    headers: securityHeaders({
+      "Retry-After": "1",
+      "Cache-Control": "no-store",
+    }),
+  });
 }
 
 function createFileStream(
@@ -184,6 +197,7 @@ function createFileStream(
       }
     },
     async pull(controller) {
+      if (closed) return;
       if (remaining !== null && remaining <= 0) {
         closeFile();
         controller.close();
@@ -203,6 +217,7 @@ function createFileStream(
         } catch { /* stream already closed */ }
         return;
       }
+      if (closed) return;
       if (n === null || n === 0) {
         closeFile();
         controller.close();
@@ -355,6 +370,7 @@ export async function serveFile(
       withThumbSlot,
       req?.signal,
     );
+    if (thumbPath === TRANSCODE_BUSY) return busyResponse();
     if (thumbPath) {
       const opened = await openRegularFile(thumbPath);
       if (opened) {
@@ -404,6 +420,7 @@ export async function serveFile(
       withHeifSlot,
       req?.signal,
     );
+    if (jpegPath === TRANSCODE_BUSY) return busyResponse();
     if (jpegPath) {
       const opened = await openRegularFile(jpegPath);
       if (opened) {

@@ -9176,3 +9176,207 @@ Deno.test("composer keeps pendingSync tombstone while online draftClear is in fl
   assertEquals(composerText, "new-remote");
   composer.resetComposerSync();
 });
+
+Deno.test("composer preserves second edit during in-flight draftClear and deduplicates concurrent in-flight draftSet refreshes", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "c-1";
+  model.connected = true;
+  model.hydrated = false;
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    get length() {
+      return storageData.size;
+    },
+    key: (i: number) => [...storageData.keys()][i] ?? null,
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  let composerText = "initial";
+  let resolveClear: (() => void) | null = null;
+  let resolveSet: (() => void) | null = null;
+  let rejectSet: ((err: Error) => void) | null = null;
+  let setCount = 0;
+  let clearCount = 0;
+  const calls: Array<{ cmd: string; text?: string }> = [];
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+      composing: false,
+    }),
+    writeComposer: (value: string) => {
+      composerText = value;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: (cmd: string, args: Record<string, unknown>) => {
+      calls.push({
+        cmd,
+        ...(typeof args.text === "string" ? { text: args.text } : {}),
+      });
+      if (cmd === "draftClear") {
+        clearCount++;
+        return new Promise<Record<string, unknown>>((resolve) => {
+          resolveClear = () => resolve({});
+        });
+      }
+      if (cmd === "draftSet") {
+        setCount++;
+        if (setCount === 1 || setCount === 2) {
+          return new Promise<Record<string, unknown>>((resolve, reject) => {
+            resolveSet = () => resolve({});
+            rejectSet = reject;
+          });
+        }
+        return Promise.resolve({});
+      }
+      if (cmd === "draftsList") {
+        return Promise.resolve({ drafts: [], suggestions: [] });
+      }
+      return Promise.resolve({});
+    },
+  });
+
+  // 1. Type second edit while online draftClear is still in flight.
+  const d1 = store.chatDraft("me", "c-1", true)!;
+  d1.text = "initial";
+  d1.fromShared = true;
+  store.saveStorage("me", "c-1");
+  composerText = "";
+  composer.saveComposer();
+  assertEquals(clearCount, 1);
+
+  composerText = "second edit";
+  composer.saveComposer();
+  resolveClear!();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Wait past debounce: second edit fires draftSet #1 and holds in flight.
+  await new Promise((r) => setTimeout(r, 430));
+  assertEquals(setCount, 1);
+  assertEquals(typeof resolveSet, "function");
+
+  // 2. Concurrent refreshDaemonDrafts() awaits the single in-flight draftSet.
+  const r1 = composer.refreshDaemonDrafts();
+  const r2 = composer.refreshDaemonDrafts();
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(setCount, 1);
+
+  // If that draftSet fails, pendingSync retries on next refreshDaemonDrafts().
+  rejectSet!(new Error("transient failure"));
+  assertEquals(await r1, false);
+  assertEquals(await r2, true);
+  assertEquals(composerText, "second edit");
+  assertEquals(calls.filter((c) => c.cmd === "draftSet").length, 1);
+
+  // Flush again now succeeds with draftSet #2 -> resolve and confirm settled.
+  const r3 = composer.refreshDaemonDrafts();
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(setCount, 2);
+  resolveSet!();
+  assertEquals(await r3, true);
+  assertEquals(calls.filter((c) => c.cmd === "draftSet"), [
+    { cmd: "draftSet", text: "second edit" },
+    { cmd: "draftSet", text: "second edit" },
+  ]);
+  composer.resetComposerSync();
+});
+
+Deno.test("composer does not overwrite newer offline edit when earlier online draftClear rejects", async () => {
+  const model = createModel();
+  model.account = "me";
+  model.active = "c-1";
+  model.connected = true;
+  model.hydrated = false;
+  const storageData = new Map<string, string>();
+  const store = createDraftStore(model, {
+    get length() {
+      return storageData.size;
+    },
+    key: (i: number) => [...storageData.keys()][i] ?? null,
+    getItem: (k: string) => storageData.get(k) ?? null,
+    setItem: (k: string, v: string) => storageData.set(k, v),
+    removeItem: (k: string) => storageData.delete(k),
+  } as unknown as Storage);
+  let composerText = "initial";
+  let rejectClear: ((err: Error) => void) | null = null;
+  const rpcOrder: Array<{ cmd: string; text?: string }> = [];
+  const composer = createComposerController({
+    model,
+    t: (k: string) => k,
+    ...store,
+    readComposer: () => ({
+      text: composerText,
+      cursor: composerText.length,
+      end: composerText.length,
+      composing: false,
+    }),
+    writeComposer: (value: string) => {
+      composerText = value;
+    },
+    replaceComposerRange: () => {},
+    resizeComposer: () => {},
+    updateReply: () => {},
+    focusComposer: () => {},
+    updateMentionPicker: () => {},
+    setMentionVisibility: () => {},
+    renderMentionChoices: () => {},
+    renderSuggestions: () => {},
+    toast: () => {},
+    command: (cmd: string, args: Record<string, unknown>) => {
+      rpcOrder.push({
+        cmd,
+        ...(typeof args.text === "string" ? { text: args.text } : {}),
+      });
+      if (cmd === "draftClear") {
+        return new Promise<Record<string, unknown>>((_resolve, reject) => {
+          rejectClear = reject;
+        });
+      }
+      if (cmd === "draftsList") {
+        return Promise.resolve({ drafts: [], suggestions: [] });
+      }
+      return Promise.resolve({});
+    },
+  });
+
+  const draft = store.chatDraft("me", "c-1", true)!;
+  draft.text = "initial";
+  draft.fromShared = true;
+  store.saveStorage("me", "c-1");
+
+  // Clear online (held in flight), disconnect, type offline edit, then let clear reject.
+  composerText = "";
+  composer.saveComposer();
+  assertEquals(typeof rejectClear, "function");
+
+  model.connected = false;
+  composerText = "newer offline edit";
+  composer.saveComposer();
+
+  rejectClear!(new Error("disconnect"));
+  await new Promise((r) => setTimeout(r, 0));
+
+  model.connected = true;
+  assertEquals(await composer.refreshDaemonDrafts(), true);
+  assertEquals(composerText, "newer offline edit");
+  assertEquals(rpcOrder, [
+    { cmd: "draftClear" },
+    { cmd: "draftSet", text: "newer offline edit" },
+    { cmd: "draftsList" },
+  ]);
+  composer.resetComposerSync();
+});

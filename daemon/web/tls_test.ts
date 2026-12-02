@@ -776,3 +776,276 @@ Deno.test("startTailscaleHttps rotates certificate even when an open /api/file R
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("startTailscaleHttps guards renewal reentrancy and clears rotation timers on stop", async () => {
+  // Part A: overlapping renewal ticks (25ms < 40ms + 60ms) log one rotation and keep post-rotation SSE open.
+  const dir1 = await Deno.makeTempDir({ prefix: "enil-tls-reenter-" });
+  const stateDir1 = `${dir1}/state`;
+  await Deno.mkdir(`${stateDir1}/media`, { recursive: true });
+  await Deno.writeFile(
+    `${stateDir1}/media/blob.bin`,
+    new Uint8Array(2 * 1024 * 1024).fill(0x42),
+  );
+  await Deno.writeTextFile(
+    `${stateDir1}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  const web1 = await createWeb({
+    addr: "127.0.0.1:3440",
+    key: "test-key-0123456789abcdef",
+    stateDir: stateDir1,
+    notices: {
+      since: () => ({ entries: [], gap: false }),
+      subscribe: () => () => {},
+    },
+    log: () => {},
+  });
+  let stop1 = () => {};
+  let rangeConn1: Deno.TlsConn | null = null;
+  let sseAfter: Deno.TlsConn | null = null;
+  try {
+    const [pair1, pair2] = await Promise.all([
+      testCertPair(dir1, "reenter1"),
+      testCertPair(dir1, "reenter2"),
+    ]);
+    let activePair = pair1;
+    const logs: string[] = [];
+    const runner: TailscaleRunner = async (args) => {
+      if (args[0] === "status") {
+        return {
+          ok: true,
+          stdout: JSON.stringify({ CertDomains: ["box.tail1.ts.net"] }),
+          stderr: "",
+        };
+      }
+      const certIdx = args.indexOf("--cert-file");
+      const keyIdx = args.indexOf("--key-file");
+      await Deno.writeTextFile(args[certIdx + 1], activePair.cert);
+      await Deno.writeTextFile(args[keyIdx + 1], activePair.key);
+      return { ok: true, stdout: "", stderr: "" };
+    };
+    stop1 = startTailscaleHttps(
+      { hostname: "127.0.0.1", port: 3440 },
+      web1,
+      {
+        addr: "127.0.0.1:3440",
+        key: web1.key,
+        stateDir: stateDir1,
+        httpsPort: 0,
+        tlsRunner: runner,
+      },
+      false,
+      (line) => logs.push(line),
+      {
+        initDelayMs: 20,
+        renewIntervalMs: 25,
+        rotateGraceMs: 40,
+        rotateDrainMs: 60,
+      },
+    );
+    await waitFor(
+      () =>
+        logs.some((l) =>
+          l.startsWith("[web] https: https://box.tail1.ts.net:")
+        ),
+      "initial HTTPS listen",
+    );
+    const listenLine = logs.find((l) =>
+      l.startsWith("[web] https: https://box.tail1.ts.net:")
+    )!;
+    const port = Number(listenLine.match(/:(\d+)\/$/)?.[1]);
+    const signin = await web1.handle(
+      new Request(`https://box.tail1.ts.net:${port}/?key=${web1.key}`, {
+        headers: { host: `box.tail1.ts.net:${port}` },
+      }),
+      "127.0.0.1",
+      `box.tail1.ts.net:${port}`,
+    );
+    const cookie = (signin.headers.get("set-cookie") ?? "").split(";")[0];
+    await signin.body?.cancel();
+
+    rangeConn1 = await Deno.connectTls({
+      hostname: "127.0.0.1",
+      port,
+      caCerts: [pair1.ca],
+    });
+    await rangeConn1.write(
+      new TextEncoder().encode(
+        `GET /api/file?path=${
+          encodeURIComponent(`${stateDir1}/media/blob.bin`)
+        } HTTP/1.1\r\nHost: box.tail1.ts.net:${port}\r\nCookie: ${cookie}\r\nRange: bytes=0-\r\n\r\n`,
+      ),
+    );
+    const buf1 = new Uint8Array(1024);
+    const n1 = await rangeConn1.read(buf1);
+    assert(
+      new TextDecoder().decode(buf1.subarray(0, n1 ?? 0)).includes(
+        "206 Partial Content",
+      ),
+    );
+
+    const listensBefore = logs.filter((l) =>
+      l.startsWith("[web] https: https://")
+    ).length;
+    activePair = pair2;
+    await waitFor(
+      () =>
+        logs.filter((l) => l.startsWith("[web] https: https://")).length >
+          listensBefore,
+      "single rotated rebind",
+    );
+    assertEquals(
+      logs.filter((l) => l.includes("certificate rotated")).length,
+      1,
+    );
+
+    // Post-rotation SSE stays open past 150ms without getting closed by a duplicate timer.
+    sseAfter = await Deno.connectTls({
+      hostname: "127.0.0.1",
+      port,
+      caCerts: [pair2.ca],
+    });
+    await sseAfter.write(
+      new TextEncoder().encode(
+        `GET /api/notices HTTP/1.1\r\nHost: box.tail1.ts.net:${port}\r\nCookie: ${cookie}\r\n\r\n`,
+      ),
+    );
+    const buf2 = new Uint8Array(1024);
+    const n2 = await sseAfter.read(buf2);
+    assert(
+      new TextDecoder().decode(buf2.subarray(0, n2 ?? 0)).includes("200 OK"),
+    );
+    const eofProbe = await Promise.race([
+      sseAfter.read(new Uint8Array(64)).then((n) => n === null),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 150)),
+    ]);
+    assertEquals(eofProbe, false);
+  } finally {
+    try {
+      sseAfter?.close();
+    } catch { /* closed */ }
+    try {
+      rangeConn1?.close();
+    } catch { /* closed */ }
+    stop1();
+    web1.close();
+    await new Promise((r) => setTimeout(r, 30));
+    await Deno.remove(dir1, { recursive: true });
+  }
+
+  // Part B: stop() mid-rotation clears long graceTimer/drainTimer without timer leaks.
+  const dir2 = await Deno.makeTempDir({ prefix: "enil-tls-stop-mid-" });
+  const stateDir2 = `${dir2}/state`;
+  await Deno.mkdir(`${stateDir2}/media`, { recursive: true });
+  await Deno.writeFile(
+    `${stateDir2}/media/blob.bin`,
+    new Uint8Array(2 * 1024 * 1024).fill(0x43),
+  );
+  await Deno.writeTextFile(
+    `${stateDir2}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  const web2 = await createWeb({
+    addr: "127.0.0.1:3440",
+    key: "test-key-0123456789abcdef",
+    stateDir: stateDir2,
+    log: () => {},
+  });
+  let stop2 = () => {};
+  let rangeConn2: Deno.TlsConn | null = null;
+  try {
+    const [pair1, pair2] = await Promise.all([
+      testCertPair(dir2, "stop1"),
+      testCertPair(dir2, "stop2"),
+    ]);
+    let activePair = pair1;
+    const logs: string[] = [];
+    const runner: TailscaleRunner = async (args) => {
+      if (args[0] === "status") {
+        return {
+          ok: true,
+          stdout: JSON.stringify({ CertDomains: ["box.tail1.ts.net"] }),
+          stderr: "",
+        };
+      }
+      const certIdx = args.indexOf("--cert-file");
+      const keyIdx = args.indexOf("--key-file");
+      await Deno.writeTextFile(args[certIdx + 1], activePair.cert);
+      await Deno.writeTextFile(args[keyIdx + 1], activePair.key);
+      return { ok: true, stdout: "", stderr: "" };
+    };
+    stop2 = startTailscaleHttps(
+      { hostname: "127.0.0.1", port: 3440 },
+      web2,
+      {
+        addr: "127.0.0.1:3440",
+        key: web2.key,
+        stateDir: stateDir2,
+        httpsPort: 0,
+        tlsRunner: runner,
+      },
+      false,
+      (line) => logs.push(line),
+      {
+        initDelayMs: 20,
+        renewIntervalMs: 30,
+        rotateGraceMs: 5_000,
+        rotateDrainMs: 5_000,
+      },
+    );
+    await waitFor(
+      () =>
+        logs.some((l) =>
+          l.startsWith("[web] https: https://box.tail1.ts.net:")
+        ),
+      "initial HTTPS listen",
+    );
+    const listenLine = logs.find((l) =>
+      l.startsWith("[web] https: https://box.tail1.ts.net:")
+    )!;
+    const port = Number(listenLine.match(/:(\d+)\/$/)?.[1]);
+    const signin = await web2.handle(
+      new Request(`https://box.tail1.ts.net:${port}/?key=${web2.key}`, {
+        headers: { host: `box.tail1.ts.net:${port}` },
+      }),
+      "127.0.0.1",
+      `box.tail1.ts.net:${port}`,
+    );
+    const cookie = (signin.headers.get("set-cookie") ?? "").split(";")[0];
+    await signin.body?.cancel();
+
+    rangeConn2 = await Deno.connectTls({
+      hostname: "127.0.0.1",
+      port,
+      caCerts: [pair1.ca],
+    });
+    await rangeConn2.write(
+      new TextEncoder().encode(
+        `GET /api/file?path=${
+          encodeURIComponent(`${stateDir2}/media/blob.bin`)
+        } HTTP/1.1\r\nHost: box.tail1.ts.net:${port}\r\nCookie: ${cookie}\r\nRange: bytes=0-\r\n\r\n`,
+      ),
+    );
+    const buf = new Uint8Array(1024);
+    const n = await rangeConn2.read(buf);
+    assert(
+      new TextDecoder().decode(buf.subarray(0, n ?? 0)).includes(
+        "206 Partial Content",
+      ),
+    );
+
+    activePair = pair2;
+    await waitFor(
+      () => logs.some((l) => l.includes("certificate rotated")),
+      "rotation started",
+    );
+  } finally {
+    try {
+      rangeConn2?.close();
+    } catch { /* closed */ }
+    stop2();
+    web2.close();
+    await new Promise((r) => setTimeout(r, 30));
+    await Deno.remove(dir2, { recursive: true });
+  }
+});
