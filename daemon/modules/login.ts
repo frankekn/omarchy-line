@@ -258,7 +258,10 @@ async function onLoggedIn(c: Client): Promise<void> {
   liftRestriction();
   const generation = sessionGeneration;
   try {
-    const profile = await c.getMyProfile();
+    // Every linejs login path ends in ready(), which has just fetched this
+    // profile. Asking again cost a second identical request per login, and
+    // when only that one failed the session ran without its own mid.
+    const profile = c.base.profile ?? await c.getMyProfile();
     setMe({ mid: profile.mid, displayName: profile.displayName });
     if (draftStore.bindOwner(String(profile.mid))) {
       await draftStore.save().catch(() => {});
