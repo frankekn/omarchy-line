@@ -58,6 +58,11 @@ import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
 import { mediaSignatureFor } from "./public/js/view-messages.js";
 import { updateAppBadge } from "./public/js/view-switcher.js";
 import {
+  coveredByClear,
+  createNotificationReconciler,
+  readFrames,
+} from "./public/js/notifications.js";
+import {
   COMPRESS_MIN_BYTES,
   compressPhoto,
   isCompressiblePhoto,
@@ -3240,6 +3245,336 @@ Deno.test("updateAppBadge sets count when unread > 0 and clears at 0", () => {
   // Missing APIs or rejected promises never throw.
   updateAppBadge(3, {});
   updateAppBadge(3, { setAppBadge: () => Promise.reject(new Error("denied")) });
+});
+
+type FakeNotification = {
+  data: { profile?: string; chat: string; msg: string };
+  closed: boolean;
+  close: () => void;
+};
+function fakeNotification(
+  chat: string,
+  msg: string,
+  profile: string | undefined = "default",
+): FakeNotification {
+  const item: FakeNotification = {
+    data: profile === undefined ? { chat, msg } : { profile, chat, msg },
+    closed: false,
+    close: () => {
+      item.closed = true;
+    },
+  };
+  return item;
+}
+const clearFrame = (id: string, chat: string, upTo: string) =>
+  `id: ${id}\nevent: clear\ndata: ${JSON.stringify({ chat, upTo })}\n\n`;
+/** The page's reconciler against a scripted /api/notices?kind=clear. */
+function clearsHarness(
+  { permission = "granted", profile = "default", status = 200 } = {},
+) {
+  let answer = status;
+  const shown: FakeNotification[] = [];
+  let lists = 0;
+  const waits: number[] = [];
+  let releaseWait = () => {};
+  const requests: Array<{
+    lastId: string;
+    aborted: () => boolean;
+    write: (text: string) => void;
+    end: () => void;
+  }> = [];
+  const listeners: Array<() => void> = [];
+  const workerListeners: Array<(event: { data?: unknown }) => void> = [];
+  const page = {
+    hidden: false,
+    addEventListener: (_type: string, listener: () => void) => {
+      listeners.push(listener);
+    },
+  };
+  const encoder = new TextEncoder();
+  const reconciler = createNotificationReconciler({
+    page,
+    worker: {
+      addEventListener: (_type, listener) => {
+        workerListeners.push(listener);
+      },
+    },
+    profile: () => profile,
+    permission: () => permission,
+    registration: () =>
+      Promise.resolve({
+        getNotifications: () => {
+          lists++;
+          return Promise.resolve(shown.filter((item) => !item.closed));
+        },
+      }),
+    fetchClears: (init) => {
+      const signal = init.signal as AbortSignal;
+      let stream: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller;
+        },
+      });
+      signal.addEventListener("abort", () => {
+        try {
+          stream?.error(new DOMException("aborted", "AbortError"));
+        } catch { /* already closed */ }
+      });
+      requests.push({
+        lastId: (init.headers as Record<string, string>)["Last-Event-ID"],
+        aborted: () => signal.aborted,
+        write: (text) => stream?.enqueue(encoder.encode(text)),
+        end: () => stream?.close(),
+      });
+      return Promise.resolve(
+        answer === 200
+          ? new Response(body)
+          : new Response(null, { status: answer }),
+      );
+    },
+    wait: (ms) => {
+      waits.push(ms);
+      return new Promise((resolve) => {
+        releaseWait = () => resolve();
+      });
+    },
+  });
+  return {
+    page,
+    shown,
+    requests,
+    waits,
+    reconciler,
+    lists: () => lists,
+    answer: (next: number) => {
+      answer = next;
+    },
+    release: () => releaseWait(),
+    visibility: (hidden: boolean) => {
+      page.hidden = hidden;
+      for (const listener of listeners) listener();
+    },
+    /** sw.js showed a push: it tells the pages. */
+    push: (item: FakeNotification) => {
+      shown.push(item);
+      for (const listener of workerListeners) {
+        listener({ data: { type: "notification-shown" } });
+      }
+    },
+    open: () =>
+      shown.filter((item) => !item.closed).map((item) =>
+        `${item.data.chat} ${item.data.msg}`
+      ),
+  };
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+Deno.test("coveredByClear closes default-profile messages at or before the chat's read cursor", () => {
+  const cleared = new Map([["a", 200n]]);
+  const covered = (item: FakeNotification) => coveredByClear(item, cleared);
+  assertEquals(covered(fakeNotification("a", "200")), true);
+  assertEquals(covered(fakeNotification("a", "199")), true);
+  assertEquals(covered(fakeNotification("a", "201")), false, "newer message");
+  // A chat with no clear keeps its notification whatever its unread count:
+  // a row repainted for a new message still says 0 until the next refresh.
+  assertEquals(covered(fakeNotification("b", "100")), false, "no clear");
+  assertEquals(covered(fakeNotification("a", "call-9")), false, "call");
+  assertEquals(covered(fakeNotification("a", "12a")), false, "bad id");
+  assertEquals(covered(fakeNotification("a", "100", "work")), false, "profile");
+  assertEquals(covered(fakeNotification("a", "100", undefined)), true);
+  assertEquals(coveredByClear({ data: null }, cleared), false);
+  assertEquals(coveredByClear({}, cleared), false);
+});
+
+Deno.test("readFrames keeps a frame cut across reads for the next one", () => {
+  const first = readFrames(
+    `retry: 5000\n\n${clearFrame("b.1", "a", "1")}:hb\n\nid: b.2\nev`,
+  );
+  assertEquals(first.frames, [
+    { id: "", event: "", data: "" },
+    { id: "b.1", event: "clear", data: '{"chat":"a","upTo":"1"}' },
+    { id: "", event: "", data: "" },
+  ]);
+  assertEquals(first.rest, "id: b.2\nev");
+  const second = readFrames(`${first.rest}ent: clear\ndata: {}\n\n`);
+  assertEquals(second.frames, [{ id: "b.2", event: "clear", data: "{}" }]);
+  assertEquals(second.rest, "");
+});
+
+Deno.test("clears close covered notifications once per batch, and a hidden page drops the stream", async () => {
+  const h = clearsHarness();
+  h.shown.push(
+    fakeNotification("a", "100"),
+    fakeNotification("a", "300"),
+    fakeNotification("b", "50"),
+    fakeNotification("a", "call-1"),
+  );
+  // Nothing before the daemon's state proves the page is signed in.
+  h.visibility(false);
+  await settle();
+  assertEquals(h.requests.length, 0, "before sign-in");
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  assertEquals(
+    h.requests.map((r) => r.lastId),
+    ["all"],
+    "cold open asks for the ring",
+  );
+
+  h.requests[0].write(clearFrame("b.1", "a", "200"));
+  await settle();
+  assertEquals(h.open(), ["a 300", "b 50", "a call-1"]);
+  assertEquals(h.lists(), 1);
+
+  h.requests[0].write(
+    clearFrame("b.2", "a", "300") + clearFrame("b.3", "b", "40"),
+  );
+  await settle();
+  assertEquals(h.open(), ["b 50", "a call-1"], "b's read stops before 50");
+  assertEquals(h.lists(), 2, "one listing for the chunk");
+
+  // A replayed clear moves nothing, and every state frame calls sync: neither
+  // lists notifications nor opens another stream.
+  h.requests[0].write(clearFrame("b.4", "a", "250"));
+  for (let i = 0; i < 50; i++) h.reconciler.syncNotifications("acct");
+  await settle();
+  assertEquals(h.lists(), 2);
+  assertEquals(h.requests.length, 1);
+
+  h.visibility(true);
+  await settle();
+  assert(h.requests[0].aborted(), "hidden page drops the stream");
+  assertEquals(h.requests.length, 1);
+  // A push delivered after its clear, while hidden, closes on return; the
+  // stream resumes from the last id.
+  h.shown.push(fakeNotification("a", "260"));
+  h.visibility(false);
+  await settle();
+  assertEquals(h.open(), ["b 50", "a call-1"]);
+  assertEquals(h.requests.map((r) => r.lastId), ["all", "b.4"]);
+  assertEquals(h.waits, [], "no retry delay for a page that came back");
+});
+
+Deno.test("clears: no stream without permission, off the default profile, or with no ring; drops retry with backoff", async () => {
+  for (
+    const options of [
+      { permission: "default" },
+      { permission: "denied" },
+      { profile: "work" },
+    ]
+  ) {
+    const h = clearsHarness(options);
+    h.reconciler.syncNotifications("acct");
+    await settle();
+    assertEquals(h.requests.length, 0, JSON.stringify(options));
+  }
+  for (const status of [403, 404]) {
+    const h = clearsHarness({ status });
+    h.reconciler.syncNotifications("acct");
+    await settle();
+    h.visibility(true);
+    h.visibility(false);
+    h.reconciler.syncNotifications("acct");
+    await settle();
+    assertEquals(h.requests.length, 1, `${status} stops for good`);
+    assertEquals(h.waits, []);
+  }
+  const busy = clearsHarness({ status: 503 });
+  busy.reconciler.syncNotifications("acct");
+  await settle();
+  busy.release();
+  await settle();
+  assertEquals(busy.waits, [5000, 10000]);
+  assertEquals(busy.requests.length, 2);
+
+  const ended = clearsHarness();
+  ended.reconciler.syncNotifications("acct");
+  await settle();
+  ended.requests[0].write(clearFrame("b.7", "a", "1"));
+  ended.requests[0].end();
+  await settle();
+  assertEquals(ended.waits, [5000], "a stream that ends retries");
+  ended.release();
+  await settle();
+  assertEquals(ended.requests.map((r) => r.lastId), ["all", "b.7"]);
+});
+
+Deno.test("clears: a push after its clear closes on arrival; no listing while none can be shown", async () => {
+  const h = clearsHarness();
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  // Read in the panel before the push reached the phone.
+  h.requests[0].write(clearFrame("b.1", "a", "300"));
+  await settle();
+  assertEquals(h.lists(), 1);
+  // Nothing is shown, so the next reads do not list again.
+  h.requests[0].write(clearFrame("b.2", "a", "301"));
+  h.requests[0].write(clearFrame("b.3", "c", "5"));
+  await settle();
+  assertEquals(h.lists(), 1, "no listing while none can be shown");
+  h.push(fakeNotification("a", "300"));
+  await settle();
+  assertEquals(h.open(), [], "closed when the worker shows it");
+  // Another chat's notification stays and keeps the listings on.
+  h.push(fakeNotification("b", "9"));
+  await settle();
+  const lists = h.lists();
+  h.requests[0].write(clearFrame("b.4", "a", "302"));
+  await settle();
+  assertEquals(h.open(), ["b 9"]);
+  assertEquals(h.lists(), lists + 1);
+});
+
+Deno.test("clears: 401 waits for the next state; return cuts the retry delay; a new account starts over", async () => {
+  const h = clearsHarness({ status: 401 });
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  h.visibility(true);
+  h.visibility(false);
+  await settle();
+  assertEquals(h.requests.length, 1, "401 stops");
+  assertEquals(h.waits, []);
+  h.answer(503);
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  assertEquals(h.requests.length, 2, "the next state starts it again");
+  assertEquals(h.waits, [5000]);
+  h.release();
+  await settle();
+  assertEquals(h.waits, [5000, 10000]);
+  // State frames do not cut the delay; coming back does.
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  assertEquals(h.requests.length, 3);
+  h.answer(200);
+  h.visibility(true);
+  h.visibility(false);
+  await settle();
+  assertEquals(
+    h.requests.length,
+    4,
+    "hidden ends the delay; back in front reconnects at once",
+  );
+
+  h.requests[3].write(clearFrame("b.1", "a", "200"));
+  await settle();
+  h.shown.push(fakeNotification("a", "100"));
+  h.reconciler.syncNotifications("other");
+  await settle();
+  assert(h.requests[3].aborted(), "the old account's stream ends");
+  assertEquals(
+    h.requests.at(-1)?.lastId,
+    "all",
+    "a new account asks for the ring",
+  );
+  h.visibility(true);
+  h.visibility(false);
+  await settle();
+  assertEquals(h.open(), ["a 100"], "the old account's reads do not apply");
+  h.reconciler.syncNotifications("");
+  await settle();
+  assert(h.requests.at(-1)?.aborted(), "signed out of LINE ends the stream");
 });
 
 Deno.test("photo compression skips PNG, small, non-image, animated AVIF/WebP and downscales large camera photos", async () => {

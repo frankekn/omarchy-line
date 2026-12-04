@@ -362,9 +362,23 @@ self.addEventListener("push", (event) => {
       tag: notificationTag(profile, chat),
       renotify: true,
       data: { profile, chat, msg },
-    }),
+    }).then(tellPagesShown),
   );
 });
+
+// A page that heard the chat's read before this push arrived closes it now
+// (js/notifications.js). The message carries nothing about the chat.
+async function tellPagesShown() {
+  const clients = await self.clients.matchAll({
+    type: "window",
+    includeUncontrolled: true,
+  });
+  for (const client of clients) {
+    try {
+      client.postMessage({ type: "notification-shown" });
+    } catch { /* a closing page */ }
+  }
+}
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

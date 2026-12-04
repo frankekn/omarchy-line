@@ -5342,7 +5342,7 @@ Deno.test("ensureCachedJpeg aborts only when last waiter aborts and serves remai
   }
 });
 
-Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notificationclick ignores /api/open and ?key= tabs", async () => {
+Deno.test("sw.js networkFirst falls back to cached shell on 5xx, notificationclick ignores /api/open and ?key= tabs, and a push tells the pages", async () => {
   const swSource = await Deno.readTextFile(
     new URL("./public/sw.js", import.meta.url),
   );
@@ -5383,11 +5383,17 @@ Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notification
         return Promise.resolve();
       },
     },
-    registration: {},
+    registration: {
+      showNotification: (_title: string, options: unknown) => {
+        shownWith.push(options);
+        return Promise.resolve();
+      },
+    },
     addEventListener(type: string, fn: (ev: unknown) => void) {
       listeners.set(type, fn);
     },
   };
+  const shownWith: unknown[] = [];
   const fakeFetch = () =>
     Promise.resolve(new Response("bad gateway", { status: 502 }));
   const fakeCaches = {
@@ -5461,6 +5467,22 @@ Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notification
   await runClick({ profile: "default", chat: "c-99" });
   assertEquals(posted, []);
   assertEquals(opened, ["/?chat=c-99"]);
+
+  // A shown push tells every page, with nothing about the chat, so a page
+  // that heard the read first closes it (js/notifications.js).
+  const pushes: Promise<unknown>[] = [];
+  listeners.get("push")!({
+    data: { json: () => ({ profile: "default", chat: "c-1", msg: "5" }) },
+    waitUntil(p: Promise<unknown>) {
+      pushes.push(p);
+    },
+  });
+  await Promise.all(pushes);
+  assertEquals(shownWith.length, 1);
+  assertEquals(
+    posted.map((entry) => entry.msg),
+    Array(3).fill({ type: "notification-shown" }),
+  );
 });
 
 Deno.test("ensureCachedJpeg prevents duplicate started jobs, handles post-stat abort, throwing SlotRunner, and queue-full busy", async () => {

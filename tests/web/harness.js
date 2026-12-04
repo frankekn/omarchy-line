@@ -354,6 +354,21 @@ export async function runSuite(name, suite, opts = {}) {
                 }
               } catch { /* The error has no usable URL. */ }
             }
+            // This server runs without a daemon, so it has no notice ring and
+            // /api/notices is 404 (web/notices.ts). A page with notification
+            // permission asks once for the clears, then stops for good.
+            if (
+              text.startsWith(
+                "Failed to load resource: the server responded with a status of 404",
+              )
+            ) {
+              try {
+                // Any harness origin: suites that need a secure context
+                // load the page from 127.0.0.1 instead of base.
+                const location = new URL(message.location().url);
+                if (location.pathname === "/api/notices") return;
+              } catch { /* The error has no usable URL. */ }
+            }
             // The disk-swept preview test deliberately triggers 404 on the removed path.
             const missing = missingPreviewPages.get(page);
             if (
