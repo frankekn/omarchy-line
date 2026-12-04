@@ -704,8 +704,12 @@ async function crossBreakpoint(h) {
     lastOpen.evaluate((row) => getComputedStyle(row).backgroundColor);
   await page.mouse.move(0, 0);
   assert.equal(await lastOpenBackground(), "rgba(0, 0, 0, 0)");
-  await lastOpen.hover();
-  assert.notEqual(await lastOpenBackground(), "rgba(0, 0, 0, 0)");
+  // The list can still reorder under the mouse after the resize, so hover
+  // the row where it is now on each try.
+  await until(async () => {
+    await lastOpen.hover();
+    return (await lastOpenBackground()) !== "rgba(0, 0, 0, 0)";
+  }, "hover on the last open row");
   h.step("narrow-window-hover-on-last-open-600");
   await context.close();
 }
