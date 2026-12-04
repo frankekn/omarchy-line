@@ -58,6 +58,7 @@ import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
 import { mediaSignatureFor } from "./public/js/view-messages.js";
 import { updateAppBadge } from "./public/js/view-switcher.js";
 import {
+  askWorkerToClose,
   createNotificationReconciler,
   readFrames,
 } from "./public/js/notifications.js";
@@ -2780,23 +2781,45 @@ Deno.test("autoRead disabled skips markRead on openChat while manual markCurrent
     loadCachedHistory: () => Promise.resolve(null),
     saveCachedHistory: () => Promise.resolve(),
   };
-  const chat = createChatController(ctx);
-  chat.openChat("u1");
-  await Promise.resolve();
-  await Promise.resolve();
-  assertEquals(commands, [{
-    cmd: "history",
-    args: { chat: "u1", count: 50, markRead: false },
-  }]);
-  // Automatic markCurrentRead respects isViewingChat() === false.
-  chat.markCurrentRead();
-  assertEquals(commands.length, 1);
-  // Explicit manual markCurrentRead(true) sends markRead with force: true.
-  chat.markCurrentRead(true);
-  assertEquals(commands[1], {
-    cmd: "markRead",
-    args: { chat: "u1", upTo: "9001", force: true },
+  const posted: Array<Record<string, unknown>> = [];
+  Object.defineProperty(navigator, "serviceWorker", {
+    configurable: true,
+    value: {
+      controller: {
+        postMessage: (message: Record<string, unknown>) => posted.push(message),
+      },
+    },
   });
+  try {
+    const chat = createChatController(ctx);
+    chat.openChat("u1");
+    await Promise.resolve();
+    await Promise.resolve();
+    assertEquals(commands, [{
+      cmd: "history",
+      args: { chat: "u1", count: 50, markRead: false },
+    }]);
+    // Automatic markCurrentRead respects isViewingChat() === false.
+    chat.markCurrentRead();
+    assertEquals(commands.length, 1);
+    // Explicit manual markCurrentRead(true) sends markRead with force: true.
+    chat.markCurrentRead(true);
+    assertEquals(commands[1], {
+      cmd: "markRead",
+      args: { chat: "u1", upTo: "9001", force: true },
+    });
+    // Opening the chat closes all of its notifications; the read closes
+    // those it covers, so one for a later message stays (sw.js).
+    assertEquals(
+      posted.map(({ type, chat, upTo }) => ({ type, chat, upTo })),
+      [
+        { type: "clear-chat", chat: "u1", upTo: undefined },
+        { type: "clear-chat", chat: "u1", upTo: "9001" },
+      ],
+    );
+  } finally {
+    Reflect.deleteProperty(navigator, "serviceWorker");
+  }
 });
 
 Deno.test("connection reloads once when server asset version changes across reconnect", () => {
@@ -3272,9 +3295,15 @@ function clearsHarness(
   { permission = "granted", profile = "default", status = 200 } = {},
 ) {
   let answer = status;
+  let granted = permission;
   const shown: FakeNotification[] = [];
   let lists = 0;
   let workerAnswers = true;
+  /** Set: the next closeRead waits for settleClose(). */
+  let holdClose = false;
+  let settleClose = (_ok: boolean) => {};
+  /** The watchdog timers the reconciler armed, in order. */
+  const timers: Array<{ fire: () => void; ms: number; live: boolean }> = [];
   const asked: Array<Array<[string, string]>> = [];
   const waits: number[] = [];
   let releaseWait = () => {};
@@ -3285,7 +3314,13 @@ function clearsHarness(
     end: () => void;
   }> = [];
   const listeners: Array<() => void> = [];
-  const workerListeners: Array<(event: { data?: unknown }) => void> = [];
+  const workerListeners = new Map<
+    string,
+    Array<(event: { data?: unknown }) => void>
+  >();
+  const workerEvent = (type: string, data?: unknown) => {
+    for (const listener of workerListeners.get(type) ?? []) listener({ data });
+  };
   const page = {
     hidden: false,
     addEventListener: (_type: string, listener: () => void) => {
@@ -3296,17 +3331,27 @@ function clearsHarness(
   const reconciler = createNotificationReconciler({
     page,
     worker: {
-      addEventListener: (_type, listener) => {
-        workerListeners.push(listener);
+      addEventListener: (type, listener) => {
+        workerListeners.set(type, [
+          ...(workerListeners.get(type) ?? []),
+          listener,
+        ]);
       },
     },
     profile: () => profile,
-    permission: () => permission,
+    permission: () => granted,
     // sw.js "close-read", whose rule server_test.ts pins.
-    closeRead: (cursors) => {
+    closeRead: async (cursors) => {
       lists++;
       asked.push(cursors);
-      if (!workerAnswers) return Promise.reject(new Error("no answer"));
+      if (holdClose) {
+        holdClose = false;
+        const ok = await new Promise<boolean>((resolve) => {
+          settleClose = resolve;
+        });
+        if (!ok) throw new Error("no answer");
+      }
+      if (!workerAnswers) throw new Error("no answer");
       const cleared = new Map(
         cursors.map(([chat, upTo]) => [chat, BigInt(upTo)]),
       );
@@ -3320,7 +3365,7 @@ function clearsHarness(
         ) item.close();
         else left = true;
       }
-      return Promise.resolve(left);
+      return left;
     },
     fetchClears: (init) => {
       const signal = init.signal as AbortSignal;
@@ -3353,6 +3398,13 @@ function clearsHarness(
         releaseWait = () => resolve();
       });
     },
+    timeout: (fire, ms) => {
+      const timer = { fire, ms, live: true };
+      timers.push(timer);
+      return () => {
+        timer.live = false;
+      };
+    },
   });
   return {
     page,
@@ -3365,6 +3417,24 @@ function clearsHarness(
     workerAnswers: (next: boolean) => {
       workerAnswers = next;
     },
+    permit: (next: string) => {
+      granted = next;
+    },
+    holdClose: () => {
+      holdClose = true;
+    },
+    settleClose: (ok: boolean) => settleClose(ok),
+    /** The live watchdog timers' delays. */
+    watchdogs: () => timers.filter((t) => t.live).map((t) => t.ms),
+    /** No byte for STALL_MS: the live watchdog fires. */
+    stall: () => {
+      const live = timers.filter((t) => t.live);
+      assertEquals(live.length, 1, "one watchdog at a time");
+      live[0].live = false;
+      live[0].fire();
+    },
+    /** A new service worker took control of the page. */
+    controllerChange: () => workerEvent("controllerchange"),
     answer: (next: number) => {
       answer = next;
     },
@@ -3376,9 +3446,7 @@ function clearsHarness(
     /** sw.js showed a push: it tells the pages. */
     push: (item: FakeNotification) => {
       shown.push(item);
-      for (const listener of workerListeners) {
-        listener({ data: { type: "notification-shown" } });
-      }
+      workerEvent("message", { type: "notification-shown" });
     },
     open: () =>
       shown.filter((item) => !item.closed).map((item) =>
@@ -3587,6 +3655,152 @@ Deno.test("clears: 401 waits for the next state; return cuts the retry delay; a 
   h.reconciler.syncNotifications("");
   await settle();
   assert(h.requests.at(-1)?.aborted(), "signed out of LINE ends the stream");
+});
+
+Deno.test("clears: a stream quiet past the heartbeat reconnects at once from the last id", async () => {
+  const h = clearsHarness();
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  assertEquals(h.watchdogs(), [75000], "armed from the connect");
+  h.requests[0].write(clearFrame("b.1", "a", "1") + ":hb\n\n");
+  await settle();
+  assertEquals(h.watchdogs(), [75000], "each read starts it over");
+  // A phone that changed networks keeps a socket that never errors.
+  h.stall();
+  await settle();
+  assert(h.requests[0].aborted());
+  assertEquals(h.requests.map((r) => r.lastId), ["all", "b.1"]);
+  assertEquals(h.waits, [], "no retry delay");
+  h.visibility(true);
+  await settle();
+  assertEquals(h.watchdogs(), [], "a dropped stream leaves no timer");
+});
+
+Deno.test("clears: a new service worker, a failed round and a granted permission each ask again without waiting for a clear", async () => {
+  const h = clearsHarness();
+  h.controllerChange();
+  await settle();
+  assertEquals(h.lists(), 0, "nothing before the daemon's state");
+  h.shown.push(fakeNotification("a", "100"), fakeNotification("b", "50"));
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  // The page loaded under a worker too old to answer "close-read".
+  h.workerAnswers(false);
+  h.requests[0].write(clearFrame("b.1", "a", "100"));
+  await settle();
+  assertEquals(h.open(), ["a 100", "b 50"]);
+  h.workerAnswers(true);
+  h.controllerChange();
+  await settle();
+  assertEquals(h.open(), ["b 50"], "the new worker closes it");
+
+  // A clear that lands while a round is out is asked about after it, even
+  // when that round fails.
+  h.holdClose();
+  h.requests[0].write(clearFrame("b.2", "c", "1"));
+  await settle();
+  const lists = h.lists();
+  h.requests[0].write(clearFrame("b.3", "b", "50"));
+  await settle();
+  assertEquals(h.lists(), lists, "one round at a time");
+  h.settleClose(false);
+  await settle();
+  assertEquals(h.lists(), lists + 1);
+  assertEquals(h.open(), []);
+
+  // Turned on in Settings after the state arrived: no wait for the next one.
+  const later = clearsHarness({ permission: "default" });
+  later.reconciler.refreshNotifications();
+  later.permit("granted");
+  later.reconciler.refreshNotifications();
+  await settle();
+  assertEquals(later.requests.length, 0, "not before the daemon's state");
+  later.permit("default");
+  later.reconciler.syncNotifications("acct");
+  await settle();
+  assertEquals(later.requests.length, 0);
+  later.permit("granted");
+  later.reconciler.refreshNotifications();
+  await settle();
+  assertEquals(later.requests.length, 1);
+  later.reconciler.refreshNotifications();
+  await settle();
+  assertEquals(later.requests.length, 1, "one stream");
+});
+
+Deno.test("clears: the worker gets the 2000 most recently read chats, newest last", async () => {
+  const h = clearsHarness();
+  // A call is never closed by a read, so every batch asks the worker.
+  h.shown.push(fakeNotification("z", "call-1"));
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  h.requests[0].write(
+    Array.from({ length: 2001 }, (_, i) => clearFrame(`b.${i}`, `c${i}`, "1"))
+      .join(""),
+  );
+  await settle();
+  const first = h.asked.at(-1)!;
+  assertEquals(first.length, 2000);
+  assertEquals([first[0], first.at(-1)], [["c1", "1"], ["c2000", "1"]]);
+  h.requests[0].write(clearFrame("b.x", "c1", "2"));
+  await settle();
+  const next = h.asked.at(-1)!;
+  assertEquals(next.length, 2000);
+  assertEquals([next[0], next.at(-1)], [["c2", "1"], ["c1", "2"]]);
+});
+
+Deno.test("askWorkerToClose posts close-read with a reply port and reads whether any stay", async () => {
+  const posted: unknown[] = [];
+  const container = (reply: ((port: MessagePort) => void) | null) => ({
+    getRegistration: () =>
+      Promise.resolve({
+        active: {
+          postMessage: (message: unknown, transfer: MessagePort[]) => {
+            posted.push(message);
+            assert(transfer[0] instanceof MessagePort);
+            reply?.(transfer[0]);
+            setTimeout(() => transfer[0].close(), 30);
+          },
+        },
+      }),
+  });
+  const cursors: Array<[string, string]> = [["a", "1"]];
+  assertEquals(await askWorkerToClose(cursors, undefined), false);
+  assertEquals(
+    await askWorkerToClose(cursors, {
+      getRegistration: () => Promise.resolve(undefined),
+    }),
+    false,
+  );
+  assertEquals(
+    await askWorkerToClose(cursors, {
+      getRegistration: () => Promise.resolve({ active: null }),
+    }),
+    false,
+    "no worker can have shown one",
+  );
+  assertEquals(posted, []);
+  assertEquals(
+    await askWorkerToClose(
+      cursors,
+      container((port) => port.postMessage({ left: false })),
+    ),
+    false,
+  );
+  assertEquals(
+    await askWorkerToClose(cursors, container((port) => port.postMessage({}))),
+    true,
+  );
+  assertEquals(posted, [
+    { type: "close-read", cursors },
+    { type: "close-read", cursors },
+  ]);
+  await assertRejects(
+    () => askWorkerToClose(cursors, container(null), 10),
+    Error,
+    "no answer",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
 });
 
 Deno.test("photo compression skips PNG, small, non-image, animated AVIF/WebP and downscales large camera photos", async () => {

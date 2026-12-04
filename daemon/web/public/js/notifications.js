@@ -17,6 +17,14 @@ const RETRY_MIN_MS = 5000;
 const RETRY_MAX_MS = 300000;
 /** A worker older than this page never answers "close-read". */
 const WORKER_ANSWER_MS = 10000;
+/**
+ * The server sends `:hb` this often; a stream quiet for STALL_MS is dead
+ * (a phone that changed networks keeps a socket that never errors).
+ */
+const HEARTBEAT_S = 30;
+const STALL_MS = 75000;
+/** The newest chats' cursors only; sw.js reads at most this many. */
+const CURSORS_MAX = 2000;
 /** Only the default profile's ring is served (web/server.ts /api/notices). */
 const PROFILE = "default";
 
@@ -25,26 +33,31 @@ const PROFILE = "default";
  * Resolves whether any notification stays; false with no worker, since no
  * notification can be shown without one.
  * @param {Array<[string, string]>} cursors
+ * @param {{ getRegistration: () => Promise<{ active: { postMessage: (message: unknown, transfer: MessagePort[]) => void } | null } | undefined> } | undefined} [container]
+ * @param {number} [answerMs]
  * @returns {Promise<boolean>}
  */
-async function askWorkerToClose(cursors) {
-  const reg = await globalThis.navigator?.serviceWorker?.getRegistration();
+export async function askWorkerToClose(
+  cursors,
+  container = globalThis.navigator?.serviceWorker,
+  answerMs = WORKER_ANSWER_MS,
+) {
+  const reg = await container?.getRegistration();
   const worker = reg?.active;
   if (!worker) return false;
   const channel = new MessageChannel();
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
   try {
     return await new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("no answer")),
-        WORKER_ANSWER_MS,
-      );
+      timer = setTimeout(() => reject(new Error("no answer")), answerMs);
       channel.port1.onmessage = (event) => {
-        clearTimeout(timer);
         resolve(event.data?.left !== false);
       };
       worker.postMessage({ type: "close-read", cursors }, [channel.port2]);
     });
   } finally {
+    clearTimeout(timer);
     channel.port1.close();
   }
 }
@@ -89,6 +102,7 @@ export function readFrames(text) {
  *   worker?: { addEventListener: (type: string, listener: (event: { data?: unknown }) => void) => void } | undefined,
  *   fetchClears?: (init: RequestInit) => Promise<Response>,
  *   wait?: (ms: number) => Promise<void>,
+ *   timeout?: (fire: () => void, ms: number) => () => void,
  * }} deps
  */
 export function createNotificationReconciler(deps) {
@@ -98,8 +112,13 @@ export function createNotificationReconciler(deps) {
     closeRead = askWorkerToClose,
     page = globalThis.document,
     worker = globalThis.navigator?.serviceWorker,
-    fetchClears = (init) => fetch("/api/notices?kind=clear", init),
+    fetchClears = (init) =>
+      fetch(`/api/notices?kind=clear&hb=${HEARTBEAT_S}`, init),
     wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    timeout = (fire, ms) => {
+      const timer = setTimeout(fire, ms);
+      return () => clearTimeout(timer);
+    },
   } = deps;
   /** Per chat, the newest message id our own reads have cleared. */
   const cleared = new Map();
@@ -137,11 +156,13 @@ export function createNotificationReconciler(deps) {
         const cursors = /** @type {Array<[string, string]>} */ (
           [...cleared].map(([chat, upTo]) => [chat, String(upTo)])
         );
-        if (await closeRead(cursors)) mayBeShown = true;
+        try {
+          if (await closeRead(cursors)) mayBeShown = true;
+        } catch {
+          /* No answer: the next clear, push or worker asks again. */
+          mayBeShown = true;
+        }
       } while (again);
-    } catch {
-      /* No answer from the worker: try again on the next clear or push. */
-      mayBeShown = true;
     } finally {
       closing = false;
     }
@@ -164,16 +185,33 @@ export function createNotificationReconciler(deps) {
       const id = BigInt(upTo);
       const prev = cleared.get(chat);
       if (prev !== undefined && prev >= id) continue;
+      // Newest last; the chat read longest ago goes first.
+      cleared.delete(chat);
       cleared.set(chat, id);
+      if (cleared.size > CURSORS_MAX) {
+        cleared.delete(cleared.keys().next().value);
+      }
       moved = true;
     }
     return moved;
   }
   async function follow() {
+    try {
+      await followWhileWanted();
+    } finally {
+      // At once, not a turn later: a sync() in between would see the loop
+      // running and start none.
+      following = false;
+    }
+  }
+  async function followWhileWanted() {
     while (wanted()) {
       const abort = new AbortController();
       stream = abort;
       const owner = account;
+      // Bytes, heartbeats included, must keep coming from the connect on.
+      const stalled = () => abort.abort();
+      let cancel = timeout(stalled, STALL_MS);
       try {
         // An id the server cannot place gets the whole ring.
         const res = await fetchClears({
@@ -192,7 +230,9 @@ export function createNotificationReconciler(deps) {
           let text = "";
           for (;;) {
             const { value, done } = await reader.read();
+            cancel();
             if (done || owner !== account) break;
+            cancel = timeout(stalled, STALL_MS);
             const { frames, rest } = readFrames(text + value);
             text = rest;
             if (apply(frames)) void closeCovered();
@@ -203,10 +243,11 @@ export function createNotificationReconciler(deps) {
       } catch {
         /* Dropped or aborted: retried below while the page still wants it. */
       } finally {
+        cancel();
         if (stream === abort) stream = null;
       }
-      // Aborted for a hidden page or another account: the loop ends, or
-      // starts again at once if it is wanted, since sync() found it running.
+      // Aborted for a hidden page, another account or a stall: the loop
+      // ends, or starts again at once if it is still wanted.
       if (abort.signal.aborted || !wanted()) continue;
       const delay = retryMs;
       retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
@@ -225,9 +266,7 @@ export function createNotificationReconciler(deps) {
     }
     if (following) return;
     following = true;
-    void follow().finally(() => {
-      following = false;
-    });
+    void follow();
   }
   /**
    * The daemon's state reached the page, so it has a session; `mid` is the
@@ -256,6 +295,12 @@ export function createNotificationReconciler(deps) {
     }
     sync();
   });
+  // A worker that replaced an older one answers "close-read" at last.
+  worker?.addEventListener("controllerchange", () => {
+    if (!armed) return;
+    mayBeShown = true;
+    void closeCovered();
+  });
   worker?.addEventListener("message", (event) => {
     const data = /** @type {{ type?: unknown } | null | undefined} */ (
       event.data
@@ -264,5 +309,9 @@ export function createNotificationReconciler(deps) {
     mayBeShown = true;
     void closeCovered();
   });
-  return { syncNotifications };
+  /** Notification permission was granted: start without waiting for state. */
+  function refreshNotifications() {
+    if (armed) sync();
+  }
+  return { syncNotifications, refreshNotifications };
 }

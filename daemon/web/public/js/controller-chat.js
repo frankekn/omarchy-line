@@ -36,13 +36,18 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     model.uploadProgress.clear();
     model.uploads.clear();
   }
-  function clearChatNotifications(chat) {
+  /**
+   * Closes the chat's notification. With `upTo`, the newest message read:
+   * a notification for a later one, shown since, stays (sw.js).
+   */
+  function clearChatNotifications(chat, upTo = "") {
     if (!chat) return;
     try {
       navigator.serviceWorker?.controller?.postMessage({
         type: "clear-chat",
         profile: currentProfile(),
         chat,
+        ...(upTo ? { upTo } : {}),
       });
     } catch { /* ignore when service worker is unavailable */ }
   }
@@ -132,7 +137,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       !message.pending && message.from !== model.account && message.id
     );
     if (latest) {
-      clearChatNotifications(model.active);
+      clearChatNotifications(model.active, String(latest.id));
       ctx.command("markRead", {
         chat: model.active,
         upTo: String(latest.id),
