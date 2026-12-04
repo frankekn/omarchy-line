@@ -58,7 +58,6 @@ import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
 import { mediaSignatureFor } from "./public/js/view-messages.js";
 import { updateAppBadge } from "./public/js/view-switcher.js";
 import {
-  coveredByClear,
   createNotificationReconciler,
   readFrames,
 } from "./public/js/notifications.js";
@@ -3275,6 +3274,8 @@ function clearsHarness(
   let answer = status;
   const shown: FakeNotification[] = [];
   let lists = 0;
+  let workerAnswers = true;
+  const asked: Array<Array<[string, string]>> = [];
   const waits: number[] = [];
   let releaseWait = () => {};
   const requests: Array<{
@@ -3301,13 +3302,26 @@ function clearsHarness(
     },
     profile: () => profile,
     permission: () => permission,
-    registration: () =>
-      Promise.resolve({
-        getNotifications: () => {
-          lists++;
-          return Promise.resolve(shown.filter((item) => !item.closed));
-        },
-      }),
+    // sw.js "close-read", whose rule server_test.ts pins.
+    closeRead: (cursors) => {
+      lists++;
+      asked.push(cursors);
+      if (!workerAnswers) return Promise.reject(new Error("no answer"));
+      const cleared = new Map(
+        cursors.map(([chat, upTo]) => [chat, BigInt(upTo)]),
+      );
+      let left = false;
+      for (const item of shown) {
+        if (item.closed) continue;
+        const upTo = cleared.get(item.data.chat);
+        if (
+          /^\d+$/.test(item.data.msg) && upTo !== undefined &&
+          BigInt(item.data.msg) <= upTo
+        ) item.close();
+        else left = true;
+      }
+      return Promise.resolve(left);
+    },
     fetchClears: (init) => {
       const signal = init.signal as AbortSignal;
       let stream: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -3346,7 +3360,11 @@ function clearsHarness(
     requests,
     waits,
     reconciler,
+    asked,
     lists: () => lists,
+    workerAnswers: (next: boolean) => {
+      workerAnswers = next;
+    },
     answer: (next: number) => {
       answer = next;
     },
@@ -3369,23 +3387,6 @@ function clearsHarness(
   };
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
-
-Deno.test("coveredByClear closes default-profile messages at or before the chat's read cursor", () => {
-  const cleared = new Map([["a", 200n]]);
-  const covered = (item: FakeNotification) => coveredByClear(item, cleared);
-  assertEquals(covered(fakeNotification("a", "200")), true);
-  assertEquals(covered(fakeNotification("a", "199")), true);
-  assertEquals(covered(fakeNotification("a", "201")), false, "newer message");
-  // A chat with no clear keeps its notification whatever its unread count:
-  // a row repainted for a new message still says 0 until the next refresh.
-  assertEquals(covered(fakeNotification("b", "100")), false, "no clear");
-  assertEquals(covered(fakeNotification("a", "call-9")), false, "call");
-  assertEquals(covered(fakeNotification("a", "12a")), false, "bad id");
-  assertEquals(covered(fakeNotification("a", "100", "work")), false, "profile");
-  assertEquals(covered(fakeNotification("a", "100", undefined)), true);
-  assertEquals(coveredByClear({ data: null }, cleared), false);
-  assertEquals(coveredByClear({}, cleared), false);
-});
 
 Deno.test("readFrames keeps a frame cut across reads for the next one", () => {
   const first = readFrames(
@@ -3426,6 +3427,7 @@ Deno.test("clears close covered notifications once per batch, and a hidden page 
   await settle();
   assertEquals(h.open(), ["a 300", "b 50", "a call-1"]);
   assertEquals(h.lists(), 1);
+  assertEquals(h.asked, [[["a", "200"]]], "the worker gets the cursors");
 
   h.requests[0].write(
     clearFrame("b.2", "a", "300") + clearFrame("b.3", "b", "40"),
@@ -3524,6 +3526,16 @@ Deno.test("clears: a push after its clear closes on arrival; no listing while no
   await settle();
   assertEquals(h.open(), ["b 9"]);
   assertEquals(h.lists(), lists + 1);
+
+  // A worker older than the page never answers; the next clear asks again.
+  h.workerAnswers(false);
+  h.requests[0].write(clearFrame("b.5", "b", "8"));
+  await settle();
+  h.workerAnswers(true);
+  h.requests[0].write(clearFrame("b.6", "b", "9"));
+  await settle();
+  assertEquals(h.lists(), lists + 3);
+  assertEquals(h.open(), []);
 });
 
 Deno.test("clears: 401 waits for the next state; return cuts the retry delay; a new account starts over", async () => {

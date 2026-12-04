@@ -6,32 +6,47 @@
 // closes once a clear covers its message id. Unread counts prove nothing
 // here: a row repainted for a new message keeps its old count until the next
 // refresh (modules/push.ts, "Leave unread untouched").
+// The service worker does the closing (sw.js "close-read"), in turn with the
+// pushes it shows: closing from here could close a newer notification for
+// the same chat shown since the listing.
 // No other dependencies.
 
 const MESSAGE_ID_RE = /^\d{1,20}$/;
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const RETRY_MIN_MS = 5000;
 const RETRY_MAX_MS = 300000;
+/** A worker older than this page never answers "close-read". */
+const WORKER_ANSWER_MS = 10000;
 /** Only the default profile's ring is served (web/server.ts /api/notices). */
 const PROFILE = "default";
 
 /**
- * Whether a clear covers a shown notification: the default profile's, for a
- * message at or before the newest one read in its chat. A call notice's id
- * is `call-…`, never compared: a clear replayed from before the call must not
- * cancel it.
- * @param {{ data?: unknown }} item
- * @param {Map<string, bigint>} cleared
+ * Asks the active service worker to close what the read cursors cover.
+ * Resolves whether any notification stays; false with no worker, since no
+ * notification can be shown without one.
+ * @param {Array<[string, string]>} cursors
+ * @returns {Promise<boolean>}
  */
-export function coveredByClear(item, cleared) {
-  const data = item?.data;
-  if (!data || typeof data !== "object") return false;
-  const { profile, chat, msg } = /** @type {Record<string, unknown>} */ (data);
-  if ((profile || PROFILE) !== PROFILE) return false;
-  if (typeof chat !== "string" || typeof msg !== "string") return false;
-  if (!MESSAGE_ID_RE.test(msg)) return false;
-  const upTo = cleared.get(chat);
-  return upTo !== undefined && BigInt(msg) <= upTo;
+async function askWorkerToClose(cursors) {
+  const reg = await globalThis.navigator?.serviceWorker?.getRegistration();
+  const worker = reg?.active;
+  if (!worker) return false;
+  const channel = new MessageChannel();
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("no answer")),
+        WORKER_ANSWER_MS,
+      );
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(event.data?.left !== false);
+      };
+      worker.postMessage({ type: "close-read", cursors }, [channel.port2]);
+    });
+  } finally {
+    channel.port1.close();
+  }
 }
 
 /**
@@ -60,15 +75,16 @@ export function readFrames(text) {
  * Follows the clears while the page is visible and the account signed in:
  * the first connect asks for the whole ring, to close what was read while
  * the page was closed; later ones resume from the last id. A busy account
- * costs little here: only reads send a frame, and notifications are listed
- * only while some may be shown, once per batch of clears. A listing that
- * leaves none stops that until the service worker says it showed one
- * (`notification-shown`, sw.js) or the page comes back, which also covers
- * a push delivered after its clear. A later account starts from scratch.
+ * costs little here: only reads send a frame, and the worker is asked to
+ * close only while some notification may be shown, once per batch of
+ * clears. An answer that none stay stops that until the service worker says
+ * it showed one (`notification-shown`, sw.js) or the page comes back, which
+ * also covers a push delivered after its clear. A later account starts from
+ * scratch.
  * @param {{
  *   profile: () => string,
  *   permission?: () => string,
- *   registration?: () => Promise<{ getNotifications: () => Promise<Array<{ data?: unknown, close: () => void }>> } | undefined>,
+ *   closeRead?: (cursors: Array<[string, string]>) => Promise<boolean>,
  *   page?: { hidden: boolean, addEventListener: (type: string, listener: () => void) => void } | undefined,
  *   worker?: { addEventListener: (type: string, listener: (event: { data?: unknown }) => void) => void } | undefined,
  *   fetchClears?: (init: RequestInit) => Promise<Response>,
@@ -79,9 +95,7 @@ export function createNotificationReconciler(deps) {
   const {
     profile,
     permission = () => globalThis.Notification?.permission ?? "",
-    registration = () =>
-      globalThis.navigator?.serviceWorker?.getRegistration() ??
-        Promise.resolve(undefined),
+    closeRead = askWorkerToClose,
     page = globalThis.document,
     worker = globalThis.navigator?.serviceWorker,
     fetchClears = (init) => fetch("/api/notices?kind=clear", init),
@@ -117,18 +131,16 @@ export function createNotificationReconciler(deps) {
       do {
         again = false;
         if (!mayBeShown || !cleared.size) return;
-        // Set back below if any stay; a notice shown during the listing sets
-        // it again and asks for another round.
+        // Set back below if any stay; a notice shown meanwhile sets it again
+        // and asks for another round.
         mayBeShown = false;
-        const reg = await registration();
-        const items = reg ? await reg.getNotifications() : [];
-        for (const item of items) {
-          if (coveredByClear(item, cleared)) item.close();
-          else mayBeShown = true;
-        }
+        const cursors = /** @type {Array<[string, string]>} */ (
+          [...cleared].map(([chat, upTo]) => [chat, String(upTo)])
+        );
+        if (await closeRead(cursors)) mayBeShown = true;
       } while (again);
     } catch {
-      /* No service worker or notification access: nothing to close. */
+      /* No answer from the worker: try again on the next clear or push. */
       mayBeShown = true;
     } finally {
       closing = false;

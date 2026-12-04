@@ -15,6 +15,7 @@ const MEDIA_FILE_PATH_RE = /^(?:\/p\/[a-z0-9][a-z0-9_-]{0,31})?\/api\/file$/;
 const QR_BASENAME_RE = /^qr-.*\.png$/i;
 const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const MESSAGE_ID_RE = /^\d{1,20}$/;
 let shellFallbackUntil = 0;
 
 function isSameOrigin(response) {
@@ -355,19 +356,74 @@ self.addEventListener("push", (event) => {
     ? data.body
     : "收到新訊息";
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon: "/icon-192.png",
-      badge: "/icon-192.png",
-      tag: notificationTag(profile, chat),
-      renotify: true,
-      data: { profile, chat, msg },
-    }).then(tellPagesShown),
+    queueNotificationJob(() =>
+      self.registration.showNotification(title, {
+        body,
+        icon: "/icon-192.png",
+        badge: "/icon-192.png",
+        tag: notificationTag(profile, chat),
+        renotify: true,
+        data: { profile, chat, msg },
+      })
+    ).then(tellPagesShown),
   );
 });
 
-// A page that heard the chat's read before this push arrived closes it now
-// (js/notifications.js). The message carries nothing about the chat.
+// Notifications are shown and closed one job at a time. Chromium closes a
+// notification by its tag, so closing a listed one would also close a newer
+// one shown for the same chat between the listing and the close, and that
+// newer message is unread.
+let notificationJobs = Promise.resolve();
+function queueNotificationJob(job) {
+  const run = notificationJobs.then(job);
+  notificationJobs = run.catch(() => {});
+  return run;
+}
+
+/**
+ * Whether the account's own reads cover a shown notification: the default
+ * profile's (the only one /api/notices serves), for a message at or before
+ * the newest one read in its chat. A call notice's id is `call-…`, never
+ * compared: a clear replayed from before the call must not cancel it.
+ */
+function coveredByClear(data, cleared) {
+  if (!data || typeof data !== "object") return false;
+  if (safeProfile(data.profile) !== "default") return false;
+  const chat = safeChat(data.chat), msg = data.msg;
+  if (!chat || typeof msg !== "string" || !MESSAGE_ID_RE.test(msg)) {
+    return false;
+  }
+  const upTo = cleared.get(chat);
+  return upTo !== undefined && BigInt(msg) <= upTo;
+}
+
+/** The page's read cursors, `[chat, upTo]` pairs; bad pairs are dropped. */
+function readCursors(value) {
+  const cleared = new Map();
+  if (!Array.isArray(value)) return cleared;
+  for (const pair of value.slice(0, 2000)) {
+    if (!Array.isArray(pair)) continue;
+    const chat = safeChat(pair[0]), upTo = pair[1];
+    if (!chat || typeof upTo !== "string" || !MESSAGE_ID_RE.test(upTo)) {
+      continue;
+    }
+    cleared.set(chat, BigInt(upTo));
+  }
+  return cleared;
+}
+
+/** Closes what the reads cover; true when any notification stays. */
+async function closeRead(cleared) {
+  let left = false;
+  for (const item of await self.registration.getNotifications()) {
+    if (coveredByClear(item.data, cleared)) item.close();
+    else left = true;
+  }
+  return left;
+}
+
+// A page that heard the chat's read before this push arrived asks for the
+// close now (js/notifications.js). The message carries nothing about the chat.
 async function tellPagesShown() {
   const clients = await self.clients.matchAll({
     type: "window",
@@ -425,16 +481,27 @@ self.addEventListener("message", (event) => {
     event.waitUntil(purgeMediaCache());
     return;
   }
+  if (data.type === "close-read") {
+    const port = event.ports?.[0];
+    event.waitUntil(
+      queueNotificationJob(() => closeRead(readCursors(data.cursors)))
+        .catch(() => true)
+        .then((left) => port?.postMessage({ left })),
+    );
+    return;
+  }
   if (data.type !== "clear-chat") return;
   const profile = safeProfile(data.profile);
   const chat = safeChat(data.chat);
   if (!chat) return;
   event.waitUntil(
-    self.registration.getNotifications({ tag: notificationTag(profile, chat) })
-      .then((items) => {
+    queueNotificationJob(() =>
+      self.registration.getNotifications({
+        tag: notificationTag(profile, chat),
+      }).then((items) => {
         for (const item of items) item.close();
       })
-      .catch(() => {}),
+    ).catch(() => {}),
   );
 });
 
