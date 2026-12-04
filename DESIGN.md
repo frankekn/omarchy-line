@@ -30,7 +30,7 @@ the top of `app.css`. Check every change in a real browser.
   | `--bg` | `#f5f5f7` | `#111111` | Conversation and sign-in background |
   | `--panel` | `#ffffff` | `#181818` | Sidebar, chat header, dialogs, menus |
   | `--panel2` | `#f5f5f7` | `#212121` | Inputs and filled buttons |
-  | `--hover` | `#efeff1` | `#262626` | Hover and the open chat |
+  | `--hover` | `#efeff1` | `#262626` | Hover, and the open chat when it is beside the list |
   | `--line` | `#e3e3e6` | `#2e2e2e` | Hairlines and avatar fill |
   | `--text` | `#181818` | `#ededed` | Primary text |
   | `--muted` | `#6a6a6a` | `#a1a1a1` | Secondary text |
