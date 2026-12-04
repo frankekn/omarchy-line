@@ -179,7 +179,8 @@ function noticesSince(
  * behind than what is left, gets `gap`.
  */
 function forgetNoticeHistory(): void {
-  if (!ring.length && !cleared.size) return;
+  // Written even when the ring is empty: a restart starts one, while the file
+  // still holds the last boot's entries until the next notice.
   ring = [];
   cleared.clear();
   scheduleNoticesWrite();

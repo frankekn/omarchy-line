@@ -307,6 +307,20 @@ Deno.test("enableNotices(persistPath) persists the notice ring atomically for ch
     await flushNoticesFile();
     const forgotten = JSON.parse(await Deno.readTextFile(file));
     assertEquals(forgotten.notices, []);
+
+    // A restart starts an empty ring and leaves the last boot's file as it
+    // was; a logout before the next notice still empties it.
+    const lastBoot = JSON.stringify({
+      bootId: "earlier-boot",
+      notices: [{ id: "earlier-boot.1", kind: "notice", title: "Alice" }],
+    });
+    resetNotices();
+    await Deno.writeTextFile(file, lastBoot);
+    enableNotices(file);
+    forgetNoticeHistory();
+    await flushNoticesFile();
+    const afterRestart = JSON.parse(await Deno.readTextFile(file));
+    assertEquals(afterRestart.notices, []);
   } finally {
     resetNotices();
     await Deno.remove(dir, { recursive: true });
