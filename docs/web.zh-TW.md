@@ -290,7 +290,8 @@ frankekn/omarchy-line-android，private repo），登入方式和網頁相同。
 訊息 ID 的位置放的是 `call-<毫秒>`。用戶端每個聊天室只留一則通知，所以同一間的下一筆
 notice 會取代它，`clear` 會取消它。不是數字的 ID 不要拿去跟 `upTo` 比。
 落後超過最近 500 筆時，會先收到
-`event: reset`。`?kind=notice` 或 `?kind=clear` 只送那一種；網頁用
+`event: reset`。LINE 登出會清空這些事件，下一個帳號不會拿到前一個帳號的 notice
+和已讀；事件 ID 繼續往上數，登出前還有沒收到的事件的用戶端會先收到 `event: reset`。`?kind=notice` 或 `?kind=clear` 只送那一種；網頁用
 `?kind=clear` 關掉在別處讀過的聊天室的推播通知。`?hb=` 可設 15-600
 秒的心跳，預設 120 秒。每個事件在 journal 留一行 `[notices]`，只有訊息 ID，沒有
 聊天室 ID。
