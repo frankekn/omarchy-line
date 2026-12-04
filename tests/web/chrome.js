@@ -434,6 +434,27 @@ async function phoneGestures(h) {
       `scroll preserved across swipe: ${beforeScrollTop} -> ${afterSwipeScrollTop}`,
     );
     h.step("mobile-edge-swipe-back-390");
+    // One pane at a time: the list does not mark the chat that was open, as
+    // a phone app does not, but a press on its row still shows. Beside the
+    // open chat the list marks it.
+    const activeRow = page.locator(".chat-row.active");
+    const activeBackground = () =>
+      activeRow.evaluate((row) => getComputedStyle(row).backgroundColor);
+    assert.equal(await activeBackground(), "rgba(0, 0, 0, 0)");
+    const rowBox = await activeRow.boundingBox();
+    assert.ok(rowBox, "open chat row box");
+    await page.mouse.move(rowBox.x + 40, rowBox.y + rowBox.height / 2);
+    await page.mouse.down();
+    assert.notEqual(await activeBackground(), "rgba(0, 0, 0, 0)");
+    await page.mouse.move(rowBox.x + 40, rowBox.y + rowBox.height * 3);
+    await page.mouse.up();
+    assert.equal(await page.locator("#workspace.chat-open").count(), 0);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator("#conversation").waitFor();
+    assert.notEqual(await activeBackground(), "rgba(0, 0, 0, 0)");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#conversation").waitFor({ state: "hidden" });
+    h.step("mobile-list-no-open-chat-mark-390");
 
     await page.locator("#chat-list").evaluate((el) => el.scrollTop = 0);
     const syncBefore = tap.sent.filter((frame) => frame.cmd === "sync").length;
@@ -671,6 +692,21 @@ async function crossBreakpoint(h) {
     "search",
   );
   h.step("cross-breakpoint-tools-state");
+  // A narrow window with a mouse: back on the list, the row of the chat that
+  // was open shows hover like any other row.
+  await page.locator("#chat-list .chat-row").first().click();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.locator("#workspace.chat-open").waitFor();
+  await page.locator("#back").click();
+  await page.locator("#workspace:not(.chat-open)").waitFor();
+  const lastOpen = page.locator(".chat-row.active");
+  const lastOpenBackground = () =>
+    lastOpen.evaluate((row) => getComputedStyle(row).backgroundColor);
+  await page.mouse.move(0, 0);
+  assert.equal(await lastOpenBackground(), "rgba(0, 0, 0, 0)");
+  await lastOpen.hover();
+  assert.notEqual(await lastOpenBackground(), "rgba(0, 0, 0, 0)");
+  h.step("narrow-window-hover-on-last-open-600");
   await context.close();
 }
 

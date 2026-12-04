@@ -524,10 +524,16 @@ textarea::placeholder {
   border-radius: 12px;
   background: transparent;
 }
-.chat-row.active,
 .chat-row.keyboard-selected:focus-visible,
 .chat-row:active {
   background: var(--hover);
+}
+/* Up to 700px one pane shows at a time: the open chat is never beside the
+   list, so the list marks only a press or hover, like a phone app. */
+@media (width > 700px) {
+  .chat-row.active {
+    background: var(--hover);
+  }
 }
 @media (hover:hover) and (pointer:fine) {
   .chat-row:hover {
