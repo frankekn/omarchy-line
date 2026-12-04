@@ -1,5 +1,5 @@
-// Split message text into safe link, mention and plain segments. No DOM
-// dependencies.
+// Split message text into safe link, mention, LINE emoji and plain segments.
+// No DOM dependencies.
 const graphemes = typeof Intl.Segmenter === "function"
   ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
   : null;
@@ -14,7 +14,7 @@ export function avatarInitial(value, segmenter = graphemes) {
   return (first || "?").toUpperCase();
 }
 
-export function splitText(input, mentions) {
+export function splitText(input, mentions, sticons) {
   const text = String(input || ""), links = [];
   for (
     const match of text.matchAll(
@@ -63,8 +63,23 @@ export function splitText(input, mentions) {
     Number.isInteger(m.start) && Number.isInteger(m.end) && m.start >= 0 &&
     m.end > m.start && m.end <= text.length
   );
+  // A LINE emoji that touches a link or mention keeps its text: an image
+  // would cut a mention's name in two, or hide where a link goes.
+  const cuts = [...links, ...spans];
+  const overlaps = (a, b) => a.start < b.end && b.start < a.end;
+  const emoji = [];
+  for (const s of Array.isArray(sticons) ? sticons : []) {
+    if (
+      !s || typeof s !== "object" || typeof s.url !== "string" ||
+      !s.url.startsWith("https://") ||
+      !Number.isInteger(s.start) || !Number.isInteger(s.end) ||
+      s.start < 0 || s.end <= s.start || s.end > text.length ||
+      emoji.some((e) => overlaps(s, e)) || cuts.some((c) => overlaps(s, c))
+    ) continue;
+    emoji.push(s);
+  }
   const boundaries = new Set([0, text.length]);
-  for (const range of [...links, ...spans]) {
+  for (const range of [...cuts, ...emoji]) {
     boundaries.add(range.start);
     boundaries.add(range.end);
   }
@@ -78,11 +93,13 @@ export function splitText(input, mentions) {
     const mention = spans.find((item) =>
       item.start <= start && item.end >= end
     );
+    const sticon = emoji.find((item) => item.start <= start && item.end >= end);
     segments.push({
       text: value,
       url: link?.url || "",
       mention: !!mention,
       mid: !mention?.all && typeof mention?.mid === "string" ? mention.mid : "",
+      sticon: sticon?.url || "",
     });
   }
   return segments;

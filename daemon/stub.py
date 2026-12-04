@@ -2052,7 +2052,7 @@ def handle(req):
             target.update({"text": UNSENT_TEXT, "unsent": True,
                            "mediaState": "unsent", "hasMedia": False})
             for gone in ("reactions", "mediaPath", "stickerUrl", "flexImages",
-                         "readBy"):
+                         "readBy", "sticons"):
                 target.pop(gone, None)
             reactors.pop(message_id, None)
             refresh_chat_summary(chat_of)
@@ -2510,6 +2510,8 @@ def handle(req):
                 # which MENTION_MID would drop, to open a chat in the list.
                 if isinstance(req.get("mentions"), list):
                     extra["mentions"] = req["mentions"]
+                if isinstance(req.get("sticons"), list):
+                    extra["sticons"] = req["sticons"]
                 seq_num = max(
                     len(messages[mid]),
                     deleted_msg_seqs.get(mid, 0),

@@ -1251,6 +1251,62 @@ Deno.test("mention segments keep a person's mid but not @All's", () => {
     [["@All", ""], ["@Bob", "u0123"]],
   );
 });
+Deno.test("LINE emoji become their own segments with the image URL", () => {
+  const img = "https://example.com/s.png";
+  const text = "😀 (a) hi (b)";
+  const segments = splitText(text, [], [
+    { start: 10, end: 13, url: img },
+    { start: 3, end: 6, url: img },
+  ]);
+  assertEquals(
+    segments.map((s: { text: string; sticon: string }) => [s.text, s.sticon]),
+    [["😀 ", ""], ["(a)", img], [" hi ", ""], ["(b)", img]],
+  );
+});
+Deno.test("a LINE emoji that touches a link, mention or other emoji stays text", () => {
+  const img = "https://example.com/s.png";
+  const text = "@Bob(b) (c) https://x.test/(d)";
+  const link = text.indexOf("https://");
+  const segments = splitText(text, [{ start: 0, end: 7, mid: "u0123" }], [
+    // Inside the mention: an image would cut its name in two.
+    { start: 4, end: 7, url: img },
+    { start: 8, end: 11, url: img },
+    // Overlapping the one kept above, outside the text, or no https URL.
+    { start: 9, end: 11, url: img },
+    { start: 8, end: 31, url: img },
+    { start: 8, end: 11 },
+    { start: 8, end: 11, url: "" },
+    null,
+    // The whole link: an image would hide where the click goes.
+    { start: link, end: text.length, url: img },
+  ]);
+  assertEquals(
+    segments.filter((s: { sticon: string }) => s.sticon).map((
+      s: { text: string },
+    ) => s.text),
+    ["(c)"],
+  );
+  assertEquals(
+    segments.find((s: { mid: string }) => s.mid)?.text,
+    "@Bob(b)",
+  );
+  assertEquals(segments.map((s: { text: string }) => s.text).join(""), text);
+});
+Deno.test("a LINE emoji without an https URL is dropped before it can block a good one", () => {
+  const img = "https://example.com/s.png";
+  const segments = splitText("(a)", [], [
+    { start: 0, end: 3, url: "" },
+    { start: 0, end: 3, url: "http://example.com/s.png" },
+    { start: 0, end: 3, url: img },
+  ]);
+  assertEquals(segments, [{
+    text: "(a)",
+    url: "",
+    mention: false,
+    mid: "",
+    sticon: img,
+  }]);
+});
 Deno.test("avatar initials preserve graphemes or a complete code point", () => {
   assertEquals(avatarInitial("👩‍👩‍👧‍👦 Family"), "👩‍👩‍👧‍👦");
   assertEquals(avatarInitial("😀 Family", null), "😀");
@@ -9019,6 +9075,7 @@ Deno.test("splitText stops before CJK punctuation, keeps balanced parens, and ig
     url: "https://en.wikipedia.org/wiki/Foo_(bar)",
     mention: false,
     mid: "",
+    sticon: "",
   }]);
 
   const wrapped = splitText("(https://example.com/a).");
@@ -9033,8 +9090,8 @@ Deno.test("splitText stops before CJK punctuation, keeps balanced parens, and ig
     [null, undefined, { start: 3, end: 7, mid: "u-bob" }] as unknown as [],
   );
   assertEquals(safeMentions, [
-    { text: "hi ", url: "", mention: false, mid: "" },
-    { text: "@Bob", url: "", mention: true, mid: "u-bob" },
+    { text: "hi ", url: "", mention: false, mid: "", sticon: "" },
+    { text: "@Bob", url: "", mention: true, mid: "u-bob", sticon: "" },
   ]);
 });
 

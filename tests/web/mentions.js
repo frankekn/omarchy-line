@@ -161,6 +161,58 @@ export async function mentions(h) {
     await own.locator("strong.mention").textContent(),
     "@STUB Alice",
   );
+  // LINE emoji: the stand-in text becomes an inline image with that text as
+  // its alt, and goes back to text when the CDN does not give an image.
+  const sticonBase =
+    "https://stickershop.line-scdn.net/sticonshop/v1/sticon/5ac1bfd5040ab15980c9b435/android";
+  let brokenFetches = 0;
+  await page.route(`${sticonBase}/099.png`, (route) => {
+    brokenFetches++;
+    return route.fulfill({ contentType: "image/png", body: "not a png" });
+  });
+  const withEmoji = "😀 好 (brown) 和 (sally)";
+  await h.request({
+    id: 92,
+    cmd: "poke",
+    chat: "ustub-alice",
+    text: withEmoji,
+    sticons: [
+      { start: 5, end: 12, url: `${sticonBase}/001.png` },
+      { start: 15, end: 22, url: `${sticonBase}/099.png` },
+    ],
+  });
+  const emojiRow = log.locator("article.message-row").filter({
+    has: page.locator("img.sticon"),
+  });
+  await emojiRow.waitFor();
+  const shown = emojiRow.locator("img.sticon");
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("img.sticon")].some((image) =>
+      image.complete && image.naturalWidth > 0
+    )
+  );
+  assert.equal(await shown.count(), 1);
+  assert.equal(await shown.getAttribute("alt"), "(brown)");
+  assert.equal(await shown.getAttribute("src"), `${sticonBase}/001.png`);
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll(".message-text")].some((node) =>
+        node.querySelector("img.sticon") &&
+        node.textContent === "😀 好  和 (sally)"
+      ),
+  );
+  const box = await shown.boundingBox();
+  assert.ok(box && box.width >= 16 && box.height >= 16, "emoji is visible");
+  // A failed emoji is drawn as text from then on, not fetched again.
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await page.locator("#active-name").getByText("STUB 家庭群組").waitFor();
+  await page.locator("#chat-list").getByRole("button", { name: /^STUB Alice/ })
+    .click();
+  await emojiRow.waitFor();
+  await emojiRow.locator("img.sticon").waitFor();
+  assert.equal(await emojiRow.locator("img.sticon").count(), 1);
+  assert.equal(brokenFetches, 1);
+  h.step("sticon-inline-image");
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   h.step("mention-opens-chat");
   await page.locator("#chat-options > summary").click();

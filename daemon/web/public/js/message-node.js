@@ -246,7 +246,13 @@ export function makeMessageNodeBuilder(deps) {
     if (body) {
       const content = el("div", "message-text");
       content.append(
-        richText(body, message.mentions, openMention, [model.account, chat]),
+        richText(
+          body,
+          message.mentions,
+          openMention,
+          [model.account, chat],
+          message.unsent || message.decryptFailed ? [] : message.sticons,
+        ),
       );
       bubble.append(content);
     }
@@ -584,7 +590,9 @@ export function makeMessageNodeBuilder(deps) {
       Boolean(oldMessage.unsent) === Boolean(message.unsent) &&
       Boolean(oldMessage.decryptFailed) === Boolean(message.decryptFailed) &&
       JSON.stringify(oldMessage.mentions || []) ===
-        JSON.stringify(message.mentions || []);
+        JSON.stringify(message.mentions || []) &&
+      JSON.stringify(oldMessage.sticons || []) ===
+        JSON.stringify(message.sticons || []);
     const keepQuote = oldQuote && newQuote && oldQuote.isEqualNode(newQuote) &&
       String(oldMessage.replyTo?.id || "") ===
         String(message.replyTo?.id || "");

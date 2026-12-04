@@ -82,8 +82,8 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
   那台主機看得到你的 IP 位址，也大致知道圖片是什麼時候被抓的。這個請求是單純的
   `GET`，不帶 cookie，也不帶 LINE token。daemon 拒絕 `http:` 網址，也拒絕解析到私有
   位址的主機。
-- 網頁版直接從 HTTPS 網址載入貼圖和 FLEX 圖片。那些主機看得到瀏覽器的 IP 位址和
-  請求的網址；瀏覽器本身的第三方 cookie 設定也會生效。
+- 網頁版直接從 HTTPS 網址載入貼圖、訊息裡的 LINE 表情貼和 FLEX 圖片。那些主機看
+  得到瀏覽器的 IP 位址和請求的網址；瀏覽器本身的第三方 cookie 設定也會生效。
 - 在網頁版「設定」啟用 Web Push 後，daemon 會將加密後的 HTTP `POST` 推播內容（依 RFC 8291
   使用 `aes128gcm` 與 VAPID 驗證）傳送給瀏覽器的推播中繼服務（FCM、APNs、Mozilla、WNS 或
   Samsung）。除非啟用「隱藏預覽」，否則內容包含聊天室名稱、傳送者與訊息預覽。

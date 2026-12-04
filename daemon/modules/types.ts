@@ -10,7 +10,7 @@
  * other module may import from it.
  */
 import type { TalkMessage } from "@evex/linejs";
-import type { Mention } from "./protocol.ts";
+import type { Mention, Sticon } from "./protocol.ts";
 import type { MediaState } from "./text.ts";
 
 type Json = Record<string, unknown>;
@@ -94,6 +94,8 @@ interface PluginMessage {
   fileName?: string;
   fileSize?: number;
   mentions?: PluginMention[];
+  /** LINE emoji in a text message; `text` keeps each one's stand-in. */
+  sticons?: Sticon[];
   /** A decoded POSTNOTIFICATION; `text` holds the Chinese fallback. */
   postEvent?: PluginPostEvent;
   chatEvent?: {

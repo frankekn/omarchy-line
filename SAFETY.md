@@ -112,9 +112,10 @@ applies to `deno run` and to a compiled binary.
   and roughly when the image was fetched. The request is a plain `GET` with
   no cookies and no LINE token. The daemon refuses `http:` addresses and
   hosts that resolve to private addresses.
-- The web page loads stickers and FLEX images directly from their HTTPS
-  URLs. Their hosts can see the browser's IP address and the requested URL;
-  the browser's own third-party cookie settings also apply.
+- The web page loads stickers, LINE emoji in messages, and FLEX images
+  directly from their HTTPS URLs. Their hosts can see the browser's IP address
+  and the requested URL; the browser's own third-party cookie settings also
+  apply.
 - When Web Push is enabled in the web page's Settings, the daemon sends
   encrypted HTTP `POST` payloads (`aes128gcm` per RFC 8291 with VAPID
   authentication) to your browser's push relay (FCM, APNs, Mozilla, WNS, or

@@ -776,6 +776,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `audioMs` | number | `AUDIO` whose metadata has a positive `AUDLEN` or `DURATION`; ms |
 | `location` | object | `LOCATION` with a valid position, E2EE included; `{ title, address, latitude, longitude }`, empty strings when absent |
 | `mentions` | object[] | message metadata has `MENTION`; `{ start, end, name, mid? , all? }`, same offset units, `all`'s `name` is "全部" |
+| `sticons` | object[] | a readable `NONE` message whose metadata has LINE emoji in `REPLACE`; `{ start, end, url }`, same offset units, sorted and non-overlapping. `text` keeps each emoji's stand-in such as `(brown)`, so a client can ignore this field; `url` is the static PNG on `stickershop.line-scdn.net` |
 | `replyTo` | object | this message is a reply (`messageRelationType` is `REPLY`); `{ id, fromName?, text? }` |
 | `reactions` | object[] | the message has reactions; `[{ type, count, mine }]` in LINE's enum order |
 | `readBy` | object | **own messages only**; `{ count, all }` |
