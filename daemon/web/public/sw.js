@@ -452,10 +452,11 @@ async function tellPagesShown() {
 }
 
 self.addEventListener("notificationclick", (event) => {
-  // In turn with the pushes: a close by tag after a newer push for the chat
-  // would take that one too.
-  const closed = queueNotificationJob(() => event.notification.close())
-    .catch(() => {});
+  // At once, not in turn with the pushes: Chromium closes by tag, so a close
+  // queued behind a newer push for the chat would take that one instead, and
+  // opening the chat must not wait for the queue. The chat it opens sends
+  // "clear-chat", which runs in turn.
+  event.notification.close();
   const raw = event.notification.data || {};
   const profile = safeProfile(raw.profile);
   const chat = safeChat(raw.chat);
@@ -465,7 +466,6 @@ self.addEventListener("notificationclick", (event) => {
   const targetUrl = params.toString() ? `/?${params.toString()}` : "/";
 
   event.waitUntil((async () => {
-    await closed;
     const clients = await self.clients.matchAll({
       type: "window",
       includeUncontrolled: true,

@@ -3304,6 +3304,8 @@ function clearsHarness(
   let settleClose = (_ok: boolean) => {};
   /** The watchdog timers the reconciler armed, in order. */
   const timers: Array<{ fire: () => void; ms: number; live: boolean }> = [];
+  /** Runs once, inside the next watchdog cancel. */
+  let onCancel: (() => void) | null = null;
   const asked: Array<Array<[string, string]>> = [];
   const waits: number[] = [];
   let releaseWait = () => {};
@@ -3403,6 +3405,9 @@ function clearsHarness(
       timers.push(timer);
       return () => {
         timer.live = false;
+        const hook = onCancel;
+        onCancel = null;
+        hook?.();
       };
     },
   });
@@ -3432,6 +3437,10 @@ function clearsHarness(
       assertEquals(live.length, 1, "one watchdog at a time");
       live[0].live = false;
       live[0].fire();
+    },
+    /** Runs `hook` once, inside the next watchdog cancel. */
+    onNextCancel: (hook: () => void) => {
+      onCancel = hook;
     },
     /** A new service worker took control of the page. */
     controllerChange: () => workerEvent("controllerchange"),
@@ -3726,6 +3735,21 @@ Deno.test("clears: a new service worker, a failed round and a granted permission
   later.reconciler.refreshNotifications();
   await settle();
   assertEquals(later.requests.length, 1, "one stream");
+});
+
+Deno.test("clears: a state that lands as the loop ends starts the stream again", async () => {
+  const h = clearsHarness({ status: 401 });
+  // The 401 ends the loop; its last step cancels the watchdog. A state
+  // queued from there runs before anything a turn later.
+  h.onNextCancel(() =>
+    queueMicrotask(() => {
+      h.answer(200);
+      h.reconciler.syncNotifications("acct");
+    })
+  );
+  h.reconciler.syncNotifications("acct");
+  await settle();
+  assertEquals(h.requests.length, 2);
 });
 
 Deno.test("clears: the worker gets the 2000 most recently read chats, newest last", async () => {

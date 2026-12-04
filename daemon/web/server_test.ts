@@ -5511,13 +5511,17 @@ Deno.test("sw.js closes what reads cover, in turn with pushes, and an older push
         },
       }));
   const listeners = new Map<string, (ev: unknown) => void>();
+  const windows: string[] = [];
   const fakeSelf = {
     location: { origin: "https://box.tail.ts.net" },
     skipWaiting() {},
     clients: {
       claim: () => Promise.resolve(),
       matchAll: () => Promise.resolve([]),
-      openWindow: () => Promise.resolve(),
+      openWindow: (url: string) => {
+        windows.push(url);
+        return Promise.resolve();
+      },
     },
     registration: {
       showNotification: (
@@ -5671,28 +5675,28 @@ Deno.test("sw.js closes what reads cover, in turn with pushes, and an older push
   assertEquals(await closeRead(many), [{ left: true }]);
   assertEquals(open(), ["default k0 10"]);
 
-  // A click closes by tag too, so it waits its turn behind the jobs ahead.
+  // A click on 300 while the push for 301 is still listing: the click
+  // closes at once, so the close takes 300, not 301 (Chromium closes by
+  // tag), and the chat opens without waiting for the queue.
+  shown.clear();
+  await push({ profile: "default", chat: "a", msg: "300" });
   holdListing = true;
-  const held = closeRead([["k0", "10"]]);
+  const pushed301 = push({ profile: "default", chat: "a", msg: "301" });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  let clickClosed = false;
   const clicks: Promise<unknown>[] = [];
   listeners.get("notificationclick")!({
     notification: {
-      close: () => {
-        clickClosed = true;
-      },
-      data: { profile: "default", chat: "k0" },
+      close: () => shown.delete("enil:default:a"),
+      data: { profile: "default", chat: "a", msg: "300" },
     },
     waitUntil: (p: Promise<unknown>) => clicks.push(p),
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assertEquals(clickClosed, false, "the click waits for the close ahead");
+  await Promise.all(clicks);
+  assertEquals(windows, ["/?chat=a"], "opened while the push waits");
   holdListing = false;
   listing!.resolve();
-  await held;
-  await Promise.all(clicks);
-  assertEquals(clickClosed, true);
+  await pushed301;
+  assertEquals(open(), ["default a 301"], "the newer notice stays");
 });
 
 Deno.test("ensureCachedJpeg prevents duplicate started jobs, handles post-stat abort, throwing SlotRunner, and queue-full busy", async () => {

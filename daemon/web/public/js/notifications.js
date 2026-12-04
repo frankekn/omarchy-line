@@ -197,65 +197,62 @@ export function createNotificationReconciler(deps) {
   }
   async function follow() {
     try {
-      await followWhileWanted();
-    } finally {
-      // At once, not a turn later: a sync() in between would see the loop
-      // running and start none.
-      following = false;
-    }
-  }
-  async function followWhileWanted() {
-    while (wanted()) {
-      const abort = new AbortController();
-      stream = abort;
-      const owner = account;
-      // Bytes, heartbeats included, must keep coming from the connect on.
-      const stalled = () => abort.abort();
-      let cancel = timeout(stalled, STALL_MS);
-      try {
-        // An id the server cannot place gets the whole ring.
-        const res = await fetchClears({
-          headers: { "Last-Event-ID": lastId || "all" },
-          signal: abort.signal,
-          cache: "no-store",
-        });
-        // No ring behind this server, or not ours to read: stop for good.
-        if (res.status === 403 || res.status === 404) unavailable = true;
-        // Signed out: wait for the next state, which only a session gets.
-        if (res.status === 401) armed = false;
-        if (res.ok && res.body) {
-          retryMs = RETRY_MIN_MS;
-          const reader = res.body.pipeThrough(new TextDecoderStream())
-            .getReader();
-          let text = "";
-          for (;;) {
-            const { value, done } = await reader.read();
-            cancel();
-            if (done || owner !== account) break;
-            cancel = timeout(stalled, STALL_MS);
-            const { frames, rest } = readFrames(text + value);
-            text = rest;
-            if (apply(frames)) void closeCovered();
+      while (wanted()) {
+        const abort = new AbortController();
+        stream = abort;
+        const owner = account;
+        // Bytes, heartbeats included, must keep coming from the connect on.
+        const stalled = () => abort.abort();
+        let cancel = timeout(stalled, STALL_MS);
+        try {
+          // An id the server cannot place gets the whole ring.
+          const res = await fetchClears({
+            headers: { "Last-Event-ID": lastId || "all" },
+            signal: abort.signal,
+            cache: "no-store",
+          });
+          // No ring behind this server, or not ours to read: stop for good.
+          if (res.status === 403 || res.status === 404) unavailable = true;
+          // Signed out: wait for the next state, which only a session gets.
+          if (res.status === 401) armed = false;
+          if (res.ok && res.body) {
+            retryMs = RETRY_MIN_MS;
+            const reader = res.body.pipeThrough(new TextDecoderStream())
+              .getReader();
+            let text = "";
+            for (;;) {
+              const { value, done } = await reader.read();
+              cancel();
+              if (done || owner !== account) break;
+              cancel = timeout(stalled, STALL_MS);
+              const { frames, rest } = readFrames(text + value);
+              text = rest;
+              if (apply(frames)) void closeCovered();
+            }
+          } else {
+            await res.body?.cancel();
           }
-        } else {
-          await res.body?.cancel();
+        } catch {
+          /* Dropped or aborted: retried below while the page still wants it. */
+        } finally {
+          cancel();
+          if (stream === abort) stream = null;
         }
-      } catch {
-        /* Dropped or aborted: retried below while the page still wants it. */
-      } finally {
-        cancel();
-        if (stream === abort) stream = null;
+        // Aborted for a hidden page, another account or a stall: the loop
+        // ends, or starts again at once if it is still wanted.
+        if (abort.signal.aborted || !wanted()) continue;
+        const delay = retryMs;
+        retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
+        await new Promise((resolve) => {
+          wake = () => resolve(undefined);
+          void wait(delay).then(resolve);
+        });
+        wake = () => {};
       }
-      // Aborted for a hidden page, another account or a stall: the loop
-      // ends, or starts again at once if it is still wanted.
-      if (abort.signal.aborted || !wanted()) continue;
-      const delay = retryMs;
-      retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
-      await new Promise((resolve) => {
-        wake = () => resolve(undefined);
-        void wait(delay).then(resolve);
-      });
-      wake = () => {};
+    } finally {
+      // In the same microtask the loop ends: a sync() in between would see
+      // it running and start none.
+      following = false;
     }
   }
   function sync() {
