@@ -917,6 +917,15 @@ textarea::placeholder {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+/* A LINE emoji sits in the line like a glyph and scales with the reading
+   size setting. */
+.sticon {
+  display: inline-block;
+  width: calc(var(--message-font-size) * 1.5);
+  height: calc(var(--message-font-size) * 1.5);
+  object-fit: contain;
+  vertical-align: bottom;
+}
 .mention {
   color: var(--accent);
   font-weight: 600;

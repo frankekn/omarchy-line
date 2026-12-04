@@ -31,3 +31,17 @@ Deno.test("a different page length with the same rows carries nothing", () => {
   const served = [row("0"), row("1"), row("2")];
   assertEquals(historyDelta(served, [row("1"), row("2")]), []);
 });
+
+Deno.test("a LINE emoji swapped behind the same text is carried", () => {
+  const emoji = (id: string) => ({
+    start: 0,
+    end: 4,
+    url:
+      `https://stickershop.line-scdn.net/sticonshop/v1/sticon/1/android/${id}.png`,
+  });
+  const served = [row("1", { text: "(ok)", sticons: [emoji("001")] })];
+  const same = [row("1", { text: "(ok)", sticons: [emoji("001")] })];
+  const swapped = [row("1", { text: "(ok)", sticons: [emoji("002")] })];
+  assertEquals(historyDelta(served, same), []);
+  assertEquals(historyDelta(served, swapped).map((m) => m.id), ["1"]);
+});

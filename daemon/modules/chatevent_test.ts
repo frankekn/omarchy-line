@@ -60,7 +60,7 @@ async function resolveName(mid, owner, generation) {
 }
 const goneMedia = new Set();
 function rememberRaw() {}
-import { messageRequestId } from ${
+import { messageRequestId, parseSticonMeta } from ${
     JSON.stringify(new URL("./protocol.ts", import.meta.url).href)
   };
 export const bindings = new Map();
@@ -140,6 +140,30 @@ Deno.test("unrecognized or malformed events do not invent meaning or look up arg
   const otherType = await m.convert(event(undefined, null, "NONE"));
   assertEquals(otherType.chatEvent, undefined);
   assert(m.lookups.every((mid) => mid === SENDER));
+});
+
+Deno.test("only a readable text message carries its LINE emoji", async () => {
+  const m = await converter();
+  // S/E fit inside the recall text too, so only the guard keeps them off it.
+  const REPLACE = JSON.stringify({
+    sticon: {
+      resources: [{
+        S: 0,
+        E: 3,
+        productId: "5ac1bfd5040ab15980c9b435",
+        sticonId: "001",
+      }],
+    },
+  });
+  const text = await m.convert(event({ REPLACE }, "(a) hi", "NONE"));
+  assertEquals(text.sticons?.map((s) => [s.start, s.end]), [[0, 3]]);
+  const recalled = await m.convert(
+    event({ REPLACE, UNSENT: "true" }, "(a) hi", "NONE"),
+  );
+  assertEquals(recalled.text, "已收回訊息");
+  assertEquals(recalled.sticons, undefined);
+  const flex = await m.convert(event({ REPLACE }, "(a) hi", "FLEX"));
+  assertEquals(flex.sticons, undefined);
 });
 
 Deno.test("recalls and decrypt failures take precedence over event metadata", async () => {

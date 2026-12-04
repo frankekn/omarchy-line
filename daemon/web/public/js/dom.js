@@ -135,14 +135,40 @@ export function sizeText(size) {
   if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1048576).toFixed(1)} MB`;
 }
+// LINE emoji images that failed this page load. Later renders draw their
+// text straight away: a re-rendered row is compared with the one on screen,
+// and an image there would refetch, flash and fail again on every update.
+const failedSticons = new Set();
+/**
+ * A LINE emoji. Its stand-in text is the alt text, and it takes the image's
+ * place when the CDN does not answer, so the message never loses words.
+ */
+function sticonImage(url, text) {
+  const image = safeImage(url, "sticon", text);
+  image.title = text;
+  image.addEventListener("error", () => {
+    failedSticons.add(url);
+    image.replaceWith(document.createTextNode(text));
+  }, { once: true });
+  return image;
+}
+
 /**
  * `openMention(mid)` makes a person's mention a button, except for the mids in
- * `plain` (the reader, or the 1:1 chat already open).
+ * `plain` (the reader, or the 1:1 chat already open). `sticons` are LINE emoji
+ * ranges from the daemon.
  */
-export function richText(text, mentions, openMention, plain = []) {
+export function richText(text, mentions, openMention, plain = [], sticons) {
   const fragment = document.createDocumentFragment();
-  for (const segment of splitText(text, mentions)) {
-    let part = document.createTextNode(segment.text);
+  for (const segment of splitText(text, mentions, sticons)) {
+    const image = segment.sticon ? httpsUrl(segment.sticon) : "";
+    if (image && failedSticons.has(image)) {
+      fragment.append(document.createTextNode(segment.text));
+      continue;
+    }
+    let part = image
+      ? sticonImage(image, segment.text)
+      : document.createTextNode(segment.text);
     if (
       segment.mid && openMention && !segment.url &&
       !plain.includes(segment.mid)

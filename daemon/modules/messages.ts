@@ -46,6 +46,7 @@ import {
   chatMidOf,
   messageRequestId,
   parseMentionMeta,
+  parseSticonMeta,
   postPreviewSource,
   previewableMessage,
   reactionsFromRaw,
@@ -180,6 +181,13 @@ async function toPluginMessage(
       };
     }));
     out.mentions = named;
+  }
+  // Only on a text LINE could still render: a recalled or undecryptable
+  // message has its text replaced above, and REPLACE's offsets no longer
+  // point into it.
+  if (out.contentType === "NONE" && !out.unsent && !out.decryptFailed) {
+    const sticons = parseSticonMeta(meta, out.text);
+    if (sticons.length) out.sticons = sticons;
   }
 
   if (out.contentType === "FLEX") {

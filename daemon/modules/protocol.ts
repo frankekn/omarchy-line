@@ -1,7 +1,7 @@
 /**
  * Pure LINE protocol parsing, both directions: panel request correlation
  * tokens (requestid), preview-safe message classification (previewable),
- * MENTION metadata (mention), the reaction bar (reactions), raw talk
+ * MENTION metadata (mention), LINE emoji in REPLACE metadata, the reaction bar (reactions), raw talk
  * Operations (talkop) and read ranges (readrange). Each enil:-marker block is
  * sliced out verbatim by its test and pasted onto a stub prelude, so the
  * blocks themselves stay byte-identical; the module wrapper only adds imports
@@ -281,6 +281,74 @@ function parseMentionMeta(meta: unknown, text: string): Mention[] {
     ? (parsed as Record<string, unknown>).MENTIONEES
     : null;
   return normalizeMentions(list, text);
+}
+
+/**
+ * One LINE emoji (sticon) in a text message. LINE keeps a readable stand-in
+ * such as `(brown smile)` in the text and says in REPLACE which UTF-16 range
+ * of it is an emoji, so `start`/`end` index the text exactly as a Mention's
+ * do, and a client that ignores the field still shows the stand-in.
+ */
+interface Sticon {
+  start: number;
+  end: number;
+  url: string;
+}
+
+// Both ids go into a URL path. productId is a 24-hex object id on current
+// packs and a decimal counter on old ones; sticonId is a zero-padded counter.
+const STICON_PRODUCT_ID = /^[0-9A-Za-z]{1,64}$/;
+const STICON_ID = /^[0-9A-Za-z]{1,32}$/;
+
+/**
+ * REPLACE.sticon.resources as sorted, non-overlapping spans with their image
+ * URL -- the static android PNG, the same one linejs builds in
+ * getTextDecorations (client/features/message/talk.ts:285). Like a mention, a
+ * malformed entry costs only its own image.
+ */
+function parseSticonMeta(meta: unknown, text: string): Sticon[] {
+  const json = (meta ?? {}) as Record<string, unknown>;
+  if (typeof json.REPLACE !== "string" || !json.REPLACE) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json.REPLACE);
+  } catch {
+    return [];
+  }
+  const sticon = parsed && typeof parsed === "object"
+    ? (parsed as Record<string, unknown>).sticon
+    : null;
+  const list = sticon && typeof sticon === "object"
+    ? (sticon as Record<string, unknown>).resources
+    : null;
+  if (!Array.isArray(list)) return [];
+  const found: Sticon[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    const start = mentionOffset(e.S);
+    const end = mentionOffset(e.E);
+    if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
+    if (start < 0 || end <= start || end > text.length) continue;
+    const productId = typeof e.productId === "string" ? e.productId : "";
+    const sticonId = typeof e.sticonId === "string" ? e.sticonId : "";
+    if (!STICON_PRODUCT_ID.test(productId) || !STICON_ID.test(sticonId)) {
+      continue;
+    }
+    found.push({
+      start,
+      end,
+      url:
+        `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/android/${sticonId}.png`,
+    });
+  }
+  found.sort((a, b) => a.start - b.start);
+  const kept: Sticon[] = [];
+  for (const s of found) {
+    if (kept.length && s.start < kept[kept.length - 1].end) continue;
+    kept.push(s);
+  }
+  return kept;
 }
 
 /**
@@ -658,7 +726,7 @@ function readByAt(
 function historyShape(m: PluginMessage): string {
   return `${m.id}|${m.text}|${m.unsent === true}|${m.edited === true}|${
     m.reactions?.length ?? 0
-  }|${m.readBy?.count ?? -1}`;
+  }|${m.readBy?.count ?? -1}|${JSON.stringify(m.sticons ?? [])}`;
 }
 
 /**
@@ -718,6 +786,7 @@ export {
   normalizeMentions,
   panelRequestId,
   parseMentionMeta,
+  parseSticonMeta,
   postPreviewSource,
   previewableMessage,
   RANGE_MAX_DEPTH,
@@ -734,4 +803,4 @@ export {
   talkOpEvent,
   talkOpNeedsFullSync,
 };
-export type { Mention, TalkMetadataChange, TalkOp };
+export type { Mention, Sticon, TalkMetadataChange, TalkOp };

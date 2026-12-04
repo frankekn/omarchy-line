@@ -276,6 +276,7 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
           flexImages: undefined,
           altText: undefined,
           mentions: undefined,
+          sticons: undefined,
           reactions: undefined,
           readBy: undefined,
         }
