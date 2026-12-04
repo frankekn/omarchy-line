@@ -5388,6 +5388,7 @@ Deno.test("sw.js networkFirst falls back to cached shell on 5xx, notificationcli
         shownWith.push(options);
         return Promise.resolve();
       },
+      getNotifications: () => Promise.resolve([]),
     },
     addEventListener(type: string, fn: (ev: unknown) => void) {
       listeners.set(type, fn);
@@ -5485,23 +5486,30 @@ Deno.test("sw.js networkFirst falls back to cached shell on 5xx, notificationcli
   );
 });
 
-Deno.test("sw.js close-read closes what the reads cover, in turn with pushes, so a newer notice for the chat stays", async () => {
+Deno.test("sw.js closes what reads cover, in turn with pushes, and an older push or read never takes a newer notice", async () => {
   const swSource = await Deno.readTextFile(
     new URL("./public/sw.js", import.meta.url),
   );
-  type Data = { profile?: string; chat?: string; msg?: string } | null;
+  type Data =
+    | { profile?: string; chat?: string; msg?: string; body?: string }
+    | null;
   // Chromium keys a tagged notification by its tag: close() on an object
   // listed earlier closes whatever now holds that tag.
-  const shown = new Map<string, Data>();
+  type Shown = { title: string; body: string; renotify: boolean; data: Data };
+  const shown = new Map<string, Shown>();
   let listing: { resolve: () => void } | null = null;
   let holdListing = false;
-  const listed = () =>
-    [...shown].map(([tag, data]) => ({
-      data,
-      close: () => {
-        shown.delete(tag);
-      },
-    }));
+  const listed = (filter?: { tag?: string }) =>
+    [...shown]
+      .filter(([tag]) => !filter?.tag || tag === filter.tag)
+      .map(([tag, item]) => ({
+        title: item.title,
+        body: item.body,
+        data: item.data,
+        close: () => {
+          shown.delete(tag);
+        },
+      }));
   const listeners = new Map<string, (ev: unknown) => void>();
   const fakeSelf = {
     location: { origin: "https://box.tail.ts.net" },
@@ -5509,19 +5517,27 @@ Deno.test("sw.js close-read closes what the reads cover, in turn with pushes, so
     clients: {
       claim: () => Promise.resolve(),
       matchAll: () => Promise.resolve([]),
+      openWindow: () => Promise.resolve(),
     },
     registration: {
       showNotification: (
-        _title: string,
-        options: { tag: string; data: Data },
+        title: string,
+        options: { tag: string; body: string; renotify: boolean; data: Data },
       ) => {
-        shown.set(options.tag, options.data);
+        // Like the browser: the same tag replaces the shown one.
+        shown.delete(options.tag);
+        shown.set(options.tag, {
+          title,
+          body: options.body,
+          renotify: options.renotify,
+          data: options.data,
+        });
         return Promise.resolve();
       },
-      getNotifications: () => {
-        if (!holdListing) return Promise.resolve(listed());
+      getNotifications: (filter?: { tag?: string }) => {
+        if (!holdListing) return Promise.resolve(listed(filter));
         return new Promise((resolve) => {
-          listing = { resolve: () => resolve(listed()) };
+          listing = { resolve: () => resolve(listed(filter)) };
         });
       },
     },
@@ -5553,8 +5569,18 @@ Deno.test("sw.js close-read closes what the reads cover, in turn with pushes, so
     });
     return Promise.all(pending).then(() => answers);
   };
+  const clearChat = (message: Record<string, unknown>) => {
+    const pending: Promise<unknown>[] = [];
+    listeners.get("message")!({
+      data: { type: "clear-chat", ...message },
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    });
+    return Promise.all(pending);
+  };
   const open = () =>
-    [...shown.values()].map((d) => `${d?.profile} ${d?.chat} ${d?.msg}`);
+    [...shown.values()].map(({ data: d }) =>
+      `${d?.profile} ${d?.chat} ${d?.msg}`
+    );
 
   await push({ profile: "default", chat: "a", msg: "100" });
   await push({ profile: "default", chat: "b", msg: "50" });
@@ -5599,6 +5625,74 @@ Deno.test("sw.js close-read closes what the reads cover, in turn with pushes, so
   assertEquals(await closing, [{ left: false }]);
   await pushed;
   assertEquals(open(), ["default a 301"], "the unread notice stays");
+
+  // Pushes can arrive out of order: one for an older message keeps the
+  // newer notification, silently, so a read of 300 cannot close 301.
+  shown.clear();
+  await push({ profile: "default", chat: "a", msg: "301", body: "new" });
+  await push({ profile: "default", chat: "a", msg: "300", body: "old" });
+  assertEquals(
+    [...shown.values()].map(({ body, renotify, data }) =>
+      `${body} ${renotify} ${data?.msg}`
+    ),
+    ["new false 301"],
+  );
+  assertEquals(await closeRead([["a", "300"]]), [{ left: true }]);
+  assertEquals(open(), ["default a 301"]);
+  await push({ profile: "default", chat: "a", msg: "302", body: "next" });
+  assertEquals(
+    [...shown.values()].map(({ body, renotify }) => `${body} ${renotify}`),
+    ["next true"],
+    "a newer push shows and sounds as usual",
+  );
+
+  // Viewing a chat closes what it covers: up to the newest message the page
+  // read, or everything when the page does not say.
+  shown.clear();
+  await push({ profile: "default", chat: "a", msg: "400" });
+  await push({ profile: "default", chat: "b", msg: "call-1" });
+  await clearChat({ profile: "default", chat: "a", upTo: "399" });
+  await clearChat({ profile: "default", chat: "b", upTo: "1" });
+  assertEquals(open(), ["default a 400"], "a call is closed either way");
+  await clearChat({ profile: "default", chat: "a", upTo: "bad" });
+  assertEquals(open(), [], "an odd upTo is ignored, so all close");
+  await push({ profile: "default", chat: "a", msg: "500" });
+  await clearChat({ profile: "default", chat: "a", upTo: "500" });
+  assertEquals(open(), []);
+
+  // The page sends the most recently read last; past 2000, the oldest go.
+  for (let i = 0; i < 3; i++) {
+    await push({ profile: "default", chat: `k${i}`, msg: "10" });
+  }
+  const many = Array.from(
+    { length: 2001 },
+    (_, i) => [`k${i}`, "10"],
+  );
+  assertEquals(await closeRead(many), [{ left: true }]);
+  assertEquals(open(), ["default k0 10"]);
+
+  // A click closes by tag too, so it waits its turn behind the jobs ahead.
+  holdListing = true;
+  const held = closeRead([["k0", "10"]]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let clickClosed = false;
+  const clicks: Promise<unknown>[] = [];
+  listeners.get("notificationclick")!({
+    notification: {
+      close: () => {
+        clickClosed = true;
+      },
+      data: { profile: "default", chat: "k0" },
+    },
+    waitUntil: (p: Promise<unknown>) => clicks.push(p),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertEquals(clickClosed, false, "the click waits for the close ahead");
+  holdListing = false;
+  listing!.resolve();
+  await held;
+  await Promise.all(clicks);
+  assertEquals(clickClosed, true);
 });
 
 Deno.test("ensureCachedJpeg prevents duplicate started jobs, handles post-stat abort, throwing SlotRunner, and queue-full busy", async () => {

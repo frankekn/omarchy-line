@@ -98,7 +98,7 @@ async function run(h, browser, secureBase) {
     ["cstub-work 9003", "ustub-alice 9001", "ustub-notes call-9002"],
     "shown",
   );
-  assert.ok(asked.length > 0 && asked[0] === "?kind=clear all", asked[0]);
+  assert.ok(asked.length > 0 && asked[0] === "?kind=clear&hb=30 all", asked[0]);
   h.step("notifications-shown");
 
   // Opened again after reads elsewhere: Alice was read through her message,
@@ -119,7 +119,7 @@ async function run(h, browser, secureBase) {
   // Read on another device with the page open: the next clear closes it.
   ring.push({ id: "b.3", chat: "cstub-work", upTo: "9003" });
   await until(["ustub-notes call-9002"], "a live clear closes");
-  assert.ok(asked.includes("?kind=clear b.2"), asked.join(" | "));
+  assert.ok(asked.includes("?kind=clear&hb=30 b.2"), asked.join(" | "));
   h.step("read-elsewhere-closes");
   await context.close();
 }

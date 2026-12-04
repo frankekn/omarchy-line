@@ -298,6 +298,7 @@ export function createSettingsView(ctx) {
             return;
           }
         }
+        ctx.refreshNotifications?.();
         const keyRes = await fetch("/api/push/key");
         if (!keyRes.ok) throw new Error(`key:${keyRes.status}`);
         const { publicKey } = await keyRes.json();

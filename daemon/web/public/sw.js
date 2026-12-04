@@ -355,19 +355,33 @@ self.addEventListener("push", (event) => {
   const body = typeof data.body === "string" && data.body
     ? data.body
     : "收到新訊息";
+  const tag = notificationTag(profile, chat);
   event.waitUntil(
-    queueNotificationJob(() =>
-      self.registration.showNotification(title, {
-        body,
+    queueNotificationJob(async () => {
+      // Pushes can arrive out of order. One for an older message than the
+      // chat's shown notification keeps that one, silently: taking over its
+      // tag would let a read of the older message close the newer one.
+      const [shown] = chat
+        ? await self.registration.getNotifications({ tag }).catch(() => [])
+        : [];
+      const newer = shown && isNewerMessage(shown.data?.msg, msg);
+      return self.registration.showNotification(newer ? shown.title : title, {
+        body: newer ? shown.body : body,
         icon: "/icon-192.png",
         badge: "/icon-192.png",
-        tag: notificationTag(profile, chat),
-        renotify: true,
-        data: { profile, chat, msg },
-      })
-    ).then(tellPagesShown),
+        tag,
+        renotify: !newer,
+        data: newer ? shown.data : { profile, chat, msg },
+      });
+    }).then(tellPagesShown),
   );
 });
+
+/** Whether message id `a` is later than `b`; a call's id is neither. */
+function isNewerMessage(a, b) {
+  return typeof a === "string" && typeof b === "string" &&
+    MESSAGE_ID_RE.test(a) && MESSAGE_ID_RE.test(b) && BigInt(a) > BigInt(b);
+}
 
 // Notifications are shown and closed one job at a time. Chromium closes a
 // notification by its tag, so closing a listed one would also close a newer
@@ -401,7 +415,8 @@ function coveredByClear(data, cleared) {
 function readCursors(value) {
   const cleared = new Map();
   if (!Array.isArray(value)) return cleared;
-  for (const pair of value.slice(0, 2000)) {
+  // The page sends the most recently read last.
+  for (const pair of value.slice(-2000)) {
     if (!Array.isArray(pair)) continue;
     const chat = safeChat(pair[0]), upTo = pair[1];
     if (!chat || typeof upTo !== "string" || !MESSAGE_ID_RE.test(upTo)) {
@@ -437,7 +452,10 @@ async function tellPagesShown() {
 }
 
 self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
+  // In turn with the pushes: a close by tag after a newer push for the chat
+  // would take that one too.
+  const closed = queueNotificationJob(() => event.notification.close())
+    .catch(() => {});
   const raw = event.notification.data || {};
   const profile = safeProfile(raw.profile);
   const chat = safeChat(raw.chat);
@@ -447,6 +465,7 @@ self.addEventListener("notificationclick", (event) => {
   const targetUrl = params.toString() ? `/?${params.toString()}` : "/";
 
   event.waitUntil((async () => {
+    await closed;
     const clients = await self.clients.matchAll({
       type: "window",
       includeUncontrolled: true,
@@ -494,12 +513,19 @@ self.addEventListener("message", (event) => {
   const profile = safeProfile(data.profile);
   const chat = safeChat(data.chat);
   if (!chat) return;
+  // The newest message read, when the page knows it: a notification for a
+  // later one, shown since, stays. A call's is closed either way.
+  const upTo = typeof data.upTo === "string" && MESSAGE_ID_RE.test(data.upTo)
+    ? data.upTo
+    : "";
   event.waitUntil(
     queueNotificationJob(() =>
       self.registration.getNotifications({
         tag: notificationTag(profile, chat),
       }).then((items) => {
-        for (const item of items) item.close();
+        for (const item of items) {
+          if (!upTo || !isNewerMessage(item.data?.msg, upTo)) item.close();
+        }
       })
     ).catch(() => {}),
   );
