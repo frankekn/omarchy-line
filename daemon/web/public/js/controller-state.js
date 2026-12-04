@@ -244,6 +244,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     ctx.renderNotices();
     ctx.renderChats();
     if (model.active) ctx.renderActiveHeader();
+    ctx.syncNotifications?.(loggedIn ? account : "");
     // Older stub versions keep the event ring in state.json.
     if (Array.isArray(state.events)) {
       consumeEvents({ bootId: boot, events: state.events });

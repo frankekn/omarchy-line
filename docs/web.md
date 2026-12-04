@@ -442,7 +442,9 @@ dedupe on the message ID. An incoming 1:1 call also sends one `notice`, with
 chat, so the chat's next notice replaces it and a clear cancels it. A client
 must not compare a non-numeric ID with `upTo`. A client further behind than
 the last 500 events
-first gets an `event: reset`. `?hb=` sets
+first gets an `event: reset`. `?kind=notice` or `?kind=clear` sends only that
+kind; the page uses `?kind=clear` to close the push notifications of chats
+read elsewhere. `?hb=` sets
 the heartbeat to 15-600 seconds, and the default is 120. The journal gets one
 `[notices]` line per event, with message IDs and no chat IDs.
 
@@ -500,6 +502,15 @@ of these changes. Change them together with the app:
   daemon stops before pending cache writes are flushed.
 - A signed-in browser can send WebSocket frames of up to about 64 MiB, which
   the server buffers in memory before its 1 MiB check refuses them.
+- Web Push does not send reads to the device. A push notification for a chat
+  you read elsewhere, such as in the LINE app or the panel, closes when the
+  page hears the daemon's `clear` for it: at once while the page is open, or
+  when the page next opens or comes back to the front. Until then it stays, and
+  on Android the app icon shows a dot while any notification stays. The page
+  follows the default profile only. The daemon keeps clears in memory, so a
+  read from before a daemon restart, or older than the last 500 events, does
+  not close it. A call notification stays until the chat's next notification
+  replaces it or you open the chat.
 
 ## Run it on a Mac
 

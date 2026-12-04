@@ -28,6 +28,7 @@ import { createSearchView } from "./view-search.js";
 import { createProfilesView } from "./view-profiles.js";
 import { createAlbumsView } from "./view-albums.js";
 import { createCategoriesView } from "./view-categories.js";
+import { createNotificationReconciler } from "./notifications.js";
 import { currentProfile, profileApiBase } from "./dom.js";
 
 const language = navigator.language || "";
@@ -101,6 +102,10 @@ provide("controller-send", createSendController(ctx));
 provide("controller-composer", createComposerController(ctx));
 provide("controller-stickers", createStickersController(ctx));
 provide("controller-upload", createUploadController(ctx));
+provide(
+  "notifications",
+  createNotificationReconciler({ profile: currentProfile }),
+);
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 provide(
   "connection",

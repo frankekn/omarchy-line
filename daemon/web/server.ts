@@ -18,7 +18,8 @@
  *   POST /api/signin       {"key": "…"} → 204 + cookie, 401, 429
  *   POST /api/signout      204, cookie cleared
  *   GET  /api/ws           the live channel (bridge.ts)
- *   GET  /api/notices      the phone app's notification stream (notices.ts)
+ *   GET  /api/notices      notification stream for the phone app and the
+ *                          page's read clears (notices.ts)
  *   GET  /api/push/key     VAPID public key for browser Web Push (push.ts)
  *   POST /api/push/*       Web Push status / subscribe / unsubscribe / test
  *   GET  /api/file         media cache and login QR (files.ts)

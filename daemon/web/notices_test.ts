@@ -178,6 +178,33 @@ Deno.test("catch-up first, then live entries; hanging up unsubscribes", async ()
   }
 });
 
+Deno.test("?kind=clear sends clears only, backlog and live; another kind is 400", async () => {
+  const { feed, publish } = fakeFeed();
+  publish(NOTICE);
+  publish({ ...NOTICE, id: "boot.2", msg: "1002" });
+  publish({ id: "boot.3", kind: "clear", chat: "c1", upTo: "1001" });
+  const { web, cookie, done } = await fixture(feed);
+  try {
+    const bad = await open(web, "/api/notices?kind=read", { cookie });
+    assertEquals(bad.status, 400);
+    const res = await open(web, "/api/notices?kind=clear", {
+      cookie,
+      "last-event-id": "boot.1",
+    });
+    assertEquals(res.status, 200);
+    publish({ ...NOTICE, id: "boot.4", msg: "1003" });
+    publish({ id: "boot.5", kind: "clear", chat: "c1", upTo: "1003" });
+    const got = await frames(res, 3);
+    assertEquals(got.slice(1), [
+      'id: boot.3\nevent: clear\ndata: {"chat":"c1","upTo":"1001"}',
+      'id: boot.5\nevent: clear\ndata: {"chat":"c1","upTo":"1003"}',
+    ]);
+    await res.body!.cancel();
+  } finally {
+    await done();
+  }
+});
+
 Deno.test("a client the ring outran hears reset before the replay", async () => {
   const { feed, publish } = fakeFeed();
   publish(NOTICE);

@@ -5342,7 +5342,7 @@ Deno.test("ensureCachedJpeg aborts only when last waiter aborts and serves remai
   }
 });
 
-Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notificationclick ignores /api/open and ?key= tabs", async () => {
+Deno.test("sw.js networkFirst falls back to cached shell on 5xx, notificationclick ignores /api/open and ?key= tabs, and a push tells the pages", async () => {
   const swSource = await Deno.readTextFile(
     new URL("./public/sw.js", import.meta.url),
   );
@@ -5383,11 +5383,17 @@ Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notification
         return Promise.resolve();
       },
     },
-    registration: {},
+    registration: {
+      showNotification: (_title: string, options: unknown) => {
+        shownWith.push(options);
+        return Promise.resolve();
+      },
+    },
     addEventListener(type: string, fn: (ev: unknown) => void) {
       listeners.set(type, fn);
     },
   };
+  const shownWith: unknown[] = [];
   const fakeFetch = () =>
     Promise.resolve(new Response("bad gateway", { status: 502 }));
   const fakeCaches = {
@@ -5461,6 +5467,138 @@ Deno.test("sw.js networkFirst falls back to cached shell on 5xx and notification
   await runClick({ profile: "default", chat: "c-99" });
   assertEquals(posted, []);
   assertEquals(opened, ["/?chat=c-99"]);
+
+  // A shown push tells every page, with nothing about the chat, so a page
+  // that heard the read first closes it (js/notifications.js).
+  const pushes: Promise<unknown>[] = [];
+  listeners.get("push")!({
+    data: { json: () => ({ profile: "default", chat: "c-1", msg: "5" }) },
+    waitUntil(p: Promise<unknown>) {
+      pushes.push(p);
+    },
+  });
+  await Promise.all(pushes);
+  assertEquals(shownWith.length, 1);
+  assertEquals(
+    posted.map((entry) => entry.msg),
+    Array(3).fill({ type: "notification-shown" }),
+  );
+});
+
+Deno.test("sw.js close-read closes what the reads cover, in turn with pushes, so a newer notice for the chat stays", async () => {
+  const swSource = await Deno.readTextFile(
+    new URL("./public/sw.js", import.meta.url),
+  );
+  type Data = { profile?: string; chat?: string; msg?: string } | null;
+  // Chromium keys a tagged notification by its tag: close() on an object
+  // listed earlier closes whatever now holds that tag.
+  const shown = new Map<string, Data>();
+  let listing: { resolve: () => void } | null = null;
+  let holdListing = false;
+  const listed = () =>
+    [...shown].map(([tag, data]) => ({
+      data,
+      close: () => {
+        shown.delete(tag);
+      },
+    }));
+  const listeners = new Map<string, (ev: unknown) => void>();
+  const fakeSelf = {
+    location: { origin: "https://box.tail.ts.net" },
+    skipWaiting() {},
+    clients: {
+      claim: () => Promise.resolve(),
+      matchAll: () => Promise.resolve([]),
+    },
+    registration: {
+      showNotification: (
+        _title: string,
+        options: { tag: string; data: Data },
+      ) => {
+        shown.set(options.tag, options.data);
+        return Promise.resolve();
+      },
+      getNotifications: () => {
+        if (!holdListing) return Promise.resolve(listed());
+        return new Promise((resolve) => {
+          listing = { resolve: () => resolve(listed()) };
+        });
+      },
+    },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      listeners.set(type, fn);
+    },
+  };
+  new Function("self", "caches", "fetch", "Request", swSource)(
+    fakeSelf,
+    {},
+    () => Promise.reject(new Error("no fetch")),
+    Request,
+  );
+  const push = (data: Data) => {
+    const pending: Promise<unknown>[] = [];
+    listeners.get("push")!({
+      data: { json: () => data },
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    });
+    return Promise.all(pending);
+  };
+  const closeRead = (cursors: unknown) => {
+    const answers: unknown[] = [];
+    const pending: Promise<unknown>[] = [];
+    listeners.get("message")!({
+      data: { type: "close-read", cursors },
+      ports: [{ postMessage: (m: unknown) => answers.push(m) }],
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    });
+    return Promise.all(pending).then(() => answers);
+  };
+  const open = () =>
+    [...shown.values()].map((d) => `${d?.profile} ${d?.chat} ${d?.msg}`);
+
+  await push({ profile: "default", chat: "a", msg: "100" });
+  await push({ profile: "default", chat: "b", msg: "50" });
+  await push({ profile: "default", chat: "c", msg: "call-9" });
+  await push({ profile: "work", chat: "d", msg: "1" });
+  await push({ profile: "default", chat: "e", msg: "12a" });
+  assertEquals(
+    await closeRead([
+      ["a", "100"],
+      ["b", "49"],
+      ["c", "999"],
+      ["d", "5"],
+      ["e", "99"],
+      ["bad id!", "1"],
+      ["x", 5],
+      "junk",
+    ]),
+    [{ left: true }],
+  );
+  assertEquals(open(), [
+    "default b 50",
+    "default c call-9",
+    "work d 1",
+    "default e 12a",
+  ], "at the cursor closes; past it, calls, other profiles and odd ids stay");
+  shown.clear();
+  await push({ profile: "default", chat: "a", msg: "200" });
+  assertEquals(await closeRead([["a", "200"]]), [{ left: false }]);
+  assertEquals(await closeRead("junk"), [{ left: false }]);
+
+  // Read up to 300 elsewhere; 301 for the same chat arrives mid-listing. It
+  // waits for the close, so the close cannot take it with it.
+  await push({ profile: "default", chat: "a", msg: "300" });
+  holdListing = true;
+  const closing = closeRead([["a", "300"]]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const pushed = push({ profile: "default", chat: "a", msg: "301" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertEquals(open(), ["default a 300"], "the push waits for the close");
+  holdListing = false;
+  listing!.resolve();
+  assertEquals(await closing, [{ left: false }]);
+  await pushed;
+  assertEquals(open(), ["default a 301"], "the unread notice stays");
 });
 
 Deno.test("ensureCachedJpeg prevents duplicate started jobs, handles post-stat abort, throwing SlotRunner, and queue-full busy", async () => {

@@ -34,6 +34,7 @@ import { deletes } from "./deletes.js";
 import { categories } from "./categories.js";
 import { official } from "./official.js";
 import { coverageGaps } from "./coverage-gaps.js";
+import { notifications } from "./notifications.js";
 
 const suites = {
   deletes,
@@ -70,6 +71,7 @@ const suites = {
   categories,
   official,
   "coverage-gaps": coverageGaps,
+  notifications,
 };
 const UNBUNDLED_SUITES = new Set([
   "state-wire",

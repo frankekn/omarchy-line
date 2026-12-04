@@ -2,7 +2,8 @@
  * The phone's notification stream (web/notices.ts serves it as /api/notices):
  * one entry per message the desktop would have toasted for, before the
  * desktop-only gates, and a `clear` whenever our own read cursor moves, so a
- * chat read anywhere drops its notification.
+ * chat read anywhere drops its notification (on the phone app, and in the
+ * browser, where the page follows the clears: web/public/js/notifications.js).
  *
  * Its own ring, apart from the panel's events.json: a notice would push
  * message events off that ring about half again as fast, and our own reads

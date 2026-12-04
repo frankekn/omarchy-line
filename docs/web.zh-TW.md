@@ -290,7 +290,8 @@ frankekn/omarchy-line-android，private repo），登入方式和網頁相同。
 訊息 ID 的位置放的是 `call-<毫秒>`。用戶端每個聊天室只留一則通知，所以同一間的下一筆
 notice 會取代它，`clear` 會取消它。不是數字的 ID 不要拿去跟 `upTo` 比。
 落後超過最近 500 筆時，會先收到
-`event: reset`。`?hb=` 可設 15-600
+`event: reset`。`?kind=notice` 或 `?kind=clear` 只送那一種；網頁用
+`?kind=clear` 關掉在別處讀過的聊天室的推播通知。`?hb=` 可設 15-600
 秒的心跳，預設 120 秒。每個事件在 journal 留一行 `[notices]`，只有訊息 ID，沒有
 聊天室 ID。
 
@@ -337,6 +338,12 @@ App 那邊要一起改：
   在待寫入的快取資料 flush 前中斷，就可能發生這個情況。
 - 已登入的瀏覽器可以送出最大約 64 MiB 的 WebSocket frame，伺服器會先把整個 frame
   收進記憶體，之後 1 MiB 的檢查才會拒絕它。
+- Web Push 不會把已讀狀態送到裝置。在別處（例如 LINE App 或 panel）讀過的聊天室，
+  它的推播通知要等網頁收到 daemon 對它的 `clear` 才會關掉：網頁開著時立刻關，否則
+  在下次打開網頁或網頁回到前景時關。在那之前通知會留著，而在 Android 上，只要還有
+  通知，App 圖示就會顯示紅點。網頁只處理預設帳號。daemon 只把 clear 放在記憶體，
+  所以 daemon 重開前的已讀，或比最近 500 筆事件還舊的已讀，不會關掉通知。來電通知會
+  留到同一聊天室的下一則通知取代它，或你打開那個聊天室。
 
 ## 在 Mac 上執行
 
