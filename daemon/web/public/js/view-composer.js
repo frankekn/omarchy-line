@@ -148,7 +148,7 @@ export function createComposerView(ctx) {
   });
   $("message-input").addEventListener("click", () => {
     ctx.saveComposer();
-    ctx.updateMentionPicker();
+    ctx.reopenMentionPicker();
   });
   $("message-input").addEventListener("keyup", (event) => {
     const before = selectionBeforeKey;

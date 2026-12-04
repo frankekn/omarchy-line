@@ -45,6 +45,14 @@ ME = "ustub-me-0000"
 HEARTBEAT = 30.0          # panel calls the daemon offline after 180s
 LOGIN_QR_SECONDS = 6.0    # stub login: qr -> pin -> ok
 LOGIN_PIN_SECONDS = 4.0
+# --hold-qr: start_login() leaves "starting" in the state file until the file
+# QR_RELEASE appears in STATE_DIR (or QR_HOLD_SECONDS pass). The real gap is a
+# few milliseconds, too short for a test that polls the file on a loaded
+# machine to see it reliably, so the test releases the hold once it has seen
+# "starting".
+QR_RELEASE = "release-qr"
+QR_HOLD_SECONDS = 10.0
+hold_qr = False
 # The daemon's event ring: last 200, seq strictly increasing per process.
 EVENTS_MAX = 200
 # The daemon uses a uuid; all the panel does with it is notice that it changed.
@@ -1455,6 +1463,11 @@ def set_login(status, **extra):
 def start_login():
     """idle -> qr -> pin -> ok, on a timer, the way the real flow reads."""
     global login_timer
+    if hold_qr:
+        release = os.path.join(STATE_DIR, QR_RELEASE)
+        deadline = time.monotonic() + QR_HOLD_SECONDS
+        while not os.path.exists(release) and time.monotonic() < deadline:
+            time.sleep(0.01)
     # A fresh filename each time: the plugin has no way to force a reload of its
     # own. Assigning qrImage.source = "" does nothing while the panel is closed
     # and that Image does not exist yet, and it destroys the binding as well, so
@@ -2690,14 +2703,16 @@ def parse_args(argv):
     if "--fixture" in argv:
         i = argv.index("--fixture")
         if i + 1 >= len(argv) or argv[i + 1] not in FIXTURES:
-            sys.exit("usage: stub.py [--logged-out] [--real] [--fixture %s]"
-                     % "|".join(FIXTURES))
+            sys.exit("usage: stub.py [--logged-out] [--real] [--hold-qr] "
+                     "[--fixture %s]" % "|".join(FIXTURES))
         fixture = argv[i + 1]
-    return fixture, "--logged-out" in argv, "--real" in argv
+    return (fixture, "--logged-out" in argv, "--real" in argv,
+            "--hold-qr" in argv)
 
 
 def main():
-    fixture, logged_out, real = parse_args(sys.argv[1:])
+    global hold_qr
+    fixture, logged_out, real, hold_qr = parse_args(sys.argv[1:])
     if not real and "XDG_STATE_HOME" not in os.environ:
         sys.exit(
             "stub.py: refusing to take over the live state dir %s — set "

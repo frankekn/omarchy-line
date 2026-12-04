@@ -35,7 +35,31 @@ export function createMentionsView(ctx) {
     $("mention-picker").hidden = !visible;
     syncInputAria(visible);
   }
+  function markSelected() {
+    const options = $("mention-picker").getElementsByClassName(
+      "mention-option",
+    );
+    for (let i = 0; i < options.length; i++) {
+      const selected = i === model.mentionIndex;
+      options[i].classList.toggle("selected", selected);
+      options[i].setAttribute("aria-selected", String(selected));
+    }
+  }
+  // What the picker shows now. A repeat render of the same list keeps its
+  // buttons: rebuilding them under the keyboard selection loses the scroll
+  // position and the node aria-activedescendant points at.
+  let shown = "";
   function renderMentionChoices(choices) {
+    const signature = JSON.stringify([
+      model.membersError || "",
+      choices.map((item) => [item.all ? "" : String(item.mid), item.name]),
+    ]);
+    if (signature === shown) {
+      markSelected();
+      syncInputAria(model.mentionOpen);
+      return;
+    }
+    shown = signature;
     const nodes = choices.map((item, index) => {
       const selected = index === model.mentionIndex;
       const button = el(

@@ -1509,18 +1509,25 @@ class FixtureTest(unittest.TestCase):
             s.close()
 
     def test_the_in_flight_login_status_reaches_state_json(self):
-        s = Stub("--logged-out")
+        # --hold-qr keeps "starting" in the file until the watcher below has
+        # seen it, so a slow machine cannot schedule the poll past it.
+        s = Stub("--logged-out", "--hold-qr")
         try:
             seen, stop = [], threading.Event()
+            release = os.path.join(s.state_dir, "release-qr")
 
             def watch():
                 while not stop.is_set():
                     try:
                         st = s.state()["login"]["status"]
                     except (OSError, ValueError, KeyError):
+                        time.sleep(0.005)
                         continue
                     if not seen or seen[-1] != st:
                         seen.append(st)
+                        if st == "starting":
+                            open(release, "w").close()
+                    time.sleep(0.005)
 
             w = threading.Thread(target=watch, daemon=True)
             w.start()

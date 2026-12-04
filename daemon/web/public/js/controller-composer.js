@@ -331,6 +331,7 @@ export function createComposerController(ctx) {
     ctx.writeComposer(text, pos);
     ctx.updateReply();
     ctx.resizeComposer();
+    closedAt = "";
     ctx.updateMentionPicker();
   }
   function adjustMentions(previous, next, caret) {
@@ -389,6 +390,7 @@ export function createComposerController(ctx) {
       adjustMentions(model.mentionText, text, cursor);
     }
     saveComposer();
+    closedAt = "";
     ctx.updateMentionPicker();
   }
   function setMentionChoices(start, choices) {
@@ -399,17 +401,33 @@ export function createComposerController(ctx) {
       Math.max(0, choices.length - 1),
     );
   }
-  function setMentionOpen(open) {
+  function showMentions(open) {
     model.mentionOpen = open;
     ctx.setMentionVisibility(open);
   }
+  // The composer state at which something outside the picker (Escape, another
+  // picker, send, closing the chat) closed it. selectionchange is queued and
+  // the member list can arrive late, so either can call updateMentionPicker()
+  // after that close with nothing changed; without this they reopen the
+  // picker under the user. Typing, a click and a restored draft are the
+  // user's own moves and go through reopenMentionPicker() instead.
+  let closedAt = "";
+  function setMentionOpen(open) {
+    const { text, cursor, end } = ctx.readComposer();
+    closedAt = open ? "" : `${model.active}\n${cursor}\n${end}\n${text}`;
+    showMentions(open);
+  }
   function updateMentionPicker() {
     const { text, cursor, end } = ctx.readComposer();
+    if (closedAt) {
+      if (closedAt === `${model.active}\n${cursor}\n${end}\n${text}`) return;
+      closedAt = "";
+    }
     if (
       !(model.active.startsWith("c") || model.active.startsWith("r")) ||
       cursor !== end
     ) {
-      setMentionOpen(false);
+      showMentions(false);
       return;
     }
     const match = text.slice(0, cursor).match(/(?:^|\s)@([^\s@]*)$/u);
@@ -418,7 +436,7 @@ export function createComposerController(ctx) {
       !match ||
       model.mentions.some((item) => start >= item.start && start < item.end)
     ) {
-      setMentionOpen(false);
+      showMentions(false);
       return;
     }
     const query = match[1].toLocaleLowerCase();
@@ -434,7 +452,11 @@ export function createComposerController(ctx) {
     }
     setMentionChoices(start, choices);
     ctx.renderMentionChoices(choices);
-    setMentionOpen(choices.length > 0 || !!model.membersError);
+    showMentions(choices.length > 0 || !!model.membersError);
+  }
+  function reopenMentionPicker() {
+    closedAt = "";
+    updateMentionPicker();
   }
   function moveMention(step) {
     const n = model.mentionChoices.length;
@@ -449,7 +471,7 @@ export function createComposerController(ctx) {
       start < 0 || start >= text.length || start > cursor ||
       cursor > text.length || text[start] !== "@"
     ) {
-      setMentionOpen(false);
+      showMentions(false);
       return;
     }
     const label = `@${item.name}`;
@@ -463,7 +485,7 @@ export function createComposerController(ctx) {
       ...(item.all ? { all: true } : { mid: String(item.mid) }),
     });
     model.mentionIndex = 0;
-    setMentionOpen(false);
+    showMentions(false);
     ctx.resizeComposer();
     saveComposer();
     ctx.focusComposer();
@@ -620,7 +642,7 @@ export function createComposerController(ctx) {
     ctx.writeComposer(text, text.length);
     model.mentionText = text;
     model.mentions = [];
-    setMentionOpen(false);
+    showMentions(false);
     if (item.replyTo) {
       const targetId = String(item.replyTo);
       const hit = Array.isArray(model.messages)
@@ -683,6 +705,7 @@ export function createComposerController(ctx) {
     composerInput,
     setMentionOpen,
     updateMentionPicker,
+    reopenMentionPicker,
     moveMention,
     chooseMention,
     applyDraftEvent,

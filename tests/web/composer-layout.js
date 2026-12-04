@@ -34,7 +34,12 @@ export async function composerLayout(h) {
   await picker.getByRole("option", { name: "@Member 19" }).waitFor();
   assert.equal(await picker.getByRole("option").count(), 20);
   const firstOption = await picker.getByRole("option").first().elementHandle();
+  // selectionchange is queued, so a slow machine delivers the one from fill()
+  // after the next key. The caret has not moved, so the list stays as it is.
+  const lateSelectionChange = () =>
+    input.evaluate(() => document.dispatchEvent(new Event("selectionchange")));
   await input.press("ArrowUp");
+  await lateSelectionChange();
   assert.ok(await firstOption.evaluate((button) => button.isConnected));
   assert.ok(await input.evaluate((node) => document.activeElement === node));
   assert.ok(
@@ -58,6 +63,12 @@ export async function composerLayout(h) {
   await picker.waitFor();
   await input.press("Escape");
   await picker.waitFor({ state: "hidden" });
+  await lateSelectionChange();
+  assert.equal(
+    await picker.isHidden(),
+    true,
+    "Escape holds until the caret moves",
+  );
   await input.fill("");
 
   const state = await h.state();

@@ -692,6 +692,11 @@ export async function reactionEscape(h) {
   assert.equal(await page.locator("#mention-picker").isVisible(), true);
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#mention-picker").isHidden(), true);
+  // A selectionchange queued before the Escape must not reopen the picker.
+  await input.evaluate(() =>
+    document.dispatchEvent(new Event("selectionchange"))
+  );
+  assert.equal(await page.locator("#mention-picker").isHidden(), true);
   await input.blur();
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#sticker-picker").isHidden(), true);
