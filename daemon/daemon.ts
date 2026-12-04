@@ -76,10 +76,15 @@ import {
   startSleepMonitor,
   watchdogTick,
 } from "./modules/watchdog.ts";
-import { scheduleResumeRetry, tryResume } from "./modules/login.ts";
+import {
+  onLogoutCleanup,
+  scheduleResumeRetry,
+  tryResume,
+} from "./modules/login.ts";
 import { claimInstance } from "./modules/instance.ts";
 import {
   enableNotices,
+  forgetNoticeHistory,
   noticesSince,
   subscribeNotices,
 } from "./modules/notices.ts";
@@ -225,6 +230,7 @@ async function main() {
     // WebPushManager applies the exact same notify()/notifyCall() policy.
     enableNotices(NOTICES_PATH);
   }
+  onLogoutCleanup(forgetNoticeHistory);
 
   const resumed = await tryResume();
   if (resumed === "none") {

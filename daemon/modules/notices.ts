@@ -171,6 +171,21 @@ function noticesSince(
   };
 }
 
+/**
+ * A LINE logout ends the account's history here as it does for the events
+ * ring: the ring holds its chats' names and message text, and its read
+ * cursors would drop the next account's notices in a group both are in.
+ * `seq` goes on, so a client's Last-Event-ID still places it and, further
+ * behind than what is left, gets `gap`.
+ */
+function forgetNoticeHistory(): void {
+  // Written even when the ring is empty: a restart starts one, while the file
+  // still holds the last boot's entries until the next notice.
+  ring = [];
+  cleared.clear();
+  scheduleNoticesWrite();
+}
+
 function subscribeNotices(listener: (notice: Notice) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -195,6 +210,7 @@ function resetNotices(): void {
 export {
   enableNotices,
   flushNoticesFile,
+  forgetNoticeHistory,
   noticesEnabled,
   noticesSince,
   publishNotice,

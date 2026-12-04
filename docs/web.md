@@ -442,7 +442,9 @@ dedupe on the message ID. An incoming 1:1 call also sends one `notice`, with
 chat, so the chat's next notice replaces it and a clear cancels it. A client
 must not compare a non-numeric ID with `upTo`. A client further behind than
 the last 500 events
-first gets an `event: reset`. `?kind=notice` or `?kind=clear` sends only that
+first gets an `event: reset`. A LINE logout empties the ring, so the next
+account never gets the last one's notices or reads; IDs go on counting, and a
+client that missed events before the logout gets an `event: reset`. `?kind=notice` or `?kind=clear` sends only that
 kind; the page uses `?kind=clear` to close the push notifications of chats
 read elsewhere. `?hb=` sets
 the heartbeat to 15-600 seconds, and the default is 120. The journal gets one

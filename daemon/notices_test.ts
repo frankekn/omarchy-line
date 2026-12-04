@@ -12,6 +12,7 @@ import { BOOT_ID } from "./modules/env.ts";
 import {
   enableNotices,
   flushNoticesFile,
+  forgetNoticeHistory,
   type Notice,
   noticesSince,
   publishNotice,
@@ -247,6 +248,24 @@ Deno.test("daemon.ts hands the ring to the web page", async () => {
       ),
   );
   assert(daemon.includes("enableNotices(NOTICES_PATH);"));
+  assert(daemon.includes("onLogoutCleanup(forgetNoticeHistory);"));
+});
+
+Deno.test("a LINE logout forgets the account's notices and reads; ids go on", () => {
+  resetNotices();
+  enableNotices();
+  publish(3);
+  quiet(() => publishNotice({ kind: "clear", chat: CHAT, upTo: "1003" }));
+  forgetNoticeHistory();
+  assertEquals(noticesSince("earlier-boot.9"), { entries: [], gap: true });
+  assertEquals(noticesSince(`${BOOT_ID}.2`), { entries: [], gap: true });
+  assertEquals(noticesSince(`${BOOT_ID}.4`), { entries: [], gap: false });
+  // The next account in the same group: its message 1002 is not "read".
+  publish(1, 2);
+  const after = noticesSince(`${BOOT_ID}.4`);
+  assertEquals(ids(after), [`${BOOT_ID}.5`]);
+  assertEquals(after.gap, false);
+  resetNotices();
 });
 
 Deno.test("enableNotices(persistPath) persists the notice ring atomically for child profiles", async () => {
@@ -283,6 +302,25 @@ Deno.test("enableNotices(persistPath) persists the notice ring atomically for ch
     ]);
     assertEquals(saved.notices[0].msg, "2001");
     assertEquals(saved.notices[1].msg, "call-1750000000000");
+    // Logout leaves no title or preview behind on disk.
+    forgetNoticeHistory();
+    await flushNoticesFile();
+    const forgotten = JSON.parse(await Deno.readTextFile(file));
+    assertEquals(forgotten.notices, []);
+
+    // A restart starts an empty ring and leaves the last boot's file as it
+    // was; a logout before the next notice still empties it.
+    const lastBoot = JSON.stringify({
+      bootId: "earlier-boot",
+      notices: [{ id: "earlier-boot.1", kind: "notice", title: "Alice" }],
+    });
+    resetNotices();
+    await Deno.writeTextFile(file, lastBoot);
+    enableNotices(file);
+    forgetNoticeHistory();
+    await flushNoticesFile();
+    const afterRestart = JSON.parse(await Deno.readTextFile(file));
+    assertEquals(afterRestart.notices, []);
   } finally {
     resetNotices();
     await Deno.remove(dir, { recursive: true });
