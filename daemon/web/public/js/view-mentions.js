@@ -32,8 +32,19 @@ export function createMentionsView(ctx) {
       "aria-label",
       t("mention"),
     );
-    $("mention-picker").hidden = !visible;
+    const picker = $("mention-picker");
+    const opening = visible && picker.hidden;
+    picker.hidden = !visible;
     syncInputAria(visible);
+    // A list shown again keeps its buttons and scroll position, but not
+    // always its selection (a chosen mention resets it to the first). Only
+    // on opening: while open, a click or selectionchange must not undo the
+    // user's own scrolling.
+    if (opening) {
+      picker.getElementsByClassName("mention-option")[
+        model.mentionIndex
+      ]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }
   function markSelected() {
     const options = $("mention-picker").getElementsByClassName(

@@ -42,15 +42,38 @@ export async function composerLayout(h) {
   await lateSelectionChange();
   assert.ok(await firstOption.evaluate((button) => button.isConnected));
   assert.ok(await input.evaluate((node) => document.activeElement === node));
-  assert.ok(
-    await picker.evaluate((node) => {
-      const last = node.querySelector(".selected").getBoundingClientRect();
+  const selectedInView = () =>
+    picker.evaluate((node) => {
+      const item = node.querySelector(".selected").getBoundingClientRect();
       const bounds = node.getBoundingClientRect();
-      return node.scrollTop > 0 && last.top >= bounds.top &&
-        last.bottom <= bounds.bottom;
-    }),
-  );
+      return item.top >= bounds.top && item.bottom <= bounds.bottom;
+    });
+  assert.ok(await picker.evaluate((node) => node.scrollTop > 0));
+  assert.ok(await selectedInView());
   await input.press("Enter");
+  assert.equal(await input.inputValue(), "@Member 19 ");
+  // The next "@" shows the same list again: its buttons and scroll position
+  // stay, but the selection is back on the first one, which must be in view.
+  await input.press("@");
+  await picker.waitFor();
+  assert.ok(await firstOption.evaluate((button) => button.isConnected));
+  assert.equal(
+    await firstOption.evaluate((button) =>
+      button.getAttribute("aria-selected")
+    ),
+    "true",
+  );
+  assert.ok(await selectedInView(), "a reopened picker shows the selection");
+  // While open, the user's own scrolling stays.
+  const scrolled = await picker.evaluate((node) => {
+    node.scrollTop = 100;
+    return node.scrollTop;
+  });
+  assert.ok(scrolled > 0);
+  await lateSelectionChange();
+  assert.equal(await picker.evaluate((node) => node.scrollTop), scrolled);
+  await input.press("Backspace");
+  await picker.waitFor({ state: "hidden" });
   assert.equal(await input.inputValue(), "@Member 19 ");
   await input.fill("before @Member");
   await input.press("Home");
