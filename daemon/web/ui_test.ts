@@ -1015,6 +1015,35 @@ Deno.test("member errors keep the mention picker visible without matches", () =>
   assertEquals(visible, true);
 });
 
+Deno.test("a closed mention picker stays closed until the composer changes", () => {
+  const model = createModel();
+  model.active = "c";
+  let state = { text: "hi @", cursor: 4, end: 4 }, visible = false;
+  const composer = createComposerController({
+    model,
+    readComposer: () => state,
+    renderMentionChoices: () => {},
+    setMentionVisibility: (value: boolean) => visible = value,
+  });
+  composer.updateMentionPicker();
+  assertEquals(visible, true);
+  // Escape, another picker or send closes it; a late selectionchange or
+  // member list with nothing changed must not bring it back.
+  composer.setMentionOpen(false);
+  composer.updateMentionPicker();
+  assertEquals([visible, model.mentionOpen], [false, false]);
+  // The user's own click (or typing, or a restored draft) re-evaluates.
+  composer.reopenMentionPicker();
+  assertEquals(visible, true);
+  composer.setMentionOpen(false);
+  state = { text: "hi @", cursor: 3, end: 3 };
+  composer.updateMentionPicker();
+  assertEquals(visible, false);
+  state = { text: "hi @", cursor: 4, end: 4 };
+  composer.updateMentionPicker();
+  assertEquals(visible, true);
+});
+
 Deno.test("message deduplication and requestId sender boundary", () => {
   const pending = {
     id: "local",
