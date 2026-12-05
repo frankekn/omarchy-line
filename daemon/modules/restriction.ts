@@ -69,6 +69,7 @@ function saveRestriction(held: Restriction): void {
       file.close();
     }
     Deno.renameSync(tmp, RESTRICTION_PATH);
+    syncRestrictionDir();
   } catch (e) {
     try {
       Deno.removeSync(tmp);
@@ -84,6 +85,31 @@ function eraseRestriction(): void {
   } catch (e) {
     if (e instanceof Deno.errors.NotFound) return;
     console.error(`[line] could not clear the restriction: ${errorLine(e)}`);
+    return;
+  }
+  syncRestrictionDir();
+}
+
+/**
+ * The file's own fsync covers its bytes, not its name: without syncing the
+ * directory a power loss can undo the rename (the account resumes at the next
+ * boot) or the removal (a lifted halt comes back). Synchronous like the rest
+ * of this block, so atomicfile.ts's syncDir() is not reused. A failure is
+ * logged; the change itself already happened.
+ */
+function syncRestrictionDir(): void {
+  try {
+    const dir = Deno.openSync(
+      RESTRICTION_PATH.slice(0, RESTRICTION_PATH.lastIndexOf("/")) || "/",
+      { read: true },
+    );
+    try {
+      dir.syncSync();
+    } finally {
+      dir.close();
+    }
+  } catch (e) {
+    console.error(`[line] could not sync the state dir: ${errorLine(e)}`);
   }
 }
 

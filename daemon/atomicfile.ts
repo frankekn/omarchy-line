@@ -52,6 +52,29 @@ export async function writeAtomicIf(
   }
 }
 
+/**
+ * Makes the last rename or removal in `dir` survive a power loss. The temp
+ * file's fsync covers its bytes, not its name: until the directory itself is
+ * synced, a crash can bring back the file that was replaced or removed. One
+ * more fsync per write, so only files whose old contents must not come back
+ * call it (the session's credentials). A failure is logged, not thrown: the
+ * change already happened and this boot sees it.
+ */
+export async function syncDir(dir: string): Promise<void> {
+  try {
+    const handle = await Deno.open(dir, { read: true });
+    try {
+      await handle.sync();
+    } finally {
+      handle.close();
+    }
+  } catch (e) {
+    console.error(
+      `[storage] directory sync failed: ${e instanceof Error ? e.name : e}`,
+    );
+  }
+}
+
 export async function writeAtomic(
   path: string,
   data: string | Uint8Array,

@@ -114,3 +114,24 @@ Deno.test("both login paths open the store through the guard", async () => {
     "only the guard and the logoutClaimed fallback construct SessionStore",
   );
 });
+
+Deno.test("valid JSON that is not an object is set aside too, private", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const path = `${dir}/storage.json`;
+    // What FileStorage left behind: a world-readable file.
+    await Deno.writeTextFile(path, "[]", { mode: 0o644 });
+    await Deno.chmod(path, 0o644);
+    const { sessionStorage } = await load(path);
+    await sessionStorage();
+    const corpses = (await siblings(dir)).filter((n) =>
+      n.startsWith("storage.json.corrupt-")
+    );
+    assertEquals(corpses.length, 1);
+    const corpse = `${dir}/${corpses[0]}`;
+    assertEquals(await Deno.readTextFile(corpse), "[]");
+    assertEquals((await Deno.stat(corpse)).mode! & 0o777, 0o600);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

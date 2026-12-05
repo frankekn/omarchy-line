@@ -200,10 +200,18 @@ function refuseLoginsForStop(): void {
  */
 async function sessionStorage(): Promise<SessionStore> {
   try {
-    JSON.parse(await Deno.readTextFile(STORAGE_PATH));
+    const data: unknown = JSON.parse(await Deno.readTextFile(STORAGE_PATH));
+    // Valid JSON that is not an object fails every later read the same way
+    // (SessionStore.getAll), so it is set aside like a broken file.
+    if (typeof data !== "object" || data === null || Array.isArray(data)) {
+      throw new SyntaxError("session file is not a JSON object");
+    }
   } catch (e) {
     if (e instanceof SyntaxError) {
       const quarantined = `${STORAGE_PATH}.corrupt-${Date.now()}`;
+      // It may still hold the keys, and FileStorage created files 0644; the
+      // start-up chmod only knows the live name.
+      await Deno.chmod(STORAGE_PATH, 0o600).catch(() => {});
       await Deno.rename(STORAGE_PATH, quarantined).catch(() => {});
       console.error(`[storage] corrupt session moved to ${quarantined}`);
     } else if (!(e instanceof Deno.errors.NotFound)) {

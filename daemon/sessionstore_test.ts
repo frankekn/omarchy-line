@@ -9,8 +9,12 @@
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
-import type { BaseStorage } from "@evex/linejs/storage";
-import { retireCredentials, SessionStore } from "./sessionstore.ts";
+import { type BaseStorage, MemoryStorage } from "@evex/linejs/storage";
+import {
+  retireCredentials,
+  SessionStore,
+  sweepInterruptedWrites,
+} from "./sessionstore.ts";
 
 Deno.test("staged QR credentials do not inherit old access or refresh tokens", async () => {
   await withDir(async (dir) => {
@@ -415,13 +419,124 @@ Deno.test("two stores on one file write one after the other", async () => {
     const held = holdAfterRead(older);
     const stale = older.set("reqseq", { talk: 5 });
     await held.atRead;
-    const newer = new SessionStore(path).set("reqseq", { talk: 42 });
-    // Without a lock shared by both stores the newer write lands now, and the
-    // held one then puts its stale snapshot over it; with one it waits.
-    await Promise.race([newer, new Promise((r) => setTimeout(r, 100))]);
+    const second = new SessionStore(path);
+    const read = second.getAll.bind(second);
+    let secondRead = false;
+    second.getAll = () => {
+      secondRead = true;
+      return read();
+    };
+    const newer = second.set("reqseq", { talk: 42 });
+    // Without a lock shared by both stores the newer write reads within a few
+    // microtasks, and the held one then puts its stale snapshot over it. One
+    // macrotask drains them all; with the lock the read has not started.
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(secondRead, false);
     held.release();
     await stale;
     await newer;
     assertEquals(await new SessionStore(path).get("reqseq"), { talk: 42 });
+  });
+});
+
+Deno.test("valid JSON that is not an object fails reads and the login's commit", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    for (const text of ["[]", "null", '"x"']) {
+      await Deno.writeTextFile(path, text);
+      await assertRejects(() => new SessionStore(path).getAll(), SyntaxError);
+    }
+    await Deno.writeTextFile(path, "{}");
+    const store = new SessionStore(path);
+    const staged = await store.stageLogin();
+    // Became an array during the QR wait: before, the commit resolved and the
+    // token vanished in JSON.stringify.
+    await Deno.writeTextFile(path, "[]");
+    await assertRejects(() => staged.commit("synthetic-access"), SyntaxError);
+    assertEquals(await Deno.readTextFile(path), "[]");
+  });
+});
+
+Deno.test("a credential write queued before the retire does not land", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const store = new SessionStore(path);
+    const held = holdAfterRead(store);
+    const first = store.set("reqseq", { talk: 1 });
+    await held.atRead;
+    const late = store.set("refreshToken", "synthetic-late-refresh");
+    retireCredentials(store);
+    held.release();
+    await first;
+    await late;
+    assertEquals(await new SessionStore(path).getAll(), {
+      reqseq: { talk: 1 },
+    });
+  });
+});
+
+Deno.test("retiring a store of an unknown type says so, by type name only", () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args.join(" "));
+  try {
+    retireCredentials(new MemoryStorage({ refreshToken: "synthetic-refresh" }));
+  } finally {
+    console.error = original;
+  }
+  assertEquals(errors, [
+    "[storage] cannot retire credentials on a MemoryStorage",
+  ]);
+});
+
+Deno.test("credential writes sync the directory and other writes do not", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const store = new SessionStore(path);
+    const real = Deno.open;
+    let dirSyncs = 0;
+    Deno.open = ((file: string | URL, options?: Deno.OpenOptions) => {
+      if (String(file) === dir) dirSyncs++;
+      return real(file, options);
+    }) as typeof Deno.open;
+    try {
+      await store.set("reqseq", { talk: 1 });
+      await store.set("e2eeKeys:1", "synthetic-key");
+      assertEquals(dirSyncs, 0);
+      await store.set("refreshToken", "synthetic-refresh");
+      assertEquals(dirSyncs, 1);
+      await store.delete("refreshToken");
+      assertEquals(dirSyncs, 2);
+      const staged = await store.stageLogin();
+      await staged.commit("synthetic-access");
+      assertEquals(dirSyncs, 3);
+      await store.clear();
+      assertEquals(dirSyncs, 4);
+    } finally {
+      Deno.open = real;
+    }
+  });
+});
+
+Deno.test("the start-up sweep removes only interrupted session writes", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const keep = [
+      "storage.json",
+      "storage.json.corrupt-1700000000000",
+      "storage.json.12.tmp",
+      "storage.jsonx.12.3.tmp",
+      "state.json.12.3.tmp",
+      "restriction.json.12.tmp",
+    ];
+    const gone = ["storage.json.4242.1.tmp", "storage.json.7.19.tmp"];
+    for (const name of [...keep, ...gone]) {
+      await Deno.writeTextFile(`${dir}/${name}`, "{}");
+    }
+    await Deno.mkdir(`${dir}/storage.json.5.5.tmp`);
+    assertEquals(await sweepInterruptedWrites(path), 2);
+    const left: string[] = [];
+    for await (const e of Deno.readDir(dir)) left.push(e.name);
+    assertEquals(left.sort(), [...keep, "storage.json.5.5.tmp"].sort());
   });
 });

@@ -211,6 +211,29 @@ Deno.test("a restart keeps the halt until a lift, on the real file", async () =>
   }
 });
 
+Deno.test("the save and the erase each sync the state dir before they return", async () => {
+  const { dir, path } = await restrictionDir();
+  const real = Deno.openSync;
+  const opened: string[] = [];
+  Deno.openSync = ((file: string | URL, options?: Deno.OpenOptions) => {
+    opened.push(String(file));
+    return real(file, options);
+  }) as typeof Deno.openSync;
+  try {
+    const m = await loadModule(path);
+    m.setClient(m.makeClient());
+    m.haltForRestriction(refused("BANNED"));
+    // The temp file, then the directory that holds the new name.
+    assertEquals(opened.slice(-1), [dir]);
+    const afterSave = opened.length;
+    m.liftRestriction();
+    assertEquals(opened.slice(afterSave), [dir]);
+  } finally {
+    Deno.openSync = real;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a restriction file that cannot be read or parsed counts as held", async () => {
   const { dir, path } = await restrictionDir();
   try {
