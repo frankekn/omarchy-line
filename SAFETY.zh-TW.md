@@ -120,7 +120,10 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 提交後的 token 輪替仍使用同一個即時儲存層。每次設定或刪除登入鍵（access token
 `.auth`、`refreshToken`，或 access token 的到期時間 `expire`）或清空 session 檔的
 寫入、每次發布 QR 登入，以及 `restriction.json` 的寫入或刪除，也會同步 state 目錄，
-所以斷電不會讓登出刪掉的 token 回來。
+所以斷電不會讓登出刪掉的 token 回來。QR 登入發布之後，先前 session 的 client
+（token 被保留的那種，例如 resume 因網路失敗）就不能再設定或刪除登入鍵、清空這個
+檔案，或寫入它的請求計數，所以晚到的 token 更新不會把舊帳號的 refresh token 寫到
+新登入旁邊。
 
 | 路徑 | 內容 |
 |---|---|

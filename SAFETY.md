@@ -168,7 +168,12 @@ store. Each session write that sets or deletes a login key (the access token
 `.auth`, `refreshToken`, or `expire`, the access token's expiry time) or
 empties the session file, each publish of a QR login, and each write or
 removal of `restriction.json` also syncs the state directory, so a power loss
-cannot bring back a token that a logout deleted.
+cannot bring back a token that a logout deleted. Once a QR login has
+published, a client from an earlier session (one whose token was kept, for
+example after a resume failed on the network) can no longer set or delete
+login keys, empty the file, or write its request counter there, so a late
+token refresh cannot put the old account's refresh token next to the new
+login.
 
 | Path | What it holds |
 |---|---|

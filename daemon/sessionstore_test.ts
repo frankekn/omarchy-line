@@ -745,3 +745,41 @@ Deno.test("one file the sweep cannot remove does not stop the rest", async () =>
     assertEquals(left, [refused]);
   });
 });
+
+Deno.test("a store opened before a later login published cannot touch its login", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const kept = new SessionStore(path);
+    await kept.set(".auth", "synthetic-auth-a");
+    await kept.set("refreshToken", "synthetic-refresh-a");
+    await kept.set("reqseq", { talk: 7 });
+    const staged = await new SessionStore(path).stageLogin();
+    await staged.set("reqseq", { talk: 1 });
+    await staged.commit("synthetic-auth-b");
+    // The earlier session's late refresh, counter, logout and clear.
+    await kept.set("refreshToken", "synthetic-refresh-a2");
+    await kept.set("expire", 1);
+    await kept.set("reqseq", { talk: 8 });
+    await kept.delete(".auth");
+    retireCredentials(kept);
+    await kept.delete(".auth");
+    await kept.clear();
+    assertEquals(await kept.get(".auth"), undefined);
+    // Other keys still go through: E2EE keys made now cannot be made again.
+    await kept.set("e2eeKeys", { id: 1 });
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-auth-b",
+      reqseq: { talk: 1 },
+      e2eeKeys: { id: 1 },
+    });
+    // The login's own store keeps writing and its logout still deletes.
+    await staged.set("refreshToken", "synthetic-refresh-b");
+    assertEquals(
+      await new SessionStore(path).get("refreshToken"),
+      "synthetic-refresh-b",
+    );
+    retireCredentials(staged);
+    await staged.delete(".auth");
+    assertEquals(await new SessionStore(path).get(".auth"), undefined);
+  });
+});

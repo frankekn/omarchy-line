@@ -124,9 +124,21 @@ function withFileLock(path: string, fn: () => Promise<void>): Promise<void> {
   return run;
 }
 
+/**
+ * Per file, how many QR logins have published (publishStaged()). A store
+ * opened before the latest one belongs to an earlier session: a client whose
+ * credentials were kept (a failed resume, a session kept by a stop) is never
+ * retired, and a refresh it still had on the wire would write that account's
+ * refresh token next to the new login's `.auth`. Such a store treats the
+ * login keys and `reqseq` as retired does.
+ */
+const publishes = new Map<string, number>();
+
 export class SessionStore extends BaseStorage {
   /** See retireCredentials(). */
   private retired = false;
+  /** The publish count this store has seen; see `publishes`. */
+  private seen: number;
 
   /**
    * Creates an empty store when the file is absent and leaves an existing
@@ -134,6 +146,7 @@ export class SessionStore extends BaseStorage {
    */
   constructor(private readonly path: string) {
     super();
+    this.seen = publishes.get(path) ?? 0;
     try {
       Deno.writeTextFileSync(path, "{}", { createNew: true, mode: 0o600 });
     } catch (e) {
@@ -181,20 +194,29 @@ export class SessionStore extends BaseStorage {
     this.retired = true;
   }
 
+  /** Opened before a later login published; see `publishes`. */
+  private superseded(): boolean {
+    return (publishes.get(this.path) ?? 0) !== this.seen;
+  }
+
+  private ended(): boolean {
+    return this.retired || this.superseded();
+  }
+
   async get(key: Storage["Key"]): Promise<Storage["Value"] | undefined> {
-    if (this.retired && CREDENTIAL_KEYS.includes(key)) return undefined;
+    if (this.ended() && CREDENTIAL_KEYS.includes(key)) return undefined;
     return (await this.getAll())[key];
   }
 
   set(key: Storage["Key"], value: Storage["Value"]): Promise<void> {
     const credential = CREDENTIAL_KEYS.includes(key);
-    if (this.retired && (credential || key === "reqseq")) {
+    if (this.ended() && (credential || key === "reqseq")) {
       return Promise.resolve();
     }
     return this.withLock(async () => {
-      // Again here: a set queued behind the logout's own writes must not land
-      // once the logout has retired this store.
-      if (this.retired && credential) return;
+      // Again here: a set queued behind the logout's own writes, or behind a
+      // later login's publish, must not land.
+      if (this.ended() && (credential || key === "reqseq")) return;
       const data = await this.getAll();
       data[key] = value;
       await this.write(data, credential);
@@ -202,15 +224,23 @@ export class SessionStore extends BaseStorage {
   }
 
   delete(key: Storage["Key"]): Promise<void> {
+    const credential = CREDENTIAL_KEYS.includes(key);
     return this.withLock(async () => {
+      // An earlier session's delete, its logout's included, would end the
+      // later login's token. A retired current store still deletes: that is
+      // the logout.
+      if (credential && this.superseded()) return;
       const data = await this.getAll();
       delete data[key];
-      await this.write(data, CREDENTIAL_KEYS.includes(key));
+      await this.write(data, credential);
     });
   }
 
   clear(): Promise<void> {
-    return this.withLock(() => this.write({}, true));
+    return this.withLock(async () => {
+      if (this.superseded()) return;
+      await this.write({}, true);
+    });
   }
 
   async migrate(storage: BaseStorage): Promise<void> {
@@ -246,6 +276,9 @@ export class SessionStore extends BaseStorage {
         else delete merged[key];
       }
       await this.write(merged, true);
+      const count = (publishes.get(this.path) ?? 0) + 1;
+      publishes.set(this.path, count);
+      this.seen = count;
     });
   }
 }
