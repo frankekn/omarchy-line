@@ -324,3 +324,57 @@ Deno.test("pin and mute write their own files and refuse bad ids", async () => {
     await Deno.remove(stateHome, { recursive: true }).catch(() => {});
   }
 });
+
+Deno.test("a child profile with no session empties the last boot's notices.json and stops clean", async () => {
+  const stateHome = await Deno.makeTempDir({ prefix: "enil-smoke-notices-" });
+  const dir = `${stateHome}/enil/profiles/smoke`;
+  const file = `${dir}/notices.json`;
+  await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+  // Synthetic: no real title, preview or mid.
+  await Deno.writeTextFile(
+    file,
+    JSON.stringify({
+      bootId: "earlier-boot",
+      notices: [{ id: "earlier-boot.1", kind: "notice", title: "T" }],
+    }),
+  );
+  const child = new Deno.Command(Deno.execPath(), {
+    args: [
+      "run",
+      ...await daemonPermissionFlags(stateHome),
+      new URL("./daemon.ts", import.meta.url).pathname,
+    ],
+    stdin: "null",
+    stdout: "piped",
+    stderr: "null",
+    // Only a child profile without the web page persists its notices.
+    env: {
+      XDG_STATE_HOME: stateHome,
+      ENIL_PROFILE: "smoke",
+      ENIL_WEB_ADDR: "",
+    },
+  }).spawn();
+  const out = lineReader(child.stdout);
+  try {
+    // The idle edge prints after the no-session branch scheduled the write;
+    // the stop right after must flush it, not exit first.
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      assert(Date.now() < deadline, "daemon never went idle");
+      const line = await out.read(5_000);
+      if (line === "[login] idle ") break;
+    }
+    child.kill("SIGTERM");
+    assertEquals((await child.status).code, 0, "SIGTERM exits cleanly");
+    const saved = JSON.parse(await Deno.readTextFile(file));
+    assert(saved.bootId !== "earlier-boot", "rewritten by this boot");
+    assertEquals(saved.notices, []);
+  } finally {
+    try {
+      child.kill("SIGKILL");
+    } catch { /* already exited */ }
+    await child.status;
+    while (await out.read(1_000) !== null) { /* drain to EOF */ }
+    await Deno.remove(stateHome, { recursive: true }).catch(() => {});
+  }
+});
