@@ -280,6 +280,15 @@ session keys able to fetch it.
   stopping waits up to 2 seconds for its logouts to finish, including one
   sent while it stops, and refuses new logins; a logout cut short leaves the
   token in `storage.json`.
+- **To remove one extra profile and its data**, run
+  `enil-ctl profiles remove <name> --purge`. The daemon stops that profile's
+  daemon (SIGTERM, then SIGKILL after 5 seconds) and deletes
+  `profiles/<name>/` only after it has exited, because it writes its state and
+  messages while it shuts down. If it does not exit or the directory cannot be
+  deleted, the profile is still removed from the list, the command reports an
+  error, and the directory, session keys included, stays on disk; delete it by
+  hand once the process has ended. Log the profile out first to end its LINE
+  session.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then

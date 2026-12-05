@@ -307,6 +307,15 @@ export class ProfileManager {
   readonly #children = new Map<string, ManagedChild>();
   /** Names whose child is still shutting down inside remove(). */
   readonly #removing = new Set<string>();
+  /**
+   * Per name, a child that was told to stop and has not exited yet: stop()
+   * and close() do not wait, so a later remove(), add() or start() must. The
+   * entry stays until the process really ends, past a stop that timed out.
+   */
+  readonly #exiting = new Map<
+    string,
+    { proc: SpawnedProcess; stopped: Promise<boolean> }
+  >();
   readonly #stopGraceMs: number;
   #closed = false;
 
@@ -373,7 +382,7 @@ export class ProfileManager {
     }
     // Its old daemon still writes into the same directory, and a purge under
     // way would delete the new profile's files.
-    if (this.#removing.has(name)) {
+    if (this.#removing.has(name) || this.#exiting.has(name)) {
       throw new Error(`Profile "${name}" 正在移除，請稍後再試`);
     }
     if (this.#records.size >= MAX_PROFILES) {
@@ -447,11 +456,14 @@ export class ProfileManager {
     }
   }
 
-  /** Signals every child and returns at once; daemon shutdown does not wait. */
+  /**
+   * Signals every child and returns at once; daemon shutdown does not wait,
+   * and it exits before any SIGKILL grace period would end, so none starts.
+   */
   close(): void {
     this.#closed = true;
     for (const name of [...this.#children.keys()]) {
-      void this.#stopChild(name);
+      void this.#stopChild(name, false);
     }
   }
 
@@ -479,6 +491,12 @@ export class ProfileManager {
     this.#children.set(name, entry);
     const dir = profileStateDir(this.#baseStateDir, name);
     const launch = (async () => {
+      // A stop() just before: its daemon still writes into this directory.
+      const old = this.#exiting.get(name);
+      if (old && !(await old.stopped)) {
+        this.#log(`[profiles] ${name} not started: its old daemon still runs`);
+        return;
+      }
       await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
       if (this.#closed || entry.stopping || !this.#records.get(name)?.enabled) {
         return;
@@ -515,23 +533,44 @@ export class ProfileManager {
   /**
    * Sends SIGTERM and forgets the child at once, then resolves true when it
    * has exited: after the grace period, SIGKILL and one more grace period.
-   * False means it still runs.
+   * False means it still runs. A name stopped earlier and still exiting
+   * (see #exiting) answers with that stop's outcome. `escalate` false sends
+   * SIGTERM only and resolves at once.
    */
-  async #stopChild(name: string): Promise<boolean> {
+  async #stopChild(name: string, escalate = true): Promise<boolean> {
     const entry = this.#children.get(name);
-    if (!entry) return true;
-    entry.stopping = true;
-    if (entry.retryTimer != null) {
-      clearTimeout(entry.retryTimer);
-      entry.retryTimer = null;
+    if (entry) {
+      entry.stopping = true;
+      if (entry.retryTimer != null) {
+        clearTimeout(entry.retryTimer);
+        entry.retryTimer = null;
+      }
+      const proc = entry.proc;
+      try {
+        proc?.kill("SIGTERM");
+      } catch { /* already exited */ }
+      entry.proc = null;
+      this.#children.delete(name);
+      if (!escalate) return true;
+      if (proc) {
+        const stopped = this.#escalate(name, proc);
+        this.#exiting.set(name, { proc, stopped });
+        void proc.status.catch(() => {}).finally(() => {
+          if (this.#exiting.get(name)?.proc === proc) {
+            this.#exiting.delete(name);
+          }
+        });
+      } else {
+        // A launch still at its mkdir sees `stopping` and spawns nothing; a
+        // purge must not delete the directory before that mkdir lands.
+        await entry.starting?.catch(() => {});
+      }
     }
-    const proc = entry.proc;
-    try {
-      proc?.kill("SIGTERM");
-    } catch { /* already exited */ }
-    entry.proc = null;
-    this.#children.delete(name);
-    if (!proc) return true;
+    const exiting = this.#exiting.get(name);
+    return exiting ? await exiting.stopped : true;
+  }
+
+  async #escalate(name: string, proc: SpawnedProcess): Promise<boolean> {
     if (await exitsWithin(proc, this.#stopGraceMs)) return true;
     this.#log(`[profiles] ${name} ignored SIGTERM; sending SIGKILL`);
     try {

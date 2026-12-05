@@ -227,6 +227,9 @@ Deno.test("purge sends SIGKILL to a child that ignores SIGTERM, and keeps the di
     assertEquals(stuck.signals, ["SIGTERM", "SIGKILL"]);
     assertEquals(await exists(`${base}/profiles/home`), true);
     assertEquals(mgrStuck.stateDirOf("home"), null);
+    // The name stays taken while that daemon runs: a new one would share its
+    // directory, and a later purge would not wait for the old one.
+    await assertRejects(() => mgrStuck.add("home"), Error, "正在移除");
   } finally {
     mgr.close();
     mgrStuck.close();
@@ -234,7 +237,105 @@ Deno.test("purge sends SIGKILL to a child that ignores SIGTERM, and keeps the di
   }
 });
 
-Deno.test("a purge that cannot delete the profile dir rejects, over the socket too", async () => {
+Deno.test("a purge right after a stop waits for the stopped child's last writes", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-stop-purge-" });
+  const { signals, exits, spawner } = lingeringSpawner(["SIGTERM"]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await mgr.stop("work");
+    await mgr.remove("work", true);
+    await Promise.all(exits);
+    assertEquals(signals, ["SIGTERM"]);
+    assertEquals(await exists(`${base}/profiles/work`), false);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a start right after a stop spawns only once the old child has exited", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-stop-start-" });
+  const { exits, spawner } = lingeringSpawner(["SIGTERM"]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await mgr.stop("work");
+    let oldDone = false;
+    void exits[0].then(() => oldDone = true);
+    await mgr.start("work");
+    assertEquals(exits.length, 2, "a new child runs");
+    assert(oldDone, "the old child had exited before it spawned");
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a purge during a start that has not spawned yet leaves no dir behind", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-start-purge-" });
+  const { exits, spawner } = lingeringSpawner(["SIGTERM"]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await mgr.stop("work");
+    // Waits for the old child, then makes the directory, then sees the purge.
+    const starting = mgr.start("work");
+    await mgr.remove("work", true);
+    await starting;
+    await Promise.all(exits);
+    assertEquals(exits.length, 1, "nothing new was spawned");
+    assertEquals(await exists(`${base}/profiles/work`), false);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a stop does not wait for its child", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-stop-nowait-" });
+  const stuck = lingeringSpawner([]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: stuck.spawner,
+    log: () => {},
+    stopGraceMs: 20,
+  });
+  try {
+    await mgr.add("work");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const first = await Promise.race([
+      mgr.stop("work").then(() => "stopped"),
+      new Promise((r) => timer = setTimeout(() => r("waited"), 10)),
+    ]);
+    clearTimeout(timer);
+    // Waiting would take both 20 ms grace periods.
+    assertEquals(first, "stopped");
+    assertEquals(stuck.signals, ["SIGTERM"]);
+  } finally {
+    mgr.close();
+    await new Promise((r) => setTimeout(r, 60));
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test({
+  name:
+    "a purge that cannot delete the profile dir rejects, over the socket too",
+  ignore: Deno.uid() === 0,
+}, async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-purge-fail-" });
   const { spawner } = fakeSpawner();
   const mgr = new ProfileManager({
@@ -245,7 +346,7 @@ Deno.test("a purge that cannot delete the profile dir rejects, over the socket t
   try {
     await mgr.add("work");
     await Deno.writeTextFile(`${base}/profiles/work/state.json`, "{}");
-    // Entries of a read-only directory cannot be unlinked.
+    // Entries of a read-only directory cannot be unlinked (except by root).
     await Deno.chmod(`${base}/profiles/work`, 0o500);
     const reply = await handleProfileCommand(
       { cmd: "profilesRemove", name: "work", purge: true },
@@ -386,6 +487,64 @@ Deno.test("web gateway exposes /api/profiles and isolates /p/<name>/api/{file,up
   } finally {
     web.close();
     mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("the web API answers a name still being removed with 409 and a purge that left data with 500", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-web-profile-errors-" });
+  await Deno.mkdir(`${base}/media`, { recursive: true });
+  const key = "test-key-0123456789abcdef";
+  const addr = "100.64.0.1:3440";
+  const web = await createWeb({
+    addr,
+    key,
+    stateDir: base,
+    profiles: {
+      stateDirOf: () => null,
+      list: () => Promise.resolve([]),
+      add: (name) =>
+        Promise.reject(new Error(`Profile "${name}" 正在移除，請稍後再試`)),
+      remove: (name) =>
+        Promise.reject(
+          new Error(
+            `Profile "${name}" 已移除，但它的 daemon 沒有結束，資料未刪除：x`,
+          ),
+        ),
+    },
+    log: () => {},
+  });
+  try {
+    const origin = `http://${addr}`;
+    const signin = await web.handle(
+      new Request(`${origin}/api/signin`, {
+        method: "POST",
+        headers: { host: addr, origin, "content-type": "application/json" },
+        body: JSON.stringify({ key }),
+      }),
+    );
+    const cookie = (signin.headers.get("set-cookie") ?? "").split(";")[0];
+    const authed = (path: string, init: RequestInit) =>
+      new Request(`${origin}${path}`, {
+        ...init,
+        headers: { host: addr, origin, cookie, ...(init.headers ?? {}) },
+      });
+    const add = await web.handle(
+      authed("/api/profiles", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "work" }),
+      }),
+    );
+    assertEquals(add.status, 409);
+    await add.body?.cancel();
+    const del = await web.handle(
+      authed("/api/profiles/work?purge=1", { method: "DELETE" }),
+    );
+    assertEquals(del.status, 500);
+    await del.body?.cancel();
+  } finally {
+    web.close();
     await Deno.remove(base, { recursive: true });
   }
 });

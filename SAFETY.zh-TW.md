@@ -212,6 +212,11 @@ daemon 刪掉，不管送出成功或失敗。
   停掉 daemon，再從 state 目錄手動刪掉 `storage.json`。這樣也會刪掉 E2EE 金鑰和
   登入憑證，下次登入會重新產生。daemon 關閉時，會等登出完成最多 2 秒（關閉期間才送來的
   登出也算），並拒絕新的登入；被截斷的登出會把 token 留在 `storage.json`。
+- **要移除一個額外 profile 和它的資料**，執行 `enil-ctl profiles remove <name> --purge`。
+  daemon 會先停掉該 profile 的 daemon（送 SIGTERM，5 秒後再送 SIGKILL），等它結束後
+  才刪除 `profiles/<name>/`，因為它在關閉時還會寫入狀態和訊息。如果它沒有結束，或目錄
+  刪不掉，profile 仍會從清單移除，指令會回報錯誤，目錄（包括 session 金鑰）會留在磁碟上；
+  等該 process 結束後再手動刪除。要結束它的 LINE session，請先讓該 profile 登出。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、
