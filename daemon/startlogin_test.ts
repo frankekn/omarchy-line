@@ -79,8 +79,8 @@ export const calls = { store: 0, qr: 0, pin: 0, profile: 0, cleanup: 0, revoke: 
 export const credentials = { ".auth": "offline-token", refreshToken: "offline-refresh" };
 export const states = [];
 export const held = [];
-// Records how many cleanups ran first: the cleanup's lift would erase a hold
-// recorded before it.
+// Records how many cleanups ran first: the hold must come before the
+// cleanup's first await, which a stop's forced exit can follow.
 function holdRestriction(_e) { held.push({ cleanupsBefore: calls.cleanup }); }
 export const logs = [];
 const console = { error(...args) { logs.push(args.join(" ")); } };

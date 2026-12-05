@@ -430,90 +430,108 @@ Deno.test("a child profile with no session empties the last boot's notices.json 
 Deno.test("a restriction an earlier run kept stops the boot resume before it reaches LINE", async () => {
   const stateHome = await Deno.makeTempDir({ prefix: "enil-smoke-" });
   const dir = `${stateHome}/enil`;
-  await Deno.mkdir(dir, { recursive: true });
-  // A stored session (synthetic, never sent) and the halt the last run left.
-  await Deno.writeTextFile(
-    `${dir}/storage.json`,
-    JSON.stringify({
-      ".auth": "synthetic-access",
-      refreshToken: "synthetic-refresh",
-    }),
-    { mode: 0o600 },
-  );
-  await Deno.writeTextFile(
-    `${dir}/restriction.json`,
-    JSON.stringify({ code: "EXCESSIVE_ACCESS", since: 1 }),
-    { mode: 0o600 },
-  );
-  // A session write a crash left between its fsync and its rename.
-  await Deno.writeTextFile(
-    `${dir}/storage.json.99.1.tmp`,
-    JSON.stringify({ refreshToken: "synthetic-stale" }),
-    { mode: 0o600 },
-  );
-  // The QR of a login the last run's exit cut short, next to a file the
-  // removal must leave alone.
-  await Deno.writeTextFile(`${dir}/qr-1.png`, "synthetic");
-  await Deno.writeTextFile(`${dir}/qr-notes.txt`, "synthetic");
-  // No network but the daemon's own socket: were the resume to try LINE
-  // anyway, Deno would refuse it ("Requires net access", reported on the
-  // login error line) instead of a request leaving this machine.
-  const flags = [
-    ...(await daemonPermissionFlags(stateHome)).filter((f) =>
-      !f.startsWith("--allow-net")
-    ),
-    `--allow-net=unix:${dir}/sock`,
-  ];
-  const child = new Deno.Command(Deno.execPath(), {
-    args: ["run", ...flags, new URL("./daemon.ts", import.meta.url).pathname],
-    stdin: "null",
-    stdout: "piped",
-    stderr: "piped",
-    clearEnv: true,
-    env: smokeEnv(stateHome),
-  }).spawn();
-  const stderr = new Response(child.stderr).text();
-  const out = lineReader(child.stdout);
-  const lines: string[] = [];
-  const deadline = Date.now() + 30_000;
-  while (!lines.some((line) => line.startsWith("[login] error"))) {
-    assert(Date.now() < deadline, `no login error line:\n${lines.join("\n")}`);
-    const line = await out.read(5_000);
-    if (line !== null) lines.push(line);
+  // A failed assertion still stops the daemon and removes the dir.
+  let child: Deno.ChildProcess | null = null;
+  let stderr: Promise<string> | null = null;
+  let out: ReturnType<typeof lineReader> | null = null;
+  try {
+    await Deno.mkdir(dir, { recursive: true });
+    // A stored session (synthetic, never sent) and the halt the last run left.
+    await Deno.writeTextFile(
+      `${dir}/storage.json`,
+      JSON.stringify({
+        ".auth": "synthetic-access",
+        refreshToken: "synthetic-refresh",
+      }),
+      { mode: 0o600 },
+    );
+    await Deno.writeTextFile(
+      `${dir}/restriction.json`,
+      JSON.stringify({ code: "EXCESSIVE_ACCESS", since: 1 }),
+      { mode: 0o600 },
+    );
+    // A session write a crash left between its fsync and its rename.
+    await Deno.writeTextFile(
+      `${dir}/storage.json.99.1.tmp`,
+      JSON.stringify({ refreshToken: "synthetic-stale" }),
+      { mode: 0o600 },
+    );
+    // The QR of a login the last run's exit cut short, next to a file the
+    // removal must leave alone.
+    await Deno.writeTextFile(`${dir}/qr-1.png`, "synthetic");
+    await Deno.writeTextFile(`${dir}/qr-notes.txt`, "synthetic");
+    // No network but the daemon's own socket: were the resume to try LINE
+    // anyway, Deno would refuse it ("Requires net access", reported on the
+    // login error line) instead of a request leaving this machine.
+    const flags = [
+      ...(await daemonPermissionFlags(stateHome)).filter((f) =>
+        !f.startsWith("--allow-net")
+      ),
+      `--allow-net=unix:${dir}/sock`,
+    ];
+    child = new Deno.Command(Deno.execPath(), {
+      args: ["run", ...flags, new URL("./daemon.ts", import.meta.url).pathname],
+      stdin: "null",
+      stdout: "piped",
+      stderr: "piped",
+      clearEnv: true,
+      env: smokeEnv(stateHome),
+    }).spawn();
+    stderr = new Response(child.stderr).text();
+    out = lineReader(child.stdout);
+    const lines: string[] = [];
+    const deadline = Date.now() + 30_000;
+    while (!lines.some((line) => line.startsWith("[login] error"))) {
+      assert(
+        Date.now() < deadline,
+        `no login error line:\n${lines.join("\n")}`,
+      );
+      const line = await out.read(5_000);
+      if (line !== null) lines.push(line);
+    }
+    // Long enough for a resume retry or a refresh round to show up if one ran.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    child.kill("SIGTERM");
+    const status = await child.status;
+    child = null;
+    assertEquals(status.code, 0, "SIGTERM exits cleanly");
+    const errText = await stderr;
+    const all = `${lines.join("\n")}\n${errText}`;
+    assert(!/NotCapable|Requires net access/.test(all), all);
+    assert(errText.includes("EXCESSIVE_ACCESS: still in force"), errText);
+    const state = JSON.parse(
+      await Deno.readTextFile(`${dir}/state.json`),
+    ) as { login: Record<string, unknown> };
+    assertEquals(state.login.status, "error");
+    assertEquals(state.login.reason, "restricted");
+    assertEquals(state.login.attempt, "resume");
+    assertEquals(state.login.settled, false);
+    // Kept for the start after this one, and the session with it.
+    assertEquals(
+      JSON.parse(await Deno.readTextFile(`${dir}/restriction.json`)).code,
+      "EXCESSIVE_ACCESS",
+    );
+    assert(
+      (await Deno.readTextFile(`${dir}/storage.json`)).includes(".auth"),
+    );
+    // The start-up sweep removed the interrupted write and nothing else.
+    await assertRejects(
+      () => Deno.stat(`${dir}/storage.json.99.1.tmp`),
+      Deno.errors.NotFound,
+    );
+    assert(all.includes("[storage] removed 1 interrupted write(s)"), all);
+    await assertRejects(
+      () => Deno.stat(`${dir}/qr-1.png`),
+      Deno.errors.NotFound,
+    );
+    await Deno.stat(`${dir}/qr-notes.txt`);
+  } finally {
+    if (child) {
+      child.kill("SIGTERM");
+      await child.status;
+    }
+    if (out) { while (await out.read(1_000) !== null) { /* drain to EOF */ } }
+    await stderr?.catch(() => {});
+    await Deno.remove(stateHome, { recursive: true }).catch(() => {});
   }
-  // Long enough for a resume retry or a refresh round to show up if one ran.
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
-  child.kill("SIGTERM");
-  assertEquals((await child.status).code, 0, "SIGTERM exits cleanly");
-  const errText = await stderr;
-  const all = `${lines.join("\n")}\n${errText}`;
-  assert(!/NotCapable|Requires net access/.test(all), all);
-  assert(errText.includes("EXCESSIVE_ACCESS: still in force"), errText);
-  const state = JSON.parse(
-    await Deno.readTextFile(`${dir}/state.json`),
-  ) as { login: Record<string, unknown> };
-  assertEquals(state.login.status, "error");
-  assertEquals(state.login.reason, "restricted");
-  assertEquals(state.login.attempt, "resume");
-  assertEquals(state.login.settled, false);
-  // Kept for the start after this one, and the session with it.
-  assertEquals(
-    JSON.parse(await Deno.readTextFile(`${dir}/restriction.json`)).code,
-    "EXCESSIVE_ACCESS",
-  );
-  assert(
-    (await Deno.readTextFile(`${dir}/storage.json`)).includes(".auth"),
-  );
-  // The start-up sweep removed the interrupted write and nothing else.
-  await assertRejects(
-    () => Deno.stat(`${dir}/storage.json.99.1.tmp`),
-    Deno.errors.NotFound,
-  );
-  assert(all.includes("[storage] removed 1 interrupted write(s)"), all);
-  await assertRejects(
-    () => Deno.stat(`${dir}/qr-1.png`),
-    Deno.errors.NotFound,
-  );
-  await Deno.stat(`${dir}/qr-notes.txt`);
-  await Deno.remove(stateHome, { recursive: true }).catch(() => {});
 });

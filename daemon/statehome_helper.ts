@@ -7,6 +7,13 @@
  *
  * deno test shares one process env across test files and fires "unload"
  * before it loads the next file, so the previous value is put back there.
+ *
+ * That holds only for a serial run (`deno task test`). Under `deno test
+ * --parallel` every test file runs in the same process, so XDG_STATE_HOME is
+ * one value for all of them. One file's unload can then put the real value
+ * back before another file's config.ts reads it, and that file writes the
+ * real state dir again. Do not run files that import this helper with
+ * --parallel.
  */
 const previous = Deno.env.get("XDG_STATE_HOME");
 const dir = Deno.makeTempDirSync({ prefix: "enil-statehome-" });

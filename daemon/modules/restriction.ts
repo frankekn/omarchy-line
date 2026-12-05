@@ -4,7 +4,9 @@
  * restrictionCode in text.ts), every automatic path -- the poll, the refresh
  * retry, the watchdog reconnect, the suspend-resume reconnect, the push
  * streams -- checks `restriction` and stands down. Only a user action lifts
- * it: a manual sync (syncNow) or a login (logoutClaimed on the way to it).
+ * it: a manual sync (syncNow), a login that succeeds (onLoggedIn), or a
+ * logout once its teardown has cleared the token (logout). The teardown alone
+ * (logoutClaimed) does not: it also cleans up a failed login.
  *
  * The halt outlives the process. It is kept in restriction.json in the state
  * dir, written before the halt returns and removed only by the lift, and the
@@ -150,8 +152,9 @@ export function restoreRestriction(): void {
 /**
  * A login or resume LINE refused with a restriction code. No client holds a
  * session, so there is no listen or connect step to take away: what matters
- * is that the next start does not try again on its own. Recorded after the
- * failed attempt's logoutClaimed, whose lift would otherwise erase it.
+ * is that the next start does not try again on its own. Recorded before the
+ * failed attempt's cleanup (logoutClaimed) and before any await, since a
+ * stop's forced exit can follow the first await. The cleanup keeps it.
  */
 export function holdRestriction(e: unknown): void {
   if (restriction) return;
