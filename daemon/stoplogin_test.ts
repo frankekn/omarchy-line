@@ -28,13 +28,16 @@ interface StopLoginModule {
     kept: number;
     listen: number;
     refresh: number;
+    profile: number;
     revoked: unknown[];
     cleared: unknown[];
   };
   statuses: string[];
   writes: [string, string][];
   storageListeners: string[];
-  fakeClient: object;
+  fakeClient: { base: { profile?: unknown } };
+  rotate(token: string): Promise<void>;
+  setLoginState(next: { status: string; reason?: string }): void;
   failAuth: { on: boolean };
   hold(point: string): Held;
   getClient(): object | null;
@@ -66,7 +69,7 @@ async function load(): Promise<StopLoginModule> {
 
   const prelude = `
 export const calls = {
-  auth: 0, qr: 0, commit: 0, kept: 0, listen: 0, refresh: 0,
+  auth: 0, qr: 0, commit: 0, kept: 0, listen: 0, refresh: 0, profile: 0,
   revoked: [], cleared: [],
 };
 export const statuses = [];
@@ -101,10 +104,12 @@ function liftRestriction() {}
 let login = { status: "starting", attempt: "resume" };
 export function getLogin() { return login; }
 export function getOperation() { return loginOperation; }
+export function setLoginState(next) { login = next; }
+// Like the real one: the status changes at once, the state write is awaited.
 async function setLogin(status, extra = {}) {
+  login = { status, ...extra };
   statuses.push(status);
   await at("setLogin:" + status);
-  login = { status, ...extra };
 }
 function setLink() {}
 function setMe() {}
@@ -114,19 +119,39 @@ export const fakeClient = {
   authToken: "synthetic-access",
   base: {
     profile: { mid: "u-self", displayName: "self" },
+    // One write at a time, in call order, as SessionStore does per instance
+    // (sessionstore_test.ts): what decides which of two tokens is stored last.
     storage: {
-      async set(key, value) {
-        await at("write:" + key);
-        writes.push([key, value]);
+      queue: Promise.resolve(),
+      set(key, value) {
+        const run = this.queue.then(async () => {
+          await at("write:" + key);
+          writes.push([key, value]);
+        });
+        this.queue = run.catch(() => {});
+        return run;
       },
     },
-    on(event) { storageListeners.push(event); },
+    handlers: new Map(),
+    on(event, handler) {
+      storageListeners.push(event);
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
+    },
     poll: {},
   },
   on() {},
   listen() { calls.listen++; },
-  async getMyProfile() { return this.base.profile; },
+  async getMyProfile() {
+    calls.profile++;
+    return { mid: "u-self", displayName: "self" };
+  },
 };
+/** What linejs does on a response carrying x-line-next-access. */
+export async function rotate(token) {
+  for (const h of fakeClient.base.handlers.get("update:authtoken") ?? []) {
+    await h(token);
+  }
+}
 async function loginWithAuthToken() {
   calls.auth++;
   await at("auth");
@@ -148,6 +173,7 @@ class SessionStore {
     return { ".auth": "synthetic-stored", refreshToken: "synthetic-refresh" }[key];
   }
   async stageLogin() {
+    await at("stage");
     return { async commit() { calls.commit++; } };
   }
 }
@@ -414,4 +440,78 @@ Deno.test("a QR login that completes during a stop keeps its session and starts 
   assertEquals(m.getClient(), m.fakeClient);
   assertEquals(m.calls.listen + m.calls.refresh, 0);
   assertEquals(m.calls.revoked, []);
+});
+
+Deno.test("a stop during the storage reads leaves a retry's state as it was", async () => {
+  const m = await load();
+  m.setLoginState({ status: "error", reason: "network" });
+  const held = m.hold("get:expire");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assertEquals(await resume, "busy");
+  assertEquals(m.statuses, []);
+  assertEquals(m.getLogin().status, "error");
+});
+
+Deno.test("a stop while the QR login is staged writes no starting state", async () => {
+  const m = await load();
+  const held = m.hold("stage");
+  const login = m.startLogin();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assert(await login);
+  assertEquals(m.statuses, []);
+  assertEquals(m.calls.qr, 0);
+});
+
+Deno.test("a stop during the profile setup starts no push or refresh and writes no ok", async () => {
+  const m = await load();
+  const held = m.hold("kept");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  await resume;
+  assert(!m.statuses.includes("ok"));
+  assertEquals(m.calls.listen + m.calls.refresh, 0);
+});
+
+Deno.test("a stop during authentication asks LINE for no profile either", async () => {
+  const m = await load();
+  m.fakeClient.base.profile = undefined; // ready() left none: the fallback asks
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  await resume;
+  assertEquals(m.calls.profile, 0);
+  assertEquals(authWrites(m), 1);
+});
+
+Deno.test("a token rotated while the login token is written is the one stored", async () => {
+  const m = await load();
+  const held = m.hold("write:.auth");
+  const resume = m.tryResume();
+  await held.reached;
+  const rotated = m.rotate("synthetic-rotated");
+  held.release();
+  await rotated;
+  assertEquals(await resume, "ok");
+  assertEquals(m.writes.filter(([key]) => key === ".auth").at(-1), [
+    ".auth",
+    "synthetic-rotated",
+  ]);
+});
+
+Deno.test("a rotation after a logout does not bring the token back", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  assertEquals(await m.logout(), { ok: true });
+  const before = m.writes.length;
+  await m.rotate("synthetic-late");
+  assertEquals(m.writes.length, before);
 });

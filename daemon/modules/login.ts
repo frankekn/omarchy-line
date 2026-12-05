@@ -217,9 +217,12 @@ async function startLogin(): Promise<boolean> {
   let committed = false;
   try {
     const storage = await (await sessionStorage()).stageLogin();
+    // A stop under way: no QR for a process about to exit. Checked before the
+    // state write too, since a "starting" with no client makes the socket
+    // refuse a logout until the exit. The staged store lives in memory only,
+    // so nothing is left behind.
+    if (stopRequested) return true;
     await setLogin("starting", { attempt: "manual" });
-    // A stop during the awaits above: no QR for a process about to exit. The
-    // staged store lives in memory only, so nothing is left behind.
     if (stopRequested) return true;
     const c = await loginWithQR({
       async onReceiveQRUrl(url: string) {
@@ -439,15 +442,18 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
       undefined
     );
     const expire = await storage.get("expire").catch(() => undefined);
+    // A stop under way authenticates nothing, unless a logout also asked:
+    // that one still needs the token authenticated to revoke it. Checked
+    // before the state write too: a retry's "error" stays as it was, and a
+    // "starting" with no client would make the socket refuse a logout.
+    if (stopRequested && !cancelled()) return "busy";
     let candidate: Client | null = null;
     try {
       // Once a token has been read, a concurrent logout must still take it
       // through authentication so logoutZ can revoke the server-side session.
       // Skipping straight to local deletion would leave a copied token valid.
       if (!cancelled()) await setLogin("starting", { attempt: "resume" });
-      // A stop under way (also one that began during that write)
-      // authenticates nothing, unless a logout also asked: that one still
-      // needs the token authenticated to revoke it.
+      // Again for a stop that began during that write.
       if (stopRequested && !cancelled()) return "busy";
       const c = await loginWithAuthToken({
         accessToken: token,
