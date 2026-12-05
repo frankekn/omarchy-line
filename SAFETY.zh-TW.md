@@ -116,15 +116,16 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
 
 QR 登入期間的憑證與金鑰變更先留在記憶體。認證及首次 profile 請求成功後，才連同
 access token 原子發布完整的新 session。提交前登入失敗，原本的 session 存檔不變；
-提交後的 token 輪替仍使用同一個即時儲存層。每次新增或刪除登入 token 的寫入，以及
+提交後的 token 輪替仍使用同一個即時儲存層。每次設定或刪除登入 token 欄位（`.auth`、
+`refreshToken`、`expire`）的 session 寫入，以及
 `restriction.json` 的寫入或刪除，也會同步 state 目錄，所以斷電不會讓登出刪掉的
 token 回來。
 
 | 路徑 | 內容 |
 |---|---|
 | `storage.json` | 你的登入 token、refresh token、E2EE 金鑰、登入憑證、聯絡人的 E2EE 公鑰，以及哪些聊天室使用 Letter Sealing。**這個檔案就是你的 LINE 帳號。** |
-| `storage.json.corrupt-<時間>` | daemon 讀不了、或內容不是 JSON 物件，而以權限 `0600` 移到一旁的 session 檔，裡面可能還有你的金鑰。daemon 不會刪除它。 |
-| `storage.json.<pid>.<n>.tmp` | 寫入 session 時在改名前因當機中斷留下的檔案，內有整份 session，包括 token。daemon 每次啟動都會刪除這些檔案。 |
+| `storage.json.corrupt-<時間>` | daemon 讀不了、或內容不是 JSON 物件，而以權限 `0600` 移到一旁的 session 檔，裡面可能還有你的金鑰。daemon 不會刪除它，每次啟動都會把它設回 `0600`；設不了時（例如檔案屬於別的使用者）會記一行 log。 |
+| `storage.json.<pid>.<n>.tmp`（舊版為 `storage.json.<pid>.tmp`） | 寫入 session 時在改名前因當機中斷留下的檔案，內有整份 session，包括 token。daemon 每次啟動都會刪除這些檔案。 |
 | `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。不會自動清理。 |
 | `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的可重建 SQLite + FTS5 搜尋索引（含解密後的 Letter Sealing 明文），權限同為 `0600`，不另加密。 |
 | `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |

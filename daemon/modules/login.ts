@@ -209,9 +209,16 @@ async function sessionStorage(): Promise<SessionStore> {
   } catch (e) {
     if (e instanceof SyntaxError) {
       const quarantined = `${STORAGE_PATH}.corrupt-${Date.now()}`;
-      // It may still hold the keys, and FileStorage created files 0644; the
-      // start-up chmod only knows the live name.
-      await Deno.chmod(STORAGE_PATH, 0o600).catch(() => {});
+      // It may still hold the keys, and FileStorage created files 0644. Moved
+      // aside even when this fails (a file another user owns); the next
+      // start's sweep tries the mode again.
+      await Deno.chmod(STORAGE_PATH, 0o600).catch((err) =>
+        console.error(
+          `[storage] could not make the broken session file private: ${
+            err instanceof Error ? err.name : err
+          }`,
+        )
+      );
       await Deno.rename(STORAGE_PATH, quarantined).catch(() => {});
       console.error(`[storage] corrupt session moved to ${quarantined}`);
     } else if (!(e instanceof Deno.errors.NotFound)) {

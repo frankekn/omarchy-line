@@ -48,7 +48,7 @@ import {
 import { loadAvatarIndex, sweepAvatars } from "./modules/avatars.ts";
 import { sweepAlbumMedia } from "./modules/albums.ts";
 import { errorLine } from "./modules/text.ts";
-import { sweepInterruptedWrites } from "./sessionstore.ts";
+import { sweepSessionLeftovers } from "./sessionstore.ts";
 import {
   categoryStore,
   hydrateEventLog,
@@ -120,7 +120,7 @@ async function main() {
     Deno.exit(1);
   }
   // Under the lock, before anything opens the session store.
-  await sweepInterruptedWrites(STORAGE_PATH).then(
+  await sweepSessionLeftovers(STORAGE_PATH).then(
     (n) => n && console.log(`[storage] removed ${n} interrupted write(s)`),
     (error) =>
       console.error(`[storage] temp sweep failed: ${errorLine(error)}`),

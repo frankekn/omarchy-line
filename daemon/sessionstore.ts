@@ -52,24 +52,37 @@ function parentDir(path: string): string {
 }
 
 /**
- * Removes the `<storage.json>.<pid>.<seq>.tmp` files a crash left between a
- * write and its rename. Each holds a whole copy of the session, token
- * included, that no logout would delete. Called at start, after the instance
- * lock and before any store opens, so no write of this or another daemon is in
- * flight. Returns how many it removed.
+ * The start-up pass over what earlier runs left next to `<storage.json>`.
+ * Removes the `.<pid>.<seq>.tmp` files (`.<pid>.tmp` before 437d4b0) a crash
+ * left between a write and its rename: each holds a whole copy of the session,
+ * token included, that no logout would delete. Sets the `.corrupt-<time>`
+ * copies to 0600, which older versions moved aside at whatever mode they had.
+ * Called after the instance lock and before any store opens, so no write of
+ * this or another daemon is in flight. A file it cannot handle is logged by
+ * name and does not stop the rest. Returns how many temp files it removed.
  */
-export async function sweepInterruptedWrites(path: string): Promise<number> {
+export async function sweepSessionLeftovers(path: string): Promise<number> {
   const dir = parentDir(path);
   const prefix = `${path.slice(path.lastIndexOf("/") + 1)}.`;
   let removed = 0;
   for await (const entry of Deno.readDir(dir)) {
+    // Not a symlink: chmod and remove would act on what it points to.
     if (!entry.isFile || !entry.name.startsWith(prefix)) continue;
-    if (!/^\d+\.\d+\.tmp$/.test(entry.name.slice(prefix.length))) continue;
+    const kind = entry.name.slice(prefix.length);
     try {
-      await Deno.remove(`${dir}/${entry.name}`);
-      removed++;
+      if (/^\d+(\.\d+)?\.tmp$/.test(kind)) {
+        await Deno.remove(`${dir}/${entry.name}`);
+        removed++;
+      } else if (/^corrupt-\d+$/.test(kind)) {
+        await Deno.chmod(`${dir}/${entry.name}`, 0o600);
+      }
     } catch (e) {
-      if (!(e instanceof Deno.errors.NotFound)) throw e;
+      if (e instanceof Deno.errors.NotFound) continue;
+      console.error(
+        `[storage] could not tidy ${entry.name}: ${
+          e instanceof Error ? e.name : e
+        }`,
+      );
     }
   }
   return removed;

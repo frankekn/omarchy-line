@@ -13,7 +13,7 @@ import { type BaseStorage, MemoryStorage } from "@evex/linejs/storage";
 import {
   retireCredentials,
   SessionStore,
-  sweepInterruptedWrites,
+  sweepSessionLeftovers,
 } from "./sessionstore.ts";
 
 Deno.test("staged QR credentials do not inherit old access or refresh tokens", async () => {
@@ -499,6 +499,9 @@ Deno.test("credential writes sync the directory and other writes do not", async 
       if (String(file) === dir) dirSyncs++;
       return real(file, options);
     }) as typeof Deno.open;
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.join(" "));
     try {
       await store.set("reqseq", { talk: 1 });
       await store.set("e2eeKeys:1", "synthetic-key");
@@ -512,8 +515,11 @@ Deno.test("credential writes sync the directory and other writes do not", async 
       assertEquals(dirSyncs, 3);
       await store.clear();
       assertEquals(dirSyncs, 4);
+      // Opened is not synced: syncDir() logs a failed sync and carries on.
+      assertEquals(errors, []);
     } finally {
       Deno.open = real;
+      console.error = error;
     }
   });
 });
@@ -524,19 +530,84 @@ Deno.test("the start-up sweep removes only interrupted session writes", async ()
     const keep = [
       "storage.json",
       "storage.json.corrupt-1700000000000",
-      "storage.json.12.tmp",
+      "storage.json.12.tmp.bak",
       "storage.jsonx.12.3.tmp",
       "state.json.12.3.tmp",
       "restriction.json.12.tmp",
     ];
-    const gone = ["storage.json.4242.1.tmp", "storage.json.7.19.tmp"];
+    // The last one is the name before 437d4b0: one number, the pid.
+    const gone = [
+      "storage.json.4242.1.tmp",
+      "storage.json.7.19.tmp",
+      "storage.json.12.tmp",
+    ];
     for (const name of [...keep, ...gone]) {
       await Deno.writeTextFile(`${dir}/${name}`, "{}");
     }
     await Deno.mkdir(`${dir}/storage.json.5.5.tmp`);
-    assertEquals(await sweepInterruptedWrites(path), 2);
+    await Deno.symlink(
+      `${dir}/state.json.12.3.tmp`,
+      `${dir}/storage.json.6.tmp`,
+    );
+    assertEquals(await sweepSessionLeftovers(path), 3);
     const left: string[] = [];
     for await (const e of Deno.readDir(dir)) left.push(e.name);
-    assertEquals(left.sort(), [...keep, "storage.json.5.5.tmp"].sort());
+    assertEquals(
+      left.sort(),
+      [...keep, "storage.json.5.5.tmp", "storage.json.6.tmp"].sort(),
+    );
+  });
+});
+
+Deno.test("the start-up sweep makes older quarantined copies private", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    for (const name of ["storage.json.corrupt-1", "storage.json.bak"]) {
+      await Deno.writeTextFile(`${dir}/${name}`, "x");
+      await Deno.chmod(`${dir}/${name}`, 0o644);
+    }
+    assertEquals(await sweepSessionLeftovers(path), 0);
+    const mode = async (name: string) =>
+      (await Deno.stat(`${dir}/${name}`)).mode! & 0o777;
+    assertEquals(await mode("storage.json.corrupt-1"), 0o600);
+    // Only names the daemon itself writes.
+    assertEquals(await mode("storage.json.bak"), 0o644);
+  });
+});
+
+Deno.test("one file the sweep cannot remove does not stop the rest", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const names = [
+      "storage.json.1.1.tmp",
+      "storage.json.2.2.tmp",
+      "storage.json.3.3.tmp",
+    ];
+    for (const name of names) await Deno.writeTextFile(`${dir}/${name}`, "{}");
+    const real = Deno.remove;
+    let refused = "";
+    Deno.remove = ((file: string | URL, options?: Deno.RemoveOptions) => {
+      // Whichever the directory listing hands over first.
+      if (!refused) {
+        refused = String(file).slice(dir.length + 1);
+        return Promise.reject(new Deno.errors.PermissionDenied("synthetic"));
+      }
+      return real(file, options);
+    }) as typeof Deno.remove;
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.join(" "));
+    try {
+      assertEquals(await sweepSessionLeftovers(path), 2);
+    } finally {
+      Deno.remove = real;
+      console.error = error;
+    }
+    assertEquals(errors, [
+      `[storage] could not tidy ${refused}: PermissionDenied`,
+    ]);
+    const left: string[] = [];
+    for await (const e of Deno.readDir(dir)) left.push(e.name);
+    assertEquals(left, [refused]);
   });
 });
