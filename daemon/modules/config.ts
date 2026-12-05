@@ -39,6 +39,7 @@ export interface DaemonPaths {
   MUTED_PATH: string;
   CATEGORIES_PATH: string;
   DRAFTS_PATH: string;
+  RESTRICTION_PATH: string;
 }
 
 export interface DaemonConfig {
@@ -225,6 +226,7 @@ export function resolveStatePaths(env: EnvReader = Deno.env): DaemonPaths {
     MUTED_PATH: `${stateDir}/muted.json`,
     CATEGORIES_PATH: `${stateDir}/categories.json`,
     DRAFTS_PATH: `${stateDir}/drafts.json`,
+    RESTRICTION_PATH: `${stateDir}/restriction.json`,
   };
 }
 

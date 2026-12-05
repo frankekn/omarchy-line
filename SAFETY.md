@@ -30,7 +30,12 @@ of them must update this page in the same commit.
   LINE request on its own until you act. It ends the push loop instead of
   only ignoring its events. The panel shows `LINE restricted this account
   (<code>); connection paused — tap to retry`. Automatic traffic starts again
-  only when you tap that line, which runs a manual sync, or log in. While
+  only when you tap that line, which runs a manual sync, or log in. A restart
+  does not lift it: the daemon keeps the pause in `restriction.json`, and at
+  the next start it does not log in on its own. The login screen then shows
+  `LINE restricted this account — log in later`, and logging in lifts it. A
+  login or resume that LINE refuses with one of these codes is kept the same
+  way. While
   restricted, locally cached history and media remain readable, while uncached
   history fetches, uncached media downloads/previews, and read receipts pause
   until you manually sync or log in. A message
@@ -179,6 +184,7 @@ store.
 | `panel-drafts.json` | Text you typed but did not send. |
 | `panel-stickers.json` | Your recently used stickers. |
 | `avatars.json` | Which profile picture versions are already downloaded. |
+| `restriction.json` | Only while LINE has restricted the account: the restriction code and when it started, so a restart does not log in on its own. Removed when you sync or log in, mode `0600`. |
 | `names.json` | The display names of people and chats the daemon looked up, including the nicknames you gave people, so chats open with names after a restart, and whether each person is an official account. Only the account that saved it reads it. After each daemon start, a saved name is confirmed with LINE in the background the first time it is shown, and names that no chat has shown for 90 days are dropped. |
 | `hidden.json` | The chats you hid. |
 | `categories.json` | Your chat categories (names you typed and the chats in each), mode `0600`. They stay on this machine: nothing is sent to LINE, and LINE's own chat categories on your phone or LINE desktop are not read or changed. |

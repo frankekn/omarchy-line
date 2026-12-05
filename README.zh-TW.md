@@ -171,7 +171,7 @@ LINE 決定。daemon 以次要裝置登入。訊息和表情回應由面板或�
 介面查看聊天室也可能送出已讀。LINE 回 `ABUSE_BLOCK`、`BANNED` 或 `EXCESSIVE_ACCESS`
 時，daemon 會結束 push 迴圈，也不會自己發出任何 LINE 請求。面板會顯示
 `LINE 限制了這個帳號（<代碼>），已暫停連線，點此重試`，網頁版也會顯示限制提示。
-在你點提示執行同步或重新登入之前，什麼都不會重試。你自己傳的訊息還是會送到 LINE，
+在你點提示執行同步或重新登入之前，什麼都不會重試，重新啟動也不會。你自己傳的訊息還是會送到 LINE，
 LINE 拒絕的話，面板或網頁版會顯示 LINE 的錯誤。
 [docs/architecture.zh-TW.md](docs/architecture.zh-TW.md#line-限制帳號的時候) 說明
 哪些會停、哪些會留著。

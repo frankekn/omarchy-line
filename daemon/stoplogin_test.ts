@@ -49,12 +49,15 @@ interface StopLoginModule {
   rotate(token: string): Promise<void>;
   setLoginState(next: { status: string; reason?: string }): void;
   failAuth: { on: boolean };
+  failKind: { value: string };
   failListen: { on: boolean };
+  restrictionLog: string[];
+  setRestriction(held: { code: string; since: number } | null): void;
   retired: unknown[];
   hold(point: string): Held;
   getClient(): object | null;
   setClient(c: object | null): void;
-  getLogin(): { status: string };
+  getLogin(): { status: string; [field: string]: unknown };
   getOperation(): string | null;
   refuseLoginsForStop(): void;
   tryResume(): Promise<string>;
@@ -149,7 +152,13 @@ export function setClient(c) { client = c; }
 function bumpSessionGeneration() { sessionGeneration++; }
 function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g; }
 function setListenAbort(a) { return a; }
-function liftRestriction() {}
+let restriction = null;
+export function setRestriction(held) { restriction = held; }
+// Lift and hold in the order they ran: a hold before the cleanup's lift would
+// be erased by it.
+export const restrictionLog = [];
+function liftRestriction() { restrictionLog.push("lift"); restriction = null; }
+function holdRestriction() { restrictionLog.push("hold"); }
 
 let login = { status: "starting", attempt: "resume" };
 export function getLogin() { return login; }
@@ -316,8 +325,10 @@ function scheduleRefresh() {}
 function setForceFullRefresh() {}
 function refreshChats() { calls.refresh++; }
 function backoffDelay() { return 1; }
-function classifyLoginError() { return "network"; }
+export const failKind = { value: "network" };
+function classifyLoginError() { return failKind.value; }
 function qrLoginReason() { return "unknown"; }
+const RESTRICTED_TEXT = "synthetic restricted text";
 function errorText(e) { return String(e?.message ?? e); }
 function errorLine(e) { return String(e?.message ?? e); }
 `;
@@ -445,6 +456,60 @@ Deno.test("a failed authentication under a stop revokes, deletes and reports not
   assertEquals(m.calls.revoked, []);
   assertEquals(m.calls.cleared, []);
   assert(!m.statuses.includes("error"));
+});
+
+Deno.test("a resume while a restriction is held sends LINE nothing and writes no starting", async () => {
+  const m = await load();
+  m.setRestriction({ code: "BANNED", since: 1 });
+  assertEquals(await m.tryResume(), "error");
+  assertEquals(m.calls.auth, 0);
+  assert(!m.statuses.includes("starting"), m.statuses.join());
+  const login = m.getLogin();
+  assertEquals(login.status, "error");
+  assertEquals(login.reason, "restricted");
+  assertEquals(login.attempt, "resume");
+  assertEquals(login.settled, false);
+  assertEquals(m.calls.revoked, []);
+  assertEquals(m.calls.cleared, [], "the stored session is kept");
+  assertEquals(m.restrictionLog, []);
+});
+
+Deno.test("a logout under way still authenticates a restricted session to revoke it", async () => {
+  const m = await load();
+  m.setRestriction({ code: "BANNED", since: 1 });
+  const held = m.hold("get:expire");
+  const resume = m.tryResume();
+  await held.reached;
+  const out = m.logoutCmd();
+  held.release();
+  assertEquals(await resume, "none");
+  assertEquals(await out, { ok: true });
+  assertEquals(m.calls.auth, 1);
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+});
+
+Deno.test("a resume LINE refuses for a restriction is held after the cleanup's lift", async () => {
+  const m = await load();
+  m.failAuth.on = true;
+  m.failKind.value = "restricted";
+  assertEquals(await m.tryResume(), "error");
+  assertEquals(m.restrictionLog, ["lift", "hold"]);
+  assertEquals(m.calls.cleared, [], "the stored session is kept");
+  assertEquals(m.getLogin().reason, "restricted");
+});
+
+Deno.test("a resume refused for a restriction during a stop is held too", async () => {
+  const m = await load();
+  m.failAuth.on = true;
+  m.failKind.value = "restricted";
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assertEquals(await resume, "busy");
+  assertEquals(m.restrictionLog, ["hold"]);
+  assertEquals(m.calls.cleared, []);
 });
 
 Deno.test("the router still refuses a logout with no client while a login is starting", async () => {

@@ -21,6 +21,7 @@ interface LoginHarness {
     revoke: number;
   };
   credentials: Record<string, string>;
+  held: { cleanupsBefore: number }[];
   states: Record<string, unknown>[];
   logs: string[];
   pollLimits: { qr: number; pin: number };
@@ -77,6 +78,10 @@ export const pollLimits = { qr: 2, pin: 2 };
 export const calls = { store: 0, qr: 0, pin: 0, profile: 0, cleanup: 0, revoke: 0 };
 export const credentials = { ".auth": "offline-token", refreshToken: "offline-refresh" };
 export const states = [];
+export const held = [];
+// Records how many cleanups ran first: the cleanup's lift would erase a hold
+// recorded before it.
+function holdRestriction(_e) { held.push({ cleanupsBefore: calls.cleanup }); }
 export const logs = [];
 const console = { error(...args) { logs.push(args.join(" ")); } };
 const Deno = {
@@ -329,6 +334,11 @@ for (const phase of ["qr", "pin"] as const) {
         code === "NOT_AUTHORIZED_DEVICE" ? "token_expired" : "restricted",
       );
       assertEquals(m.calls.revoke, 0);
+      // A refusal is kept for the next start, after the cleanup's lift.
+      assertEquals(
+        m.held,
+        code === "NOT_AUTHORIZED_DEVICE" ? [] : [{ cleanupsBefore: 1 }],
+      );
     });
   }
 }

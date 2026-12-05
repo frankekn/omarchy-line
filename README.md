@@ -197,7 +197,8 @@ read. If LINE answers with `ABUSE_BLOCK`, `BANNED`, or
 `EXCESSIVE_ACCESS`, the daemon ends its push loop and makes no LINE request on
 its own. The panel shows `LINE restricted this account (<code>); connection
 paused — tap to retry`. The web page also shows a restriction notice. Nothing
-retries until you tap a notice to sync or log in again. A message you send
+retries until you tap a notice to sync or log in again, and a restart does
+not start it again either. A message you send
 yourself still goes to LINE, and the panel or web page shows LINE's error if
 LINE refuses it.
 [docs/architecture.md](docs/architecture.md#when-line-restricts-the-account)

@@ -33,11 +33,14 @@ interface Module {
     write: number;
   };
   logs: { error: string[]; log: string[] };
+  disk: { saves: Restriction[]; erases: number };
   restriction: Restriction | null;
   link: { push: string; since: number; reason?: string; code?: string } | null;
   listenAbort: AbortController | null;
   haltForRestriction(error: unknown): void;
   liftRestriction(): void;
+  restoreRestriction(): void;
+  holdRestriction(error: unknown): void;
   makeClient(): FakeClient;
   markPushAlive(): void;
   reconnectPush(
@@ -49,8 +52,23 @@ interface Module {
   watchdogTick(): void;
 }
 
-async function loadModule() {
+/**
+ * With `restrictionPath` the real restriction file code runs against that
+ * path; without it the save and erase are recorders, so the halt's own tests
+ * never touch the disk.
+ */
+async function loadModule(restrictionPath?: string) {
+  const disk = restrictionPath
+    ? `const RESTRICTION_PATH = ${JSON.stringify(restrictionPath)};
+export const disk = { saves: [], erases: 0 };`
+    : `export const disk = { saves: [] as Restriction[], erases: 0 };
+function saveRestriction(r: Restriction) { disk.saves.push({ ...r }); }
+function eraseRestriction() { disk.erases++; }
+export function restoreRestriction() { throw new Error("no file in this load"); }
+export function holdRestriction() { throw new Error("no file in this load"); }`;
   const prelude = `
+type Restriction = { code: string; since: number };
+${disk}
 type LoginState = { status: string; reason?: string };
 type LinkState = { push: string; since: number; reason?: string; code?: string };
 type FakeConn = { close(): void };
@@ -108,7 +126,9 @@ function errorLine(e: unknown) { return String((e as Error).message ?? e); }
 export { haltForRestriction, liftRestriction, markPushAlive, reconnectPush, watchdogTick };
 `;
   return await loadBlocks<Module>(
-    ["loginerror", "restriction", "watchdog"],
+    restrictionPath
+      ? ["loginerror", "restrictionfile", "restriction", "watchdog"]
+      : ["loginerror", "restriction", "watchdog"],
     prelude,
   );
 }
@@ -140,6 +160,90 @@ Deno.test("a halt ends the listen, publishes the reason once, and logs once", as
   assertEquals(m.restriction?.code, "ABUSE_BLOCK");
   assertEquals(m.calls.write, 1);
   assertEquals(m.logs.error.length, 1);
+});
+
+Deno.test("the halt is saved before it returns, once, and only the lift erases it", async () => {
+  const m = await loadModule();
+  m.setClient(m.makeClient());
+  m.haltForRestriction(refused("BANNED"));
+  // No await in between: a fatal exit right after the halt still keeps it.
+  assertEquals(m.disk.saves.map((r) => r.code), ["BANNED"]);
+  m.haltForRestriction(refused("ABUSE_BLOCK"));
+  assertEquals(m.disk.saves.length, 1);
+  assertEquals(m.disk.erases, 0);
+  m.liftRestriction();
+  assertEquals(m.disk.erases, 1);
+  m.liftRestriction();
+  assertEquals(m.disk.erases, 1);
+});
+
+async function restrictionDir() {
+  const dir = await Deno.makeTempDir();
+  return { dir, path: `${dir}/restriction.json` };
+}
+
+Deno.test("a restart keeps the halt until a lift, on the real file", async () => {
+  const { dir, path } = await restrictionDir();
+  try {
+    const before = await loadModule(path);
+    before.setClient(before.makeClient());
+    before.haltForRestriction(refused("EXCESSIVE_ACCESS"));
+    // Synchronously on disk, private, and no temp file left beside it.
+    const kept = JSON.parse(Deno.readTextFileSync(path));
+    assertEquals(kept.code, "EXCESSIVE_ACCESS");
+    assertEquals(Deno.statSync(path).mode! & 0o777, 0o600);
+    assertEquals([...Deno.readDirSync(dir)].map((e) => e.name), [
+      "restriction.json",
+    ]);
+    // The next process starts with nothing in memory and reads it back.
+    const after = await loadModule(path);
+    assertEquals(after.restriction, null);
+    after.restoreRestriction();
+    assertEquals(after.restriction, kept);
+    assert(after.logs.error.some((l) => l.includes("EXCESSIVE_ACCESS")));
+    after.liftRestriction();
+    assertEquals([...Deno.readDirSync(dir)].length, 0);
+    const third = await loadModule(path);
+    third.restoreRestriction();
+    assertEquals(third.restriction, null);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a restriction file that cannot be read or parsed counts as held", async () => {
+  const { dir, path } = await restrictionDir();
+  try {
+    for (const text of ["{", '{"code":1,"since":2}', "null", '{"since":1}']) {
+      await Deno.writeTextFile(path, text);
+      const m = await loadModule(path);
+      m.restoreRestriction();
+      assertEquals(m.restriction?.code, "RESTRICTED", text);
+    }
+    await Deno.remove(path);
+    await Deno.mkdir(path);
+    const unreadable = await loadModule(path);
+    unreadable.restoreRestriction();
+    assertEquals(unreadable.restriction?.code, "RESTRICTED");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a refused login is kept for the next start without a client", async () => {
+  const { dir, path } = await restrictionDir();
+  try {
+    const m = await loadModule(path);
+    m.holdRestriction(refused("ABUSE_BLOCK"));
+    assertEquals(m.restriction?.code, "ABUSE_BLOCK");
+    m.holdRestriction(refused("BANNED"));
+    assertEquals(JSON.parse(Deno.readTextFileSync(path)).code, "ABUSE_BLOCK");
+    const next = await loadModule(path);
+    next.restoreRestriction();
+    assertEquals(next.restriction?.code, "ABUSE_BLOCK");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("while halted the watchdog, the reconnect and the ping all stand down", async () => {
@@ -280,6 +384,11 @@ Deno.test("the user actions that lift the halt are login and sync", async () => 
     new URL("./daemon.ts", import.meta.url),
   );
   assertEquals(daemon.includes("liftRestriction("), false);
+  // An earlier run's halt is back in force before anything can log in.
+  const restore = daemon.indexOf("restoreRestriction();");
+  assert(restore > 0);
+  assert(restore < daemon.indexOf("Deno.listen("));
+  assert(restore < daemon.indexOf("await tryResume()"));
 });
 
 Deno.test("restriction blocks LINE traffic for history, media, and markRead while serving stored cache", async () => {

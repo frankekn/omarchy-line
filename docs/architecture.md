@@ -242,6 +242,18 @@ login lifts it too. The daemon keeps the session while it waits: it does not
 revoke the token, and the chat list and your drafts stay. Ending the session
 would force a new QR scan over what may be a one-hour rate limit.
 
+The halt survives a restart. `haltForRestriction` writes `restriction.json`
+(the code and the time) before it returns, without an await, so the fatal
+exit on an unhandled rejection or a stop right after it cannot lose it. Only
+the lift removes the file. At the next start, `restoreRestriction` reads it
+back before the socket opens, and the resume then answers `error` with
+`reason: "restricted"` without sending a request: the login screen shows the
+same `log in later` text, there is no automatic retry, and logging in is the
+way back. A file that cannot be read or parsed counts as a restriction. A
+login or resume that LINE refuses with one of these codes is recorded the
+same way, after the failed attempt's cleanup, so the next start does not
+send it again.
+
 The halt ends linejs' push loop, not only its event stream. linejs runs that
 loop for as long as the client holds a token, and the daemon keeps the token.
 So the halt replaces the client's push connect step with one that fails with
