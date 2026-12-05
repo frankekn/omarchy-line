@@ -15,9 +15,34 @@ import { writeAtomic } from "./atomicfile.ts";
 
 type Data = Record<Storage["Key"], Storage["Value"]>;
 
+/** The keys that make up a login. A logout deletes these and keeps the rest
+ * (E2EE keys, the login certificate). */
+export const CREDENTIAL_KEYS: readonly string[] = [
+  ".auth",
+  "refreshToken",
+  "expire",
+];
+
+/**
+ * Called by a logout on its session's own store, after the server-side
+ * logout and before the credential deletes. linejs can still finish a token
+ * refresh it began before the logout: tryRefreshToken() writes refreshToken
+ * and expire itself, past every listener. A retired store reads those keys as
+ * absent and drops writes to them, so that refresh can neither start from
+ * nor write back the credentials the logout deleted. Other keys are
+ * unaffected, and the next login opens its own store.
+ */
+export function retireCredentials(storage: BaseStorage): void {
+  if (
+    storage instanceof SessionStore || storage instanceof StagedSessionStore
+  ) storage.retireCredentials();
+}
+
 export class SessionStore extends BaseStorage {
   /** Serialises read-modify-write per instance, as FileStorage did. */
   private writing: Promise<void> = Promise.resolve();
+  /** See retireCredentials(). */
+  private retired = false;
 
   /**
    * Creates an empty store when the file is absent and leaves an existing
@@ -54,11 +79,17 @@ export class SessionStore extends BaseStorage {
     return JSON.parse(text || "{}");
   }
 
+  retireCredentials(): void {
+    this.retired = true;
+  }
+
   async get(key: Storage["Key"]): Promise<Storage["Value"] | undefined> {
+    if (this.retired && CREDENTIAL_KEYS.includes(key)) return undefined;
     return (await this.getAll())[key];
   }
 
   set(key: Storage["Key"], value: Storage["Value"]): Promise<void> {
+    if (this.retired && CREDENTIAL_KEYS.includes(key)) return Promise.resolve();
     return this.withLock(async () => {
       const data = await this.getAll();
       data[key] = value;
@@ -87,7 +118,7 @@ export class SessionStore extends BaseStorage {
   async stageLogin(): Promise<StagedSessionStore> {
     const data = await this.getAll();
     // A new QR session must not inherit the previous session's refresh token.
-    for (const key of [".auth", "refreshToken", "expire"]) delete data[key];
+    for (const key of CREDENTIAL_KEYS) delete data[key];
     return new StagedSessionStore(
       this,
       data,
@@ -100,6 +131,7 @@ class StagedSessionStore extends BaseStorage {
   private readonly memory: MemoryStorage;
   private storage: BaseStorage;
   private writing: Promise<void> = Promise.resolve();
+  private retired = false;
 
   constructor(
     private readonly backing: SessionStore,
@@ -128,12 +160,21 @@ class StagedSessionStore extends BaseStorage {
     });
   }
 
+  /** A QR login that never committed has nothing on disk to protect; one that
+   * did writes through its backing store, which is retired with it. */
+  retireCredentials(): void {
+    this.retired = true;
+    this.backing.retireCredentials();
+  }
+
   async get(key: Storage["Key"]): Promise<Storage["Value"] | undefined> {
     await this.writing;
+    if (this.retired && CREDENTIAL_KEYS.includes(key)) return undefined;
     return await this.storage.get(key);
   }
 
   set(key: Storage["Key"], value: Storage["Value"]): Promise<void> {
+    if (this.retired && CREDENTIAL_KEYS.includes(key)) return Promise.resolve();
     return this.withLock(() => this.storage.set(key, value));
   }
 

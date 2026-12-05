@@ -23,7 +23,11 @@ import {
 import { type Client, loginWithAuthToken, loginWithQR } from "@evex/linejs";
 import type { Json, TalkMsg } from "./types.ts";
 import QRCode from "qrcode";
-import { SessionStore } from "../sessionstore.ts";
+import {
+  CREDENTIAL_KEYS,
+  retireCredentials,
+  SessionStore,
+} from "../sessionstore.ts";
 import { clearAlbumCache } from "./albums.ts";
 import {
   blockStateWrites,
@@ -678,7 +682,12 @@ async function logoutClaimed(
   // e2ee*/qrCert are kept: they are inert without a token, and a re-login as
   // the same account reuses them instead of re-negotiating.
   if (revokeCredentials) {
-    for (const key of [".auth", "refreshToken", "expire"]) {
+    // After logoutZ, which reads the refresh token itself; before the
+    // deletes, so a refresh still in flight cannot write them back. Only on a
+    // revoke: when the credentials are kept, a late rotated refresh token must
+    // still land or the stored session dies at its next refresh.
+    retireCredentials(storage);
+    for (const key of CREDENTIAL_KEYS) {
       await storage.delete(key).catch(() => {});
     }
   }
