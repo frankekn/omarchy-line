@@ -270,7 +270,9 @@ class StagedSessionStore extends BaseStorage {
   }
 
   /** A QR login that never committed has nothing on disk to protect; one that
-   * did writes through its backing store, which is retired with it. */
+   * did writes through its backing store, which is retired with it. Before a
+   * commit it retires the backing store too, which no later login uses: each
+   * opens its own. */
   retireCredentials(): void {
     this.retired = true;
     this.backing.retireCredentials();
