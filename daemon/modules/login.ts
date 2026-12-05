@@ -243,9 +243,11 @@ async function startLogin(): Promise<boolean> {
   let candidate: Client | null = null;
   let committed = false;
   // linejs emits the QR URL without awaiting the handler, so a QR write can
-  // still be running when the login ends. The end waits for those writes
-  // before it removes the images, and `ended` keeps a late one from putting a
-  // QR back on disk or on screen.
+  // still be running when the login ends. `ended` is set, with no await
+  // between, as soon as LINE answers: a write checks it before each step, so
+  // no "qr" can follow the "ok" or "error". setLogin() changes the status at
+  // once and queues its writes in call order. The end's sweep waits for the
+  // writes, so no image lands after it.
   let ended = false;
   const qrWrites = new Set<Promise<void>>();
   try {
@@ -268,6 +270,7 @@ async function startLogin(): Promise<boolean> {
           // The end's sweep, which waits for this write, removes the file.
           if (ended) return;
           await removeQrImages(png);
+          if (ended) return;
           await setLogin("qr", { qrPng: png, url });
         })();
         qrWrites.add(write);
@@ -278,6 +281,8 @@ async function startLogin(): Promise<boolean> {
       },
     }, linejsInit(storage));
     candidate = c;
+    // No "qr" from here on: one set later would replace the "ok".
+    ended = true;
     await storage.commit(c.authToken);
     committed = true;
     await onLoggedIn(c);
@@ -286,6 +291,7 @@ async function startLogin(): Promise<boolean> {
     // LINE refused this device or account, and the stored session this QR
     // did not replace must not be resumed on its own at the next start.
     if (classifyLoginError(e) === "restricted") holdRestriction(e);
+    ended = true;
     // A stop under way and the scan already on disk: revoking and deleting it
     // would throw away the login the user just made. The steps after the
     // commit catch their own failures today, so this guards a later change
@@ -661,6 +667,7 @@ function scheduleResumeRetry(): void {
  */
 async function logout(): Promise<Json> {
   const run = logoutNow();
+  logoutsBegun++;
   pendingLogouts.add(run);
   try {
     return await run;
@@ -671,21 +678,34 @@ async function logout(): Promise<Json> {
 
 /** Every logout() not yet finished, joined ones included. */
 const pendingLogouts = new Set<Promise<Json>>();
+/** How many logout() calls have begun; see afterLogouts(). */
+let logoutsBegun = 0;
 
 /**
- * Settles once every logout running now has finished; never rejects. The
- * daemon's stop() waits on it inside its exit cap: a logout the exit cut
- * short leaves the token it was asked to end valid on LINE's side, or on
- * disk, and the next start resumes the session the user ended. One that
- * starts meanwhile is not in it: stop() asks logoutRunning() and waits again.
+ * Settles once every logout running now has finished; never rejects. One
+ * that starts meanwhile is not in it; afterLogouts() waits for those too.
  */
-/** Whether a logout is running now; see logoutsSettled(). */
-function logoutRunning(): boolean {
-  return pendingLogouts.size > 0;
-}
-
 function logoutsSettled(): Promise<void> {
   return Promise.allSettled([...pendingLogouts]).then(() => {});
+}
+
+/**
+ * Waits for every logout, then runs `after`, and again until a pass sees no
+ * logout begin. The daemon's stop() runs it inside its exit cap with the
+ * notices flush: a logout the exit cut short leaves the token it was asked to
+ * end valid on LINE's side, or on disk, and the next start resumes the
+ * session the user ended. A connection opened before the socket path went
+ * away can still send one at any await, and a logout that begins and ends
+ * while `after` runs schedules a write `after` did not wait for, hence the
+ * count rather than whether one is running. Rejects if `after` does.
+ */
+async function afterLogouts(after: () => Promise<void>): Promise<void> {
+  let seen: number;
+  do {
+    seen = logoutsBegun;
+    await logoutsSettled();
+    await after();
+  } while (logoutsBegun !== seen);
 }
 
 async function logoutNow(): Promise<Json> {
@@ -1025,12 +1045,11 @@ async function syncNow(): Promise<Json> {
 // enil:sync-end
 
 export {
+  afterLogouts,
   beginLogin,
   endLogin,
   logout,
   logoutClaimed,
-  logoutRunning,
-  logoutsSettled,
   onLogoutCleanup,
   refuseLoginsForStop,
   removeQrImages,

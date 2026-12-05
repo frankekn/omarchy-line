@@ -78,6 +78,7 @@ interface StopLoginModule {
   logoutCmd(): Promise<Reply | null>;
   loginCmd(): Promise<Reply>;
   logoutsSettled(): Promise<void>;
+  afterLogouts(after: () => Promise<void>): Promise<void>;
   removeQrImages(keep?: string): Promise<void>;
   setStateDir(dir: string): void;
   failOk: { on: boolean };
@@ -407,6 +408,7 @@ function errorLine(e) { return String(e?.message ?? e); }
 `;
   const exports = `
 export {
+  afterLogouts,
   logout,
   logoutsSettled,
   refuseLoginsForStop,
@@ -1030,6 +1032,100 @@ Deno.test("a stop also waits for a logout still waiting out a cancelled resume",
   assertEquals(await out, { ok: true });
   assertEquals(m.calls.revoked, [m.fakeClient]);
   assertEquals([...m.stored.keys()], []);
+});
+
+Deno.test("a stop's last pass waits for a logout that came in during it", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const held = m.hold("logoutZ");
+  const first = m.logoutCmd();
+  await held.reached;
+  const passes: string[] = [];
+  let late: Promise<Reply | null> | null = null;
+  const done = m.afterLogouts(async () => {
+    passes.push(m.getLogin().status);
+    // A whole logout begins and ends inside the pass, as one sent while
+    // the notices flush waits would; its cleanup's write needs one more.
+    late ??= m.logoutCmd();
+    if (passes.length === 1) await late;
+  });
+  assert(!(await settledYet(done)), "not before the held logout ends");
+  assertEquals(passes, []);
+  held.release();
+  await done;
+  assertEquals(passes.length, 2);
+  assertEquals(await first, { ok: true });
+});
+
+Deno.test("a QR write that lands while the login finishes leaves it logged in", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    m.qrUrl.on = true;
+    const file = m.hold("qrfile");
+    const ok = m.hold("setLogin:ok");
+    const login = m.startLogin();
+    await file.reached;
+    // Let the login run as far as it can before the image lands.
+    await Promise.race([
+      ok.reached,
+      new Promise((r) => setTimeout(r, 50)),
+    ]);
+    file.release();
+    await Promise.allSettled(m.qrRuns);
+    ok.release();
+    assert(await login);
+    assertEquals(m.getLogin().status, "ok");
+    assert(!m.statuses.includes("qr"), m.statuses.join());
+    assertEquals(await qrNames(dir), []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a QR write past its first check when the login fails shows no QR", async () => {
+  const dir = await Deno.makeTempDir();
+  const readDir = Deno.readDir;
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    m.qrUrl.on = true;
+    m.failQr.on = true;
+    const file = m.hold("qrfile");
+    const qr = m.hold("qr");
+    const login = m.startLogin();
+    await file.reached;
+    await qr.reached;
+    // The write's own sweep of older QR images is held: it has passed the
+    // check before the sweep, and the login fails meanwhile.
+    let reachSweep!: () => void;
+    let releaseSweep!: () => void;
+    const sweep = new Promise<void>((r) => (reachSweep = r));
+    const swept = new Promise<void>((r) => (releaseSweep = r));
+    let sweeps = 0;
+    Deno.readDir = (path) => {
+      if (sweeps++ > 0) return readDir(path);
+      reachSweep();
+      return (async function* () {
+        await swept;
+        yield* readDir(path);
+      })();
+    };
+    file.release();
+    await sweep;
+    qr.release();
+    await new Promise((r) => setTimeout(r, 20));
+    releaseSweep();
+    assert(await login);
+    await Promise.allSettled(m.qrRuns);
+    assertEquals(m.getLogin().status, "error");
+    assert(!m.statuses.includes("qr"), m.statuses.join());
+    assertEquals(await qrNames(dir), []);
+  } finally {
+    Deno.readDir = readDir;
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("a QR login whose setup fails during a stop keeps the scanned session", async () => {

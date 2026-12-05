@@ -78,8 +78,7 @@ import {
   watchdogTick,
 } from "./modules/watchdog.ts";
 import {
-  logoutRunning,
-  logoutsSettled,
+  afterLogouts,
   onLogoutCleanup,
   refuseLoginsForStop,
   removeQrImages,
@@ -291,18 +290,10 @@ async function main() {
         }
       }
     })
-      // Then every logout, under the same cap: cut short, one leaves the token
-      // it was asked to end, and the next start resumes that session. A
-      // connection opened before the socket path went away can still send
-      // one during any of these awaits, so this ends only on a pass that
-      // finds none. A logout's cleanup schedules the write that empties
-      // notices.json, hence the flush after each.
-      .then(async () => {
-        do {
-          await logoutsSettled();
-          await flushNoticesFile();
-        } while (logoutRunning());
-      })
+      // Then every logout, under the same cap; see afterLogouts(). A
+      // logout's cleanup schedules the write that empties notices.json,
+      // hence the flush after each.
+      .then(() => afterLogouts(flushNoticesFile))
       .catch((error) =>
         console.error(`[stop] flush failed: ${errorLine(error)}`)
       )
