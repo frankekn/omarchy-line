@@ -33,6 +33,7 @@ interface StopLoginModule {
     cleared: string[];
   };
   stored: Map<string, string>;
+  nextDelete(): Promise<void>;
   statuses: string[];
   writes: [string, string][];
   storageListeners: string[];
@@ -83,6 +84,16 @@ export const writes = [];
 export const storageListeners = [];
 // The session file: one map behind both the client's store and a bare
 // SessionStore, as both are the same storage.json.
+let onDelete = null;
+/** Resolves when logoutClaimed() calls delete() on any store, before that
+ * store queues it: the point where a store's own ordering takes over. */
+export function nextDelete() {
+  return new Promise((resolve) => { onDelete = resolve; });
+}
+function deleteCalled() {
+  onDelete?.();
+  onDelete = null;
+}
 export const stored = new Map([
   [".auth", "synthetic-stored"],
   ["refreshToken", "synthetic-refresh"],
@@ -144,8 +155,9 @@ export const fakeClient = {
         });
       },
       delete(key) {
+        deleteCalled();
         return this.serial(async () => {
-          if (key === ".auth") calls.cleared.push(key);
+          calls.cleared.push(key);
           stored.delete(key);
         });
       },
@@ -199,7 +211,8 @@ class SessionStore {
     return stored.get(key);
   }
   async delete(key) {
-    if (key === ".auth") calls.cleared.push(key);
+    deleteCalled();
+    calls.cleared.push(key);
     stored.delete(key);
   }
   async stageLogin() {
@@ -346,6 +359,7 @@ Deno.test("a logout after a stopped resume gets through the router and revokes",
   assertEquals(await m.logoutCmd(), { ok: true });
   assertEquals(m.calls.revoked, [m.fakeClient]);
   assertEquals(m.getClient(), null);
+  assertEquals(m.getLogin().status, "idle");
 });
 
 Deno.test("a logout during a stopped resume's authentication revokes the candidate", async () => {
@@ -564,7 +578,7 @@ Deno.test("a token rotated while the login token is written is the one stored", 
   ]);
 });
 
-Deno.test("a logout clears the stored session and a later rotation does not bring it back", async () => {
+Deno.test("a logout clears the stored session and a later access-token rotation does not bring .auth back", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
   assertEquals(await m.logout(), { ok: true });
@@ -580,7 +594,11 @@ Deno.test("a rotation already being written when the user logs out does not outl
   const held = m.hold("write:.auth");
   const rotated = m.rotate("synthetic-late");
   await held.reached;
+  // Release the write only once the logout has asked for its delete: a
+  // delete through any other store than the client's own lands first.
+  const deleting = m.nextDelete();
   const out = m.logout();
+  await deleting;
   held.release();
   await rotated;
   assertEquals(await out, { ok: true });
