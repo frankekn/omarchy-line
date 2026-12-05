@@ -254,6 +254,10 @@ async function startLogin(): Promise<boolean> {
     committed = true;
     await onLoggedIn(c);
   } catch (e) {
+    // Kept before the first await, which a stop's forced exit can follow:
+    // LINE refused this device or account, and the stored session this QR
+    // did not replace must not be resumed on its own at the next start.
+    if (classifyLoginError(e) === "restricted") holdRestriction(e);
     // Before commit, candidate cleanup only touches its in-memory storage.
     // No candidate means readiness failed before the wrapper returned one.
     const terminal = committed;
@@ -263,10 +267,6 @@ async function startLogin(): Promise<boolean> {
       console.error("[login] cleanup failed:", errorLine(cleanupError));
       releaseStateWrites();
     }
-    // After the cleanup, whose lift would erase it: the stored session this
-    // QR did not replace is the same account, and the next start must not
-    // resume it on its own.
-    if (classifyLoginError(e) === "restricted") holdRestriction(e);
     // `error` stays the raw text for backward compat; `reason` is what the
     // panel turns into advice. The teardown is transient, not settled: the
     // previous credentials survive any pre-commit failure, so the next boot
@@ -510,19 +510,16 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
         return "none";
       }
       const kind = classifyLoginError(e);
+      // Kept before the first await, which a stop's forced exit can follow,
+      // or the next start would send the same refused login.
+      if (kind === "restricted") holdRestriction(e);
       // A stop under way: revoking or deleting the stored session would race
-      // the exit, so the next start judges it instead -- but a refusal is
-      // recorded first, or that start would send the same refused login.
-      if (stopRequested) {
-        if (kind === "restricted") holdRestriction(e);
-        return "busy";
-      }
+      // the exit, so the next start judges it instead.
+      if (stopRequested) return "busy";
       // Only a confirmed dead token ends the stored session. Network and
       // unclassified setup failures preserve credentials and drafts.
       const terminal = kind === "token_expired";
       await logoutClaimed(terminal, terminal, candidate);
-      // After logoutClaimed, whose lift would erase it.
-      if (kind === "restricted") holdRestriction(e);
       const error = errorText(e);
       console.error("[resume] failed:", error);
       await setLogin("error", {
@@ -623,7 +620,13 @@ async function logout(): Promise<Json> {
   });
   const operation: Promise<Json> = (async () => {
     try {
-      return await logoutClaimed();
+      const result = await logoutClaimed();
+      // Only a user's logout lifts a halt; a failed login's cleanup also runs
+      // logoutClaimed() and keeps it. After the teardown cleared the token:
+      // lifted earlier, a halted client's pusher would get its connect step
+      // back while logoutZ is still out.
+      liftRestriction();
+      return result;
     } finally {
       logoutRequested = false;
       activeLogout = null;
@@ -660,8 +663,6 @@ async function logoutClaimed(
   // until cleanup and the idle state write finish.
   resetRefreshRound(sessionGeneration);
   abortListen();
-  // A halt belongs to the session that hit it; the next login starts clean.
-  liftRestriction();
   // A retry armed by the last failed refresh would otherwise fire into a
   // session that no longer exists.
   clearRefreshRetry();

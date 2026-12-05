@@ -1,3 +1,4 @@
+import "./statehome_helper.ts";
 import { assert, assertEquals } from "@std/assert";
 import { createEventLog } from "./modules/eventlog.ts";
 import {

@@ -334,10 +334,11 @@ for (const phase of ["qr", "pin"] as const) {
         code === "NOT_AUTHORIZED_DEVICE" ? "token_expired" : "restricted",
       );
       assertEquals(m.calls.revoke, 0);
-      // A refusal is kept for the next start, after the cleanup's lift.
+      // A refusal is kept for the next start, before the cleanup's first
+      // await, after which a stop's forced exit could end the process.
       assertEquals(
         m.held,
-        code === "NOT_AUTHORIZED_DEVICE" ? [] : [{ cleanupsBefore: 1 }],
+        code === "NOT_AUTHORIZED_DEVICE" ? [] : [{ cleanupsBefore: 0 }],
       );
     });
   }

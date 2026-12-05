@@ -43,6 +43,7 @@ interface StopLoginModule {
   fakeClient: {
     base: {
       profile?: unknown;
+      authToken?: string;
       storage: { set(key: string, value: unknown): Promise<void> };
     };
   };
@@ -53,6 +54,8 @@ interface StopLoginModule {
   failListen: { on: boolean };
   restrictionLog: string[];
   setRestriction(held: { code: string; since: number } | null): void;
+  getRestriction(): { code: string; since: number } | null;
+  failQr: { on: boolean };
   retired: unknown[];
   hold(point: string): Held;
   getClient(): object | null;
@@ -154,10 +157,15 @@ function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g
 function setListenAbort(a) { return a; }
 let restriction = null;
 export function setRestriction(held) { restriction = held; }
+export function getRestriction() { return restriction; }
 // Lift and hold in the order they ran: a hold before the cleanup's lift would
 // be erased by it.
 export const restrictionLog = [];
-function liftRestriction() { restrictionLog.push("lift"); restriction = null; }
+// Whether the lift came after the teardown cleared the client's token.
+function liftRestriction() {
+  restrictionLog.push(fakeClient.base.authToken ? "lift-with-token" : "lift");
+  restriction = null;
+}
 function holdRestriction() { restrictionLog.push("hold"); }
 
 let login = { status: "starting", attempt: "resume" };
@@ -244,9 +252,11 @@ async function loginWithAuthToken() {
   if (failAuth.on) throw new Error("synthetic auth failure");
   return fakeClient;
 }
+export const failQr = { on: false };
 async function loginWithQR() {
   calls.qr++;
   await at("qr");
+  if (failQr.on) throw new Error("synthetic QR failure");
   return fakeClient;
 }
 function linejsInit(storage) { return { storage }; }
@@ -283,7 +293,8 @@ async function loadKeptNames() { calls.kept++; await at("kept"); }
 // What logoutClaimed() tears down besides the session itself.
 async function retireClipboardStages() {}
 async function retirePanelMediaLane() {}
-function blockStateWrites() {}
+// The first step of logoutClaimed()'s cleanup, before any of its awaits.
+function blockStateWrites() { restrictionLog.push("cleanup"); }
 async function invalidateStateWrites() {}
 function cancelStateWrite() {}
 function resetRefreshRound() {}
@@ -488,14 +499,38 @@ Deno.test("a logout under way still authenticates a restricted session to revoke
   assertEquals(m.calls.revoked, [m.fakeClient]);
 });
 
-Deno.test("a resume LINE refuses for a restriction is held after the cleanup's lift", async () => {
+Deno.test("a resume LINE refuses for a restriction is held before its cleanup, which keeps it", async () => {
   const m = await load();
   m.failAuth.on = true;
   m.failKind.value = "restricted";
   assertEquals(await m.tryResume(), "error");
-  assertEquals(m.restrictionLog, ["lift", "hold"]);
+  // Before the cleanup's first await, after which a stop's forced exit
+  // could end the process with nothing recorded.
+  assertEquals(m.restrictionLog, ["hold", "cleanup"]);
   assertEquals(m.calls.cleared, [], "the stored session is kept");
   assertEquals(m.getLogin().reason, "restricted");
+});
+
+Deno.test("a QR login that fails while a restriction is held keeps it", async () => {
+  // The stored session this QR did not replace is still the refused one; an
+  // expired QR must not let the next start resume it.
+  const m = await load();
+  m.setRestriction({ code: "EXCESSIVE_ACCESS", since: 1 });
+  m.failQr.on = true;
+  assertEquals(await m.startLogin(), true);
+  assertEquals(m.restrictionLog, ["cleanup"]);
+  assertEquals(m.getRestriction(), { code: "EXCESSIVE_ACCESS", since: 1 });
+});
+
+Deno.test("a user's logout lifts a halt, and only after its teardown", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  m.fakeClient.base.authToken = "synthetic-access";
+  m.setRestriction({ code: "BANNED", since: 1 });
+  m.restrictionLog.length = 0; // the resume's own lift
+  assertEquals(await m.logout(), { ok: true });
+  assertEquals(m.restrictionLog, ["cleanup", "lift"]);
+  assertEquals(m.getRestriction(), null);
 });
 
 Deno.test("a resume refused for a restriction during a stop is held too", async () => {

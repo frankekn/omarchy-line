@@ -198,11 +198,13 @@ session：不撤銷 token，聊天列表和草稿都還在。結束 session 的�
 
 暫停在重新啟動後仍然有效。`haltForRestriction` 在返回前、不經過任何 await 就寫入
 `restriction.json`（代碼與時間），所以緊接著發生的 unhandled rejection 致命退出或停止
-都不會讓它遺失。只有解除暫停會刪掉這個檔案。下次啟動時，`restoreRestriction` 會在
+都不會讓它遺失。只有解除暫停會刪掉這個檔案：登入成功、手動同步，或使用者登出（在登出的
+清理清掉 token 之後）。登入失敗的清理跑同一段清理，但保留這個檔案。下次啟動時，`restoreRestriction` 會在
 socket 開始接受連線前讀回它，之後的恢復登入直接回 `error`、`reason: "restricted"`，
 不送出任何請求：登入畫面顯示同樣的「稍後再登入」文字，不會自動重試，重新登入就是
 解除的方法。讀不到或解析不了的檔案也當作受限。登入或恢復登入被 LINE 以這些代碼拒絕時，
-也會在失敗的清理之後同樣記下來，下次啟動就不會再送一次。
+也會在失敗的清理第一次 await 之前同樣記下來，清理途中停止也不會遺失，下次啟動就不會再送
+一次。
 
 暫停會結束 linejs 的 push 迴圈，不只是不再接收事件。只要 client 還有 token，linejs
 就會一直跑這個迴圈，而 daemon 會保留 token。所以暫停時，daemon 把 client 的 push

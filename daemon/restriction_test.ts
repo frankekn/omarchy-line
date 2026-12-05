@@ -350,7 +350,7 @@ Deno.test("the halt log line carries the code and the class, never a mid", async
   assert(m.logs.error[0].includes("until login or sync"), m.logs.error[0]);
 });
 
-Deno.test("the user actions that lift the halt are login and sync", async () => {
+Deno.test("the user actions that lift the halt are login, sync and logout", async () => {
   const login = await Deno.readTextFile(
     new URL("./modules/login.ts", import.meta.url),
   );
@@ -359,11 +359,21 @@ Deno.test("the user actions that lift the halt are login and sync", async () => 
     login.indexOf("async function tryResume"),
   );
   assert(loggedIn.includes("liftRestriction();"));
+  // A user's logout lifts it once the teardown is done; the teardown itself
+  // also cleans up a failed login, which must keep the halt.
+  const logout = login.slice(
+    login.indexOf("async function logout("),
+    login.indexOf("async function logoutClaimed("),
+  );
+  assert(
+    logout.indexOf("await logoutClaimed();") <
+      logout.indexOf("liftRestriction();"),
+  );
   const teardown = login.slice(
     login.indexOf("async function logoutClaimed("),
     login.indexOf("// enil:sync-begin"),
   );
-  assert(teardown.includes("liftRestriction();"));
+  assertEquals(teardown.includes("liftRestriction();"), false);
   const sync = login.slice(
     login.indexOf("async function syncNow("),
     login.indexOf("// enil:sync-end"),
