@@ -1,3 +1,4 @@
+import "./statehome_helper.ts";
 import { assertEquals, assertRejects } from "@std/assert";
 import type { Client } from "@evex/linejs";
 import {

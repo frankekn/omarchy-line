@@ -83,6 +83,7 @@ import {
   tryResume,
 } from "./modules/login.ts";
 import { claimInstance } from "./modules/instance.ts";
+import { restoreRestriction } from "./modules/restriction.ts";
 import {
   enableNotices,
   flushNoticesFile,
@@ -149,6 +150,10 @@ async function main() {
   await categoryStore.load();
   await draftStore.load();
   await localDeletes.load();
+  // Before the socket opens and before the resume: a refusal an earlier run
+  // recorded must be in force before anything can log in, or a login that
+  // succeeds first would be marked restricted after the fact.
+  restoreRestriction();
   await Deno.chmod(STATE_DIR, 0o700).catch(() => {});
   await Deno.chmod(STORAGE_PATH, 0o600).catch(() => {});
   try {

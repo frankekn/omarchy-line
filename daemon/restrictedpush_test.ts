@@ -67,6 +67,9 @@ export function setClient(c: Client | null) { client = c; }
 function writeState(): Promise<void> { calls.write++; return Promise.resolve(); }
 function refreshChats(): Promise<void> { calls.refresh++; return Promise.resolve(); }
 function errorLine(e: unknown) { return String((e as Error).message ?? e); }
+// The file is restriction_test.ts's concern; this test is about the pusher.
+function saveRestriction(_held: { code: string; since: number }) {}
+function eraseRestriction() {}
 export { haltForRestriction, liftRestriction, reconnectPush };
 `;
   return await loadBlocks<Module>(

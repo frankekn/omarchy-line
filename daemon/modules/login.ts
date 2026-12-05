@@ -60,7 +60,11 @@ import {
   setClient,
   setListenAbort,
 } from "./session.ts";
-import { liftRestriction } from "./restriction.ts";
+import {
+  holdRestriction,
+  liftRestriction,
+  restriction,
+} from "./restriction.ts";
 import { forgetNames, loadKeptNames } from "./names.ts";
 import {
   backoffDelay,
@@ -250,6 +254,10 @@ async function startLogin(): Promise<boolean> {
     committed = true;
     await onLoggedIn(c);
   } catch (e) {
+    // Kept before the first await, which a stop's forced exit can follow:
+    // LINE refused this device or account, and the stored session this QR
+    // did not replace must not be resumed on its own at the next start.
+    if (classifyLoginError(e) === "restricted") holdRestriction(e);
     // Before commit, candidate cleanup only touches its in-memory storage.
     // No candidate means readiness failed before the wrapper returned one.
     const terminal = committed;
@@ -461,6 +469,22 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
     // where a "starting" with no client would make the socket refuse a logout
     // until the exit. At boot the state is "starting" already.
     if (stopRequested && !cancelled()) return "busy";
+    // LINE refused this account and nobody has asked since (restoreRestriction
+    // brings an earlier run's refusal back at boot). Resuming is automatic
+    // traffic, so it reports the refusal instead of sending a request, and
+    // writes no "starting" on the way. The answer is the one a refused resume
+    // gives below, so the panel and the retry chain already know it: no
+    // retry, and the login button is the user's way back. A logout under way
+    // still authenticates, to revoke the token it was asked to end.
+    if (restriction && !cancelled()) {
+      await setLogin("error", {
+        error: RESTRICTED_TEXT,
+        reason: "restricted",
+        attempt: "resume",
+        settled: false,
+      });
+      return "error";
+    }
     let candidate: Client | null = null;
     try {
       // Once a token has been read, a concurrent logout must still take it
@@ -494,11 +518,13 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
         if (candidate) await logoutClaimed(true, false, candidate);
         return "none";
       }
-      // A stop under way: revoking or deleting the stored session would race
-      // the exit, so the next start judges it instead. A restriction is held
-      // in memory only, so skipping it here loses nothing a restart keeps.
-      if (stopRequested) return "busy";
       const kind = classifyLoginError(e);
+      // Kept before the first await, which a stop's forced exit can follow,
+      // or the next start would send the same refused login.
+      if (kind === "restricted") holdRestriction(e);
+      // A stop under way: revoking or deleting the stored session would race
+      // the exit, so the next start judges it instead.
+      if (stopRequested) return "busy";
       // Only a confirmed dead token ends the stored session. Network and
       // unclassified setup failures preserve credentials and drafts.
       const terminal = kind === "token_expired";
@@ -603,7 +629,13 @@ async function logout(): Promise<Json> {
   });
   const operation: Promise<Json> = (async () => {
     try {
-      return await logoutClaimed();
+      const result = await logoutClaimed();
+      // Only a user's logout lifts a halt; a failed login's cleanup also runs
+      // logoutClaimed() and keeps it. After the teardown cleared the token:
+      // lifted earlier, a halted client's pusher would get its connect step
+      // back while logoutZ is still out.
+      liftRestriction();
+      return result;
     } finally {
       logoutRequested = false;
       activeLogout = null;
@@ -640,8 +672,6 @@ async function logoutClaimed(
   // until cleanup and the idle state write finish.
   resetRefreshRound(sessionGeneration);
   abortListen();
-  // A halt belongs to the session that hit it; the next login starts clean.
-  liftRestriction();
   // A retry armed by the last failed refresh would otherwise fire into a
   // session that no longer exists.
   clearRefreshRetry();

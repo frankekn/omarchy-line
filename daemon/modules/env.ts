@@ -46,6 +46,7 @@ const {
   MUTED_PATH,
   CATEGORIES_PATH,
   DRAFTS_PATH,
+  RESTRICTION_PATH,
 } = paths;
 
 const services = createDaemonServices(paths);
@@ -155,6 +156,7 @@ export {
   RECONNECT_CAP_MS,
   REFRESH_RETRY_MS,
   REQUEST_TIMEOUT_MS,
+  RESTRICTION_PATH,
   RESUME_DELAY_MS,
   sentRequests,
   shouldSendReadReceipt,
