@@ -177,6 +177,14 @@ Deno.test("the halt is saved before it returns, once, and only the lift erases i
   assertEquals(m.disk.erases, 1);
 });
 
+/**
+ * The file block's failure lines. They go to the slice's own console, which
+ * records into m.logs; replacing the global console.error sees none of them.
+ */
+function fileFailures(m: Module) {
+  return m.logs.error.filter((line) => line.startsWith("[line] could not"));
+}
+
 async function restrictionDir() {
   const dir = await Deno.makeTempDir();
   return { dir, path: `${dir}/restriction.json` };
@@ -219,9 +227,6 @@ Deno.test("the save and the erase each sync the state dir before they return", a
     opened.push(String(file));
     return real(file, options);
   }) as typeof Deno.openSync;
-  const errors: string[] = [];
-  const error = console.error;
-  console.error = (...args: unknown[]) => errors.push(args.join(" "));
   try {
     const m = await loadModule(path);
     m.setClient(m.makeClient());
@@ -232,10 +237,9 @@ Deno.test("the save and the erase each sync the state dir before they return", a
     m.liftRestriction();
     assertEquals(opened.slice(afterSave), [dir]);
     // Opened is not synced: a failed sync is logged and carried past.
-    assertEquals(errors, []);
+    assertEquals(fileFailures(m), []);
   } finally {
     Deno.openSync = real;
-    console.error = error;
     await Deno.remove(dir, { recursive: true });
   }
 });
@@ -249,20 +253,16 @@ Deno.test("a restriction path with no directory part syncs the working dir", asy
     opened.push(String(file));
     return real(file, options);
   }) as typeof Deno.openSync;
-  const errors: string[] = [];
-  const error = console.error;
-  console.error = (...args: unknown[]) => errors.push(args.join(" "));
   try {
     const m = await loadModule("restriction.json");
     Deno.chdir(dir);
     m.setClient(m.makeClient());
     m.haltForRestriction(refused("BANNED"));
     assertEquals(opened.slice(-1), ["."]);
-    assertEquals(errors, []);
+    assertEquals(fileFailures(m), []);
   } finally {
     Deno.chdir(cwd);
     Deno.openSync = real;
-    console.error = error;
     await Deno.remove(dir, { recursive: true });
   }
 });
@@ -372,8 +372,8 @@ Deno.test("a client that logged out while halted keeps nothing of the halt", asy
   const old = m.makeClient();
   m.setClient(old);
   m.haltForRestriction(refused("EXCESSIVE_ACCESS"));
-  // logoutClaimed nulls the client before it lifts; the next login's client
-  // is a different object and never lost its connect step.
+  // logout's teardown nulls the client before logout lifts; the next
+  // login's client is a different object and never lost its connect step.
   m.setClient(null);
   m.liftRestriction();
   const fresh = m.makeClient();

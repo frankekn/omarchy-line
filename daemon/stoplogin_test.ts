@@ -216,8 +216,8 @@ function setListenAbort(a) { return a; }
 let restriction = null;
 export function setRestriction(held) { restriction = held; }
 export function getRestriction() { return restriction; }
-// Lift and hold in the order they ran: a hold before the cleanup's lift would
-// be erased by it.
+// Lift, hold and cleanup in the order they ran: a hold must come before the
+// cleanup's first await, which a stop's forced exit can follow.
 export const restrictionLog = [];
 // Whether the lift came after the teardown cleared the client's token.
 function liftRestriction() {
