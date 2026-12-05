@@ -314,3 +314,114 @@ Deno.test("a write that cannot land rejects and keeps the old token", async () =
     assertEquals(await store.get(".auth"), "after");
   });
 });
+
+// Holds one store's next read-modify-write between its read and its write.
+function holdAfterRead(store: SessionStore) {
+  const read = store.getAll.bind(store);
+  let release = () => {};
+  const gate = new Promise<void>((r) => release = r);
+  let reached = () => {};
+  const atRead = new Promise<void>((r) => reached = r);
+  let armed = true;
+  store.getAll = async () => {
+    const data = await read();
+    if (armed) {
+      armed = false;
+      reached();
+      await gate;
+    }
+    return data;
+  };
+  return { atRead, release };
+}
+
+Deno.test("a logged-out store's late write does not erase the next login's token", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const old = new SessionStore(path);
+    await old.set(".auth", "synthetic-old-access");
+    await old.set("e2eeKeys", { keyId: 1 });
+    retireCredentials(old);
+    await old.delete(".auth");
+    // linejs on the ended session still writing its request counter.
+    const held = holdAfterRead(old);
+    const late = old.set("reqseq", { talk: 5 });
+    await held.atRead;
+    const staged = await new SessionStore(path).stageLogin();
+    const commit = staged.commit("synthetic-new-access");
+    held.release();
+    await late;
+    await commit;
+    // What the next start reads.
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-new-access",
+      e2eeKeys: { keyId: 1 },
+      reqseq: { talk: 5 },
+    });
+  });
+});
+
+Deno.test("writes made during the QR wait survive the login's commit", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    await Deno.writeTextFile(
+      path,
+      JSON.stringify({ refreshToken: "synthetic-old-refresh", qrCert: "old" }),
+    );
+    const staged = await new SessionStore(path).stageLogin();
+    await staged.set("qrCert", "synthetic-new-cert");
+    await staged.set("e2eeKeys:new", { keyId: 3 });
+    // Another store on the file writes while the QR is pending.
+    await new SessionStore(path).set("reqseq", { talk: 9 });
+    await staged.commit("synthetic-new-access");
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-new-access",
+      qrCert: "synthetic-new-cert",
+      "e2eeKeys:new": { keyId: 3 },
+      reqseq: { talk: 9 },
+    });
+  });
+});
+
+Deno.test("a key the login deleted stays deleted and a cleared login keeps nothing else", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const before = { qrCert: "old", reqseq: { talk: 1 } };
+    await Deno.writeTextFile(path, JSON.stringify(before));
+    const staged = await new SessionStore(path).stageLogin();
+    await staged.delete("qrCert");
+    await staged.commit("synthetic-new-access");
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-new-access",
+      reqseq: { talk: 1 },
+    });
+
+    await Deno.writeTextFile(path, JSON.stringify(before));
+    const cleared = await new SessionStore(path).stageLogin();
+    await cleared.clear();
+    await cleared.set("qrCert", "synthetic-new-cert");
+    await cleared.commit("synthetic-new-access");
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-new-access",
+      qrCert: "synthetic-new-cert",
+    });
+  });
+});
+
+Deno.test("two stores on one file write one after the other", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const older = new SessionStore(path);
+    const held = holdAfterRead(older);
+    const stale = older.set("reqseq", { talk: 5 });
+    await held.atRead;
+    const newer = new SessionStore(path).set("reqseq", { talk: 42 });
+    // Without a lock shared by both stores the newer write lands now, and the
+    // held one then puts its stale snapshot over it; with one it waits.
+    await Promise.race([newer, new Promise((r) => setTimeout(r, 100))]);
+    held.release();
+    await stale;
+    await newer;
+    assertEquals(await new SessionStore(path).get("reqseq"), { talk: 42 });
+  });
+});
