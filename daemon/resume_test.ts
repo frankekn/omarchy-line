@@ -19,19 +19,24 @@ Deno.test("failed session setup retires its candidate through logout", async () 
     new URL("./modules/login.ts", import.meta.url),
   );
   assertEquals(
-    source.match(/logoutClaimed\(terminal, terminal, candidate\);/g)?.length,
+    source.match(
+      /await logoutClaimed\(terminal, terminal, candidate\);/g,
+    )?.length,
     1,
     "resume retires its candidate according to token validity",
   );
   assertEquals(
-    source.match(/logoutClaimed\(candidate !== null, terminal, candidate\);/g)
+    source.match(
+      /trackLogout\(logoutClaimed\(candidate !== null, terminal, candidate\)\);/g,
+    )
       ?.length,
     1,
     "QR login revokes a known candidate independently of the commit boundary",
   );
   assert(!source.includes("function abandonFailedClient("));
   assertEquals(
-    source.match(/logoutClaimed\(true, false, candidate\);/g)?.length,
+    source.match(/await logoutClaimed\(true, false, candidate\);/g)
+      ?.length,
     2,
     "both cancelled-resume paths revoke before clearing the candidate token",
   );

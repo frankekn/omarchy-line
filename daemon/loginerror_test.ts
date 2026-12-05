@@ -216,13 +216,13 @@ Deno.test("post-login teardown distinguishes committed credentials from candidat
   assertEquals(branch.includes("const terminal = committed;"), true);
   assertEquals(
     branch.includes(
-      "await logoutClaimed(candidate !== null, terminal, candidate);",
+      "await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));",
     ),
     true,
   );
   assertEquals(
     branch.indexOf(
-      "await logoutClaimed(candidate !== null, terminal, candidate);",
+      "await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));",
     ) <
       branch.indexOf('await setLogin("error"'),
     true,
@@ -245,7 +245,7 @@ Deno.test("a failed QR attempt preserves the stored resumable session", async ()
   assertEquals(branch.includes("await storage.commit(c.authToken);"), true);
   assertEquals(
     branch.includes(
-      "await logoutClaimed(candidate !== null, terminal, candidate);",
+      "await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));",
     ),
     true,
   );

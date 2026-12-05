@@ -243,9 +243,9 @@ async function startLogin(): Promise<boolean> {
   let candidate: Client | null = null;
   let committed = false;
   // linejs emits the QR URL without awaiting the handler, so a QR write can
-  // still be running when the login ends. `ended` is set, with no await
-  // between, as soon as LINE answers: a write checks it before each step, so
-  // no "qr" can follow the "ok" or "error". setLogin() changes the status at
+  // still be running when the login ends. `ended` is set as soon as LINE
+  // answers, before any state write of the login's end: a write checks it
+  // before each step, so no "qr" can follow the "ok" or "error". setLogin() changes the status at
   // once and queues its writes in call order. The end's sweep waits for the
   // writes, so no image lands after it.
   let ended = false;
@@ -275,7 +275,11 @@ async function startLogin(): Promise<boolean> {
           await setLogin("qr", { qrPng: png, url });
         })();
         qrWrites.add(write);
-        return write.finally(() => qrWrites.delete(write));
+        // linejs drops the promise, so a failure here would be unhandled and
+        // end the daemon. The error, not the URL: that is the login code.
+        return write.catch((e) =>
+          console.error("[login] QR image failed:", errorLine(e))
+        ).finally(() => qrWrites.delete(write));
       },
       onPincodeRequest(pin: string) {
         setLogin("pin", { pin });
@@ -309,7 +313,7 @@ async function startLogin(): Promise<boolean> {
     // No candidate means readiness failed before the wrapper returned one.
     const terminal = committed;
     try {
-      await logoutClaimed(candidate !== null, terminal, candidate);
+      await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));
     } catch (cleanupError) {
       console.error("[login] cleanup failed:", errorLine(cleanupError));
     }
@@ -722,18 +726,25 @@ function scheduleResumeRetry(): void {
  * a token the disk would not let go of is: the next start would resume it.
  */
 async function logout(): Promise<Json> {
-  const run = logoutNow();
-  logoutsBegun++;
-  pendingLogouts.add(run);
-  try {
-    return await run;
-  } finally {
-    pendingLogouts.delete(run);
-  }
+  return await trackLogout(logoutNow());
 }
 
-/** Every logout() not yet finished, joined ones included. */
-const pendingLogouts = new Set<Promise<Json>>();
+/**
+ * Counts `run` among the logouts a stop waits for (afterLogouts()). Also the
+ * revoke a failed QR login runs on its uncommitted candidate: cut short by
+ * the exit, that one leaves a device logged in on LINE's side whose token no
+ * file holds. A cancelled resume's revoke needs none: the logout that
+ * cancelled it is tracked and waits for it. Nor does a resume's own failure,
+ * which revokes only a session LINE already called expired.
+ */
+function trackLogout<T>(run: Promise<T>): Promise<T> {
+  logoutsBegun++;
+  pendingLogouts.add(run);
+  return run.finally(() => pendingLogouts.delete(run));
+}
+
+/** Every tracked logout not yet finished, joined ones included. */
+const pendingLogouts = new Set<Promise<unknown>>();
 /** How many logout() calls have begun; see afterLogouts(). */
 let logoutsBegun = 0;
 
@@ -753,15 +764,23 @@ function logoutsSettled(): Promise<void> {
  * session the user ended. A connection opened before the socket path went
  * away can still send one at any await, and a logout that begins and ends
  * while `after` runs schedules a write `after` did not wait for, hence the
- * count rather than whether one is running. Rejects if `after` does.
+ * count rather than whether one is running. A pass whose `after` fails still
+ * gets the next one, so a logout is never cut short for it; then rejects with
+ * the first failure.
  */
 async function afterLogouts(after: () => Promise<void>): Promise<void> {
   let seen: number;
+  let failure: { error: unknown } | null = null;
   do {
     seen = logoutsBegun;
     await logoutsSettled();
-    await after();
+    try {
+      await after();
+    } catch (e) {
+      failure ??= { error: e };
+    }
   } while (logoutsBegun !== seen);
+  if (failure) throw failure.error;
 }
 
 async function logoutNow(): Promise<Json> {
@@ -905,14 +924,22 @@ async function logoutClaimed(
     // The client's own storage instance, when we have it: SessionStore
     // serialises writes per instance, so sharing it avoids racing a set() the
     // library still has in flight.
-    // Falling back to a bare SessionStore when the guard itself cannot open the
-    // file: its deletes then fail in the loop below, which counts them for the
-    // reply, instead of the open failing the whole teardown.
+    // A file the guard cannot open (an unreadable state dir) counts every
+    // login key as kept for the reply. It must not throw: the caches below
+    // would keep the ended account's chats, profile and drafts.
     const storage = c?.base?.storage ??
-      await sessionStorage().catch(() => new SessionStore(STORAGE_PATH));
+      await sessionStorage().catch((e) => {
+        console.error(
+          `[logout] could not open the session file: ${
+            e instanceof Error ? e.name : "error"
+          }`,
+        );
+        return null;
+      });
     // e2ee*/qrCert are kept: they are inert without a token, and a re-login as
     // the same account reuses them instead of re-negotiating.
-    if (revokeCredentials) {
+    if (revokeCredentials && !storage) kept = CREDENTIAL_KEYS.length;
+    if (revokeCredentials && storage) {
       // After logoutZ, which reads the refresh token itself; before the
       // deletes, so a refresh still in flight cannot write them back. Only on a
       // revoke: when the credentials are kept, a late rotated refresh token must
