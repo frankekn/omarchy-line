@@ -1,7 +1,7 @@
 /**
- * The start of `onLoggedIn` (modules/login.ts), up to its first session
- * check: which profile the session takes as its own, and how many profile
- * requests that costs.
+ * The start of `onLoggedIn` (modules/login.ts), through its profile setup:
+ * which profile the session takes as its own, and how many profile requests
+ * that costs.
  */
 import { assertEquals } from "@std/assert";
 
@@ -17,7 +17,7 @@ async function load(): Promise<ProfileHarness> {
   );
   const start = source.indexOf("async function onLoggedIn(");
   const end = source.indexOf(
-    "  if (!sessionIsCurrent(c, generation)) return;",
+    "  // Rechecked after each await from here on",
     start,
   );
   assertEquals(start >= 0 && end > start, true, "onLoggedIn start exists");
@@ -25,8 +25,11 @@ async function load(): Promise<ProfileHarness> {
 export const me = {};
 export const logged = [];
 let sessionGeneration = 0;
+let client = null;
+const stopRequested = false;
 function bumpSessionGeneration() { sessionGeneration++; }
-function setClient() {}
+function setClient(c) { client = c; }
+function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g; }
 function liftRestriction() {}
 function setMe(next) { Object.assign(me, next); }
 const draftStore = { bindOwner() { return false; }, save() {} };
@@ -53,7 +56,8 @@ const console = { error(...args) { logged.push(args.join(" ")); } };
 function client(profile: unknown, refetch: () => Promise<unknown>) {
   let requests = 0;
   return {
-    base: { profile },
+    authToken: "synthetic-access",
+    base: { profile, on() {}, storage: { async set() {} } },
     getMyProfile() {
       requests++;
       return refetch();
