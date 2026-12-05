@@ -1,6 +1,6 @@
 /**
  * A stop (SIGTERM/SIGINT) against the login paths, run on the real code: the
- * whole of modules/login.ts from its module state through logout(), plus the
+ * whole of modules/login.ts from its module state through logoutClaimed(), plus the
  * logout branch of the socket router, with LINE, the state file and the
  * session store stubbed. Every stub can be held at its await, so a test can
  * land the stop, or a logout, inside the exact window it is about.
@@ -30,8 +30,9 @@ interface StopLoginModule {
     refresh: number;
     profile: number;
     revoked: unknown[];
-    cleared: unknown[];
+    cleared: string[];
   };
+  stored: Map<string, string>;
   statuses: string[];
   writes: [string, string][];
   storageListeners: string[];
@@ -56,8 +57,13 @@ async function load(): Promise<StopLoginModule> {
     new URL("./modules/login.ts", import.meta.url),
   );
   const start = login.indexOf("/** Held from the first statement");
-  const end = login.indexOf("async function logoutClaimed(");
-  assert(start >= 0 && end > start, "login.ts module state through logout()");
+  const end = login.indexOf(
+    "// ------------------------------------------------------------ manual sync",
+  );
+  assert(
+    start >= 0 && end > login.indexOf("async function logoutClaimed(", start),
+    "login.ts module state through logoutClaimed()",
+  );
   const socket = await Deno.readTextFile(
     new URL("./modules/socket.ts", import.meta.url),
   );
@@ -75,6 +81,13 @@ export const calls = {
 export const statuses = [];
 export const writes = [];
 export const storageListeners = [];
+// The session file: one map behind both the client's store and a bare
+// SessionStore, as both are the same storage.json.
+export const stored = new Map([
+  [".auth", "synthetic-stored"],
+  ["refreshToken", "synthetic-refresh"],
+  ["expire", "1"],
+]);
 export const failAuth = { on: false };
 const holds = new Map();
 export function hold(point) {
@@ -124,13 +137,26 @@ export const fakeClient = {
     storage: {
       queue: Promise.resolve(),
       set(key, value) {
-        const run = this.queue.then(async () => {
+        return this.serial(async () => {
           await at("write:" + key);
           writes.push([key, value]);
+          stored.set(key, value);
         });
+      },
+      delete(key) {
+        return this.serial(async () => {
+          if (key === ".auth") calls.cleared.push(key);
+          stored.delete(key);
+        });
+      },
+      serial(op) {
+        const run = this.queue.then(op);
         this.queue = run.catch(() => {});
         return run;
       },
+    },
+    auth: {
+      async logoutZ() { calls.revoked.push(fakeClient); },
     },
     handlers: new Map(),
     on(event, handler) {
@@ -170,28 +196,59 @@ const QRCode = { async toFile() {} };
 class SessionStore {
   async get(key) {
     await at("get:" + key);
-    return { ".auth": "synthetic-stored", refreshToken: "synthetic-refresh" }[key];
+    return stored.get(key);
+  }
+  async delete(key) {
+    if (key === ".auth") calls.cleared.push(key);
+    stored.delete(key);
   }
   async stageLogin() {
     await at("stage");
     return { async commit() { calls.commit++; } };
   }
 }
-const draftStore = { bindOwner() { return false; }, async save() {} };
+const draftStore = {
+  bindOwner() { return false; },
+  clearAll() { return false; },
+  async save() {},
+};
 const nameCache = new Map();
 const NAME_CACHE_MAX = 10;
 function capMap() {}
 function noteAvatar() {}
 async function loadKeptNames() { calls.kept++; await at("kept"); }
 
-async function logoutClaimed(revoke = true, publishIdle = true, retiring = client) {
-  if (retiring && revoke) calls.revoked.push(retiring);
-  if (revoke) calls.cleared.push(retiring);
-  setClient(null);
-  sessionGeneration++;
-  if (publishIdle) await setLogin("idle");
-  return { ok: true };
-}
+// What logoutClaimed() tears down besides the session itself.
+async function retireClipboardStages() {}
+async function retirePanelMediaLane() {}
+function blockStateWrites() {}
+async function invalidateStateWrites() {}
+function cancelStateWrite() {}
+function resetRefreshRound() {}
+function abortListen() {}
+function clearRefreshRetry() {}
+const refreshDebouncer = { clear() {} };
+function clearRefreshHealth() {}
+function setChats() {}
+function bumpChatsRevision() {}
+function setChatListHealth() {}
+function clearWanted() {}
+function forgetNames() {}
+function resetAvatarSession() {}
+const lastNotified = new Map();
+const chatSummaryStore = {
+  summaryCache: new Map(),
+  lastRefreshSummaryEpoch: 0,
+  chatSummaryMessageIds: new Map(),
+};
+const chatSummaryVersions = new Map();
+const dirtyMids = new Set();
+const sentRequests = { forgetInFlight() {} };
+function clearSessionCaches() {}
+function resetStickerCache() {}
+function clearAlbumCache() {}
+function clearEvents() {}
+const logoutCleanupHooks = new Set();
 
 function markPushAlive() {}
 function onPushLog() {}
@@ -507,11 +564,25 @@ Deno.test("a token rotated while the login token is written is the one stored", 
   ]);
 });
 
-Deno.test("a rotation after a logout does not bring the token back", async () => {
+Deno.test("a logout clears the stored session and a later rotation does not bring it back", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
   assertEquals(await m.logout(), { ok: true });
-  const before = m.writes.length;
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+  assertEquals([...m.stored.keys()], []);
   await m.rotate("synthetic-late");
-  assertEquals(m.writes.length, before);
+  assertEquals([...m.stored.keys()], []);
+});
+
+Deno.test("a rotation already being written when the user logs out does not outlive the logout", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const held = m.hold("write:.auth");
+  const rotated = m.rotate("synthetic-late");
+  await held.reached;
+  const out = m.logout();
+  held.release();
+  await rotated;
+  assertEquals(await out, { ok: true });
+  assertEquals(m.stored.has(".auth"), false);
 });
