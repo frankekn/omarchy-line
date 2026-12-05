@@ -13,6 +13,8 @@
  *   deno test -A stoplogin_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
+import { BaseClient } from "@evex/linejs/base";
+import { MemoryStorage } from "@evex/linejs/storage";
 import { CREDENTIAL_KEYS } from "./sessionstore.ts";
 
 type Reply = Record<string, unknown>;
@@ -43,10 +45,12 @@ interface StopLoginModule {
   fakeClient: {
     base: {
       profile?: unknown;
+      authToken?: string;
       storage: { set(key: string, value: unknown): Promise<void> };
     };
   };
   rotate(token: string): Promise<void>;
+  refreshLands(token: string): void;
   setLoginState(next: { status: string; reason?: string }): void;
   failAuth: { on: boolean };
   failListen: { on: boolean };
@@ -223,6 +227,16 @@ export const fakeClient = {
     return { mid: "u-self", displayName: "self" };
   },
 };
+/**
+ * What linejs's tryRefreshToken does once LINE answers: set the token, then
+ * emit, whose listeners run synchronously and unawaited.
+ */
+export function refreshLands(token) {
+  fakeClient.base.authToken = token;
+  for (const h of fakeClient.base.handlers.get("update:authtoken") ?? []) {
+    h(token);
+  }
+}
 /** What linejs does on a response carrying x-line-next-access. */
 export async function rotate(token) {
   for (const h of fakeClient.base.handlers.get("update:authtoken") ?? []) {
@@ -685,6 +699,71 @@ Deno.test("a refresh that writes back during the logout's deletes leaves nothing
   assertEquals(await out, { ok: true });
   await late;
   assertEquals([...m.stored.keys()], []);
+});
+
+Deno.test("linejs's refresh sets the token before it emits and runs the listener synchronously", async () => {
+  // What refreshLands() above models, on linejs's own tryRefreshToken with
+  // only the call to LINE stubbed: the listener sees the new token already
+  // set, and a clear it makes is the last word.
+  const storage = new MemoryStorage();
+  await storage.set("refreshToken", "synthetic-refresh");
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    storage,
+    fetch: () => Promise.reject(new Error("no network in this test")),
+  });
+  type Answer = Awaited<ReturnType<typeof base.auth.refresh>>;
+  base.auth.refresh = () =>
+    Promise.resolve({
+      accessToken: "synthetic-new-access",
+      refreshToken: "synthetic-rotated-refresh",
+      tokenIssueTimeEpochSec: 10,
+      durationUntilRefreshInSec: 20,
+    } as Answer);
+  const seen: (string | undefined)[] = [];
+  base.on("update:authtoken", () => {
+    seen.push(base.authToken);
+    base.authToken = undefined;
+  });
+  await base.auth.tryRefreshToken();
+  assertEquals(seen, ["synthetic-new-access"]);
+  assertEquals(base.authToken, undefined);
+  assertEquals(await storage.get("refreshToken"), "synthetic-rotated-refresh");
+});
+
+Deno.test("a refresh that lands after a logout leaves the ended client without a token", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  assertEquals(await m.logout(), { ok: true });
+  assertEquals(m.fakeClient.base.authToken, undefined);
+  m.refreshLands("synthetic-resurrected");
+  // Checked right after the emit, before any await: the pusher loop's
+  // `while (client.authToken)` must never see the restored token.
+  assertEquals(m.fakeClient.base.authToken, undefined);
+  assertEquals([...m.stored.keys()], []);
+});
+
+Deno.test("a refresh that lands after a failed setup keeps its refresh token but no live token", async () => {
+  const m = await load();
+  m.failListen.on = true;
+  assertEquals(await m.tryResume(), "error");
+  assertEquals(m.getClient(), null);
+  // linejs stores the rotated refresh token before it sets the access token;
+  // the kept session needs it at the next start.
+  await m.fakeClient.base.storage.set(
+    "refreshToken",
+    "synthetic-rotated-refresh",
+  );
+  m.refreshLands("synthetic-resurrected");
+  assertEquals(m.fakeClient.base.authToken, undefined);
+  assertEquals(m.stored.get("refreshToken"), "synthetic-rotated-refresh");
+});
+
+Deno.test("a refresh on the live session keeps its token", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  m.refreshLands("synthetic-refreshed");
+  assertEquals(m.fakeClient.base.authToken, "synthetic-refreshed");
 });
 
 Deno.test("a failed setup that keeps the stored session retires nothing", async () => {

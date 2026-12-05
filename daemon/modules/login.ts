@@ -290,7 +290,16 @@ async function onLoggedIn(c: Client): Promise<void> {
     // rewrite the .auth logout() deleted. `client !== c` is that test: logout()
     // nulls client, and a later login is a different object, so a listener from
     // an ended session is dead for good.
-    if (client !== c) return;
+    if (client !== c) {
+      // A refresh linejs began before the logout sets base.authToken just
+      // before it emits this event (tryRefreshToken), after logoutClaimed
+      // already cleared it. Left set, the ended session's pusher loop
+      // (`while (client.authToken)`) reconnects and its requests carry a
+      // live token. emit() calls listeners synchronously, so this runs
+      // before anything can await on the restored token.
+      c.base.authToken = undefined;
+      return;
+    }
     await c.base.storage.set(".auth", token).catch((e) =>
       console.error("[auth] could not persist rotated token:", errorLine(e))
     );
