@@ -317,6 +317,19 @@ export class ProfileManager {
     string,
     { proc: SpawnedProcess; stopped: Promise<boolean> }
   >();
+  /**
+   * Per name, every launch still in flight, kept past the stop that took its
+   * child entry: a purge waits for their mkdir.
+   */
+  readonly #launching = new Map<string, Set<Promise<void>>>();
+  /** Per name, how many stop() calls it got; start() compares across its wait. */
+  readonly #stops = new Map<string, number>();
+  /**
+   * Names whose purge left their directory behind, so add() deletes it before
+   * a new profile could reuse its session keys. In memory only: after a
+   * restart nothing remembers them (SAFETY.md says so).
+   */
+  readonly #unpurged = new Set<string>();
   readonly #stopGraceMs: number;
   #closed = false;
 
@@ -390,6 +403,24 @@ export class ProfileManager {
       throw new Error(`最多只能建立 ${MAX_PROFILES} 個額外 profile`);
     }
     const dir = profileStateDir(this.#baseStateDir, name);
+    if (this.#unpurged.has(name)) {
+      // Held as removing, so a second add() of the name cannot delete the
+      // directory this one is about to recreate.
+      this.#removing.add(name);
+      try {
+        await Deno.remove(dir, { recursive: true });
+      } catch (e) {
+        if (!(e instanceof Deno.errors.NotFound)) {
+          const reason = e instanceof Error ? e.message : String(e);
+          throw new Error(
+            `Profile "${name}" 之前的資料還沒刪除，無法重新建立：${dir}（${reason}）`,
+          );
+        }
+      } finally {
+        this.#removing.delete(name);
+      }
+      this.#unpurged.delete(name);
+    }
     await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
     const rec: ProfileRecord = { name, enabled: true, createdAt: Date.now() };
     this.#records.set(name, rec);
@@ -404,6 +435,7 @@ export class ProfileManager {
     if (this.#closed) throw new Error("Profile manager is stopped");
     const rec = this.#records.get(name);
     if (!rec) throw new Error(`找不到 profile "${name}"`);
+    const stops = this.#stops.get(name) ?? 0;
     // A daemon an earlier stop could not end still writes into the directory;
     // nothing would start the profile once it exits, so say so now.
     const old = this.#exiting.get(name);
@@ -415,6 +447,9 @@ export class ProfileManager {
     if (this.#records.get(name) !== rec) {
       throw new Error(`找不到 profile "${name}"`);
     }
+    // A stop() sent during the wait came after this start and wins: the
+    // start counts as done and undone.
+    if ((this.#stops.get(name) ?? 0) !== stops) return;
     rec.enabled = true;
     await this.#persist();
     await this.#ensureRunning(name);
@@ -428,8 +463,11 @@ export class ProfileManager {
     const rec = this.#records.get(name);
     if (!rec) throw new Error(`找不到 profile "${name}"`);
     rec.enabled = false;
-    await this.#persist();
+    this.#stops.set(name, (this.#stops.get(name) ?? 0) + 1);
+    // Before the registry write: a start() during it must find the child
+    // stopping, recorded in #exiting, and wait for it.
     void this.#stopChild(name);
+    await this.#persist();
   }
 
   async remove(name: string, purge = false): Promise<void> {
@@ -455,14 +493,23 @@ export class ProfileManager {
       if (!purge) return;
       const dir = profileStateDir(this.#baseStateDir, name);
       if (!gone) {
+        this.#unpurged.add(name);
         throw new Error(
           `Profile "${name}" 已移除，但它的 daemon 沒有結束，資料未刪除：${dir}`,
         );
       }
+      // A launch caught at its mkdir spawns nothing now, but that mkdir may
+      // still land after the delete below.
+      await Promise.allSettled(this.#launching.get(name) ?? []);
       try {
         await Deno.remove(dir, { recursive: true });
+        this.#unpurged.delete(name);
       } catch (e) {
-        if (e instanceof Deno.errors.NotFound) return;
+        if (e instanceof Deno.errors.NotFound) {
+          this.#unpurged.delete(name);
+          return;
+        }
+        this.#unpurged.add(name);
         const reason = e instanceof Error ? e.message : String(e);
         throw new Error(
           `Profile "${name}" 已移除，但資料未能完全刪除：${dir}（${reason}）`,
@@ -512,7 +559,9 @@ export class ProfileManager {
     this.#children.set(name, entry);
     const dir = profileStateDir(this.#baseStateDir, name);
     const launch = (async () => {
-      // A stop() just before: its daemon still writes into this directory.
+      // start() waits for an old daemon an earlier stop left in #exiting, and
+      // add() refuses while one is there; this guards any other path that
+      // would launch next to it while it still writes into this directory.
       const old = this.#exiting.get(name);
       if (old && !(await old.stopped)) {
         this.#log(`[profiles] ${name} not started: its old daemon still runs`);
@@ -546,8 +595,14 @@ export class ProfileManager {
       }).catch(() => {});
     })().finally(() => {
       if (entry.starting === launch) entry.starting = null;
+      const inFlight = this.#launching.get(name);
+      inFlight?.delete(launch);
+      if (inFlight?.size === 0) this.#launching.delete(name);
     });
     entry.starting = launch;
+    const inFlight = this.#launching.get(name) ?? new Set<Promise<void>>();
+    inFlight.add(launch);
+    this.#launching.set(name, inFlight);
     return launch;
   }
 
@@ -573,6 +628,8 @@ export class ProfileManager {
       entry.proc = null;
       this.#children.delete(name);
       if (!escalate) return true;
+      // A launch still at its mkdir sees `stopping` and spawns nothing;
+      // remove() waits for its mkdir through #launching.
       if (proc) {
         const stopped = this.#escalate(name, proc);
         this.#exiting.set(name, { proc, stopped });
@@ -581,10 +638,6 @@ export class ProfileManager {
             this.#exiting.delete(name);
           }
         });
-      } else {
-        // A launch still at its mkdir sees `stopping` and spawns nothing; a
-        // purge must not delete the directory before that mkdir lands.
-        await entry.starting?.catch(() => {});
       }
     }
     const exiting = this.#exiting.get(name);

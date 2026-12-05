@@ -230,7 +230,13 @@ daemon 刪掉，不管送出成功或失敗。
   daemon 會先停掉該 profile 的 daemon（送 SIGTERM，5 秒後再送 SIGKILL），等它結束後
   才刪除 `profiles/<name>/`，因為它在關閉時還會寫入狀態和訊息。如果它沒有結束，或目錄
   刪不掉，profile 仍會從清單移除，指令會回報錯誤，目錄（包括 session 金鑰）會留在磁碟上；
-  等該 process 結束後再手動刪除。要結束它的 LINE session，請先讓該 profile 登出。
+  等該 process 結束後再手動刪除。在目錄刪掉之前，用同一個名稱新增 profile 時會先刪掉這個
+  目錄，刪不掉就拒絕新增。daemon 只在重新啟動前記得這件事；重新啟動後，同名的新 profile
+  會沿用這個目錄和裡面的 session 金鑰。要結束它的 LINE session，請先讓該 profile 登出。
+- **停止 profile**（`enil-ctl profiles stop <name>`）和不加 `--purge` 的移除，也用同樣
+  方式停掉它的 daemon：送 SIGTERM，5 秒後再送 SIGKILL。停止指令不等它結束就回覆；不加
+  `--purge` 的移除會等它結束，並把 `profiles/<name>/` 留在磁碟上。主 daemon 自己關閉時，
+  只對各 profile 的 daemon 送 SIGTERM。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、

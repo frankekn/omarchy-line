@@ -313,8 +313,16 @@ session keys able to fetch it.
   messages while it shuts down. If it does not exit or the directory cannot be
   deleted, the profile is still removed from the list, the command reports an
   error, and the directory, session keys included, stays on disk; delete it by
-  hand once the process has ended. Log the profile out first to end its LINE
-  session.
+  hand once the process has ended. Until it is deleted, adding a profile with
+  the same name first deletes the directory and is refused while that fails.
+  The daemon remembers this only until it restarts; after that, a new profile
+  with the same name reuses the directory and its session keys. Log the
+  profile out first to end its LINE session.
+- **Stopping a profile** (`enil-ctl profiles stop <name>`) and removing it
+  without `--purge` stop its daemon the same way: SIGTERM, then SIGKILL after
+  5 seconds. A stop answers without waiting for that; a remove without
+  `--purge` waits for it and keeps `profiles/<name>/` on disk. When the main
+  daemon itself shuts down, it sends the profile daemons SIGTERM only.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then
