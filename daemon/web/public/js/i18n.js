@@ -449,6 +449,10 @@ export const wireErrors = {
   ],
   NO_CHAT_CURSOR: ["沒有這個聊天室的游標", "No cursor for this chat"],
   LOGIN_IN_PROGRESS: ["登入中，請稍候", "Logging in — hold on"],
+  LOGOUT_TOKEN_KEPT: [
+    "已登出，但登入資料沒有從磁碟刪除，請再登出一次",
+    "Logged out, but the login token is still on disk — log out again",
+  ],
   LOGIN_EXPIRED: [
     "登入已過期，請重新掃描",
     "Login expired — scan again",

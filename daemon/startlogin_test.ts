@@ -121,16 +121,21 @@ async function setLogin(status, extra = {}) {
 function errorText(error) { return error.message; }
 function errorLine(error) { return error.message; }
 function releaseStateWrites() { stateWritesBlocked = false; }
+// Releases state writes however it ends, as the real one does (driven in
+// stoplogin_test.ts).
 async function logoutClaimed(revoke, _idle, _candidate) {
   calls.cleanup++;
   stateWritesBlocked = true;
-  if (revoke) {
-    calls.revoke++;
-    for (const key of Object.keys(credentials)) delete credentials[key];
+  try {
+    if (revoke) {
+      calls.revoke++;
+      for (const key of Object.keys(credentials)) delete credentials[key];
+    }
+    client = null;
+    if (faults.cleanup) throw faults.cleanup;
+  } finally {
+    releaseStateWrites();
   }
-  client = null;
-  if (faults.cleanup) throw faults.cleanup;
-  releaseStateWrites();
 }
 async function onLoggedIn(c) {
   if (faults.setup) throw faults.setup;

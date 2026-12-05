@@ -265,7 +265,6 @@ async function startLogin(): Promise<boolean> {
       await logoutClaimed(candidate !== null, terminal, candidate);
     } catch (cleanupError) {
       console.error("[login] cleanup failed:", errorLine(cleanupError));
-      releaseStateWrites();
     }
     // `error` stays the raw text for backward compat; `reason` is what the
     // panel turns into advice. The teardown is transient, not settled: the
@@ -586,9 +585,9 @@ function scheduleResumeRetry(): void {
 
 /**
  * Ends the session and drops back to "idle". Idempotent: it is also the way
- * out of a half-open session, so it never reports failure -- a server that
- * refuses the logout still leaves us with no local token, which is what the
- * user asked for.
+ * out of a half-open session. A server that refuses the logout is not a
+ * failure -- the local token is gone, which is what the user asked for -- but
+ * a token the disk would not let go of is: the next start would resume it.
  */
 async function logout(): Promise<Json> {
   // A user logout supersedes an automatic resume, including the early window
@@ -633,8 +632,9 @@ async function logout(): Promise<Json> {
       // Only a user's logout lifts a halt; a failed login's cleanup also runs
       // logoutClaimed() and keeps it. After the teardown cleared the token:
       // lifted earlier, a halted client's pusher would get its connect step
-      // back while logoutZ is still out.
-      liftRestriction();
+      // back while logoutZ is still out. A token left on disk keeps the halt,
+      // or the next start would resume it into the restricted account.
+      if (result.ok === true) liftRestriction();
       return result;
     } finally {
       logoutRequested = false;
@@ -665,121 +665,146 @@ async function logoutClaimed(
   );
   const mediaRetired = retirePanelMediaLane();
   blockStateWrites();
-  const stateInvalidated = invalidateStateWrites();
-  cancelStateWrite();
-  setClient(null);
-  // Retire the old refresh round immediately. The login gate remains held
-  // until cleanup and the idle state write finish.
-  resetRefreshRound(sessionGeneration);
-  abortListen();
-  // A retry armed by the last failed refresh would otherwise fire into a
-  // session that no longer exists.
-  clearRefreshRetry();
-  refreshDebouncer.clear();
-  // Clear the link first: markPushAlive() below would otherwise write one more
-  // state file for an "up" edge on a session that no longer exists.
-  setLink(null);
-  // Same rule as `link`: `refresh` must be absent while there is no session,
-  // and the "idle" write below is what takes it out of the file.
-  clearRefreshHealth();
-  // Leave no backoff behind: the next login must be able to reconnect at once.
-  markPushAlive();
+  // Login keys the revoke below could not delete; see the result.
+  let kept = 0;
+  // Released however this ends: a throw that left state writes blocked kept
+  // every later session from writing state.json until a restart.
+  try {
+    const stateInvalidated = invalidateStateWrites();
+    cancelStateWrite();
+    setClient(null);
+    // Retire the old refresh round immediately. The login gate remains held
+    // until cleanup and the idle state write finish.
+    resetRefreshRound(sessionGeneration);
+    abortListen();
+    // A retry armed by the last failed refresh would otherwise fire into a
+    // session that no longer exists.
+    clearRefreshRetry();
+    refreshDebouncer.clear();
+    // Clear the link first: markPushAlive() below would otherwise write one more
+    // state file for an "up" edge on a session that no longer exists.
+    setLink(null);
+    // Same rule as `link`: `refresh` must be absent while there is no session,
+    // and the "idle" write below is what takes it out of the file.
+    clearRefreshHealth();
+    // Leave no backoff behind: the next login must be able to reconnect at once.
+    markPushAlive();
 
-  if (c) {
-    // logoutZ invalidates the token server-side. Best effort: an expired token
-    // cannot be logged out, and that is exactly the case where the local
-    // cleanup below matters most.
-    if (revokeCredentials) {
+    if (c) {
+      // logoutZ invalidates the token server-side. Best effort: an expired token
+      // cannot be logged out, and that is exactly the case where the local
+      // cleanup below matters most.
+      if (revokeCredentials) {
+        try {
+          await c.base.auth.logoutZ();
+        } catch (e) {
+          console.error("[logout] server logout failed:", errorLine(e));
+        }
+      }
+      // Aborting listen() only closes the consumer streams (and those renew
+      // themselves anyway); the producer is Polling.initLegyPusher, a
+      // `while (client.authToken)` loop that reconnects every 4s. Clearing the
+      // token is what ends it -- the library's own NOT_AUTHORIZED_DEVICE path
+      // does the same -- and closing the live conn drops the socket now instead
+      // of at the next ping.
       try {
-        await c.base.auth.logoutZ();
+        c.base.authToken = undefined;
+        c.base.push?.conns?.[0]?.close();
       } catch (e) {
-        console.error("[logout] server logout failed:", errorLine(e));
+        console.error("[logout] push teardown:", errorLine(e));
       }
     }
-    // Aborting listen() only closes the consumer streams (and those renew
-    // themselves anyway); the producer is Polling.initLegyPusher, a
-    // `while (client.authToken)` loop that reconnects every 4s. Clearing the
-    // token is what ends it -- the library's own NOT_AUTHORIZED_DEVICE path
-    // does the same -- and closing the live conn drops the socket now instead
-    // of at the next ping.
-    try {
-      c.base.authToken = undefined;
-      c.base.push?.conns?.[0]?.close();
-    } catch (e) {
-      console.error("[logout] push teardown:", errorLine(e));
-    }
-  }
 
-  // The client's own storage instance, when we have it: SessionStore
-  // serialises writes per instance, so sharing it avoids racing a set() the
-  // library still has in flight.
-  // Falling back to a bare SessionStore when the guard itself cannot open the
-  // file keeps this path as quiet as it was: the per-key catch below already
-  // answers "delete failed", and a logout is no place to surface one more.
-  const storage = c?.base?.storage ??
-    await sessionStorage().catch(() => new SessionStore(STORAGE_PATH));
-  // e2ee*/qrCert are kept: they are inert without a token, and a re-login as
-  // the same account reuses them instead of re-negotiating.
-  if (revokeCredentials) {
-    // After logoutZ, which reads the refresh token itself; before the
-    // deletes, so a refresh still in flight cannot write them back. Only on a
-    // revoke: when the credentials are kept, a late rotated refresh token must
-    // still land or the stored session dies at its next refresh.
-    retireCredentials(storage);
-    for (const key of CREDENTIAL_KEYS) {
-      await storage.delete(key).catch(() => {});
+    // The client's own storage instance, when we have it: SessionStore
+    // serialises writes per instance, so sharing it avoids racing a set() the
+    // library still has in flight.
+    // Falling back to a bare SessionStore when the guard itself cannot open the
+    // file keeps this path as quiet as it was: the per-key catch below already
+    // answers "delete failed", and a logout is no place to surface one more.
+    const storage = c?.base?.storage ??
+      await sessionStorage().catch(() => new SessionStore(STORAGE_PATH));
+    // e2ee*/qrCert are kept: they are inert without a token, and a re-login as
+    // the same account reuses them instead of re-negotiating.
+    if (revokeCredentials) {
+      // After logoutZ, which reads the refresh token itself; before the
+      // deletes, so a refresh still in flight cannot write them back. Only on a
+      // revoke: when the credentials are kept, a late rotated refresh token must
+      // still land or the stored session dies at its next refresh.
+      retireCredentials(storage);
+      for (const key of CREDENTIAL_KEYS) {
+        try {
+          await storage.delete(key);
+        } catch (e) {
+          // The name only: a parse error's message quotes the file's text.
+          kept++;
+          console.error(
+            `[logout] could not delete ${key}: ${
+              e instanceof Error ? e.name : "error"
+            }`,
+          );
+        }
+      }
     }
-  }
 
-  setMe({});
-  setChats([]);
-  bumpChatsRevision();
-  setChatListHealth(null);
-  // A hand-off pointing at a chat this process can no longer open would have
-  // the panel jump to an empty conversation the moment it starts.
-  clearWanted();
-  forgetNames();
-  resetAvatarSession();
-  lastNotified.clear();
-  // Box and message ids are LINE-global, so a re-login as another account
-  // sharing a group would otherwise hit this account's cached summary.
-  chatSummaryStore.summaryCache.clear();
-  chatSummaryStore.lastRefreshSummaryEpoch = 0;
-  chatSummaryVersions.clear();
-  chatSummaryStore.chatSummaryMessageIds.clear();
-  // Box and message ids are LINE-global like the rest of the caches above,
-  // and the next session's first round is a full one regardless.
-  dirtyMids.clear();
-  // A send still in flight would otherwise claim the next account's own
-  // message with the same content as its echo.
-  sentRequests.forgetInFlight();
-  setForceFullRefresh(true);
-  clearSessionCaches();
-  // A different account owns different packages, and the picker is the one
-  // place that would show the previous one's.
-  resetStickerCache();
-  clearAlbumCache();
-  for (const cleanup of logoutCleanupHooks) {
-    try {
-      cleanup();
-    } catch { /* best-effort logout hook */ }
+    setMe({});
+    setChats([]);
+    bumpChatsRevision();
+    setChatListHealth(null);
+    // A hand-off pointing at a chat this process can no longer open would have
+    // the panel jump to an empty conversation the moment it starts.
+    clearWanted();
+    forgetNames();
+    resetAvatarSession();
+    lastNotified.clear();
+    // Box and message ids are LINE-global, so a re-login as another account
+    // sharing a group would otherwise hit this account's cached summary.
+    chatSummaryStore.summaryCache.clear();
+    chatSummaryStore.lastRefreshSummaryEpoch = 0;
+    chatSummaryVersions.clear();
+    chatSummaryStore.chatSummaryMessageIds.clear();
+    // Box and message ids are LINE-global like the rest of the caches above,
+    // and the next session's first round is a full one regardless.
+    dirtyMids.clear();
+    // A send still in flight would otherwise claim the next account's own
+    // message with the same content as its echo.
+    sentRequests.forgetInFlight();
+    setForceFullRefresh(true);
+    clearSessionCaches();
+    // A different account owns different packages, and the picker is the one
+    // place that would show the previous one's.
+    resetStickerCache();
+    clearAlbumCache();
+    for (const cleanup of logoutCleanupHooks) {
+      try {
+        cleanup();
+      } catch { /* best-effort logout hook */ }
+    }
+    // The ring is this session's history; replaying it into the next account
+    // would hand it messages, reactions and 已讀 that are not its own. `eventSeq`
+    // deliberately does not reset -- a seq that went backwards inside one bootId
+    // is the one thing the panel cannot make sense of.
+    clearEvents();
+    if (revokeCredentials && publishIdle && draftStore.clearAll()) {
+      await draftStore.save().catch(() => {});
+    }
+    await clipboardRetired;
+    await mediaRetired;
+    await stateInvalidated;
+  } finally {
+    releaseStateWrites();
   }
-  // The ring is this session's history; replaying it into the next account
-  // would hand it messages, reactions and 已讀 that are not its own. `eventSeq`
-  // deliberately does not reset -- a seq that went backwards inside one bootId
-  // is the one thing the panel cannot make sense of.
-  clearEvents();
-  if (revokeCredentials && publishIdle && draftStore.clearAll()) {
-    await draftStore.save().catch(() => {});
-  }
-  await clipboardRetired;
-  await mediaRetired;
-  await stateInvalidated;
-  releaseStateWrites();
   // Only an explicit user logout publishes a completed idle attempt. Login
   // failures publish their own error state immediately after transient cleanup.
   if (publishIdle) {
     await setLogin("idle", { attempt: "logout", settled: true });
+  }
+  // The session is over in this process either way, but the token is still on
+  // disk and the next start would resume it: the user has to hear that.
+  if (kept > 0) {
+    return {
+      ok: false,
+      error: "已登出，但登入資料沒有從磁碟刪除，請再登出一次",
+    };
   }
   return { ok: true };
 }

@@ -100,6 +100,10 @@ export const WIRE_ERROR_CATALOG = {
     zh: "登入中，請稍候",
     en: "Logging in — hold on",
   },
+  LOGOUT_TOKEN_KEPT: {
+    zh: "已登出，但登入資料沒有從磁碟刪除，請再登出一次",
+    en: "Logged out, but the login token is still on disk — log out again",
+  },
   LOGIN_EXPIRED: {
     zh: "登入已過期，請重新掃描",
     en: "Login expired — scan again",
