@@ -252,6 +252,7 @@ async function startLogin(): Promise<boolean> {
   const qrWrites = new Set<Promise<void>>();
   try {
     const storage = await (await sessionStorage()).stageLogin();
+    const session = gatedInit(storage);
     // A stop under way: no QR for a process about to exit. Checked before the
     // state write too, since a "starting" with no client makes the socket
     // refuse a logout until the exit. The staged store lives in memory only,
@@ -279,7 +280,8 @@ async function startLogin(): Promise<boolean> {
       onPincodeRequest(pin: string) {
         setLogin("pin", { pin });
       },
-    }, linejsInit(storage));
+    }, session.init);
+    sessionGates.set(c, session.gate);
     candidate = c;
     // No "qr" from here on: one set later would replace the "ok".
     ended = true;
@@ -358,9 +360,61 @@ async function removeQrImages(keep = ""): Promise<void> {
   }
 }
 
+/**
+ * A client's own door to the network, on the fetch linejs is given. linejs
+ * stops an ended client in request() only (`disabled`, set once logoutZ
+ * succeeds): the re-send requestCore() makes after a token refresh skips
+ * that check, and the pusher loop reconnects for as long as the client holds
+ * a token. Behind this, an ended session sends nothing.
+ *
+ * `revokeOnly` from the moment a logout takes the session, and for a `live`
+ * one (onLoggedIn has run) once a stop begins: only the server logout and
+ * the token refresh it may need first get through. `closed` once the logout
+ * is done. A login still authenticating is not held back by a stop: it ends
+ * with a client a logout during the exit can revoke (see onLoggedIn).
+ */
+interface SessionGate {
+  live: boolean;
+  revokeOnly: boolean;
+  closed: boolean;
+}
+
+/** logoutZ, and the refresh it runs first on MUST_REFRESH_V3_TOKEN. */
+const REVOKE_PATHS = new Set(["/RS4", "/EXT/auth/tokenrefresh/v1"]);
+
+const sessionGates = new WeakMap<object, SessionGate>();
+
+function revokeRequest(input: RequestInfo | URL): boolean {
+  const url = input instanceof Request ? input.url : String(input);
+  try {
+    return REVOKE_PATHS.has(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** linejsInit() with the session's fetch behind a gate; see SessionGate. */
+function gatedInit<S>(storage: S) {
+  const init = linejsInit(storage);
+  const gate: SessionGate = { live: false, revokeOnly: false, closed: false };
+  const open = init.fetch;
+  const fetch: typeof open = (input, options) => {
+    const limited = gate.revokeOnly || (stopRequested && gate.live);
+    if (gate.closed || (limited && !revokeRequest(input))) {
+      return Promise.reject(
+        new Error("request refused: the session has ended or enil is stopping"),
+      );
+    }
+    return open(input, options);
+  };
+  return { gate, init: { ...init, fetch } };
+}
+
 async function onLoggedIn(c: Client): Promise<void> {
   bumpSessionGeneration();
   setClient(c);
+  const gate = sessionGates.get(c);
+  if (gate) gate.live = true;
   liftRestriction();
   const generation = sessionGeneration;
   // Attached before the write below and before any request (the getMyProfile
@@ -568,13 +622,15 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
       if (!cancelled()) await setLogin("starting", { attempt: "resume" });
       // Again for a stop that began during that write.
       if (stopRequested && !cancelled()) return "busy";
+      const session = gatedInit(storage);
       const c = await loginWithAuthToken({
         accessToken: token,
         refreshToken: typeof refreshToken === "string"
           ? refreshToken
           : undefined,
         expire: typeof expire === "number" ? expire : undefined,
-      }, linejsInit(storage));
+      }, session.init);
+      sessionGates.set(c, session.gate);
       candidate = c;
       if (cancelled()) {
         // Authentication completed after the user chose logout. Revoke the
@@ -771,6 +827,10 @@ async function logoutClaimed(
   retiringClient: Client | null = client,
 ): Promise<Json> {
   const c = retiringClient;
+  // Before anything awaits: from here this session's requests are the
+  // revoke or nothing. Closed below, once the revoke is done or skipped.
+  const gate = c ? sessionGates.get(c) : undefined;
+  if (gate) gate.revokeOnly = true;
   // Nulling client first is what kills this session's "update:authtoken"
   // listener (see onLoggedIn) -- do it before anything that can trigger a
   // request. It also makes handle() refuse the rest of the commands.
@@ -814,12 +874,20 @@ async function logoutClaimed(
       // cannot be logged out, and that is exactly the case where the local
       // cleanup below matters most.
       if (revokeCredentials) {
+        // The live push conn first: it is not a new request the gate could
+        // refuse, and its pings would go on while logoutZ waits on LINE.
+        try {
+          c.base.push?.conns?.[0]?.close();
+        } catch (e) {
+          console.error("[logout] push teardown:", errorLine(e));
+        }
         try {
           await c.base.auth.logoutZ();
         } catch (e) {
           console.error("[logout] server logout failed:", errorLine(e));
         }
       }
+      if (gate) gate.closed = true;
       // Aborting listen() only closes the consumer streams (and those renew
       // themselves anyway); the producer is Polling.initLegyPusher, a
       // `while (client.authToken)` loop that reconnects every 4s. Clearing the

@@ -62,6 +62,7 @@ interface StopLoginModule {
   setRestriction(held: { code: string; since: number } | null): void;
   getRestriction(): { code: string; since: number } | null;
   failQr: { on: boolean };
+  inits: { fetch(url: string): Promise<Response> }[];
   qrUrl: { on: boolean };
   qrCallbacks: { onReceiveQRUrl(url: string): Promise<void> }[];
   qrRuns: Promise<void>[];
@@ -289,7 +290,10 @@ export async function rotate(token) {
     await h(token);
   }
 }
-async function loginWithAuthToken() {
+// What each login was handed; a test sends a request through its fetch.
+export const inits = [];
+async function loginWithAuthToken(_credentials, init) {
+  inits.push(init);
   calls.auth++;
   await at("auth");
   if (failAuth.on) throw new Error("synthetic auth failure");
@@ -300,7 +304,8 @@ export const failQr = { on: false };
 export const qrUrl = { on: false };
 export const qrCallbacks = [];
 export const qrRuns = [];
-async function loginWithQR(callbacks) {
+async function loginWithQR(callbacks, init) {
+  inits.push(init);
   calls.qr++;
   qrCallbacks.push(callbacks);
   if (qrUrl.on) qrRuns.push(callbacks.onReceiveQRUrl("synthetic-qr-url"));
@@ -308,7 +313,9 @@ async function loginWithQR(callbacks) {
   if (failQr.on) throw new Error("synthetic QR failure");
   return fakeClient;
 }
-function linejsInit(storage) { return { storage }; }
+function linejsInit(storage) {
+  return { storage, fetch: async () => new Response(null) };
+}
 let STATE_DIR = "/nonexistent/enil-stoplogin";
 export function setStateDir(dir) { STATE_DIR = dir; }
 const STORAGE_PATH = "/nonexistent/enil-stoplogin/storage.json";
@@ -1259,4 +1266,75 @@ Deno.test("a QR URL that arrives after the login ended writes no image", async (
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+const LEGY = "https://legy.invalid";
+
+async function passes(f: (url: string) => Promise<Response>, path: string) {
+  return await f(LEGY + path).then(() => true, () => false);
+}
+
+Deno.test("an ended session sends nothing but its logout's revoke and the refresh it may need", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  assert(await passes(send, "/S4"), "a live session talks to LINE");
+  const held = m.hold("logoutZ");
+  const out = m.logoutCmd();
+  await held.reached;
+  assert(!(await passes(send, "/S4")), "a re-send during the logout");
+  assert(!(await passes(send, "/P5")), "the pusher reconnecting");
+  assert(await passes(send, "/RS4"), "the revoke itself");
+  assert(await passes(send, "/EXT/auth/tokenrefresh/v1"), "its refresh");
+  held.release();
+  assertEquals(await out, { ok: true });
+  assert(!(await passes(send, "/S4")), "a re-send after the logout");
+  assert(!(await passes(send, "/RS4")), "the revoke is done");
+});
+
+Deno.test("a stop leaves a live session only the revoke", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  m.refuseLoginsForStop();
+  assert(!(await passes(send, "/S4")));
+  assert(await passes(send, "/RS4"));
+});
+
+Deno.test("a stop does not hold back a resume still authenticating", async () => {
+  const m = await load();
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  assert(await passes(m.inits[0].fetch, "/S4"), "authentication goes on");
+  held.release();
+  await resume;
+  assert(
+    !(await passes(m.inits[0].fetch, "/S4")),
+    "and the session stops there",
+  );
+});
+
+Deno.test("a QR login's session is gated as a resumed one is", async () => {
+  const m = await load();
+  assert(await m.startLogin());
+  const send = m.inits[0].fetch;
+  assert(await passes(send, "/S4"));
+  assertEquals(await m.logoutCmd(), { ok: true });
+  assert(!(await passes(send, "/S4")));
+});
+
+Deno.test("a logout closes the live push conn before it waits on the revoke", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const closed: string[] = [];
+  const base = m.fakeClient.base as { push?: unknown };
+  base.push = { conns: [{ close: () => closed.push("conn") }] };
+  const held = m.hold("logoutZ");
+  const out = m.logoutCmd();
+  await held.reached;
+  assertEquals(closed, ["conn"]);
+  held.release();
+  assertEquals(await out, { ok: true });
 });
