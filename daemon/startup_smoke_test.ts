@@ -362,7 +362,7 @@ Deno.test("a child profile with no session empties the last boot's notices.json 
     const child = new Deno.Command(Deno.execPath(), {
       args: [
         "run",
-        ...await daemonPermissionFlags(stateHome),
+        ...await daemonPermissionFlags(stateHome, "s"),
         new URL("./daemon.ts", import.meta.url).pathname,
       ],
       stdin: "null",
