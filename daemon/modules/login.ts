@@ -145,7 +145,9 @@ let resumeRetries = 0;
 function beginLogin(
   operation: Exclude<LoginOperation, null> = "manual",
 ): boolean {
-  if (client || loginInFlight || logoutRequested) return false;
+  if (client || loginInFlight || logoutRequested || stopRequested) {
+    return false;
+  }
   loginInFlight = true;
   loginOperation = operation;
   loginSettled = new Promise((resolve) => {
@@ -160,6 +162,17 @@ function endLogin(): void {
   const resolve = resolveLoginSettled;
   resolveLoginSettled = null;
   resolve?.();
+}
+
+/**
+ * Set once by the daemon's stop(), and the gate above refuses every login
+ * after it: the process exits within 2 s, and a resume retry or a QR click in
+ * that window would reach LINE for a session nobody keeps. logout() claims
+ * the gate without beginLogin, so a user's logout still runs.
+ */
+let stopRequested = false;
+function refuseLoginsForStop(): void {
+  stopRequested = true;
 }
 // enil:logingate-end
 
@@ -252,6 +265,21 @@ async function startLogin(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Stores the token login just produced, BEFORE anything else can rotate it.
+ * The "update:authtoken" listener in onLoggedIn only fires on later rotations
+ * -- it cannot see the one that happened during login itself, which is how
+ * the first version lost the session on every restart. linejs stores the
+ * refresh token and expiry by itself; the access token is ours to keep.
+ */
+async function storeLoginToken(c: Client): Promise<void> {
+  try {
+    if (c.authToken) await c.base.storage.set(".auth", c.authToken);
+  } catch (e) {
+    console.error("[auth] could not persist token:", errorLine(e));
+  }
+}
+
 async function onLoggedIn(c: Client): Promise<void> {
   bumpSessionGeneration();
   setClient(c);
@@ -276,16 +304,9 @@ async function onLoggedIn(c: Client): Promise<void> {
     console.error("[profile]", errorLine(e));
   }
   if (!sessionIsCurrent(c, generation)) return;
-  // Store the token we just got BEFORE anything else can rotate it. The
-  // "update:authtoken" listener below only fires on later rotations -- it
-  // cannot see the one that happened during login itself, which is how the
-  // first version lost the session on every restart.
-  try {
-    if (c.authToken) await c.base.storage.set(".auth", c.authToken);
-  } catch (e) {
-    console.error("[auth] could not persist token:", errorLine(e));
-  }
-  if (!sessionIsCurrent(c, generation)) return;
+  await storeLoginToken(c);
+  // A stop under way: keep the token above and start no push or refresh.
+  if (!sessionIsCurrent(c, generation) || stopRequested) return;
   // A fresh session starts healthy; the watchdog below owns every edge after
   // this one. Set before setLogin so both land in the same state write.
   setLink({ push: "up", since: Date.now() });
@@ -377,7 +398,8 @@ async function onLoggedIn(c: Client): Promise<void> {
  * same silent "idle", so an expired session looked exactly like a fresh box.
  * "busy" is none of those: another login already holds the gate, so this call
  * did nothing at all and must not touch login state -- overwriting it would
- * report the other attempt's progress as this one's failure.
+ * report the other attempt's progress as this one's failure. A stop under way
+ * answers "busy" too: the stored session is left for the next start to judge.
  */
 async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
   // First statement, before any await: see beginLogin().
@@ -413,6 +435,9 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
       undefined
     );
     const expire = await storage.get("expire").catch(() => undefined);
+    // A stop under way authenticates nothing, unless a logout also asked:
+    // that one still needs the token authenticated to revoke it (below).
+    if (stopRequested && !cancelled()) return "busy";
     let candidate: Client | null = null;
     try {
       // Once a token has been read, a concurrent logout must still take it
@@ -434,6 +459,10 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
         await logoutClaimed(true, false, candidate);
         return "none";
       }
+      if (stopRequested) {
+        await storeLoginToken(c);
+        return "busy";
+      }
       await onLoggedIn(c);
       if (cancelled()) return "none";
       return "ok";
@@ -442,6 +471,10 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
         if (candidate) await logoutClaimed(true, false, candidate);
         return "none";
       }
+      // A stop under way: revoking or deleting the stored session would race
+      // the exit, so the next start judges it instead. A restriction is held
+      // in memory only, so skipping it here loses nothing a restart keeps.
+      if (stopRequested) return "busy";
       const kind = classifyLoginError(e);
       // Only a confirmed dead token ends the stored session. Network and
       // unclassified setup failures preserve credentials and drafts.
@@ -813,6 +846,7 @@ export {
   logout,
   logoutClaimed,
   onLogoutCleanup,
+  refuseLoginsForStop,
   scheduleResumeRetry,
   startLogin,
   syncNow,

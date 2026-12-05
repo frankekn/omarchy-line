@@ -78,6 +78,7 @@ import {
 } from "./modules/watchdog.ts";
 import {
   onLogoutCleanup,
+  refuseLoginsForStop,
   scheduleResumeRetry,
   tryResume,
 } from "./modules/login.ts";
@@ -241,6 +242,9 @@ async function main() {
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    // Before anything else: a resume in flight or a retry about to fire must
+    // not reach LINE inside the exit cap below.
+    refuseLoginsForStop();
     profileManager?.close();
     // The dbus-monitor child does not share our process group under systemd,
     // so it has to be killed explicitly or it outlives the daemon.

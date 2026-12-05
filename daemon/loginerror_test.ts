@@ -485,3 +485,57 @@ Deno.test("QR expiry requires polling provenance rather than generic timeout tex
     "network",
   );
 });
+
+Deno.test("a stop during a resume reaches LINE only for a logout's revoke", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./modules/login.ts", import.meta.url),
+  );
+  const start = source.indexOf("async function tryResume");
+  const branch = source.slice(
+    start,
+    source.indexOf("// enil:resumeretry-begin", start),
+  );
+  const authenticate = branch.indexOf("const c = await loginWithAuthToken");
+  const before = branch.indexOf(
+    'if (stopRequested && !cancelled()) return "busy";',
+  );
+  assert(before >= 0 && before < authenticate, "nothing authenticates");
+  // After authentication: keep the token, then nothing else.
+  const after = branch.indexOf(
+    'if (stopRequested) {\n        await storeLoginToken(c);\n        return "busy";\n      }',
+  );
+  assert(after > branch.indexOf("candidate = c;", authenticate));
+  assert(after < branch.indexOf("await onLoggedIn(c);"));
+  assert(
+    after > branch.indexOf("await logoutClaimed(true, false, candidate);"),
+    "a logout's revoke comes first",
+  );
+  // A failure: no revoke, no delete, no state write.
+  const caught = branch.indexOf("} catch (e) {", authenticate);
+  const failed = branch.indexOf('if (stopRequested) return "busy";', caught);
+  assert(
+    failed > branch.indexOf("if (candidate) await logoutClaimed", caught),
+  );
+  assert(failed < branch.indexOf("const kind = classifyLoginError(e);"));
+
+  // onLoggedIn: the token is kept, the push and the refresh are not started.
+  const onStart = source.indexOf("async function onLoggedIn(");
+  const on = source.slice(onStart, start);
+  const kept = on.indexOf("await storeLoginToken(c);");
+  const gate = on.indexOf(
+    "if (!sessionIsCurrent(c, generation) || stopRequested) return;",
+  );
+  assert(kept >= 0 && gate > kept);
+  assert(gate < on.indexOf("c.listen("));
+  assert(gate < on.indexOf("void refreshChats();"));
+  assert(gate < on.indexOf('await setLogin("ok");'));
+
+  // daemon.ts closes the gate first thing in stop().
+  const daemon = await Deno.readTextFile(
+    new URL("./daemon.ts", import.meta.url),
+  );
+  assert(
+    /const stop = \(\) => \{\s*if \(stopping\) return;\s*stopping = true;\s*(\/\/.*\s*)*refuseLoginsForStop\(\);/
+      .test(daemon),
+  );
+});
