@@ -11,6 +11,7 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { type BaseStorage, MemoryStorage } from "@evex/linejs/storage";
 import {
+  CREDENTIAL_KEYS,
   retireCredentials,
   SessionStore,
   sweepSessionLeftovers,
@@ -86,7 +87,8 @@ Deno.test("a delete called while a set is pending lands after it", async () => {
 // linejs's own tryRefreshToken() on the given store, with only the call to
 // LINE stubbed. Resolves once linejs has read the refresh token and asked LINE,
 // with a function that lets LINE answer and waits for linejs to finish; or null
-// when linejs found no token to send. No request leaves the process.
+// when linejs found no token to send. Any other failure rejects. No request
+// leaves the process.
 async function beginRefresh(
   storage: BaseStorage,
 ): Promise<(() => Promise<void>) | null> {
@@ -104,11 +106,24 @@ async function beginRefresh(
     };
   });
   const run = client.auth.tryRefreshToken();
-  const outcome = await Promise.race([
-    asked.then(() => "asked"),
-    run.then(() => "finished", () => "failed"),
+  const asking = await Promise.race([
+    asked.then(() => true),
+    run.then(() => false, () => false),
   ]);
-  if (outcome !== "asked") return null;
+  if (!asking) {
+    // Settled without asking LINE: only linejs's "no token" may do that.
+    await run.then(
+      () => {
+        throw new Error("the refresh finished without asking LINE");
+      },
+      (e) => {
+        const noToken = e instanceof Error && e.name === "RefreshError" &&
+          e.message === "refreshToken not found";
+        if (!noToken) throw e;
+      },
+    );
+    return null;
+  }
   return async () => {
     answer({
       accessToken: "synthetic-new-access",
@@ -137,9 +152,7 @@ Deno.test("a refresh begun before a logout does not write the credentials back",
     assert(answer, "the refresh read its token before the logout");
     // The logout, as logoutClaimed() runs it on a revoke.
     retireCredentials(store);
-    for (const key of [".auth", "refreshToken", "expire"]) {
-      await store.delete(key);
-    }
+    for (const key of CREDENTIAL_KEYS) await store.delete(key);
     await answer();
     assertEquals(await store.getAll(), { e2eeKeys: { keyId: 1 } });
   });
@@ -168,9 +181,7 @@ Deno.test("retiring a committed QR login retires the store it writes through", a
     const answer = await beginRefresh(staged);
     assert(answer, "the refresh read its token before the logout");
     retireCredentials(staged);
-    for (const key of [".auth", "refreshToken", "expire"]) {
-      await staged.delete(key);
-    }
+    for (const key of CREDENTIAL_KEYS) await staged.delete(key);
     await answer();
     assertEquals(await store.getAll(), {});
     await store.set("refreshToken", "synthetic-direct");
@@ -178,9 +189,10 @@ Deno.test("retiring a committed QR login retires the store it writes through", a
   });
 });
 
-Deno.test("retiring a QR login that never committed leaves the stored session as it was", async () => {
+Deno.test("a QR login that never committed drops credential writes once retired and leaves the stored session as it was", async () => {
   // A QR login that fails before commit() is revoked and retired by the
-  // logout: its deletes reach only the staged memory, never the file.
+  // logout: its deletes reach only the staged memory, never the file, and a
+  // refresh it began cannot store a token after the logout.
   await withDir(async (dir) => {
     const store = new SessionStore(`${dir}/storage.json`);
     await store.set(".auth", "synthetic-old-access");
@@ -189,9 +201,9 @@ Deno.test("retiring a QR login that never committed leaves the stored session as
     const staged = await store.stageLogin();
     await staged.set("refreshToken", "synthetic-new-refresh");
     retireCredentials(staged);
-    for (const key of [".auth", "refreshToken", "expire"]) {
-      await staged.delete(key);
-    }
+    for (const key of CREDENTIAL_KEYS) await staged.delete(key);
+    await staged.set("refreshToken", "synthetic-late-refresh");
+    assertEquals(await staged.get("refreshToken"), undefined);
     assertEquals(await new SessionStore(`${dir}/storage.json`).getAll(), {
       ".auth": "synthetic-old-access",
       refreshToken: "synthetic-old-refresh",

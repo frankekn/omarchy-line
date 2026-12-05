@@ -96,6 +96,7 @@ interface StopLoginModule {
   setStateDir(dir: string): void;
   failOk: { on: boolean };
   failCommit: { on: boolean };
+  failRevoke: { on: boolean };
   logoutCleanupHooks: Set<() => void>;
 }
 
@@ -163,6 +164,10 @@ export const failListen = { on: false };
 export const failOk = { on: false };
 // The QR login's commit fails, after LINE handed back a session.
 export const failCommit = { on: false };
+// LINE refuses the server-side logout. Only then does linejs's auth service
+// keep its client: a logoutZ that succeeds clears it, and a refresh begun
+// before it fails at its next step instead of landing.
+export const failRevoke = { on: false };
 export const retired = [];
 // Every set() the client's store was asked for, dropped or not.
 export const setCalls = [];
@@ -171,7 +176,15 @@ const CREDENTIAL_KEYS = ${JSON.stringify(CREDENTIAL_KEYS)};
 // The real one is driven against SessionStore in sessionstore_test.ts; this
 // file proves which store logoutClaimed() retires, and when. The client's
 // store below drops credential writes once retired, as SessionStore does.
+// Like the real one, it knows only the session stores: the client's store
+// and SessionStore below stand for SessionStore and StagedSessionStore.
 function retireCredentials(storage) {
+  if (storage !== fakeClient.base.storage && !(storage instanceof SessionStore)) {
+    console.error(
+      \`[storage] cannot retire credentials on a \${storage.constructor.name}\`,
+    );
+    return;
+  }
   calls.order.push("retire");
   retired.push(storage);
   storage.retired = true;
@@ -267,6 +280,7 @@ export const fakeClient = {
       async logoutZ() {
         calls.order.push("logoutZ");
         await at("logoutZ");
+        if (failRevoke.on) throw new Error("synthetic revoke failure");
         calls.revoked.push(fakeClient);
       },
     },
@@ -305,12 +319,19 @@ export async function rotate(token) {
 }
 // What each login was handed; a test sends a request through its fetch.
 export const inits = [];
+// Each login opens its own store, which no logout has retired yet, and
+// leaves its client holding the access token, which logoutClaimed() clears.
+function newSession() {
+  fakeClient.base.storage.retired = false;
+  fakeClient.base.authToken = fakeClient.authToken;
+  return fakeClient;
+}
 async function loginWithAuthToken(_credentials, init) {
   inits.push(init);
   calls.auth++;
   await at("auth");
   if (failAuth.on) throw new Error("synthetic auth failure");
-  return fakeClient;
+  return newSession();
 }
 export const failQr = { on: false };
 // When on, the QR login emits its URL first, unawaited, as linejs does.
@@ -324,7 +345,7 @@ async function loginWithQR(callbacks, init) {
   if (qrUrl.on) qrRuns.push(callbacks.onReceiveQRUrl("synthetic-qr-url"));
   await at("qr");
   if (failQr.on) throw new Error("synthetic QR failure");
-  return fakeClient;
+  return newSession();
 }
 /** The bodies of the requests that reached the network, read to the end. */
 export const sent = [];
@@ -571,7 +592,7 @@ Deno.test("a logout before a stopped resume authenticates still has the token re
   assertEquals(m.calls.revoked, [m.fakeClient]);
 });
 
-Deno.test("a failed authentication under a stop revokes, deletes and reports nothing", async () => {
+Deno.test("a failed authentication under a stop revokes nothing, deletes nothing and reports nothing", async () => {
   const m = await load();
   m.failAuth.on = true;
   const held = m.hold("auth");
@@ -641,7 +662,6 @@ Deno.test("a QR login that fails while a restriction is held keeps it", async ()
 Deno.test("a user's logout lifts a halt, and only after its teardown", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
-  m.fakeClient.base.authToken = "synthetic-access";
   m.setRestriction({ code: "BANNED", since: 1 });
   m.restrictionLog.length = 0; // the resume's own lift
   assertEquals(await m.logout(), { ok: true });
@@ -891,7 +911,8 @@ Deno.test("a refresh that writes back during the logout's deletes leaves nothing
   assertEquals(await m.tryResume(), "ok");
   const deleting = m.nextDelete("expire");
   const out = m.logout();
-  await deleting;
+  // A logout that never deletes must fail below, not hang here.
+  await Promise.race([deleting, out]);
   // linejs finishing a refresh it began before the logout: its write would
   // queue behind the last delete, after refreshToken was already deleted.
   const late = m.fakeClient.base.storage.set(
@@ -933,10 +954,18 @@ Deno.test("linejs's refresh sets the token before it emits and runs the listener
   assertEquals(await storage.get("refreshToken"), "synthetic-rotated-refresh");
 });
 
-Deno.test("a refresh that lands after a logout leaves the ended client without a token", async () => {
+Deno.test("a refresh that lands after a logout LINE refused leaves the ended client without a token", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
-  assertEquals(await m.logout(), { ok: true });
+  m.failRevoke.on = true;
+  const error = console.error;
+  console.error = () => {};
+  try {
+    assertEquals(await m.logout(), { ok: true });
+  } finally {
+    console.error = error;
+  }
+  assertEquals(m.calls.revoked, []);
   assertEquals(m.fakeClient.base.authToken, undefined);
   m.refreshLands("synthetic-resurrected");
   // Checked right after the emit, before any await: the pusher loop's
@@ -956,9 +985,21 @@ Deno.test("a refresh that lands after a failed setup keeps its refresh token but
     "refreshToken",
     "synthetic-rotated-refresh",
   );
+  const before = m.setCalls.length;
   m.refreshLands("synthetic-resurrected");
   assertEquals(m.fakeClient.base.authToken, undefined);
-  assertEquals(m.stored.get("refreshToken"), "synthetic-rotated-refresh");
+  // What the cleanup and the listener left on disk: the store is not retired,
+  // so the refresh token landed; the new access token is not stored, and the
+  // .auth is the one the login wrote. linejs refreshes only once LINE has
+  // refused that token, so the next start gets the same refusal and
+  // refreshes from the stored refresh token.
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(m.setCalls.slice(before), []);
+  assertEquals(Object.fromEntries(m.stored), {
+    ".auth": "synthetic-access",
+    refreshToken: "synthetic-rotated-refresh",
+    expire: "1",
+  });
 });
 
 Deno.test("a refresh on the live session keeps its token", async () => {

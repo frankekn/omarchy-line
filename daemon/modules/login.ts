@@ -439,12 +439,13 @@ async function onLoggedIn(c: Client): Promise<void> {
   // fallback is one), so every rotation from here on is stored.
   c.base.on("update:authtoken", async (token: string) => {
     // LINE hands back a rotated token in x-line-next-access; drop it and the
-    // next start needs a fresh QR scan. But there is no way to unbind this
-    // listener, and a request issued before a logout can land after it and
-    // rotate the token of the session the user just ended -- which would
-    // rewrite the .auth logout() deleted. `client !== c` is that test: logout()
-    // nulls client, and a later login is a different object, so a listener from
-    // an ended session is dead for good.
+    // next start needs a fresh QR scan. The listener stays on after a logout
+    // on purpose (linejs's off() could remove it): a request issued before the
+    // logout can land after it and rotate the token of the session the user
+    // just ended, and only this listener can clear that token again (below).
+    // It must not rewrite the .auth logout() deleted. `client !== c` is that
+    // test: logout() nulls client, and a later login is a different object,
+    // so a listener from an ended session stores nothing for good.
     if (client !== c) {
       // A refresh linejs began before the logout sets base.authToken just
       // before it emits this event (tryRefreshToken), after logoutClaimed
