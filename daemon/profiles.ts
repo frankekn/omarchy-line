@@ -309,8 +309,9 @@ export class ProfileManager {
   readonly #removing = new Set<string>();
   /**
    * Per name, a child that was told to stop and has not exited yet: stop()
-   * and close() do not wait, so a later remove(), add() or start() must. The
-   * entry stays until the process really ends, past a stop that timed out.
+   * does not wait, so a later remove(), add() or start() must. The entry
+   * stays until the process really ends, past a stop that timed out. close()
+   * does not record its children here; every change after it is refused.
    */
   readonly #exiting = new Map<
     string,
@@ -400,8 +401,20 @@ export class ProfileManager {
 
   async start(name: string): Promise<void> {
     if (name === DEFAULT_PROFILE) return;
+    if (this.#closed) throw new Error("Profile manager is stopped");
     const rec = this.#records.get(name);
     if (!rec) throw new Error(`找不到 profile "${name}"`);
+    // A daemon an earlier stop could not end still writes into the directory;
+    // nothing would start the profile once it exits, so say so now.
+    const old = this.#exiting.get(name);
+    if (old && !(await old.stopped)) {
+      throw new Error(`Profile "${name}" 的舊 daemon 還沒結束，請稍後再試`);
+    }
+    // The wait above may have let a remove() or close() through.
+    if (this.#closed) throw new Error("Profile manager is stopped");
+    if (this.#records.get(name) !== rec) {
+      throw new Error(`找不到 profile "${name}"`);
+    }
     rec.enabled = true;
     await this.#persist();
     await this.#ensureRunning(name);
@@ -411,6 +424,7 @@ export class ProfileManager {
     if (name === DEFAULT_PROFILE) {
       throw new Error("無法停止 default profile");
     }
+    if (this.#closed) throw new Error("Profile manager is stopped");
     const rec = this.#records.get(name);
     if (!rec) throw new Error(`找不到 profile "${name}"`);
     rec.enabled = false;
@@ -422,6 +436,9 @@ export class ProfileManager {
     if (name === DEFAULT_PROFILE) {
       throw new Error("無法刪除 default profile");
     }
+    // close() stops its children without waiting or recording them, so a
+    // purge after it could delete the directory under a child still writing.
+    if (this.#closed) throw new Error("Profile manager is stopped");
     if (!this.#records.has(name)) {
       throw new Error(`找不到 profile "${name}"`);
     }
@@ -472,7 +489,11 @@ export class ProfileManager {
   }
 
   #ensureRunning(name: string): Promise<void> {
-    if (this.#closed) return Promise.resolve();
+    // A remove() or stop() since the caller looked: a launch would make the
+    // directory again.
+    if (this.#closed || !this.#records.get(name)?.enabled) {
+      return Promise.resolve();
+    }
     const existing = this.#children.get(name);
     if (existing?.proc && !existing.stopping) return Promise.resolve();
     if (existing?.starting && !existing.stopping) return existing.starting;

@@ -291,8 +291,9 @@ Deno.test("a purge during a start that has not spawned yet leaves no dir behind"
   try {
     await mgr.add("work");
     await mgr.stop("work");
-    // Waits for the old child, then makes the directory, then sees the purge.
-    const starting = mgr.start("work");
+    // The start waits for the old child; the purge removes the profile first,
+    // so the start finds nothing to start and makes no directory.
+    const starting = assertRejects(() => mgr.start("work"), Error, "找不到");
     await mgr.remove("work", true);
     await starting;
     await Promise.all(exits);
@@ -304,29 +305,93 @@ Deno.test("a purge during a start that has not spawned yet leaves no dir behind"
   }
 });
 
-Deno.test("a stop does not wait for its child", async () => {
-  const base = await Deno.makeTempDir({ prefix: "enil-stop-nowait-" });
+Deno.test("a start after a stop that could not end the old child is refused until it exits", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-start-stuck-" });
   const stuck = lingeringSpawner([]);
+  let spawned = 0;
+  let finishOld!: () => void;
   const mgr = new ProfileManager({
     baseStateDir: base,
-    spawner: stuck.spawner,
+    spawner: (name, dir) => {
+      spawned++;
+      const proc = stuck.spawner(name, dir);
+      if (spawned === 1) {
+        // Stands in for a child stuck past SIGKILL that exits much later.
+        const exit = Promise.withResolvers<
+          { code: number; success: boolean }
+        >();
+        finishOld = () => exit.resolve({ code: 137, success: false });
+        return { ...proc, status: exit.promise };
+      }
+      return proc;
+    },
     log: () => {},
     stopGraceMs: 20,
+  });
+  try {
+    await mgr.add("work");
+    await mgr.stop("work");
+    await assertRejects(() => mgr.start("work"), Error, "請稍後再試");
+    const work = (await mgr.list()).find((p) => p.name === "work");
+    assertEquals(work?.enabled, false);
+    assertEquals(spawned, 1);
+    finishOld();
+    await new Promise((r) => setTimeout(r, 0));
+    await mgr.start("work");
+    assertEquals(spawned, 2);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("after close() a profile can no longer be removed, started or stopped", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-closed-" });
+  const lingering = lingeringSpawner(["SIGTERM"]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: lingering.spawner,
+    log: () => {},
+    stopGraceMs: 20,
+  });
+  try {
+    await mgr.add("work");
+    // Daemon shutdown: the child still writes for 50 ms after its SIGTERM.
+    mgr.close();
+    await assertRejects(() => mgr.remove("work", true), Error, "stopped");
+    await assertRejects(() => mgr.start("work"), Error, "stopped");
+    await assertRejects(() => mgr.stop("work"), Error, "stopped");
+    await Promise.all(lingering.exits);
+    assertEquals(await exists(`${base}/profiles/work/state.json`), true);
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a stop does not wait for its child", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-stop-nowait-" });
+  const killable = lingeringSpawner(["SIGKILL"]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: killable.spawner,
+    log: () => {},
+    stopGraceMs: 500,
   });
   try {
     await mgr.add("work");
     let timer: ReturnType<typeof setTimeout> | undefined;
     const first = await Promise.race([
       mgr.stop("work").then(() => "stopped"),
-      new Promise((r) => timer = setTimeout(() => r("waited"), 10)),
+      new Promise((r) => timer = setTimeout(() => r("waited"), 250)),
     ]);
     clearTimeout(timer);
-    // Waiting would take both 20 ms grace periods.
+    // Waiting would take the 500 ms grace period; the margin is for the
+    // registry write stop() does wait for.
     assertEquals(first, "stopped");
-    assertEquals(stuck.signals, ["SIGTERM"]);
+    assertEquals(killable.signals, ["SIGTERM"]);
   } finally {
     mgr.close();
-    await new Promise((r) => setTimeout(r, 60));
+    await Promise.all(killable.exits);
     await Deno.remove(base, { recursive: true });
   }
 });
@@ -491,7 +556,7 @@ Deno.test("web gateway exposes /api/profiles and isolates /p/<name>/api/{file,up
   }
 });
 
-Deno.test("the web API answers a name still being removed with 409 and a purge that left data with 500", async () => {
+Deno.test("the web API answers a name still being removed or stopping with 409 and a purge that left data with 500", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-web-profile-errors-" });
   await Deno.mkdir(`${base}/media`, { recursive: true });
   const key = "test-key-0123456789abcdef";
@@ -505,6 +570,10 @@ Deno.test("the web API answers a name still being removed with 409 and a purge t
       list: () => Promise.resolve([]),
       add: (name) =>
         Promise.reject(new Error(`Profile "${name}" 正在移除，請稍後再試`)),
+      start: (name) =>
+        Promise.reject(
+          new Error(`Profile "${name}" 的舊 daemon 還沒結束，請稍後再試`),
+        ),
       remove: (name) =>
         Promise.reject(
           new Error(
@@ -543,6 +612,11 @@ Deno.test("the web API answers a name still being removed with 409 and a purge t
     );
     assertEquals(del.status, 500);
     await del.body?.cancel();
+    const start = await web.handle(
+      authed("/api/profiles/work/start", { method: "POST" }),
+    );
+    assertEquals(start.status, 409);
+    await start.body?.cancel();
   } finally {
     web.close();
     await Deno.remove(base, { recursive: true });

@@ -596,7 +596,13 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : `cannot ${action} profile`;
-        return status(msg.includes("找不到") ? 404 : 400, msg);
+        // "請稍後再試": an earlier stop's daemon has not exited yet.
+        const code = msg.includes("找不到")
+          ? 404
+          : msg.includes("請稍後再試")
+          ? 409
+          : 400;
+        return status(code, msg);
       }
     }
     if (get && path === "/api/push/key") {
