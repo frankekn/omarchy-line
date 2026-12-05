@@ -8,6 +8,8 @@
  *   deno test -A sessionstore_test.ts
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { BaseClient } from "@evex/linejs/base";
+import type { BaseStorage } from "@evex/linejs/storage";
 import { retireCredentials, SessionStore } from "./sessionstore.ts";
 
 Deno.test("staged QR credentials do not inherit old access or refresh tokens", async () => {
@@ -77,18 +79,46 @@ Deno.test("a delete called while a set is pending lands after it", async () => {
   });
 });
 
-// What linejs tryRefreshToken() does: read the refresh token, then, once LINE
-// answers, write the rotated refresh token and the new expiry. Resolves after
-// the read with the second half, or null when there was no token to send.
-async function beginRefresh(store: {
-  get(key: string): Promise<unknown>;
-  set(key: string, value: unknown): Promise<void>;
-}): Promise<(() => Promise<void>) | null> {
-  const token = await store.get("refreshToken");
-  if (typeof token !== "string") return null;
+// linejs's own tryRefreshToken() on the given store, with only the call to
+// LINE stubbed. Resolves once linejs has read the refresh token and asked LINE,
+// with a function that lets LINE answer and waits for linejs to finish; or null
+// when linejs found no token to send. No request leaves the process.
+async function beginRefresh(
+  storage: BaseStorage,
+): Promise<(() => Promise<void>) | null> {
+  const client = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    storage,
+    fetch: () => Promise.reject(new Error("no network in this test")),
+  });
+  type Answer = Awaited<ReturnType<typeof client.auth.refresh>>;
+  let answer: (value: Answer) => void = () => {};
+  const asked = new Promise<void>((resolve) => {
+    client.auth.refresh = () => {
+      resolve();
+      return new Promise<Answer>((r) => answer = r);
+    };
+  });
+  const run = client.auth.tryRefreshToken();
+  const outcome = await Promise.race([
+    asked.then(() => "asked"),
+    run.then(() => "finished", () => "failed"),
+  ]);
+  if (outcome !== "asked") return null;
   return async () => {
-    await store.set("refreshToken", "synthetic-rotated-refresh");
-    await store.set("expire", 30);
+    answer({
+      accessToken: "synthetic-new-access",
+      refreshToken: "synthetic-rotated-refresh",
+      tokenIssueTimeEpochSec: 10,
+      durationUntilRefreshInSec: 20,
+      retryPolicy: {
+        initialDelayInMillis: 0,
+        maxDelayInMillis: 0,
+        multiplier: 1,
+        jitterRate: 0,
+      },
+    });
+    await run;
   };
 }
 
@@ -141,6 +171,28 @@ Deno.test("retiring a committed QR login retires the store it writes through", a
     assertEquals(await store.getAll(), {});
     await store.set("refreshToken", "synthetic-direct");
     assertEquals(await store.getAll(), {}, "the backing store is retired too");
+  });
+});
+
+Deno.test("retiring a QR login that never committed leaves the stored session as it was", async () => {
+  // A QR login that fails before commit() is revoked and retired by the
+  // logout: its deletes reach only the staged memory, never the file.
+  await withDir(async (dir) => {
+    const store = new SessionStore(`${dir}/storage.json`);
+    await store.set(".auth", "synthetic-old-access");
+    await store.set("refreshToken", "synthetic-old-refresh");
+    await store.set("expire", 10);
+    const staged = await store.stageLogin();
+    await staged.set("refreshToken", "synthetic-new-refresh");
+    retireCredentials(staged);
+    for (const key of [".auth", "refreshToken", "expire"]) {
+      await staged.delete(key);
+    }
+    assertEquals(await new SessionStore(`${dir}/storage.json`).getAll(), {
+      ".auth": "synthetic-old-access",
+      refreshToken: "synthetic-old-refresh",
+      expire: 10,
+    });
   });
 });
 
