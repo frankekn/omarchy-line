@@ -369,12 +369,16 @@ async function removeQrImages(keep = ""): Promise<void> {
  * stops an ended client in request() only (`disabled`, set once logoutZ
  * succeeds): the re-send requestCore() makes after a token refresh skips
  * that check, and the pusher loop reconnects for as long as the client holds
- * a token. Behind this, an ended session sends nothing.
+ * a token. The push connection also keeps sending on its open upload
+ * (status, sync, ACKs) after the fetch that opened it was let through,
+ * including one still waiting for its response headers when the logout
+ * began. Behind this, an ended session sends nothing.
  *
  * `revokeOnly` from the moment a logout takes the session, and for a `live`
- * one (onLoggedIn has run) once a stop begins: only the server logout and
- * the token refresh it may need first get through. `closed` once the logout
- * is done. A login still authenticating is not held back by a stop: it ends
+ * one (onLoggedIn has run) once a stop begins: only the server logout gets
+ * through. linejs's logoutZ() sends /RS4 alone and runs no refresh, so a
+ * token refresh then can only be another request's, and is refused too.
+ * `closed` once the logout is done. A login still authenticating is not held back by a stop: it ends
  * with a client a logout during the exit can revoke (see onLoggedIn).
  */
 interface SessionGate {
@@ -383,17 +387,14 @@ interface SessionGate {
   closed: boolean;
 }
 
-/** logoutZ, and the refresh it runs first on MUST_REFRESH_V3_TOKEN. */
-const REVOKE_PATHS = new Set(["/RS4", "/EXT/auth/tokenrefresh/v1"]);
-
 const sessionGates = new WeakMap<object, SessionGate>();
 
-function revokeRequest(input: RequestInfo | URL): boolean {
+function requestPath(input: RequestInfo | URL): string {
   const url = input instanceof Request ? input.url : String(input);
   try {
-    return REVOKE_PATHS.has(new URL(url).pathname);
+    return new URL(url).pathname;
   } catch {
-    return false;
+    return "";
   }
 }
 
@@ -402,14 +403,27 @@ function gatedInit<S>(storage: S) {
   const init = linejsInit(storage);
   const gate: SessionGate = { live: false, revokeOnly: false, closed: false };
   const open = init.fetch;
+  const refused = (path: string) =>
+    gate.closed ||
+    ((gate.revokeOnly || (stopRequested && gate.live)) && path !== "/RS4");
+  const refusal = () =>
+    new Error("request refused: the session has ended or enil is stopping");
   const fetch: typeof open = (input, options) => {
-    const limited = gate.revokeOnly || (stopRequested && gate.live);
-    if (gate.closed || (limited && !revokeRequest(input))) {
-      return Promise.reject(
-        new Error("request refused: the session has ended or enil is stopping"),
-      );
-    }
-    return open(input, options);
+    const path = requestPath(input);
+    if (refused(path)) return Promise.reject(refusal());
+    if (!path.startsWith("/PUSH/")) return open(input, options);
+    const req = new Request(input, options);
+    if (!req.body) return open(req);
+    // Each frame the push connection writes is checked as it goes out.
+    const body = req.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, out) {
+          if (refused(path)) out.error(refusal());
+          else out.enqueue(chunk);
+        },
+      }),
+    );
+    return open(new Request(req, { body }));
   };
   return { gate, init: { ...init, fetch } };
 }
@@ -745,7 +759,8 @@ function trackLogout<T>(run: Promise<T>): Promise<T> {
 
 /** Every tracked logout not yet finished, joined ones included. */
 const pendingLogouts = new Set<Promise<unknown>>();
-/** How many logout() calls have begun; see afterLogouts(). */
+/** How many trackLogout() runs (logouts, and failed QR logins' revokes)
+ * have begun; see afterLogouts(). */
 let logoutsBegun = 0;
 
 /**
@@ -893,8 +908,9 @@ async function logoutClaimed(
       // cannot be logged out, and that is exactly the case where the local
       // cleanup below matters most.
       if (revokeCredentials) {
-        // The live push conn first: it is not a new request the gate could
-        // refuse, and its pings would go on while logoutZ waits on LINE.
+        // The live push conn first, so it does not sit open while logoutZ
+        // waits on LINE; the gate already refuses its frames. linejs's close()
+        // is async (it starts after `await 0`) and swallows its own errors.
         try {
           c.base.push?.conns?.[0]?.close();
         } catch (e) {

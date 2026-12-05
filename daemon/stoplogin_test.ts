@@ -69,7 +69,10 @@ interface StopLoginModule {
   setRestriction(held: { code: string; since: number } | null): void;
   getRestriction(): { code: string; since: number } | null;
   failQr: { on: boolean };
-  inits: { fetch(url: string): Promise<Response> }[];
+  inits: {
+    fetch(input: RequestInfo, init?: RequestInit): Promise<Response>;
+  }[];
+  sent: Promise<{ ok: boolean; text: string }>[];
   qrUrl: { on: boolean };
   failQrFile: { on: boolean };
   failOpen: { on: boolean };
@@ -323,8 +326,22 @@ async function loginWithQR(callbacks, init) {
   if (failQr.on) throw new Error("synthetic QR failure");
   return fakeClient;
 }
+/** The bodies of the requests that reached the network, read to the end. */
+export const sent = [];
 function linejsInit(storage) {
-  return { storage, fetch: async () => new Response(null) };
+  return {
+    storage,
+    fetch: async (input, options) => {
+      const req = new Request(input, options);
+      if (req.body) {
+        sent.push(new Response(req.body).text().then(
+          (text) => ({ ok: true, text }),
+          (error) => ({ ok: false, text: String(error) }),
+        ));
+      }
+      return new Response(null);
+    },
+  };
 }
 let STATE_DIR = "/nonexistent/enil-stoplogin";
 export function setStateDir(dir) { STATE_DIR = dir; }
@@ -1376,7 +1393,7 @@ async function passes(f: (url: string) => Promise<Response>, path: string) {
   return await f(LEGY + path).then(() => true, () => false);
 }
 
-Deno.test("an ended session sends nothing but its logout's revoke and the refresh it may need", async () => {
+Deno.test("an ended session sends nothing but its logout's revoke", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
   const send = m.inits[0].fetch;
@@ -1387,7 +1404,24 @@ Deno.test("an ended session sends nothing but its logout's revoke and the refres
   assert(!(await passes(send, "/S4")), "a re-send during the logout");
   assert(!(await passes(send, "/P5")), "the pusher reconnecting");
   assert(await passes(send, "/RS4"), "the revoke itself");
-  assert(await passes(send, "/EXT/auth/tokenrefresh/v1"), "its refresh");
+  assert(
+    !(await passes(send, "/EXT/auth/tokenrefresh/v1")),
+    "a refresh, which logoutZ never sends",
+  );
+  assert(
+    await send(new Request(LEGY + "/RS4", { method: "POST" })).then(
+      () => true,
+      () => false,
+    ),
+    "the revoke as a Request",
+  );
+  assert(
+    !(await send(new Request(LEGY + "/S4", { method: "POST" })).then(
+      () => true,
+      () => false,
+    )),
+    "a re-send as a Request",
+  );
   held.release();
   assertEquals(await out, { ok: true });
   assert(!(await passes(send, "/S4")), "a re-send after the logout");
@@ -1400,7 +1434,58 @@ Deno.test("a stop leaves a live session only the revoke", async () => {
   const send = m.inits[0].fetch;
   m.refuseLoginsForStop();
   assert(!(await passes(send, "/S4")));
+  assert(!(await passes(send, "/EXT/auth/tokenrefresh/v1")));
   assert(await passes(send, "/RS4"));
+});
+
+/** Opens a push connection the way linejs does: one POST whose body stays
+ * open, each later frame enqueued on it. */
+async function openPush(
+  send: (input: RequestInfo, init?: RequestInit) => Promise<Response>,
+) {
+  let frames!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      frames = c;
+    },
+  });
+  await send(LEGY + "/PUSH/1/subs?m=20", { method: "POST", body });
+  return frames;
+}
+
+Deno.test("a push connection opened before a logout sends no frame after it begins", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const frames = await openPush(m.inits[0].fetch);
+  frames.enqueue(new TextEncoder().encode("before"));
+  const held = m.hold("logoutZ");
+  const out = m.logoutCmd();
+  await held.reached;
+  frames.enqueue(new TextEncoder().encode("during"));
+  held.release();
+  assertEquals(await out, { ok: true });
+  const [upload] = await Promise.all(m.sent);
+  assertEquals(upload.ok, false, "the upload is cut");
+  assert(!upload.text.includes("during"), upload.text);
+});
+
+Deno.test("a push connection sends no frame once a stop begins", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const frames = await openPush(m.inits[0].fetch);
+  m.refuseLoginsForStop();
+  frames.enqueue(new TextEncoder().encode("ack"));
+  const [upload] = await Promise.all(m.sent);
+  assertEquals(upload.ok, false);
+});
+
+Deno.test("a live push connection's frames go out", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const frames = await openPush(m.inits[0].fetch);
+  frames.enqueue(new TextEncoder().encode("ping"));
+  frames.close();
+  assertEquals(await Promise.all(m.sent), [{ ok: true, text: "ping" }]);
 });
 
 Deno.test("a stop does not hold back a resume still authenticating", async () => {
@@ -1468,6 +1553,8 @@ Deno.test("a logout that cannot open the session file still ends the session and
   const m = await load();
   m.setLoginState({ status: "idle" });
   m.failOpen.on = true;
+  let cleaned = 0;
+  m.logoutCleanupHooks.add(() => cleaned++);
   const error = console.error;
   console.error = () => {};
   try {
@@ -1480,6 +1567,7 @@ Deno.test("a logout that cannot open the session file still ends the session and
   }
   assertEquals(m.getLogin().status, "idle");
   assertEquals(m.getOperation(), null);
+  assertEquals(cleaned, 1, "the cached account data is cleared");
 });
 
 Deno.test("a stop waits for the revoke of a QR login that failed before its commit", async () => {
