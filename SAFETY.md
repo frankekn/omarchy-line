@@ -279,7 +279,10 @@ session keys able to fetch it.
   login certificate; the next login creates new ones. A daemon that is
   stopping waits up to 2 seconds for its logouts to finish, including one
   sent while it stops, and refuses new logins; a logout cut short leaves the
-  token in `storage.json`.
+  token in `storage.json`. From the moment a logout starts, the session sends
+  LINE nothing but the logout itself, and nothing at all once the logout is
+  done; that includes the open push connection, which stops sending. A
+  stopping daemon likewise lets a logged-in session send only that logout.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then

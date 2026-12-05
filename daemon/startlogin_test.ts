@@ -123,6 +123,7 @@ function errorLine(error) { return error.message; }
 function releaseStateWrites() { stateWritesBlocked = false; }
 // Releases state writes however it ends, as the real one does (driven in
 // stoplogin_test.ts).
+function trackLogout(run) { return run; }
 async function logoutClaimed(revoke, _idle, _candidate) {
   calls.cleanup++;
   stateWritesBlocked = true;

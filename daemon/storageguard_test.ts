@@ -110,8 +110,8 @@ Deno.test("both login paths open the store through the guard", async () => {
   );
   assertEquals(
     source.match(/new SessionStore\(STORAGE_PATH\)/g)?.length,
-    2,
-    "only the guard and the logoutClaimed fallback construct SessionStore",
+    1,
+    "only the guard constructs SessionStore",
   );
 });
 

@@ -243,15 +243,16 @@ async function startLogin(): Promise<boolean> {
   let candidate: Client | null = null;
   let committed = false;
   // linejs emits the QR URL without awaiting the handler, so a QR write can
-  // still be running when the login ends. `ended` is set, with no await
-  // between, as soon as LINE answers: a write checks it before each step, so
-  // no "qr" can follow the "ok" or "error". setLogin() changes the status at
+  // still be running when the login ends. `ended` is set as soon as LINE
+  // answers, before any state write of the login's end: a write checks it
+  // before each step, so no "qr" can follow the "ok" or "error". setLogin() changes the status at
   // once and queues its writes in call order. The end's sweep waits for the
   // writes, so no image lands after it.
   let ended = false;
   const qrWrites = new Set<Promise<void>>();
   try {
     const storage = await (await sessionStorage()).stageLogin();
+    const session = gatedInit(storage);
     // A stop under way: no QR for a process about to exit. Checked before the
     // state write too, since a "starting" with no client makes the socket
     // refuse a logout until the exit. The staged store lives in memory only,
@@ -274,12 +275,17 @@ async function startLogin(): Promise<boolean> {
           await setLogin("qr", { qrPng: png, url });
         })();
         qrWrites.add(write);
-        return write.finally(() => qrWrites.delete(write));
+        // linejs drops the promise, so a failure here would be unhandled and
+        // end the daemon. The error, not the URL: that is the login code.
+        return write.catch((e) =>
+          console.error("[login] QR image failed:", errorLine(e))
+        ).finally(() => qrWrites.delete(write));
       },
       onPincodeRequest(pin: string) {
         setLogin("pin", { pin });
       },
-    }, linejsInit(storage));
+    }, session.init);
+    sessionGates.set(c, session.gate);
     candidate = c;
     // No "qr" from here on: one set later would replace the "ok".
     ended = true;
@@ -307,7 +313,7 @@ async function startLogin(): Promise<boolean> {
     // No candidate means readiness failed before the wrapper returned one.
     const terminal = committed;
     try {
-      await logoutClaimed(candidate !== null, terminal, candidate);
+      await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));
     } catch (cleanupError) {
       console.error("[login] cleanup failed:", errorLine(cleanupError));
     }
@@ -358,9 +364,75 @@ async function removeQrImages(keep = ""): Promise<void> {
   }
 }
 
+/**
+ * A client's own door to the network, on the fetch linejs is given. linejs
+ * stops an ended client in request() only (`disabled`, set once logoutZ
+ * succeeds): the re-send requestCore() makes after a token refresh skips
+ * that check, and the pusher loop reconnects for as long as the client holds
+ * a token. The push connection also keeps sending on its open upload
+ * (status, sync, ACKs) after the fetch that opened it was let through,
+ * including one still waiting for its response headers when the logout
+ * began. Behind this, an ended session sends nothing.
+ *
+ * `revokeOnly` from the moment a logout takes the session, and for a `live`
+ * one (onLoggedIn has run) once a stop begins: only the server logout gets
+ * through. linejs's logoutZ() sends /RS4 alone and runs no refresh, so a
+ * token refresh then can only be another request's, and is refused too.
+ * `closed` once the logout is done. A login still authenticating is not held back by a stop: it ends
+ * with a client a logout during the exit can revoke (see onLoggedIn).
+ */
+interface SessionGate {
+  live: boolean;
+  revokeOnly: boolean;
+  closed: boolean;
+}
+
+const sessionGates = new WeakMap<object, SessionGate>();
+
+function requestPath(input: RequestInfo | URL): string {
+  const url = input instanceof Request ? input.url : String(input);
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
+}
+
+/** linejsInit() with the session's fetch behind a gate; see SessionGate. */
+function gatedInit<S>(storage: S) {
+  const init = linejsInit(storage);
+  const gate: SessionGate = { live: false, revokeOnly: false, closed: false };
+  const open = init.fetch;
+  const refused = (path: string) =>
+    gate.closed ||
+    ((gate.revokeOnly || (stopRequested && gate.live)) && path !== "/RS4");
+  const refusal = () =>
+    new Error("request refused: the session has ended or enil is stopping");
+  const fetch: typeof open = (input, options) => {
+    const path = requestPath(input);
+    if (refused(path)) return Promise.reject(refusal());
+    if (!path.startsWith("/PUSH/")) return open(input, options);
+    const req = new Request(input, options);
+    if (!req.body) return open(req);
+    // Each frame the push connection writes is checked as it goes out.
+    const body = req.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, out) {
+          if (refused(path)) out.error(refusal());
+          else out.enqueue(chunk);
+        },
+      }),
+    );
+    return open(new Request(req, { body }));
+  };
+  return { gate, init: { ...init, fetch } };
+}
+
 async function onLoggedIn(c: Client): Promise<void> {
   bumpSessionGeneration();
   setClient(c);
+  const gate = sessionGates.get(c);
+  if (gate) gate.live = true;
   liftRestriction();
   const generation = sessionGeneration;
   // Attached before the write below and before any request (the getMyProfile
@@ -568,13 +640,15 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
       if (!cancelled()) await setLogin("starting", { attempt: "resume" });
       // Again for a stop that began during that write.
       if (stopRequested && !cancelled()) return "busy";
+      const session = gatedInit(storage);
       const c = await loginWithAuthToken({
         accessToken: token,
         refreshToken: typeof refreshToken === "string"
           ? refreshToken
           : undefined,
         expire: typeof expire === "number" ? expire : undefined,
-      }, linejsInit(storage));
+      }, session.init);
+      sessionGates.set(c, session.gate);
       candidate = c;
       if (cancelled()) {
         // Authentication completed after the user chose logout. Revoke the
@@ -666,19 +740,27 @@ function scheduleResumeRetry(): void {
  * a token the disk would not let go of is: the next start would resume it.
  */
 async function logout(): Promise<Json> {
-  const run = logoutNow();
-  logoutsBegun++;
-  pendingLogouts.add(run);
-  try {
-    return await run;
-  } finally {
-    pendingLogouts.delete(run);
-  }
+  return await trackLogout(logoutNow());
 }
 
-/** Every logout() not yet finished, joined ones included. */
-const pendingLogouts = new Set<Promise<Json>>();
-/** How many logout() calls have begun; see afterLogouts(). */
+/**
+ * Counts `run` among the logouts a stop waits for (afterLogouts()). Also the
+ * revoke a failed QR login runs on its uncommitted candidate: cut short by
+ * the exit, that one leaves a device logged in on LINE's side whose token no
+ * file holds. A cancelled resume's revoke needs none: the logout that
+ * cancelled it is tracked and waits for it. Nor does a resume's own failure,
+ * which revokes only a session LINE already called expired.
+ */
+function trackLogout<T>(run: Promise<T>): Promise<T> {
+  logoutsBegun++;
+  pendingLogouts.add(run);
+  return run.finally(() => pendingLogouts.delete(run));
+}
+
+/** Every tracked logout not yet finished, joined ones included. */
+const pendingLogouts = new Set<Promise<unknown>>();
+/** How many trackLogout() runs (logouts, and failed QR logins' revokes)
+ * have begun; see afterLogouts(). */
 let logoutsBegun = 0;
 
 /**
@@ -697,15 +779,23 @@ function logoutsSettled(): Promise<void> {
  * session the user ended. A connection opened before the socket path went
  * away can still send one at any await, and a logout that begins and ends
  * while `after` runs schedules a write `after` did not wait for, hence the
- * count rather than whether one is running. Rejects if `after` does.
+ * count rather than whether one is running. A pass whose `after` fails still
+ * gets the next one, so a logout is never cut short for it; then rejects with
+ * the first failure.
  */
 async function afterLogouts(after: () => Promise<void>): Promise<void> {
   let seen: number;
+  let failure: { error: unknown } | null = null;
   do {
     seen = logoutsBegun;
     await logoutsSettled();
-    await after();
+    try {
+      await after();
+    } catch (e) {
+      failure ??= { error: e };
+    }
   } while (logoutsBegun !== seen);
+  if (failure) throw failure.error;
 }
 
 async function logoutNow(): Promise<Json> {
@@ -771,6 +861,10 @@ async function logoutClaimed(
   retiringClient: Client | null = client,
 ): Promise<Json> {
   const c = retiringClient;
+  // Before anything awaits: from here this session's requests are the
+  // revoke or nothing. Closed below, once the revoke is done or skipped.
+  const gate = c ? sessionGates.get(c) : undefined;
+  if (gate) gate.revokeOnly = true;
   // Nulling client first is what kills this session's "update:authtoken"
   // listener (see onLoggedIn) -- do it before anything that can trigger a
   // request. It also makes handle() refuse the rest of the commands.
@@ -814,12 +908,21 @@ async function logoutClaimed(
       // cannot be logged out, and that is exactly the case where the local
       // cleanup below matters most.
       if (revokeCredentials) {
+        // The live push conn first, so it does not sit open while logoutZ
+        // waits on LINE; the gate already refuses its frames. linejs's close()
+        // is async (it starts after `await 0`) and swallows its own errors.
+        try {
+          c.base.push?.conns?.[0]?.close();
+        } catch (e) {
+          console.error("[logout] push teardown:", errorLine(e));
+        }
         try {
           await c.base.auth.logoutZ();
         } catch (e) {
           console.error("[logout] server logout failed:", errorLine(e));
         }
       }
+      if (gate) gate.closed = true;
       // Aborting listen() only closes the consumer streams (and those renew
       // themselves anyway); the producer is Polling.initLegyPusher, a
       // `while (client.authToken)` loop that reconnects every 4s. Clearing the
@@ -837,14 +940,22 @@ async function logoutClaimed(
     // The client's own storage instance, when we have it: SessionStore
     // serialises writes per instance, so sharing it avoids racing a set() the
     // library still has in flight.
-    // Falling back to a bare SessionStore when the guard itself cannot open the
-    // file: its deletes then fail in the loop below, which counts them for the
-    // reply, instead of the open failing the whole teardown.
+    // A file the guard cannot open (an unreadable state dir) counts every
+    // login key as kept for the reply. It must not throw: the caches below
+    // would keep the ended account's chats, profile and drafts.
     const storage = c?.base?.storage ??
-      await sessionStorage().catch(() => new SessionStore(STORAGE_PATH));
+      await sessionStorage().catch((e) => {
+        console.error(
+          `[logout] could not open the session file: ${
+            e instanceof Error ? e.name : "error"
+          }`,
+        );
+        return null;
+      });
     // e2ee*/qrCert are kept: they are inert without a token, and a re-login as
     // the same account reuses them instead of re-negotiating.
-    if (revokeCredentials) {
+    if (revokeCredentials && !storage) kept = CREDENTIAL_KEYS.length;
+    if (revokeCredentials && storage) {
       // After logoutZ, which reads the refresh token itself; before the
       // deletes, so a refresh still in flight cannot write them back. Only on a
       // revoke: when the credentials are kept, a late rotated refresh token must

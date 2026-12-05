@@ -79,6 +79,7 @@ async function setLogin(status, extra = {}) { states.push({ status, ...extra });
 function releaseStateWrites() {}
 function errorText(error) { return error.message; }
 function errorLine(error) { return error.message; }
+function trackLogout(run) { return run; }
 async function logoutClaimed(revoke, _idle, candidate) {
   if (revoke && candidate) {
     await candidate.base.auth.logoutZ();
