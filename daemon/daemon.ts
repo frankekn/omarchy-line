@@ -233,19 +233,11 @@ async function main() {
   }
   onLogoutCleanup(forgetNoticeHistory);
 
-  const resumed = await tryResume();
-  if (resumed === "none") {
-    // Nothing stored: sit at "idle" so the panel shows its login button.
-    // A QR is only worth minting when someone is holding a phone.
-    // No account, so no notices: empty a notices.json an earlier boot left
-    // (its titles and previews stay on disk otherwise until a next notice).
-    forgetNoticeHistory();
-    await setLogin("idle", { attempt: "resume", settled: true });
-  } else if (resumed === "error" && String(login.reason) === "network") {
-    scheduleResumeRetry();
-  }
-
+  // Set before the resume below: a signal during it, or during the write that
+  // empties notices.json after it, must still flush instead of killing.
+  let stopping = false;
   const stop = () => {
+    stopping = true;
     profileManager?.close();
     // The dbus-monitor child does not share our process group under systemd,
     // so it has to be killed explicitly or it outlives the daemon.
@@ -261,9 +253,10 @@ async function main() {
     // drop records the daemon already confirmed it had seen. A send's
     // binding is written the same way, and a client reconnecting after the
     // restart needs it. notices.json writes wait up to 250ms too, and the one
-    // a logout schedules is what empties it. The timer caps the wait so a
+    // a logout schedules is what empties it. Settled, not all: one failed
+    // flush must not cut the others short. The timer caps the wait so a
     // stalled write cannot hold the process past it.
-    void Promise.all([
+    void Promise.allSettled([
       messageStore.flush(),
       sentRequests.flushed(),
       flushNoticesFile(),
@@ -278,6 +271,18 @@ async function main() {
   };
   Deno.addSignalListener("SIGINT", stop);
   Deno.addSignalListener("SIGTERM", stop);
+
+  const resumed = await tryResume();
+  if (resumed === "none") {
+    // Nothing stored: sit at "idle" so the panel shows its login button.
+    // A QR is only worth minting when someone is holding a phone.
+    // No account, so no notices: empty a notices.json an earlier boot left
+    // (its titles and previews stay on disk otherwise until a next notice).
+    forgetNoticeHistory();
+    await setLogin("idle", { attempt: "resume", settled: true });
+  } else if (resumed === "error" && String(login.reason) === "network") {
+    scheduleResumeRetry();
+  }
 
   setInterval(writeState, HEARTBEAT_MS); // keeps the panel "online"
   // Sweep once at startup to catch what expired while we were down, then on an
@@ -313,7 +318,8 @@ async function main() {
   setInterval(() => void refreshChats(), POLL_MS);
   // logind exists only on Linux. Elsewhere, such as macOS with Homebrew dbus,
   // dbus-monitor finds no system bus, exits, and is respawned every 30 s.
-  if (Deno.build.os === "linux") startSleepMonitor();
+  // A stop already under way would not kill one started after it.
+  if (Deno.build.os === "linux" && !stopping) startSleepMonitor();
 }
 
 if (import.meta.main) await main();
