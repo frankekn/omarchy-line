@@ -326,8 +326,10 @@ Deno.test("pin and mute write their own files and refuse bad ids", async () => {
 });
 
 Deno.test("a child profile with no session empties the last boot's notices.json and stops clean", async () => {
-  const stateHome = await Deno.makeTempDir({ prefix: "enil-smoke-notices-" });
-  const dir = `${stateHome}/enil/profiles/smoke`;
+  // Short names: the socket lands at <stateHome>/enil/profiles/<name>/sock,
+  // and a Unix socket path has 104 bytes on macOS, whose TMPDIR alone is ~49.
+  const stateHome = await Deno.makeTempDir({ prefix: "enil-n-" });
+  const dir = `${stateHome}/enil/profiles/s`;
   const file = `${dir}/notices.json`;
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
   // Synthetic: no real title, preview or mid.
@@ -346,34 +348,53 @@ Deno.test("a child profile with no session empties the last boot's notices.json 
     ],
     stdin: "null",
     stdout: "piped",
-    stderr: "null",
+    stderr: "piped",
     // Only a child profile without the web page persists its notices.
-    env: {
-      XDG_STATE_HOME: stateHome,
-      ENIL_PROFILE: "smoke",
-      ENIL_WEB_ADDR: "",
-    },
+    env: { XDG_STATE_HOME: stateHome, ENIL_PROFILE: "s", ENIL_WEB_ADDR: "" },
   }).spawn();
+  // Drained in the background so a chatty boot cannot block on a full pipe.
+  const stderr = new Response(child.stderr).text();
   const out = lineReader(child.stdout);
+  // SIGTERM first: a SIGKILL would leave the dbus-monitor child running.
+  const stop = async () => {
+    try {
+      child.kill("SIGTERM");
+    } catch { /* already exited */ }
+    const killer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch { /* already exited */ }
+    }, 3_000);
+    const status = await child.status;
+    clearTimeout(killer);
+    return status;
+  };
   try {
-    // The idle edge prints after the no-session branch scheduled the write;
-    // the stop right after must flush it, not exit first.
+    // What this proves: a no-session start empties the last boot's file, and
+    // SIGTERM right after the idle edge exits 0 with it emptied. The boot
+    // write usually ends before the signal, so the flush ordering itself and
+    // the early returns rest on notices_test.ts.
     const deadline = Date.now() + 30_000;
-    for (;;) {
-      assert(Date.now() < deadline, "daemon never went idle");
-      const line = await out.read(5_000);
-      if (line === "[login] idle ") break;
+    let idle = false;
+    while (!idle) {
+      // One overall budget: a timed-out read cancels the reader for good.
+      const line = await out.read(Math.max(1, deadline - Date.now()));
+      if (line === null) break;
+      idle = line === "[login] idle ";
     }
-    child.kill("SIGTERM");
-    assertEquals((await child.status).code, 0, "SIGTERM exits cleanly");
+    if (!idle) {
+      await stop();
+      throw new Error(
+        `daemon never went idle:\n${(await stderr).slice(-2000)}`,
+      );
+    }
+    assertEquals((await stop()).code, 0, "SIGTERM exits cleanly");
     const saved = JSON.parse(await Deno.readTextFile(file));
     assert(saved.bootId !== "earlier-boot", "rewritten by this boot");
     assertEquals(saved.notices, []);
   } finally {
-    try {
-      child.kill("SIGKILL");
-    } catch { /* already exited */ }
-    await child.status;
+    await stop();
+    await stderr;
     while (await out.read(1_000) !== null) { /* drain to EOF */ }
     await Deno.remove(stateHome, { recursive: true }).catch(() => {});
   }
