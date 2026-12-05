@@ -216,6 +216,11 @@ daemon 刪掉，不管送出成功或失敗。
   也會停止送出。daemon 關閉時，已登入的 session 也只能送出登出請求。這適用於所有帶
   session token 的請求。大頭貼和貼圖資訊是從 LINE 的公開 CDN 下載，不帶 token；登出
   或關閉開始時已排定的這類下載仍可能送出。
+- **要移除一個額外 profile 和它的資料**，執行 `enil-ctl profiles remove <name> --purge`。
+  daemon 會先停掉該 profile 的 daemon（送 SIGTERM，5 秒後再送 SIGKILL），等它結束後
+  才刪除 `profiles/<name>/`，因為它在關閉時還會寫入狀態和訊息。如果它沒有結束，或目錄
+  刪不掉，profile 仍會從清單移除，指令會回報錯誤，目錄（包括 session 金鑰）會留在磁碟上；
+  等該 process 結束後再手動刪除。要結束它的 LINE session，請先讓該 profile 登出。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、
