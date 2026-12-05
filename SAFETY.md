@@ -269,7 +269,10 @@ session keys able to fetch it.
   `refreshToken`, and `expire`) from `storage.json`. It keeps the E2EE keys,
   the login certificate, the message history, the saved names, and the media
   on disk. If a field cannot be deleted (for example, the file is not
-  writable), the logout reports an error; fix the cause and log out again.
+  writable), the logout reports an error and the token stays in
+  `storage.json`. Fix the cause, stop the daemon, and delete `storage.json`
+  from the state directory by hand. That also removes the E2EE keys and the
+  login certificate; the next login creates new ones.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then

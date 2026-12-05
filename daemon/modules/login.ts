@@ -719,8 +719,8 @@ async function logoutClaimed(
     // serialises writes per instance, so sharing it avoids racing a set() the
     // library still has in flight.
     // Falling back to a bare SessionStore when the guard itself cannot open the
-    // file keeps this path as quiet as it was: the per-key catch below already
-    // answers "delete failed", and a logout is no place to surface one more.
+    // file: its deletes then fail in the loop below, which counts them for the
+    // reply, instead of the open failing the whole teardown.
     const storage = c?.base?.storage ??
       await sessionStorage().catch(() => new SessionStore(STORAGE_PATH));
     // e2ee*/qrCert are kept: they are inert without a token, and a re-login as
@@ -799,11 +799,13 @@ async function logoutClaimed(
     await setLogin("idle", { attempt: "logout", settled: true });
   }
   // The session is over in this process either way, but the token is still on
-  // disk and the next start would resume it: the user has to hear that.
+  // disk and the next start may resume it: the user has to hear that. The
+  // reply states the fact only: once the state is idle neither the panel nor
+  // the web page offers a second logout. SAFETY.md names the way out.
   if (kept > 0) {
     return {
       ok: false,
-      error: "已登出，但登入資料沒有從磁碟刪除，請再登出一次",
+      error: "已登出，但登入資料還留在磁碟上的 storage.json",
     };
   }
   return { ok: true };

@@ -906,7 +906,7 @@ Deno.test("a logout that cannot delete the token says so and keeps the halt", as
   }
   assertEquals(reply, {
     ok: false,
-    error: "已登出，但登入資料沒有從磁碟刪除，請再登出一次",
+    error: "已登出，但登入資料還留在磁碟上的 storage.json",
   });
   // The session is still over in this process.
   assertEquals(m.getClient(), null);
