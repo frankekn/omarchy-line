@@ -38,9 +38,30 @@ export function retireCredentials(storage: BaseStorage): void {
   ) storage.retireCredentials();
 }
 
+/**
+ * One write chain per file, shared by every SessionStore on it. A process
+ * holds several at once: the live client's, a logged-out client's that linejs
+ * may still write through (reqseq, E2EE keys), and a new login's. Each write
+ * is a read-modify-write of the whole file, so with a chain per instance a
+ * write that read before another instance's write landed puts the old
+ * snapshot back -- a retired client's late reqseq write erased the next
+ * login's token that way. Not reentrant: nothing that holds it may call a
+ * method that takes it again.
+ */
+const fileChains = new Map<string, Promise<void>>();
+
+function withFileLock(path: string, fn: () => Promise<void>): Promise<void> {
+  const run = (fileChains.get(path) ?? Promise.resolve()).then(fn);
+  // The chain survives a failed write; the caller still sees the rejection.
+  const tail = run.catch(() => {});
+  fileChains.set(path, tail);
+  tail.then(() => {
+    if (fileChains.get(path) === tail) fileChains.delete(path);
+  });
+  return run;
+}
+
 export class SessionStore extends BaseStorage {
-  /** Serialises read-modify-write per instance, as FileStorage did. */
-  private writing: Promise<void> = Promise.resolve();
   /** See retireCredentials(). */
   private retired = false;
 
@@ -57,11 +78,9 @@ export class SessionStore extends BaseStorage {
     }
   }
 
+  /** Keyed by the path string: every production store opens STORAGE_PATH. */
   private withLock(fn: () => Promise<void>): Promise<void> {
-    const run = this.writing.then(fn);
-    // The chain survives a failed write; the caller still sees the rejection.
-    this.writing = run.catch(() => {});
-    return run;
+    return withFileLock(this.path, fn);
   }
 
   private async write(data: Data): Promise<void> {
@@ -119,16 +138,39 @@ export class SessionStore extends BaseStorage {
     const data = await this.getAll();
     // A new QR session must not inherit the previous session's refresh token.
     for (const key of CREDENTIAL_KEYS) delete data[key];
-    return new StagedSessionStore(
-      this,
-      data,
-      (next) => this.withLock(() => this.write(next)),
-    );
+    return new StagedSessionStore(this, data);
+  }
+
+  /**
+   * Publishes a staged login. The QR wait can take minutes, and other stores
+   * on this file may write meanwhile, so the snapshot taken at stageLogin() is
+   * not written back whole: under the lock the file is read again, the login's
+   * credentials and the keys the login wrote or deleted replace what is
+   * there, and every other key keeps its current value. `replaced` means the
+   * login cleared its store, so nothing else on file survives either.
+   */
+  publishStaged(
+    data: Data,
+    touched: ReadonlySet<string>,
+    replaced: boolean,
+  ): Promise<void> {
+    return this.withLock(async () => {
+      const merged = replaced ? {} : await this.getAll();
+      for (const key of CREDENTIAL_KEYS) delete merged[key];
+      for (const key of [...CREDENTIAL_KEYS, ...touched]) {
+        if (key in data) merged[key] = data[key];
+        else delete merged[key];
+      }
+      await this.write(merged);
+    });
   }
 }
 
 class StagedSessionStore extends BaseStorage {
   private readonly memory: MemoryStorage;
+  /** Keys the login set or deleted before its commit; see publishStaged(). */
+  private readonly touched = new Set<string>();
+  private replaced = false;
   private storage: BaseStorage;
   private writing: Promise<void> = Promise.resolve();
   private retired = false;
@@ -136,7 +178,6 @@ class StagedSessionStore extends BaseStorage {
   constructor(
     private readonly backing: SessionStore,
     data: Data,
-    private readonly publish: (data: Data) => Promise<void>,
   ) {
     super();
     this.memory = new MemoryStorage(data);
@@ -154,7 +195,11 @@ class StagedSessionStore extends BaseStorage {
       if (this.storage === this.backing) return;
       if (!accessToken) throw new Error("QR login returned no access token");
       await this.memory.set(".auth", accessToken);
-      await this.publish(this.memory.getAll());
+      await this.backing.publishStaged(
+        this.memory.getAll(),
+        this.touched,
+        this.replaced,
+      );
       // The library keeps this object for refresh/E2EE writes after login.
       this.storage = this.backing;
     });
@@ -175,15 +220,24 @@ class StagedSessionStore extends BaseStorage {
 
   set(key: Storage["Key"], value: Storage["Value"]): Promise<void> {
     if (this.retired && CREDENTIAL_KEYS.includes(key)) return Promise.resolve();
-    return this.withLock(() => this.storage.set(key, value));
+    return this.withLock(() => {
+      if (this.storage === this.memory) this.touched.add(key);
+      return this.storage.set(key, value);
+    });
   }
 
   delete(key: Storage["Key"]): Promise<void> {
-    return this.withLock(() => this.storage.delete(key));
+    return this.withLock(() => {
+      if (this.storage === this.memory) this.touched.add(key);
+      return this.storage.delete(key);
+    });
   }
 
   clear(): Promise<void> {
-    return this.withLock(() => this.storage.clear());
+    return this.withLock(() => {
+      if (this.storage === this.memory) this.replaced = true;
+      return this.storage.clear();
+    });
   }
 
   migrate(storage: BaseStorage): Promise<void> {
