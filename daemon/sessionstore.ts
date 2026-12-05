@@ -29,8 +29,13 @@ export const CREDENTIAL_KEYS: readonly string[] = [
  * refresh it began before the logout: tryRefreshToken() writes refreshToken
  * and expire itself, past every listener. A retired store reads those keys as
  * absent and drops writes to them, so that refresh can neither start from
- * nor write back the credentials the logout deleted. Other keys are
- * unaffected, and the next login opens its own store.
+ * nor write back the credentials the logout deleted. It also drops `reqseq`
+ * writes called after the retire: the ended client's counter can be lower than
+ * the one the next session writes to the same file, and a restart that read
+ * it back would reuse request numbers. The logout cleared the client's token
+ * before this, so the requests behind those numbers go out without one.
+ * Other keys (E2EE keys, peer records) are still written: a key generated
+ * just now cannot be made again. The next login opens its own store.
  */
 export function retireCredentials(storage: BaseStorage): void {
   if (
@@ -66,7 +71,10 @@ export async function sweepSessionLeftovers(path: string): Promise<number> {
   const prefix = `${path.slice(path.lastIndexOf("/") + 1)}.`;
   let removed = 0;
   for await (const entry of Deno.readDir(dir)) {
-    // Not a symlink: chmod and remove would act on what it points to.
+    // Not a symlink: chmod would change what it points to (remove unlinks the
+    // link itself). A link swapped in after this listing is still followed:
+    // Deno.chmod has no no-follow form. Swapping one needs write access to
+    // the 0700 dir, and the chmod can only narrow a file this user owns.
     if (!entry.isFile || !entry.name.startsWith(prefix)) continue;
     const kind = entry.name.slice(prefix.length);
     try {
@@ -97,6 +105,11 @@ export async function sweepSessionLeftovers(path: string): Promise<number> {
  * snapshot back -- a retired client's late reqseq write erased the next
  * login's token that way. Not reentrant: nothing that holds it may call a
  * method that takes it again.
+ *
+ * Keyed by the path string as given, not the file: `storage.json`, its
+ * absolute path, or a symlink to it would get separate chains. Production
+ * opens every store on the one STORAGE_PATH string (storageguard_test.ts
+ * counts the constructors), so that cannot happen there.
  */
 const fileChains = new Map<string, Promise<void>>();
 
@@ -111,9 +124,21 @@ function withFileLock(path: string, fn: () => Promise<void>): Promise<void> {
   return run;
 }
 
+/**
+ * Per file, how many QR logins have published (publishStaged()). A store
+ * opened before the latest one belongs to an earlier session: a client whose
+ * credentials were kept (a failed resume, a session kept by a stop) is never
+ * retired, and a refresh it still had on the wire would write that account's
+ * refresh token next to the new login's `.auth`. Such a store treats the
+ * login keys and `reqseq` as retired does.
+ */
+const publishes = new Map<string, number>();
+
 export class SessionStore extends BaseStorage {
   /** See retireCredentials(). */
   private retired = false;
+  /** The publish count this store has seen; see `publishes`. */
+  private seen: number;
 
   /**
    * Creates an empty store when the file is absent and leaves an existing
@@ -121,6 +146,7 @@ export class SessionStore extends BaseStorage {
    */
   constructor(private readonly path: string) {
     super();
+    this.seen = publishes.get(path) ?? 0;
     try {
       Deno.writeTextFileSync(path, "{}", { createNew: true, mode: 0o600 });
     } catch (e) {
@@ -128,7 +154,6 @@ export class SessionStore extends BaseStorage {
     }
   }
 
-  /** Keyed by the path string: every production store opens STORAGE_PATH. */
   private withLock(fn: () => Promise<void>): Promise<void> {
     return withFileLock(this.path, fn);
   }
@@ -148,7 +173,14 @@ export class SessionStore extends BaseStorage {
       if (e instanceof Deno.errors.NotFound) return {};
       throw e;
     }
-    const data: unknown = JSON.parse(text || "{}");
+    let data: unknown;
+    try {
+      data = JSON.parse(text || "{}");
+    } catch {
+      // V8's message quotes the text near the fault, which can be a token,
+      // and resume and login put this message in the log and state.json.
+      throw new SyntaxError("the session file is not valid JSON");
+    }
     // Valid JSON that is not an object (`[]`, `null`, a string) fails like a
     // broken file: keys set on an array vanish in JSON.stringify, so a login
     // would resolve its commit without the token ever reaching disk.
@@ -162,18 +194,29 @@ export class SessionStore extends BaseStorage {
     this.retired = true;
   }
 
+  /** Opened before a later login published; see `publishes`. */
+  private superseded(): boolean {
+    return (publishes.get(this.path) ?? 0) !== this.seen;
+  }
+
+  private ended(): boolean {
+    return this.retired || this.superseded();
+  }
+
   async get(key: Storage["Key"]): Promise<Storage["Value"] | undefined> {
-    if (this.retired && CREDENTIAL_KEYS.includes(key)) return undefined;
+    if (this.ended() && CREDENTIAL_KEYS.includes(key)) return undefined;
     return (await this.getAll())[key];
   }
 
   set(key: Storage["Key"], value: Storage["Value"]): Promise<void> {
     const credential = CREDENTIAL_KEYS.includes(key);
-    if (this.retired && credential) return Promise.resolve();
+    if (this.ended() && (credential || key === "reqseq")) {
+      return Promise.resolve();
+    }
     return this.withLock(async () => {
-      // Again here: a set queued behind the logout's own writes must not land
-      // once the logout has retired this store.
-      if (this.retired && credential) return;
+      // Again here: a set queued behind the logout's own writes, or behind a
+      // later login's publish, must not land.
+      if (this.ended() && (credential || key === "reqseq")) return;
       const data = await this.getAll();
       data[key] = value;
       await this.write(data, credential);
@@ -181,15 +224,23 @@ export class SessionStore extends BaseStorage {
   }
 
   delete(key: Storage["Key"]): Promise<void> {
+    const credential = CREDENTIAL_KEYS.includes(key);
     return this.withLock(async () => {
+      // An earlier session's delete, its logout's included, would end the
+      // later login's token. A retired current store still deletes: that is
+      // the logout.
+      if (credential && this.superseded()) return;
       const data = await this.getAll();
       delete data[key];
-      await this.write(data, CREDENTIAL_KEYS.includes(key));
+      await this.write(data, credential);
     });
   }
 
   clear(): Promise<void> {
-    return this.withLock(() => this.write({}, true));
+    return this.withLock(async () => {
+      if (this.superseded()) return;
+      await this.write({}, true);
+    });
   }
 
   async migrate(storage: BaseStorage): Promise<void> {
@@ -220,12 +271,14 @@ export class SessionStore extends BaseStorage {
   ): Promise<void> {
     return this.withLock(async () => {
       const merged = replaced ? {} : await this.getAll();
-      for (const key of CREDENTIAL_KEYS) delete merged[key];
       for (const key of [...CREDENTIAL_KEYS, ...touched]) {
-        if (key in data) merged[key] = data[key];
+        if (Object.hasOwn(data, key)) merged[key] = data[key];
         else delete merged[key];
       }
       await this.write(merged, true);
+      const count = (publishes.get(this.path) ?? 0) + 1;
+      publishes.set(this.path, count);
+      this.seen = count;
     });
   }
 }
@@ -257,6 +310,8 @@ class StagedSessionStore extends BaseStorage {
   commit(accessToken: string): Promise<void> {
     return this.withLock(async () => {
       if (this.storage === this.backing) return;
+      // A logout retired this login first: its token must not reach disk.
+      if (this.retired) throw new Error("QR login ended before its commit");
       if (!accessToken) throw new Error("QR login returned no access token");
       await this.memory.set(".auth", accessToken);
       await this.backing.publishStaged(
@@ -270,9 +325,11 @@ class StagedSessionStore extends BaseStorage {
   }
 
   /** A QR login that never committed has nothing on disk to protect; one that
-   * did writes through its backing store, which is retired with it. Before a
-   * commit it retires the backing store too, which no later login uses: each
-   * opens its own. */
+   * did writes through its backing store, which is retired with it. The
+   * backing store is retired before a commit too: sessionStorage() opened it
+   * for this login alone and nothing writes through it until the commit, so
+   * this changes nothing today. No path commits after a retire, and commit()
+   * refuses one. */
   retireCredentials(): void {
     this.retired = true;
     this.backing.retireCredentials();

@@ -215,7 +215,10 @@ async function sessionStorage(): Promise<SessionStore> {
       const quarantined = `${STORAGE_PATH}.corrupt-${Date.now()}`;
       // It may still hold the keys, and FileStorage created files 0644. Moved
       // aside even when this fails (a file another user owns); the next
-      // start's sweep tries the mode again.
+      // start's sweep tries the mode again. A move that fails leaves the file
+      // in place, unchanged: reads keep failing, so resume and login report
+      // an error instead of starting over on an empty store. Names only in
+      // the log: the error messages carry the path.
       await Deno.chmod(STORAGE_PATH, 0o600).catch((err) =>
         console.error(
           `[storage] could not make the broken session file private: ${
@@ -223,8 +226,16 @@ async function sessionStorage(): Promise<SessionStore> {
           }`,
         )
       );
-      await Deno.rename(STORAGE_PATH, quarantined).catch(() => {});
-      console.error(`[storage] corrupt session moved to ${quarantined}`);
+      await Deno.rename(STORAGE_PATH, quarantined).then(
+        () =>
+          console.error(`[storage] corrupt session moved to ${quarantined}`),
+        (err) =>
+          console.error(
+            `[storage] could not move the broken session file aside: ${
+              err instanceof Error ? err.name : err
+            }`,
+          ),
+      );
     } else if (!(e instanceof Deno.errors.NotFound)) {
       throw e;
     }
@@ -943,9 +954,11 @@ async function logoutClaimed(
       }
     }
 
-    // The client's own storage instance, when we have it: SessionStore
-    // serialises writes per instance, so sharing it avoids racing a set() the
-    // library still has in flight.
+    // The client's own storage instance, when we have it: the retire below has
+    // to reach the object linejs still writes through. Writes are serialised
+    // per file (every SessionStore on STORAGE_PATH shares one chain), and a
+    // staged QR store also queues its own, so the deletes land after a set()
+    // the library already has in flight.
     // A file the guard cannot open (an unreadable state dir) counts every
     // login key as kept for the reply. It must not throw: the caches below
     // would keep the ended account's chats, profile and drafts.

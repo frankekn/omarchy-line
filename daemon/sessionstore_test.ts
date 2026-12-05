@@ -189,6 +189,20 @@ Deno.test("retiring a committed QR login retires the store it writes through", a
   });
 });
 
+Deno.test("a QR login retired before its commit cannot commit", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const store = new SessionStore(path);
+    await store.set(".auth", "synthetic-old-access");
+    const staged = await store.stageLogin();
+    retireCredentials(staged);
+    await assertRejects(() => staged.commit("synthetic-new-access"));
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-old-access",
+    });
+  });
+});
+
 Deno.test("a QR login that never committed drops credential writes once retired and leaves the stored session as it was", async () => {
   // A QR login that fails before commit() is revoked and retired by the
   // logout: its deletes reach only the staged memory, never the file, and a
@@ -359,9 +373,9 @@ Deno.test("a logged-out store's late write does not erase the next login's token
     await old.set("e2eeKeys", { keyId: 1 });
     retireCredentials(old);
     await old.delete(".auth");
-    // linejs on the ended session still writing its request counter.
+    // linejs on the ended session still writing a peer's E2EE record.
     const held = holdAfterRead(old);
-    const late = old.set("reqseq", { talk: 5 });
+    const late = old.set("e2eePeer:synthetic-peer", { supported: true });
     await held.atRead;
     const staged = await new SessionStore(path).stageLogin();
     const commit = staged.commit("synthetic-new-access");
@@ -372,8 +386,42 @@ Deno.test("a logged-out store's late write does not erase the next login's token
     assertEquals(await new SessionStore(path).getAll(), {
       ".auth": "synthetic-new-access",
       e2eeKeys: { keyId: 1 },
-      reqseq: { talk: 5 },
+      "e2eePeer:synthetic-peer": { supported: true },
     });
+  });
+});
+
+// linejs's own request counter on the given store; no request is sent.
+function counter(storage: BaseStorage): BaseClient {
+  return new BaseClient({
+    device: "ANDROIDSECONDARY",
+    storage,
+    fetch: () => Promise.reject(new Error("no network in this test")),
+  });
+}
+
+Deno.test("a logged-out client's late request number does not roll back the next session's", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const old = new SessionStore(path);
+    const ended = counter(old);
+    assertEquals(await ended.getReqseq(), 0);
+    assertEquals(await ended.getReqseq(), 1);
+    retireCredentials(old);
+    const next = counter(new SessionStore(path));
+    assertEquals(await next.getReqseq(), 2);
+    assertEquals(await next.getReqseq(), 3);
+    // A request the ended session builds after the logout.
+    assertEquals(await ended.getReqseq(), 2);
+    await old.set("e2eeKeys:1", "synthetic-key");
+    // The next start reads the counter back from the file.
+    const restarted = counter(new SessionStore(path));
+    assertEquals(await restarted.getReqseq(), 4);
+    assertEquals(
+      await new SessionStore(path).get("e2eeKeys:1"),
+      "synthetic-key",
+      "other keys of a retired store are still written",
+    );
   });
 });
 
@@ -448,6 +496,23 @@ Deno.test("two stores on one file write one after the other", async () => {
     await stale;
     await newer;
     assertEquals(await new SessionStore(path).get("reqseq"), { talk: 42 });
+  });
+});
+
+Deno.test("a session file that does not parse fails reads without quoting it", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    // V8's own message quotes about ten characters either side of the fault:
+    // here, the start of the token.
+    await Deno.writeTextFile(
+      path,
+      '{"refreshToken":synthetic-secret-refresh-token}',
+    );
+    const error = await assertRejects(
+      () => new SessionStore(path).get(".auth"),
+      SyntaxError,
+    );
+    assert(!error.message.includes("synthetic"), error.message);
   });
 });
 
@@ -587,6 +652,63 @@ Deno.test("the start-up sweep makes older quarantined copies private", async () 
   });
 });
 
+Deno.test("the start-up sweep does not chmod through a quarantine-named symlink", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    await Deno.writeTextFile(`${dir}/elsewhere`, "x");
+    await Deno.chmod(`${dir}/elsewhere`, 0o644);
+    await Deno.symlink(`${dir}/elsewhere`, `${dir}/storage.json.corrupt-2`);
+    assertEquals(await sweepSessionLeftovers(path), 0);
+    assertEquals((await Deno.stat(`${dir}/elsewhere`)).mode! & 0o777, 0o644);
+    assert((await Deno.lstat(`${dir}/storage.json.corrupt-2`)).isSymlink);
+  });
+});
+
+Deno.test("one quarantined copy the sweep cannot chmod does not stop the rest", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const names = [
+      "storage.json.corrupt-1",
+      "storage.json.corrupt-2",
+      "storage.json.corrupt-3",
+    ];
+    for (const name of names) {
+      await Deno.writeTextFile(`${dir}/${name}`, "x");
+      await Deno.chmod(`${dir}/${name}`, 0o644);
+    }
+    await Deno.writeTextFile(`${dir}/storage.json.4.4.tmp`, "{}");
+    const real = Deno.chmod;
+    let refused = "";
+    Deno.chmod = ((file: string | URL, mode: number) => {
+      // Whichever the directory listing hands over first.
+      if (!refused) {
+        refused = String(file).slice(dir.length + 1);
+        return Promise.reject(new Deno.errors.PermissionDenied("synthetic"));
+      }
+      return real(file, mode);
+    }) as typeof Deno.chmod;
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.join(" "));
+    try {
+      assertEquals(await sweepSessionLeftovers(path), 1);
+    } finally {
+      Deno.chmod = real;
+      console.error = error;
+    }
+    assertEquals(errors, [
+      `[storage] could not tidy ${refused}: PermissionDenied`,
+    ]);
+    for (const name of names) {
+      assertEquals(
+        (await Deno.stat(`${dir}/${name}`)).mode! & 0o777,
+        name === refused ? 0o644 : 0o600,
+        name,
+      );
+    }
+  });
+});
+
 Deno.test("one file the sweep cannot remove does not stop the rest", async () => {
   await withDir(async (dir) => {
     const path = `${dir}/storage.json`;
@@ -621,5 +743,43 @@ Deno.test("one file the sweep cannot remove does not stop the rest", async () =>
     const left: string[] = [];
     for await (const e of Deno.readDir(dir)) left.push(e.name);
     assertEquals(left, [refused]);
+  });
+});
+
+Deno.test("a store opened before a later login published cannot touch its login", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const kept = new SessionStore(path);
+    await kept.set(".auth", "synthetic-auth-a");
+    await kept.set("refreshToken", "synthetic-refresh-a");
+    await kept.set("reqseq", { talk: 7 });
+    const staged = await new SessionStore(path).stageLogin();
+    await staged.set("reqseq", { talk: 1 });
+    await staged.commit("synthetic-auth-b");
+    // The earlier session's late refresh, counter, logout and clear.
+    await kept.set("refreshToken", "synthetic-refresh-a2");
+    await kept.set("expire", 1);
+    await kept.set("reqseq", { talk: 8 });
+    await kept.delete(".auth");
+    retireCredentials(kept);
+    await kept.delete(".auth");
+    await kept.clear();
+    assertEquals(await kept.get(".auth"), undefined);
+    // Other keys still go through: E2EE keys made now cannot be made again.
+    await kept.set("e2eeKeys", { id: 1 });
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-auth-b",
+      reqseq: { talk: 1 },
+      e2eeKeys: { id: 1 },
+    });
+    // The login's own store keeps writing and its logout still deletes.
+    await staged.set("refreshToken", "synthetic-refresh-b");
+    assertEquals(
+      await new SessionStore(path).get("refreshToken"),
+      "synthetic-refresh-b",
+    );
+    retireCredentials(staged);
+    await staged.delete(".auth");
+    assertEquals(await new SessionStore(path).get(".auth"), undefined);
   });
 });
