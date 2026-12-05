@@ -11,12 +11,13 @@ import { assert, assertEquals } from "@std/assert";
 const DAEMON_DIR = new URL("./", import.meta.url).pathname;
 
 /**
- * The flags enil-run.sh would pass for the given XDG_STATE_HOME, read by
- * sourcing the real file: a test that re-typed the list would pass after the
- * list it is meant to pin had changed.
+ * The flags enil-run.sh would pass for the given XDG_STATE_HOME and profile
+ * ("" is the primary), read by sourcing the real file: a test that re-typed
+ * the list would pass after the list it is meant to pin had changed.
  */
 export async function daemonPermissionFlags(
   stateHome: string,
+  profile = "",
 ): Promise<string[]> {
   const out = await new Deno.Command("sh", {
     args: [
@@ -25,7 +26,15 @@ export async function daemonPermissionFlags(
       "sh",
       DAEMON_DIR,
     ],
-    env: { XDG_STATE_HOME: stateHome, HOME: Deno.env.get("HOME") ?? "/" },
+    // Nothing else from the shell: its ENIL_PROFILE would move --allow-write
+    // to a profile dir the daemon under test does not use.
+    clearEnv: true,
+    env: {
+      XDG_STATE_HOME: stateHome,
+      HOME: Deno.env.get("HOME") ?? "/",
+      PATH: Deno.env.get("PATH") ?? "",
+      ENIL_PROFILE: profile,
+    },
     stdout: "piped",
     stderr: "piped",
   }).output();
