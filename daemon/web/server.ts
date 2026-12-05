@@ -155,6 +155,25 @@ export interface WebHandler {
   close(): void;
 }
 
+/**
+ * The HTTP status for a ProfileManager error. Its message text is the only
+ * signal (web/ may not import profiles.ts); profiles_test.ts drives these
+ * routes with the real manager so a reworded message fails there.
+ */
+function profileErrorStatus(message: string): number {
+  // close() ran: the daemon is shutting down.
+  if (message.includes("Profile manager is stopped")) return 503;
+  if (message.includes("找不到")) return 404;
+  // Its data could not be deleted: the profile left the list anyway, or the
+  // name cannot come back yet. The server's failure, not a bad request.
+  if (message.includes("已移除，但") || message.includes("無法重新建立")) {
+    return 500;
+  }
+  // The name is taken, or an old daemon of it has not exited yet.
+  if (message.includes("已存在") || message.includes("請稍後再試")) return 409;
+  return 400;
+}
+
 /** "100.64.0.1:3440" or "[fd7a::1]:3440" into Deno.serve's hostname/port. */
 export function parseAddr(
   addr: string,
@@ -552,9 +571,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return json({ profile }, 201);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "invalid profile";
-        // "正在移除": the name's old daemon has not exited yet; retry later.
-        const conflict = msg.includes("已存在") || msg.includes("正在移除");
-        return status(conflict ? 409 : 400, msg);
+        return status(profileErrorStatus(msg), msg);
       }
     }
     const deleteProfile = req.method === "DELETE"
@@ -571,14 +588,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "cannot remove profile";
-        // "已移除，但": the profile is gone from the list and its data stayed
-        // on disk, which is the server's failure, not a bad request.
-        const code = msg.includes("找不到")
-          ? 404
-          : msg.includes("已移除，但")
-          ? 500
-          : 400;
-        return status(code, msg);
+        return status(profileErrorStatus(msg), msg);
       } finally {
         removingProfiles.delete(name);
       }
@@ -596,13 +606,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : `cannot ${action} profile`;
-        // "請稍後再試": an earlier stop's daemon has not exited yet.
-        const code = msg.includes("找不到")
-          ? 404
-          : msg.includes("請稍後再試")
-          ? 409
-          : 400;
-        return status(code, msg);
+        return status(profileErrorStatus(msg), msg);
       }
     }
     if (get && path === "/api/push/key") {
