@@ -55,6 +55,7 @@ const strings = {
   linePin: ["在 LINE 輸入這組 PIN。", "Enter this PIN in LINE."],
   lineError: ["登入失敗。", "Sign-in failed."],
   lineLogout: ["登出 LINE", "Sign out of LINE"],
+  lineLogoutAgain: ["再登出一次", "Sign out again"],
   confirmLogout: ["確定要登出 LINE？", "Sign out of LINE?"],
   chats: ["聊天", "Chats"],
   search: ["搜尋聊天", "Search chats"],

@@ -397,6 +397,23 @@ a:focus-visible {
 .login-card button {
   margin-top: 16px;
 }
+.logout-kept {
+  margin-top: 24px;
+}
+.logout-kept .form-error {
+  margin: 0;
+}
+.logout-kept-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.login-card .logout-kept-actions button {
+  margin-top: 0;
+}
 .qr-image {
   display: block;
   width: min(240px,100%);

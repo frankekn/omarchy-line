@@ -122,6 +122,8 @@ var STRINGS = {
   "syncing":    { zh: "同步中…", en: "Syncing…" },
   "synced":     { zh: "已同步 %1", en: "Synced %1" },
   "logout":     { zh: "登出", en: "Log out" },
+  "logout.again":   { zh: "再登出一次", en: "Log out again" },
+  "logout.dismiss": { zh: "關閉", en: "Close" },
 
   // 草稿
   "draft.notSaved":   { zh: "草稿尚未保存：%1", en: "Draft not saved: %1" },

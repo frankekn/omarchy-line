@@ -27,6 +27,12 @@ export function createLoginView(ctx) {
   let webSessionExpired = false;
   let connectionPhase = "connecting";
   let syncGeneration = 0, syncAccount = model.account;
+  // A logout that left its token in storage.json (LOGOUT_TOKEN_KEPT). The
+  // daemon still ends the session, so the sign-in screen holds the reason and
+  // a way to log out again: a logout sent while idle reruns the teardown.
+  // Cleared by the user, by a logout that succeeds, or by a new session.
+  let logoutKept = "";
+  let lastLoginStatus = "";
   function toast(message, success = false) {
     const elToast = $("toast");
     elToast.setAttribute("role", success ? "status" : "alert");
@@ -213,6 +219,19 @@ export function createLoginView(ctx) {
     }
     if ($("line-login").hidden !== loggedIn) $("line-login").hidden = loggedIn;
     $("line-logout-row").hidden = !loggedIn;
+    // Only the turn into ok: the reply can beat the idle state, and a
+    // heartbeat of the ending session must not wipe it.
+    if (loggedIn && lastLoginStatus && lastLoginStatus !== "ok") {
+      logoutKept = "";
+    }
+    lastLoginStatus = login.status;
+    // The daemon refuses a logout during a QR/PIN login.
+    const keptShown = !loggedIn && Boolean(logoutKept) &&
+      ["idle", "error"].includes(login.status);
+    $("logout-kept").hidden = !keptShown;
+    if (keptShown && $("logout-kept-message").textContent !== logoutKept) {
+      $("logout-kept-message").textContent = logoutKept;
+    }
     if (loggedIn) return;
     const text = login.status === "qr"
       ? t("lineQr")
@@ -461,11 +480,39 @@ export function createLoginView(ctx) {
     "click",
     () => ctx.command("login").catch(displayError),
   );
+  function setLogoutKept(message) {
+    logoutKept = message;
+    if (!model.state) return;
+    const hadFocus = $("logout-kept").contains(document.activeElement);
+    renderLogin(model.state);
+    // The buttons go away with the line; leave focus on the card's main
+    // action instead of the page body.
+    if (hadFocus && $("logout-kept").hidden && !$("line-login-button").hidden) {
+      $("line-login-button").focus();
+    }
+  }
+  function logout() {
+    ctx.command("logout").then(
+      () => setLogoutKept(""),
+      (error) => {
+        // While the line is up, a retry that fails for another reason takes
+        // its place: a toast would leave the old reason on screen.
+        if (error?.code === "LOGOUT_TOKEN_KEPT" || logoutKept) {
+          setLogoutKept(error?.message || t("genericError"));
+        } else displayError(error);
+      },
+    );
+  }
   $("line-logout").addEventListener("click", () => {
     if (!confirm(t("confirmLogout"))) return;
     ctx.closeSettings();
-    ctx.command("logout").catch(displayError);
+    logout();
   });
+  $("logout-kept-retry").addEventListener("click", logout);
+  $("logout-kept-dismiss").addEventListener(
+    "click",
+    () => setLogoutKept(""),
+  );
   $("sync").addEventListener("click", syncNow);
   return {
     toast,

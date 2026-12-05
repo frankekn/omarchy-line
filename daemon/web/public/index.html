@@ -239,6 +239,15 @@
           <p id="login-pin" class="login-pin" hidden></p>
           <button id="line-login-button" class="primary" type="button"
             data-i18n="lineLogin">登入 LINE</button>
+          <div id="logout-kept" class="logout-kept" hidden>
+            <p id="logout-kept-message" class="form-error" role="alert"></p>
+            <div class="logout-kept-actions">
+              <button id="logout-kept-retry" class="secondary" type="button"
+                data-i18n="lineLogoutAgain">再登出一次</button>
+              <button id="logout-kept-dismiss" class="text-button" type="button"
+                data-i18n="close">關閉</button>
+            </div>
+          </div>
         </div>
       </section>
       <div id="workspace" class="workspace" hidden>
