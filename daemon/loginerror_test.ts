@@ -500,15 +500,13 @@ Deno.test("a stop during a resume reaches LINE only for a logout's revoke", asyn
     'if (stopRequested && !cancelled()) return "busy";',
   );
   assert(before >= 0 && before < authenticate, "nothing authenticates");
-  // After authentication: keep the token, then nothing else.
-  const after = branch.indexOf(
-    'if (stopRequested) {\n        await storeLoginToken(c);\n        return "busy";\n      }',
-  );
-  assert(after > branch.indexOf("candidate = c;", authenticate));
-  assert(after < branch.indexOf("await onLoggedIn(c);"));
+  // After authentication there is no separate stop branch: onLoggedIn keeps
+  // the token and sets the client, so a logout during the exit can revoke.
+  const loggedIn = branch.indexOf("await onLoggedIn(c);", authenticate);
+  assert(loggedIn > authenticate);
   assert(
-    after > branch.indexOf("await logoutClaimed(true, false, candidate);"),
-    "a logout's revoke comes first",
+    !branch.slice(authenticate, loggedIn).includes("stopRequested"),
+    "nothing returns between authentication and onLoggedIn on a stop",
   );
   // A failure: no revoke, no delete, no state write.
   const caught = branch.indexOf("} catch (e) {", authenticate);
@@ -521,7 +519,10 @@ Deno.test("a stop during a resume reaches LINE only for a logout's revoke", asyn
   // onLoggedIn: the token is kept, the push and the refresh are not started.
   const onStart = source.indexOf("async function onLoggedIn(");
   const on = source.slice(onStart, start);
-  const kept = on.indexOf("await storeLoginToken(c);");
+  const kept = on.indexOf(
+    'if (c.authToken) await c.base.storage.set(".auth", c.authToken);',
+  );
+  assert(on.indexOf("setClient(c);") < kept, "a logout finds the client");
   const gate = on.indexOf(
     "if (!sessionIsCurrent(c, generation) || stopRequested) return;",
   );

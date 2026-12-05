@@ -265,21 +265,6 @@ async function startLogin(): Promise<boolean> {
   return true;
 }
 
-/**
- * Stores the token login just produced, BEFORE anything else can rotate it.
- * The "update:authtoken" listener in onLoggedIn only fires on later rotations
- * -- it cannot see the one that happened during login itself, which is how
- * the first version lost the session on every restart. linejs stores the
- * refresh token and expiry by itself; the access token is ours to keep.
- */
-async function storeLoginToken(c: Client): Promise<void> {
-  try {
-    if (c.authToken) await c.base.storage.set(".auth", c.authToken);
-  } catch (e) {
-    console.error("[auth] could not persist token:", errorLine(e));
-  }
-}
-
 async function onLoggedIn(c: Client): Promise<void> {
   bumpSessionGeneration();
   setClient(c);
@@ -304,8 +289,17 @@ async function onLoggedIn(c: Client): Promise<void> {
     console.error("[profile]", errorLine(e));
   }
   if (!sessionIsCurrent(c, generation)) return;
-  await storeLoginToken(c);
-  // A stop under way: keep the token above and start no push or refresh.
+  // Store the token we just got BEFORE anything else can rotate it. The
+  // "update:authtoken" listener below only fires on later rotations -- it
+  // cannot see the one that happened during login itself, which is how the
+  // first version lost the session on every restart.
+  try {
+    if (c.authToken) await c.base.storage.set(".auth", c.authToken);
+  } catch (e) {
+    console.error("[auth] could not persist token:", errorLine(e));
+  }
+  // A stop under way: keep the token above and the client (a logout during
+  // the exit still revokes it), but start no push or refresh.
   if (!sessionIsCurrent(c, generation) || stopRequested) return;
   // A fresh session starts healthy; the watchdog below owns every edge after
   // this one. Set before setLogin so both land in the same state write.
@@ -459,10 +453,8 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
         await logoutClaimed(true, false, candidate);
         return "none";
       }
-      if (stopRequested) {
-        await storeLoginToken(c);
-        return "busy";
-      }
+      // A stop under way still goes through onLoggedIn: it keeps the token and
+      // sets the client a later logout revokes, then starts no push or refresh.
       await onLoggedIn(c);
       if (cancelled()) return "none";
       return "ok";
