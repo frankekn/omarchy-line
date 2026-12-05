@@ -188,7 +188,7 @@ store.
 | `qr-<time>.png` | The login QR code. The last one stays after you log in. |
 | `web-push.json` | Web Push VAPID key pair and browser push subscription credentials, mode `0600`. |
 | `tls/cert.pem`, `tls/key.pem` | Tailscale HTTPS certificate and private key (`key.pem` mode `0600`). |
-| `profiles/<name>/notices.json` | Notification titles and previews written by child profiles and watched by the primary web server for multi-profile Web Push. Emptied when that profile logs out of LINE. |
+| `profiles/<name>/notices.json` | Notification titles and previews written by child profiles and watched by the primary web server for multi-profile Web Push. Emptied when that profile logs out of LINE (also when the daemon stops right after) and when it starts with no saved session. |
 
 Each browser also stores its web sign-in cookie and local drafts, reply
 targets, mentions and unconfirmed sends, and may cache media. Each chat draft

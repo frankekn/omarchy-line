@@ -84,6 +84,7 @@ import {
 import { claimInstance } from "./modules/instance.ts";
 import {
   enableNotices,
+  flushNoticesFile,
   forgetNoticeHistory,
   noticesSince,
   subscribeNotices,
@@ -236,6 +237,9 @@ async function main() {
   if (resumed === "none") {
     // Nothing stored: sit at "idle" so the panel shows its login button.
     // A QR is only worth minting when someone is holding a phone.
+    // No account, so no notices: empty a notices.json an earlier boot left
+    // (its titles and previews stay on disk otherwise until a next notice).
+    forgetNoticeHistory();
     await setLogin("idle", { attempt: "resume", settled: true });
   } else if (resumed === "error" && String(login.reason) === "network") {
     scheduleResumeRetry();
@@ -256,9 +260,14 @@ async function main() {
     // Store appends coalesce for 150ms; a signal inside that window would
     // drop records the daemon already confirmed it had seen. A send's
     // binding is written the same way, and a client reconnecting after the
-    // restart needs it. The timer caps the wait so a stalled write cannot
-    // hold the process past it.
-    void Promise.all([messageStore.flush(), sentRequests.flushed()]).finally(
+    // restart needs it. notices.json writes wait up to 250ms too, and the one
+    // a logout schedules is what empties it. The timer caps the wait so a
+    // stalled write cannot hold the process past it.
+    void Promise.all([
+      messageStore.flush(),
+      sentRequests.flushed(),
+      flushNoticesFile(),
+    ]).finally(
       () => {
         messageIndex.close();
         eventLog.close();
