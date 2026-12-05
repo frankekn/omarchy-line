@@ -31,16 +31,19 @@ interface StopLoginModule {
     profile: number;
     revoked: unknown[];
     cleared: string[];
+    order: string[];
   };
   stored: Map<string, string>;
-  nextDelete(): Promise<void>;
+  nextDelete(key: string): Promise<void>;
   statuses: string[];
   writes: [string, string][];
   storageListeners: string[];
-  fakeClient: { base: { profile?: unknown } };
+  fakeClient: { base: { profile?: unknown; storage: unknown } };
   rotate(token: string): Promise<void>;
   setLoginState(next: { status: string; reason?: string }): void;
   failAuth: { on: boolean };
+  failListen: { on: boolean };
+  retired: unknown[];
   hold(point: string): Held;
   getClient(): object | null;
   setClient(c: object | null): void;
@@ -77,29 +80,40 @@ async function load(): Promise<StopLoginModule> {
   const prelude = `
 export const calls = {
   auth: 0, qr: 0, commit: 0, kept: 0, listen: 0, refresh: 0, profile: 0,
-  revoked: [], cleared: [],
+  revoked: [], cleared: [], order: [],
 };
 export const statuses = [];
 export const writes = [];
 export const storageListeners = [];
-// The session file: one map behind both the client's store and a bare
-// SessionStore, as both are the same storage.json.
 let onDelete = null;
-/** Resolves when logoutClaimed() calls delete() on any store, before that
+/** Resolves when logoutClaimed() calls delete(key) on any store, before that
  * store queues it: the point where a store's own ordering takes over. */
-export function nextDelete() {
-  return new Promise((resolve) => { onDelete = resolve; });
+export function nextDelete(key) {
+  if (onDelete) throw new Error("one nextDelete() at a time");
+  return new Promise((resolve) => { onDelete = { key, resolve }; });
 }
-function deleteCalled() {
-  onDelete?.();
+function deleteCalled(key) {
+  if (onDelete?.key !== key) return;
+  onDelete.resolve();
   onDelete = null;
 }
+// The session file: one map behind both the client's store and a bare
+// SessionStore, as both are the same storage.json.
 export const stored = new Map([
   [".auth", "synthetic-stored"],
   ["refreshToken", "synthetic-refresh"],
   ["expire", "1"],
 ]);
 export const failAuth = { on: false };
+export const failListen = { on: false };
+export const retired = [];
+const CREDENTIAL_KEYS = [".auth", "refreshToken", "expire"];
+// The real one is driven against SessionStore in sessionstore_test.ts; this
+// file proves which store logoutClaimed() retires, and when.
+function retireCredentials(storage) {
+  calls.order.push("retire");
+  retired.push(storage);
+}
 const holds = new Map();
 export function hold(point) {
   let reach, release;
@@ -155,7 +169,7 @@ export const fakeClient = {
         });
       },
       delete(key) {
-        deleteCalled();
+        deleteCalled(key);
         return this.serial(async () => {
           calls.cleared.push(key);
           stored.delete(key);
@@ -168,7 +182,10 @@ export const fakeClient = {
       },
     },
     auth: {
-      async logoutZ() { calls.revoked.push(fakeClient); },
+      async logoutZ() {
+        calls.order.push("logoutZ");
+        calls.revoked.push(fakeClient);
+      },
     },
     handlers: new Map(),
     on(event, handler) {
@@ -178,7 +195,10 @@ export const fakeClient = {
     poll: {},
   },
   on() {},
-  listen() { calls.listen++; },
+  listen() {
+    calls.listen++;
+    if (failListen.on) throw new Error("synthetic network failure");
+  },
   async getMyProfile() {
     calls.profile++;
     return { mid: "u-self", displayName: "self" };
@@ -211,7 +231,7 @@ class SessionStore {
     return stored.get(key);
   }
   async delete(key) {
-    deleteCalled();
+    deleteCalled(key);
     calls.cleared.push(key);
     stored.delete(key);
   }
@@ -343,6 +363,7 @@ Deno.test("a stop while authentication runs keeps the token and the client, and 
   assertEquals(m.calls.refresh, 0);
   assert(!m.statuses.includes("ok"));
   assertEquals(m.calls.revoked, []);
+  assertEquals(m.calls.cleared, [], "the stored session is kept");
 });
 
 Deno.test("a logout after a stopped resume gets through the router and revokes", async () => {
@@ -360,6 +381,7 @@ Deno.test("a logout after a stopped resume gets through the router and revokes",
   assertEquals(m.calls.revoked, [m.fakeClient]);
   assertEquals(m.getClient(), null);
   assertEquals(m.getLogin().status, "idle");
+  assertEquals([...m.stored.keys()], [], "the local session is cleared");
 });
 
 Deno.test("a logout during a stopped resume's authentication revokes the candidate", async () => {
@@ -372,7 +394,7 @@ Deno.test("a logout during a stopped resume's authentication revokes the candida
   held.release();
   assertEquals(await resume, "none");
   assertEquals(await out, { ok: true });
-  assertEquals(m.calls.revoked[0], m.fakeClient);
+  assertEquals(m.calls.revoked, [m.fakeClient]);
 });
 
 Deno.test("a logout before a stopped resume authenticates still has the token revoked", async () => {
@@ -388,7 +410,7 @@ Deno.test("a logout before a stopped resume authenticates still has the token re
   assertEquals(await resume, "none");
   assertEquals(await out, { ok: true });
   assertEquals(m.calls.auth, 1);
-  assertEquals(m.calls.revoked[0], m.fakeClient);
+  assertEquals(m.calls.revoked, [m.fakeClient]);
 });
 
 Deno.test("a failed authentication under a stop revokes, deletes and reports nothing", async () => {
@@ -482,6 +504,7 @@ Deno.test("a stop during authentication skips the profile and cache setup", asyn
   await resume;
   assertEquals(authWrites(m), 1);
   assertEquals(m.calls.kept, 0);
+  assertEquals(m.calls.cleared, []);
 });
 
 Deno.test("a stop before the QR login starts calls LINE not at all", async () => {
@@ -511,6 +534,7 @@ Deno.test("a QR login that completes during a stop keeps its session and starts 
   assertEquals(m.getClient(), m.fakeClient);
   assertEquals(m.calls.listen + m.calls.refresh, 0);
   assertEquals(m.calls.revoked, []);
+  assertEquals(m.calls.cleared, [], "the stored session is kept");
 });
 
 Deno.test("a stop during the storage reads leaves a retry's state as it was", async () => {
@@ -561,6 +585,7 @@ Deno.test("a stop during authentication asks LINE for no profile either", async 
   await resume;
   assertEquals(m.calls.profile, 0);
   assertEquals(authWrites(m), 1);
+  assertEquals(m.calls.cleared, []);
 });
 
 Deno.test("a token rotated while the login token is written is the one stored", async () => {
@@ -596,11 +621,33 @@ Deno.test("a rotation already being written when the user logs out does not outl
   await held.reached;
   // Release the write only once the logout has asked for its delete: a
   // delete through any other store than the client's own lands first.
-  const deleting = m.nextDelete();
+  const deleting = m.nextDelete(".auth");
   const out = m.logout();
-  await deleting;
+  // A logout that never deletes must fail below, not hang here.
+  await Promise.race([deleting, out]);
   held.release();
   await rotated;
   assertEquals(await out, { ok: true });
-  assertEquals(m.stored.has(".auth"), false);
+  // Every key: a whole-file write through another store brings all back.
+  assertEquals([...m.stored.keys()], []);
+});
+
+Deno.test("a logout retires the client's own store after the server-side logout", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  assertEquals(await m.logout(), { ok: true });
+  // After logoutZ, which may still read the refresh token itself.
+  assertEquals(m.calls.order, ["logoutZ", "retire"]);
+  assertEquals(m.retired, [m.fakeClient.base.storage]);
+});
+
+Deno.test("a failed setup that keeps the stored session retires nothing", async () => {
+  // A network failure keeps the credentials for the next start: a refresh
+  // that rotates the refresh token meanwhile must still be able to store it.
+  const m = await load();
+  m.failListen.on = true;
+  assertEquals(await m.tryResume(), "error");
+  assertEquals(m.getClient(), null);
+  assertEquals(m.retired, []);
+  assertEquals(m.calls.cleared, []);
 });

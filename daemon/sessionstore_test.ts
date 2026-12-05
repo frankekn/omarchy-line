@@ -1,12 +1,14 @@
 /**
  * SessionStore: the token file is created 0600, a write that cannot land
  * rejects instead of resolving as if it had, a failed write leaves the old
- * file intact, and concurrent sets on one instance all survive.
+ * file intact, concurrent sets on one instance all survive, writes and
+ * deletes land in call order, and a store retired by a logout neither reads
+ * nor writes the login credentials.
  *
  *   deno test -A sessionstore_test.ts
  */
-import { assertEquals, assertRejects } from "@std/assert";
-import { SessionStore } from "./sessionstore.ts";
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { retireCredentials, SessionStore } from "./sessionstore.ts";
 
 Deno.test("staged QR credentials do not inherit old access or refresh tokens", async () => {
   await withDir(async (dir) => {
@@ -53,6 +55,92 @@ Deno.test("writes queued during staged commit survive through the same live stor
     await staged.commit("synthetic-stale-access");
     assertEquals(await staged.get(".auth"), "synthetic-rotated-access");
     assertEquals(await staged.get("future"), "synthetic-later-write");
+  });
+});
+
+Deno.test("a delete called while a set is pending lands after it", async () => {
+  // What keeps a token rotation that is mid-write when the user logs out
+  // from outliving the logout: both go through the client's one store.
+  await withDir(async (dir) => {
+    const store = new SessionStore(`${dir}/storage.json`);
+    const set = store.set(".auth", "synthetic-rotated-access");
+    const del = store.delete(".auth");
+    await Promise.all([set, del]);
+    assertEquals(await store.getAll(), {});
+
+    const staged = await store.stageLogin();
+    await staged.commit("synthetic-new-access");
+    const stagedSet = staged.set(".auth", "synthetic-rotated-access");
+    const stagedDel = staged.delete(".auth");
+    await Promise.all([stagedSet, stagedDel]);
+    assertEquals(await store.getAll(), {});
+  });
+});
+
+// What linejs tryRefreshToken() does: read the refresh token, then, once LINE
+// answers, write the rotated refresh token and the new expiry. Resolves after
+// the read with the second half, or null when there was no token to send.
+async function beginRefresh(store: {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown): Promise<void>;
+}): Promise<(() => Promise<void>) | null> {
+  const token = await store.get("refreshToken");
+  if (typeof token !== "string") return null;
+  return async () => {
+    await store.set("refreshToken", "synthetic-rotated-refresh");
+    await store.set("expire", 30);
+  };
+}
+
+Deno.test("a refresh begun before a logout does not write the credentials back", async () => {
+  await withDir(async (dir) => {
+    const store = new SessionStore(`${dir}/storage.json`);
+    await store.set(".auth", "synthetic-access");
+    await store.set("refreshToken", "synthetic-refresh");
+    await store.set("expire", 10);
+    await store.set("e2eeKeys", { keyId: 1 });
+    const answer = await beginRefresh(store);
+    assert(answer, "the refresh read its token before the logout");
+    // The logout, as logoutClaimed() runs it on a revoke.
+    retireCredentials(store);
+    for (const key of [".auth", "refreshToken", "expire"]) {
+      await store.delete(key);
+    }
+    await answer();
+    assertEquals(await store.getAll(), { e2eeKeys: { keyId: 1 } });
+  });
+});
+
+Deno.test("a retired store starts no refresh and keeps its other keys", async () => {
+  await withDir(async (dir) => {
+    const store = new SessionStore(`${dir}/storage.json`);
+    await store.set("refreshToken", "synthetic-refresh");
+    retireCredentials(store);
+    assertEquals(await beginRefresh(store), null);
+    await store.set("e2eeKeys", { keyId: 2 });
+    assertEquals(await store.get("e2eeKeys"), { keyId: 2 });
+    // A new login opens a new store, which is not retired.
+    const next = new SessionStore(`${dir}/storage.json`);
+    assertEquals(await next.get("refreshToken"), "synthetic-refresh");
+  });
+});
+
+Deno.test("retiring a committed QR login retires the store it writes through", async () => {
+  await withDir(async (dir) => {
+    const store = new SessionStore(`${dir}/storage.json`);
+    const staged = await store.stageLogin();
+    await staged.set("refreshToken", "synthetic-new-refresh");
+    await staged.commit("synthetic-new-access");
+    const answer = await beginRefresh(staged);
+    assert(answer, "the refresh read its token before the logout");
+    retireCredentials(staged);
+    for (const key of [".auth", "refreshToken", "expire"]) {
+      await staged.delete(key);
+    }
+    await answer();
+    assertEquals(await store.getAll(), {});
+    await store.set("refreshToken", "synthetic-direct");
+    assertEquals(await store.getAll(), {}, "the backing store is retired too");
   });
 });
 
