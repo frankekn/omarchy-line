@@ -9,6 +9,7 @@ import {
   type SpawnedProcess,
 } from "./profiles.ts";
 import { createWeb } from "./web/server.ts";
+import { handleProfileCommand } from "./modules/profilecommands.ts";
 
 function fakeSpawner() {
   const spawned: {
@@ -127,6 +128,138 @@ Deno.test("ProfileManager persists profiles, supervises children, and reads stat
     assertEquals(await readRegistry(base), []);
   } finally {
     mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+/**
+ * A child that, like daemon.ts stop(), keeps writing into its directory for a
+ * while after SIGTERM. `exitOn` names the signals it obeys; SIGKILL ends it
+ * without a write.
+ */
+function lingeringSpawner(exitOn: Deno.Signal[]) {
+  const signals: Deno.Signal[] = [];
+  const exits: Promise<unknown>[] = [];
+  const spawner = (_name: string, dir: string): SpawnedProcess => {
+    let finish!: (res: { code: number; success: boolean }) => void;
+    const status = new Promise<{ code: number; success: boolean }>((r) =>
+      finish = r
+    );
+    exits.push(status);
+    return {
+      status,
+      kill(signal: Deno.Signal = "SIGTERM") {
+        signals.push(signal);
+        if (!exitOn.includes(signal)) return;
+        if (signal === "SIGKILL") {
+          finish({ code: 137, success: false });
+          return;
+        }
+        setTimeout(async () => {
+          await Deno.mkdir(`${dir}/messages/c1`, { recursive: true });
+          await Deno.writeTextFile(`${dir}/messages/c1/m.jsonl`, "x\n");
+          await Deno.writeTextFile(`${dir}/state.json`, "{}");
+          finish({ code: 0, success: true });
+        }, 50);
+      },
+    };
+  };
+  return { signals, exits, spawner };
+}
+
+async function exists(path: string): Promise<boolean> {
+  return await Deno.stat(path).then(() => true, () => false);
+}
+
+Deno.test("purge waits for the child's last writes, then deletes the profile dir", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-purge-" });
+  const { signals, exits, spawner } = lingeringSpawner(["SIGTERM"]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    const removing = mgr.remove("work", true);
+    // Its old daemon is still writing: the same name cannot come back yet.
+    await assertRejects(() => mgr.add("work"), Error, "正在移除");
+    await removing;
+    // The child's last writes are done; none of them may survive the purge.
+    await Promise.all(exits);
+    assertEquals(signals, ["SIGTERM"]);
+    assertEquals(await exists(`${base}/profiles/work`), false);
+    assertEquals(await readRegistry(base), []);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("purge sends SIGKILL to a child that ignores SIGTERM, and keeps the dir while it runs", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-purge-kill-" });
+  const killable = lingeringSpawner(["SIGKILL"]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: killable.spawner,
+    log: () => {},
+    stopGraceMs: 20,
+  });
+  const stuck = lingeringSpawner([]);
+  const mgrStuck = new ProfileManager({
+    baseStateDir: base,
+    spawner: stuck.spawner,
+    log: () => {},
+    stopGraceMs: 20,
+  });
+  try {
+    await mgr.add("work");
+    await mgr.remove("work", true);
+    assertEquals(killable.signals, ["SIGTERM", "SIGKILL"]);
+    assertEquals(await exists(`${base}/profiles/work`), false);
+
+    await mgrStuck.add("home");
+    await assertRejects(
+      () => mgrStuck.remove("home", true),
+      Error,
+      "沒有結束",
+    );
+    assertEquals(stuck.signals, ["SIGTERM", "SIGKILL"]);
+    assertEquals(await exists(`${base}/profiles/home`), true);
+    assertEquals(mgrStuck.stateDirOf("home"), null);
+  } finally {
+    mgr.close();
+    mgrStuck.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a purge that cannot delete the profile dir rejects, over the socket too", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-purge-fail-" });
+  const { spawner } = fakeSpawner();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await Deno.writeTextFile(`${base}/profiles/work/state.json`, "{}");
+    // Entries of a read-only directory cannot be unlinked.
+    await Deno.chmod(`${base}/profiles/work`, 0o500);
+    const reply = await handleProfileCommand(
+      { cmd: "profilesRemove", name: "work", purge: true },
+      mgr,
+    );
+    assertEquals(reply?.ok, false);
+    assert(
+      String(reply?.error).includes(`${base}/profiles/work`),
+      JSON.stringify(reply),
+    );
+    assertEquals(mgr.stateDirOf("work"), null);
+  } finally {
+    mgr.close();
+    await Deno.chmod(`${base}/profiles/work`, 0o700).catch(() => {});
     await Deno.remove(base, { recursive: true });
   }
 });

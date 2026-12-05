@@ -16,6 +16,8 @@ const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const MAX_PROFILES = 16;
 const RESTART_BASE_MS = 1_000;
 const RESTART_CAP_MS = 30_000;
+// A child daemon caps its own SIGTERM shutdown at 2 s (flushes, a logout).
+const STOP_GRACE_MS = 5_000;
 
 export interface ProfileRecord {
   name: string;
@@ -281,6 +283,19 @@ export interface ProfileManagerOptions {
   spawner: ProfileSpawner;
   onRemoved?: (name: string) => void;
   log?: (line: string) => void;
+  /** How long a removed child gets after SIGTERM, and again after SIGKILL. */
+  stopGraceMs?: number;
+}
+
+/** Resolves true when `proc` exits within `ms`, false when it is still running. */
+function exitsWithin(proc: SpawnedProcess, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    proc.status.then(() => true, () => true),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 export class ProfileManager {
@@ -290,6 +305,9 @@ export class ProfileManager {
   readonly #log: (line: string) => void;
   readonly #records = new Map<string, ProfileRecord>();
   readonly #children = new Map<string, ManagedChild>();
+  /** Names whose child is still shutting down inside remove(). */
+  readonly #removing = new Set<string>();
+  readonly #stopGraceMs: number;
   #closed = false;
 
   constructor(opts: ProfileManagerOptions) {
@@ -297,6 +315,7 @@ export class ProfileManager {
     this.#spawner = opts.spawner;
     this.#onRemoved = opts.onRemoved;
     this.#log = opts.log ?? ((line) => console.log(line));
+    this.#stopGraceMs = opts.stopGraceMs ?? STOP_GRACE_MS;
   }
 
   async startAll(): Promise<void> {
@@ -352,6 +371,11 @@ export class ProfileManager {
     if (this.#records.has(name)) {
       throw new Error(`Profile "${name}" 已存在`);
     }
+    // Its old daemon still writes into the same directory, and a purge under
+    // way would delete the new profile's files.
+    if (this.#removing.has(name)) {
+      throw new Error(`Profile "${name}" 正在移除，請稍後再試`);
+    }
     if (this.#records.size >= MAX_PROFILES) {
       throw new Error(`最多只能建立 ${MAX_PROFILES} 個額外 profile`);
     }
@@ -382,7 +406,7 @@ export class ProfileManager {
     if (!rec) throw new Error(`找不到 profile "${name}"`);
     rec.enabled = false;
     await this.#persist();
-    this.#stopChild(name);
+    void this.#stopChild(name);
   }
 
   async remove(name: string, purge = false): Promise<void> {
@@ -392,20 +416,42 @@ export class ProfileManager {
     if (!this.#records.has(name)) {
       throw new Error(`找不到 profile "${name}"`);
     }
-    this.#stopChild(name);
+    const exited = this.#stopChild(name);
     this.#records.delete(name);
-    await this.#persist();
-    this.#onRemoved?.(name);
-    if (purge) {
+    this.#removing.add(name);
+    try {
+      await this.#persist();
+      this.#onRemoved?.(name);
+      // The child flushes state, messages and a logout after SIGTERM, and
+      // those writes recreate files in its directory. Purge only once it has
+      // exited, and report a purge that left data behind.
+      const gone = await exited;
+      if (!purge) return;
       const dir = profileStateDir(this.#baseStateDir, name);
-      await Deno.remove(dir, { recursive: true }).catch(() => {});
+      if (!gone) {
+        throw new Error(
+          `Profile "${name}" 已移除，但它的 daemon 沒有結束，資料未刪除：${dir}`,
+        );
+      }
+      try {
+        await Deno.remove(dir, { recursive: true });
+      } catch (e) {
+        if (e instanceof Deno.errors.NotFound) return;
+        const reason = e instanceof Error ? e.message : String(e);
+        throw new Error(
+          `Profile "${name}" 已移除，但資料未能完全刪除：${dir}（${reason}）`,
+        );
+      }
+    } finally {
+      this.#removing.delete(name);
     }
   }
 
+  /** Signals every child and returns at once; daemon shutdown does not wait. */
   close(): void {
     this.#closed = true;
     for (const name of [...this.#children.keys()]) {
-      this.#stopChild(name);
+      void this.#stopChild(name);
     }
   }
 
@@ -466,18 +512,31 @@ export class ProfileManager {
     return launch;
   }
 
-  #stopChild(name: string): void {
+  /**
+   * Sends SIGTERM and forgets the child at once, then resolves true when it
+   * has exited: after the grace period, SIGKILL and one more grace period.
+   * False means it still runs.
+   */
+  async #stopChild(name: string): Promise<boolean> {
     const entry = this.#children.get(name);
-    if (!entry) return;
+    if (!entry) return true;
     entry.stopping = true;
     if (entry.retryTimer != null) {
       clearTimeout(entry.retryTimer);
       entry.retryTimer = null;
     }
+    const proc = entry.proc;
     try {
-      entry.proc?.kill("SIGTERM");
+      proc?.kill("SIGTERM");
     } catch { /* already exited */ }
     entry.proc = null;
     this.#children.delete(name);
+    if (!proc) return true;
+    if (await exitsWithin(proc, this.#stopGraceMs)) return true;
+    this.#log(`[profiles] ${name} ignored SIGTERM; sending SIGKILL`);
+    try {
+      proc.kill("SIGKILL");
+    } catch { /* already exited */ }
+    return await exitsWithin(proc, this.#stopGraceMs);
   }
 }
