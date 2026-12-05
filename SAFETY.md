@@ -38,7 +38,9 @@ of them must update this page in the same commit.
   is kept the same way, and a failed login does not lift a pause. While
   restricted, locally cached history and media remain readable, while uncached
   history fetches, uncached media downloads/previews, and read receipts pause
-  until you manually sync or log in. A message
+  until you manually sync or log in. After a restart that keeps the pause,
+  the daemon has no LINE session, so it shows no history, search results, or
+  media, cached or not, until you log in. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the
@@ -162,16 +164,17 @@ A QR login stages credential and key changes in memory until authentication
 and the initial profile request succeed. It then atomically publishes the
 complete new session, including its access token. A failed pre-commit login
 leaves the stored session unchanged. Later token rotations use the same live
-store. Each session write that sets or deletes a login token field (`.auth`,
-`refreshToken`, `expire`), and each write or
-removal of `restriction.json`, also syncs the state directory, so a power loss
+store. Each session write that sets or deletes a login key (the access token
+`.auth`, `refreshToken`, or `expire`, the access token's expiry time) or
+empties the session file, each publish of a QR login, and each write or
+removal of `restriction.json` also syncs the state directory, so a power loss
 cannot bring back a token that a logout deleted.
 
 | Path | What it holds |
 |---|---|
 | `storage.json` | Your login token, refresh token, E2EE keys, login certificate, your contacts' E2EE public keys, and which chats use Letter Sealing. **This file is your LINE account.** |
-| `storage.json.corrupt-<time>` | A session file the daemon could not read, or that did not hold a JSON object, moved aside at mode `0600`. It may still hold your keys. The daemon does not delete it, and sets it back to `0600` each time it starts; when it cannot (for example, another user owns the file), it logs that. |
-| `storage.json.<pid>.<n>.tmp` (`storage.json.<pid>.tmp` from older versions) | A session write that a crash interrupted before its rename. It holds a whole copy of the session, tokens included. The daemon removes these each time it starts. |
+| `storage.json.corrupt-<time>` | A session file that was not valid JSON, or did not hold a JSON object, moved aside. It may still hold your keys. The daemon sets it to `0600` before the move; when it cannot (for example, another user owns the file), it logs that and moves the file anyway. The daemon does not delete it, and sets it back to `0600` each time it starts, logging the file name when it cannot. When the move itself fails, the daemon logs that and leaves `storage.json` as it was: resume and login then report an error, and each later attempt tries the move again. |
+| `storage.json.<pid>.<n>.tmp` (`storage.json.<pid>.tmp` from older versions) | A session write that a crash interrupted before its rename. It holds a whole copy of the session, tokens included. The daemon removes these each time it starts; one it cannot remove is logged by file name and left for the next start. |
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. It is never cleaned up automatically. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite + FTS5 search index built from `messages/` (including decrypted Letter Sealing text). Same permissions (`0600`) and plaintext trade-off as `messages/`. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |

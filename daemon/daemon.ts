@@ -125,7 +125,9 @@ async function main() {
   await sweepSessionLeftovers(STORAGE_PATH).then(
     (n) => n && console.log(`[storage] removed ${n} interrupted write(s)`),
     (error) =>
-      console.error(`[storage] temp sweep failed: ${errorLine(error)}`),
+      console.error(
+        `[storage] session leftover sweep failed: ${errorLine(error)}`,
+      ),
   );
   // A login the last run's exit cut short left its QR on disk.
   await removeQrImages();

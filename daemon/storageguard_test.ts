@@ -136,6 +136,37 @@ Deno.test("valid JSON that is not an object is set aside too, private", async ()
   }
 });
 
+Deno.test("a quarantine whose move fails says so and leaves the file as it was", async () => {
+  const dir = await Deno.makeTempDir();
+  const real = Deno.rename;
+  const errors: string[] = [];
+  const error = console.error;
+  try {
+    const path = `${dir}/storage.json`;
+    await Deno.writeTextFile(path, "{", { mode: 0o600 });
+    const { sessionStorage } = await load(path);
+    // A state dir the daemon cannot write to.
+    Deno.rename = (() =>
+      Promise.reject(
+        new Deno.errors.PermissionDenied("synthetic"),
+      )) as typeof Deno.rename;
+    console.error = (...args: unknown[]) => errors.push(args.join(" "));
+    await sessionStorage();
+    Deno.rename = real;
+    console.error = error;
+    assertEquals(errors, [
+      "[storage] could not move the broken session file aside: PermissionDenied",
+    ]);
+    // Nothing replaced it: later reads fail and get reported.
+    assertEquals(await siblings(dir), ["storage.json"]);
+    assertEquals(await Deno.readTextFile(path), "{");
+  } finally {
+    Deno.rename = real;
+    console.error = error;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a quarantine whose chmod fails still moves the file and says so", async () => {
   const dir = await Deno.makeTempDir();
   const real = Deno.chmod;
