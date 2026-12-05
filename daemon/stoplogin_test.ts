@@ -73,6 +73,12 @@ interface StopLoginModule {
   startLogin(): Promise<boolean>;
   logout(): Promise<Reply>;
   logoutCmd(): Promise<Reply | null>;
+  loginCmd(): Promise<Reply>;
+  logoutsSettled(): Promise<void>;
+  removeQrImages(keep?: string): Promise<void>;
+  setStateDir(dir: string): void;
+  failOk: { on: boolean };
+  failCommit: { on: boolean };
 }
 
 async function load(): Promise<StopLoginModule> {
@@ -95,6 +101,11 @@ async function load(): Promise<StopLoginModule> {
     "  // Before the guard, so there is exactly one gate for sync",
   );
   assert(branchStart >= 0 && branchEnd > branchStart, "socket logout branch");
+  const loginStart = socket.indexOf('  if (cmd === "login") {');
+  assert(
+    loginStart >= 0 && loginStart < branchStart,
+    "socket login branch, just before the logout one",
+  );
 
   const prelude = `
 export const calls = {
@@ -130,6 +141,10 @@ export const failDelete = { on: false };
 export const failTeardown = { on: false };
 export const stateWrites = { blocked: false };
 export const failListen = { on: false };
+// The "ok" state write fails, after the QR login committed.
+export const failOk = { on: false };
+// The QR login's commit fails, after LINE handed back a session.
+export const failCommit = { on: false };
 export const retired = [];
 // Every set() the client's store was asked for, dropped or not.
 export const setCalls = [];
@@ -188,6 +203,7 @@ async function setLogin(status, extra = {}) {
   login = { status, ...extra };
   statuses.push(status);
   await at("setLogin:" + status);
+  if (status === "ok" && failOk.on) throw new Error("synthetic state write failure");
 }
 function setLink() {}
 function setMe() {}
@@ -232,6 +248,7 @@ export const fakeClient = {
     auth: {
       async logoutZ() {
         calls.order.push("logoutZ");
+        await at("logoutZ");
         calls.revoked.push(fakeClient);
       },
     },
@@ -282,7 +299,8 @@ async function loginWithQR() {
   return fakeClient;
 }
 function linejsInit(storage) { return { storage }; }
-const STATE_DIR = "/nonexistent/enil-stoplogin";
+let STATE_DIR = "/nonexistent/enil-stoplogin";
+export function setStateDir(dir) { STATE_DIR = dir; }
 const STORAGE_PATH = "/nonexistent/enil-stoplogin/storage.json";
 const QRCode = { async toFile() {} };
 class SessionStore {
@@ -298,7 +316,10 @@ class SessionStore {
   }
   async stageLogin() {
     await at("stage");
-    return { async commit() { calls.commit++; } };
+    return { async commit() {
+      calls.commit++;
+      if (failCommit.on) throw new Error("synthetic commit failure");
+    } };
   }
 }
 const draftStore = {
@@ -371,7 +392,19 @@ function errorText(e) { return String(e?.message ?? e); }
 function errorLine(e) { return String(e?.message ?? e); }
 `;
   const exports = `
-export { logout, refuseLoginsForStop, startLogin, tryResume };
+export {
+  logout,
+  logoutsSettled,
+  refuseLoginsForStop,
+  removeQrImages,
+  startLogin,
+  tryResume,
+};
+export async function loginCmd() {
+  const cmd = "login";
+${socket.slice(loginStart, branchStart)}
+  return null;
+}
 export async function logoutCmd() {
   const cmd = "logout";
 ${socket.slice(branchStart, branchEnd)}
@@ -941,4 +974,122 @@ Deno.test("a teardown that throws still releases state writes and the gate", asy
   // And the next logout is not refused as a login in progress.
   m.failTeardown.on = false;
   assertEquals(await m.logout(), { ok: true });
+});
+
+/** Whether `p` has settled once every queued task has run. */
+async function settledYet(p: Promise<unknown>): Promise<boolean> {
+  let done = false;
+  p.then(() => (done = true), () => (done = true));
+  await new Promise((r) => setTimeout(r, 0));
+  return done;
+}
+
+Deno.test("a stop waits for a logout under way to revoke and delete", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  assert(await settledYet(m.logoutsSettled()), "nothing to wait for yet");
+  const held = m.hold("logoutZ");
+  const out = m.logoutCmd();
+  await held.reached;
+  m.refuseLoginsForStop();
+  const waited = m.logoutsSettled();
+  assert(!(await settledYet(waited)), "not before the revoke and the deletes");
+  held.release();
+  await waited;
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+  assertEquals([...m.stored.keys()], []);
+  assertEquals(await out, { ok: true });
+});
+
+Deno.test("a stop also waits for a logout still waiting out a cancelled resume", async () => {
+  const m = await load();
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  const out = m.logoutCmd();
+  m.refuseLoginsForStop();
+  const waited = m.logoutsSettled();
+  assert(!(await settledYet(waited)), "the logout has not claimed the gate");
+  held.release();
+  await waited;
+  assertEquals(await resume, "none");
+  assertEquals(await out, { ok: true });
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+  assertEquals([...m.stored.keys()], []);
+});
+
+Deno.test("a QR login whose setup fails during a stop keeps the scanned session", async () => {
+  const m = await load();
+  m.failOk.on = true;
+  const held = m.hold("setLogin:ok");
+  const login = m.startLogin();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assert(await login);
+  assertEquals(m.calls.commit, 1);
+  assertEquals(m.calls.revoked, []);
+  assertEquals(m.calls.cleared, [], "the next start resumes it");
+  assertEquals(m.getClient(), m.fakeClient, "a logout can still revoke it");
+  assert(!m.statuses.includes("error"));
+});
+
+Deno.test("without a stop the same failed setup still ends the scanned session", async () => {
+  const m = await load();
+  m.failOk.on = true;
+  assert(await m.startLogin());
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+  assert(m.calls.cleared.includes(".auth"));
+  assertEquals(m.getLogin().status, "error");
+});
+
+Deno.test("an uncommitted QR session is still revoked during a stop", async () => {
+  // Nothing keeps its token: left alone it stays a logged-in device.
+  const m = await load();
+  m.failCommit.on = true;
+  const held = m.hold("qr");
+  const login = m.startLogin();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assert(await login);
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+});
+
+Deno.test("a login click during a stop is told enil is closing, not that a login runs", async () => {
+  const m = await load();
+  // Control: a resume holding the gate is a login under way.
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  assertEquals(await m.loginCmd(), { ok: false, error: "登入中，請稍候" });
+  held.release();
+  await resume;
+  m.setClient(null);
+  m.refuseLoginsForStop();
+  assertEquals(await m.loginCmd(), {
+    ok: false,
+    error: "enil 正在關閉，請稍後再試",
+  });
+  assertEquals(m.calls.qr, 0);
+});
+
+Deno.test("a QR login removes its spent QR images when it ends", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    for (const name of ["qr-1.png", "qr-2.png", "qr-3.txt", "other.png"]) {
+      await Deno.writeTextFile(`${dir}/${name}`, "synthetic");
+    }
+    // The one on screen stays while the login runs.
+    await m.removeQrImages(`${dir}/qr-2.png`);
+    const left = async () =>
+      (await Array.fromAsync(Deno.readDir(dir))).map((e) => e.name).sort();
+    assertEquals(await left(), ["other.png", "qr-2.png", "qr-3.txt"]);
+    assert(await m.startLogin());
+    assertEquals(await left(), ["other.png", "qr-3.txt"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

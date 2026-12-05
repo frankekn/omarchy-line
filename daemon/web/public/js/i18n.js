@@ -453,6 +453,10 @@ export const wireErrors = {
     "已登出，但登入資料還留在磁碟上的 storage.json",
     "Logged out, but the login token is still in storage.json on disk",
   ],
+  DAEMON_STOPPING: [
+    "enil 正在關閉，請稍後再試",
+    "enil is shutting down — try again in a moment",
+  ],
   LOGIN_EXPIRED: [
     "登入已過期，請重新掃描",
     "Login expired — scan again",

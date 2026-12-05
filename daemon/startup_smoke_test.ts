@@ -451,6 +451,10 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
     JSON.stringify({ refreshToken: "synthetic-stale" }),
     { mode: 0o600 },
   );
+  // The QR of a login the last run's exit cut short, next to a file the
+  // removal must leave alone.
+  await Deno.writeTextFile(`${dir}/qr-1.png`, "synthetic");
+  await Deno.writeTextFile(`${dir}/qr-notes.txt`, "synthetic");
   // No network but the daemon's own socket: were the resume to try LINE
   // anyway, Deno would refuse it ("Requires net access", reported on the
   // login error line) instead of a request leaving this machine.
@@ -506,5 +510,10 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
     Deno.errors.NotFound,
   );
   assert(all.includes("[storage] removed 1 interrupted write(s)"), all);
+  await assertRejects(
+    () => Deno.stat(`${dir}/qr-1.png`),
+    Deno.errors.NotFound,
+  );
+  await Deno.stat(`${dir}/qr-notes.txt`);
   await Deno.remove(stateHome, { recursive: true }).catch(() => {});
 });

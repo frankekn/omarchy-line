@@ -182,6 +182,10 @@ let stopRequested = false;
 function refuseLoginsForStop(): void {
   stopRequested = true;
 }
+/** For the socket's refusals: a login click during the exit is not "busy". */
+function stopping(): boolean {
+  return stopRequested;
+}
 // enil:logingate-end
 
 // The block between the enil:storageguard markers is sliced out verbatim by
@@ -253,11 +257,7 @@ async function startLogin(): Promise<boolean> {
         // change, so reusing one path shows a stale QR.
         const png = `${STATE_DIR}/qr-${Date.now()}.png`;
         await QRCode.toFile(png, url, { margin: 2, width: 320 });
-        for await (const e of Deno.readDir(STATE_DIR)) {
-          if (e.name.startsWith("qr-") && `${STATE_DIR}/${e.name}` !== png) {
-            await Deno.remove(`${STATE_DIR}/${e.name}`).catch(() => {});
-          }
-        }
+        await removeQrImages(png);
         await setLogin("qr", { qrPng: png, url });
       },
       onPincodeRequest(pin: string) {
@@ -273,6 +273,16 @@ async function startLogin(): Promise<boolean> {
     // LINE refused this device or account, and the stored session this QR
     // did not replace must not be resumed on its own at the next start.
     if (classifyLoginError(e) === "restricted") holdRestriction(e);
+    // A stop under way and the scan already on disk: revoking and deleting it
+    // would throw away the login the user just made, for a failure (a state
+    // write, the profile) the next start does not repeat. It resumes the
+    // session, and a logout during the exit still finds the client to revoke.
+    // An uncommitted candidate is still revoked below: nothing keeps its
+    // token, so it would stay a logged-in device on LINE's side.
+    if (stopRequested && committed) {
+      console.error("[login] setup cut short by the stop:", errorLine(e));
+      return true;
+    }
     // Before commit, candidate cleanup only touches its in-memory storage.
     // No candidate means readiness failed before the wrapper returned one.
     const terminal = committed;
@@ -292,9 +302,38 @@ async function startLogin(): Promise<boolean> {
       settled: terminal,
     });
   } finally {
+    // The QR is spent whichever way the login ended. Before the gate opens:
+    // a next login's QR must not be what this removes.
+    await removeQrImages();
     endLogin();
   }
   return true;
+}
+
+/**
+ * Removes the login QR images in STATE_DIR, except `keep`. A spent QR is no
+ * use to anyone, and the file is the login code itself. Never throws: a QR
+ * left behind is no reason to fail a login or its end.
+ */
+async function removeQrImages(keep = ""): Promise<void> {
+  try {
+    for await (const e of Deno.readDir(STATE_DIR)) {
+      const path = `${STATE_DIR}/${e.name}`;
+      if (
+        e.name.startsWith("qr-") && e.name.endsWith(".png") && path !== keep
+      ) {
+        await Deno.remove(path).catch(() => {});
+      }
+    }
+  } catch (e) {
+    // No state dir, no QR in it.
+    if (e instanceof Deno.errors.NotFound) return;
+    console.error(
+      `[login] could not remove spent QR images: ${
+        e instanceof Error ? e.name : e
+      }`,
+    );
+  }
 }
 
 async function onLoggedIn(c: Client): Promise<void> {
@@ -605,6 +644,29 @@ function scheduleResumeRetry(): void {
  * a token the disk would not let go of is: the next start would resume it.
  */
 async function logout(): Promise<Json> {
+  const run = logoutNow();
+  pendingLogouts.add(run);
+  try {
+    return await run;
+  } finally {
+    pendingLogouts.delete(run);
+  }
+}
+
+/** Every logout() not yet finished, joined ones included. */
+const pendingLogouts = new Set<Promise<Json>>();
+
+/**
+ * Settles once every logout asked for so far has finished; never rejects.
+ * The daemon's stop() waits on it inside its exit cap: a logout the exit cut
+ * short leaves the token it was asked to end valid on LINE's side, or on
+ * disk, and the next start resumes the session the user ended.
+ */
+function logoutsSettled(): Promise<void> {
+  return Promise.allSettled([...pendingLogouts]).then(() => {});
+}
+
+async function logoutNow(): Promise<Json> {
   // A user logout supersedes an automatic resume, including the early window
   // where it is still reading the session store and login.status remains
   // unchanged.
@@ -945,10 +1007,13 @@ export {
   endLogin,
   logout,
   logoutClaimed,
+  logoutsSettled,
   onLogoutCleanup,
   refuseLoginsForStop,
+  removeQrImages,
   scheduleResumeRetry,
   startLogin,
+  stopping,
   syncNow,
   tryResume,
 };
