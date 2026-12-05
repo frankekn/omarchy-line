@@ -427,6 +427,15 @@ Deno.test("the command router lets logout reach an authenticating resume", async
       branch.indexOf('["starting", "qr", "pin"]'),
     "only manual QR/PIN startup is refused before logout coordination",
   );
+  // A resume a stop cut short leaves its client set at "starting" with the
+  // gate released; refusing that logout would leave the session unrevoked.
+  // Without a client (boot, before the resume claims the gate) it still waits.
+  assert(
+    branch.indexOf("!client &&") >= 0 &&
+      branch.indexOf("!client &&") <
+        branch.indexOf('["starting", "qr", "pin"]'),
+    "a logout with a client set reaches logout()",
+  );
 });
 
 Deno.test("a retry that fires while a login holds the gate reports busy and stops", async () => {

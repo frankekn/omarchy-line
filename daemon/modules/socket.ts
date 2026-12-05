@@ -321,7 +321,11 @@ async function handle(
     // A QR/PIN login is a long-running loginWithQR we cannot cancel. Dropping
     // to "idle" underneath it would show the login button again, and a click
     // would start a second login against the same storage file.
+    // A client already set lets it through: a resume a stop cut short keeps
+    // its client at "starting", and only logout() can revoke that session.
+    // logout() itself still refuses a QR login that holds the gate.
     if (
+      !client &&
       loginOperation !== "resume" && loginOperation !== "logout" &&
       ["starting", "qr", "pin"].includes(String(login.status))
     ) {
