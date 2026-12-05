@@ -1,0 +1,417 @@
+/**
+ * A stop (SIGTERM/SIGINT) against the login paths, run on the real code: the
+ * whole of modules/login.ts from its module state through logout(), plus the
+ * logout branch of the socket router, with LINE, the state file and the
+ * session store stubbed. Every stub can be held at its await, so a test can
+ * land the stop, or a logout, inside the exact window it is about.
+ *
+ * The contract: once stop() has begun, nothing reaches LINE except a revoke a
+ * user's logout asked for, the stored session is kept for the next start,
+ * and a logout during the exit still finds and revokes a session the stop
+ * cut short.
+ *
+ *   deno test -A stoplogin_test.ts
+ */
+import { assert, assertEquals } from "@std/assert";
+
+type Reply = Record<string, unknown>;
+interface Held {
+  /** Resolves when the stub reaches this point. */
+  reached: Promise<void>;
+  release(): void;
+}
+interface StopLoginModule {
+  calls: {
+    auth: number;
+    qr: number;
+    commit: number;
+    kept: number;
+    listen: number;
+    refresh: number;
+    revoked: unknown[];
+    cleared: unknown[];
+  };
+  statuses: string[];
+  writes: [string, string][];
+  storageListeners: string[];
+  fakeClient: object;
+  failAuth: { on: boolean };
+  hold(point: string): Held;
+  getClient(): object | null;
+  setClient(c: object | null): void;
+  getLogin(): { status: string };
+  getOperation(): string | null;
+  refuseLoginsForStop(): void;
+  tryResume(): Promise<string>;
+  startLogin(): Promise<boolean>;
+  logout(): Promise<Reply>;
+  logoutCmd(): Promise<Reply | null>;
+}
+
+async function load(): Promise<StopLoginModule> {
+  const login = await Deno.readTextFile(
+    new URL("./modules/login.ts", import.meta.url),
+  );
+  const start = login.indexOf("/** Held from the first statement");
+  const end = login.indexOf("async function logoutClaimed(");
+  assert(start >= 0 && end > start, "login.ts module state through logout()");
+  const socket = await Deno.readTextFile(
+    new URL("./modules/socket.ts", import.meta.url),
+  );
+  const branchStart = socket.indexOf('  if (cmd === "logout") {');
+  const branchEnd = socket.indexOf(
+    "  // Before the guard, so there is exactly one gate for sync",
+  );
+  assert(branchStart >= 0 && branchEnd > branchStart, "socket logout branch");
+
+  const prelude = `
+export const calls = {
+  auth: 0, qr: 0, commit: 0, kept: 0, listen: 0, refresh: 0,
+  revoked: [], cleared: [],
+};
+export const statuses = [];
+export const writes = [];
+export const storageListeners = [];
+export const failAuth = { on: false };
+const holds = new Map();
+export function hold(point) {
+  let reach, release;
+  const reached = new Promise((r) => { reach = r; });
+  const released = new Promise((r) => { release = r; });
+  holds.set(point, { reach, released });
+  return { reached, release };
+}
+async function at(point) {
+  const h = holds.get(point);
+  if (!h) return;
+  holds.delete(point);
+  h.reach();
+  await h.released;
+}
+
+let client = null;
+let sessionGeneration = 0;
+export function getClient() { return client; }
+export function setClient(c) { client = c; }
+function bumpSessionGeneration() { sessionGeneration++; }
+function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g; }
+function setListenAbort(a) { return a; }
+function liftRestriction() {}
+
+let login = { status: "starting", attempt: "resume" };
+export function getLogin() { return login; }
+export function getOperation() { return loginOperation; }
+async function setLogin(status, extra = {}) {
+  statuses.push(status);
+  await at("setLogin:" + status);
+  login = { status, ...extra };
+}
+function setLink() {}
+function setMe() {}
+function releaseStateWrites() {}
+
+export const fakeClient = {
+  authToken: "synthetic-access",
+  base: {
+    profile: { mid: "u-self", displayName: "self" },
+    storage: {
+      async set(key, value) {
+        await at("write:" + key);
+        writes.push([key, value]);
+      },
+    },
+    on(event) { storageListeners.push(event); },
+    poll: {},
+  },
+  on() {},
+  listen() { calls.listen++; },
+  async getMyProfile() { return this.base.profile; },
+};
+async function loginWithAuthToken() {
+  calls.auth++;
+  await at("auth");
+  if (failAuth.on) throw new Error("synthetic auth failure");
+  return fakeClient;
+}
+async function loginWithQR() {
+  calls.qr++;
+  await at("qr");
+  return fakeClient;
+}
+function linejsInit(storage) { return { storage }; }
+const STATE_DIR = "/nonexistent/enil-stoplogin";
+const STORAGE_PATH = "/nonexistent/enil-stoplogin/storage.json";
+const QRCode = { async toFile() {} };
+class SessionStore {
+  async get(key) {
+    await at("get:" + key);
+    return { ".auth": "synthetic-stored", refreshToken: "synthetic-refresh" }[key];
+  }
+  async stageLogin() {
+    return { async commit() { calls.commit++; } };
+  }
+}
+const draftStore = { bindOwner() { return false; }, async save() {} };
+const nameCache = new Map();
+const NAME_CACHE_MAX = 10;
+function capMap() {}
+function noteAvatar() {}
+async function loadKeptNames() { calls.kept++; await at("kept"); }
+
+async function logoutClaimed(revoke = true, publishIdle = true, retiring = client) {
+  if (retiring && revoke) calls.revoked.push(retiring);
+  if (revoke) calls.cleared.push(retiring);
+  setClient(null);
+  sessionGeneration++;
+  if (publishIdle) await setLogin("idle");
+  return { ok: true };
+}
+
+function markPushAlive() {}
+function onPushLog() {}
+function notify() {}
+function notifyCall() {}
+function onTalkOp() {}
+function trackIncomingMessage() {}
+function prepareIncomingMessage() {}
+function onIncomingMessage() {}
+function onEditedMessage() {}
+function scheduleRefresh() {}
+function setForceFullRefresh() {}
+function refreshChats() { calls.refresh++; }
+function backoffDelay() { return 1; }
+function classifyLoginError() { return "network"; }
+function qrLoginReason() { return "unknown"; }
+function errorText(e) { return String(e?.message ?? e); }
+function errorLine(e) { return String(e?.message ?? e); }
+`;
+  const exports = `
+export { logout, refuseLoginsForStop, startLogin, tryResume };
+export async function logoutCmd() {
+  const cmd = "logout";
+${socket.slice(branchStart, branchEnd)}
+  return null;
+}
+`;
+  const file = await Deno.makeTempFile({ suffix: ".ts" });
+  await Deno.writeTextFile(
+    file,
+    `${prelude}\n${login.slice(start, end)}\n${exports}`,
+  );
+  try {
+    return await import("file://" + file) as StopLoginModule;
+  } finally {
+    await Deno.remove(file).catch(() => {});
+  }
+}
+
+const authWrites = (m: StopLoginModule) =>
+  m.writes.filter(([key]) => key === ".auth").length;
+
+Deno.test("without a stop a resume sets up the whole session (control)", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  assertEquals(m.getClient(), m.fakeClient);
+  assertEquals(authWrites(m), 1);
+  assertEquals(m.getLogin().status, "ok");
+  assertEquals(m.calls.kept, 1);
+  assertEquals(m.calls.listen, 1);
+  assertEquals(m.calls.refresh, 1);
+  assert(m.storageListeners.includes("update:authtoken"));
+});
+
+Deno.test("a stop before authentication reaches LINE not at all", async () => {
+  const m = await load();
+  const held = m.hold("get:expire");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assertEquals(await resume, "busy");
+  assertEquals(m.calls.auth, 0);
+  assertEquals(m.calls.revoked, []);
+  assertEquals(m.calls.cleared, [], "the stored session is kept");
+});
+
+Deno.test("a stop while authentication runs keeps the token and the client, and starts nothing", async () => {
+  const m = await load();
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  await resume;
+  assertEquals(m.getClient(), m.fakeClient, "a logout can still revoke it");
+  assertEquals(authWrites(m), 1, "the access token is stored");
+  assertEquals(m.calls.listen, 0);
+  assertEquals(m.calls.refresh, 0);
+  assert(!m.statuses.includes("ok"));
+  assertEquals(m.calls.revoked, []);
+});
+
+Deno.test("a logout after a stopped resume gets through the router and revokes", async () => {
+  const m = await load();
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  await resume;
+  // What the stop leaves behind: a client, "starting", and no gate holder.
+  assertEquals(m.getLogin().status, "starting");
+  assertEquals(m.getOperation(), null);
+  assertEquals(await m.logoutCmd(), { ok: true });
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+  assertEquals(m.getClient(), null);
+});
+
+Deno.test("a logout during a stopped resume's authentication revokes the candidate", async () => {
+  const m = await load();
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  const out = m.logoutCmd();
+  held.release();
+  assertEquals(await resume, "none");
+  assertEquals(await out, { ok: true });
+  assertEquals(m.calls.revoked[0], m.fakeClient);
+});
+
+Deno.test("a logout before a stopped resume authenticates still has the token revoked", async () => {
+  // The token has been read, so skipping authentication would delete it
+  // locally and leave a copy of it valid on LINE's side.
+  const m = await load();
+  const held = m.hold("get:expire");
+  const resume = m.tryResume();
+  await held.reached;
+  const out = m.logoutCmd();
+  m.refuseLoginsForStop();
+  held.release();
+  assertEquals(await resume, "none");
+  assertEquals(await out, { ok: true });
+  assertEquals(m.calls.auth, 1);
+  assertEquals(m.calls.revoked[0], m.fakeClient);
+});
+
+Deno.test("a failed authentication under a stop revokes, deletes and reports nothing", async () => {
+  const m = await load();
+  m.failAuth.on = true;
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assertEquals(await resume, "busy");
+  assertEquals(m.calls.revoked, []);
+  assertEquals(m.calls.cleared, []);
+  assert(!m.statuses.includes("error"));
+});
+
+Deno.test("the router still refuses a logout with no client while a login is starting", async () => {
+  // The boot window: status "starting" before tryResume claims the gate.
+  const m = await load();
+  assertEquals(await m.logoutCmd(), { ok: false, error: "登入中，請稍候" });
+  assertEquals(m.calls.cleared, []);
+  // A QR login on screen.
+  const held = m.hold("qr");
+  const login = m.startLogin();
+  await held.reached;
+  assertEquals(await m.logoutCmd(), { ok: false, error: "登入中，請稍候" });
+  held.release();
+  assert(await login);
+  assertEquals(m.calls.cleared, []);
+});
+
+Deno.test("a stop refuses a new resume and a new QR login at the gate", async () => {
+  const m = await load();
+  m.refuseLoginsForStop();
+  assertEquals(await m.tryResume(), "busy");
+  assertEquals(await m.startLogin(), false);
+  assertEquals(m.calls.auth + m.calls.qr, 0);
+});
+
+Deno.test("a stop while the resume writes its starting state authenticates nothing", async () => {
+  const m = await load();
+  const held = m.hold("setLogin:starting");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assertEquals(await resume, "busy");
+  assertEquals(m.calls.auth, 0);
+  assertEquals(m.calls.cleared, []);
+});
+
+Deno.test("a stop while the session writes its ok state starts no push or refresh", async () => {
+  const m = await load();
+  const held = m.hold("setLogin:ok");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  await resume;
+  assertEquals(m.calls.listen, 0);
+  assertEquals(m.calls.refresh, 0);
+  assertEquals(m.getClient(), m.fakeClient);
+});
+
+Deno.test("the token is stored before the profile and cache setup, with the rotation listener already on", async () => {
+  const m = await load();
+  const write = m.hold("write:.auth");
+  const kept = m.hold("kept");
+  const resume = m.tryResume();
+  await write.reached;
+  assertEquals(m.calls.kept, 0, "nothing local runs ahead of the token");
+  assert(
+    m.storageListeners.includes("update:authtoken"),
+    "a rotation from here on is stored too",
+  );
+  write.release();
+  await kept.reached;
+  assertEquals(authWrites(m), 1);
+  kept.release();
+  assertEquals(await resume, "ok");
+  assertEquals(authWrites(m), 1, "the token is written once");
+});
+
+Deno.test("a stop during authentication skips the profile and cache setup", async () => {
+  const m = await load();
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  await resume;
+  assertEquals(authWrites(m), 1);
+  assertEquals(m.calls.kept, 0);
+});
+
+Deno.test("a stop before the QR login starts calls LINE not at all", async () => {
+  const m = await load();
+  const held = m.hold("setLogin:starting");
+  const login = m.startLogin();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assert(await login);
+  assertEquals(m.calls.qr, 0);
+  assertEquals(m.calls.commit, 0);
+});
+
+Deno.test("a QR login that completes during a stop keeps its session and starts nothing", async () => {
+  // The user scanned the code: the stored session is what the next start
+  // resumes, and the client is what a logout during the exit revokes.
+  const m = await load();
+  const held = m.hold("qr");
+  const login = m.startLogin();
+  await held.reached;
+  m.refuseLoginsForStop();
+  held.release();
+  assert(await login);
+  assertEquals(m.calls.commit, 1);
+  assertEquals(authWrites(m), 1);
+  assertEquals(m.getClient(), m.fakeClient);
+  assertEquals(m.calls.listen + m.calls.refresh, 0);
+  assertEquals(m.calls.revoked, []);
+});

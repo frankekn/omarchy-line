@@ -218,6 +218,9 @@ async function startLogin(): Promise<boolean> {
   try {
     const storage = await (await sessionStorage()).stageLogin();
     await setLogin("starting", { attempt: "manual" });
+    // A stop during the awaits above: no QR for a process about to exit. The
+    // staged store lives in memory only, so nothing is left behind.
+    if (stopRequested) return true;
     const c = await loginWithQR({
       async onReceiveQRUrl(url: string) {
         // A fresh filename every time: the plugin reloads the Image by path
@@ -270,6 +273,34 @@ async function onLoggedIn(c: Client): Promise<void> {
   setClient(c);
   liftRestriction();
   const generation = sessionGeneration;
+  // Attached before the write below and before any request (the getMyProfile
+  // fallback is one), so every rotation from here on is stored.
+  c.base.on("update:authtoken", async (token: string) => {
+    // LINE hands back a rotated token in x-line-next-access; drop it and the
+    // next start needs a fresh QR scan. But there is no way to unbind this
+    // listener, and a request issued before a logout can land after it and
+    // rotate the token of the session the user just ended -- which would
+    // rewrite the .auth logout() deleted. `client !== c` is that test: logout()
+    // nulls client, and a later login is a different object, so a listener from
+    // an ended session is dead for good.
+    if (client !== c) return;
+    await c.base.storage.set(".auth", token).catch((e) =>
+      console.error("[auth] could not persist rotated token:", errorLine(e))
+    );
+  });
+  // Store the token we just got BEFORE anything else can rotate it or hold it
+  // up. The listener above only fires on later rotations -- it cannot see the
+  // one that happened during login itself, which is how the first version
+  // lost the session on every restart. Nothing has awaited since setClient,
+  // so no logout can have retired this session yet.
+  try {
+    if (c.authToken) await c.base.storage.set(".auth", c.authToken);
+  } catch (e) {
+    console.error("[auth] could not persist token:", errorLine(e));
+  }
+  // A stop under way: keep the token above and the client (a logout during
+  // the exit still revokes it), and set up nothing else.
+  if (!sessionIsCurrent(c, generation) || stopRequested) return;
   try {
     // Every linejs login path ends in ready(), which has just fetched this
     // profile. Asking again cost a second identical request per login, and
@@ -288,38 +319,15 @@ async function onLoggedIn(c: Client): Promise<void> {
   } catch (e) {
     console.error("[profile]", errorLine(e));
   }
-  if (!sessionIsCurrent(c, generation)) return;
-  // Store the token we just got BEFORE anything else can rotate it. The
-  // "update:authtoken" listener below only fires on later rotations -- it
-  // cannot see the one that happened during login itself, which is how the
-  // first version lost the session on every restart.
-  try {
-    if (c.authToken) await c.base.storage.set(".auth", c.authToken);
-  } catch (e) {
-    console.error("[auth] could not persist token:", errorLine(e));
-  }
-  // A stop under way: keep the token above and the client (a logout during
-  // the exit still revokes it), but start no push or refresh.
+  // Rechecked after each await from here on: a stop or a logout can land in
+  // any of them.
   if (!sessionIsCurrent(c, generation) || stopRequested) return;
   // A fresh session starts healthy; the watchdog below owns every edge after
   // this one. Set before setLogin so both land in the same state write.
   setLink({ push: "up", since: Date.now() });
   await setLogin("ok");
-  if (!sessionIsCurrent(c, generation)) return;
+  if (!sessionIsCurrent(c, generation) || stopRequested) return;
 
-  c.base.on("update:authtoken", async (token: string) => {
-    // LINE hands back a rotated token in x-line-next-access; drop it and the
-    // next start needs a fresh QR scan. But there is no way to unbind this
-    // listener, and a request issued before a logout can land after it and
-    // rotate the token of the session the user just ended -- which would
-    // rewrite the .auth logout() deleted. `client !== c` is that test: logout()
-    // nulls client, and a later login is a different object, so a listener from
-    // an ended session is dead for good.
-    if (client !== c) return;
-    await c.base.storage.set(".auth", token).catch((e) =>
-      console.error("[auth] could not persist rotated token:", errorLine(e))
-    );
-  });
   // Nothing else surfaces the push layer: without this listener a LegyPusher
   // failure is invisible in the journal and unrecoverable, and the watchdog has
   // no traffic clock finer than "a message arrived", which can be hours apart.
@@ -392,8 +400,10 @@ async function onLoggedIn(c: Client): Promise<void> {
  * same silent "idle", so an expired session looked exactly like a fresh box.
  * "busy" is none of those: another login already holds the gate, so this call
  * did nothing at all and must not touch login state -- overwriting it would
- * report the other attempt's progress as this one's failure. A stop under way
- * answers "busy" too: the stored session is left for the next start to judge.
+ * report the other attempt's progress as this one's failure. A stop before
+ * authentication answers "busy" too, and the stored session is left for the
+ * next start to judge; a stop after it answers "ok" from a session that keeps
+ * its token and client but starts no push or refresh (see onLoggedIn).
  */
 async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
   // First statement, before any await: see beginLogin().
@@ -429,15 +439,16 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
       undefined
     );
     const expire = await storage.get("expire").catch(() => undefined);
-    // A stop under way authenticates nothing, unless a logout also asked:
-    // that one still needs the token authenticated to revoke it (below).
-    if (stopRequested && !cancelled()) return "busy";
     let candidate: Client | null = null;
     try {
       // Once a token has been read, a concurrent logout must still take it
       // through authentication so logoutZ can revoke the server-side session.
       // Skipping straight to local deletion would leave a copied token valid.
       if (!cancelled()) await setLogin("starting", { attempt: "resume" });
+      // A stop under way (also one that began during that write)
+      // authenticates nothing, unless a logout also asked: that one still
+      // needs the token authenticated to revoke it.
+      if (stopRequested && !cancelled()) return "busy";
       const c = await loginWithAuthToken({
         accessToken: token,
         refreshToken: typeof refreshToken === "string"
