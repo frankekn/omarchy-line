@@ -217,7 +217,11 @@ Deno.test("a QR login that never committed drops credential writes once retired 
     retireCredentials(staged);
     for (const key of CREDENTIAL_KEYS) await staged.delete(key);
     await staged.set("refreshToken", "synthetic-late-refresh");
-    assertEquals(await staged.get("refreshToken"), undefined);
+    // get() masks credential keys once retired; migrate() reads what the
+    // staged memory really holds.
+    const held = new MemoryStorage();
+    await staged.migrate(held);
+    assertEquals(held.getAll(), {});
     assertEquals(await new SessionStore(`${dir}/storage.json`).getAll(), {
       ".auth": "synthetic-old-access",
       refreshToken: "synthetic-old-refresh",
@@ -746,6 +750,48 @@ Deno.test("one file the sweep cannot remove does not stop the rest", async () =>
   });
 });
 
+Deno.test("an earlier store's write queued behind a later login's publish does not land", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const kept = new SessionStore(path);
+    await kept.set(".auth", "synthetic-auth-a");
+    await kept.set("refreshToken", "synthetic-refresh-a");
+    const backing = new SessionStore(path);
+    const staged = await backing.stageLogin();
+    // A third store holds the file chain, so the publish waits in it.
+    const blocker = new SessionStore(path);
+    const read = blocker.getAll.bind(blocker);
+    const atRead = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    blocker.getAll = async () => {
+      const data = await read();
+      atRead.resolve();
+      await gate.promise;
+      return data;
+    };
+    const blocked = blocker.set("e2eeKeys", { id: 1 });
+    await atRead.promise;
+    const publish = backing.publishStaged.bind(backing);
+    const queued = Promise.withResolvers<void>();
+    backing.publishStaged = (data, touched, replaced) => {
+      const run = publish(data, touched, replaced);
+      queued.resolve();
+      return run;
+    };
+    const commit = staged.commit("synthetic-auth-b");
+    await queued.promise;
+    // A refresh answer that arrives while the publish waits: called before
+    // the publish runs, so only the check under the lock can drop it.
+    const late = kept.set("refreshToken", "synthetic-refresh-a2");
+    gate.resolve();
+    await Promise.all([blocked, commit, late]);
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-auth-b",
+      e2eeKeys: { id: 1 },
+    });
+  });
+});
+
 Deno.test("a logout through another store ends a store a failed resume kept", async () => {
   await withDir(async (dir) => {
     const path = `${dir}/storage.json`;
@@ -785,6 +831,8 @@ Deno.test("a store opened before a later login published cannot touch its login"
     const staged = await new SessionStore(path).stageLogin();
     await staged.set("reqseq", { talk: 1 });
     await staged.commit("synthetic-auth-b");
+    // Not retired: superseded alone keeps the later login's token unread.
+    assertEquals(await kept.get(".auth"), undefined);
     // The earlier session's late refresh, counter, logout and clear.
     await kept.set("refreshToken", "synthetic-refresh-a2");
     await kept.set("expire", 1);

@@ -216,8 +216,9 @@ function setListenAbort(a) { return a; }
 let restriction = null;
 export function setRestriction(held) { restriction = held; }
 export function getRestriction() { return restriction; }
-// Lift, hold and cleanup in the order they ran: a hold must come before the
-// cleanup's first await, which a stop's forced exit can follow.
+// Lift, hold and cleanup in the order they were called: a hold must come
+// before the cleanup's first await, which a stop's forced exit can follow.
+// Call order is the same thing while login.ts does not await between the two.
 export const restrictionLog = [];
 // Whether the lift came after the teardown cleared the client's token.
 function liftRestriction() {
@@ -1691,6 +1692,9 @@ Deno.test("a logout that cannot open the session file still ends the session and
     await Deno.writeTextFile(`${dir}/storage.json`, "{}");
     m.setStoragePath(`${dir}/storage.json`);
     m.setLoginState({ status: "idle" });
+    // The stub's constructor throws; the real one keeps an existing file, so
+    // in production this failure comes from the read. The next test takes
+    // the real path.
     m.failOpen.on = true;
     let cleaned = 0;
     m.logoutCleanupHooks.add(() => cleaned++);
@@ -1708,6 +1712,29 @@ Deno.test("a logout that cannot open the session file still ends the session and
   }
 });
 
+Deno.test("a logout that cannot even look for the session file says the token stayed", async () => {
+  const dir = await Deno.makeTempDir();
+  const error = console.error;
+  try {
+    const m = await load();
+    // A file where the state dir should be: the read and the lstat both fail
+    // with NotADirectory, not NotFound, so the token may still be on disk.
+    await Deno.writeTextFile(`${dir}/state`, "");
+    m.setStoragePath(`${dir}/state/storage.json`);
+    m.setLoginState({ status: "idle" });
+    m.setRestriction({ code: "BANNED", since: 1 });
+    console.error = () => {};
+    assertEquals(await m.logoutCmd(), {
+      ok: false,
+      error: "已登出，但登入資料還留在磁碟上的 storage.json",
+    });
+    assertEquals(m.getRestriction()?.code, "BANNED", "the halt stays");
+  } finally {
+    console.error = error;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a logout with no session file to open says nothing stayed on disk", async () => {
   const dir = await Deno.makeTempDir();
   const error = console.error;
@@ -1715,9 +1742,15 @@ Deno.test("a logout with no session file to open says nothing stayed on disk", a
     const m = await load();
     m.setStoragePath(`${dir}/storage.json`);
     m.setLoginState({ status: "idle" });
+    m.setRestriction({ code: "BANNED", since: 1 });
     m.failOpen.on = true;
+    let cleaned = 0;
+    m.logoutCleanupHooks.add(() => cleaned++);
     console.error = () => {};
     assertEquals(await m.logoutCmd(), { ok: true });
+    assertEquals(m.getRestriction(), null, "the halt is lifted");
+    assertEquals(m.getLogin().status, "idle");
+    assertEquals(cleaned, 1, "the cached account data is cleared");
   } finally {
     console.error = error;
     await Deno.remove(dir, { recursive: true });

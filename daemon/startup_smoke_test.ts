@@ -47,6 +47,31 @@ function lineReader(stream: ReadableStream<Uint8Array>) {
 }
 
 /**
+ * Stops a smoke daemon and waits for it. SIGTERM first: a SIGKILL would leave
+ * its dbus-monitor child running. kill() throws once the daemon has exited on
+ * its own, which must not skip the caller's cleanup or hide its failure; the
+ * SIGKILL only ends a daemon stuck past `graceMs`.
+ */
+async function stopDaemon(
+  child: Deno.ChildProcess,
+  graceMs: number,
+): Promise<Deno.CommandStatus> {
+  try {
+    child.kill("SIGTERM");
+  } catch { /* already exited */ }
+  const killer = setTimeout(() => {
+    try {
+      child.kill("SIGKILL");
+    } catch { /* already exited */ }
+  }, graceMs);
+  try {
+    return await child.status;
+  } finally {
+    clearTimeout(killer);
+  }
+}
+
+/**
  * The daemon's environment for a smoke boot: the runner's own minus every
  * ENIL_* knob, then the test's. An operator's ENIL_REMOTE_URL would turn the
  * boot into a proxy that signs in to their host with their key, and their
@@ -378,22 +403,7 @@ Deno.test("a child profile with no session empties the last boot's notices.json 
       `(stderr unreadable: ${e})`
     );
     const out = lineReader(child.stdout);
-    // SIGTERM first: a SIGKILL would leave the dbus-monitor child running.
-    const stop = async (graceMs: number) => {
-      try {
-        child.kill("SIGTERM");
-      } catch { /* already exited */ }
-      const killer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch { /* already exited */ }
-      }, graceMs);
-      try {
-        return await child.status;
-      } finally {
-        clearTimeout(killer);
-      }
-    };
+    const stop = (graceMs: number) => stopDaemon(child, graceMs);
     try {
       // What this proves: a no-session start empties the last boot's file,
       // and SIGTERM right after the idle edge exits 0 with it emptied. The
@@ -482,17 +492,19 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
     const lines: string[] = [];
     const deadline = Date.now() + 30_000;
     while (!lines.some((line) => line.startsWith("[login] error"))) {
-      assert(
-        Date.now() < deadline,
-        `no login error line:\n${lines.join("\n")}`,
-      );
-      const line = await out.read(5_000);
-      if (line !== null) lines.push(line);
+      // One overall budget: a timed-out read cancels the reader for good, and
+      // past EOF every read returns null at once.
+      const line = await out.read(Math.max(1, deadline - Date.now()));
+      if (line === null) break;
+      lines.push(line);
     }
+    assert(
+      lines.some((line) => line.startsWith("[login] error")),
+      `no login error line:\n${lines.join("\n")}`,
+    );
     // Long enough for a resume retry or a refresh round to show up if one ran.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
-    child.kill("SIGTERM");
-    const status = await child.status;
+    const status = await stopDaemon(child, 10_000);
     child = null;
     assertEquals(status.code, 0, "SIGTERM exits cleanly");
     const errText = await stderr;
@@ -526,10 +538,7 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
     );
     await Deno.stat(`${dir}/qr-notes.txt`);
   } finally {
-    if (child) {
-      child.kill("SIGTERM");
-      await child.status;
-    }
+    if (child) await stopDaemon(child, 3_000);
     if (out) { while (await out.read(1_000) !== null) { /* drain to EOF */ } }
     await stderr?.catch(() => {});
     await Deno.remove(stateHome, { recursive: true }).catch(() => {});
