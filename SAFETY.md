@@ -43,11 +43,12 @@ of them must update this page in the same commit.
   cannot list history, search it, or open media through it, cached or not.
   Copies made earlier stay. Cached media files stay on disk, and the web
   server still sends one to a page that asks for it by its address. The
-  browser's own cache may keep a file it fetched for up to a week. The web
-  page's offline copies in the browser (recent chats, history, and pictures),
-  which it may still show, stay until the web page is open after you log out
-  of LINE, or until you sign out of the web page. Clearing the site's data
-  in the browser removes all of the browser's copies. A message
+  browser's own cache may also keep a file it fetched; the server lets it
+  reuse one for up to a week. The web page's offline copies in the browser
+  (recent chats, history, and pictures), which it may still show, stay until
+  the web page is open after you log out of LINE, or until you sign out of
+  the web page. Clear the site's data and browser cache on that device to
+  remove all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the
