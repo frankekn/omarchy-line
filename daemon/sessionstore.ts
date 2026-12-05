@@ -11,7 +11,7 @@
  * so tests can drive it against a temp dir without the LINE session.
  */
 import { BaseStorage, MemoryStorage, type Storage } from "@evex/linejs/storage";
-import { writeAtomic } from "./atomicfile.ts";
+import { syncDir, writeAtomic } from "./atomicfile.ts";
 
 type Data = Record<Storage["Key"], Storage["Value"]>;
 
@@ -35,7 +35,44 @@ export const CREDENTIAL_KEYS: readonly string[] = [
 export function retireCredentials(storage: BaseStorage): void {
   if (
     storage instanceof SessionStore || storage instanceof StagedSessionStore
-  ) storage.retireCredentials();
+  ) {
+    storage.retireCredentials();
+    return;
+  }
+  // Production hands linejs one of the two above; any other store is a wiring
+  // change that would silently let a late refresh write the token back.
+  console.error(
+    `[storage] cannot retire credentials on a ${storage.constructor.name}`,
+  );
+}
+
+function parentDir(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? "." : path.slice(0, slash) || "/";
+}
+
+/**
+ * Removes the `<storage.json>.<pid>.<seq>.tmp` files a crash left between a
+ * write and its rename. Each holds a whole copy of the session, token
+ * included, that no logout would delete. Called at start, after the instance
+ * lock and before any store opens, so no write of this or another daemon is in
+ * flight. Returns how many it removed.
+ */
+export async function sweepInterruptedWrites(path: string): Promise<number> {
+  const dir = parentDir(path);
+  const prefix = `${path.slice(path.lastIndexOf("/") + 1)}.`;
+  let removed = 0;
+  for await (const entry of Deno.readDir(dir)) {
+    if (!entry.isFile || !entry.name.startsWith(prefix)) continue;
+    if (!/^\d+\.\d+\.tmp$/.test(entry.name.slice(prefix.length))) continue;
+    try {
+      await Deno.remove(`${dir}/${entry.name}`);
+      removed++;
+    } catch (e) {
+      if (!(e instanceof Deno.errors.NotFound)) throw e;
+    }
+  }
+  return removed;
 }
 
 /**
@@ -83,8 +120,11 @@ export class SessionStore extends BaseStorage {
     return withFileLock(this.path, fn);
   }
 
-  private async write(data: Data): Promise<void> {
+  /** `credentials`: the write changes a login key; see syncDir(). A logout's
+   * delete that a power loss undoes would bring the refresh token back. */
+  private async write(data: Data, credentials: boolean): Promise<void> {
     await writeAtomic(this.path, JSON.stringify(data), 0o600);
+    if (credentials) await syncDir(parentDir(this.path));
   }
 
   async getAll(): Promise<Data> {
@@ -95,7 +135,14 @@ export class SessionStore extends BaseStorage {
       if (e instanceof Deno.errors.NotFound) return {};
       throw e;
     }
-    return JSON.parse(text || "{}");
+    const data: unknown = JSON.parse(text || "{}");
+    // Valid JSON that is not an object (`[]`, `null`, a string) fails like a
+    // broken file: keys set on an array vanish in JSON.stringify, so a login
+    // would resolve its commit without the token ever reaching disk.
+    if (typeof data !== "object" || data === null || Array.isArray(data)) {
+      throw new SyntaxError(`${this.path} does not hold a JSON object`);
+    }
+    return data as Data;
   }
 
   retireCredentials(): void {
@@ -108,11 +155,15 @@ export class SessionStore extends BaseStorage {
   }
 
   set(key: Storage["Key"], value: Storage["Value"]): Promise<void> {
-    if (this.retired && CREDENTIAL_KEYS.includes(key)) return Promise.resolve();
+    const credential = CREDENTIAL_KEYS.includes(key);
+    if (this.retired && credential) return Promise.resolve();
     return this.withLock(async () => {
+      // Again here: a set queued behind the logout's own writes must not land
+      // once the logout has retired this store.
+      if (this.retired && credential) return;
       const data = await this.getAll();
       data[key] = value;
-      await this.write(data);
+      await this.write(data, credential);
     });
   }
 
@@ -120,12 +171,12 @@ export class SessionStore extends BaseStorage {
     return this.withLock(async () => {
       const data = await this.getAll();
       delete data[key];
-      await this.write(data);
+      await this.write(data, CREDENTIAL_KEYS.includes(key));
     });
   }
 
   clear(): Promise<void> {
-    return this.withLock(() => this.write({}));
+    return this.withLock(() => this.write({}, true));
   }
 
   async migrate(storage: BaseStorage): Promise<void> {
@@ -161,7 +212,7 @@ export class SessionStore extends BaseStorage {
         if (key in data) merged[key] = data[key];
         else delete merged[key];
       }
-      await this.write(merged);
+      await this.write(merged, true);
     });
   }
 }

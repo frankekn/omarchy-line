@@ -19,7 +19,7 @@
  *
  *   deno test -A startup_smoke_test.ts
  */
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
 import { daemonPermissionFlags } from "./permissions_test.ts";
 
@@ -445,6 +445,12 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
     JSON.stringify({ code: "EXCESSIVE_ACCESS", since: 1 }),
     { mode: 0o600 },
   );
+  // A session write a crash left between its fsync and its rename.
+  await Deno.writeTextFile(
+    `${dir}/storage.json.99.1.tmp`,
+    JSON.stringify({ refreshToken: "synthetic-stale" }),
+    { mode: 0o600 },
+  );
   // No network but the daemon's own socket: were the resume to try LINE
   // anyway, Deno would refuse it ("Requires net access", reported on the
   // login error line) instead of a request leaving this machine.
@@ -494,5 +500,11 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
   assert(
     (await Deno.readTextFile(`${dir}/storage.json`)).includes(".auth"),
   );
+  // The start-up sweep removed the interrupted write and nothing else.
+  await assertRejects(
+    () => Deno.stat(`${dir}/storage.json.99.1.tmp`),
+    Deno.errors.NotFound,
+  );
+  assert(all.includes("[storage] removed 1 interrupted write(s)"), all);
   await Deno.remove(stateHome, { recursive: true }).catch(() => {});
 });
