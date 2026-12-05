@@ -552,7 +552,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return json({ profile }, 201);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "invalid profile";
-        return status(msg.includes("已存在") ? 409 : 400, msg);
+        // "正在移除": the name's old daemon has not exited yet; retry later.
+        const conflict = msg.includes("已存在") || msg.includes("正在移除");
+        return status(conflict ? 409 : 400, msg);
       }
     }
     const deleteProfile = req.method === "DELETE"
@@ -569,7 +571,14 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "cannot remove profile";
-        return status(msg.includes("找不到") ? 404 : 400, msg);
+        // "已移除，但": the profile is gone from the list and its data stayed
+        // on disk, which is the server's failure, not a bad request.
+        const code = msg.includes("找不到")
+          ? 404
+          : msg.includes("已移除，但")
+          ? 500
+          : 400;
+        return status(code, msg);
       } finally {
         removingProfiles.delete(name);
       }
@@ -587,7 +596,13 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         return status(204);
       } catch (e) {
         const msg = e instanceof Error ? e.message : `cannot ${action} profile`;
-        return status(msg.includes("找不到") ? 404 : 400, msg);
+        // "請稍後再試": an earlier stop's daemon has not exited yet.
+        const code = msg.includes("找不到")
+          ? 404
+          : msg.includes("請稍後再試")
+          ? 409
+          : 400;
+        return status(code, msg);
       }
     }
     if (get && path === "/api/push/key") {
