@@ -260,10 +260,21 @@ Deno.test("daemon.ts hands the ring to the web page", async () => {
       .test(daemon),
   );
   // Listening before the resume, so a signal during the no-session write
-  // flushes it; a stop under way starts no dbus-monitor it cannot kill.
-  const listen = daemon.indexOf('Deno.addSignalListener("SIGTERM", stop);');
-  assert(listen > 0 && listen < daemon.indexOf("await tryResume();"));
-  assert(daemon.includes("!stopping) startSleepMonitor();"));
+  // flushes it.
+  const resume = daemon.indexOf("await tryResume();");
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    const at = daemon.indexOf(`Deno.addSignalListener("${signal}", stop);`);
+    assert(at > 0 && at < resume, signal);
+  }
+  // A stop under way starts nothing after the resume (no LINE retry inside
+  // the exit cap, no dbus-monitor it cannot kill), checked right after each
+  // await, and a second signal runs no second stop.
+  const after = daemon.slice(resume);
+  assert(
+    /^await tryResume\(\);\s*(\/\/.*\s*)*if \(stopping\) return;/.test(after),
+  );
+  assert(/if \(stopping\) return;\s*setInterval\(writeState/.test(after));
+  assert(/const stop = \(\) => \{\s*if \(stopping\) return;/.test(daemon));
 });
 
 Deno.test("a LINE logout forgets the account's notices and reads; ids go on", () => {

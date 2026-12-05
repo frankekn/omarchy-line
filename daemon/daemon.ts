@@ -233,10 +233,13 @@ async function main() {
   }
   onLogoutCleanup(forgetNoticeHistory);
 
-  // Set before the resume below: a signal during it, or during the write that
-  // empties notices.json after it, must still flush instead of killing.
+  // Listening before the resume below, so a signal during the write that
+  // empties notices.json after it flushes that write instead of killing it.
+  // A signal during the resume itself exits before it can tell whether a
+  // session is stored, and the next start empties the file.
   let stopping = false;
   const stop = () => {
+    if (stopping) return;
     stopping = true;
     profileManager?.close();
     // The dbus-monitor child does not share our process group under systemd,
@@ -260,7 +263,13 @@ async function main() {
       messageStore.flush(),
       sentRequests.flushed(),
       flushNoticesFile(),
-    ]).finally(
+    ]).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected") {
+          console.error(`[stop] flush failed: ${errorLine(result.reason)}`);
+        }
+      }
+    }).finally(
       () => {
         messageIndex.close();
         eventLog.close();
@@ -273,6 +282,10 @@ async function main() {
   Deno.addSignalListener("SIGTERM", stop);
 
   const resumed = await tryResume();
+  // A stop under way while startup awaited: start nothing it would not wait
+  // for -- a resume retry would reach LINE inside the 2 s exit cap, and a
+  // dbus-monitor started now would outlive the daemon.
+  if (stopping) return;
   if (resumed === "none") {
     // Nothing stored: sit at "idle" so the panel shows its login button.
     // A QR is only worth minting when someone is holding a phone.
@@ -283,6 +296,8 @@ async function main() {
   } else if (resumed === "error" && String(login.reason) === "network") {
     scheduleResumeRetry();
   }
+  // Nothing below awaits, so this check covers all of it.
+  if (stopping) return;
 
   setInterval(writeState, HEARTBEAT_MS); // keeps the panel "online"
   // Sweep once at startup to catch what expired while we were down, then on an
@@ -318,8 +333,7 @@ async function main() {
   setInterval(() => void refreshChats(), POLL_MS);
   // logind exists only on Linux. Elsewhere, such as macOS with Homebrew dbus,
   // dbus-monitor finds no system bus, exits, and is respawned every 30 s.
-  // A stop already under way would not kill one started after it.
-  if (Deno.build.os === "linux" && !stopping) startSleepMonitor();
+  if (Deno.build.os === "linux") startSleepMonitor();
 }
 
 if (import.meta.main) await main();
