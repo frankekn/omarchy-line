@@ -195,7 +195,7 @@ cannot bring back a token that a logout deleted.
 | `deleted.json` | Local-only deletion markers (deleted chat cutoffs and deleted message ids scoped by account, mode `0600`). Deleting locally removes local JSONL, `index.db`, drafts, and cached media without changing LINE servers or other devices (unlike `unsend`). |
 | `sock` | The socket the panel talks to. |
 | `lock` | An empty file that stops a second daemon from starting. |
-| `qr-<time>.png` | The login QR code. The last one stays after you log in. |
+| `qr-<time>.png` | The login QR code, while it is on screen. Removed when the login ends, and at the next start if the daemon stopped first. |
 | `web-push.json` | Web Push VAPID key pair and browser push subscription credentials, mode `0600`. |
 | `tls/cert.pem`, `tls/key.pem` | Tailscale HTTPS certificate and private key (`key.pem` mode `0600`). |
 | `profiles/<name>/notices.json` | Notification titles and previews written by child profiles and watched by the primary web server for multi-profile Web Push. Emptied when that profile logs out of LINE (also when the daemon stops right after) and when it starts with no saved session. |
@@ -276,7 +276,9 @@ session keys able to fetch it.
   writable), the logout reports an error and the token stays in
   `storage.json`. Fix the cause, stop the daemon, and delete `storage.json`
   from the state directory by hand. That also removes the E2EE keys and the
-  login certificate; the next login creates new ones.
+  login certificate; the next login creates new ones. A daemon that is
+  stopping waits up to 2 seconds for a logout under way to finish; a logout
+  cut short leaves the token in `storage.json`.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then

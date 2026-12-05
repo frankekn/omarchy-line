@@ -78,8 +78,10 @@ import {
   watchdogTick,
 } from "./modules/watchdog.ts";
 import {
+  logoutsSettled,
   onLogoutCleanup,
   refuseLoginsForStop,
+  removeQrImages,
   scheduleResumeRetry,
   tryResume,
 } from "./modules/login.ts";
@@ -125,6 +127,8 @@ async function main() {
     (error) =>
       console.error(`[storage] temp sweep failed: ${errorLine(error)}`),
   );
+  // A login the last run's exit cut short left its QR on disk.
+  await removeQrImages();
   const remote = await resolveRemoteStartup({
     envUrl: Deno.env.get("ENIL_REMOTE_URL") ?? "",
     envKey: Deno.env.get("ENIL_REMOTE_KEY") ?? "",
@@ -274,11 +278,15 @@ async function main() {
     // restart needs it. notices.json writes wait up to 250ms too, and the one
     // a logout schedules is what empties it. Settled, not all: one failed
     // flush must not cut the others short. The timer caps the wait so a
-    // stalled write cannot hold the process past it.
+    // stalled write cannot hold the process past it. A logout under way is
+    // waited for too, under the same cap: cut short, it leaves the token it
+    // was asked to end, and the next start resumes that session. Its cleanup
+    // is also what schedules the write that empties notices.json, so that
+    // flush follows it.
     void Promise.allSettled([
       messageStore.flush(),
       sentRequests.flushed(),
-      flushNoticesFile(),
+      logoutsSettled().then(() => flushNoticesFile()),
     ]).then((results) => {
       for (const result of results) {
         if (result.status === "rejected") {

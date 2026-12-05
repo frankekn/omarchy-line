@@ -149,7 +149,7 @@ token 回來。
 | `deleted.json` | 僅限本機的刪除標記（依帳號記錄已刪除聊天室的截斷水位與已刪除單則訊息 id，權限 `0600`）。本機刪除只會清除本機 JSONL、`index.db`、草稿與媒體快取，不會影響 LINE 伺服器或其他裝置（與「收回」不同）。 |
 | `sock` | 面板連線用的 socket。 |
 | `lock` | 空檔案，防止第二個 daemon 啟動。 |
-| `qr-<時間>.png` | 登入用的 QR 碼。登入後最後一張會留著。 |
+| `qr-<時間>.png` | 登入用的 QR 碼，只在畫面上顯示期間存在。登入結束時刪除；daemon 先停了的話，下次啟動時刪除。 |
 | `web-push.json` | Web Push 的 VAPID 金鑰對與瀏覽器推播訂閱憑證，權限 `0600`。 |
 | `tls/cert.pem`、`tls/key.pem` | Tailscale HTTPS 憑證與私鑰（`key.pem` 權限 `0600`）。 |
 | `profiles/<名稱>/notices.json` | 子帳號寫入的通知標題與預覽，由主網頁伺服器的多帳號 Web Push 監看。該帳號登出 LINE 時清空（登出後立刻停止 daemon 也一樣），沒有已存 session 的啟動也會清空。 |
@@ -210,7 +210,8 @@ daemon 刪掉，不管送出成功或失敗。
   E2EE 金鑰、登入憑證、訊息歷史、存下來的名字和媒體都還留在磁碟上。欄位刪不掉時
   （例如檔案不能寫入），登出會回報錯誤，token 會留在 `storage.json`。排除原因後
   停掉 daemon，再從 state 目錄手動刪掉 `storage.json`。這樣也會刪掉 E2EE 金鑰和
-  登入憑證，下次登入會重新產生。
+  登入憑證，下次登入會重新產生。daemon 關閉時，會等進行中的登出最多 2 秒；被截斷的
+  登出會把 token 留在 `storage.json`。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、
