@@ -170,6 +170,7 @@ export const fakeClient = {
       },
       delete(key) {
         deleteCalled(key);
+        calls.order.push("delete:" + key);
         return this.serial(async () => {
           calls.cleared.push(key);
           stored.delete(key);
@@ -232,6 +233,7 @@ class SessionStore {
   }
   async delete(key) {
     deleteCalled(key);
+    calls.order.push("delete:" + key);
     calls.cleared.push(key);
     stored.delete(key);
   }
@@ -632,12 +634,19 @@ Deno.test("a rotation already being written when the user logs out does not outl
   assertEquals([...m.stored.keys()], []);
 });
 
-Deno.test("a logout retires the client's own store after the server-side logout", async () => {
+Deno.test("a logout retires the client's own store between the server-side logout and the deletes", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
   assertEquals(await m.logout(), { ok: true });
-  // After logoutZ, which may still read the refresh token itself.
-  assertEquals(m.calls.order, ["logoutZ", "retire"]);
+  // After logoutZ, which may still read the refresh token itself; before the
+  // deletes, or a refresh write queued behind a delete brings the key back.
+  assertEquals(m.calls.order, [
+    "logoutZ",
+    "retire",
+    "delete:.auth",
+    "delete:refreshToken",
+    "delete:expire",
+  ]);
   assertEquals(m.retired, [m.fakeClient.base.storage]);
 });
 
