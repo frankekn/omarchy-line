@@ -13,6 +13,7 @@
  *   deno test -A stoplogin_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
+import { CREDENTIAL_KEYS } from "./sessionstore.ts";
 
 type Reply = Record<string, unknown>;
 interface Held {
@@ -38,7 +39,13 @@ interface StopLoginModule {
   statuses: string[];
   writes: [string, string][];
   storageListeners: string[];
-  fakeClient: { base: { profile?: unknown; storage: unknown } };
+  setCalls: string[];
+  fakeClient: {
+    base: {
+      profile?: unknown;
+      storage: { set(key: string, value: unknown): Promise<void> };
+    };
+  };
   rotate(token: string): Promise<void>;
   setLoginState(next: { status: string; reason?: string }): void;
   failAuth: { on: boolean };
@@ -107,12 +114,17 @@ export const stored = new Map([
 export const failAuth = { on: false };
 export const failListen = { on: false };
 export const retired = [];
-const CREDENTIAL_KEYS = [".auth", "refreshToken", "expire"];
+// Every set() the client's store was asked for, dropped or not.
+export const setCalls = [];
+// The real list, so a key added there and not deleted here fails a test.
+const CREDENTIAL_KEYS = ${JSON.stringify(CREDENTIAL_KEYS)};
 // The real one is driven against SessionStore in sessionstore_test.ts; this
-// file proves which store logoutClaimed() retires, and when.
+// file proves which store logoutClaimed() retires, and when. The client's
+// store below drops credential writes once retired, as SessionStore does.
 function retireCredentials(storage) {
   calls.order.push("retire");
   retired.push(storage);
+  storage.retired = true;
 }
 const holds = new Map();
 export function hold(point) {
@@ -161,7 +173,13 @@ export const fakeClient = {
     // (sessionstore_test.ts): what decides which of two tokens is stored last.
     storage: {
       queue: Promise.resolve(),
+      retired: false,
       set(key, value) {
+        setCalls.push(key);
+        // Checked when called, as SessionStore.set() does.
+        if (this.retired && CREDENTIAL_KEYS.includes(key)) {
+          return Promise.resolve();
+        }
         return this.serial(async () => {
           await at("write:" + key);
           writes.push([key, value]);
@@ -611,7 +629,11 @@ Deno.test("a logout clears the stored session and a later access-token rotation 
   assertEquals(await m.logout(), { ok: true });
   assertEquals(m.calls.revoked, [m.fakeClient]);
   assertEquals([...m.stored.keys()], []);
+  const before = m.setCalls.length;
   await m.rotate("synthetic-late");
+  // The listener ignores a client that is no longer current. The retired
+  // store would drop the write as well; the guard must not rely on that.
+  assertEquals(m.setCalls.slice(before), []);
   assertEquals([...m.stored.keys()], []);
 });
 
@@ -643,11 +665,26 @@ Deno.test("a logout retires the client's own store between the server-side logou
   assertEquals(m.calls.order, [
     "logoutZ",
     "retire",
-    "delete:.auth",
-    "delete:refreshToken",
-    "delete:expire",
+    ...CREDENTIAL_KEYS.map((key) => "delete:" + key),
   ]);
   assertEquals(m.retired, [m.fakeClient.base.storage]);
+});
+
+Deno.test("a refresh that writes back during the logout's deletes leaves nothing stored", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const deleting = m.nextDelete("expire");
+  const out = m.logout();
+  await deleting;
+  // linejs finishing a refresh it began before the logout: its write would
+  // queue behind the last delete, after refreshToken was already deleted.
+  const late = m.fakeClient.base.storage.set(
+    "refreshToken",
+    "synthetic-rotated-refresh",
+  );
+  assertEquals(await out, { ok: true });
+  await late;
+  assertEquals([...m.stored.keys()], []);
 });
 
 Deno.test("a failed setup that keeps the stored session retires nothing", async () => {
