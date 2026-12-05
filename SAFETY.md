@@ -39,11 +39,12 @@ of them must update this page in the same commit.
   restricted, locally cached history and media remain readable, while uncached
   history fetches, uncached media downloads/previews, and read receipts pause
   until you manually sync or log in. After a restart that keeps the pause,
-  the daemon has no LINE session, so the panel and web page list no history,
-  search results, or media, cached or not, until you log in. Media files
-  already cached stay on disk: the web server still sends one to a page that
-  asks for it by its address, and the browser may keep its own copy for up to
-  a week. A message
+  the daemon has no LINE session, so it sends the panel and web page no
+  history, search results, or media, cached or not, until you log in. Copies made
+  earlier stay: cached media files stay on disk and the web server still
+  sends one to a page that asks for it by its address, and the web page's
+  offline copies in the browser (recent chats, history, and pictures), which
+  it may still show, stay until you log out of LINE. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the
@@ -297,9 +298,10 @@ session keys able to fetch it.
   done; that includes the open push connection, which stops sending. A
   stopping daemon likewise lets a logged-in session send only that logout.
   This covers every request made with the session's token. Profile pictures
-  and sticker details are downloaded from LINE's public CDN without it. Until
-  the logout ends or the daemon exits, those downloads may still go out:
-  ones already queued, and new ones that opening a chat asks for.
+  and sticker details are downloaded from LINE's public CDN without it. Such
+  downloads may still go out after a logout or stop begins, and after the
+  logout has ended: ones already queued, and ones that opening a chat asked
+  for while it was under way.
 - **To remove one extra profile and its data**, run
   `enil-ctl profiles remove <name> --purge`. The daemon stops that profile's
   daemon (SIGTERM, then SIGKILL after 5 seconds) and deletes
