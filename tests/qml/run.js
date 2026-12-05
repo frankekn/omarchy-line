@@ -117,6 +117,8 @@ const B = {
   clearStateAfterLoadFailure: body("  function clearStateAfterLoadFailure() {"),
   request: body("  function request(cmd, extra, msgId) {"),
   onReply: body("  function onReply(line) {"),
+  requestLogout: body("  function requestLogout() {"),
+  onLogoutReply: body("  function onLogoutReply(res) {"),
   backToList: body("  function backToList() {"),
   // onOpenedChanged is a handler, not a function; slice its `else { ... }` branch
   // by taking the whole handler body and running it with `opened` in scope.
@@ -731,6 +733,14 @@ function makeEnv(opts) {
     syncing: false,
     syncedAt: 0,
     loggedIn: true,
+    logoutKeptError: "",
+    logoutRequestId: 0,
+    requestLogout() {
+      api.requestLogout();
+    },
+    onLogoutReply(res) {
+      api.onLogoutReply(res);
+    },
     clockText(ms) {
       return api.clockText(ms);
     },
@@ -1624,6 +1634,8 @@ function makeEnv(opts) {
   const fOpened = mk("onOpenedChanged");
   const fRequest = mk("request", ["cmd", "extra", "msgId"]);
   const fOnReply = mk("onReply", ["line"]);
+  const fRequestLogout = mk("requestLogout");
+  const fOnLogoutReply = mk("onLogoutReply", ["res"]);
   const fParse = mk("parseState", ["content"]);
   const fRemember = mk("rememberHistory", ["mid", "list"]);
   const fClear = mk("clearSession");
@@ -1940,6 +1952,8 @@ function makeEnv(opts) {
     msgMenu,
     request: (c, e, m) => q((...a) => fRequest(...a, c, e, m)),
     onReply: (l) => q((...a) => fOnReply(...a, l)),
+    requestLogout: () => q(fRequestLogout),
+    onLogoutReply: (r) => q((...a) => fOnLogoutReply(...a, r)),
     parseState: (c) => q((...a) => fParse(...a, c)),
     rememberHistory: (m, l) => q((...a) => fRemember(...a, m, l)),
     back: () => q(fBack),
@@ -2888,6 +2902,132 @@ ok(
 ok(
   /onLoadFailed: \{\s*root\.clearStateAfterLoadFailure\(\)\s*root\.finishStateReload\(\)/.test(src),
   "FileView routes read failures through the snapshot invalidation",
+);
+
+group("(fk) a logout that kept its token stays on the login screen with a retry");
+// The daemon's sentence and code, read from the files that own them: a copy
+// here would pass while the daemon said something else.
+const wireErrorsSrc = fs.readFileSync(
+  path.join(REPO, "daemon", "wire-errors.ts"),
+  "utf8",
+);
+const KEPT = /LOGOUT_TOKEN_KEPT: \{\s*zh: "([^"]+)"/.exec(wireErrorsSrc)[1];
+ok(
+  fs.readFileSync(path.join(REPO, "daemon", "modules", "login.ts"), "utf8")
+    .includes(`error: "${KEPT}"`),
+  "the daemon's logout reply is the LOGOUT_TOKEN_KEPT sentence",
+);
+const keptReply = (id) =>
+  JSON.stringify({ id, ok: false, error: KEPT, code: "LOGOUT_TOKEN_KEPT" });
+const lastLogout = (env) => {
+  const frames = env.sent.filter((f) => f.cmd === "logout");
+  return frames[frames.length - 1];
+};
+const loggedInEnv = () => {
+  const env = makeEnv({ twoPane: true, activeChat: null, view: "list" });
+  env.sock.connected = false; // keep parseState off the wire
+  env.parseState(S("ok", "X"));
+  env.sock.connected = true;
+  return env;
+};
+
+// The daemon writes idle before it answers, so the usual order is idle first:
+// clearSession() has dropped the pending entry by the time the reply lands.
+e = loggedInEnv();
+e.root.requestLogout();
+let logoutFrame = lastLogout(e);
+ok(!!logoutFrame && e.root.logoutRequestId === logoutFrame.id, "logout sent");
+e.parseState(S("idle", ""));
+ok(!e.root.pending[logoutFrame.id], "idle dropped the pending logout");
+e.onReply(keptReply(logoutFrame.id));
+ok(
+  e.root.logoutKeptError === KEPT,
+  "kept-token reply after idle is kept: " + JSON.stringify(e.root.logoutKeptError),
+);
+
+// Reply first, then a heartbeat of the old session, then idle.
+e = loggedInEnv();
+e.root.requestLogout();
+logoutFrame = lastLogout(e);
+e.onReply(keptReply(logoutFrame.id));
+e.parseState(S("ok", "X"));
+e.parseState(S("idle", ""));
+ok(
+  e.root.logoutKeptError === KEPT && e.root.notice === "",
+  "kept-token reply before idle survives the idle turn",
+);
+
+// Retry while idle: the same command goes out again.
+const sentBefore = e.sent.length;
+e.root.requestLogout();
+const retry = lastLogout(e);
+ok(
+  e.sent.length === sentBefore + 1 && retry.cmd === "logout" &&
+    retry.id !== logoutFrame.id,
+  "retry sends logout: " + JSON.stringify(e.sent.slice(sentBefore)),
+);
+e.onReply(keptReply(retry.id));
+ok(e.root.logoutKeptError === KEPT, "a retry that keeps the token keeps the line");
+e.root.requestLogout();
+e.onReply(JSON.stringify({ id: lastLogout(e).id, ok: false, error: "boom" }));
+ok(
+  e.root.logoutKeptError === "boom",
+  "a retry that fails otherwise shows that reason in the same place",
+);
+e.root.requestLogout();
+e.onReply(JSON.stringify({ id: lastLogout(e).id, ok: true }));
+ok(e.root.logoutKeptError === "", "a retry that succeeds clears the line");
+
+// Logging in clears it.
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.parseState(S("ok", "Y"));
+ok(e.root.logoutKeptError === "", "a new session clears the line");
+
+// Any other refusal while logged in still goes to the notice, as before.
+e = loggedInEnv();
+e.root.requestLogout();
+e.onReply(JSON.stringify({
+  id: lastLogout(e).id,
+  ok: false,
+  error: "登入中，請稍候",
+}));
+ok(
+  e.root.logoutKeptError === "" && e.root.notice === Ezh("登入中，請稍候"),
+  "an ordinary logout refusal is a notice: " + JSON.stringify(e.root.notice),
+);
+
+// The scene half: every logout control goes through requestLogout(), the line
+// shows only where a logout is accepted, and the two buttons do what they say.
+ok(
+  (src.match(/request\("logout"/g) || []).length === 1 &&
+    /function requestLogout\(\) \{\s*var id = root\.nextId\+\+\s*if \(root\.request\("logout", \{ _requestId: id \}\)\)/
+      .test(src),
+  "logout is sent only through requestLogout()",
+);
+const keptBox = src.slice(
+  src.indexOf("          id: logoutKeptBox"),
+  src.indexOf("        Image {\n          id: qrImage"),
+);
+ok(
+  /visible: root\.canLogin && root\.logoutKeptError\.length > 0/.test(keptBox) &&
+    /text: root\.trErr\(root\.logoutKeptError\)/.test(keptBox),
+  "the line shows the reason while idle or failed",
+);
+ok(
+  /id: logoutRetryHover[\s\S]*?onClicked: root\.requestLogout\(\)/.test(keptBox) &&
+    /Keys\.onReturnPressed: root\.requestLogout\(\)/.test(keptBox) &&
+    /id: logoutDismissHover[\s\S]*?onClicked: root\.logoutKeptError = ""/.test(keptBox),
+  "retry sends logout and dismiss clears the line",
+);
+ok(
+  Tzh("logout.again") === "再登出一次" &&
+    Strings.fmt("logout.again", "en") === "Log out again" &&
+    Strings.err(KEPT, "en") ===
+      /LOGOUT_TOKEN_KEPT: \{\s*zh: "[^"]+",\s*en: "([^"]+)"/.exec(wireErrorsSrc)[1],
+  "retry label and the reason are translated",
 );
 
 group("(f5) a state file with no login block is not mistaken for a logout");

@@ -360,6 +360,15 @@ Panel {
   property var activeChat: null
   property var messages: []
   property string notice: ""
+  // Why a logout left its token in storage.json (LOGOUT_TOKEN_KEPT).
+  // clearSession() empties `notice` when the state turns idle, so the login
+  // screen shows this one instead, next to a retry: a logout sent while idle
+  // runs the teardown again. Cleared by Close, by a logout that succeeds, or
+  // by a new session.
+  property string logoutKeptError: ""
+  // The last logout sent. The idle state can land before its reply, and
+  // clearSession() then drops the pending entry, so onReply matches this id.
+  property int logoutRequestId: 0
   property double loadedAt: 0
   property int selectedIndex: 0
   property bool loading: false
@@ -930,6 +939,10 @@ Panel {
         // settled look at the new session is the last chance to clear the
         // old account's orphan drafts.
         if (root.pruneDraftAccountsExcept) root.pruneDraftAccountsExcept(nowMid)
+        // A new session writes a new token, so the old one is no longer the
+        // one on disk. Only on the turn into ok: a reply that beats the idle
+        // state must survive a heartbeat of the session it ends.
+        root.logoutKeptError = ""
       }
       root.resumeAttemptBootId = ""
       root.sessionMid = nowMid
@@ -2609,6 +2622,27 @@ Panel {
     return root.sockSend(req)
   }
 
+  // Every logout control sends through here, so onReply can tell its reply
+  // from the ones clearSession() cancels.
+  function requestLogout() {
+    var id = root.nextId++
+    if (root.request("logout", { _requestId: id })) root.logoutRequestId = id
+  }
+
+  function onLogoutReply(res) {
+    if (res.ok) {
+      root.logoutKeptError = ""
+      root.notice = ""
+      return
+    }
+    var why = String(res.error || "")
+    // While the kept-token line is up, a retry that fails for another reason
+    // takes its place: the login screen has no other line to show it on.
+    if (String(res.code || "") === "LOGOUT_TOKEN_KEPT" || root.logoutKeptError !== "")
+      root.logoutKeptError = why || tr("err.generic")
+    else root.notice = why ? trErr(why) : tr("err.generic")
+  }
+
   function onReply(line) {
     var res
     try { res = JSON.parse(String(line || "")) } catch (e) { return }
@@ -2621,6 +2655,14 @@ Panel {
     }
     if (res && typeof res === "object" && res.chat) {
       root.applyChatPatch(res.chat, res.chatsRevision, res.boot)
+      return
+    }
+    // A logout ends the session it was sent from, so its reply is often the
+    // first thing to arrive after clearSession() emptied `pending`.
+    if (root.logoutRequestId > 0 && Number(res.id) === root.logoutRequestId) {
+      root.logoutRequestId = 0
+      var lp = root.pending; delete lp[res.id]; root.pending = lp
+      root.onLogoutReply(res)
       return
     }
     var entry = root.pending[res.id]
@@ -5234,6 +5276,7 @@ Panel {
         // 第一下只給焦點（焦點框會亮），真的登出要再按 Enter／空白，避免手滑。
         if (t === "L") {
           if (root.loggedIn && root.view === "list") logoutLabel.forceActiveFocus()
+          else if (logoutKeptBox.visible) logoutRetryLabel.forceActiveFocus()
           return
         }
         // r 立刻同步，清單和對話都算。這裡不照 L 那套「先給焦點再確認」——
@@ -5308,6 +5351,93 @@ Panel {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: root.request("login", {})
+          }
+        }
+
+        // A logout that left its token in storage.json. The state is idle by
+        // now and the list's 登出 is gone with it, so the reason and the way to
+        // try again live here. Hidden during a QR/PIN login: the daemon
+        // refuses a logout then.
+        Column {
+          id: logoutKeptBox
+          width: parent.width
+          spacing: Style.space(6)
+          visible: root.canLogin && root.logoutKeptError.length > 0
+          // A retry that succeeds hides the button that has the focus; hand
+          // the keys back to the catcher instead of to nothing.
+          onVisibleChanged: if (!visible && root.needsLogin) keyCatcher.forceActiveFocus()
+
+          Text {
+            width: parent.width
+            text: root.trErr(root.logoutKeptError)
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            wrapMode: Text.Wrap
+          }
+
+          Row {
+            spacing: Style.space(12)
+
+            // Same controls as the list's 登出: hover and focus turn it to the
+            // accent, Enter/Space press it, Esc hands focus back.
+            Text {
+              id: logoutRetryLabel
+              text: tr("logout.again")
+              color: (logoutRetryHover.containsMouse || logoutRetryLabel.activeFocus)
+                ? Color.accent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBody
+
+              Accessible.role: Accessible.Button
+              Accessible.name: tr("logout.again")
+              Accessible.onPressAction: root.requestLogout()
+              Keys.onReturnPressed: root.requestLogout()
+              Keys.onEnterPressed: root.requestLogout()
+              Keys.onSpacePressed: root.requestLogout()
+              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+
+              Rectangle {
+                z: -1
+                anchors.fill: parent
+                anchors.margins: -Style.space(3)
+                visible: logoutRetryLabel.activeFocus
+                radius: Style.space(3)
+                color: "transparent"
+                border.width: 1
+                border.color: Color.accent
+              }
+
+              MouseArea {
+                id: logoutRetryHover
+                anchors.fill: parent
+                anchors.margins: -Style.space(4)
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.requestLogout()
+              }
+            }
+
+            Text {
+              id: logoutDismissLabel
+              text: tr("logout.dismiss")
+              color: logoutDismissHover.containsMouse ? Color.accent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBody
+
+              Accessible.role: Accessible.Button
+              Accessible.name: tr("logout.dismiss")
+              Accessible.onPressAction: root.logoutKeptError = ""
+
+              MouseArea {
+                id: logoutDismissHover
+                anchors.fill: parent
+                anchors.margins: -Style.space(4)
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.logoutKeptError = ""
+              }
+            }
           }
         }
 
@@ -5737,10 +5867,10 @@ Panel {
 
             Accessible.role: Accessible.Button
             Accessible.name: tr("acc.logout")
-            Accessible.onPressAction: root.request("logout", {})
-            Keys.onReturnPressed: root.request("logout", {})
-            Keys.onEnterPressed: root.request("logout", {})
-            Keys.onSpacePressed: root.request("logout", {})
+            Accessible.onPressAction: root.requestLogout()
+            Keys.onReturnPressed: root.requestLogout()
+            Keys.onEnterPressed: root.requestLogout()
+            Keys.onSpacePressed: root.requestLogout()
             // 沒接下 Esc 的話它會往上冒到 keyCatcher，變成直接關掉整個面板；
             // 這裡要的是「不登出了」，所以把焦點交還回去就好。
             Keys.onEscapePressed: keyCatcher.forceActiveFocus()
@@ -5763,7 +5893,7 @@ Panel {
               anchors.margins: -Style.space(4)
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.request("logout", {})
+              onClicked: root.requestLogout()
             }
           }
         }
