@@ -219,6 +219,9 @@ Deno.test("the save and the erase each sync the state dir before they return", a
     opened.push(String(file));
     return real(file, options);
   }) as typeof Deno.openSync;
+  const errors: string[] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => errors.push(args.join(" "));
   try {
     const m = await loadModule(path);
     m.setClient(m.makeClient());
@@ -228,8 +231,38 @@ Deno.test("the save and the erase each sync the state dir before they return", a
     const afterSave = opened.length;
     m.liftRestriction();
     assertEquals(opened.slice(afterSave), [dir]);
+    // Opened is not synced: a failed sync is logged and carried past.
+    assertEquals(errors, []);
   } finally {
     Deno.openSync = real;
+    console.error = error;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a restriction path with no directory part syncs the working dir", async () => {
+  const { dir } = await restrictionDir();
+  const cwd = Deno.cwd();
+  const real = Deno.openSync;
+  const opened: string[] = [];
+  Deno.openSync = ((file: string | URL, options?: Deno.OpenOptions) => {
+    opened.push(String(file));
+    return real(file, options);
+  }) as typeof Deno.openSync;
+  const errors: string[] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => errors.push(args.join(" "));
+  try {
+    const m = await loadModule("restriction.json");
+    Deno.chdir(dir);
+    m.setClient(m.makeClient());
+    m.haltForRestriction(refused("BANNED"));
+    assertEquals(opened.slice(-1), ["."]);
+    assertEquals(errors, []);
+  } finally {
+    Deno.chdir(cwd);
+    Deno.openSync = real;
+    console.error = error;
     await Deno.remove(dir, { recursive: true });
   }
 });

@@ -99,8 +99,9 @@ function eraseRestriction(): void {
  */
 function syncRestrictionDir(): void {
   try {
+    const slash = RESTRICTION_PATH.lastIndexOf("/");
     const dir = Deno.openSync(
-      RESTRICTION_PATH.slice(0, RESTRICTION_PATH.lastIndexOf("/")) || "/",
+      slash < 0 ? "." : RESTRICTION_PATH.slice(0, slash) || "/",
       { read: true },
     );
     try {

@@ -135,3 +135,37 @@ Deno.test("valid JSON that is not an object is set aside too, private", async ()
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("a quarantine whose chmod fails still moves the file and says so", async () => {
+  const dir = await Deno.makeTempDir();
+  const real = Deno.chmod;
+  const errors: string[] = [];
+  const error = console.error;
+  try {
+    const path = `${dir}/storage.json`;
+    await Deno.writeTextFile(path, "{", { mode: 0o600 });
+    const { sessionStorage } = await load(path);
+    // A file another user owns: the read and the rename work, the chmod not.
+    Deno.chmod = (() =>
+      Promise.reject(
+        new Deno.errors.PermissionDenied("synthetic"),
+      )) as typeof Deno.chmod;
+    console.error = (...args: unknown[]) => errors.push(args.join(" "));
+    await sessionStorage();
+    Deno.chmod = real;
+    console.error = error;
+    assertEquals(
+      errors[0],
+      "[storage] could not make the broken session file private: PermissionDenied",
+    );
+    assertEquals(
+      (await siblings(dir)).filter((n) => n.startsWith("storage.json.corrupt-"))
+        .length,
+      1,
+    );
+  } finally {
+    Deno.chmod = real;
+    console.error = error;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
