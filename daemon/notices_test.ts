@@ -254,10 +254,16 @@ Deno.test("daemon.ts hands the ring to the web page", async () => {
   assert(
     /if \(resumed === "none"\) \{[^}]*forgetNoticeHistory\(\);/.test(daemon),
   );
+  // Settled: a failed store flush must not exit before the notices write.
   assert(
-    /const stop = \(\) => \{[\s\S]*?Promise\.all\(\[[^\]]*flushNoticesFile\(\),[^\]]*\]\)/
+    /const stop = \(\) => \{[\s\S]*?Promise\.allSettled\(\[[^\]]*flushNoticesFile\(\)[^\]]*\]\)/
       .test(daemon),
   );
+  // Listening before the resume, so a signal during the no-session write
+  // flushes it; a stop under way starts no dbus-monitor it cannot kill.
+  const listen = daemon.indexOf('Deno.addSignalListener("SIGTERM", stop);');
+  assert(listen > 0 && listen < daemon.indexOf("await tryResume();"));
+  assert(daemon.includes("!stopping) startSleepMonitor();"));
 });
 
 Deno.test("a LINE logout forgets the account's notices and reads; ids go on", () => {
