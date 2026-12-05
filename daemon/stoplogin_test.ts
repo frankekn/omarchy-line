@@ -62,6 +62,9 @@ interface StopLoginModule {
   setRestriction(held: { code: string; since: number } | null): void;
   getRestriction(): { code: string; since: number } | null;
   failQr: { on: boolean };
+  qrUrl: { on: boolean };
+  qrCallbacks: { onReceiveQRUrl(url: string): Promise<void> }[];
+  qrRuns: Promise<void>[];
   retired: unknown[];
   hold(point: string): Held;
   getClient(): object | null;
@@ -75,6 +78,7 @@ interface StopLoginModule {
   logoutCmd(): Promise<Reply | null>;
   loginCmd(): Promise<Reply>;
   logoutsSettled(): Promise<void>;
+  afterLogouts(after: () => Promise<void>): Promise<void>;
   removeQrImages(keep?: string): Promise<void>;
   setStateDir(dir: string): void;
   failOk: { on: boolean };
@@ -292,8 +296,14 @@ async function loginWithAuthToken() {
   return fakeClient;
 }
 export const failQr = { on: false };
-async function loginWithQR() {
+// When on, the QR login emits its URL first, unawaited, as linejs does.
+export const qrUrl = { on: false };
+export const qrCallbacks = [];
+export const qrRuns = [];
+async function loginWithQR(callbacks) {
   calls.qr++;
+  qrCallbacks.push(callbacks);
+  if (qrUrl.on) qrRuns.push(callbacks.onReceiveQRUrl("synthetic-qr-url"));
   await at("qr");
   if (failQr.on) throw new Error("synthetic QR failure");
   return fakeClient;
@@ -302,7 +312,12 @@ function linejsInit(storage) { return { storage }; }
 let STATE_DIR = "/nonexistent/enil-stoplogin";
 export function setStateDir(dir) { STATE_DIR = dir; }
 const STORAGE_PATH = "/nonexistent/enil-stoplogin/storage.json";
-const QRCode = { async toFile() {} };
+const QRCode = {
+  async toFile(path) {
+    await at("qrfile");
+    await Deno.writeTextFile(path, "synthetic");
+  },
+};
 class SessionStore {
   async get(key) {
     await at("get:" + key);
@@ -393,6 +408,7 @@ function errorLine(e) { return String(e?.message ?? e); }
 `;
   const exports = `
 export {
+  afterLogouts,
   logout,
   logoutsSettled,
   refuseLoginsForStop,
@@ -1018,6 +1034,100 @@ Deno.test("a stop also waits for a logout still waiting out a cancelled resume",
   assertEquals([...m.stored.keys()], []);
 });
 
+Deno.test("a stop's last pass waits for a logout that came in during it", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const held = m.hold("logoutZ");
+  const first = m.logoutCmd();
+  await held.reached;
+  const passes: string[] = [];
+  let late: Promise<Reply | null> | null = null;
+  const done = m.afterLogouts(async () => {
+    passes.push(m.getLogin().status);
+    // A whole logout begins and ends inside the pass, as one sent while
+    // the notices flush waits would; its cleanup's write needs one more.
+    late ??= m.logoutCmd();
+    if (passes.length === 1) await late;
+  });
+  assert(!(await settledYet(done)), "not before the held logout ends");
+  assertEquals(passes, []);
+  held.release();
+  await done;
+  assertEquals(passes.length, 2);
+  assertEquals(await first, { ok: true });
+});
+
+Deno.test("a QR write that lands while the login finishes leaves it logged in", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    m.qrUrl.on = true;
+    const file = m.hold("qrfile");
+    const ok = m.hold("setLogin:ok");
+    const login = m.startLogin();
+    await file.reached;
+    // Let the login run as far as it can before the image lands.
+    await Promise.race([
+      ok.reached,
+      new Promise((r) => setTimeout(r, 50)),
+    ]);
+    file.release();
+    await Promise.allSettled(m.qrRuns);
+    ok.release();
+    assert(await login);
+    assertEquals(m.getLogin().status, "ok");
+    assert(!m.statuses.includes("qr"), m.statuses.join());
+    assertEquals(await qrNames(dir), []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a QR write past its first check when the login fails shows no QR", async () => {
+  const dir = await Deno.makeTempDir();
+  const readDir = Deno.readDir;
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    m.qrUrl.on = true;
+    m.failQr.on = true;
+    const file = m.hold("qrfile");
+    const qr = m.hold("qr");
+    const login = m.startLogin();
+    await file.reached;
+    await qr.reached;
+    // The write's own sweep of older QR images is held: it has passed the
+    // check before the sweep, and the login fails meanwhile.
+    let reachSweep!: () => void;
+    let releaseSweep!: () => void;
+    const sweep = new Promise<void>((r) => (reachSweep = r));
+    const swept = new Promise<void>((r) => (releaseSweep = r));
+    let sweeps = 0;
+    Deno.readDir = (path) => {
+      if (sweeps++ > 0) return readDir(path);
+      reachSweep();
+      return (async function* () {
+        await swept;
+        yield* readDir(path);
+      })();
+    };
+    file.release();
+    await sweep;
+    qr.release();
+    await new Promise((r) => setTimeout(r, 20));
+    releaseSweep();
+    assert(await login);
+    await Promise.allSettled(m.qrRuns);
+    assertEquals(m.getLogin().status, "error");
+    assert(!m.statuses.includes("qr"), m.statuses.join());
+    assertEquals(await qrNames(dir), []);
+  } finally {
+    Deno.readDir = readDir;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a QR login whose setup fails during a stop keeps the scanned session", async () => {
   const m = await load();
   m.failOk.on = true;
@@ -1089,6 +1199,63 @@ Deno.test("a QR login removes its spent QR images when it ends", async () => {
     assertEquals(await left(), ["other.png", "qr-2.png", "qr-3.txt"]);
     assert(await m.startLogin());
     assertEquals(await left(), ["other.png", "qr-3.txt"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a login request during a stop is told enil is closing with a live session too", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  m.refuseLoginsForStop();
+  assertEquals(await m.loginCmd(), {
+    ok: false,
+    error: "enil 正在關閉，請稍後再試",
+  });
+});
+
+async function qrNames(dir: string): Promise<string[]> {
+  return (await Array.fromAsync(Deno.readDir(dir))).map((e) => e.name).sort();
+}
+
+Deno.test("a QR image still being written when the login fails is removed and not shown", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    m.qrUrl.on = true;
+    m.failQr.on = true;
+    const file = m.hold("qrfile");
+    const login = m.startLogin();
+    await file.reached;
+    // The write is still held when the login fails: its end must wait for it
+    // rather than sweep the directory first and let the image land after.
+    const ended = await Promise.race([
+      login.then(() => true),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 100)),
+    ]);
+    assert(!ended, "the end waits for the QR write");
+    file.release();
+    assert(await login);
+    await Promise.allSettled(m.qrRuns);
+    assertEquals(await qrNames(dir), []);
+    assertEquals(m.getLogin().status, "error");
+    assert(!m.statuses.includes("qr"), m.statuses.join());
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a QR URL that arrives after the login ended writes no image", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    m.failQr.on = true;
+    assert(await m.startLogin());
+    await m.qrCallbacks[0].onReceiveQRUrl("synthetic-qr-url");
+    assertEquals(await qrNames(dir), []);
+    assertEquals(m.getLogin().status, "error");
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

@@ -242,6 +242,14 @@ async function startLogin(): Promise<boolean> {
   if (!beginLogin("manual")) return false;
   let candidate: Client | null = null;
   let committed = false;
+  // linejs emits the QR URL without awaiting the handler, so a QR write can
+  // still be running when the login ends. `ended` is set, with no await
+  // between, as soon as LINE answers: a write checks it before each step, so
+  // no "qr" can follow the "ok" or "error". setLogin() changes the status at
+  // once and queues its writes in call order. The end's sweep waits for the
+  // writes, so no image lands after it.
+  let ended = false;
+  const qrWrites = new Set<Promise<void>>();
   try {
     const storage = await (await sessionStorage()).stageLogin();
     // A stop under way: no QR for a process about to exit. Checked before the
@@ -252,19 +260,29 @@ async function startLogin(): Promise<boolean> {
     await setLogin("starting", { attempt: "manual" });
     if (stopRequested) return true;
     const c = await loginWithQR({
-      async onReceiveQRUrl(url: string) {
-        // A fresh filename every time: the plugin reloads the Image by path
-        // change, so reusing one path shows a stale QR.
-        const png = `${STATE_DIR}/qr-${Date.now()}.png`;
-        await QRCode.toFile(png, url, { margin: 2, width: 320 });
-        await removeQrImages(png);
-        await setLogin("qr", { qrPng: png, url });
+      onReceiveQRUrl(url: string): Promise<void> {
+        if (ended) return Promise.resolve();
+        const write = (async () => {
+          // A fresh filename every time: the plugin reloads the Image by path
+          // change, so reusing one path shows a stale QR.
+          const png = `${STATE_DIR}/qr-${Date.now()}.png`;
+          await QRCode.toFile(png, url, { margin: 2, width: 320 });
+          // The end's sweep, which waits for this write, removes the file.
+          if (ended) return;
+          await removeQrImages(png);
+          if (ended) return;
+          await setLogin("qr", { qrPng: png, url });
+        })();
+        qrWrites.add(write);
+        return write.finally(() => qrWrites.delete(write));
       },
       onPincodeRequest(pin: string) {
         setLogin("pin", { pin });
       },
     }, linejsInit(storage));
     candidate = c;
+    // No "qr" from here on: one set later would replace the "ok".
+    ended = true;
     await storage.commit(c.authToken);
     committed = true;
     await onLoggedIn(c);
@@ -273,12 +291,14 @@ async function startLogin(): Promise<boolean> {
     // LINE refused this device or account, and the stored session this QR
     // did not replace must not be resumed on its own at the next start.
     if (classifyLoginError(e) === "restricted") holdRestriction(e);
+    ended = true;
     // A stop under way and the scan already on disk: revoking and deleting it
-    // would throw away the login the user just made, for a failure (a state
-    // write, the profile) the next start does not repeat. It resumes the
-    // session, and a logout during the exit still finds the client to revoke.
-    // An uncommitted candidate is still revoked below: nothing keeps its
-    // token, so it would stay a logged-in device on LINE's side.
+    // would throw away the login the user just made. The steps after the
+    // commit catch their own failures today, so this guards a later change
+    // that lets one through: the next start resumes the session, and a logout
+    // during the exit still finds the client to revoke. An uncommitted
+    // candidate is still revoked below: nothing keeps its token, so it would
+    // stay a logged-in device on LINE's side.
     if (stopRequested && committed) {
       console.error("[login] setup cut short by the stop:", errorLine(e));
       return true;
@@ -304,6 +324,8 @@ async function startLogin(): Promise<boolean> {
   } finally {
     // The QR is spent whichever way the login ended. Before the gate opens:
     // a next login's QR must not be what this removes.
+    ended = true;
+    await Promise.allSettled([...qrWrites]);
     await removeQrImages();
     endLogin();
   }
@@ -645,6 +667,7 @@ function scheduleResumeRetry(): void {
  */
 async function logout(): Promise<Json> {
   const run = logoutNow();
+  logoutsBegun++;
   pendingLogouts.add(run);
   try {
     return await run;
@@ -655,15 +678,34 @@ async function logout(): Promise<Json> {
 
 /** Every logout() not yet finished, joined ones included. */
 const pendingLogouts = new Set<Promise<Json>>();
+/** How many logout() calls have begun; see afterLogouts(). */
+let logoutsBegun = 0;
 
 /**
- * Settles once every logout asked for so far has finished; never rejects.
- * The daemon's stop() waits on it inside its exit cap: a logout the exit cut
- * short leaves the token it was asked to end valid on LINE's side, or on
- * disk, and the next start resumes the session the user ended.
+ * Settles once every logout running now has finished; never rejects. One
+ * that starts meanwhile is not in it; afterLogouts() waits for those too.
  */
 function logoutsSettled(): Promise<void> {
   return Promise.allSettled([...pendingLogouts]).then(() => {});
+}
+
+/**
+ * Waits for every logout, then runs `after`, and again until a pass sees no
+ * logout begin. The daemon's stop() runs it inside its exit cap with the
+ * notices flush: a logout the exit cut short leaves the token it was asked to
+ * end valid on LINE's side, or on disk, and the next start resumes the
+ * session the user ended. A connection opened before the socket path went
+ * away can still send one at any await, and a logout that begins and ends
+ * while `after` runs schedules a write `after` did not wait for, hence the
+ * count rather than whether one is running. Rejects if `after` does.
+ */
+async function afterLogouts(after: () => Promise<void>): Promise<void> {
+  let seen: number;
+  do {
+    seen = logoutsBegun;
+    await logoutsSettled();
+    await after();
+  } while (logoutsBegun !== seen);
 }
 
 async function logoutNow(): Promise<Json> {
@@ -1003,11 +1045,11 @@ async function syncNow(): Promise<Json> {
 // enil:sync-end
 
 export {
+  afterLogouts,
   beginLogin,
   endLogin,
   logout,
   logoutClaimed,
-  logoutsSettled,
   onLogoutCleanup,
   refuseLoginsForStop,
   removeQrImages,

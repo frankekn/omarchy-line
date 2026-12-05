@@ -78,7 +78,7 @@ import {
   watchdogTick,
 } from "./modules/watchdog.ts";
 import {
-  logoutsSettled,
+  afterLogouts,
   onLogoutCleanup,
   refuseLoginsForStop,
   removeQrImages,
@@ -278,28 +278,32 @@ async function main() {
     // restart needs it. notices.json writes wait up to 250ms too, and the one
     // a logout schedules is what empties it. Settled, not all: one failed
     // flush must not cut the others short. The timer caps the wait so a
-    // stalled write cannot hold the process past it. A logout under way is
-    // waited for too, under the same cap: cut short, it leaves the token it
-    // was asked to end, and the next start resumes that session. Its cleanup
-    // is also what schedules the write that empties notices.json, so that
-    // flush follows it.
+    // stalled write cannot hold the process past it.
     void Promise.allSettled([
       messageStore.flush(),
       sentRequests.flushed(),
-      logoutsSettled().then(() => flushNoticesFile()),
+      flushNoticesFile(),
     ]).then((results) => {
       for (const result of results) {
         if (result.status === "rejected") {
           console.error(`[stop] flush failed: ${errorLine(result.reason)}`);
         }
       }
-    }).finally(
-      () => {
-        messageIndex.close();
-        eventLog.close();
-        Deno.exit(0);
-      },
-    );
+    })
+      // Then every logout, under the same cap; see afterLogouts(). A
+      // logout's cleanup schedules the write that empties notices.json,
+      // hence the flush after each.
+      .then(() => afterLogouts(flushNoticesFile))
+      .catch((error) =>
+        console.error(`[stop] flush failed: ${errorLine(error)}`)
+      )
+      .finally(
+        () => {
+          messageIndex.close();
+          eventLog.close();
+          Deno.exit(0);
+        },
+      );
     setTimeout(() => Deno.exit(0), 2_000);
   };
   Deno.addSignalListener("SIGINT", stop);

@@ -277,8 +277,9 @@ session keys able to fetch it.
   `storage.json`. Fix the cause, stop the daemon, and delete `storage.json`
   from the state directory by hand. That also removes the E2EE keys and the
   login certificate; the next login creates new ones. A daemon that is
-  stopping waits up to 2 seconds for a logout under way to finish; a logout
-  cut short leaves the token in `storage.json`.
+  stopping waits up to 2 seconds for its logouts to finish, including one
+  sent while it stops, and refuses new logins; a logout cut short leaves the
+  token in `storage.json`.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then

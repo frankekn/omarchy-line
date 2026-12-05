@@ -302,6 +302,10 @@ async function handle(
   if (profileReply) return await profileReply;
 
   if (cmd === "login") {
+    // A stop refuses every login: the process exits within 2 s, and "a login
+    // is under way" would have the user wait for one that never comes. First,
+    // so a live session does not answer that a login went through either.
+    if (stopping()) return { ok: false, error: "enil 正在關閉，請稍後再試" };
     if (client) return { ok: true };
     // startLogin() must not be awaited: on the happy path it runs for as long
     // as the QR stays on screen. But its gate is claimed in the first
@@ -311,11 +315,6 @@ async function handle(
     // that did start. Silence was the bug: a click landing while the resume
     // retry held the gate got {ok:true} and then nothing ever happened.
     const outcome = await Promise.race([startLogin(), "running"]);
-    // A stop refuses every login: the process exits within 2 s, and "a login
-    // is under way" would have the user wait for one that never comes.
-    if (outcome === false && stopping()) {
-      return { ok: false, error: "enil 正在關閉，請稍後再試" };
-    }
     // Same wording as the logout branch below: to the panel it is the same
     // situation, a login already under way that it has to wait out.
     if (outcome === false) return { ok: false, error: "登入中，請稍候" };
