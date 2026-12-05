@@ -211,7 +211,9 @@ daemon 刪掉，不管送出成功或失敗。
   （例如檔案不能寫入），登出會回報錯誤，token 會留在 `storage.json`。排除原因後
   停掉 daemon，再從 state 目錄手動刪掉 `storage.json`。這樣也會刪掉 E2EE 金鑰和
   登入憑證，下次登入會重新產生。daemon 關閉時，會等登出完成最多 2 秒（關閉期間才送來的
-  登出也算），並拒絕新的登入；被截斷的登出會把 token 留在 `storage.json`。
+  登出也算），並拒絕新的登入；被截斷的登出會把 token 留在 `storage.json`。登出一開始，
+  該 session 只會送出登出請求本身，登出完成後就不再送出任何請求；已開啟的 push 連線
+  也會停止送出。daemon 關閉時，已登入的 session 也只能送出登出請求。
 - **要移除一個額外 profile 和它的資料**，執行 `enil-ctl profiles remove <name> --purge`。
   daemon 會先停掉該 profile 的 daemon（送 SIGTERM，5 秒後再送 SIGKILL），等它結束後
   才刪除 `profiles/<name>/`，因為它在關閉時還會寫入狀態和訊息。如果它沒有結束，或目錄

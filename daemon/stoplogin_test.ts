@@ -16,6 +16,13 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { MemoryStorage } from "@evex/linejs/storage";
 import { CREDENTIAL_KEYS } from "./sessionstore.ts";
+import {
+  enableNotices,
+  flushNoticesFile,
+  forgetNoticeHistory,
+  publishNotice,
+  resetNotices,
+} from "./modules/notices.ts";
 
 type Reply = Record<string, unknown>;
 interface Held {
@@ -62,7 +69,13 @@ interface StopLoginModule {
   setRestriction(held: { code: string; since: number } | null): void;
   getRestriction(): { code: string; since: number } | null;
   failQr: { on: boolean };
+  inits: {
+    fetch(input: RequestInfo, init?: RequestInit): Promise<Response>;
+  }[];
+  sent: Promise<{ ok: boolean; text: string }>[];
   qrUrl: { on: boolean };
+  failQrFile: { on: boolean };
+  failOpen: { on: boolean };
   qrCallbacks: { onReceiveQRUrl(url: string): Promise<void> }[];
   qrRuns: Promise<void>[];
   retired: unknown[];
@@ -83,6 +96,7 @@ interface StopLoginModule {
   setStateDir(dir: string): void;
   failOk: { on: boolean };
   failCommit: { on: boolean };
+  logoutCleanupHooks: Set<() => void>;
 }
 
 async function load(): Promise<StopLoginModule> {
@@ -289,7 +303,10 @@ export async function rotate(token) {
     await h(token);
   }
 }
-async function loginWithAuthToken() {
+// What each login was handed; a test sends a request through its fetch.
+export const inits = [];
+async function loginWithAuthToken(_credentials, init) {
+  inits.push(init);
   calls.auth++;
   await at("auth");
   if (failAuth.on) throw new Error("synthetic auth failure");
@@ -300,7 +317,8 @@ export const failQr = { on: false };
 export const qrUrl = { on: false };
 export const qrCallbacks = [];
 export const qrRuns = [];
-async function loginWithQR(callbacks) {
+async function loginWithQR(callbacks, init) {
+  inits.push(init);
   calls.qr++;
   qrCallbacks.push(callbacks);
   if (qrUrl.on) qrRuns.push(callbacks.onReceiveQRUrl("synthetic-qr-url"));
@@ -308,17 +326,39 @@ async function loginWithQR(callbacks) {
   if (failQr.on) throw new Error("synthetic QR failure");
   return fakeClient;
 }
-function linejsInit(storage) { return { storage }; }
+/** The bodies of the requests that reached the network, read to the end. */
+export const sent = [];
+function linejsInit(storage) {
+  return {
+    storage,
+    fetch: async (input, options) => {
+      const req = new Request(input, options);
+      if (req.body) {
+        sent.push(new Response(req.body).text().then(
+          (text) => ({ ok: true, text }),
+          (error) => ({ ok: false, text: String(error) }),
+        ));
+      }
+      return new Response(null);
+    },
+  };
+}
 let STATE_DIR = "/nonexistent/enil-stoplogin";
 export function setStateDir(dir) { STATE_DIR = dir; }
 const STORAGE_PATH = "/nonexistent/enil-stoplogin/storage.json";
+export const failQrFile = { on: false };
 const QRCode = {
   async toFile(path) {
     await at("qrfile");
+    if (failQrFile.on) throw new Error("synthetic QR file failure");
     await Deno.writeTextFile(path, "synthetic");
   },
 };
+export const failOpen = { on: false };
 class SessionStore {
+  constructor() {
+    if (failOpen.on) throw new Deno.errors.PermissionDenied("synthetic");
+  }
   async get(key) {
     await at("get:" + key);
     return stored.get(key);
@@ -384,7 +424,7 @@ function clearAlbumCache() {}
 function clearEvents() {
   if (failTeardown.on) throw new Error("synthetic teardown failure");
 }
-const logoutCleanupHooks = new Set();
+export const logoutCleanupHooks = new Set();
 
 function markPushAlive() {}
 function onPushLog() {}
@@ -1057,6 +1097,91 @@ Deno.test("a stop's last pass waits for a logout that came in during it", async 
   assertEquals(await first, { ok: true });
 });
 
+Deno.test("a stop's next pass waits for a logout still running when the last one ended", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const held = m.hold("logoutZ");
+  let passes = 0;
+  let late: Promise<Reply | null> | null = null;
+  const done = m.afterLogouts(async () => {
+    passes++;
+    // Begins in the first pass and is still at LINE when it ends.
+    if (!late) {
+      late = m.logoutCmd();
+      await held.reached;
+    }
+  });
+  await held.reached;
+  assert(!(await settledYet(done)), "not before the late logout ends");
+  assertEquals(passes, 1);
+  held.release();
+  await done;
+  assertEquals(passes, 2);
+  assertEquals(await late, { ok: true });
+});
+
+Deno.test("a pass whose flush fails still gets the next, then the stop sees the failure", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  let passes = 0;
+  let late: Promise<Reply | null> | null = null;
+  const done = m.afterLogouts(async () => {
+    passes++;
+    if (!late) {
+      late = m.logoutCmd();
+      await late;
+      throw new Error("synthetic flush failure");
+    }
+  });
+  await assertRejects(() => done, Error, "synthetic flush failure");
+  assertEquals(passes, 2);
+});
+
+Deno.test("a stop flushes the cleared notices of a logout that came in during the flush", async () => {
+  const dir = await Deno.makeTempDir();
+  const rename = Deno.rename;
+  try {
+    const m = await load();
+    m.logoutCleanupHooks.add(forgetNoticeHistory);
+    const path = `${dir}/notices.json`;
+    resetNotices();
+    enableNotices(path);
+    // The ring's first write is held at its rename: the flush waits on it.
+    let reachRename!: () => void;
+    let releaseRename!: () => void;
+    const renaming = new Promise<void>((r) => (reachRename = r));
+    const renamed = new Promise<void>((r) => (releaseRename = r));
+    let renames = 0;
+    Deno.rename = async (from, to) => {
+      if (renames++ === 0) {
+        reachRename();
+        await renamed;
+      }
+      return await rename(from, to);
+    };
+    publishNotice({
+      kind: "notice",
+      chat: "c" + "0".repeat(32),
+      msg: "1001",
+      title: "room",
+      body: "synthetic",
+    });
+    await renaming;
+    assertEquals(await m.tryResume(), "ok");
+    const done = m.afterLogouts(flushNoticesFile);
+    // The whole logout runs while the old snapshot is still being written.
+    assertEquals(await m.logoutCmd(), { ok: true });
+    releaseRename();
+    await done;
+    const file = JSON.parse(await Deno.readTextFile(path));
+    assertEquals(file.notices, []);
+  } finally {
+    Deno.rename = rename;
+    resetNotices();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a QR write that lands while the login finishes leaves it logged in", async () => {
   const dir = await Deno.makeTempDir();
   try {
@@ -1067,11 +1192,8 @@ Deno.test("a QR write that lands while the login finishes leaves it logged in", 
     const ok = m.hold("setLogin:ok");
     const login = m.startLogin();
     await file.reached;
-    // Let the login run as far as it can before the image lands.
-    await Promise.race([
-      ok.reached,
-      new Promise((r) => setTimeout(r, 50)),
-    ]);
+    // The login runs as far as it can before the image lands.
+    await ok.reached;
     file.release();
     await Promise.allSettled(m.qrRuns);
     ok.release();
@@ -1094,6 +1216,7 @@ Deno.test("a QR write past its first check when the login fails shows no QR", as
     m.failQr.on = true;
     const file = m.hold("qrfile");
     const qr = m.hold("qr");
+    const failed = m.hold("setLogin:error");
     const login = m.startLogin();
     await file.reached;
     await qr.reached;
@@ -1115,10 +1238,13 @@ Deno.test("a QR write past its first check when the login fails shows no QR", as
     file.release();
     await sweep;
     qr.release();
-    await new Promise((r) => setTimeout(r, 20));
+    // The write goes on while the failed login is still writing its error,
+    // before its finally: only the catch has marked it ended.
+    await failed.reached;
     releaseSweep();
-    assert(await login);
     await Promise.allSettled(m.qrRuns);
+    failed.release();
+    assert(await login);
     assertEquals(m.getLogin().status, "error");
     assert(!m.statuses.includes("qr"), m.statuses.join());
     assertEquals(await qrNames(dir), []);
@@ -1259,4 +1385,221 @@ Deno.test("a QR URL that arrives after the login ended writes no image", async (
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+const LEGY = "https://legy.invalid";
+
+async function passes(f: (url: string) => Promise<Response>, path: string) {
+  return await f(LEGY + path).then(() => true, () => false);
+}
+
+Deno.test("an ended session sends nothing but its logout's revoke", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  assert(await passes(send, "/S4"), "a live session talks to LINE");
+  const held = m.hold("logoutZ");
+  const out = m.logoutCmd();
+  await held.reached;
+  assert(!(await passes(send, "/S4")), "a re-send during the logout");
+  assert(!(await passes(send, "/P5")), "the pusher reconnecting");
+  assert(await passes(send, "/RS4"), "the revoke itself");
+  assert(
+    !(await passes(send, "/EXT/auth/tokenrefresh/v1")),
+    "a refresh, which logoutZ never sends",
+  );
+  assert(
+    await send(new Request(LEGY + "/RS4", { method: "POST" })).then(
+      () => true,
+      () => false,
+    ),
+    "the revoke as a Request",
+  );
+  assert(
+    !(await send(new Request(LEGY + "/S4", { method: "POST" })).then(
+      () => true,
+      () => false,
+    )),
+    "a re-send as a Request",
+  );
+  held.release();
+  assertEquals(await out, { ok: true });
+  assert(!(await passes(send, "/S4")), "a re-send after the logout");
+  assert(!(await passes(send, "/RS4")), "the revoke is done");
+});
+
+Deno.test("a stop leaves a live session only the revoke", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  m.refuseLoginsForStop();
+  assert(!(await passes(send, "/S4")));
+  assert(!(await passes(send, "/EXT/auth/tokenrefresh/v1")));
+  assert(await passes(send, "/RS4"));
+});
+
+/** Opens a push connection the way linejs does: one POST whose body stays
+ * open, each later frame enqueued on it. */
+async function openPush(
+  send: (input: RequestInfo, init?: RequestInit) => Promise<Response>,
+) {
+  let frames!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      frames = c;
+    },
+  });
+  await send(LEGY + "/PUSH/1/subs?m=20", { method: "POST", body });
+  return frames;
+}
+
+Deno.test("a push connection opened before a logout sends no frame after it begins", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const frames = await openPush(m.inits[0].fetch);
+  frames.enqueue(new TextEncoder().encode("before"));
+  const held = m.hold("logoutZ");
+  const out = m.logoutCmd();
+  await held.reached;
+  frames.enqueue(new TextEncoder().encode("during"));
+  held.release();
+  assertEquals(await out, { ok: true });
+  const [upload] = await Promise.all(m.sent);
+  assertEquals(upload.ok, false, "the upload is cut");
+  assert(!upload.text.includes("during"), upload.text);
+});
+
+Deno.test("a push connection sends no frame once a stop begins", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const frames = await openPush(m.inits[0].fetch);
+  m.refuseLoginsForStop();
+  frames.enqueue(new TextEncoder().encode("ack"));
+  const [upload] = await Promise.all(m.sent);
+  assertEquals(upload.ok, false);
+});
+
+Deno.test("a live push connection's frames go out", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const frames = await openPush(m.inits[0].fetch);
+  frames.enqueue(new TextEncoder().encode("ping"));
+  frames.close();
+  assertEquals(await Promise.all(m.sent), [{ ok: true, text: "ping" }]);
+});
+
+Deno.test("a stop does not hold back a resume still authenticating", async () => {
+  const m = await load();
+  const held = m.hold("auth");
+  const resume = m.tryResume();
+  await held.reached;
+  m.refuseLoginsForStop();
+  assert(await passes(m.inits[0].fetch, "/S4"), "authentication goes on");
+  held.release();
+  await resume;
+  assert(
+    !(await passes(m.inits[0].fetch, "/S4")),
+    "and the session stops there",
+  );
+});
+
+Deno.test("a QR login's session is gated as a resumed one is", async () => {
+  const m = await load();
+  assert(await m.startLogin());
+  const send = m.inits[0].fetch;
+  assert(await passes(send, "/S4"));
+  assertEquals(await m.logoutCmd(), { ok: true });
+  assert(!(await passes(send, "/S4")));
+});
+
+Deno.test("a logout closes the live push conn before it waits on the revoke", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const closed: string[] = [];
+  const base = m.fakeClient.base as { push?: unknown };
+  base.push = { conns: [{ close: () => closed.push("conn") }] };
+  const held = m.hold("logoutZ");
+  const out = m.logoutCmd();
+  await held.reached;
+  assertEquals(closed, ["conn"]);
+  held.release();
+  assertEquals(await out, { ok: true });
+});
+
+Deno.test("a QR image that cannot be written is logged, not left unhandled", async () => {
+  const dir = await Deno.makeTempDir();
+  const error = console.error;
+  try {
+    const m = await load();
+    m.setStateDir(dir);
+    m.qrUrl.on = true;
+    m.failQrFile.on = true;
+    const logged: string[] = [];
+    console.error = (...args: unknown[]) => logged.push(args.join(" "));
+    assert(await m.startLogin());
+    await Promise.allSettled(m.qrRuns);
+    assertEquals(m.getLogin().status, "ok");
+    assert(
+      logged.some((l) => l.startsWith("[login] QR image failed:")),
+      logged.join("\n"),
+    );
+  } finally {
+    console.error = error;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a logout that cannot open the session file still ends the session and says the token stayed", async () => {
+  const m = await load();
+  m.setLoginState({ status: "idle" });
+  m.failOpen.on = true;
+  let cleaned = 0;
+  m.logoutCleanupHooks.add(() => cleaned++);
+  const error = console.error;
+  console.error = () => {};
+  try {
+    assertEquals(await m.logoutCmd(), {
+      ok: false,
+      error: "已登出，但登入資料還留在磁碟上的 storage.json",
+    });
+  } finally {
+    console.error = error;
+  }
+  assertEquals(m.getLogin().status, "idle");
+  assertEquals(m.getOperation(), null);
+  assertEquals(cleaned, 1, "the cached account data is cleared");
+});
+
+Deno.test("a stop waits for the revoke of a QR login that failed before its commit", async () => {
+  const m = await load();
+  m.setLoginState({ status: "idle" });
+  m.failCommit.on = true;
+  const held = m.hold("logoutZ");
+  const login = m.startLogin();
+  await held.reached;
+  m.refuseLoginsForStop();
+  const done = m.afterLogouts(async () => {});
+  assert(!(await settledYet(done)), "not before the candidate is revoked");
+  held.release();
+  await done;
+  assertEquals(m.calls.revoked, [m.fakeClient]);
+  assert(await login);
+});
+
+Deno.test("a stop waits, through the user's logout, for the revoke of a resume it cancelled", async () => {
+  const m = await load();
+  const auth = m.hold("auth");
+  const resume = m.tryResume();
+  await auth.reached;
+  const out = m.logoutCmd();
+  const held = m.hold("logoutZ");
+  auth.release();
+  await held.reached;
+  m.refuseLoginsForStop();
+  const done = m.afterLogouts(async () => {});
+  assert(!(await settledYet(done)), "not before the candidate is revoked");
+  held.release();
+  await done;
+  assertEquals(await resume, "none");
+  assertEquals(await out, { ok: true });
 });

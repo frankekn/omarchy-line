@@ -27,6 +27,7 @@ export const logged = [];
 let sessionGeneration = 0;
 let client = null;
 const stopRequested = false;
+const sessionGates = new WeakMap();
 function bumpSessionGeneration() { sessionGeneration++; }
 function setClient(c) { client = c; }
 function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g; }
