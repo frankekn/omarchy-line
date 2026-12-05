@@ -283,6 +283,9 @@ session keys able to fetch it.
   LINE nothing but the logout itself, and nothing at all once the logout is
   done; that includes the open push connection, which stops sending. A
   stopping daemon likewise lets a logged-in session send only that logout.
+  This covers every request made with the session's token. Profile pictures
+  and sticker details are downloaded from LINE's public CDN without it, and
+  downloads already queued when the logout or stop begins may still go out.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then

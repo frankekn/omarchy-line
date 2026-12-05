@@ -72,7 +72,7 @@ interface StopLoginModule {
   inits: {
     fetch(input: RequestInfo, init?: RequestInit): Promise<Response>;
   }[];
-  sent: Promise<{ ok: boolean; text: string }>[];
+  sent: { frames: string[]; done: Promise<boolean> }[];
   qrUrl: { on: boolean };
   failQrFile: { on: boolean };
   failOpen: { on: boolean };
@@ -94,6 +94,7 @@ interface StopLoginModule {
   afterLogouts(after: () => Promise<void>): Promise<void>;
   removeQrImages(keep?: string): Promise<void>;
   setStateDir(dir: string): void;
+  setStoragePath(path: string): void;
   failOk: { on: boolean };
   failCommit: { on: boolean };
   failRevoke: { on: boolean };
@@ -348,6 +349,8 @@ async function loginWithQR(callbacks, init) {
   return newSession();
 }
 /** The bodies of the requests that reached the network, read to the end. */
+// Each frame is recorded as it arrives, so a frame delivered before the
+// stream fails still shows.
 export const sent = [];
 function linejsInit(storage) {
   return {
@@ -355,10 +358,18 @@ function linejsInit(storage) {
     fetch: async (input, options) => {
       const req = new Request(input, options);
       if (req.body) {
-        sent.push(new Response(req.body).text().then(
-          (text) => ({ ok: true, text }),
-          (error) => ({ ok: false, text: String(error) }),
-        ));
+        const upload = { frames: [], done: null };
+        const body = req.body;
+        upload.done = (async () => {
+          const text = new TextDecoder();
+          try {
+            for await (const chunk of body) upload.frames.push(text.decode(chunk));
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+        sent.push(upload);
       }
       return new Response(null);
     },
@@ -366,7 +377,8 @@ function linejsInit(storage) {
 }
 let STATE_DIR = "/nonexistent/enil-stoplogin";
 export function setStateDir(dir) { STATE_DIR = dir; }
-const STORAGE_PATH = "/nonexistent/enil-stoplogin/storage.json";
+let STORAGE_PATH = "/nonexistent/enil-stoplogin/storage.json";
+export function setStoragePath(path) { STORAGE_PATH = path; }
 export const failQrFile = { on: false };
 const QRCode = {
   async toFile(path) {
@@ -1494,30 +1506,42 @@ async function openPush(
   return frames;
 }
 
+/** Waits until the network side has read `count` frames of the upload. */
+async function delivered(upload: { frames: string[] }, count: number) {
+  for (let turn = 0; turn < 50 && upload.frames.length < count; turn++) {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  assertEquals(upload.frames.length, count);
+}
+
 Deno.test("a push connection opened before a logout sends no frame after it begins", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
   const frames = await openPush(m.inits[0].fetch);
+  const [upload] = m.sent;
   frames.enqueue(new TextEncoder().encode("before"));
+  await delivered(upload, 1);
   const held = m.hold("logoutZ");
   const out = m.logoutCmd();
   await held.reached;
   frames.enqueue(new TextEncoder().encode("during"));
   held.release();
   assertEquals(await out, { ok: true });
-  const [upload] = await Promise.all(m.sent);
-  assertEquals(upload.ok, false, "the upload is cut");
-  assert(!upload.text.includes("during"), upload.text);
+  assertEquals(await upload.done, false, "the upload is cut");
+  assertEquals(upload.frames, ["before"]);
 });
 
 Deno.test("a push connection sends no frame once a stop begins", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
   const frames = await openPush(m.inits[0].fetch);
+  const [upload] = m.sent;
+  frames.enqueue(new TextEncoder().encode("ping"));
+  await delivered(upload, 1);
   m.refuseLoginsForStop();
   frames.enqueue(new TextEncoder().encode("ack"));
-  const [upload] = await Promise.all(m.sent);
-  assertEquals(upload.ok, false);
+  assertEquals(await upload.done, false);
+  assertEquals(upload.frames, ["ping"]);
 });
 
 Deno.test("a live push connection's frames go out", async () => {
@@ -1526,7 +1550,45 @@ Deno.test("a live push connection's frames go out", async () => {
   const frames = await openPush(m.inits[0].fetch);
   frames.enqueue(new TextEncoder().encode("ping"));
   frames.close();
-  assertEquals(await Promise.all(m.sent), [{ ok: true, text: "ping" }]);
+  assertEquals(await m.sent[0].done, true);
+  assertEquals(m.sent[0].frames, ["ping"]);
+});
+
+Deno.test("linejs's own push request is gated as it goes out", async () => {
+  // BaseClient hands the custom fetch one Request built from the init that
+  // linejs's push Conn passes: a stream body, an abort signal, duplex.
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const client = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    storage: new MemoryStorage(),
+    fetch: m.inits[0].fetch,
+  });
+  let frames!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      frames = c;
+    },
+  });
+  const init = {
+    method: "POST",
+    body,
+    signal: new AbortController().signal,
+    duplex: "half",
+  };
+  await client.fetchPush(LEGY + "/PUSH/1/subs?m=20", init);
+  const [upload] = m.sent;
+  frames.enqueue(new TextEncoder().encode("ping"));
+  await delivered(upload, 1);
+  assertEquals(await m.logoutCmd(), { ok: true });
+  frames.enqueue(new TextEncoder().encode("late"));
+  assertEquals(await upload.done, false);
+  assertEquals(upload.frames, ["ping"]);
+  await assertRejects(
+    () => client.fetch(LEGY + "/S4", { method: "POST" }),
+    Error,
+    "請求沒有送出",
+  );
 });
 
 Deno.test("a stop does not hold back a resume still authenticating", async () => {
@@ -1591,24 +1653,44 @@ Deno.test("a QR image that cannot be written is logged, not left unhandled", asy
 });
 
 Deno.test("a logout that cannot open the session file still ends the session and says the token stayed", async () => {
-  const m = await load();
-  m.setLoginState({ status: "idle" });
-  m.failOpen.on = true;
-  let cleaned = 0;
-  m.logoutCleanupHooks.add(() => cleaned++);
+  const dir = await Deno.makeTempDir();
   const error = console.error;
-  console.error = () => {};
   try {
+    const m = await load();
+    await Deno.writeTextFile(`${dir}/storage.json`, "{}");
+    m.setStoragePath(`${dir}/storage.json`);
+    m.setLoginState({ status: "idle" });
+    m.failOpen.on = true;
+    let cleaned = 0;
+    m.logoutCleanupHooks.add(() => cleaned++);
+    console.error = () => {};
     assertEquals(await m.logoutCmd(), {
       ok: false,
       error: "已登出，但登入資料還留在磁碟上的 storage.json",
     });
+    assertEquals(m.getLogin().status, "idle");
+    assertEquals(m.getOperation(), null);
+    assertEquals(cleaned, 1, "the cached account data is cleared");
   } finally {
     console.error = error;
+    await Deno.remove(dir, { recursive: true });
   }
-  assertEquals(m.getLogin().status, "idle");
-  assertEquals(m.getOperation(), null);
-  assertEquals(cleaned, 1, "the cached account data is cleared");
+});
+
+Deno.test("a logout with no session file to open says nothing stayed on disk", async () => {
+  const dir = await Deno.makeTempDir();
+  const error = console.error;
+  try {
+    const m = await load();
+    m.setStoragePath(`${dir}/storage.json`);
+    m.setLoginState({ status: "idle" });
+    m.failOpen.on = true;
+    console.error = () => {};
+    assertEquals(await m.logoutCmd(), { ok: true });
+  } finally {
+    console.error = error;
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("a stop waits for the revoke of a QR login that failed before its commit", async () => {

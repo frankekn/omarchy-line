@@ -407,7 +407,9 @@ function gatedInit<S>(storage: S) {
     gate.closed ||
     ((gate.revokeOnly || (stopRequested && gate.live)) && path !== "/RS4");
   const refusal = () =>
-    new Error("request refused: the session has ended or enil is stopping");
+    // Can reach the panel or the web UI through errorText(), like the other
+    // replies a user sees.
+    new Error("請求沒有送出：已登出，或 enil 正在關閉");
   const fetch: typeof open = (input, options) => {
     const path = requestPath(input);
     if (refused(path)) return Promise.reject(refusal());
@@ -750,7 +752,10 @@ async function logout(): Promise<Json> {
  * the exit, that one leaves a device logged in on LINE's side whose token no
  * file holds. A cancelled resume's revoke needs none: the logout that
  * cancelled it is tracked and waits for it. Nor does a resume's own failure,
- * which revokes only a session LINE already called expired.
+ * which revokes only a session LINE already called expired. A stop does not
+ * wait for a login still running, so a QR commit that fails after the stop's
+ * last afterLogouts() pass is cut by the exit; that window is a few disk
+ * operations wide.
  */
 function trackLogout<T>(run: Promise<T>): Promise<T> {
   logoutsBegun++;
@@ -944,18 +949,27 @@ async function logoutClaimed(
     // A file the guard cannot open (an unreadable state dir) counts every
     // login key as kept for the reply. It must not throw: the caches below
     // would keep the ended account's chats, profile and drafts.
+    let noFile = false;
     const storage = c?.base?.storage ??
-      await sessionStorage().catch((e) => {
+      await sessionStorage().catch(async (e) => {
         console.error(
           `[logout] could not open the session file: ${
             e instanceof Error ? e.name : "error"
           }`,
         );
+        // An unwritable state dir with no session file: SessionStore cannot
+        // create one, and no key is on disk to keep.
+        noFile = await Deno.lstat(STORAGE_PATH).then(
+          () => false,
+          (err) => err instanceof Deno.errors.NotFound,
+        );
         return null;
       });
     // e2ee*/qrCert are kept: they are inert without a token, and a re-login as
     // the same account reuses them instead of re-negotiating.
-    if (revokeCredentials && !storage) kept = CREDENTIAL_KEYS.length;
+    if (revokeCredentials && !storage && !noFile) {
+      kept = CREDENTIAL_KEYS.length;
+    }
     if (revokeCredentials && storage) {
       // After logoutZ, which reads the refresh token itself; before the
       // deletes, so a refresh still in flight cannot write them back. Only on a
