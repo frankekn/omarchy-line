@@ -144,7 +144,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `qr-<時間>.png` | 登入用的 QR 碼。登入後最後一張會留著。 |
 | `web-push.json` | Web Push 的 VAPID 金鑰對與瀏覽器推播訂閱憑證，權限 `0600`。 |
 | `tls/cert.pem`、`tls/key.pem` | Tailscale HTTPS 憑證與私鑰（`key.pem` 權限 `0600`）。 |
-| `profiles/<名稱>/notices.json` | 子帳號寫入的通知標題與預覽，由主網頁伺服器的多帳號 Web Push 監看。該帳號登出 LINE 時清空。 |
+| `profiles/<名稱>/notices.json` | 子帳號寫入的通知標題與預覽，由主網頁伺服器的多帳號 Web Push 監看。該帳號登出 LINE 時清空（登出後立刻停止 daemon 也一樣），沒有已存 session 的啟動也會清空。 |
 
 每個瀏覽器也會存網頁登入 cookie、本機草稿、回覆目標、mention 和未確認的傳送，
 並可能快取媒體。每個聊天室的草稿和每筆未確認的傳送各自儲存，讓各分頁獨立更新。

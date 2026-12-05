@@ -249,6 +249,15 @@ Deno.test("daemon.ts hands the ring to the web page", async () => {
   );
   assert(daemon.includes("enableNotices(NOTICES_PATH);"));
   assert(daemon.includes("onLogoutCleanup(forgetNoticeHistory);"));
+  // A start with no session empties the last boot's file, and a stop writes
+  // the debounced one a logout just scheduled.
+  assert(
+    /if \(resumed === "none"\) \{[^}]*forgetNoticeHistory\(\);/.test(daemon),
+  );
+  assert(
+    /const stop = \(\) => \{[\s\S]*?Promise\.all\(\[[^\]]*flushNoticesFile\(\),[^\]]*\]\)/
+      .test(daemon),
+  );
 });
 
 Deno.test("a LINE logout forgets the account's notices and reads; ids go on", () => {
