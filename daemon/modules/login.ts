@@ -444,8 +444,9 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
     const expire = await storage.get("expire").catch(() => undefined);
     // A stop under way authenticates nothing, unless a logout also asked:
     // that one still needs the token authenticated to revoke it. Checked
-    // before the state write too: a retry's "error" stays as it was, and a
-    // "starting" with no client would make the socket refuse a logout.
+    // before the state write too, for a retry: its "error" stays as it was,
+    // where a "starting" with no client would make the socket refuse a logout
+    // until the exit. At boot the state is "starting" already.
     if (stopRequested && !cancelled()) return "busy";
     let candidate: Client | null = null;
     try {
