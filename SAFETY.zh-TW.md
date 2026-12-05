@@ -142,7 +142,7 @@ token 回來。
 | `panel-drafts.json` | 打了但還沒送出的文字。 |
 | `panel-stickers.json` | 最近用過的貼圖。 |
 | `avatars.json` | 哪些版本的大頭貼已經下載過。 |
-| `restriction.json` | 只在 LINE 限制帳號期間存在：限制代碼與開始時間，讓重新啟動後 daemon 不會自己登入。你同步、登入或登出時刪除；登入失敗時保留。權限 `0600`。 |
+| `restriction.json` | 只在 LINE 限制帳號期間存在：限制代碼與開始時間，讓重新啟動後 daemon 不會自己登入。你同步、登入或登出時刪除；登入失敗、或登出時沒能刪掉 token，則保留。權限 `0600`。 |
 | `names.json` | daemon 查過的聯絡人和聊天室顯示名稱，包括你替別人設的暱稱，讓 daemon 重新啟動後聊天室一打開就有名字，以及每個人是不是官方帳號。只有存它的那個帳號會讀它。daemon 每次啟動後，存下來的名字第一次被顯示時會在背景跟 LINE 確認一次；90 天都沒有聊天室顯示過的名字會被刪掉。 |
 | `hidden.json` | 你隱藏的聊天室。 |
 | `categories.json` | 你的聊天室分類（你取的名稱和每個分類裡的聊天室），權限 `0600`。只存在這台電腦：不會送給 LINE，也不會讀取或更動你手機或 LINE 電腦版上 LINE 本身的聊天室分類。 |
@@ -207,7 +207,10 @@ daemon 刪掉，不管送出成功或失敗。
 
 - **在面板或網頁登出 LINE** 就會結束 session。daemon 會請 LINE 結束 session，並從
   `storage.json` 刪掉登入 token 相關的欄位（`.auth`、`refreshToken`、`expire`）。
-  E2EE 金鑰、登入憑證、訊息歷史、存下來的名字和媒體都還留在磁碟上。
+  E2EE 金鑰、登入憑證、訊息歷史、存下來的名字和媒體都還留在磁碟上。欄位刪不掉時
+  （例如檔案不能寫入），登出會回報錯誤，token 會留在 `storage.json`。排除原因後
+  停掉 daemon，再從 state 目錄手動刪掉 `storage.json`。這樣也會刪掉 E2EE 金鑰和
+  登入憑證，下次登入會重新產生。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、

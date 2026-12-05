@@ -12,7 +12,7 @@
  *
  *   deno test -A stoplogin_test.ts
  */
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { MemoryStorage } from "@evex/linejs/storage";
 import { CREDENTIAL_KEYS } from "./sessionstore.ts";
@@ -37,6 +37,9 @@ interface StopLoginModule {
     order: string[];
   };
   stored: Map<string, string>;
+  failDelete: { on: boolean };
+  failTeardown: { on: boolean };
+  stateWrites: { blocked: boolean };
   nextDelete(key: string): Promise<void>;
   statuses: string[];
   writes: [string, string][];
@@ -121,6 +124,11 @@ export const stored = new Map([
   ["expire", "1"],
 ]);
 export const failAuth = { on: false };
+// A credential delete the disk refuses (a session file the daemon cannot write).
+export const failDelete = { on: false };
+// A throw from inside the teardown, after state writes are blocked.
+export const failTeardown = { on: false };
+export const stateWrites = { blocked: false };
 export const failListen = { on: false };
 export const retired = [];
 // Every set() the client's store was asked for, dropped or not.
@@ -183,7 +191,7 @@ async function setLogin(status, extra = {}) {
 }
 function setLink() {}
 function setMe() {}
-function releaseStateWrites() {}
+function releaseStateWrites() { stateWrites.blocked = false; }
 
 export const fakeClient = {
   authToken: "synthetic-access",
@@ -210,6 +218,7 @@ export const fakeClient = {
         deleteCalled(key);
         calls.order.push("delete:" + key);
         return this.serial(async () => {
+          if (failDelete.on) throw new Deno.errors.PermissionDenied("synthetic");
           calls.cleared.push(key);
           stored.delete(key);
         });
@@ -307,7 +316,10 @@ async function loadKeptNames() { calls.kept++; await at("kept"); }
 async function retireClipboardStages() {}
 async function retirePanelMediaLane() {}
 // The first step of logoutClaimed()'s cleanup, before any of its awaits.
-function blockStateWrites() { restrictionLog.push("cleanup"); }
+function blockStateWrites() {
+  restrictionLog.push("cleanup");
+  stateWrites.blocked = true;
+}
 async function invalidateStateWrites() {}
 function cancelStateWrite() {}
 function resetRefreshRound() {}
@@ -333,7 +345,9 @@ const sentRequests = { forgetInFlight() {} };
 function clearSessionCaches() {}
 function resetStickerCache() {}
 function clearAlbumCache() {}
-function clearEvents() {}
+function clearEvents() {
+  if (failTeardown.on) throw new Error("synthetic teardown failure");
+}
 const logoutCleanupHooks = new Set();
 
 function markPushAlive() {}
@@ -874,4 +888,57 @@ Deno.test("a failed setup that keeps the stored session retires nothing", async 
   assertEquals(m.getClient(), null);
   assertEquals(m.retired, []);
   assertEquals(m.calls.cleared, []);
+});
+
+Deno.test("a logout that cannot delete the token says so and keeps the halt", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  m.setRestriction({ code: "EXCESSIVE_ACCESS", since: 1 });
+  m.failDelete.on = true;
+  const logged: string[] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => logged.push(args.join(" "));
+  let reply: Reply;
+  try {
+    reply = await m.logout();
+  } finally {
+    console.error = error;
+  }
+  assertEquals(reply, {
+    ok: false,
+    error: "已登出，但登入資料還留在磁碟上的 storage.json",
+  });
+  // The session is still over in this process.
+  assertEquals(m.getClient(), null);
+  assertEquals(m.getLogin().status, "idle");
+  assertEquals(m.stateWrites.blocked, false);
+  // The token is still on disk, so the next start must not resume it into a
+  // restricted account.
+  for (const key of CREDENTIAL_KEYS) assertEquals(m.stored.has(key), true);
+  assertEquals(m.getRestriction(), { code: "EXCESSIVE_ACCESS", since: 1 });
+  // Key names and the error's name only.
+  assertEquals(
+    logged,
+    CREDENTIAL_KEYS.map((key) =>
+      `[logout] could not delete ${key}: PermissionDenied`
+    ),
+  );
+
+  // Once the disk lets it, a second logout finishes the job.
+  m.failDelete.on = false;
+  assertEquals(await m.logout(), { ok: true });
+  for (const key of CREDENTIAL_KEYS) assertEquals(m.stored.has(key), false);
+  assertEquals(m.getRestriction(), null);
+});
+
+Deno.test("a teardown that throws still releases state writes and the gate", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  m.failTeardown.on = true;
+  await assertRejects(() => m.logout(), Error, "synthetic teardown failure");
+  assertEquals(m.stateWrites.blocked, false);
+  assertEquals(m.getOperation(), null);
+  // And the next logout is not refused as a login in progress.
+  m.failTeardown.on = false;
+  assertEquals(await m.logout(), { ok: true });
 });

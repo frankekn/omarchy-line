@@ -247,7 +247,9 @@ The halt survives a restart. `haltForRestriction` writes `restriction.json`
 exit on an unhandled rejection or a stop right after it cannot lose it. Only
 the lift removes the file: a login that succeeds, a manual sync, or a user's
 logout, the last one after its teardown has cleared the token. A failed
-login's cleanup runs the same teardown and keeps the file. At the next start, `restoreRestriction` reads it
+login's cleanup runs the same teardown and keeps the file, and so does a
+logout that could not delete the token from `storage.json`: the next start
+would otherwise resume that token into the restricted account. At the next start, `restoreRestriction` reads it
 back before the socket opens, and the resume then answers `error` with
 `reason: "restricted"` without sending a request: the login screen shows the
 same `log in later` text, there is no automatic retry, and logging in is the

@@ -188,7 +188,7 @@ cannot bring back a token that a logout deleted.
 | `panel-drafts.json` | Text you typed but did not send. |
 | `panel-stickers.json` | Your recently used stickers. |
 | `avatars.json` | Which profile picture versions are already downloaded. |
-| `restriction.json` | Only while LINE has restricted the account: the restriction code and when it started, so a restart does not log in on its own. Removed when you sync, log in, or log out; a login that fails keeps it. Mode `0600`. |
+| `restriction.json` | Only while LINE has restricted the account: the restriction code and when it started, so a restart does not log in on its own. Removed when you sync, log in, or log out; a login that fails, or a logout that could not delete the token, keeps it. Mode `0600`. |
 | `names.json` | The display names of people and chats the daemon looked up, including the nicknames you gave people, so chats open with names after a restart, and whether each person is an official account. Only the account that saved it reads it. After each daemon start, a saved name is confirmed with LINE in the background the first time it is shown, and names that no chat has shown for 90 days are dropped. |
 | `hidden.json` | The chats you hid. |
 | `categories.json` | Your chat categories (names you typed and the chats in each), mode `0600`. They stay on this machine: nothing is sent to LINE, and LINE's own chat categories on your phone or LINE desktop are not read or changed. |
@@ -272,7 +272,11 @@ session keys able to fetch it.
   asks LINE to end the session and deletes the login token fields (`.auth`,
   `refreshToken`, and `expire`) from `storage.json`. It keeps the E2EE keys,
   the login certificate, the message history, the saved names, and the media
-  on disk.
+  on disk. If a field cannot be deleted (for example, the file is not
+  writable), the logout reports an error and the token stays in
+  `storage.json`. Fix the cause, stop the daemon, and delete `storage.json`
+  from the state directory by hand. That also removes the E2EE keys and the
+  login certificate; the next login creates new ones.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then
