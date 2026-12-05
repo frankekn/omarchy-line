@@ -242,6 +242,12 @@ async function startLogin(): Promise<boolean> {
   if (!beginLogin("manual")) return false;
   let candidate: Client | null = null;
   let committed = false;
+  // linejs emits the QR URL without awaiting the handler, so a QR write can
+  // still be running when the login ends. The end waits for those writes
+  // before it removes the images, and `ended` keeps a late one from putting a
+  // QR back on disk or on screen.
+  let ended = false;
+  const qrWrites = new Set<Promise<void>>();
   try {
     const storage = await (await sessionStorage()).stageLogin();
     // A stop under way: no QR for a process about to exit. Checked before the
@@ -252,13 +258,20 @@ async function startLogin(): Promise<boolean> {
     await setLogin("starting", { attempt: "manual" });
     if (stopRequested) return true;
     const c = await loginWithQR({
-      async onReceiveQRUrl(url: string) {
-        // A fresh filename every time: the plugin reloads the Image by path
-        // change, so reusing one path shows a stale QR.
-        const png = `${STATE_DIR}/qr-${Date.now()}.png`;
-        await QRCode.toFile(png, url, { margin: 2, width: 320 });
-        await removeQrImages(png);
-        await setLogin("qr", { qrPng: png, url });
+      onReceiveQRUrl(url: string): Promise<void> {
+        if (ended) return Promise.resolve();
+        const write = (async () => {
+          // A fresh filename every time: the plugin reloads the Image by path
+          // change, so reusing one path shows a stale QR.
+          const png = `${STATE_DIR}/qr-${Date.now()}.png`;
+          await QRCode.toFile(png, url, { margin: 2, width: 320 });
+          // The end's sweep, which waits for this write, removes the file.
+          if (ended) return;
+          await removeQrImages(png);
+          await setLogin("qr", { qrPng: png, url });
+        })();
+        qrWrites.add(write);
+        return write.finally(() => qrWrites.delete(write));
       },
       onPincodeRequest(pin: string) {
         setLogin("pin", { pin });
@@ -274,11 +287,12 @@ async function startLogin(): Promise<boolean> {
     // did not replace must not be resumed on its own at the next start.
     if (classifyLoginError(e) === "restricted") holdRestriction(e);
     // A stop under way and the scan already on disk: revoking and deleting it
-    // would throw away the login the user just made, for a failure (a state
-    // write, the profile) the next start does not repeat. It resumes the
-    // session, and a logout during the exit still finds the client to revoke.
-    // An uncommitted candidate is still revoked below: nothing keeps its
-    // token, so it would stay a logged-in device on LINE's side.
+    // would throw away the login the user just made. The steps after the
+    // commit catch their own failures today, so this guards a later change
+    // that lets one through: the next start resumes the session, and a logout
+    // during the exit still finds the client to revoke. An uncommitted
+    // candidate is still revoked below: nothing keeps its token, so it would
+    // stay a logged-in device on LINE's side.
     if (stopRequested && committed) {
       console.error("[login] setup cut short by the stop:", errorLine(e));
       return true;
@@ -304,6 +318,8 @@ async function startLogin(): Promise<boolean> {
   } finally {
     // The QR is spent whichever way the login ended. Before the gate opens:
     // a next login's QR must not be what this removes.
+    ended = true;
+    await Promise.allSettled([...qrWrites]);
     await removeQrImages();
     endLogin();
   }
@@ -657,11 +673,17 @@ async function logout(): Promise<Json> {
 const pendingLogouts = new Set<Promise<Json>>();
 
 /**
- * Settles once every logout asked for so far has finished; never rejects.
- * The daemon's stop() waits on it inside its exit cap: a logout the exit cut
+ * Settles once every logout running now has finished; never rejects. The
+ * daemon's stop() waits on it inside its exit cap: a logout the exit cut
  * short leaves the token it was asked to end valid on LINE's side, or on
- * disk, and the next start resumes the session the user ended.
+ * disk, and the next start resumes the session the user ended. One that
+ * starts meanwhile is not in it: stop() asks logoutRunning() and waits again.
  */
+/** Whether a logout is running now; see logoutsSettled(). */
+function logoutRunning(): boolean {
+  return pendingLogouts.size > 0;
+}
+
 function logoutsSettled(): Promise<void> {
   return Promise.allSettled([...pendingLogouts]).then(() => {});
 }
@@ -1007,6 +1029,7 @@ export {
   endLogin,
   logout,
   logoutClaimed,
+  logoutRunning,
   logoutsSettled,
   onLogoutCleanup,
   refuseLoginsForStop,

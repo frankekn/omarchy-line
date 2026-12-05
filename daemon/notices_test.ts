@@ -255,8 +255,9 @@ Deno.test("daemon.ts hands the ring to the web page", async () => {
     /if \(resumed === "none"\) \{[^}]*forgetNoticeHistory\(\);/.test(daemon),
   );
   // Settled: a failed store flush must not exit before the notices write.
+  // Once more after the logouts, whose cleanup schedules the emptying write.
   assert(
-    /const stop = \(\) => \{[\s\S]*?Promise\.allSettled\(\[[^\]]*flushNoticesFile\(\)[^\]]*\]\)/
+    /const stop = \(\) => \{[\s\S]*?Promise\.allSettled\(\[[^\]]*flushNoticesFile\(\),[^\]]*\]\)[\s\S]*?do \{\s*await logoutsSettled\(\);\s*await flushNoticesFile\(\);\s*\} while \(logoutRunning\(\)\);/
       .test(daemon),
   );
   // Listening before the resume, so a signal during the no-session write
