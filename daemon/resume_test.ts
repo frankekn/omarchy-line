@@ -51,6 +51,7 @@ interface ResumeModule {
   holdLogout(): void;
   loginCmd(): Promise<Record<string, unknown>>;
   logoutCmd(): Promise<Record<string, unknown>>;
+  refuseLoginsForStop(): void;
   releaseInFlight(): void;
   releaseLogout(): void;
   scheduleResumeRetry(): void;
@@ -186,7 +187,7 @@ async function tryResume(): Promise<string> {
     endLogin();
   }
 }
-export { scheduleResumeRetry, beginLogin, endLogin };
+export { scheduleResumeRetry, beginLogin, endLogin, refuseLoginsForStop };
 `;
   // Both real blocks in one throwaway module: the retry calls tryResume(), and
   // the gate is what tryResume() and startLogin() share.
@@ -426,6 +427,15 @@ Deno.test("the command router lets logout reach an authenticating resume", async
       branch.indexOf('["starting", "qr", "pin"]'),
     "only manual QR/PIN startup is refused before logout coordination",
   );
+  // A resume a stop cut short leaves its client set at "starting" with the
+  // gate released; refusing that logout would leave the session unrevoked.
+  // Without a client (boot, before the resume claims the gate) it still waits.
+  assert(
+    branch.indexOf("!client &&") >= 0 &&
+      branch.indexOf("!client &&") <
+        branch.indexOf('["starting", "qr", "pin"]'),
+    "a logout with a client set reaches logout()",
+  );
 });
 
 Deno.test("a retry that fires while a login holds the gate reports busy and stops", async () => {
@@ -464,4 +474,20 @@ Deno.test("a click refused by the gate is answered, not swallowed", async () => 
   assertEquals(m.gateHeld(), true, "answered while the login is still running");
   m.releaseInFlight();
   await settle();
+});
+
+Deno.test("a stop refuses the pending retry and every login after it, but not logout", async () => {
+  const m = await loadModule(["ok"]);
+  m.scheduleResumeRetry();
+  m.refuseLoginsForStop();
+  await settle();
+  assertEquals(m.calls.resume, 1, "the retry fired");
+  assertEquals(m.gateHeld(), false, "but the gate refused it");
+  assertEquals(m.getLogin(), { status: "error", reason: "network" });
+  await settle();
+  assertEquals(m.calls.resume, 1, "and no other round was scheduled");
+  m.attemptLogin();
+  assertEquals(m.calls.refused, 1, "a QR login is refused too");
+  assertEquals(await m.logoutCmd(), { ok: true });
+  assertEquals(m.calls.cleanup, 1, "a user's logout still runs");
 });
