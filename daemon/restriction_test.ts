@@ -219,27 +219,41 @@ Deno.test("a restart keeps the halt until a lift, on the real file", async () =>
   }
 });
 
+/**
+ * Records, while installed, the paths whose handle from Deno.openSync was
+ * synced. A sync that throws is not recorded; restriction.ts logs and carries
+ * past it, which fileFailures() sees.
+ */
+function spySyncs(): { synced: string[]; restore: () => void } {
+  const real = Deno.openSync;
+  const synced: string[] = [];
+  Deno.openSync = ((file: string | URL, options?: Deno.OpenOptions) => {
+    const handle = real(file, options);
+    const sync = handle.syncSync.bind(handle);
+    handle.syncSync = () => {
+      sync();
+      synced.push(String(file));
+    };
+    return handle;
+  }) as typeof Deno.openSync;
+  return { synced, restore: () => (Deno.openSync = real) };
+}
+
 Deno.test("the save and the erase each sync the state dir before they return", async () => {
   const { dir, path } = await restrictionDir();
-  const real = Deno.openSync;
-  const opened: string[] = [];
-  Deno.openSync = ((file: string | URL, options?: Deno.OpenOptions) => {
-    opened.push(String(file));
-    return real(file, options);
-  }) as typeof Deno.openSync;
+  const spy = spySyncs();
   try {
     const m = await loadModule(path);
     m.setClient(m.makeClient());
     m.haltForRestriction(refused("BANNED"));
     // The temp file, then the directory that holds the new name.
-    assertEquals(opened.slice(-1), [dir]);
-    const afterSave = opened.length;
+    assertEquals(spy.synced.slice(-1), [dir]);
+    const afterSave = spy.synced.length;
     m.liftRestriction();
-    assertEquals(opened.slice(afterSave), [dir]);
-    // Opened is not synced: a failed sync is logged and carried past.
+    assertEquals(spy.synced.slice(afterSave), [dir]);
     assertEquals(fileFailures(m), []);
   } finally {
-    Deno.openSync = real;
+    spy.restore();
     await Deno.remove(dir, { recursive: true });
   }
 });
@@ -247,22 +261,17 @@ Deno.test("the save and the erase each sync the state dir before they return", a
 Deno.test("a restriction path with no directory part syncs the working dir", async () => {
   const { dir } = await restrictionDir();
   const cwd = Deno.cwd();
-  const real = Deno.openSync;
-  const opened: string[] = [];
-  Deno.openSync = ((file: string | URL, options?: Deno.OpenOptions) => {
-    opened.push(String(file));
-    return real(file, options);
-  }) as typeof Deno.openSync;
+  const spy = spySyncs();
   try {
     const m = await loadModule("restriction.json");
     Deno.chdir(dir);
     m.setClient(m.makeClient());
     m.haltForRestriction(refused("BANNED"));
-    assertEquals(opened.slice(-1), ["."]);
+    assertEquals(spy.synced.slice(-1), ["."]);
     assertEquals(fileFailures(m), []);
   } finally {
     Deno.chdir(cwd);
-    Deno.openSync = real;
+    spy.restore();
     await Deno.remove(dir, { recursive: true });
   }
 });
