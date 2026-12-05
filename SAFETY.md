@@ -39,8 +39,11 @@ of them must update this page in the same commit.
   restricted, locally cached history and media remain readable, while uncached
   history fetches, uncached media downloads/previews, and read receipts pause
   until you manually sync or log in. After a restart that keeps the pause,
-  the daemon has no LINE session, so it shows no history, search results, or
-  media, cached or not, until you log in. A message
+  the daemon has no LINE session, so the panel and web page list no history,
+  search results, or media, cached or not, until you log in. Media files
+  already cached stay on disk: the web server still sends one to a page that
+  asks for it by its address, and the browser may keep its own copy for up to
+  a week. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the
@@ -282,9 +285,11 @@ session keys able to fetch it.
   the login certificate, the message history, the saved names, and the media
   on disk. If a field cannot be deleted (for example, the file is not
   writable), the logout reports an error and the token stays in
-  `storage.json`. Fix the cause, stop the daemon, and delete `storage.json`
-  from the state directory by hand. That also removes the E2EE keys and the
-  login certificate; the next login creates new ones. A daemon that is
+  `storage.json`. The panel and web page keep that error on the login screen
+  with a button to log out again. Fix the cause and log out again, or stop the
+  daemon and delete `storage.json` from the state directory by hand. That
+  also removes the E2EE keys and the login certificate; the next login creates
+  new ones. A daemon that is
   stopping waits up to 2 seconds for its logouts to finish, including one
   sent while it stops, and refuses new logins; a logout cut short leaves the
   token in `storage.json`. From the moment a logout starts, the session sends
@@ -292,8 +297,9 @@ session keys able to fetch it.
   done; that includes the open push connection, which stops sending. A
   stopping daemon likewise lets a logged-in session send only that logout.
   This covers every request made with the session's token. Profile pictures
-  and sticker details are downloaded from LINE's public CDN without it, and
-  downloads already queued when the logout or stop begins may still go out.
+  and sticker details are downloaded from LINE's public CDN without it. Until
+  the logout ends or the daemon exits, those downloads may still go out:
+  ones already queued, and new ones that opening a chat asks for.
 - **To remove one extra profile and its data**, run
   `enil-ctl profiles remove <name> --purge`. The daemon stops that profile's
   daemon (SIGTERM, then SIGKILL after 5 seconds) and deletes

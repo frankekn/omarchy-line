@@ -681,6 +681,37 @@ Deno.test("a user's logout lifts a halt, and only after its teardown", async () 
   assertEquals(m.getRestriction(), null);
 });
 
+Deno.test("a resume refused for a restriction while a logout waits is held, and a logout that keeps the token keeps it", async () => {
+  const dir = await Deno.makeTempDir();
+  const error = console.error;
+  try {
+    const m = await load();
+    await Deno.writeTextFile(`${dir}/storage.json`, "{}");
+    m.setStoragePath(`${dir}/storage.json`);
+    m.failAuth.on = true;
+    m.failKind.value = "restricted";
+    const held = m.hold("auth");
+    const resume = m.tryResume();
+    await held.reached;
+    // The logout cannot open the session file, so the token stays on disk.
+    m.failOpen.on = true;
+    const out = m.logoutCmd();
+    held.release();
+    assertEquals(await resume, "none");
+    console.error = () => {};
+    assertEquals(await out, {
+      ok: false,
+      error: "已登出，但登入資料還留在磁碟上的 storage.json",
+    });
+    // Held before the logout's cleanup; the token stayed, so nothing lifts
+    // it, and the next start does not resume into the refused account.
+    assertEquals(m.restrictionLog, ["hold", "cleanup"]);
+  } finally {
+    console.error = error;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a resume refused for a restriction during a stop is held too", async () => {
   const m = await load();
   m.failAuth.on = true;
