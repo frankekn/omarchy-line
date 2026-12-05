@@ -39,12 +39,15 @@ of them must update this page in the same commit.
   restricted, locally cached history and media remain readable, while uncached
   history fetches, uncached media downloads/previews, and read receipts pause
   until you manually sync or log in. After a restart that keeps the pause,
-  the daemon has no LINE session, so it sends the panel and web page no
-  history, search results, or media, cached or not, until you log in. Copies made
-  earlier stay: cached media files stay on disk and the web server still
-  sends one to a page that asks for it by its address, and the web page's
-  offline copies in the browser (recent chats, history, and pictures), which
-  it may still show, stay until you log out of LINE. A message
+  the daemon has no LINE session, so until you log in the panel and web page
+  cannot list history, search it, or open media through it, cached or not.
+  Copies made earlier stay. Cached media files stay on disk, and the web
+  server still sends one to a page that asks for it by its address. The
+  browser's own cache may keep a file it fetched for up to a week. The web
+  page's offline copies in the browser (recent chats, history, and pictures),
+  which it may still show, stay until the web page is open after you log out
+  of LINE, or until you sign out of the web page. Clearing the site's data
+  in the browser removes all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the
