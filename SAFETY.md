@@ -39,8 +39,16 @@ of them must update this page in the same commit.
   restricted, locally cached history and media remain readable, while uncached
   history fetches, uncached media downloads/previews, and read receipts pause
   until you manually sync or log in. After a restart that keeps the pause,
-  the daemon has no LINE session, so it shows no history, search results, or
-  media, cached or not, until you log in. A message
+  the daemon has no LINE session, so until you log in the panel and web page
+  cannot list history, search it, or open media through it, cached or not.
+  Copies made earlier stay. Cached media files stay on disk, and the web
+  server still sends one to a page that asks for it by its address. The
+  browser's own cache may also keep a file it fetched; the server lets it
+  reuse one for up to a week. The web page's offline copies in the browser
+  (recent chats, history, and pictures), which it may still show, stay until
+  the web page is open after you log out of LINE, or until you sign out of
+  the web page. Clear the site's data and browser cache on that device to
+  remove all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the
@@ -282,9 +290,11 @@ session keys able to fetch it.
   the login certificate, the message history, the saved names, and the media
   on disk. If a field cannot be deleted (for example, the file is not
   writable), the logout reports an error and the token stays in
-  `storage.json`. Fix the cause, stop the daemon, and delete `storage.json`
-  from the state directory by hand. That also removes the E2EE keys and the
-  login certificate; the next login creates new ones. A daemon that is
+  `storage.json`. The panel and web page keep that error on the login screen
+  with a button to log out again. Fix the cause and log out again, or stop the
+  daemon and delete `storage.json` from the state directory by hand. That
+  also removes the E2EE keys and the login certificate; the next login creates
+  new ones. A daemon that is
   stopping waits up to 2 seconds for its logouts to finish, including one
   sent while it stops, and refuses new logins; a logout cut short leaves the
   token in `storage.json`. From the moment a logout starts, the session sends
@@ -292,8 +302,10 @@ session keys able to fetch it.
   done; that includes the open push connection, which stops sending. A
   stopping daemon likewise lets a logged-in session send only that logout.
   This covers every request made with the session's token. Profile pictures
-  and sticker details are downloaded from LINE's public CDN without it, and
-  downloads already queued when the logout or stop begins may still go out.
+  and sticker details are downloaded from LINE's public CDN without it. Such
+  downloads may still go out after a logout or stop begins, and after the
+  logout has ended: ones already queued, and ones that opening a chat asked
+  for while it was under way.
 - **To remove one extra profile and its data**, run
   `enil-ctl profiles remove <name> --purge`. The daemon stops that profile's
   daemon (SIGTERM, then SIGKILL after 5 seconds) and deletes
@@ -301,8 +313,16 @@ session keys able to fetch it.
   messages while it shuts down. If it does not exit or the directory cannot be
   deleted, the profile is still removed from the list, the command reports an
   error, and the directory, session keys included, stays on disk; delete it by
-  hand once the process has ended. Log the profile out first to end its LINE
-  session.
+  hand once the process has ended. Until it is deleted, adding a profile with
+  the same name first deletes the directory and is refused while that fails.
+  The daemon remembers this only until it restarts; after that, a new profile
+  with the same name reuses the directory and its session keys. Log the
+  profile out first to end its LINE session.
+- **Stopping a profile** (`enil-ctl profiles stop <name>`) and removing it
+  without `--purge` stop its daemon the same way: SIGTERM, then SIGKILL after
+  5 seconds. A stop answers without waiting for that; a remove without
+  `--purge` waits for it and keeps `profiles/<name>/` on disk. When the main
+  daemon itself shuts down, it sends the profile daemons SIGTERM only.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then

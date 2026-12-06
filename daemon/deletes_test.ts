@@ -193,6 +193,9 @@ Deno.test("deletes: isBeforeChatCutoff ignores individual deletes and store.page
         Number(rec.createdTime ?? 0),
       ),
   });
+  // A read can queue a compaction it does not wait for; flush() waits for
+  // every queued write, so the dir is not removed under one.
+  let reloadedStore: ReturnType<typeof createMessageStore> | null = null;
   try {
     store.append(ME, CHAT_A, [
       { id: "100", from: CHAT_A, createdTime: 1000, text: "m100" },
@@ -215,7 +218,7 @@ Deno.test("deletes: isBeforeChatCutoff ignores individual deletes and store.page
     assertEquals(before102?.map((r) => String(r.id)), ["100", "101"]);
 
     // Reload from compacted JSONL on disk and verify anchor pagination still works.
-    const reloadedStore = createMessageStore(messagesDir);
+    reloadedStore = createMessageStore(messagesDir);
     const reloadedPage = await reloadedStore.pageBefore(ME, CHAT_A, "102", 10);
     assertEquals(reloadedPage?.map((r) => String(r.id)), ["100", "101"]);
 
@@ -251,6 +254,8 @@ Deno.test("deletes: isBeforeChatCutoff ignores individual deletes and store.page
       false,
     );
   } finally {
+    await store.flush();
+    await reloadedStore?.flush();
     await Deno.remove(dir, { recursive: true });
   }
 });

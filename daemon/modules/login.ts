@@ -677,14 +677,17 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
       if (cancelled()) return "none";
       return "ok";
     } catch (e) {
+      const kind = classifyLoginError(e);
+      // Kept before the first await, which a stop's forced exit can follow,
+      // or the next start would send the same refused login. A resume a
+      // logout cancelled is held too: the logout lifts it only once the token
+      // is off disk, and one that leaves the token must not let the next
+      // start resume into the refused account.
+      if (kind === "restricted") holdRestriction(e);
       if (cancelled()) {
         if (candidate) await logoutClaimed(true, false, candidate);
         return "none";
       }
-      const kind = classifyLoginError(e);
-      // Kept before the first await, which a stop's forced exit can follow,
-      // or the next start would send the same refused login.
-      if (kind === "restricted") holdRestriction(e);
       // A stop under way: revoking or deleting the stored session would race
       // the exit, so the next start judges it instead.
       if (stopRequested) return "busy";
@@ -1058,9 +1061,8 @@ async function logoutClaimed(
   }
   // The session is over in this process either way, but the token is still on
   // disk and the next start may resume it: the user has to hear that. The
-  // reply states the fact only. The panel and the web page keep the reason on
-  // the sign-in screen and offer a logout from there; a logout sent while idle
-  // reruns this teardown. SAFETY.md names the way out.
+  // panel and the web page keep this reply on the login screen with a retry,
+  // which runs this logout again from idle. SAFETY.md names the way out.
   if (kept > 0) {
     return {
       ok: false,
