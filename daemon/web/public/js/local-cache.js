@@ -443,51 +443,45 @@ export function createLocalCache(
       tx.objectStore(STORE_SNAPSHOTS),
       tx.objectStore(STORE_HISTORIES),
     ];
-    try {
-      const db = await openDb();
-      if (!db) return false;
-      const readTx = db.transaction(
-        [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES],
-        "readonly",
-      );
-      const readDone = txDone(readTx);
-      const { accounts } = await otherAccounts(stores(readTx), current);
-      await readDone;
-      if (!accounts.size) return false;
-      // Per-account epochs only: the current account's writes must survive.
-      for (const acct of accounts) {
-        accountEpochs.set(acct, accountEpoch(acct) + 1);
-        await settlePendingWrites(`snapshot:${acct}\0`, acct);
-        await settlePendingWrites(`history:${acct}\0`, acct);
-      }
-      const tx = db.transaction(
-        [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES],
-        "readwrite",
-      );
-      const done = txDone(tx);
-      const txStores = stores(tx);
-      const [metaStore, snapStore, histStore] = txStores;
-      const seen = await otherAccounts(txStores, current);
-      const deletions = [];
-      if (seen.accounts.has(String(seen.meta?.account || ""))) {
-        deletions.push(idbRequest(metaStore.delete(metaKey)));
-      }
-      const sweep = (store, keys, prefix) => {
-        for (const k of keys) {
-          if (seen.accounts.has(keyAccount(k, prefix))) {
-            deletions.push(idbRequest(store.delete(k)));
-          }
-        }
-      };
-      sweep(metaStore, seen.metaKeys, lruPrefix);
-      sweep(snapStore, seen.snapKeys, scopePrefix);
-      sweep(histStore, seen.histKeys, scopePrefix);
-      await Promise.all(deletions);
-      await done;
-      return true;
-    } catch {
-      return false;
+    const db = await openDb();
+    if (!db) return false;
+    const readTx = db.transaction(
+      [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES],
+      "readonly",
+    );
+    const readDone = txDone(readTx);
+    const { accounts } = await otherAccounts(stores(readTx), current);
+    await readDone;
+    if (!accounts.size) return false;
+    for (const acct of accounts) {
+      await settlePendingWrites(`snapshot:${acct}\0`, acct);
+      await settlePendingWrites(`history:${acct}\0`, acct);
     }
+    const tx = db.transaction(
+      [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES],
+      "readwrite",
+    );
+    const done = txDone(tx);
+    const txStores = stores(tx);
+    const [metaStore, snapStore, histStore] = txStores;
+    const seen = await otherAccounts(txStores, current);
+    const deletions = [];
+    if (seen.accounts.has(String(seen.meta?.account || ""))) {
+      deletions.push(idbRequest(metaStore.delete(metaKey)));
+    }
+    const sweep = (store, keys, prefix) => {
+      for (const k of keys) {
+        if (seen.accounts.has(keyAccount(k, prefix))) {
+          deletions.push(idbRequest(store.delete(k)));
+        }
+      }
+    };
+    sweep(metaStore, seen.metaKeys, lruPrefix);
+    sweep(snapStore, seen.snapKeys, scopePrefix);
+    sweep(histStore, seen.histKeys, scopePrefix);
+    await Promise.all(deletions);
+    await done;
+    return true;
   }
 
   async function clearAllLocalCache() {

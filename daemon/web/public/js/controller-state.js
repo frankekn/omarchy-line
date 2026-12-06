@@ -204,11 +204,9 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         // account's copies were there.
         sweptFor = account;
         const mediaCleared = accountSwitch;
-        Promise.resolve(ctx.clearOtherAccountCaches?.(account)).then(
-          (found) => {
-            if (found && !mediaCleared) return ctx.clearMediaCache();
-          },
-        ).catch(() => {});
+        ctx.clearOtherAccountCaches(account).then((found) => {
+          if (found && !mediaCleared) return ctx.clearMediaCache();
+        });
       }
       model.account = account;
       ctx.setLastAccount(account);
