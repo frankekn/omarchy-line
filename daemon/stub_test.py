@@ -7,6 +7,7 @@ library only, and it must stay well under 10 seconds.
 """
 
 import ast
+import atexit
 import json
 import os
 import re
@@ -2383,7 +2384,9 @@ def load_stub_module():
     let the module resolve its paths to the live ~/.local/state/enil.
     """
     import importlib.util
-    os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="enil-stub-import-")
+    state_home = tempfile.mkdtemp(prefix="enil-stub-import-")
+    atexit.register(shutil.rmtree, state_home, ignore_errors=True)
+    os.environ["XDG_STATE_HOME"] = state_home
     # Otherwise the import drops a daemon/__pycache__ into the work tree.
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location("enil_stub", STUB)
