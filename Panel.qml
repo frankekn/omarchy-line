@@ -368,12 +368,16 @@ Panel {
   // to logoutRetryNote on a second line, so "still on disk" stays on screen.
   property string logoutKeptError: ""
   // What the last retry answered, when it did not succeed. Cleared on the next
-  // send, with the reason, when the line hides (a QR/PIN login: a failed QR
-  // shows the line again, and an old answer must not come back with it), and
-  // on a reconnect when it only said the daemon was not running.
+  // send, with the reason, when a state turns to starting, qr, pin or ok (a
+  // QR/PIN login hides the line, a failed QR shows it again, and an old answer
+  // must not come back with it), and on a reconnect when it only said the
+  // daemon was not running. A state.json read that fails gives status "" and
+  // hides the line too, but says nothing about the retry: the answer stays for
+  // the next good read.
   property string logoutRetryNote: ""
-  readonly property bool logoutKeptShown: root.canLogin && root.logoutKeptError.length > 0
-  onLogoutKeptShownChanged: if (!root.logoutKeptShown) root.logoutRetryNote = ""
+  onLoginStatusChanged: if (root.loginStatus === "starting" || root.loginStatus === "qr"
+                            || root.loginStatus === "pin" || root.loginStatus === "ok")
+    root.logoutRetryNote = ""
   // One logout in flight. A second click before its reply would leave two
   // replies for one request, and the first could land in notice.
   property bool logoutRetryPending: false
@@ -2395,11 +2399,15 @@ Panel {
   // Only here: clearSession() also runs dropInFlight(), and a logout's reply
   // still arrives after the idle state that ran it. Both the disconnect and
   // the object's destruction can run this for one drop; the second finds no
-  // retry pending.
+  // retry pending. Not when the panel closed: closing destroys the socket
+  // (opened is already false by then), the daemon is still running, and the
+  // reopened panel shows the reason with the retry ready and no answer. The
+  // retry may have deleted the token; the reason stays until another retry
+  // says so.
   function dropSocket() {
     var retryLost = root.logoutRetryPending && root.logoutKeptError !== ""
     root.dropInFlight()
-    if (retryLost) root.logoutRetryNote = tr("daemon.notRunning")
+    if (retryLost && root.opened) root.logoutRetryNote = tr("daemon.notRunning")
   }
 
   function dropInFlight() {
@@ -5483,17 +5491,27 @@ Panel {
           // A retry that succeeds hides the button that has the focus;
           // settleFocus() hands the keys on to the catcher.
 
+          // A Text without a role is not in the accessibility tree at all, so
+          // both lines name themselves, and each is announced when it appears:
+          // the line comes up after the list's 登出 is gone, and the retry's
+          // answer lands away from where focus is.
           Text {
+            id: logoutKeptReasonText
             width: parent.width
             text: root.trErr(root.logoutKeptError)
             color: root.urgent
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             wrapMode: Text.Wrap
+
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+            onVisibleChanged: if (visible) Accessible.announce(text)
           }
 
           // The answer to the last retry when it did not succeed. Its own line,
-          // so the reason above stays true.
+          // so the reason above stays true. Every send clears it first, so the
+          // same answer twice is still a change.
           Text {
             id: logoutRetryNoteText
             width: parent.width
@@ -5503,6 +5521,12 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             wrapMode: Text.Wrap
+
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+            onTextChanged: function() {
+              if (text.length > 0 && logoutKeptBox.visible) Accessible.announce(text)
+            }
           }
 
           Row {
@@ -5552,6 +5576,8 @@ Panel {
               id: logoutDismissLabel
               text: tr("logout.dismiss")
               // Dim and no hand while a retry is in flight: Close waits for it.
+              // Disabled too, so assistive tech reads it as unavailable.
+              enabled: !root.logoutRetryPending
               color: logoutDismissHover.containsMouse && !root.logoutRetryPending
                 ? Color.accent : root.dim
               font.family: root.fontFamily
@@ -7607,9 +7633,21 @@ Panel {
         }
 
         // 燈箱蓋住整張卡片，底下的清單／輸入框不該還點得到；點空白處等於關掉。
+        // Every button, the hover and the wheel stop here. A right click let
+        // through opened the message menu on a thumbnail under the lightbox,
+        // and closing that menu focused the reply box under it; the wheel
+        // scrolled the list and the hover lit thumbnails. Qt takes the cursor
+        // from the topmost item that sets one, so this one sets the arrow, or
+        // a thumbnail's hand shows through. lightArea above takes only the
+        // left button and the wheel, so the rest over the picture also ends
+        // here. Only a left click closes.
         MouseArea {
           anchors.fill: parent
-          onClicked: root.closeLightbox()
+          acceptedButtons: Qt.AllButtons
+          hoverEnabled: true
+          cursorShape: Qt.ArrowCursor
+          onClicked: function(mouse) { if (mouse.button === Qt.LeftButton) root.closeLightbox() }
+          onWheel: function(wheel) { wheel.accepted = true }
         }
 
         Item {
