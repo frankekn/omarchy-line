@@ -322,9 +322,9 @@ session keys able to fetch it.
   the purge fails too. The list on disk then still names the profile until
   the next change to the list is saved (adding, removing, starting or
   stopping any profile). If the daemon restarts before that, the profile is
-  back in the list and, if it was not stopped, its daemon starts again, with
-  its old session keys unless the purge deleted them. Log the profile out
-  first to end its LINE session.
+  back in the list, and its daemon starts again unless the list on disk
+  already had it stopped, with its old session keys unless the purge
+  deleted them. Log the profile out first to end its LINE session.
 - **Stopping a profile** (`enil-ctl profiles stop <name>`) and removing it
   without `--purge` stop its daemon the same way: SIGTERM, then SIGKILL after
   5 seconds. A stop answers without waiting for that; a remove without

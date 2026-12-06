@@ -491,8 +491,8 @@ export class ProfileManager {
       // so a failed registry write must not skip the rest: without the purge
       // an add() of the name would reuse the old session keys. Reported after
       // it. A purge failure is reported instead and carries the registry
-      // error too: with both, a restart starts the profile again on the data
-      // the purge left, session keys included.
+      // error too: with both, a restart can start the profile again on the
+      // data the purge left, session keys included.
       let registryError: unknown = null;
       try {
         await this.#persist();
@@ -505,7 +505,7 @@ export class ProfileManager {
           registryError instanceof Error
             ? registryError.message
             : String(registryError)
-        }），daemon 重新啟動後它會回到清單並啟動`;
+        }）：清單下次存檔成功前若重新啟動 daemon，它會回到清單，清單沒記下它已停止的話也會再啟動`;
       this.#onRemoved?.(name);
       // The child flushes state, messages and a logout after SIGTERM, and
       // those writes recreate files in its directory. Purge only once it has
