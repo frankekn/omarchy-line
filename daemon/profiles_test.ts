@@ -461,6 +461,48 @@ Deno.test("a start after a stop that could not end the old child is refused unti
   }
 });
 
+Deno.test("a purge whose daemon did not exit deletes the old data when the name is added back", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-purge-stuck-" });
+  const stuck = lingeringSpawner([]);
+  let spawned = 0;
+  let finishOld!: () => void;
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: (name, dir) => {
+      spawned++;
+      const proc = stuck.spawner(name, dir);
+      if (spawned === 1) {
+        // Stands in for a child stuck past SIGKILL that exits much later.
+        const exit = Promise.withResolvers<
+          { code: number; success: boolean }
+        >();
+        finishOld = () => exit.resolve({ code: 137, success: false });
+        return { ...proc, status: exit.promise };
+      }
+      return proc;
+    },
+    log: () => {},
+    stopGraceMs: 20,
+  });
+  try {
+    await mgr.add("work");
+    const dir = `${base}/profiles/work`;
+    await Deno.writeTextFile(`${dir}/storage.json`, "synthetic");
+    await assertRejects(() => mgr.remove("work", true), Error, "沒有結束");
+    assertEquals(await exists(`${dir}/storage.json`), true);
+    finishOld();
+    await new Promise((r) => setTimeout(r, 0));
+    // The old daemon is gone; the purge it blocked runs before the new
+    // profile starts, so the new one cannot resume the old login.
+    await mgr.add("work");
+    assertEquals(await exists(`${dir}/storage.json`), false);
+    assertEquals(spawned, 2);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
 Deno.test("after close() a profile can no longer be removed, started or stopped", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-closed-" });
   const lingering = lingeringSpawner(["SIGTERM"]);

@@ -47,15 +47,18 @@ function lineReader(stream: ReadableStream<Uint8Array>) {
 }
 
 /**
- * Stops a smoke daemon and waits for it. SIGTERM first: a SIGKILL would leave
- * its dbus-monitor child running. kill() throws once the daemon has exited on
- * its own, which must not skip the caller's cleanup or hide its failure; the
- * SIGKILL only ends a daemon stuck past `graceMs`.
+ * Stops a smoke daemon and waits for it. SIGTERM first: the daemon's stop()
+ * ends its dbus-monitor child, which a SIGKILL or a crash would leave running
+ * (it is reparented, not killed with the daemon). kill() throws once the
+ * daemon has exited on its own, which must not skip the caller's cleanup or
+ * hide its failure; the SIGKILL only ends a daemon stuck past `graceMs`.
+ * Children seen before the stop and still running after it are killed.
  */
 async function stopDaemon(
   child: Deno.ChildProcess,
   graceMs: number,
 ): Promise<Deno.CommandStatus> {
+  const before = await childProcesses(child.pid);
   try {
     child.kill("SIGTERM");
   } catch { /* already exited */ }
@@ -68,7 +71,41 @@ async function stopDaemon(
     return await child.status;
   } finally {
     clearTimeout(killer);
+    for (const [pid, comm] of before) {
+      // The same name still on the pid: not a pid reused since the snapshot.
+      if (await processName(pid) !== comm) continue;
+      try {
+        Deno.kill(pid, "SIGKILL");
+      } catch { /* exited in between */ }
+    }
   }
+}
+
+/** A process's direct children by pid and name, from /proc (Linux only). */
+async function childProcesses(pid: number): Promise<Map<number, string>> {
+  const found = new Map<number, string>();
+  try {
+    // Each thread lists the children it started; a spawn runs on any of them.
+    for await (const task of Deno.readDir(`/proc/${pid}/task`)) {
+      const list = await Deno.readTextFile(
+        `/proc/${pid}/task/${task.name}/children`,
+      ).catch(() => "");
+      for (const word of list.split(/\s+/)) {
+        const kid = Number(word);
+        if (!word || !Number.isInteger(kid)) continue;
+        const comm = await processName(kid);
+        if (comm !== null) found.set(kid, comm);
+      }
+    }
+  } catch { /* the daemon already exited */ }
+  return found;
+}
+
+function processName(pid: number): Promise<string | null> {
+  return Deno.readTextFile(`/proc/${pid}/comm`).then(
+    (t) => t.trim(),
+    () => null,
+  );
 }
 
 /**
@@ -109,95 +146,105 @@ Deno.test("daemon boots to idle against an empty state dir and stops clean", asy
   const stderr = new Response(child.stderr).text();
   const out = lineReader(child.stdout);
   const lines: string[] = [];
-
-  // The banner is the boot-complete signal: it prints after the socket is
-  // listening and before the resume attempt.
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    assert(Date.now() < deadline, "daemon never printed its startup banner");
-    const line = await out.read(5_000);
-    if (line === null) continue;
-    lines.push(line);
-    if (line.startsWith("enil: ")) break;
-  }
-  assertEquals(
-    lines[0],
-    `enil: ${stateHome}/enil/state.json + ${stateHome}/enil/sock`,
-    "startup banner names the state file and the socket",
-  );
-
-  // A health probe must work before login and never start a LINE session.
-  const health = await Deno.connect({
-    transport: "unix",
-    path: `${stateHome}/enil/sock`,
-  });
   try {
-    await health.write(
-      new TextEncoder().encode('{"id":"health-test","cmd":"ping"}\n'),
+    // The banner is the boot-complete signal: it prints after the socket is
+    // listening and before the resume attempt.
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      assert(Date.now() < deadline, "daemon never printed its startup banner");
+      const line = await out.read(5_000);
+      if (line === null) continue;
+      lines.push(line);
+      if (line.startsWith("enil: ")) break;
+    }
+    assertEquals(
+      lines[0],
+      `enil: ${stateHome}/enil/state.json + ${stateHome}/enil/sock`,
+      "startup banner names the state file and the socket",
     );
-    const reply = await lineReader(health.readable).read(1_000);
-    assert(reply !== null, "logged-out daemon did not answer the health probe");
-    assertEquals(JSON.parse(reply), { ok: true, id: "health-test" });
+
+    // A health probe must work before login and never start a LINE session.
+    const health = await Deno.connect({
+      transport: "unix",
+      path: `${stateHome}/enil/sock`,
+    });
+    try {
+      await health.write(
+        new TextEncoder().encode('{"id":"health-test","cmd":"ping"}\n'),
+      );
+      const reply = await lineReader(health.readable).read(1_000);
+      assert(
+        reply !== null,
+        "logged-out daemon did not answer the health probe",
+      );
+      assertEquals(JSON.parse(reply), { ok: true, id: "health-test" });
+    } finally {
+      health.close();
+    }
+
+    // Give the resume attempt and the startup sweep a moment, then stop.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const grace = Date.now() + 5_000;
+    while (Date.now() < grace) {
+      const line = await out.read(1_000);
+      if (line === null) break;
+      lines.push(line);
+    }
+    const status = await stopDaemon(child, 10_000);
+    const errText = await stderr;
+    assert(
+      !/NotCapable|Requires .* access/.test(errText),
+      `the permission set is short of something:\n${errText}`,
+    );
+    assertEquals(status.code, 0, "SIGTERM exits cleanly");
+    assertEquals(
+      await Deno.stat(`${stateHome}/enil/sock`).then(() => true).catch(() =>
+        false
+      ),
+      false,
+      "the socket file is removed on stop",
+    );
+
+    // The console contract, order-free: the boot banner, the idle edge (the
+    // trailing space is setLogin's empty extra.error argument), and both sweep
+    // lines for the empty cache. The image directory does not exist yet, and a
+    // missing directory is the one sweep that stays silent by design.
+    assert(
+      lines.includes("[login] idle "),
+      "resume of an empty store goes idle",
+    );
+    assert(
+      lines.includes("[media] avatars: removed 0 (0.0 MB), kept 0 (0.0 MB)"),
+      "avatar sweep reports an empty cache",
+    );
+    assert(
+      lines.includes("[media] sweep: removed 0 (0.0 MB), kept 0 (0.0 MB)"),
+      "media sweep reports an empty cache",
+    );
+
+    // The first state file: exactly what the panel watches for.
+    const state = JSON.parse(
+      await Deno.readTextFile(`${stateHome}/enil/state.json`),
+    ) as Record<string, unknown>;
+    assertEquals(state.bootId, state.bootId as string, "bootId present");
+    assertEquals(state.me, {});
+    assertEquals(state.login, {
+      status: "idle",
+      attempt: "resume",
+      settled: true,
+    });
+    assertEquals(state.chats, []);
+    assertEquals(state.chatsRevision, 0);
+    // The event ring has its own file: state.json stays small enough for the
+    // panel to re-parse on every heartbeat.
+    assertEquals(state.events, undefined);
   } finally {
-    health.close();
+    // After a failed assertion the daemon is still running; a second stop
+    // of an exited one only waits for its status.
+    await stopDaemon(child, 3_000);
+    await stderr.catch(() => {});
+    await Deno.remove(stateHome, { recursive: true }).catch(() => {});
   }
-
-  // Give the resume attempt and the startup sweep a moment, then stop.
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
-  const grace = Date.now() + 5_000;
-  while (Date.now() < grace) {
-    const line = await out.read(1_000);
-    if (line === null) break;
-    lines.push(line);
-  }
-  child.kill("SIGTERM");
-  const status = await child.status;
-  const errText = await stderr;
-  assert(
-    !/NotCapable|Requires .* access/.test(errText),
-    `the permission set is short of something:\n${errText}`,
-  );
-  assertEquals(status.code, 0, "SIGTERM exits cleanly");
-  assertEquals(
-    await Deno.stat(`${stateHome}/enil/sock`).then(() => true).catch(() =>
-      false
-    ),
-    false,
-    "the socket file is removed on stop",
-  );
-
-  // The console contract, order-free: the boot banner, the idle edge (the
-  // trailing space is setLogin's empty extra.error argument), and both sweep
-  // lines for the empty cache. The image directory does not exist yet, and a
-  // missing directory is the one sweep that stays silent by design.
-  assert(lines.includes("[login] idle "), "resume of an empty store goes idle");
-  assert(
-    lines.includes("[media] avatars: removed 0 (0.0 MB), kept 0 (0.0 MB)"),
-    "avatar sweep reports an empty cache",
-  );
-  assert(
-    lines.includes("[media] sweep: removed 0 (0.0 MB), kept 0 (0.0 MB)"),
-    "media sweep reports an empty cache",
-  );
-
-  // The first state file: exactly what the panel watches for.
-  const state = JSON.parse(
-    await Deno.readTextFile(`${stateHome}/enil/state.json`),
-  ) as Record<string, unknown>;
-  assertEquals(state.bootId, state.bootId as string, "bootId present");
-  assertEquals(state.me, {});
-  assertEquals(state.login, {
-    status: "idle",
-    attempt: "resume",
-    settled: true,
-  });
-  assertEquals(state.chats, []);
-  assertEquals(state.chatsRevision, 0);
-  // The event ring has its own file: state.json stays small enough for the
-  // panel to re-parse on every heartbeat.
-  assertEquals(state.events, undefined);
-
-  await Deno.remove(stateHome, { recursive: true }).catch(() => {});
 });
 
 Deno.test("hide refuses a 1 MiB chat id and writes nothing", async () => {
@@ -265,8 +312,7 @@ Deno.test("hide refuses a 1 MiB chat id and writes nothing", async () => {
     try {
       conn?.close();
     } catch { /* already closed */ }
-    child.kill("SIGTERM");
-    await child.status;
+    await stopDaemon(child, 3_000);
     while (await out.read(1_000) !== null) { /* drain to EOF */ }
     await Deno.remove(stateHome, { recursive: true }).catch(() => {});
   }
@@ -352,8 +398,7 @@ Deno.test("pin and mute write their own files and refuse bad ids", async () => {
     try {
       conn?.close();
     } catch { /* already closed */ }
-    child.kill("SIGTERM");
-    await child.status;
+    await stopDaemon(child, 3_000);
     while (await out.read(1_000) !== null) { /* drain to EOF */ }
     await Deno.remove(stateHome, { recursive: true }).catch(() => {});
   }
@@ -498,10 +543,16 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
       if (line === null) break;
       lines.push(line);
     }
-    assert(
-      lines.some((line) => line.startsWith("[login] error")),
-      `no login error line:\n${lines.join("\n")}`,
-    );
+    if (!lines.some((line) => line.startsWith("[login] error"))) {
+      // stderr ends only when the daemon does: stop it before reading.
+      await stopDaemon(child, 3_000);
+      child = null;
+      throw new Error(
+        `no login error line:\n${
+          lines.join("\n")
+        }\n--- stderr\n${await stderr}`,
+      );
+    }
     // Long enough for a resume retry or a refresh round to show up if one ran.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     const status = await stopDaemon(child, 10_000);
