@@ -49,8 +49,10 @@ rm -rf -- "$qml_imports"
 - `python3 tests/qml/supervisor_test.py` exercises recovery under an offscreen
   Quickshell with fake systemctl, sockets and state. It skips without
   Quickshell and never operates the real service or LINE account.
-- `tests/qml/keytest/run.sh` runs the list view's key paths under an
-  offscreen `qmltestrunner`.
+- `tests/qml/keytest/run.sh` runs the panel's QML tests under an offscreen
+  `qmltestrunner`: logout key paths, the link notice's binding loop, the
+  toolbar row fitting its pane, category sections, the row model, the focus
+  rule, and the lightbox keeping the pointer.
 - `python3 daemon/stub_test.py` checks the stub against the protocol. It runs
   inside its own temporary `XDG_STATE_HOME`.
 - `omarchy plugin validate .` and `qmllint` need the local Omarchy shell. The

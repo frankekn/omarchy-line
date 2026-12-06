@@ -1,11 +1,11 @@
-// VERBATIM copy of /usr/share/omarchy/shell/Ui/PanelKeyCatcher.qml lines 33-123
+// VERBATIM copy of /usr/share/omarchy/shell/Ui/PanelKeyCatcher.qml lines 1 and 33-123
 // (the whole Item) from the omarchy 4.6.0rc3-1 package. Importing qs.Ui directly
 // makes qmltestrunner exit 1 with zero output (the module wants a Quickshell
 // process around it), so the shipped dispatcher body is copied in unmodified
 // instead of imitated. The shell changes between releases: compare and
 // regenerate with:
 //   pacman -Qo /usr/share/omarchy/shell/Ui/PanelKeyCatcher.qml
-//   sed -n '33,123p' /usr/share/omarchy/shell/Ui/PanelKeyCatcher.qml
+//   sed -n '1p;33,123p' /usr/share/omarchy/shell/Ui/PanelKeyCatcher.qml
 import QtQuick
 Item {
   id: root

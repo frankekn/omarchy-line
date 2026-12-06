@@ -2475,12 +2475,6 @@ class EventTest(unittest.TestCase):
                 c.close()
 
         try:
-            # connect() returns once the stub's listen backlog holds the
-            # connection, before its handler thread has joined panel_pushers.
-            # Sends from the bursts can land in that gap, and the watcher then
-            # never hears the first seqs and waits out its timeout for them.
-            # A reply comes back only after the handler registered, so one
-            # round trip proves the watcher is listening.
             rf.write(b'{"id":1,"cmd":"ping"}\n')
             rf.flush()
             self.assertTrue(read_reply(rf)["ok"])
@@ -2494,7 +2488,7 @@ class EventTest(unittest.TestCase):
                 msg = json.loads(rf.readline().decode())
                 if "event" in msg and msg["event"]["kind"] == "message":
                     seqs.append(msg["event"]["seq"])
-            self.assertEqual(sorted(seqs), seqs)
+                    self.assertEqual(list(range(1, len(seqs) + 1)), seqs)
         finally:
             rf.close()
             watcher.close()
@@ -2502,11 +2496,17 @@ class EventTest(unittest.TestCase):
     def test_a_connection_that_stops_reading_does_not_hold_up_sends(self):
         idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         idle.connect(os.path.join(self.s.state_dir, "sock"))
+        idle.settimeout(30)
+        f = idle.makefile("rwb")
         try:
+            f.write(b'{"id":1,"cmd":"ping"}\n')
+            f.flush()
+            self.assertTrue(read_reply(f)["ok"])
             big = "x" * (256 * 1024)
             for _ in range(8):
                 self.assertTrue(self.s.call(cmd="send", chat="ustub-notes", text=big)["ok"])
         finally:
+            f.close()
             idle.close()
 
     def test_a_late_reader_still_gets_the_whole_last_reply(self):
