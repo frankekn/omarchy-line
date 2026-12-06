@@ -5255,11 +5255,19 @@ Panel {
   // holds it there, a menu holds its own. Earlier attempts guessed instead,
   // from needsLogin or from the catcher holding focus, and each guess sent
   // keys somewhere hidden, once into the reply box under an open lightbox.
-  // Both triggers wait a turn: the layers' visible bindings and focusLanding
-  // update on the same change in no fixed order.
+  // The triggers wait a turn: the layers' visible bindings and focusLanding
+  // update on the same change in no fixed order. While the window is not
+  // active the holder reads null and the rule cannot move focus; that is not
+  // a move by anyone, so the placement stays, and the rule runs again when
+  // the window comes back (a restart that starts or ends while another window
+  // is active still parks focus and returns it to the reply box).
   property Item focusPlaced: null
   readonly property Item focusHolder: keyCatcher.Window.activeFocusItem
-  onFocusHolderChanged: if (root.focusHolder !== root.focusPlaced) root.focusPlaced = null
+  onFocusHolderChanged: {
+    if (!root.focusHolder) return
+    if (root.focusHolder !== root.focusPlaced) root.focusPlaced = null
+    Qt.callLater(root.settleFocus)
+  }
   onFocusLandingChanged: Qt.callLater(root.settleFocus)
   function settleFocus() {
     var held = keyCatcher.Window.activeFocusItem

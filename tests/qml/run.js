@@ -3118,7 +3118,7 @@ ok(
 );
 group("(fr) the focus rule: move focus only off a hidden holder or off the rule's own placement");
 const settleSrc = body("  function settleFocus() {");
-const holderSrc = handlerIn("  property Item focusPlaced: null", "onFocusHolderChanged: ");
+const holderSrc = body("  onFocusHolderChanged: {");
 const item = (name, visible = true) => ({ name, visible, forceActiveFocus: () => focusCalls.push(name) });
 const settle = (held, land, placed) => {
   focusCalls.length = 0;
@@ -3152,12 +3152,23 @@ const settle = (held, land, placed) => {
 }
 {
   const placed = item("keyCatcher");
-  const root = { focusHolder: placed, focusPlaced: placed };
-  new Function("root", holderSrc)(root);
-  ok(root.focusPlaced === placed, "the rule's own move keeps its placement");
+  const later = [];
+  const settleFocus = () => {};
+  const holderChanged = (root) =>
+    new Function("root", "Qt", holderSrc)(root, { callLater: (f) => later.push(f) });
+  const root = { focusHolder: placed, focusPlaced: placed, settleFocus };
+  holderChanged(root);
+  ok(root.focusPlaced === placed && later.length === 1 && later[0] === settleFocus,
+    "the rule's own move keeps its placement, and the rule runs again a turn later");
+  root.focusHolder = null;
+  later.length = 0;
+  holderChanged(root);
+  ok(root.focusPlaced === placed && later.length === 0,
+    "the window going inactive (no holder) keeps the placement: a window switch during a restart still gets the reply box back");
   root.focusHolder = item("menuInput");
-  new Function("root", holderSrc)(root);
-  ok(root.focusPlaced === null, "any other focus change forgets the placement, so the rule never takes it back");
+  holderChanged(root);
+  ok(root.focusPlaced === null && later.length === 1,
+    "any other focus change forgets the placement, so the rule never takes it back");
 }
 {
   const at = src.indexOf("  property Item focusPlaced: null");

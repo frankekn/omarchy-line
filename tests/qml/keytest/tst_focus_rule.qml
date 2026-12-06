@@ -8,6 +8,7 @@
 //   QT_QPA_PLATFORM=offscreen qmltestrunner -input tst_focus_rule.qml
 import QtQuick
 import QtTest
+import QtQuick.Window
 
 Item {
   id: root
@@ -22,7 +23,11 @@ Item {
   // Verbatim from Panel.qml.
   property Item focusPlaced: null
   readonly property Item focusHolder: keyCatcher.Window.activeFocusItem
-  onFocusHolderChanged: if (root.focusHolder !== root.focusPlaced) root.focusPlaced = null
+  onFocusHolderChanged: {
+    if (!root.focusHolder) return
+    if (root.focusHolder !== root.focusPlaced) root.focusPlaced = null
+    Qt.callLater(root.settleFocus)
+  }
   onFocusLandingChanged: Qt.callLater(root.settleFocus)
   function settleFocus() {
     var held = keyCatcher.Window.activeFocusItem
@@ -38,6 +43,10 @@ Item {
       if (root.focusHolder && !root.focusHolder.visible) Qt.callLater(root.settleFocus)
     }
   }
+
+  // Another window, to take activation away from this one.
+  Window { id: otherWin; width: 50; height: 50; visible: false
+    TextInput { width: 40; height: 20; focus: true } }
 
   function openPicture() { root.lightbox = { s: 1 }; keyCatcher.forceActiveFocus() }
 
@@ -131,6 +140,39 @@ Item {
       menuInput.forceActiveFocus(); keyCatcher.forceActiveFocus()  // user moves away and back
       root.needsLogin = false; wait(0)
       compare(holder(), keyCatcher, "a placement the user moved off is no longer the rule's")
+    }
+    function away() { otherWin.visible = true; otherWin.requestActivate(); wait(50) }
+    function back() { keyCatcher.Window.window.requestActivate(); wait(50); otherWin.visible = false; wait(20) }
+    function test_windowSwitchDuringRestart() {
+      replyField.forceActiveFocus()
+      root.needsLogin = true; wait(0)
+      compare(holder(), keyCatcher, "restart parks focus on the catcher")
+      away(); back()
+      root.needsLogin = false; wait(0)
+      compare(holder(), replyField, "a window switch in between keeps the placement: back to reply")
+    }
+    function test_restartStartsWhileAway() {
+      replyField.forceActiveFocus()
+      away()
+      root.needsLogin = true; wait(0)
+      back()
+      compare(holder(), keyCatcher, "the reply box hidden while away is left on return")
+      root.needsLogin = false; wait(0)
+      compare(holder(), replyField, "and the turn back returns it")
+    }
+    function test_restartEndsWhileAway() {
+      replyField.forceActiveFocus()
+      root.needsLogin = true; wait(0)
+      away()
+      root.needsLogin = false; wait(0)
+      back()
+      compare(holder(), replyField, "a restart that ends while away returns focus on return")
+    }
+    function test_escParkedSurvivesWindowSwitch() {
+      replyField.forceActiveFocus()
+      keyCatcher.forceActiveFocus()
+      away(); back()
+      compare(holder(), keyCatcher, "Esc-parked focus stays after a window switch")
     }
   }
 }
