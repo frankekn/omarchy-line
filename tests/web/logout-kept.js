@@ -82,6 +82,12 @@ export async function logoutKept(h) {
     await page.locator("#line-logout").click();
     await page.locator("#settings").waitFor({ state: "hidden" });
   };
+  const focusInLiveRegion = () =>
+    page.evaluate(() =>
+      document.activeElement.closest(
+        "[aria-live], [role=alert], [role=status], [role=log]",
+      ) !== null
+    );
   const signInToLine = async () => {
     await page.getByRole("button", { name: "Sign in to LINE" }).click();
     await page.locator("#workspace:not([hidden])").waitFor({ timeout: 30000 });
@@ -305,7 +311,8 @@ export async function logoutKept(h) {
   h.step("retry-kept-after-close-brings-the-reason-back");
 
   // The sign-in button hides from starting on. Focus on it moves to the card
-  // text, not the page body; focus elsewhere stays where it is.
+  // heading, not the page body and not the live card text, which would then
+  // be read twice; focus elsewhere stays where it is.
   const startingState = JSON.stringify({
     web: "state",
     state: { ...idle, login: { status: "starting" } },
@@ -316,9 +323,10 @@ export async function logoutKept(h) {
   await signIn.waitFor({ state: "hidden" });
   assert.equal(
     await page.evaluate(() => document.activeElement?.id),
-    "line-login-message",
-    "focus leaves the hidden sign-in button for the card text",
+    "line-login-title",
+    "focus leaves the hidden sign-in button for the card heading",
   );
+  assert.equal(await focusInLiveRegion(), false, "a press is read once");
   tap.socket.send(idleState);
   await signIn.waitFor();
   await kept.waitFor();
@@ -364,7 +372,7 @@ export async function logoutKept(h) {
   h.step("card-text-is-a-live-region-written-only-on-change");
 
   // QR and PIN hide the line, and the focus that was on it moves to the card
-  // text; idle and error bring it back.
+  // heading; idle and error bring it back.
   await retry.focus();
   tap.socket.send(JSON.stringify({
     web: "state",
@@ -373,8 +381,13 @@ export async function logoutKept(h) {
   await kept.waitFor({ state: "hidden" });
   assert.equal(
     await page.evaluate(() => document.activeElement?.id),
-    "line-login-message",
-    "focus leaves the hidden retry for the card text, not the body",
+    "line-login-title",
+    "focus leaves the hidden retry for the card heading, not the body",
+  );
+  assert.equal(
+    await focusInLiveRegion(),
+    false,
+    "the card text is read once",
   );
   tap.socket.send(JSON.stringify({
     web: "state",
