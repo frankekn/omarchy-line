@@ -287,6 +287,10 @@ export interface ProfileManagerOptions {
   stopGraceMs?: number;
 }
 
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 /** Resolves true when `proc` exits within `ms`, false when it is still running. */
 function exitsWithin(proc: SpawnedProcess, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -330,6 +334,18 @@ export class ProfileManager {
    * restart nothing remembers them (SAFETY.md says so).
    */
   readonly #unpurged = new Set<string>();
+  /**
+   * Names an add() holds from its first check to its record: they count as
+   * taken and against MAX_PROFILES across its awaits. Not in #records, so no
+   * registry write saves a profile that is still being added.
+   */
+  readonly #adding = new Set<string>();
+  /**
+   * The last registry write. Each write waits for it, so the file on disk
+   * never goes back to a list older than one already saved: a stale write
+   * landing last would bring back a removed profile or undo a stop.
+   */
+  #writes: Promise<void> = Promise.resolve();
   readonly #stopGraceMs: number;
   #closed = false;
 
@@ -391,7 +407,7 @@ export class ProfileManager {
         "Profile 名稱只允許小寫英文、數字、- 與 _（1-32 字元，且不可為 default）",
       );
     }
-    if (this.#records.has(name)) {
+    if (this.#records.has(name) || this.#adding.has(name)) {
       throw new Error(`Profile "${name}" 已存在`);
     }
     // Its old daemon still writes into the same directory, and a purge under
@@ -399,34 +415,35 @@ export class ProfileManager {
     if (this.#removing.has(name) || this.#exiting.has(name)) {
       throw new Error(`Profile "${name}" 正在移除，請稍後再試`);
     }
-    if (this.#records.size >= MAX_PROFILES) {
+    if (this.#records.size + this.#adding.size >= MAX_PROFILES) {
       throw new Error(`最多只能建立 ${MAX_PROFILES} 個額外 profile`);
     }
-    const dir = profileStateDir(this.#baseStateDir, name);
-    if (this.#unpurged.has(name)) {
-      // Held as removing, so a second add() of the name cannot delete the
-      // directory this one is about to recreate.
-      this.#removing.add(name);
-      try {
-        await Deno.remove(dir, { recursive: true });
-      } catch (e) {
-        if (!(e instanceof Deno.errors.NotFound)) {
-          const reason = e instanceof Error ? e.message : String(e);
-          throw new Error(
-            `Profile "${name}" 之前的資料還沒刪除，無法重新建立：${dir}（${reason}）`,
-          );
+    // Before the first await: a second add() of the name, or one past the
+    // cap, is refused instead of passing the checks above as well.
+    this.#adding.add(name);
+    try {
+      const dir = profileStateDir(this.#baseStateDir, name);
+      if (this.#unpurged.has(name)) {
+        try {
+          await Deno.remove(dir, { recursive: true });
+        } catch (e) {
+          if (!(e instanceof Deno.errors.NotFound)) {
+            const reason = e instanceof Error ? e.message : String(e);
+            throw new Error(
+              `Profile "${name}" 之前的資料還沒刪除，無法重新建立：${dir}（${reason}）`,
+            );
+          }
         }
-      } finally {
-        this.#removing.delete(name);
+        this.#unpurged.delete(name);
       }
-      this.#unpurged.delete(name);
+      await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+      // A close() during the awaits above: the manager takes no more changes,
+      // and a registry write now would start this profile at the next boot.
+      if (this.#closed) throw new Error("Profile manager is stopped");
+      this.#records.set(name, { name, enabled: true, createdAt: Date.now() });
+    } finally {
+      this.#adding.delete(name);
     }
-    await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
-    // A close() during the awaits above: the manager takes no more changes,
-    // and a registry write now would start this profile at the next boot.
-    if (this.#closed) throw new Error("Profile manager is stopped");
-    const rec: ProfileRecord = { name, enabled: true, createdAt: Date.now() };
-    this.#records.set(name, rec);
     await this.#persist();
     await this.#ensureRunning(name);
     const list = await this.list();
@@ -470,7 +487,18 @@ export class ProfileManager {
     // Before the registry write: a start() during it must find the child
     // stopping, recorded in #exiting, and wait for it.
     void this.#stopChild(name);
-    await this.#persist();
+    try {
+      await this.#persist();
+    } catch (e) {
+      // The child is stopping and memory says stopped, so the next saved
+      // change records it. Until then the file still has it enabled.
+      throw new Error(
+        `Profile "${name}" 已停止，但 profile 清單存不進磁碟（${
+          errorText(e)
+        }）：清單下次存檔成功前若重新啟動 daemon，它會再啟動`,
+        { cause: e },
+      );
+    }
   }
 
   async remove(name: string, purge = false): Promise<void> {
@@ -499,13 +527,13 @@ export class ProfileManager {
       } catch (e) {
         registryError = e;
       }
+      const listEffect =
+        "清單下次存檔成功前若重新啟動 daemon，它會回到清單，清單沒記下它已停止的話也會再啟動";
       const listNote = registryError === null
         ? ""
         : `；profile 清單也存不進磁碟（${
-          registryError instanceof Error
-            ? registryError.message
-            : String(registryError)
-        }）：清單下次存檔成功前若重新啟動 daemon，它會回到清單，清單沒記下它已停止的話也會再啟動`;
+          errorText(registryError)
+        }）：${listEffect}`;
       this.#onRemoved?.(name);
       // The child flushes state, messages and a logout after SIGTERM, and
       // those writes recreate files in its directory. Purge only once it has
@@ -536,7 +564,14 @@ export class ProfileManager {
           this.#unpurged.delete(name);
         }
       }
-      if (registryError !== null) throw registryError;
+      if (registryError !== null) {
+        throw new Error(
+          `Profile "${name}" 已移除，但 profile 清單存不進磁碟（${
+            errorText(registryError)
+          }）：${listEffect}`,
+          { cause: registryError },
+        );
+      }
     } finally {
       this.#removing.delete(name);
     }
@@ -553,8 +588,17 @@ export class ProfileManager {
     }
   }
 
-  async #persist(): Promise<void> {
-    await writeRegistry(this.#baseStateDir, [...this.#records.values()]);
+  /**
+   * Saves #records as they are when this write's turn comes, after every
+   * earlier write. A failed write rejects for its caller only; the next one
+   * still runs.
+   */
+  #persist(): Promise<void> {
+    const write = this.#writes.then(() =>
+      writeRegistry(this.#baseStateDir, [...this.#records.values()])
+    );
+    this.#writes = write.catch(() => {});
+    return write;
   }
 
   #ensureRunning(name: string): Promise<void> {

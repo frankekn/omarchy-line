@@ -164,9 +164,13 @@ function profileErrorStatus(message: string): number {
   // close() ran: the daemon is shutting down.
   if (message.includes("Profile manager is stopped")) return 503;
   if (message.includes("找不到")) return 404;
-  // Its data could not be deleted: the profile left the list anyway, or the
-  // name cannot come back yet. The server's failure, not a bad request.
-  if (message.includes("已移除，但") || message.includes("無法重新建立")) {
+  // The removal or stop took effect in memory, but its data could not be
+  // deleted or the profile list could not be saved; or the name cannot come
+  // back yet. The server's failure, not a bad request.
+  if (
+    message.includes("已移除，但") || message.includes("已停止，但") ||
+    message.includes("無法重新建立")
+  ) {
     return 500;
   }
   // The name is taken, or an old daemon of it has not exited yet.
