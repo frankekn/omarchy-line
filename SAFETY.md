@@ -46,8 +46,13 @@ of them must update this page in the same commit.
   browser's own cache may also keep a file it fetched; the server lets it
   reuse one for up to a week. The web page's offline copies in the browser
   (recent chats, history, and pictures), which it may still show, stay until
-  the web page is open after you log out of LINE, or until you sign out of
-  the web page. Clear the site's data and browser cache on that device to
+  the web page is open after you log out of LINE, or until the web page on
+  that device finds that its web sign-in
+  has ended (you sign out of it there, or it connects after the sign-in
+  expired or was revoked). A device that stays offline or is not opened
+  again keeps them. A login to another LINE account usually clears the old
+  account's copies too, but a page that is just loading can miss the switch;
+  they then stay until its web sign-in ends. Clear the site's data and browser cache on that device to
   remove all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
@@ -217,9 +222,10 @@ login.
 | `profiles/<name>/notices.json` | Notification titles and previews written by child profiles and watched by the primary web server for multi-profile Web Push. Emptied when that profile logs out of LINE (also when the daemon stops right after) and when it starts with no saved session. |
 
 Each browser also stores its web sign-in cookie and local drafts, reply
-targets, mentions and unconfirmed sends, and may cache media. Each chat draft
-and each unconfirmed send has a separate local storage record so other tabs
-can update their own records independently. While connected, the web page
+targets, mentions and unconfirmed sends, keeps offline copies of recent
+chats and history in IndexedDB, and may keep thumbnails and profile pictures
+in its media cache. Each chat draft and each unconfirmed send has a separate local
+storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition
 finishes. It can
 review, edit, dismiss, or approve Agent suggested drafts. Leaving the web
@@ -290,8 +296,11 @@ session keys able to fetch it.
   the login certificate, the message history, the saved names, and the media
   on disk. If a field cannot be deleted (for example, the file is not
   writable), the logout reports an error and the token stays in
-  `storage.json`. The panel and web page keep that error on the login screen
-  with a button to log out again. Fix the cause and log out again, or stop the
+  `storage.json`. The panel or web page that sent the logout shows that error
+  on the login screen, with buttons to log out again or dismiss it. Only that
+  panel or page keeps it, in memory: a web page loses it when it is closed or
+  reloaded, and the panel when it restarts. A later successful logout or login
+  also clears it. Fix the cause and log out again, or stop the
   daemon and delete `storage.json` from the state directory by hand. That
   also removes the E2EE keys and the login certificate; the next login creates
   new ones. A daemon that is
@@ -302,10 +311,13 @@ session keys able to fetch it.
   done; that includes the open push connection, which stops sending. A
   stopping daemon likewise lets a logged-in session send only that logout.
   This covers every request made with the session's token. Profile pictures
-  and sticker details are downloaded from LINE's public CDN without it. Such
-  downloads may still go out after a logout or stop begins, and after the
-  logout has ended: ones already queued, and ones that opening a chat asked
-  for while it was under way.
+  and sticker details are downloaded from LINE's public CDN without it, and
+  so are the stickers and FLEX images the panel shows, from their own URLs.
+  Such downloads may still go out after a logout or stop begins, and after
+  the logout has ended. These include ones already queued; ones that work under
+  way when it began asks for, such as a chat-list refresh, a page of history,
+  or a login the logout cancelled; and, during a stop, ones that opening a
+  chat or the sticker picker asks for.
 - **To remove one extra profile and its data**, run
   `enil-ctl profiles remove <name> --purge`. The daemon stops that profile's
   daemon (SIGTERM, then SIGKILL after 5 seconds) and deletes
@@ -329,7 +341,13 @@ session keys able to fetch it.
   without `--purge` stop its daemon the same way: SIGTERM, then SIGKILL after
   5 seconds. A stop answers without waiting for that; a remove without
   `--purge` waits for it and keeps `profiles/<name>/` on disk. When the main
-  daemon itself shuts down, it sends the profile daemons SIGTERM only.
+  daemon itself shuts down, the shutdown sends the profile daemons only
+  SIGTERM; a profile stopped a few seconds before can still get the SIGKILL
+  its stop sends. Under `enil.service`, `systemctl stop` also has systemd
+  signal every process of the service, and send SIGKILL to any still running
+  after its stop timeout. systemd's default is 90 seconds; Omarchy sets it
+  to 2 seconds for user services, the same as the daemon's own limit for
+  its shutdown.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then
