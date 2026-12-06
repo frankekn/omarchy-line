@@ -58,7 +58,16 @@ async function stopDaemon(
   child: Deno.ChildProcess,
   graceMs: number,
 ): Promise<Deno.CommandStatus> {
-  const before = await childProcesses(child.pid);
+  // Once the daemon is reaped its pid can belong to anyone, and so can the
+  // children listed under it: no snapshot then. A settled status wins the
+  // race because its callback runs before any timer.
+  const exited = await Promise.race([
+    child.status.then(() => true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0)),
+  ]);
+  const before = exited
+    ? new Map<number, string>()
+    : await childProcesses(child.pid);
   try {
     child.kill("SIGTERM");
   } catch { /* already exited */ }
@@ -71,9 +80,9 @@ async function stopDaemon(
     return await child.status;
   } finally {
     clearTimeout(killer);
-    for (const [pid, comm] of before) {
-      // The same name still on the pid: not a pid reused since the snapshot.
-      if (await processName(pid) !== comm) continue;
+    for (const [pid, started] of before) {
+      // The same start time on the pid: not a pid reused since the snapshot.
+      if ((await processStat(pid))?.started !== started) continue;
       try {
         Deno.kill(pid, "SIGKILL");
       } catch { /* exited in between */ }
@@ -81,31 +90,37 @@ async function stopDaemon(
   }
 }
 
-/** A process's direct children by pid and name, from /proc (Linux only). */
+/**
+ * A process's direct children by pid and start time (Linux only). The
+ * parent field is read from the stat file of every process in /proc rather
+ * than from the per-thread "children" files, which a kernel without
+ * CONFIG_PROC_CHILDREN does not have.
+ */
 async function childProcesses(pid: number): Promise<Map<number, string>> {
   const found = new Map<number, string>();
-  try {
-    // Each thread lists the children it started; a spawn runs on any of them.
-    for await (const task of Deno.readDir(`/proc/${pid}/task`)) {
-      const list = await Deno.readTextFile(
-        `/proc/${pid}/task/${task.name}/children`,
-      ).catch(() => "");
-      for (const word of list.split(/\s+/)) {
-        const kid = Number(word);
-        if (!word || !Number.isInteger(kid)) continue;
-        const comm = await processName(kid);
-        if (comm !== null) found.set(kid, comm);
-      }
-    }
-  } catch { /* the daemon already exited */ }
+  for await (const entry of Deno.readDir("/proc")) {
+    const kid = Number(entry.name);
+    if (!Number.isInteger(kid)) continue;
+    const stat = await processStat(kid);
+    if (stat?.parent === pid) found.set(kid, stat.started);
+  }
   return found;
 }
 
-function processName(pid: number): Promise<string | null> {
-  return Deno.readTextFile(`/proc/${pid}/comm`).then(
-    (t) => t.trim(),
-    () => null,
-  );
+/**
+ * Parent pid and start time (clock ticks since boot) from /proc/<pid>/stat,
+ * null once the process is gone. A pid plus its start time names one process
+ * for the life of the boot. The name field sits in parentheses and may hold
+ * spaces or ")", so the fields are counted from the last ")".
+ */
+async function processStat(
+  pid: number,
+): Promise<{ parent: number; started: string } | null> {
+  const text = await Deno.readTextFile(`/proc/${pid}/stat`).catch(() => null);
+  if (text === null) return null;
+  // Fields 3 onward: state, ppid, ..., starttime is field 22.
+  const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+  return { parent: Number(fields[1]), started: fields[19] };
 }
 
 /**
