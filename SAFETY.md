@@ -50,10 +50,10 @@ of them must update this page in the same commit.
   that device finds that its web sign-in
   has ended (you sign out of it there, or it connects after the sign-in
   expired or was revoked). A device that stays offline or is not opened
-  again keeps them. A login to another LINE account usually clears the old
-  account's copies too, but a page that is just loading can miss the switch;
-  they then stay until its web sign-in ends. Clear the site's data and browser cache on that device to
-  remove all of the browser's copies. A message
+  again keeps them. A login to another LINE account clears the old account's
+  copies too, once the web page on that device is open and sees the new
+  account. Clear the site's data and browser cache on that device to remove
+  all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
   not stop the daemon. [When LINE restricts the

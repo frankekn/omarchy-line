@@ -53,6 +53,77 @@ async function waitIndexedDbSeeded(page, chat) {
   }, "IndexedDB snapshot and chat history persistence");
 }
 
+// Leave copies of a second account in this profile, as a page that missed
+// the switch would, and drop the last-account pointer so the next load has
+// nothing to hydrate before live state arrives.
+async function seedOtherAccount(page) {
+  await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("enil-cache-v1", 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(["meta", "snapshots", "histories"], "readwrite");
+    const meta = tx.objectStore("meta");
+    meta.delete("lastAccount:default");
+    meta.put({
+      key: "lru:default\0u-other",
+      profile: "default",
+      account: "u-other",
+      chats: ["c-other"],
+    });
+    tx.objectStore("snapshots").put({
+      key: "default\0u-other",
+      profile: "default",
+      account: "u-other",
+      me: { mid: "u-other" },
+      chats: [],
+    });
+    tx.objectStore("histories").put({
+      key: "default\0u-other\0c-other",
+      profile: "default",
+      account: "u-other",
+      chat: "c-other",
+      messages: [{ id: "o1", text: "other" }],
+    });
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  });
+}
+
+async function inspectCache(page) {
+  return await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("enil-cache-v1", 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(["meta", "snapshots", "histories"], "readonly");
+    const read = (req) =>
+      new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    const [last, metaKeys, snapKeys, histKeys] = await Promise.all([
+      read(tx.objectStore("meta").get("lastAccount:default")),
+      read(tx.objectStore("meta").getAllKeys()),
+      read(tx.objectStore("snapshots").getAllKeys()),
+      read(tx.objectStore("histories").getAllKeys()),
+    ]);
+    db.close();
+    const keys = [...metaKeys, ...snapKeys, ...histKeys].map(String);
+    return {
+      last: last?.account || "",
+      other: keys.filter((k) => k.includes("u-other")).length,
+      own: snapKeys.length,
+      mediaCleared: globalThis.__mediaCacheDeletes.includes("enil-media-v1"),
+    };
+  });
+}
+
 export async function phase2Cache(h) {
   const context = await h.context({ locale: "en-US" });
   await context.addInitScript(() => {
@@ -263,6 +334,41 @@ export async function phase2Cache(h) {
   );
   assert.equal(h.dialogs.length, 0);
   h.step("phase2-reload-queued-degrades-to-failed-no-confirm");
+
+  // 5. Another account's copies left behind are cleared when live state
+  // arrives with no cached account to hydrate, and a same-account reload
+  // keeps the media cache. The test origin is not a secure context and has
+  // no CacheStorage, so a stand-in records which caches the page deletes.
+  await context.addInitScript(() => {
+    const deleted = [];
+    globalThis.__mediaCacheDeletes = deleted;
+    globalThis.caches = {
+      delete: (name) => {
+        deleted.push(String(name));
+        return Promise.resolve(true);
+      },
+    };
+  });
+  dropReconnects = true;
+  activeSocket.close();
+  await page.locator("#connection:not(.connected)").waitFor();
+  await seedOtherAccount(page);
+  dropReconnects = false;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#connection.connected").waitFor();
+  await until(async () => {
+    const seen = await inspectCache(page);
+    return seen.other === 0 && seen.mediaCleared && seen.own > 0 &&
+      seen.last && seen.last !== "u-other";
+  }, "other account's copies and media cache cleared");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#connection.connected").waitFor();
+  await page.locator(".chat-row").first().waitFor({ state: "visible" });
+  await page.waitForTimeout(500);
+  const kept = await inspectCache(page);
+  assert.equal(kept.mediaCleared, false);
+  assert.ok(kept.own > 0);
+  h.step("phase2-other-account-copies-cleared-on-load");
 
   await context.close();
 }
