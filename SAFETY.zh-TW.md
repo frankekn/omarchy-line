@@ -218,8 +218,8 @@ daemon 刪掉，不管送出成功或失敗。
   E2EE 金鑰、登入憑證、訊息歷史、存下來的名字和媒體都還留在磁碟上。欄位刪不掉時
   （例如檔案不能寫入），登出會回報錯誤，token 會留在 `storage.json`。送出登出的面板或
   網頁會把這個錯誤顯示在登入畫面上，並提供再登出一次和略過的按鈕。只有那個面板或網頁會
-  留著它，而且只在記憶體裡：網頁關掉或重新載入就沒了，面板要重新啟動才會消失。之後登出或
-  登入成功也會清掉它。排除原因後再登出一次，或停掉
+  留著它，而且只在記憶體裡：網頁關掉或重新載入就沒了，面板要重新啟動才會消失。之後從同一個
+  面板或網頁登出成功，或是登入成功，也會清掉它。排除原因後再登出一次，或停掉
   daemon，再從 state 目錄手動刪掉 `storage.json`。這樣也會刪掉 E2EE 金鑰和
   登入憑證，下次登入會重新產生。daemon 關閉時，會等登出完成最多 2 秒（關閉期間才送來的
   登出也算），並拒絕新的登入；被截斷的登出會把 token 留在 `storage.json`。登出一開始，
@@ -227,8 +227,9 @@ daemon 刪掉，不管送出成功或失敗。
   也會停止送出。daemon 關閉時，已登入的 session 也只能送出登出請求。這適用於所有帶
   session token 的請求。大頭貼和貼圖資訊是從 LINE 的公開 CDN 下載，不帶 token；面板顯示的
   貼圖和 FLEX 圖片也一樣，從各自的網址下載。登出或關閉開始後，甚至登出結束後，這類下載
-  仍可能送出。其中包括已排定的；開始時已在進行的工作要求的，例如聊天列表更新、一頁歷史
-  訊息，或被登出取消的登入；以及關閉期間打開聊天或貼圖選擇器要求的。
+  仍可能送出。其中包括已經排定的下載；登出或關閉開始時已在進行的工作所要求的下載，例如
+  聊天列表更新、一頁歷史訊息，或被登出取消的登入；以及關閉期間你打開的聊天或貼圖選擇器
+  所要求的下載。
 - **要移除一個額外 profile 和它的資料**，執行 `enil-ctl profiles remove <name> --purge`。
   daemon 會先停掉該 profile 的 daemon（送 SIGTERM，5 秒後再送 SIGKILL），等它結束後
   才刪除 `profiles/<name>/`，因為它在關閉時還會寫入狀態和訊息。如果它沒有結束，或目錄
@@ -236,18 +237,23 @@ daemon 刪掉，不管送出成功或失敗。
   等該 process 結束後再手動刪除。在目錄刪掉之前，用同一個名稱新增 profile 時會先刪掉這個
   目錄，刪不掉就拒絕新增。daemon 只在重新啟動前記得這件事；重新啟動後，同名的新 profile
   會沿用這個目錄和裡面的 session 金鑰。如果 profile 清單本身存不進磁碟，移除和刪除資料
-  照樣進行，指令會回報這個錯誤；刪除資料也失敗時，兩個錯誤一起回報。在清單下一次成功存檔
-  （新增、移除、啟動或停止任何 profile）之前，磁碟上的清單仍列著這個 profile。daemon 若在
-  那之前重新啟動，這個 profile 會回到清單；除非磁碟上的清單已記下它被停止，它的 daemon 也
-  會再啟動，資料沒刪掉時會用原本的 session 金鑰。要結束它的 LINE session，請先讓該
-  profile 登出。
+  照樣進行，指令會回報這個錯誤；刪除資料也失敗時，兩個錯誤一起回報。如果磁碟上的清單原本
+  列著這個 profile，在下一次會存下清單的變更成功之前，它都還列在上面。daemon 若在那之前
+  重新啟動，這個 profile 會回到清單；除非磁碟上的清單已記下它被停止，它的 daemon 也會再
+  啟動。這時如果原本的 session 金鑰還在磁碟上，它會沿用這些金鑰。要結束它的 LINE
+  session，請先讓該 profile 登出。
 - **停止 profile**（`enil-ctl profiles stop <name>`）和不加 `--purge` 的移除，也用同樣
   方式停掉它的 daemon：送 SIGTERM，5 秒後再送 SIGKILL。停止指令不等它結束就回覆；不加
-  `--purge` 的移除會等它結束，並把 `profiles/<name>/` 留在磁碟上。主 daemon 自己關閉時，
-  關閉本身只對各 profile 的 daemon 送 SIGTERM；幾秒前才被停止的 profile 仍可能收到那次停止
-  送出的 SIGKILL。用 `enil.service` 執行時，`systemctl stop` 還會讓 systemd 對這個 service
-  的每個 process 送信號，超過停止逾時仍在跑的會收到 SIGKILL。systemd 預設的逾時是 90 秒；
-  Omarchy 把 user service 的逾時設成 2 秒，和 daemon 自己關閉的時間上限相同。
+  `--purge` 的移除會等它結束，並把 `profiles/<name>/` 留在磁碟上。停止之後如果 profile
+  清單存不進磁碟，profile 照樣會停止，指令會回報錯誤，但在下一次會存下清單的變更成功之前，
+  磁碟上的清單仍記著它是啟用的；主 daemon 若在那之前重新啟動，這個 profile 會再啟動。
+  主 daemon 自己關閉時，關閉本身只對各 profile 的 daemon 送 SIGTERM；幾秒前才被停止的
+  profile 仍可能收到那次停止送出的 SIGKILL。用 `enil.service` 執行時，`systemctl stop`
+  的時候，以及主 daemon 每次自己結束時（當掉或正常結束），systemd 都會對這個 service
+  還留著的每個 process 送 SIGTERM，超過停止逾時仍在跑的會收到 SIGKILL
+  （`KillMode=control-group`，也就是預設值）。systemd 預設的逾時是 90 秒；Omarchy 把 user
+  service 的逾時設成 2 秒，和 daemon 自己關閉的時間上限相同。主 daemon 自己結束後，
+  `Restart=always` 會再啟動它，它會啟動磁碟上的清單裡所有啟用的 profile。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、

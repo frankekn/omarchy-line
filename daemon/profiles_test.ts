@@ -495,7 +495,14 @@ Deno.test("a purge whose registry write fails still deletes the data, so the nam
     // A directory where the registry goes: its rename fails.
     await Deno.remove(`${base}/profiles.json`);
     await Deno.mkdir(`${base}/profiles.json`);
-    await assertRejects(() => mgr.remove("work", true), Error, "directory");
+    const err = await assertRejects(
+      () => mgr.remove("work", true),
+      Error,
+      "directory",
+    );
+    // The list on disk still names it: a restart brings it back.
+    assert(err.message.includes("已移除，但"), err.message);
+    assert(err.message.includes("重新啟動 daemon，它會回到清單"), err.message);
     assertEquals(removed, ["work"], "push forgets the profile all the same");
     assertEquals(await exists(dir), false);
     await Deno.remove(`${base}/profiles.json`);
@@ -536,6 +543,191 @@ Deno.test("a purge that fails while the registry write fails reports both, and t
     assertEquals((await readRegistry(base)).map((r) => r.name), ["home"]);
   } finally {
     mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a registry write that started before a removal cannot land after it", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-registry-order-" });
+  const { spawner } = fakeSpawner();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  const fs: { mkdir: typeof Deno.mkdir } = Deno;
+  const realMkdir = fs.mkdir;
+  const atMkdir = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  try {
+    await mgr.add("work");
+    await mgr.add("home");
+    // Holds the first registry write after this point at its mkdir.
+    fs.mkdir = (path, options) => {
+      if (path !== base || held) return realMkdir(path, options);
+      held = true;
+      atMkdir.resolve();
+      return gate.promise.then(() => realMkdir(path, options));
+    };
+    const stopping = mgr.stop("home");
+    await atMkdir.promise;
+    const removing = mgr.remove("work");
+    // Unordered, the removal's write lands now and the stop's lands after it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      removing.catch(() => {}),
+      new Promise((r) => timer = setTimeout(r, 200)),
+    ]);
+    clearTimeout(timer);
+    gate.resolve();
+    await Promise.all([stopping, removing]);
+    const onDisk = await readRegistry(base);
+    assertEquals(onDisk.map((r) => [r.name, r.enabled]), [["home", false]]);
+  } finally {
+    fs.mkdir = realMkdir;
+    gate.resolve();
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a queued registry write saves the profiles as they are at its turn", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-registry-turn-" });
+  const target = `${base}/profiles.json`;
+  const { spawner } = fakeSpawner();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  const fs: { mkdir: typeof Deno.mkdir; rename: typeof Deno.rename } = Deno;
+  const realMkdir = fs.mkdir;
+  const realRename = fs.rename;
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  let renames = 0;
+  try {
+    for (const name of ["work", "home", "spare"]) await mgr.add(name);
+    fs.mkdir = (path, options) => {
+      if (path !== base || held) return realMkdir(path, options);
+      held = true;
+      return gate.promise.then(() => realMkdir(path, options));
+    };
+    // The removal's own write is the third and fails.
+    fs.rename = (from, to) =>
+      to === target && ++renames === 3
+        ? Promise.reject(new Error("synthetic rename failure"))
+        : realRename(from, to);
+    const first = mgr.stop("home");
+    const second = mgr.stop("spare");
+    const removing = mgr.remove("work");
+    gate.resolve();
+    await Promise.all([first, second]);
+    await assertRejects(() => removing, Error, "已移除，但");
+    // The second write was queued before the removal but ran after it.
+    const onDisk = await readRegistry(base);
+    assertEquals(onDisk.map((r) => r.name), ["home", "spare"]);
+  } finally {
+    fs.mkdir = realMkdir;
+    fs.rename = realRename;
+    gate.resolve();
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("concurrent adds of one name, or past the cap, let only one through", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-add-race-" });
+  const { spawned, spawner } = fakeSpawner();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    const same = await Promise.allSettled([mgr.add("work"), mgr.add("work")]);
+    assertEquals(same.map((r) => r.status), ["fulfilled", "rejected"]);
+    assertEquals(spawned.length, 1);
+
+    // A failed add gives its name back.
+    await Deno.writeTextFile(`${base}/profiles/home`, "");
+    await assertRejects(() => mgr.add("home"));
+    await Deno.remove(`${base}/profiles/home`);
+    await mgr.add("work-b");
+    await mgr.add("home");
+
+    // MAX_PROFILES is 16: 3 added, 12 more, then two race for the last one.
+    for (let i = 0; i < 12; i++) await mgr.add(`p${i}`);
+    const last = await Promise.allSettled([mgr.add("x1"), mgr.add("x2")]);
+    assertEquals(last.map((r) => r.status), ["fulfilled", "rejected"]);
+    assertEquals((await mgr.list()).length, 1 + 16);
+    assertEquals((await readRegistry(base)).length, 16);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a stop whose registry write fails still stops, and says a restart starts it again", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-stop-registry-" });
+  const { spawned, spawner } = fakeSpawner();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    const err = await assertRejects(() => mgr.stop("work"), Error, "directory");
+    assert(err.message.includes("已停止，但"), err.message);
+    assert(err.message.includes("重新啟動 daemon，它會再啟動"), err.message);
+    assertEquals(spawned[0].killed, true);
+    const work = (await mgr.list()).find((p) => p.name === "work");
+    assertEquals([work?.enabled, work?.running], [false, false]);
+    // The next change that saves the list records the stop.
+    await Deno.remove(`${base}/profiles.json`);
+    await mgr.add("home");
+    const onDisk = await readRegistry(base);
+    assertEquals(onDisk.map((r) => [r.name, r.enabled]), [
+      ["work", false],
+      ["home", true],
+    ]);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test({
+  name:
+    "a purge that cannot delete the dir while the registry write fails reports both",
+  ignore: Deno.uid() === 0,
+}, async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-purge-dir-list-" });
+  const dir = `${base}/profiles/work`;
+  const { spawner } = fakeSpawner();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await Deno.writeTextFile(`${dir}/storage.json`, "{}");
+    await Deno.chmod(dir, 0o500);
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    const err = await assertRejects(() => mgr.remove("work", true), Error);
+    assert(err.message.includes("資料未能完全刪除"), err.message);
+    assert(err.message.includes("profile 清單也存不進磁碟"), err.message);
+    assert(err.message.includes("重新啟動 daemon，它會回到清單"), err.message);
+    assertEquals(await exists(`${dir}/storage.json`), true);
+  } finally {
+    mgr.close();
+    await Deno.chmod(dir, 0o700).catch(() => {});
     await Deno.remove(base, { recursive: true });
   }
 });
@@ -895,6 +1087,13 @@ Deno.test("the web API maps the profile manager's own errors to status codes", a
       assertEquals(await call("POST", "/api/profiles", "keys"), 500);
       await Deno.chmod(`${base}/profiles/keys`, 0o700);
     }
+    // The stop and the removal took effect; only the list on disk is stale.
+    assertEquals(await call("POST", "/api/profiles", "list"), 201);
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    assertEquals(await call("POST", "/api/profiles/list/stop"), 500);
+    assertEquals(await call("DELETE", "/api/profiles/list"), 500);
+    await Deno.remove(`${base}/profiles.json`);
     // The daemon is shutting down; the web API still serves for a moment.
     mgr.close();
     assertEquals(await call("POST", "/api/profiles", "spare"), 503);

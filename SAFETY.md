@@ -299,8 +299,9 @@ session keys able to fetch it.
   `storage.json`. The panel or web page that sent the logout shows that error
   on the login screen, with buttons to log out again or dismiss it. Only that
   panel or page keeps it, in memory: a web page loses it when it is closed or
-  reloaded, and the panel when it restarts. A later successful logout or login
-  also clears it. Fix the cause and log out again, or stop the
+  reloaded, and the panel when it restarts. A later successful logout from
+  that panel or page, or a login, also clears it. Fix the cause and log out
+  again, or stop the
   daemon and delete `storage.json` from the state directory by hand. That
   also removes the E2EE keys and the login certificate; the next login creates
   new ones. A daemon that is
@@ -314,10 +315,11 @@ session keys able to fetch it.
   and sticker details are downloaded from LINE's public CDN without it, and
   so are the stickers and FLEX images the panel shows, from their own URLs.
   Such downloads may still go out after a logout or stop begins, and after
-  the logout has ended. These include ones already queued; ones that work under
-  way when it began asks for, such as a chat-list refresh, a page of history,
-  or a login the logout cancelled; and, during a stop, ones that opening a
-  chat or the sticker picker asks for.
+  the logout has ended. These include downloads that were already queued;
+  downloads for work that was already under way when the logout or stop
+  began, such as a chat-list refresh, a page of history, or a login that the
+  logout cancelled; and, during a stop, downloads for a chat or the sticker
+  picker that you open.
 - **To remove one extra profile and its data**, run
   `enil-ctl profiles remove <name> --purge`. The daemon stops that profile's
   daemon (SIGTERM, then SIGKILL after 5 seconds) and deletes
@@ -331,23 +333,30 @@ session keys able to fetch it.
   with the same name reuses the directory and its session keys. If the
   profile list itself cannot be saved, the removal and the purge still go
   ahead and the command reports that error, together with the purge error if
-  the purge fails too. The list on disk then still names the profile until
-  the next change to the list is saved (adding, removing, starting or
-  stopping any profile). If the daemon restarts before that, the profile is
-  back in the list, and its daemon starts again unless the list on disk
-  already had it stopped, with its old session keys unless the purge
-  deleted them. Log the profile out first to end its LINE session.
+  the purge fails too. If the list on disk named the profile, it still names
+  it until the next change that saves the list succeeds. If the daemon
+  restarts before that, the profile is back in the list, and its daemon
+  starts again unless the list on disk already had it stopped. It then uses
+  its old session keys if they are still on disk. Log the profile out first
+  to end its LINE session.
 - **Stopping a profile** (`enil-ctl profiles stop <name>`) and removing it
   without `--purge` stop its daemon the same way: SIGTERM, then SIGKILL after
   5 seconds. A stop answers without waiting for that; a remove without
-  `--purge` waits for it and keeps `profiles/<name>/` on disk. When the main
-  daemon itself shuts down, the shutdown sends the profile daemons only
-  SIGTERM; a profile stopped a few seconds before can still get the SIGKILL
-  its stop sends. Under `enil.service`, `systemctl stop` also has systemd
-  signal every process of the service, and send SIGKILL to any still running
-  after its stop timeout. systemd's default is 90 seconds; Omarchy sets it
-  to 2 seconds for user services, the same as the daemon's own limit for
-  its shutdown.
+  `--purge` waits for it and keeps `profiles/<name>/` on disk. If the profile
+  list cannot be saved after a stop, the profile still stops and the command
+  reports an error, but the list on disk still has the profile enabled until
+  the next change that saves the list succeeds. If the main daemon restarts
+  before that, the profile starts again. When the main daemon itself shuts
+  down, the shutdown sends the profile daemons only SIGTERM; a profile
+  stopped a few seconds before can still get the SIGKILL its stop sends.
+  Under `enil.service`, on a `systemctl stop` and also each time the main
+  daemon exits by itself (a crash or a clean exit), systemd sends SIGTERM to
+  every process the service still has, and SIGKILL to any still running
+  after its stop timeout (`KillMode=control-group`, the default). systemd's
+  default timeout is 90 seconds; Omarchy sets it to 2 seconds for user
+  services, the same as the daemon's own limit for its shutdown. After the
+  main daemon exits by itself, `Restart=always` starts it again, and it
+  starts every profile that the list on disk has enabled.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then
