@@ -5244,6 +5244,38 @@ Panel {
     if (root.focusLanding) root.focusLanding.forceActiveFocus()
   }
 
+  // The one rule that moves focus by itself. Qt leaves focus on an item that
+  // becomes hidden: after a logout the hidden search box or 登出 kept taking
+  // keys, and a retry that hid the kept line left them on its hidden button.
+  // So focus goes to focusLanding only when the item holding it is hidden, or
+  // is where this rule last put it and nothing has moved it since (a daemon
+  // restart hides the reply box and the rule parks focus on the catcher; the
+  // turn back returns it). Focus that a person or a handler put on a visible
+  // item stays: Esc out of an editor leaves it on the catcher, the lightbox
+  // holds it there, a menu holds its own. Earlier attempts guessed instead,
+  // from needsLogin or from the catcher holding focus, and each guess sent
+  // keys somewhere hidden, once into the reply box under an open lightbox.
+  // Both triggers wait a turn: the layers' visible bindings and focusLanding
+  // update on the same change in no fixed order.
+  property Item focusPlaced: null
+  readonly property Item focusHolder: keyCatcher.Window.activeFocusItem
+  onFocusHolderChanged: if (root.focusHolder !== root.focusPlaced) root.focusPlaced = null
+  onFocusLandingChanged: Qt.callLater(root.settleFocus)
+  function settleFocus() {
+    var held = keyCatcher.Window.activeFocusItem
+    var land = root.focusLanding
+    if (!held || !land || held === land) return
+    if (held.visible && held !== root.focusPlaced) return
+    root.focusPlaced = land
+    land.forceActiveFocus()
+  }
+  Connections {
+    target: root.focusHolder
+    function onVisibleChanged() {
+      if (root.focusHolder && !root.focusHolder.visible) Qt.callLater(root.settleFocus)
+    }
+  }
+
   // App window 模式的宿主。內容不在這裡，是下面那棵 keyCatcher 搬過來的。
   LineWindow {
     id: lineWindow
@@ -5406,9 +5438,8 @@ Panel {
           width: parent.width
           spacing: Style.space(6)
           visible: root.canLogin && root.logoutKeptError.length > 0
-          // A retry that succeeds hides the button that has the focus; hand
-          // the keys back to the catcher instead of to nothing.
-          onVisibleChanged: if (!visible && root.needsLogin) keyCatcher.forceActiveFocus()
+          // A retry that succeeds hides the button that has the focus;
+          // settleFocus() hands the keys on to the catcher.
 
           Text {
             width: parent.width
