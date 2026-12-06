@@ -422,6 +422,9 @@ export class ProfileManager {
       this.#unpurged.delete(name);
     }
     await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+    // A close() during the awaits above: the manager takes no more changes,
+    // and a registry write now would start this profile at the next boot.
+    if (this.#closed) throw new Error("Profile manager is stopped");
     const rec: ProfileRecord = { name, enabled: true, createdAt: Date.now() };
     this.#records.set(name, rec);
     await this.#persist();
@@ -484,37 +487,56 @@ export class ProfileManager {
     this.#records.delete(name);
     this.#removing.add(name);
     try {
-      await this.#persist();
+      // Memory has already forgotten the profile and its daemon is stopping,
+      // so a failed registry write must not skip the rest: without the purge
+      // an add() of the name would reuse the old session keys. Reported after
+      // it. A purge failure is reported instead and carries the registry
+      // error too: with both, a restart can start the profile again on the
+      // data the purge left, session keys included.
+      let registryError: unknown = null;
+      try {
+        await this.#persist();
+      } catch (e) {
+        registryError = e;
+      }
+      const listNote = registryError === null
+        ? ""
+        : `；profile 清單也存不進磁碟（${
+          registryError instanceof Error
+            ? registryError.message
+            : String(registryError)
+        }）：清單下次存檔成功前若重新啟動 daemon，它會回到清單，清單沒記下它已停止的話也會再啟動`;
       this.#onRemoved?.(name);
       // The child flushes state, messages and a logout after SIGTERM, and
       // those writes recreate files in its directory. Purge only once it has
       // exited, and report a purge that left data behind.
       const gone = await exited;
-      if (!purge) return;
-      const dir = profileStateDir(this.#baseStateDir, name);
-      if (!gone) {
-        this.#unpurged.add(name);
-        throw new Error(
-          `Profile "${name}" 已移除，但它的 daemon 沒有結束，資料未刪除：${dir}`,
-        );
-      }
-      // A launch caught at its mkdir spawns nothing now, but that mkdir may
-      // still land after the delete below.
-      await Promise.allSettled(this.#launching.get(name) ?? []);
-      try {
-        await Deno.remove(dir, { recursive: true });
-        this.#unpurged.delete(name);
-      } catch (e) {
-        if (e instanceof Deno.errors.NotFound) {
-          this.#unpurged.delete(name);
-          return;
+      if (purge) {
+        const dir = profileStateDir(this.#baseStateDir, name);
+        if (!gone) {
+          this.#unpurged.add(name);
+          throw new Error(
+            `Profile "${name}" 已移除，但它的 daemon 沒有結束，資料未刪除：${dir}${listNote}`,
+          );
         }
-        this.#unpurged.add(name);
-        const reason = e instanceof Error ? e.message : String(e);
-        throw new Error(
-          `Profile "${name}" 已移除，但資料未能完全刪除：${dir}（${reason}）`,
-        );
+        // A launch caught at its mkdir spawns nothing now, but that mkdir may
+        // still land after the delete below.
+        await Promise.allSettled(this.#launching.get(name) ?? []);
+        try {
+          await Deno.remove(dir, { recursive: true });
+          this.#unpurged.delete(name);
+        } catch (e) {
+          if (!(e instanceof Deno.errors.NotFound)) {
+            this.#unpurged.add(name);
+            const reason = e instanceof Error ? e.message : String(e);
+            throw new Error(
+              `Profile "${name}" 已移除，但資料未能完全刪除：${dir}（${reason}）${listNote}`,
+            );
+          }
+          this.#unpurged.delete(name);
+        }
       }
+      if (registryError !== null) throw registryError;
     } finally {
       this.#removing.delete(name);
     }

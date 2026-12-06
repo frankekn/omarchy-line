@@ -316,8 +316,15 @@ session keys able to fetch it.
   hand once the process has ended. Until it is deleted, adding a profile with
   the same name first deletes the directory and is refused while that fails.
   The daemon remembers this only until it restarts; after that, a new profile
-  with the same name reuses the directory and its session keys. Log the
-  profile out first to end its LINE session.
+  with the same name reuses the directory and its session keys. If the
+  profile list itself cannot be saved, the removal and the purge still go
+  ahead and the command reports that error, together with the purge error if
+  the purge fails too. The list on disk then still names the profile until
+  the next change to the list is saved (adding, removing, starting or
+  stopping any profile). If the daemon restarts before that, the profile is
+  back in the list, and its daemon starts again unless the list on disk
+  already had it stopped, with its old session keys unless the purge
+  deleted them. Log the profile out first to end its LINE session.
 - **Stopping a profile** (`enil-ctl profiles stop <name>`) and removing it
   without `--purge` stop its daemon the same way: SIGTERM, then SIGKILL after
   5 seconds. A stop answers without waiting for that; a remove without
