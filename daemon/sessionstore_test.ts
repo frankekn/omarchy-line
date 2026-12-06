@@ -792,6 +792,35 @@ Deno.test("an earlier store's write queued behind a later login's publish does n
   });
 });
 
+Deno.test("a logout through another store ends a store a failed resume kept", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    // The failed resume's store: never retired, its refresh still out.
+    const kept = new SessionStore(path);
+    await kept.set(".auth", "synthetic-auth-a");
+    await kept.set("refreshToken", "synthetic-refresh-a");
+    await kept.set("e2eeKeys", { id: 1 });
+    // A logout with no client opens its own store, retires it and deletes.
+    const logout = new SessionStore(path);
+    retireCredentials(logout);
+    for (const key of CREDENTIAL_KEYS) await logout.delete(key);
+    assertEquals(await new SessionStore(path).getAll(), {
+      e2eeKeys: { id: 1 },
+    });
+    // The refresh lands after the logout.
+    await kept.set("refreshToken", "synthetic-refresh-a2");
+    await kept.set("expire", 1);
+    assertEquals(await kept.get(".auth"), undefined);
+    assertEquals(await new SessionStore(path).getAll(), {
+      e2eeKeys: { id: 1 },
+    });
+    // The next login's store, opened after the logout, still writes.
+    const next = new SessionStore(path);
+    await next.set(".auth", "synthetic-auth-b");
+    assertEquals(await next.get(".auth"), "synthetic-auth-b");
+  });
+});
+
 Deno.test("a store opened before a later login published cannot touch its login", async () => {
   await withDir(async (dir) => {
     const path = `${dir}/storage.json`;

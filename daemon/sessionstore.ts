@@ -30,7 +30,8 @@ export const CREDENTIAL_KEYS: readonly string[] = [
  * and expire itself, past every listener. A retired store reads those keys as
  * absent and drops writes to them, so that refresh can neither start from
  * nor write back the credentials the logout deleted. It also drops `reqseq`
- * writes called after the retire: the ended client's counter can be lower than
+ * writes called after the retire, and ones queued on the file before it that
+ * have not run yet: the ended client's counter can be lower than
  * the one the next session writes to the same file, and a restart that read
  * it back would reuse request numbers. The logout cleared the client's token
  * before this, so the requests behind those numbers go out without one.
@@ -125,14 +126,22 @@ function withFileLock(path: string, fn: () => Promise<void>): Promise<void> {
 }
 
 /**
- * Per file, how many QR logins have published (publishStaged()). A store
- * opened before the latest one belongs to an earlier session: a client whose
- * credentials were kept (a failed resume, a session kept by a stop) is never
+ * Per file, how many times a session was replaced or ended: a QR login's
+ * publish (publishStaged()) and a logout's credential delete each count. A
+ * store opened before the latest one belongs to an earlier session. A client
+ * whose credentials were kept (a resume that failed on the network) is never
  * retired, and a refresh it still had on the wire would write that account's
- * refresh token next to the new login's `.auth`. Such a store treats the
- * login keys and `reqseq` as retired does.
+ * refresh token next to the new login's `.auth`, or back after a logout that
+ * deleted it through another store. Such a store treats the login keys and
+ * `reqseq` as retired does.
  */
 const publishes = new Map<string, number>();
+
+function bumpPublishes(path: string): number {
+  const count = (publishes.get(path) ?? 0) + 1;
+  publishes.set(path, count);
+  return count;
+}
 
 export class SessionStore extends BaseStorage {
   /** See retireCredentials(). */
@@ -230,6 +239,11 @@ export class SessionStore extends BaseStorage {
       // later login's token. A retired current store still deletes: that is
       // the logout.
       if (credential && this.superseded()) return;
+      // Only a logout retires a store, so this delete ends the session on
+      // file: every other store opened before it is now an earlier session's.
+      // Counted before the write, so a failed delete still ends them, and this
+      // store moves along so its own next delete still runs.
+      if (credential && this.retired) this.seen = bumpPublishes(this.path);
       const data = await this.getAll();
       delete data[key];
       await this.write(data, credential);
@@ -276,9 +290,7 @@ export class SessionStore extends BaseStorage {
         else delete merged[key];
       }
       await this.write(merged, true);
-      const count = (publishes.get(this.path) ?? 0) + 1;
-      publishes.set(this.path, count);
-      this.seen = count;
+      this.seen = bumpPublishes(this.path);
     });
   }
 }
