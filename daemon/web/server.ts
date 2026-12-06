@@ -743,7 +743,8 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       return bridge(req, deps, remoteAddress);
     }
     // Media paths do not change content, so files.ts lets the browser keep
-    // them privately for a week instead of fetching them again on a phone.
+    // them privately for up to a week instead of fetching them again on a
+    // phone.
     if (get && apiPath === "/api/file") {
       if (!sameOriginFetch(req)) return status(403);
       return serveFile(

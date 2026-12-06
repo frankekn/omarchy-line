@@ -163,7 +163,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `profiles/<名稱>/notices.json` | 子帳號寫入的通知標題與預覽，由主網頁伺服器的多帳號 Web Push 監看。該帳號登出 LINE 時清空（登出後立刻停止 daemon 也一樣），沒有已存 session 的啟動也會清空。 |
 
 每個瀏覽器也會存網頁登入 cookie、本機草稿、回覆目標、mention 和未確認的傳送，
-在 IndexedDB 保留最近聊天、歷史訊息和圖片的離線副本，並可能快取媒體。每個聊天室的草稿和每筆未確認的傳送各自儲存，讓各分頁獨立更新。
+在 IndexedDB 保留最近聊天和歷史訊息的離線副本，並可能在媒體快取裡保留圖片和其他媒體。每個聊天室的草稿和每筆未確認的傳送各自儲存，讓各分頁獨立更新。
 連線期間，網頁版會在輸入法組字完成後將確認的文字同步到 daemon 的 `drafts.json`，並可檢視、
 編輯、忽略或核准送出 Agent 的建議草稿。「離開網頁」會清除 cookie，但不會清除那些草稿或撤銷已複製的
 cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取，才能移除本機資料；要撤銷
@@ -224,10 +224,10 @@ daemon 刪掉，不管送出成功或失敗。
   登出也算），並拒絕新的登入；被截斷的登出會把 token 留在 `storage.json`。登出一開始，
   該 session 只會送出登出請求本身，登出完成後就不再送出任何請求；已開啟的 push 連線
   也會停止送出。daemon 關閉時，已登入的 session 也只能送出登出請求。這適用於所有帶
-  session token 的請求。大頭貼和貼圖資訊是從 LINE 的公開 CDN 下載，不帶 token。登出或
-  關閉開始後，甚至登出結束後，這類下載仍可能送出。其中包括已排定的；開始時已在進行的工作
-  要求的，例如聊天列表更新、一頁歷史訊息，或被登出取消的登入；以及關閉期間打開聊天或貼圖
-  選擇器要求的。
+  session token 的請求。大頭貼和貼圖資訊是從 LINE 的公開 CDN 下載，不帶 token；面板顯示的
+  貼圖和 FLEX 圖片也一樣，從各自的網址下載。登出或關閉開始後，甚至登出結束後，這類下載
+  仍可能送出。其中包括已排定的；開始時已在進行的工作要求的，例如聊天列表更新、一頁歷史
+  訊息，或被登出取消的登入；以及關閉期間打開聊天或貼圖選擇器要求的。
 - **要移除一個額外 profile 和它的資料**，執行 `enil-ctl profiles remove <name> --purge`。
   daemon 會先停掉該 profile 的 daemon（送 SIGTERM，5 秒後再送 SIGKILL），等它結束後
   才刪除 `profiles/<name>/`，因為它在關閉時還會寫入狀態和訊息。如果它沒有結束，或目錄
@@ -240,7 +240,8 @@ daemon 刪掉，不管送出成功或失敗。
   `--purge` 的移除會等它結束，並把 `profiles/<name>/` 留在磁碟上。主 daemon 自己關閉時，
   關閉本身只對各 profile 的 daemon 送 SIGTERM；幾秒前才被停止的 profile 仍可能收到那次停止
   送出的 SIGKILL。用 `enil.service` 執行時，`systemctl stop` 還會讓 systemd 對這個 service
-  的每個 process 送信號，超過停止逾時（預設 90 秒）仍在跑的會收到 SIGKILL。
+  的每個 process 送信號，超過停止逾時仍在跑的會收到 SIGKILL。systemd 預設的逾時是 90 秒；
+  Omarchy 把 user service 的逾時設成 2 秒，和 daemon 自己關閉的時間上限相同。
 - **要全部移除**，先登出。在 Omarchy 上照[解除安裝](README.zh-TW.md#解除安裝)的步驟
   停掉 daemon 並刪掉 state 目錄。在 Mac 上依 [docs/web.zh-TW.md](docs/web.zh-TW.md#在-mac-上執行)
   停掉 launchd agent，再刪除 `~/Library/LaunchAgents/io.github.frankekn.enil.plist`、

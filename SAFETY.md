@@ -219,9 +219,9 @@ login.
 
 Each browser also stores its web sign-in cookie and local drafts, reply
 targets, mentions and unconfirmed sends, keeps offline copies of recent
-chats, history, and pictures in IndexedDB, and may cache media. Each chat draft
-and each unconfirmed send has a separate local storage record so other tabs
-can update their own records independently. While connected, the web page
+chats and history in IndexedDB, and may keep pictures and other media in its
+media cache. Each chat draft and each unconfirmed send has a separate local
+storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition
 finishes. It can
 review, edit, dismiss, or approve Agent suggested drafts. Leaving the web
@@ -305,9 +305,10 @@ session keys able to fetch it.
   done; that includes the open push connection, which stops sending. A
   stopping daemon likewise lets a logged-in session send only that logout.
   This covers every request made with the session's token. Profile pictures
-  and sticker details are downloaded from LINE's public CDN without it. Such
-  downloads may still go out after a logout or stop begins, and after the
-  logout has ended. These include ones already queued; ones that work under
+  and sticker details are downloaded from LINE's public CDN without it, and
+  so are the stickers and FLEX images the panel shows, from their own URLs.
+  Such downloads may still go out after a logout or stop begins, and after
+  the logout has ended. These include ones already queued; ones that work under
   way when it began asks for, such as a chat-list refresh, a page of history,
   or a login the logout cancelled; and, during a stop, ones that opening a
   chat or the sticker picker asks for.
@@ -331,7 +332,9 @@ session keys able to fetch it.
   SIGTERM; a profile stopped a few seconds before can still get the SIGKILL
   its stop sends. Under `enil.service`, `systemctl stop` also has systemd
   signal every process of the service, and send SIGKILL to any still running
-  after its stop timeout (90 seconds by default).
+  after its stop timeout. systemd's default is 90 seconds; Omarchy sets it
+  to 2 seconds for user services, the same as the daemon's own limit for
+  its shutdown.
 - **To remove everything**, log out, then follow
   [Uninstall](README.md#uninstall) on Omarchy. On a Mac, stop the launchd
   agent as described in [docs/web.md](docs/web.md#run-it-on-a-mac), then
