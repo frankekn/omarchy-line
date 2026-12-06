@@ -3230,10 +3230,14 @@ group("(fr) the focus rule: move focus only off a hidden holder or off the rule'
 const settleSrc = body("  function settleFocus() {");
 const holderSrc = body("  onFocusHolderChanged: {");
 const item = (name, visible = true) => ({ name, visible, forceActiveFocus: () => focusCalls.push(name) });
+const windowRoot = item("windowRootItem");
 const settle = (held, land, placed) => {
   focusCalls.length = 0;
   const root = { focusLanding: land, focusPlaced: placed };
-  new Function("root", "keyCatcher", settleSrc)(root, { Window: { activeFocusItem: held } });
+  new Function("root", "keyCatcher", settleSrc)(
+    root,
+    { Window: { activeFocusItem: held, contentItem: windowRoot } },
+  );
   return { moved: JSON.stringify(focusCalls), placed: root.focusPlaced };
 };
 {
@@ -3259,6 +3263,20 @@ const settle = (held, land, placed) => {
   ok(r.moved === "[]", "focus already on the landing moves nothing");
   r = settle(null, reply, catcher);
   ok(r.moved === "[]", "no active focus item (window not active) moves nothing");
+  r = settle(windowRoot, search, null);
+  ok(r.moved === '["searchField"]' && r.placed === search,
+    "the window's root item (the focused reply box was disabled) hands focus to the landing");
+}
+{
+  const pic = body("  function openPicture(id, source, name, index) {");
+  const grab = pic.indexOf("keyCatcher.forceActiveFocus()");
+  const claim = pic.indexOf("root.focusPlaced = null");
+  ok(grab >= 0 && claim > grab,
+    "opening a picture claims the catcher, so a pending rule run cannot move the keys under it");
+  const copy = fs.readFileSync(path.join(REPO, "tests/qml/keytest/tst_focus_rule.qml"), "utf8");
+  ok(/function openPicture\(\) \{ root\.lightbox = \{ s: 1 \}; keyCatcher\.forceActiveFocus\(\); root\.focusPlaced = null \}/
+      .test(copy),
+    "the keytest's openPicture() does the same");
 }
 {
   const placed = item("keyCatcher");

@@ -21,6 +21,7 @@ Item {
   property bool twoPane: false
   property var lightbox: null
   property bool keptShown: true
+  property bool hasChat: true
   // The panel itself (Panel.qml root.opened). Closing it closes the menu.
   property bool opened: true
   onOpenedChanged: if (!opened) msgMenu.close()
@@ -39,7 +40,11 @@ Item {
     var held = keyCatcher.Window.activeFocusItem
     var land = root.focusLanding
     if (!held || !land || held === land) return
-    if (held.visible && held !== root.focusPlaced) return
+    // Disabling the item that has focus hands it to the window's root item,
+    // where keys reach nothing (the reply box when a two-pane chat is
+    // removed). That counts as hidden.
+    var nowhere = held === keyCatcher.Window.contentItem
+    if (held.visible && !nowhere && held !== root.focusPlaced) return
     root.focusPlaced = land
     land.forceActiveFocus()
   }
@@ -54,7 +59,8 @@ Item {
   Window { id: otherWin; width: 50; height: 50; visible: false
     TextInput { width: 40; height: 20; focus: true } }
 
-  function openPicture() { root.lightbox = { s: 1 }; keyCatcher.forceActiveFocus() }
+  // Panel.qml's openPicture() focus lines (run.js checks them there).
+  function openPicture() { root.lightbox = { s: 1 }; keyCatcher.forceActiveFocus(); root.focusPlaced = null }
 
   // The shipped dispatcher, as in tst_logout_key.qml.
   PanelKeyCatcher {
@@ -74,7 +80,7 @@ Item {
     Column {
       y: 100
       visible: !root.needsLogin && (root.twoPane || root.view === "chat")
-      TextInput { id: replyField; objectName: "replyField"; width: 100; height: 20 }
+      TextInput { id: replyField; objectName: "replyField"; width: 100; height: 20; enabled: root.hasChat }
     }
     TextInput { id: otherInput; objectName: "otherInput"; width: 50; height: 20; y: 200 }
     Popup {
@@ -114,7 +120,7 @@ Item {
     function holder() { return keyCatcher.Window.activeFocusItem }
     function init() {
       root.lightbox = null; root.keptShown = true; root.needsLogin = false; root.view = "chat"; root.twoPane = false
-      root.opened = true; msgMenu.close()
+      root.opened = true; msgMenu.close(); root.hasChat = true
       wait(0); root.focusPlaced = null
     }
     function test_restartBackToReply() {
@@ -203,6 +209,22 @@ Item {
       replyField.forceActiveFocus(); wait(30)   // LinePanel's focusTarget on open
       compare(msgMenu.opened, false, "the menu does not come back over the landing")
       compare(holder(), replyField)
+    }
+    function test_lightboxAfterRestartWhileAway() {
+      replyField.forceActiveFocus(); wait(0)
+      root.needsLogin = true; wait(0)              // rule parks focus on the catcher
+      away()
+      root.needsLogin = false; wait(0)             // ends while away: nothing to move yet
+      // Re-activation and a picture click in one event batch, before the rule runs.
+      keyCatcher.Window.window.requestActivate(); root.openPicture()
+      wait(50); otherWin.visible = false; wait(20)
+      compare(holder(), keyCatcher, "the lightbox keeps the keys, not the reply box under it")
+    }
+    function test_disabledReplyToLanding() {
+      root.twoPane = true; root.view = "chat"; wait(0)
+      replyField.forceActiveFocus(); wait(0)
+      root.hasChat = false; root.view = "list"; wait(30)   // the open chat was removed
+      compare(holder(), searchField, "a disabled reply box hands focus to the landing, not the window's root item")
     }
     function test_userMoveClearsPlaced() {
       replyField.forceActiveFocus()

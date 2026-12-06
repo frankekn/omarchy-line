@@ -3629,6 +3629,11 @@ Panel {
     root.lightY = 0
     // 焦點搶過來，不然 Esc/←/→ 會被下面的輸入框吃掉。
     keyCatcher.forceActiveFocus()
+    // The lightbox claims the catcher. Focus the rule parked there (a restart
+    // that ended while the window was away) would otherwise still be the
+    // rule's, and its pending run would move the keys to the reply box under
+    // the picture.
+    root.focusPlaced = null
     // 這次抓原圖是為了換上燈箱，不是要開外部程式 —— 用途要跟著送出去。
     if (String(id || "").length > 0) root.openMedia(String(id), "lightbox")
   }
@@ -5271,8 +5276,9 @@ Panel {
   // The one rule that moves focus by itself. Qt leaves focus on an item that
   // becomes hidden: after a logout the hidden search box or 登出 kept taking
   // keys, and a retry that hid the kept line left them on its hidden button.
-  // So focus goes to focusLanding only when the item holding it is hidden, or
-  // is where this rule last put it and nothing has moved it since (a daemon
+  // So focus goes to focusLanding only when the item holding it is hidden (or
+  // is the window's root item, where Qt leaves focus when the focused item is
+  // disabled), or is where this rule last put it and nothing has moved it since (a daemon
   // restart hides the reply box and the rule parks focus on the catcher; the
   // turn back returns it). Focus that a person or a handler put on a visible
   // item stays: Esc out of an editor leaves it on the catcher, the lightbox
@@ -5297,7 +5303,11 @@ Panel {
     var held = keyCatcher.Window.activeFocusItem
     var land = root.focusLanding
     if (!held || !land || held === land) return
-    if (held.visible && held !== root.focusPlaced) return
+    // Disabling the item that has focus hands it to the window's root item,
+    // where keys reach nothing (the reply box when a two-pane chat is
+    // removed). That counts as hidden.
+    var nowhere = held === keyCatcher.Window.contentItem
+    if (held.visible && !nowhere && held !== root.focusPlaced) return
     root.focusPlaced = land
     land.forceActiveFocus()
   }
