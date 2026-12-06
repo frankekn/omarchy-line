@@ -31,7 +31,17 @@ export function createLoginView(ctx) {
   // daemon still ends the session, so the sign-in screen holds the reason and
   // a way to log out again: a logout sent while idle reruns the teardown.
   // Cleared by the user, by a logout that succeeds, or by a new session.
+  // Not cleared when another client's logout settles: the state reads the same
+  // (idle, attempt "logout", settled) whether that logout removed the token or
+  // kept it, and the reply that says which goes only to the client that sent
+  // it. Clearing on that state would hide a token that is still on disk.
   let logoutKept = "";
+  // What the last retry answered when it did not succeed. It has its own line,
+  // so the reason above stays true.
+  let keptRetryPending = false;
+  // The login state the card last showed, so the kept line can update without
+  // repainting the card from a state it was never meant to show.
+  let lastLogin = null;
   let lastLoginStatus = "";
   function toast(message, success = false) {
     const elToast = $("toast");
@@ -206,6 +216,37 @@ export function createLoginView(ctx) {
     renderNotices();
     ctx.renderTitle();
   }
+  // The kept line on the sign-in card. Shown only in idle or error: the daemon
+  // refuses a logout during a QR/PIN login.
+  function renderKeptLine(loggedIn, status) {
+    const shown = !loggedIn && Boolean(logoutKept) &&
+      ["idle", "error"].includes(status);
+    const kept = $("logout-kept");
+    const hadFocus = kept.contains(document.activeElement);
+    kept.hidden = !shown;
+    if (shown) {
+      if ($("logout-kept-message").textContent !== logoutKept) {
+        $("logout-kept-message").textContent = logoutKept;
+      }
+      return;
+    }
+    // Emptied while hidden: showing the same reason again is then a change
+    // the alert region announces.
+    $("logout-kept-message").textContent = "";
+    setKeptNote("");
+    if (hadFocus && !loggedIn) {
+      // The buttons went away with the line; leave focus on the card, not on
+      // the page body. The sign-in button is hidden in QR and PIN.
+      const button = ["idle", "error"].includes(status);
+      (button ? $("line-login-button") : $("line-login-message")).focus();
+    }
+  }
+  // The note's region stays in the DOM: a live region that is hidden when its
+  // text arrives is not reliably announced. A retry empties it when the request
+  // goes out, so the same answer again is a change the alert sees.
+  function setKeptNote(text) {
+    $("logout-kept-note").textContent = text;
+  }
   function renderLogin(state) {
     const login = state.login || { status: "idle" },
       loggedIn = login.status === "ok";
@@ -225,13 +266,8 @@ export function createLoginView(ctx) {
       logoutKept = "";
     }
     lastLoginStatus = login.status;
-    // The daemon refuses a logout during a QR/PIN login.
-    const keptShown = !loggedIn && Boolean(logoutKept) &&
-      ["idle", "error"].includes(login.status);
-    $("logout-kept").hidden = !keptShown;
-    if (keptShown && $("logout-kept-message").textContent !== logoutKept) {
-      $("logout-kept-message").textContent = logoutKept;
-    }
+    lastLogin = { loggedIn, status: login.status };
+    renderKeptLine(loggedIn, login.status);
     if (loggedIn) return;
     const text = login.status === "qr"
       ? t("lineQr")
@@ -482,24 +518,45 @@ export function createLoginView(ctx) {
   );
   function setLogoutKept(message) {
     logoutKept = message;
-    if (!model.state) return;
-    const hadFocus = $("logout-kept").contains(document.activeElement);
-    renderLogin(model.state);
-    // The buttons go away with the line; leave focus on the card's main
-    // action instead of the page body.
-    if (hadFocus && $("logout-kept").hidden && !$("line-login-button").hidden) {
-      $("line-login-button").focus();
-    }
+    if (lastLogin) renderKeptLine(lastLogin.loggedIn, lastLogin.status);
   }
-  function logout() {
+  // retrying: the line's own button. It stays focused while the request is in
+  // flight (aria-disabled, not disabled: a disabled button drops focus), and a
+  // second press is ignored until the answer comes back.
+  function logout(retrying = false) {
+    const retry = $("logout-kept-retry");
+    if (retrying) {
+      if (keptRetryPending) return;
+      keptRetryPending = true;
+      retry.setAttribute("aria-disabled", "true");
+      $("logout-kept").setAttribute("aria-busy", "true");
+      setKeptNote("");
+    }
+    const settle = () => {
+      if (!retrying) return;
+      keptRetryPending = false;
+      retry.removeAttribute("aria-disabled");
+      $("logout-kept").removeAttribute("aria-busy");
+    };
     ctx.command("logout").then(
-      () => setLogoutKept(""),
+      () => {
+        settle();
+        setLogoutKept("");
+      },
       (error) => {
-        // While the line is up, a retry that fails for another reason takes
-        // its place: a toast would leave the old reason on screen.
-        if (error?.code === "LOGOUT_TOKEN_KEPT" || logoutKept) {
-          setLogoutKept(error?.message || t("genericError"));
-        } else displayError(error);
+        settle();
+        const kept = error?.code === "LOGOUT_TOKEN_KEPT";
+        if (!logoutKept) {
+          if (kept) setLogoutKept(error?.message || t("genericError"));
+          else displayError(error);
+          return;
+        }
+        // The reason is up and the token is still on disk, whatever this retry
+        // says. Its answer goes on the line's second row; no toast repeats the
+        // reason as if it were new.
+        setKeptNote(
+          kept ? t("logoutStillKept") : error?.message || t("genericError"),
+        );
       },
     );
   }
@@ -508,7 +565,7 @@ export function createLoginView(ctx) {
     ctx.closeSettings();
     logout();
   });
-  $("logout-kept-retry").addEventListener("click", logout);
+  $("logout-kept-retry").addEventListener("click", () => logout(true));
   $("logout-kept-dismiss").addEventListener(
     "click",
     () => setLogoutKept(""),

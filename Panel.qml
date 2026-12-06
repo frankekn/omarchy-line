@@ -364,8 +364,15 @@ Panel {
   // clearSession() empties `notice` when the state turns idle, so the login
   // screen shows this one instead, next to a retry: a logout sent while idle
   // runs the teardown again. Cleared by Close, by a logout that succeeds, or
-  // by a new session.
+  // by a new session. A retry that fails does not replace it: its result goes
+  // to logoutRetryNote on a second line, so "still on disk" stays on screen.
   property string logoutKeptError: ""
+  // What the last retry answered, when it did not succeed. Cleared on the next
+  // send and with the reason.
+  property string logoutRetryNote: ""
+  // One logout in flight. A second click before its reply would leave two
+  // replies for one request, and the first could land in notice.
+  property bool logoutRetryPending: false
   // The last logout sent. The idle state can land before its reply, and
   // clearSession() then drops the pending entry, so onReply matches this id.
   property int logoutRequestId: 0
@@ -943,6 +950,7 @@ Panel {
         // one on disk. Only on the turn into ok: a reply that beats the idle
         // state must survive a heartbeat of the session it ends.
         root.logoutKeptError = ""
+        root.logoutRetryNote = ""
       }
       root.resumeAttemptBootId = ""
       root.sessionMid = nowMid
@@ -2463,6 +2471,11 @@ Panel {
     if (root.persistAmbiguousSends)
       root.persistAmbiguousSends(lostAccount, additions, changedChats)
     root.pending = ({})
+    // A logout in flight on a dropped socket gets no reply. Left set,
+    // requestLogout() would ignore every later logout, the list's 登出
+    // included. logoutRequestId stays: clearSession() also runs this, and a
+    // logout's reply can still arrive after the idle state that ran it.
+    root.logoutRetryPending = false
     if (uncertainSend) {
       root.historyRefreshNeeded = Object.keys(ambiguous).length > 0
           || Object.keys(root.historyRefreshRemovedByChat || {}).length > 0
@@ -2623,24 +2636,54 @@ Panel {
   }
 
   // Every logout control sends through here, so onReply can tell its reply
-  // from the ones clearSession() cancels.
+  // from the ones clearSession() cancels. One at a time: while a logout is in
+  // flight a click does nothing, so its reply is the only one to come back.
+  // Without a socket a retry answers on the kept line, the only place the
+  // login screen shows it; the list's 登出 answers through request()'s notice.
   function requestLogout() {
+    if (root.logoutRetryPending) return
+    root.logoutRetryNote = ""
+    if (root.logoutKeptError !== "" && !root.sockConnected) {
+      root.logoutRetryNote = tr("daemon.notRunning")
+      return
+    }
     var id = root.nextId++
-    if (root.request("logout", { _requestId: id })) root.logoutRequestId = id
+    if (root.request("logout", { _requestId: id })) {
+      root.logoutRequestId = id
+      root.logoutRetryPending = true
+    }
+  }
+
+  function dismissLogoutKept() {
+    root.logoutKeptError = ""
+    root.logoutRetryNote = ""
   }
 
   function onLogoutReply(res) {
+    root.logoutRetryPending = false
     if (res.ok) {
       root.logoutKeptError = ""
+      root.logoutRetryNote = ""
       root.notice = ""
       return
     }
     var why = String(res.error || "")
-    // While the kept-token line is up, a retry that fails for another reason
-    // takes its place: the login screen has no other line to show it on.
-    if (String(res.code || "") === "LOGOUT_TOKEN_KEPT" || root.logoutKeptError !== "")
+    var kept = String(res.code || "") === "LOGOUT_TOKEN_KEPT"
+    if (root.logoutKeptError === "") {
+      // No reason on screen yet: the first refusal of this logout decides
+      // whether the login screen gets the line or the chat pane gets a notice.
+      if (!kept) {
+        root.notice = why ? trErr(why) : tr("err.generic")
+        return
+      }
       root.logoutKeptError = why || tr("err.generic")
-    else root.notice = why ? trErr(why) : tr("err.generic")
+      root.logoutRetryNote = ""
+      return
+    }
+    // The line is up. The token is still on disk whatever this retry said, so
+    // the reason stays; the answer to this retry goes on its own line.
+    root.logoutRetryNote = kept ? tr("logout.stillKept")
+      : why ? trErr(why) : tr("err.generic")
   }
 
   function onReply(line) {
@@ -5376,21 +5419,35 @@ Panel {
             wrapMode: Text.Wrap
           }
 
+          // The answer to the last retry when it did not succeed. Its own line,
+          // so the reason above stays true.
+          Text {
+            id: logoutRetryNoteText
+            width: parent.width
+            visible: root.logoutRetryNote.length > 0
+            text: root.logoutRetryNote
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            wrapMode: Text.Wrap
+          }
+
           Row {
             spacing: Style.space(12)
 
             // Same controls as the list's 登出: hover and focus turn it to the
-            // accent, Enter/Space press it, Esc hands focus back.
+            // accent, Enter/Space press it, Esc hands focus back. While the
+            // retry is in flight the label says so; a click then does nothing.
             Text {
               id: logoutRetryLabel
-              text: tr("logout.again")
+              text: root.logoutRetryPending ? tr("logout.againBusy") : tr("logout.again")
               color: (logoutRetryHover.containsMouse || logoutRetryLabel.activeFocus)
                 ? Color.accent : root.dim
               font.family: root.fontFamily
               font.pixelSize: root.fontBody
 
               Accessible.role: Accessible.Button
-              Accessible.name: tr("logout.again")
+              Accessible.name: text
               Accessible.onPressAction: root.requestLogout()
               Keys.onReturnPressed: root.requestLogout()
               Keys.onEnterPressed: root.requestLogout()
@@ -5427,7 +5484,7 @@ Panel {
 
               Accessible.role: Accessible.Button
               Accessible.name: tr("logout.dismiss")
-              Accessible.onPressAction: root.logoutKeptError = ""
+              Accessible.onPressAction: root.dismissLogoutKept()
 
               MouseArea {
                 id: logoutDismissHover
@@ -5435,7 +5492,7 @@ Panel {
                 anchors.margins: -Style.space(4)
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.logoutKeptError = ""
+                onClicked: root.dismissLogoutKept()
               }
             }
           }

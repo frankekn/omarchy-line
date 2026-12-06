@@ -56,6 +56,10 @@ const strings = {
   lineError: ["登入失敗。", "Sign-in failed."],
   lineLogout: ["登出 LINE", "Sign out of LINE"],
   lineLogoutAgain: ["再登出一次", "Sign out again"],
+  logoutStillKept: [
+    "再試一次，登入資料仍留在磁碟上",
+    "Tried again: the login data is still on disk",
+  ],
   confirmLogout: ["確定要登出 LINE？", "Sign out of LINE?"],
   chats: ["聊天", "Chats"],
   search: ["搜尋聊天", "Search chats"],

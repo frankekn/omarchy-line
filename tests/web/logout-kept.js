@@ -15,6 +15,7 @@ const [, KEPT_ZH, KEPT_EN] =
         new URL("../../daemon/wire-errors.ts", import.meta.url),
       ),
     );
+const STILL_EN = "Tried again: the login data is still on disk";
 const keptReply = (id) => ({
   id,
   ok: false,
@@ -133,6 +134,7 @@ export async function logoutKept(h) {
   h.step("kept-line-axe-and-fit");
 
   // Retry sends the same command while idle; the stub runs the teardown again.
+  const note = page.locator("#logout-kept-note");
   let sent = logouts.length;
   await retry.click();
   await until(() => logouts.length === sent + 1, "retry logout");
@@ -141,6 +143,106 @@ export async function logoutKept(h) {
     "retry reply",
   );
   assert.equal(await kept.isVisible(), true, "kept again keeps the line");
+  await until(async () => (await note.textContent()) === STILL_EN, "still-kept note");
+  assert.equal(await note.getAttribute("role"), "alert");
+  assert.equal(
+    await page.locator("#logout-kept-message").textContent(),
+    KEPT_EN,
+    "the reason stays above the retry's answer",
+  );
+  h.step("kept-again-shows-the-note-and-keeps-reason");
+
+  // The same answer again is announced again: the note is emptied when the
+  // request goes out, and the alert region sees the text come back.
+  await page.evaluate(() => {
+    globalThis.noteSeen = [];
+    const node = document.getElementById("logout-kept-note");
+    new MutationObserver(() => globalThis.noteSeen.push(node.textContent))
+      .observe(node, { childList: true, characterData: true, subtree: true });
+  });
+  sent = logouts.length;
+  await retry.click();
+  await until(() => logouts.length === sent + 1, "second retry logout");
+  await until(
+    () => tap.received.some((frame) => frame.id === logouts.at(-1)),
+    "second retry reply",
+  );
+  await until(async () => (await note.textContent()) === STILL_EN, "second note");
+  assert.equal(
+    await page.evaluate(() => globalThis.noteSeen.includes("")),
+    true,
+    "an identical answer is re-announced: the note is emptied first",
+  );
+  h.step("identical-answer-is-reannounced");
+
+  // A retry in flight is busy and cannot be sent twice. Its other failure
+  // lands on the note; the reason stays and no toast appears.
+  mode = "hold";
+  sent = logouts.length;
+  await retry.click();
+  await until(() => logouts.length === sent + 1, "busy retry logout");
+  assert.equal(await retry.getAttribute("aria-disabled"), "true");
+  assert.equal(await kept.getAttribute("aria-busy"), "true");
+  // Playwright waits on aria-disabled, so force the press: the handler must
+  // ignore it on its own.
+  await retry.click({ force: true });
+  await page.waitForTimeout(150);
+  assert.equal(logouts.length, sent + 1, "a second press while busy sends nothing");
+  tap.socket.send(JSON.stringify({
+    id: logouts.at(-1),
+    ok: false,
+    error: "登入中，請稍候",
+  }));
+  await until(
+    async () => (await retry.getAttribute("aria-disabled")) === null,
+    "retry settled",
+  );
+  assert.equal(await kept.getAttribute("aria-busy"), null);
+  const otherNote = await note.textContent();
+  assert.ok(otherNote && otherNote !== STILL_EN, `other failure shows: ${otherNote}`);
+  assert.equal(
+    await page.locator("#logout-kept-message").textContent(),
+    KEPT_EN,
+    "a retry's other failure keeps the reason",
+  );
+  assert.equal(await page.locator("#toast").isVisible(), false, "no toast");
+  h.step("retry-other-failure-is-a-note");
+
+  // QR and PIN hide the line, and the focus that was on it moves to the card
+  // text; idle and error bring it back.
+  const idle = await h.state();
+  await retry.focus();
+  tap.socket.send(JSON.stringify({
+    web: "state",
+    state: { ...idle, login: { status: "qr" } },
+  }));
+  await kept.waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "line-login-message",
+    "focus leaves the hidden retry for the card text, not the body",
+  );
+  tap.socket.send(JSON.stringify({
+    web: "state",
+    state: { ...idle, login: { status: "pin", pin: "1234" } },
+  }));
+  await kept.waitFor({ state: "hidden" });
+  tap.socket.send(JSON.stringify({ web: "state", state: idle }));
+  await kept.waitFor();
+  assert.equal(
+    await page.locator("#logout-kept-message").textContent(),
+    KEPT_EN,
+    "idle shows the reason again",
+  );
+  tap.socket.send(JSON.stringify({
+    web: "state",
+    state: { ...idle, login: { status: "error", error: "x" } },
+  }));
+  await kept.waitFor();
+  tap.socket.send(JSON.stringify({ web: "state", state: idle }));
+  await kept.waitFor();
+  h.step("qr-and-pin-hide-idle-and-error-show");
+
   mode = "pass";
   sent = logouts.length;
   await retry.focus();
@@ -159,8 +261,15 @@ export async function logoutKept(h) {
   mode = "kept";
   await logoutFromSettings();
   await kept.waitFor();
+  assert.equal(
+    await close.getAttribute("aria-describedby"),
+    "logout-kept-message",
+    "Close names the reason it dismisses",
+  );
   await close.click();
   await kept.waitFor({ state: "hidden" });
+  // Emptied on hide, so the same reason next time is a change for the alert.
+  assert.equal(await page.locator("#logout-kept-message").textContent(), "");
   h.step("close-clears");
 
   // Signing in to LINE again clears it. The second logout comes from another
