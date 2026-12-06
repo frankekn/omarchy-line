@@ -2,13 +2,16 @@
 // focus machinery. The rule block below is a verbatim copy of Panel.qml's;
 // tests/qml/run.js fails when the two differ. The layers stand in for the
 // panel's: the login column shows while needsLogin, the list and chat columns
-// by view and twoPane, and a TextInput outside them for an open menu.
+// by view and twoPane, a TextInput outside them for a visible field the rule
+// must leave alone, and msgMenu: a real Popup with the input page's field,
+// whose onVisibleChanged is a verbatim copy of Panel.qml's (run.js checks).
 // Qt.callLater needs the event loop, hence wait(0) after each change.
 //
 //   QT_QPA_PLATFORM=offscreen qmltestrunner -input tst_focus_rule.qml
 import QtQuick
 import QtTest
 import QtQuick.Window
+import QtQuick.Controls
 
 Item {
   id: root
@@ -70,8 +73,38 @@ Item {
       visible: !root.needsLogin && (root.twoPane || root.view === "chat")
       TextInput { id: replyField; objectName: "replyField"; width: 100; height: 20 }
     }
-    TextInput { id: menuInput; objectName: "menuInput"; width: 50; height: 20; y: 200 }
+    TextInput { id: otherInput; objectName: "otherInput"; width: 50; height: 20; y: 200 }
+    Popup {
+      id: msgMenu
+      property string page: ""
+      property string category: ""
+      readonly property bool inputPage: msgMenu.page === "new" || msgMenu.page === "rename"
+      padding: 0; modal: false; focus: true
+      closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+      x: 150; y: 100; width: 120; height: 60
+      onOpenedChanged: if (!opened) root.dropBodyFocus()
+      contentItem: Column {
+        Text { text: "menu" }
+        TextField {
+          id: menuInput; objectName: "menuInput"; width: 100
+          visible: msgMenu.inputPage
+          // Verbatim from Panel.qml.
+              onVisibleChanged: {
+                // 離開輸入頁（選單關掉也算）就放掉 focus。Popup 是 focus scope，
+                // 留著的話之後每次開選單，Qt 都把鍵盤交給這個看不見的輸入框：
+                // 焦點規則會把它搬到選單底下（Enter 送出回覆草稿、Esc 關不掉選單）。
+                // 放掉之後，開選單時鍵盤在 Popup 自己身上，Esc 由 closePolicy 關掉。
+                if (!visible) { focus = false; return }
+                text = msgMenu.page === "rename" ? msgMenu.category : ""
+                forceActiveFocus()
+                selectAll()
+              }
+          Keys.onEscapePressed: msgMenu.close()
+        }
+      }
+    }
   }
+  function dropBodyFocus() { if (root.focusLanding) root.focusLanding.forceActiveFocus() }
   TestCase {
     name: "Rule"
     when: windowShown
@@ -112,9 +145,9 @@ Item {
       compare(holder(), keyCatcher, "hidden search hands to catcher")
     }
     function test_menuKeepsFocus() {
-      menuInput.forceActiveFocus()
+      otherInput.forceActiveFocus()
       root.needsLogin = true; wait(0); root.needsLogin = false; wait(0)
-      compare(holder(), menuInput, "visible menu input keeps focus")
+      compare(holder(), otherInput, "visible menu input keeps focus")
     }
     function test_hiddenRetryOffline() {
       root.view = "list"; root.needsLogin = true; wait(0)
@@ -134,10 +167,33 @@ Item {
       root.view = "chat"; wait(0)
       compare(holder(), searchField, "two-pane: visible search keeps focus on a view switch")
     }
+    // After the input page was used once, a later menu still owns the keys:
+    // focus stays in the open Popup, Return reaches no field under it, and
+    // Esc closes it. Before, the hidden field kept the Popup's scope focus,
+    // the rule moved it to the reply box, and the menu stayed open.
+    function test_menuAfterInputPage() {
+      var sent = 0
+      replyField.accepted.connect(function () { sent++ })
+      replyField.forceActiveFocus(); wait(0)
+      msgMenu.page = "new"; msgMenu.open(); wait(30)
+      compare(holder(), menuInput, "the input page focuses its field")
+      keyClick(Qt.Key_Escape); wait(30)
+      compare(msgMenu.opened, false, "Esc cancels the input page")
+      compare(holder(), replyField, "closing hands back to the landing")
+      msgMenu.page = ""; msgMenu.open(); wait(30)
+      verify(holder() !== menuInput && holder() !== replyField,
+             "focus is in the open menu, not on its hidden field or under it")
+      keyClick(Qt.Key_Return); wait(30)
+      compare(sent, 0, "Return does not reach the reply box under the menu")
+      compare(msgMenu.opened, true)
+      keyClick(Qt.Key_Escape); wait(30)
+      compare(msgMenu.opened, false, "Esc closes the menu")
+      compare(holder(), replyField)
+    }
     function test_userMoveClearsPlaced() {
       replyField.forceActiveFocus()
       root.needsLogin = true; wait(0)             // rule places catcher
-      menuInput.forceActiveFocus(); keyCatcher.forceActiveFocus()  // user moves away and back
+      otherInput.forceActiveFocus(); keyCatcher.forceActiveFocus()  // user moves away and back
       root.needsLogin = false; wait(0)
       compare(holder(), keyCatcher, "a placement the user moved off is no longer the rule's")
     }

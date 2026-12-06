@@ -3182,6 +3182,13 @@ const settle = (held, land, placed) => {
     "the kept line no longer moves focus itself; the rule does");
   const copy = fs.readFileSync(path.join(REPO, "tests/qml/keytest/tst_focus_rule.qml"), "utf8");
   ok(copy.includes(rule), "the keytest runs the rule verbatim from Panel.qml");
+  // The menu's input field: leaving the input page drops its scope focus, so
+  // a later menu keeps the keys (keytest test_menuAfterInputPage).
+  const fieldAt = src.indexOf("              onVisibleChanged: {", src.indexOf("id: menuInput"));
+  const field = src.slice(fieldAt, src.indexOf("\n              }\n", fieldAt) + 16);
+  ok(fieldAt > 0 && /if \(!visible\) \{ focus = false; return \}/.test(field),
+    "the menu's input field lets go of focus when it hides");
+  ok(copy.includes(field), "the keytest runs the menu field's handler verbatim from Panel.qml");
 }
 
 e = loggedInEnv();

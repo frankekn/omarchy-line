@@ -7897,7 +7897,11 @@ Panel {
               // 每次換到輸入頁都重填：重新命名帶入舊名字並全選（直接打就是取代），
               // 新增從空白開始。
               onVisibleChanged: {
-                if (!visible) return
+                // 離開輸入頁（選單關掉也算）就放掉 focus。Popup 是 focus scope，
+                // 留著的話之後每次開選單，Qt 都把鍵盤交給這個看不見的輸入框：
+                // 焦點規則會把它搬到選單底下（Enter 送出回覆草稿、Esc 關不掉選單）。
+                // 放掉之後，開選單時鍵盤在 Popup 自己身上，Esc 由 closePolicy 關掉。
+                if (!visible) { focus = false; return }
                 text = msgMenu.page === "rename" ? msgMenu.category : ""
                 forceActiveFocus()
                 selectAll()
