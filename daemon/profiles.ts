@@ -448,7 +448,10 @@ export class ProfileManager {
     try {
       await this.#persist();
     } catch (e) {
-      this.#records.delete(name);
+      if (this.#records.get(name) === rec) {
+        this.#records.delete(name);
+        this.#onRemoved?.(name);
+      }
       throw new Error(
         `Profile "${name}" 沒有建立：profile 清單存不進磁碟（${
           errorText(e)
@@ -502,6 +505,20 @@ export class ProfileManager {
       );
     }
     if (listError !== null) {
+      const current = this.#records.get(name);
+      if (this.#closed || current !== rec || !rec.enabled) {
+        const why = this.#closed
+          ? "Profile manager is stopped"
+          : current !== rec
+          ? "儲存清單時它被移除了"
+          : "儲存清單時它被停止了";
+        throw new Error(
+          `Profile "${name}" 沒有啟動（${why}）；profile 清單也存不進磁碟（${
+            errorText(listError)
+          }）`,
+          { cause: listError },
+        );
+      }
       throw new Error(
         `Profile "${name}" 已啟動，但 profile 清單存不進磁碟（${
           errorText(listError)
