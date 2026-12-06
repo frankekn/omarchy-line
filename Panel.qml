@@ -4337,6 +4337,7 @@ Panel {
       // LinePanel focuses: the keys would go under it and Esc would not close it.
       msgMenu.close()
       backToList()
+      if (root.logoutRetryNote === tr("daemon.notRunning")) root.logoutRetryNote = ""
     } else {
       // 時鐘關著時是停的，先對一次，「幾分鐘前」才不會停在上次關起來的那一刻。
       root.nowMs = Date.now()
@@ -5491,10 +5492,14 @@ Panel {
           // A retry that succeeds hides the button that has the focus;
           // settleFocus() hands the keys on to the catcher.
 
+          function announce(line) { line.Accessible.announce(line.text) }
+
           // A Text without a role is not in the accessibility tree at all, so
-          // both lines name themselves, and each is announced when it shows in
-          // the open panel: the line comes up after the list's 登出 is gone,
-          // and the retry's answer lands away from where focus is.
+          // both lines name themselves. The line comes up after the list's 登出
+          // is gone, and the retry's answer lands away from where focus is: when
+          // the line shows in the open panel the reason is announced, then the
+          // answer if one is up, and an answer that lands on the shown line is
+          // announced on its own.
           Text {
             id: logoutKeptReasonText
             width: parent.width
@@ -5507,7 +5512,10 @@ Panel {
             Accessible.role: Accessible.StaticText
             Accessible.name: text
             readonly property bool shown: root.opened && visible
-            onShownChanged: if (shown) Accessible.announce(text)
+            onShownChanged: if (shown) {
+              logoutKeptBox.announce(logoutKeptReasonText)
+              if (root.logoutRetryNote.length > 0) logoutKeptBox.announce(logoutRetryNoteText)
+            }
           }
 
           // The answer to the last retry when it did not succeed. Its own line,
@@ -5525,8 +5533,7 @@ Panel {
 
             Accessible.role: Accessible.StaticText
             Accessible.name: text
-            readonly property bool shown: root.opened && visible
-            onShownChanged: if (shown) Accessible.announce(text)
+            onTextChanged: if (root.logoutRetryNote.length > 0 && logoutKeptReasonText.shown) logoutKeptBox.announce(logoutRetryNoteText)
           }
 
           Row {
