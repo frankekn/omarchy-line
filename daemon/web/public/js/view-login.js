@@ -37,8 +37,8 @@ export function createLoginView(ctx) {
   // it. Clearing on that state would hide a token that is still on disk.
   let logoutKept = "";
   // The line's retry is waiting for its answer; a second press is ignored.
-  // The answer, when it is not a success, goes on the line's second row
-  // (setKeptNote), so the reason above stays true.
+  // The answer, when it is not a success and the line is still shown, goes on
+  // the line's second row (setKeptNote), so the reason above stays true.
   let keptRetryPending = false;
   // The login state the card last showed, so the kept line can update without
   // repainting the card from a state it was never meant to show.
@@ -237,7 +237,7 @@ export function createLoginView(ctx) {
     setKeptNote("");
     if (hadFocus && !loggedIn) {
       // The buttons went away with the line; leave focus on the card, not on
-      // the page body. The sign-in button is hidden in QR and PIN.
+      // the page body. The sign-in button shows only in idle and error.
       const button = ["idle", "error"].includes(status);
       (button ? $("line-login-button") : $("line-login-message")).focus();
     }
@@ -257,8 +257,9 @@ export function createLoginView(ctx) {
       const from = $(loggedIn ? "corner-settings" : "settings-open");
       const keep = document.activeElement === from;
       // A login from any client hides the card. Focus on it (the sign-in
-      // button, the kept line's retry) would fall to the page body; the chat
-      // list takes it instead, and opens no on-screen keyboard.
+      // button, the kept line, or the card text that took focus from them
+      // when they hid in starting, QR or PIN) would fall to the page body;
+      // the chat list takes it instead, and opens no on-screen keyboard.
       const fromCard = loggedIn &&
         $("line-login").contains(document.activeElement);
       $("workspace").hidden = !loggedIn;
@@ -286,8 +287,14 @@ export function createLoginView(ctx) {
       ? t("lineStarting")
       : t("lineIdle");
     $("line-login-message").textContent = text;
-    $("line-login-button").hidden = !["idle", "error"].includes(login.status);
-    $("line-login-button").textContent = login.status === "error"
+    const button = $("line-login-button");
+    const hideButton = !["idle", "error"].includes(login.status);
+    // Pressing it turns the state to starting, which hides it; keyboard focus
+    // on it would fall to the page body. The card text takes it instead.
+    const buttonHadFocus = hideButton && document.activeElement === button;
+    button.hidden = hideButton;
+    if (buttonHadFocus) $("line-login-message").focus();
+    button.textContent = login.status === "error"
       ? t("lineRetry")
       : t("lineLogin");
     $("qr-image").hidden = login.status !== "qr" || !login.qrPng;
@@ -553,11 +560,13 @@ export function createLoginView(ctx) {
       (error) => {
         settle();
         const kept = error?.code === "LOGOUT_TOKEN_KEPT";
-        // Only the line's own retry answers on the line. A logout from
-        // settings is signed in, where the line is hidden even if a late
-        // reply left a reason behind; a retry whose line was closed while it
-        // waited has nowhere to answer either.
-        if (!retrying || !logoutKept) {
+        // Only the line's own retry answers on the line, and only while the
+        // line is shown. A logout from settings is signed in, where the line
+        // is hidden even if a late reply left a reason behind. A retry whose
+        // line was closed, or hidden by a login that another client started,
+        // while it waited has nowhere to answer either: a note written on the
+        // hidden line is not announced and would come back stale with idle.
+        if (!retrying || $("logout-kept").hidden) {
           if (kept) setLogoutKept(error?.message || t("genericError"));
           else displayError(error);
           return;
