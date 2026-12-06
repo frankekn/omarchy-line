@@ -145,7 +145,10 @@ export async function logoutKept(h) {
     "retry reply",
   );
   assert.equal(await kept.isVisible(), true, "kept again keeps the line");
-  await until(async () => (await note.textContent()) === STILL_EN, "still-kept note");
+  await until(
+    async () => (await note.textContent()) === STILL_EN,
+    "still-kept note",
+  );
   assert.equal(await note.getAttribute("role"), "alert");
   assert.equal(
     await page.locator("#logout-kept-message").textContent(),
@@ -169,7 +172,10 @@ export async function logoutKept(h) {
     () => tap.received.some((frame) => frame.id === logouts.at(-1)),
     "second retry reply",
   );
-  await until(async () => (await note.textContent()) === STILL_EN, "second note");
+  await until(
+    async () => (await note.textContent()) === STILL_EN,
+    "second note",
+  );
   assert.equal(
     await page.evaluate(() => globalThis.noteSeen.includes("")),
     true,
@@ -194,7 +200,11 @@ export async function logoutKept(h) {
   // ignore it on its own.
   await retry.click({ force: true });
   await page.waitForTimeout(150);
-  assert.equal(logouts.length, sent + 1, "a second press while busy sends nothing");
+  assert.equal(
+    logouts.length,
+    sent + 1,
+    "a second press while busy sends nothing",
+  );
   tap.socket.send(JSON.stringify({
     id: logouts.at(-1),
     ok: false,
@@ -206,7 +216,10 @@ export async function logoutKept(h) {
   );
   assert.equal(await kept.getAttribute("aria-busy"), null);
   const otherNote = await note.textContent();
-  assert.ok(otherNote && otherNote !== STILL_EN, `other failure shows: ${otherNote}`);
+  assert.ok(
+    otherNote && otherNote !== STILL_EN,
+    `other failure shows: ${otherNote}`,
+  );
   assert.equal(
     await page.locator("#logout-kept-message").textContent(),
     KEPT_EN,
@@ -215,9 +228,114 @@ export async function logoutKept(h) {
   assert.equal(await page.locator("#toast").isVisible(), false, "no toast");
   h.step("retry-other-failure-is-a-note");
 
+  // Another client starts a QR login while a retry waits: the line hides, and
+  // the answer is not written on it. A kept answer leaves the reason for idle
+  // to show again; another failure is a toast.
+  const idle = await h.state();
+  const toast = page.locator("#toast");
+  const qrState = JSON.stringify({
+    web: "state",
+    state: { ...idle, login: { status: "qr" } },
+  });
+  const idleState = JSON.stringify({ web: "state", state: idle });
+  for (const reply of ["kept", "other"]) {
+    sent = logouts.length;
+    await retry.click();
+    await until(() => logouts.length === sent + 1, `${reply} retry before qr`);
+    tap.socket.send(qrState);
+    await kept.waitFor({ state: "hidden" });
+    tap.socket.send(JSON.stringify(
+      reply === "kept" ? keptReply(logouts.at(-1)) : {
+        id: logouts.at(-1),
+        ok: false,
+        error: "test: refused during QR",
+      },
+    ));
+    if (reply === "kept") {
+      await until(
+        async () =>
+          (await page.locator("#logout-kept-retry").getAttribute(
+            "aria-disabled",
+          )) === null,
+        "kept retry settled during qr",
+      );
+      assert.equal(await toast.isVisible(), false, "a kept answer: no toast");
+    } else {
+      await until(
+        async () => (await toast.textContent()) === "test: refused during QR",
+        "another failure during qr is a toast",
+      );
+    }
+    assert.equal(
+      await note.textContent(),
+      "",
+      `${reply}: nothing on the hidden note`,
+    );
+    tap.socket.send(idleState);
+    await kept.waitFor();
+    assert.equal(
+      await note.textContent(),
+      "",
+      `${reply}: idle shows no stale note`,
+    );
+    assert.equal(
+      await page.locator("#logout-kept-message").textContent(),
+      KEPT_EN,
+      `${reply}: idle shows the reason again`,
+    );
+  }
+  h.step("retry-answer-during-qr-stays-off-the-hidden-line");
+
+  // The line is closed while its retry waits. A kept answer brings the reason
+  // back; the other failure is in the step after close-clears.
+  sent = logouts.length;
+  await retry.click();
+  await until(() => logouts.length === sent + 1, "retry before close");
+  await close.click();
+  await kept.waitFor({ state: "hidden" });
+  tap.socket.send(JSON.stringify(keptReply(logouts.at(-1))));
+  await kept.waitFor();
+  assert.equal(
+    await page.locator("#logout-kept-message").textContent(),
+    KEPT_EN,
+    "a kept answer after close shows the reason again",
+  );
+  assert.equal(await note.textContent(), "", "and no note");
+  assert.equal(await retry.getAttribute("aria-disabled"), null);
+  h.step("retry-kept-after-close-brings-the-reason-back");
+
+  // The sign-in button hides from starting on. Focus on it moves to the card
+  // text, not the page body; focus elsewhere stays where it is.
+  const startingState = JSON.stringify({
+    web: "state",
+    state: { ...idle, login: { status: "starting" } },
+  });
+  const signIn = page.locator("#line-login-button");
+  await signIn.focus();
+  tap.socket.send(startingState);
+  await signIn.waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "line-login-message",
+    "focus leaves the hidden sign-in button for the card text",
+  );
+  tap.socket.send(idleState);
+  await signIn.waitFor();
+  await kept.waitFor();
+  await page.locator("#corner-settings").focus();
+  tap.socket.send(startingState);
+  await signIn.waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "corner-settings",
+    "focus that was not on the button stays put",
+  );
+  tap.socket.send(idleState);
+  await kept.waitFor();
+  h.step("hidden-sign-in-button-hands-focus-to-the-card");
+
   // QR and PIN hide the line, and the focus that was on it moves to the card
   // text; idle and error bring it back.
-  const idle = await h.state();
   await retry.focus();
   tap.socket.send(JSON.stringify({
     web: "state",
@@ -278,6 +396,32 @@ export async function logoutKept(h) {
   // Emptied on hide, so the same reason next time is a change for the alert.
   assert.equal(await page.locator("#logout-kept-message").textContent(), "");
   h.step("close-clears");
+
+  // The line is closed while its retry waits, and the retry fails another
+  // way: the line is gone, so the answer is a toast.
+  await signInToLine();
+  await logoutFromSettings();
+  await kept.waitFor();
+  mode = "hold";
+  sent = logouts.length;
+  await retry.click();
+  await until(() => logouts.length === sent + 1, "retry before close 2");
+  await close.click();
+  await kept.waitFor({ state: "hidden" });
+  tap.socket.send(JSON.stringify({
+    id: logouts.at(-1),
+    ok: false,
+    error: "test: refused after close",
+  }));
+  await until(
+    async () => (await toast.textContent()) === "test: refused after close",
+    "another failure after close is a toast",
+  );
+  assert.equal(await kept.isHidden(), true, "the closed line stays closed");
+  assert.equal(await note.textContent(), "");
+  await toast.waitFor({ state: "hidden", timeout: 15000 });
+  mode = "kept";
+  h.step("retry-other-failure-after-close-is-a-toast");
 
   // Signing in to LINE again clears it. The second logout comes from another
   // client, so this page gets the idle state and no reply of its own.
@@ -387,9 +531,16 @@ export async function logoutKept(h) {
   sent = logouts.length;
   await retry.click();
   await until(async () => (await note.textContent()) !== "", "offline note");
-  assert.equal(logouts.length, sent, "nothing goes out while offline");
   assert.equal(await retry.getAttribute("aria-disabled"), null);
   assert.equal(await page.locator("#toast").isVisible(), false, "no toast");
+  // A refused socket never opens in the page, so nothing can go out on it.
+  // What can go wrong is a logout kept back and sent once the daemon is
+  // reachable again: reconnect, and check that none follows.
+  refuse = false;
+  await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+  await page.locator("#corner-connection.connected").waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(logouts.length, sent, "nothing goes out while offline");
   h.step("retry-with-socket-drop-or-offline-answers-on-the-note");
   await context.close();
 }
