@@ -713,6 +713,29 @@ Deno.test("a resume refused for a restriction while a logout waits is held, and 
   }
 });
 
+Deno.test("a resume refused for a restriction while a logout waits is held, and a logout that removes the token lifts it", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await load();
+    await Deno.writeTextFile(`${dir}/storage.json`, "{}");
+    m.setStoragePath(`${dir}/storage.json`);
+    m.failAuth.on = true;
+    m.failKind.value = "restricted";
+    const held = m.hold("auth");
+    const resume = m.tryResume();
+    await held.reached;
+    const out = m.logoutCmd();
+    held.release();
+    assertEquals(await resume, "none");
+    assertEquals(await out, { ok: true });
+    // Held first, so the refused account cannot resume; then the logout,
+    // which took the token off disk, lifts it like any other logout.
+    assertEquals(m.restrictionLog, ["hold", "cleanup", "lift"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a resume refused for a restriction during a stop is held too", async () => {
   const m = await load();
   m.failAuth.on = true;
@@ -1723,12 +1746,15 @@ Deno.test("a logout that cannot even look for the session file says the token st
     m.setStoragePath(`${dir}/state/storage.json`);
     m.setLoginState({ status: "idle" });
     m.setRestriction({ code: "BANNED", since: 1 });
+    let cleaned = 0;
+    m.logoutCleanupHooks.add(() => cleaned++);
     console.error = () => {};
     assertEquals(await m.logoutCmd(), {
       ok: false,
       error: "已登出，但登入資料還留在磁碟上的 storage.json",
     });
     assertEquals(m.getRestriction()?.code, "BANNED", "the halt stays");
+    assertEquals(cleaned, 1, "the cached account data is cleared");
   } finally {
     console.error = error;
     await Deno.remove(dir, { recursive: true });
@@ -1749,7 +1775,12 @@ Deno.test("a logout with no session file to open says nothing stayed on disk", a
     console.error = () => {};
     assertEquals(await m.logoutCmd(), { ok: true });
     assertEquals(m.getRestriction(), null, "the halt is lifted");
-    assertEquals(m.getLogin().status, "idle");
+    // The test set idle itself; the logout's own settled idle is what counts.
+    assertEquals(m.getLogin(), {
+      status: "idle",
+      attempt: "logout",
+      settled: true,
+    });
     assertEquals(cleaned, 1, "the cached account data is cleared");
   } finally {
     console.error = error;

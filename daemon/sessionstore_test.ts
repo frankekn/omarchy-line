@@ -779,7 +779,14 @@ Deno.test("an earlier store's write queued behind a later login's publish does n
       return run;
     };
     const commit = staged.commit("synthetic-auth-b");
-    await queued.promise;
+    // A commit that fails before its publish must fail the test with its own
+    // error, not leave queued pending.
+    await Promise.race([
+      queued.promise,
+      commit.then(() => {
+        throw new Error("the commit ended before its publish was queued");
+      }),
+    ]);
     // A refresh answer that arrives while the publish waits: called before
     // the publish runs, so only the check under the lock can drop it.
     const late = kept.set("refreshToken", "synthetic-refresh-a2");
@@ -818,6 +825,36 @@ Deno.test("a logout through another store ends a store a failed resume kept", as
     const next = new SessionStore(path);
     await next.set(".auth", "synthetic-auth-b");
     assertEquals(await next.get(".auth"), "synthetic-auth-b");
+  });
+});
+
+Deno.test("a logout's credential delete that fails still ends a store a failed resume kept", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const kept = new SessionStore(path);
+    await kept.set(".auth", "synthetic-auth-a");
+    await kept.set("refreshToken", "synthetic-refresh-a");
+    const logout = new SessionStore(path);
+    retireCredentials(logout);
+    // A directory where the file was: the delete's read fails, after the
+    // count and before any write.
+    await Deno.rename(path, `${path}.aside`);
+    await Deno.mkdir(path);
+    await assertRejects(() => logout.delete("refreshToken"));
+    await Deno.remove(path);
+    await Deno.rename(`${path}.aside`, path);
+    // The token stayed on disk, but the kept store's late refresh does not
+    // write it back over a logout that tried to end it.
+    await kept.set("refreshToken", "synthetic-refresh-a2");
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-auth-a",
+      refreshToken: "synthetic-refresh-a",
+    });
+    // The logout's own retry still deletes.
+    await logout.delete("refreshToken");
+    assertEquals(await new SessionStore(path).getAll(), {
+      ".auth": "synthetic-auth-a",
+    });
   });
 });
 

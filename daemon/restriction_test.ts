@@ -220,37 +220,68 @@ Deno.test("a restart keeps the halt until a lift, on the real file", async () =>
 });
 
 /**
- * Records, while installed, the paths whose handle from Deno.openSync was
- * synced. A sync that throws is not recorded; restriction.ts logs and carries
- * past it, which fileFailures() sees.
+ * Records, while installed and in order, each sync of a handle from
+ * Deno.openSync ("sync <path>"), each rename ("rename <to>") and each removal
+ * ("remove <path>"), so a test sees that the directory sync follows the name
+ * change. A call that throws is not recorded; restriction.ts logs and carries
+ * past it, which fileFailures() sees. `base`, when given, is where a relative
+ * path goes: the event keeps the path as the code wrote it, and no test has to
+ * change the process-wide working directory.
  */
-function spySyncs(): { synced: string[]; restore: () => void } {
-  const real = Deno.openSync;
-  const synced: string[] = [];
+function spyFs(base?: string): { events: string[]; restore: () => void } {
+  const real = {
+    open: Deno.openSync,
+    rename: Deno.renameSync,
+    remove: Deno.removeSync,
+  };
+  const at = (path: string | URL) => {
+    const p = String(path);
+    return base && !p.startsWith("/") ? `${base}/${p}` : p;
+  };
+  const events: string[] = [];
   Deno.openSync = ((file: string | URL, options?: Deno.OpenOptions) => {
-    const handle = real(file, options);
+    const handle = real.open(at(file), options);
     const sync = handle.syncSync.bind(handle);
     handle.syncSync = () => {
       sync();
-      synced.push(String(file));
+      events.push(`sync ${file}`);
     };
     return handle;
   }) as typeof Deno.openSync;
-  return { synced, restore: () => (Deno.openSync = real) };
+  Deno.renameSync = (from: string | URL, to: string | URL) => {
+    real.rename(at(from), at(to));
+    events.push(`rename ${to}`);
+  };
+  Deno.removeSync = (path: string | URL, options?: Deno.RemoveOptions) => {
+    real.remove(at(path), options);
+    events.push(`remove ${path}`);
+  };
+  return {
+    events,
+    restore: () => {
+      Deno.openSync = real.open;
+      Deno.renameSync = real.rename;
+      Deno.removeSync = real.remove;
+    },
+  };
 }
 
-Deno.test("the save and the erase each sync the state dir before they return", async () => {
+Deno.test("the save and the erase each sync the state dir after the name change", async () => {
   const { dir, path } = await restrictionDir();
-  const spy = spySyncs();
+  const spy = spyFs();
   try {
     const m = await loadModule(path);
     m.setClient(m.makeClient());
     m.haltForRestriction(refused("BANNED"));
-    // The temp file, then the directory that holds the new name.
-    assertEquals(spy.synced.slice(-1), [dir]);
-    const afterSave = spy.synced.length;
+    // The temp file's own sync, the rename, then the directory that holds
+    // the new name.
+    assertEquals(spy.events.slice(-2), [`rename ${path}`, `sync ${dir}`]);
+    const afterSave = spy.events.length;
     m.liftRestriction();
-    assertEquals(spy.synced.slice(afterSave), [dir]);
+    assertEquals(spy.events.slice(afterSave), [
+      `remove ${path}`,
+      `sync ${dir}`,
+    ]);
     assertEquals(fileFailures(m), []);
   } finally {
     spy.restore();
@@ -260,17 +291,18 @@ Deno.test("the save and the erase each sync the state dir before they return", a
 
 Deno.test("a restriction path with no directory part syncs the working dir", async () => {
   const { dir } = await restrictionDir();
-  const cwd = Deno.cwd();
-  const spy = spySyncs();
+  const spy = spyFs(dir);
   try {
     const m = await loadModule("restriction.json");
-    Deno.chdir(dir);
     m.setClient(m.makeClient());
     m.haltForRestriction(refused("BANNED"));
-    assertEquals(spy.synced.slice(-1), ["."]);
+    assertEquals(spy.events.slice(-2), ["rename restriction.json", "sync ."]);
     assertEquals(fileFailures(m), []);
+    assertEquals(
+      JSON.parse(Deno.readTextFileSync(`${dir}/restriction.json`)).code,
+      "BANNED",
+    );
   } finally {
-    Deno.chdir(cwd);
     spy.restore();
     await Deno.remove(dir, { recursive: true });
   }

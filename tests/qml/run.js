@@ -3076,7 +3076,7 @@ ok(
       "Tried again: the login data is still on disk",
   "busy and still-kept lines are translated",
 );
-group("(fk2) the Shift+L retry and the focus handback run from Panel.qml");
+group("(fk2) the Shift+L retry runs from Panel.qml");
 const handlerIn = (anchor, prefix) => {
   const at = src.indexOf(anchor);
   if (at < 0) throw new Error("not found in Panel.qml: " + anchor);
@@ -3084,7 +3084,6 @@ const handlerIn = (anchor, prefix) => {
   if (from < 0) throw new Error("not found after " + anchor + ": " + prefix);
   return src.slice(from + prefix.length, src.indexOf("\n", from));
 };
-const keptVisibleSrc = handlerIn("          id: logoutKeptBox", "onVisibleChanged: ");
 const keyHandlerSrc = nested("      onTextKey: function(t) {", "      }");
 const focusCalls = [];
 const focusable = (name) => ({ forceActiveFocus: () => focusCalls.push(name) });
@@ -3117,19 +3116,80 @@ ok(
     { visible: true })) !== "[]",
   "and the retry branch is reached on the login screen, not only the list branch",
 );
-const handback = (visible, needsLogin) => {
+group("(fr) the focus rule: move focus only off a hidden holder or off the rule's own placement");
+const settleSrc = body("  function settleFocus() {");
+const holderSrc = body("  onFocusHolderChanged: {");
+const item = (name, visible = true) => ({ name, visible, forceActiveFocus: () => focusCalls.push(name) });
+const settle = (held, land, placed) => {
   focusCalls.length = 0;
-  new Function("visible", "needsLogin", "root", "keyCatcher", keptVisibleSrc)(
-    visible, needsLogin, { needsLogin }, focusable("keyCatcher"),
-  );
-  return focusCalls.slice();
+  const root = { focusLanding: land, focusPlaced: placed };
+  new Function("root", "keyCatcher", settleSrc)(root, { Window: { activeFocusItem: held } });
+  return { moved: JSON.stringify(focusCalls), placed: root.focusPlaced };
 };
-ok(
-  JSON.stringify(handback(false, true)) === '["keyCatcher"]',
-  "a retry that hides the line on the login screen hands focus back to the catcher",
-);
-ok(handback(true, true).length === 0, "the line showing does not move focus");
-ok(handback(false, false).length === 0, "off the login screen the line hiding moves nothing");
+{
+  const catcher = item("keyCatcher");
+  const reply = item("replyField");
+  const search = item("searchField");
+  let r = settle(item("replyField", false), catcher, null);
+  ok(r.moved === '["keyCatcher"]' && r.placed === catcher,
+    "a hidden holder (a restart hid the reply box) hands focus to the landing, and the rule records it");
+  r = settle(catcher, reply, catcher);
+  ok(r.moved === '["replyField"]' && r.placed === reply,
+    "focus still where the rule put it follows the landing back (the reply box after a restart)");
+  r = settle(catcher, reply, null);
+  ok(r.moved === "[]" && r.placed === null,
+    "focus a person or handler put on a visible catcher stays (Esc out of the reply box, the lightbox)");
+  r = settle(item("menuInput"), catcher, null);
+  ok(r.moved === "[]", "a visible holder the rule did not place keeps focus (an open menu)");
+  r = settle(item("logoutLabel", false), catcher, null);
+  ok(r.moved === '["keyCatcher"]', "a logout that hides 登出 under focus hands it to the catcher");
+  r = settle(item("logoutRetryLabel", false), search, null);
+  ok(r.moved === '["searchField"]', "a hidden retry hands focus to the landing off the login screen too");
+  r = settle(search, search, search);
+  ok(r.moved === "[]", "focus already on the landing moves nothing");
+  r = settle(null, reply, catcher);
+  ok(r.moved === "[]", "no active focus item (window not active) moves nothing");
+}
+{
+  const placed = item("keyCatcher");
+  const later = [];
+  const settleFocus = () => {};
+  const holderChanged = (root) =>
+    new Function("root", "Qt", holderSrc)(root, { callLater: (f) => later.push(f) });
+  const root = { focusHolder: placed, focusPlaced: placed, settleFocus };
+  holderChanged(root);
+  ok(root.focusPlaced === placed && later.length === 1 && later[0] === settleFocus,
+    "the rule's own move keeps its placement, and the rule runs again a turn later");
+  root.focusHolder = null;
+  later.length = 0;
+  holderChanged(root);
+  ok(root.focusPlaced === placed && later.length === 0,
+    "the window going inactive (no holder) keeps the placement: a window switch during a restart still gets the reply box back");
+  root.focusHolder = item("menuInput");
+  holderChanged(root);
+  ok(root.focusPlaced === null && later.length === 1,
+    "any other focus change forgets the placement, so the rule never takes it back");
+}
+{
+  const at = src.indexOf("  property Item focusPlaced: null");
+  const rule = src.slice(at, src.indexOf("\n  }\n", src.indexOf("  Connections {", at)) + 4);
+  ok(/onFocusLandingChanged: Qt\.callLater\(root\.settleFocus\)\n/.test(rule),
+    "a landing change runs the rule a turn later");
+  ok(/function onVisibleChanged\(\) \{\n\s+if \(root\.focusHolder && !root\.focusHolder\.visible\) Qt\.callLater\(root\.settleFocus\)\n/.test(rule) &&
+    /target: root\.focusHolder\n/.test(rule),
+    "the holder going hidden runs the rule a turn later");
+  ok(!/onVisibleChanged: .*forceActiveFocus/.test(src.slice(src.indexOf("          id: logoutKeptBox"), src.indexOf("          id: logoutKeptBox") + 600)),
+    "the kept line no longer moves focus itself; the rule does");
+  const copy = fs.readFileSync(path.join(REPO, "tests/qml/keytest/tst_focus_rule.qml"), "utf8");
+  ok(copy.includes(rule), "the keytest runs the rule verbatim from Panel.qml");
+  // The menu's input field: leaving the input page drops its scope focus, so
+  // a later menu keeps the keys (keytest test_menuAfterInputPage).
+  const fieldAt = src.indexOf("              onVisibleChanged: {", src.indexOf("id: menuInput"));
+  const field = src.slice(fieldAt, src.indexOf("\n              }\n", fieldAt) + 16);
+  ok(fieldAt > 0 && /if \(!visible\) \{ focus = false; return \}/.test(field),
+    "the menu's input field lets go of focus when it hides");
+  ok(copy.includes(field), "the keytest runs the menu field's handler verbatim from Panel.qml");
+}
 
 e = loggedInEnv();
 e.root.requestLogout();
