@@ -334,6 +334,35 @@ export async function logoutKept(h) {
   await kept.waitFor();
   h.step("hidden-sign-in-button-hands-focus-to-the-card");
 
+  const cardText = page.locator("#line-login-message");
+  assert.equal(await cardText.getAttribute("aria-live"), "polite");
+  await page.evaluate(() => {
+    globalThis.cardWrites = 0;
+    new MutationObserver((records) => globalThis.cardWrites += records.length)
+      .observe(document.getElementById("line-login-message"), {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+  });
+  tap.socket.send(startingState);
+  await signIn.waitFor({ state: "hidden" });
+  await until(
+    () => page.evaluate(() => globalThis.cardWrites === 1),
+    "starting writes the card text once",
+  );
+  tap.socket.send(startingState);
+  tap.socket.send(startingState);
+  await page.waitForTimeout(150);
+  assert.equal(
+    await page.evaluate(() => globalThis.cardWrites),
+    1,
+    "the same state again leaves the live region alone",
+  );
+  tap.socket.send(idleState);
+  await kept.waitFor();
+  h.step("card-text-is-a-live-region-written-only-on-change");
+
   // QR and PIN hide the line, and the focus that was on it moves to the card
   // text; idle and error bring it back.
   await retry.focus();
@@ -542,5 +571,55 @@ export async function logoutKept(h) {
   await page.waitForTimeout(150);
   assert.equal(logouts.length, sent, "nothing goes out while offline");
   h.step("retry-with-socket-drop-or-offline-answers-on-the-note");
+
+  const workspace = page.locator("#workspace:not([hidden])");
+  const signInCard = page.locator("#line-login:not([hidden])");
+  const okFrame = JSON.stringify({ web: "state", state: okState });
+  sent = logouts.length;
+  await retry.click();
+  await until(() => logouts.length === sent + 1, "retry before a login");
+  tap.socket.send(qrState);
+  tap.socket.send(okFrame);
+  await workspace.waitFor();
+  tap.socket.send(JSON.stringify(keptReply(logouts.at(-1))));
+  await until(
+    async () =>
+      (await page.locator("#logout-kept-retry").getAttribute(
+        "aria-disabled",
+      )) === null,
+    "retry settled after the login",
+  );
+  tap.socket.send(idleState);
+  await signInCard.waitFor();
+  assert.equal(
+    await kept.isHidden(),
+    true,
+    "a retry's kept answer after another login leaves no reason for idle",
+  );
+  h.step("retry-kept-answer-after-another-login-is-dropped");
+
+  tap.socket.send(okFrame);
+  await workspace.waitFor();
+  sent = logouts.length;
+  await logoutFromSettings();
+  await until(
+    () => logouts.length === sent + 1,
+    "settings logout before a login",
+  );
+  tap.socket.send(idleState);
+  await signInCard.waitFor();
+  tap.socket.send(qrState);
+  tap.socket.send(okFrame);
+  await workspace.waitFor();
+  tap.socket.send(JSON.stringify(keptReply(logouts.at(-1))));
+  await page.waitForTimeout(150);
+  tap.socket.send(idleState);
+  await signInCard.waitFor();
+  assert.equal(
+    await kept.isHidden(),
+    true,
+    "a settings logout's kept answer after another login leaves no reason",
+  );
+  h.step("settings-kept-answer-after-another-login-is-dropped");
   await context.close();
 }

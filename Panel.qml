@@ -5492,9 +5492,9 @@ Panel {
           // settleFocus() hands the keys on to the catcher.
 
           // A Text without a role is not in the accessibility tree at all, so
-          // both lines name themselves, and each is announced when it appears:
-          // the line comes up after the list's 登出 is gone, and the retry's
-          // answer lands away from where focus is.
+          // both lines name themselves, and each is announced when it shows in
+          // the open panel: the line comes up after the list's 登出 is gone,
+          // and the retry's answer lands away from where focus is.
           Text {
             id: logoutKeptReasonText
             width: parent.width
@@ -5506,7 +5506,8 @@ Panel {
 
             Accessible.role: Accessible.StaticText
             Accessible.name: text
-            onVisibleChanged: if (visible) Accessible.announce(text)
+            readonly property bool shown: root.opened && visible
+            onShownChanged: if (shown) Accessible.announce(text)
           }
 
           // The answer to the last retry when it did not succeed. Its own line,
@@ -5524,9 +5525,8 @@ Panel {
 
             Accessible.role: Accessible.StaticText
             Accessible.name: text
-            onTextChanged: function() {
-              if (text.length > 0 && logoutKeptBox.visible) Accessible.announce(text)
-            }
+            readonly property bool shown: root.opened && visible
+            onShownChanged: if (shown) Accessible.announce(text)
           }
 
           Row {

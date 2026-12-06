@@ -3244,17 +3244,39 @@ ok(
                                    keptBox.indexOf("id: logoutRetryNoteText"));
   const noteText = keptBox.slice(keptBox.indexOf("id: logoutRetryNoteText"),
                                  keptBox.indexOf("Row {"));
+  const shownAnnounce =
+    /Accessible\.role: Accessible\.StaticText\n\s+Accessible\.name: text\n\s+readonly property bool shown: root\.opened && visible\n\s+onShownChanged: if \(shown\) Accessible\.announce\(text\)\n/;
   ok(
-    /Accessible\.role: Accessible\.StaticText\n\s+Accessible\.name: text\n/.test(reasonText) &&
-      /onVisibleChanged: if \(visible\) Accessible\.announce\(text\)/.test(reasonText) &&
+    shownAnnounce.test(reasonText) &&
       /text: root\.trErr\(root\.logoutKeptError\)/.test(reasonText),
-    "the kept line's reason is in the accessibility tree and announced when the line shows",
+    "the kept line's reason is in the accessibility tree and announced when the line shows in the open panel",
   );
   ok(
-    /Accessible\.role: Accessible\.StaticText\n\s+Accessible\.name: text\n/.test(noteText) &&
-      /onTextChanged: function\(\) \{\n\s+if \(text\.length > 0 && logoutKeptBox\.visible\) Accessible\.announce\(text\)\n/
-        .test(noteText),
-    "the retry's answer is in the accessibility tree and announced when it lands",
+    shownAnnounce.test(noteText) &&
+      /visible: root\.logoutRetryNote\.length > 0\n/.test(noteText),
+    "the retry's answer is in the accessibility tree and announced when it shows in the open panel",
+  );
+  const block = (id) => {
+    const at = src.indexOf(`          Text {\n            id: ${id}\n`);
+    return src.slice(at, src.indexOf("\n          }\n", at) + 13);
+  };
+  const announceCopy = fs.readFileSync(
+    path.join(REPO, "tests/qml/keytest/tst_kept_announce.qml"), "utf8");
+  ok(
+    announceCopy.includes(block("logoutKeptReasonText")) &&
+      announceCopy.includes(block("logoutRetryNoteText")) &&
+      [src.slice(src.indexOf("          id: logoutKeptBox")), announceCopy].every(
+        (text) =>
+          /id: logoutKeptBox\n\s+width: parent\.width\n(\s+spacing: .*\n)?\s+visible: root\.canLogin && root\.logoutKeptError\.length > 0\n/
+            .test(text),
+      ),
+    "the keytest runs both kept-line texts and the line's visibility verbatim from Panel.qml",
+  );
+  ok(
+    /\bfor t in [^\n]*\btst_kept_announce\.qml\b/.test(
+      fs.readFileSync(path.join(REPO, "tests/qml/keytest/run.sh"), "utf8"),
+    ),
+    "tests/qml/keytest/run.sh runs the kept-line announce keytest",
   );
   ok(
     /\n\s+enabled: !root\.logoutRetryPending\n/.test(

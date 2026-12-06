@@ -395,6 +395,10 @@ a:focus-visible,
 .login-card .muted {
   line-height: 1.5;
 }
+#line-login-message {
+  padding: 4px 8px;
+  border-radius: 8px;
+}
 .login-card button {
   margin-top: 16px;
 }
