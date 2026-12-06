@@ -123,6 +123,9 @@ var STRINGS = {
   "synced":     { zh: "已同步 %1", en: "Synced %1" },
   "logout":     { zh: "登出", en: "Log out" },
   "logout.again":   { zh: "再登出一次", en: "Log out again" },
+  "logout.againBusy": { zh: "登出中…", en: "Logging out…" },
+  "logout.stillKept": { zh: "再試一次，登入資料仍留在磁碟上",
+                        en: "Tried again: the login data is still on disk" },
   "logout.dismiss": { zh: "關閉", en: "Close" },
 
   // 草稿

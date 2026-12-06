@@ -1058,8 +1058,9 @@ async function logoutClaimed(
   }
   // The session is over in this process either way, but the token is still on
   // disk and the next start may resume it: the user has to hear that. The
-  // reply states the fact only: once the state is idle neither the panel nor
-  // the web page offers a second logout. SAFETY.md names the way out.
+  // reply states the fact only. The panel and the web page keep the reason on
+  // the sign-in screen and offer a logout from there; a logout sent while idle
+  // reruns this teardown. SAFETY.md names the way out.
   if (kept > 0) {
     return {
       ok: false,

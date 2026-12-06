@@ -6052,6 +6052,9 @@ Deno.test("phase 2 starting -> ok hydration transition keeps cached state until 
     target.replaceChildren = () => {};
     target.append = () => {};
     target.focus = () => {};
+    // renderKeptLine asks whether focus sits inside #logout-kept; a fake
+    // node contains only itself.
+    target.contains = (node: unknown) => node === target;
     return target;
   };
   Object.defineProperty(globalThis, "document", {

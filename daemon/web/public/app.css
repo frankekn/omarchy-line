@@ -403,6 +403,12 @@ a:focus-visible {
 .logout-kept .form-error {
   margin: 0;
 }
+.logout-kept #logout-kept-note {
+  margin-top: 8px;
+}
+.logout-kept #logout-kept-note:empty {
+  margin-top: 0;
+}
 .logout-kept-actions {
   display: flex;
   flex-wrap: wrap;
@@ -413,6 +419,10 @@ a:focus-visible {
 }
 .login-card .logout-kept-actions button {
   margin-top: 0;
+}
+/* aria-disabled, not disabled: a disabled button drops keyboard focus mid-retry. */
+.logout-kept-actions button[aria-disabled="true"] {
+  opacity: .55;
 }
 .qr-image {
   display: block;

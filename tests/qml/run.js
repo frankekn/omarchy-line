@@ -119,6 +119,7 @@ const B = {
   onReply: body("  function onReply(line) {"),
   requestLogout: body("  function requestLogout() {"),
   onLogoutReply: body("  function onLogoutReply(res) {"),
+  dismissLogoutKept: body("  function dismissLogoutKept() {"),
   backToList: body("  function backToList() {"),
   // onOpenedChanged is a handler, not a function; slice its `else { ... }` branch
   // by taking the whole handler body and running it with `opened` in scope.
@@ -734,12 +735,17 @@ function makeEnv(opts) {
     syncedAt: 0,
     loggedIn: true,
     logoutKeptError: "",
+    logoutRetryNote: "",
+    logoutRetryPending: false,
     logoutRequestId: 0,
     requestLogout() {
       api.requestLogout();
     },
     onLogoutReply(res) {
       api.onLogoutReply(res);
+    },
+    dismissLogoutKept() {
+      api.dismissLogoutKept();
     },
     clockText(ms) {
       return api.clockText(ms);
@@ -1636,6 +1642,7 @@ function makeEnv(opts) {
   const fOnReply = mk("onReply", ["line"]);
   const fRequestLogout = mk("requestLogout");
   const fOnLogoutReply = mk("onLogoutReply", ["res"]);
+  const fDismissLogoutKept = mk("dismissLogoutKept");
   const fParse = mk("parseState", ["content"]);
   const fRemember = mk("rememberHistory", ["mid", "list"]);
   const fClear = mk("clearSession");
@@ -1954,6 +1961,7 @@ function makeEnv(opts) {
     onReply: (l) => q((...a) => fOnReply(...a, l)),
     requestLogout: () => q(fRequestLogout),
     onLogoutReply: (r) => q((...a) => fOnLogoutReply(...a, r)),
+    dismissLogoutKept: () => q(fDismissLogoutKept),
     parseState: (c) => q((...a) => fParse(...a, c)),
     rememberHistory: (m, l) => q((...a) => fRemember(...a, m, l)),
     back: () => q(fBack),
@@ -2971,12 +2979,34 @@ ok(e.root.logoutKeptError === KEPT, "a retry that keeps the token keeps the line
 e.root.requestLogout();
 e.onReply(JSON.stringify({ id: lastLogout(e).id, ok: false, error: "boom" }));
 ok(
-  e.root.logoutKeptError === "boom",
-  "a retry that fails otherwise shows that reason in the same place",
+  e.root.logoutKeptError === KEPT && e.root.logoutRetryNote === "boom" &&
+    e.root.notice === "",
+  "a retry that fails otherwise keeps the reason and shows its answer on a second line",
 );
 e.root.requestLogout();
 e.onReply(JSON.stringify({ id: lastLogout(e).id, ok: true }));
 ok(e.root.logoutKeptError === "", "a retry that succeeds clears the line");
+
+// A retry in flight when the socket drops: its reply will not come, so the
+// next logout must go out instead of waiting for it.
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+const lostRetry = lastLogout(e);
+ok(e.root.logoutRetryPending === true, "a retry in flight is pending");
+e.root.dropInFlight();
+ok(
+  e.root.logoutRetryPending === false,
+  "a dropped socket ends the pending retry",
+);
+const sentAfterDrop = e.sent.length;
+e.root.requestLogout();
+ok(
+  e.sent.length === sentAfterDrop + 1 && lastLogout(e).id !== lostRetry.id,
+  "the next logout after a drop goes out",
+);
 
 // Logging in clears it.
 e = loggedInEnv();
@@ -3003,9 +3033,11 @@ ok(
 // shows only where a logout is accepted, and the two buttons do what they say.
 ok(
   (src.match(/request\("logout"/g) || []).length === 1 &&
-    /function requestLogout\(\) \{\s*var id = root\.nextId\+\+\s*if \(root\.request\("logout", \{ _requestId: id \}\)\)/
+    /function requestLogout\(\) \{\s*if \(root\.logoutRetryPending\) return\s*var id = root\.nextId\+\+/
+      .test(src) &&
+    /if \(root\.request\("logout", \{ _requestId: id \}\)\) \{\s*root\.logoutRequestId = id/
       .test(src),
-  "logout is sent only through requestLogout()",
+  "logout is sent only through requestLogout(), one at a time",
 );
 const keptBox = src.slice(
   src.indexOf("          id: logoutKeptBox"),
@@ -3019,8 +3051,11 @@ ok(
 ok(
   /id: logoutRetryHover[\s\S]*?onClicked: root\.requestLogout\(\)/.test(keptBox) &&
     /Keys\.onReturnPressed: root\.requestLogout\(\)/.test(keptBox) &&
-    /id: logoutDismissHover[\s\S]*?onClicked: root\.logoutKeptError = ""/.test(keptBox),
-  "retry sends logout and dismiss clears the line",
+    /id: logoutDismissHover[\s\S]*?onClicked: root\.dismissLogoutKept\(\)/.test(keptBox) &&
+    /text: root\.logoutRetryPending \? tr\("logout\.againBusy"\) : tr\("logout\.again"\)/
+      .test(keptBox) &&
+    /id: logoutRetryNoteText[\s\S]*?text: root\.logoutRetryNote/.test(keptBox),
+  "retry sends logout, shows it is busy, shows its answer, and dismiss clears the line",
 );
 ok(
   Tzh("logout.again") === "再登出一次" &&
@@ -3028,6 +3063,164 @@ ok(
     Strings.err(KEPT, "en") ===
       /LOGOUT_TOKEN_KEPT: \{\s*zh: "[^"]+",\s*en: "([^"]+)"/.exec(wireErrorsSrc)[1],
   "retry label and the reason are translated",
+);
+
+// The retry's keyboard and focus paths, run from Panel.qml's own text. The
+// keytest copies its L handler, so removing the Panel.qml branch would leave
+// that test green; these slices are the shipped code.
+ok(
+  Tzh("logout.againBusy") === "登出中…" &&
+    Strings.fmt("logout.againBusy", "en") === "Logging out…" &&
+    Tzh("logout.stillKept") === "再試一次，登入資料仍留在磁碟上" &&
+    Strings.fmt("logout.stillKept", "en") ===
+      "Tried again: the login data is still on disk",
+  "busy and still-kept lines are translated",
+);
+group("(fk2) the Shift+L retry and the focus handback run from Panel.qml");
+const handlerIn = (anchor, prefix) => {
+  const at = src.indexOf(anchor);
+  if (at < 0) throw new Error("not found in Panel.qml: " + anchor);
+  const from = src.indexOf(prefix, at);
+  if (from < 0) throw new Error("not found after " + anchor + ": " + prefix);
+  return src.slice(from + prefix.length, src.indexOf("\n", from));
+};
+const keptVisibleSrc = handlerIn("          id: logoutKeptBox", "onVisibleChanged: ");
+const needsLoginSrc = handlerIn(
+  "  readonly property bool needsLogin",
+  "onNeedsLoginChanged: ",
+);
+const keyHandlerSrc = nested("      onTextKey: function(t) {", "      }");
+const focusCalls = [];
+const focusable = (name) => ({ forceActiveFocus: () => focusCalls.push(name) });
+const runKeyHandler = (key, root, kept) => {
+  focusCalls.length = 0;
+  new Function(
+    "t", "root", "logoutLabel", "logoutKeptBox", "logoutRetryLabel",
+    "keyCatcher", keyHandlerSrc,
+  )(key, root, focusable("logoutLabel"), kept, focusable("logoutRetryLabel"),
+    focusable("keyCatcher"));
+  return focusCalls.slice();
+};
+ok(
+  JSON.stringify(runKeyHandler("L", { loggedIn: false, view: "list", lightbox: null },
+    { visible: true })) === '["logoutRetryLabel"]',
+  "Shift+L while the kept line is up focuses its retry",
+);
+ok(
+  JSON.stringify(runKeyHandler("L", { loggedIn: true, view: "list", lightbox: null },
+    { visible: false })) === '["logoutLabel"]',
+  "Shift+L on the list still focuses 登出",
+);
+ok(
+  runKeyHandler("L", { loggedIn: false, view: "list", lightbox: null },
+    { visible: false }).length === 0,
+  "Shift+L with no logout control on screen focuses nothing",
+);
+ok(
+  JSON.stringify(runKeyHandler("L", { loggedIn: false, view: "list", lightbox: null },
+    { visible: true })) !== "[]",
+  "and the retry branch is reached on the login screen, not only the list branch",
+);
+const handback = (visible, needsLogin) => {
+  focusCalls.length = 0;
+  new Function("visible", "needsLogin", "root", "keyCatcher", keptVisibleSrc)(
+    visible, needsLogin, { needsLogin }, focusable("keyCatcher"),
+  );
+  return focusCalls.slice();
+};
+ok(
+  JSON.stringify(handback(false, true)) === '["keyCatcher"]',
+  "a retry that hides the line on the login screen hands focus back to the catcher",
+);
+ok(handback(true, true).length === 0, "the line showing does not move focus");
+ok(handback(false, false).length === 0, "off the login screen the line hiding moves nothing");
+focusCalls.length = 0;
+new Function("needsLogin", "keyCatcher", needsLoginSrc)(
+  true, focusable("keyCatcher"),
+);
+ok(
+  JSON.stringify(focusCalls) === '["keyCatcher"]',
+  "the turn to the login screen hands focus to the catcher (hidden search box or list would keep it)",
+);
+focusCalls.length = 0;
+new Function("needsLogin", "keyCatcher", needsLoginSrc)(
+  false, focusable("keyCatcher"),
+);
+ok(focusCalls.length === 0, "the turn off the login screen leaves focus where it is");
+
+e = loggedInEnv();
+e.root.requestLogout();
+e.root.requestLogout();
+ok(
+  e.sent.filter((f) => f.cmd === "logout").length === 1,
+  "a second click while the logout is in flight sends nothing",
+);
+const first = lastLogout(e).id;
+e.parseState(S("idle", ""));
+e.root.requestLogout();
+const second = lastLogout(e).id;
+e.onReply(keptReply(first));
+ok(
+  e.root.notice === "" && e.root.logoutKeptError === "" &&
+    e.root.logoutRetryPending === true,
+  "a stale reply, from a logout before the idle turn, reaches neither notice nor the line",
+);
+e.onReply(keptReply(second));
+ok(
+  e.root.logoutKeptError === KEPT && e.root.notice === "",
+  "the reply to the current logout is kept on the line",
+);
+
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.root.requestLogout();
+ok(
+  e.sent.filter((f) => f.cmd === "logout").length === 2,
+  "a logout whose reply never came does not lock the retry after the session ends",
+);
+
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+e.onReply(keptReply(lastLogout(e).id));
+ok(
+  e.root.logoutKeptError === KEPT && e.root.logoutRetryNote === Tzh("logout.stillKept"),
+  "a retry that keeps the token again says so on the second line, the reason stays",
+);
+e.root.dismissLogoutKept();
+ok(
+  e.root.logoutKeptError === "" && e.root.logoutRetryNote === "",
+  "Close clears the reason and the retry answer",
+);
+
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+e.onReply(JSON.stringify({ id: lastLogout(e).id, ok: false, error: "登入中，請稍候" }));
+ok(
+  e.root.logoutKeptError === KEPT && e.root.logoutRetryNote === Ezh("登入中，請稍候") &&
+    e.root.notice === "",
+  "a retry refused for another reason keeps the reason and shows the refusal on its own line",
+);
+e.parseState(S("ok", "Y"));
+ok(
+  e.root.logoutKeptError === "" && e.root.logoutRetryNote === "",
+  "signing in clears the reason and the retry answer together",
+);
+
+e = loggedInEnv();
+e.sock.connected = false;
+const sentNow = e.sent.length;
+e.root.requestLogout();
+ok(
+  e.sent.length === sentNow && e.root.logoutRetryNote === Tzh("daemon.notRunning") &&
+    e.root.notice === "",
+  "a retry with no socket says so on the login screen, not in the chat pane",
 );
 
 group("(f5) a state file with no login block is not mistaken for a logout");
