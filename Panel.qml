@@ -5244,6 +5244,46 @@ Panel {
     if (root.focusLanding) root.focusLanding.forceActiveFocus()
   }
 
+  // The one rule that moves focus by itself. Qt leaves focus on an item that
+  // becomes hidden: after a logout the hidden search box or 登出 kept taking
+  // keys, and a retry that hid the kept line left them on its hidden button.
+  // So focus goes to focusLanding only when the item holding it is hidden, or
+  // is where this rule last put it and nothing has moved it since (a daemon
+  // restart hides the reply box and the rule parks focus on the catcher; the
+  // turn back returns it). Focus that a person or a handler put on a visible
+  // item stays: Esc out of an editor leaves it on the catcher, the lightbox
+  // holds it there, a menu holds its own. Earlier attempts guessed instead,
+  // from needsLogin or from the catcher holding focus, and each guess sent
+  // keys somewhere hidden, once into the reply box under an open lightbox.
+  // The triggers wait a turn: the layers' visible bindings and focusLanding
+  // update on the same change in no fixed order. While the window is not
+  // active the holder reads null and the rule cannot move focus; that is not
+  // a move by anyone, so the placement stays, and the rule runs again when
+  // the window comes back (a restart that starts or ends while another window
+  // is active still parks focus and returns it to the reply box).
+  property Item focusPlaced: null
+  readonly property Item focusHolder: keyCatcher.Window.activeFocusItem
+  onFocusHolderChanged: {
+    if (!root.focusHolder) return
+    if (root.focusHolder !== root.focusPlaced) root.focusPlaced = null
+    Qt.callLater(root.settleFocus)
+  }
+  onFocusLandingChanged: Qt.callLater(root.settleFocus)
+  function settleFocus() {
+    var held = keyCatcher.Window.activeFocusItem
+    var land = root.focusLanding
+    if (!held || !land || held === land) return
+    if (held.visible && held !== root.focusPlaced) return
+    root.focusPlaced = land
+    land.forceActiveFocus()
+  }
+  Connections {
+    target: root.focusHolder
+    function onVisibleChanged() {
+      if (root.focusHolder && !root.focusHolder.visible) Qt.callLater(root.settleFocus)
+    }
+  }
+
   // App window 模式的宿主。內容不在這裡，是下面那棵 keyCatcher 搬過來的。
   LineWindow {
     id: lineWindow
@@ -5406,9 +5446,8 @@ Panel {
           width: parent.width
           spacing: Style.space(6)
           visible: root.canLogin && root.logoutKeptError.length > 0
-          // A retry that succeeds hides the button that has the focus; hand
-          // the keys back to the catcher instead of to nothing.
-          onVisibleChanged: if (!visible && root.needsLogin) keyCatcher.forceActiveFocus()
+          // A retry that succeeds hides the button that has the focus;
+          // settleFocus() hands the keys on to the catcher.
 
           Text {
             width: parent.width
@@ -7858,7 +7897,11 @@ Panel {
               // 每次換到輸入頁都重填：重新命名帶入舊名字並全選（直接打就是取代），
               // 新增從空白開始。
               onVisibleChanged: {
-                if (!visible) return
+                // 離開輸入頁（選單關掉也算）就放掉 focus。Popup 是 focus scope，
+                // 留著的話之後每次開選單，Qt 都把鍵盤交給這個看不見的輸入框：
+                // 焦點規則會把它搬到選單底下（Enter 送出回覆草稿、Esc 關不掉選單）。
+                // 放掉之後，開選單時鍵盤在 Popup 自己身上，Esc 由 closePolicy 關掉。
+                if (!visible) { focus = false; return }
                 text = msgMenu.page === "rename" ? msgMenu.category : ""
                 forceActiveFocus()
                 selectAll()
