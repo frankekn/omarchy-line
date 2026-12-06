@@ -400,6 +400,96 @@ export function createLocalCache(
     } catch { /* ignore storage errors */ }
   }
 
+  // The account a cached key belongs to, or "" when it is not this profile's.
+  function keyAccount(key, prefix) {
+    if (typeof key !== "string" || !key.startsWith(prefix)) return "";
+    return key.slice(prefix.length).split("\0")[0];
+  }
+
+  async function otherAccounts(stores, current) {
+    const [metaStore, snapStore, histStore] = stores;
+    const [meta, metaKeys, snapKeys, histKeys] = await Promise.all([
+      idbRequest(metaStore.get(metaKey)),
+      storeKeys(metaStore),
+      storeKeys(snapStore),
+      storeKeys(histStore),
+    ]);
+    const found = new Set([
+      String(meta?.account || ""),
+      ...metaKeys.map((k) => keyAccount(k, lruPrefix)),
+      ...snapKeys.map((k) => keyAccount(k, scopePrefix)),
+      ...histKeys.map((k) => keyAccount(k, scopePrefix)),
+    ]);
+    found.delete("");
+    found.delete(current);
+    return {
+      accounts: found,
+      meta,
+      metaKeys,
+      snapKeys,
+      histKeys,
+    };
+  }
+
+  // Remove this profile's copies of every account except `account`, which the
+  // daemon just confirmed. Resolves true when another account's copies were
+  // found. When there are none it only reads keys; other profiles keep their
+  // accounts.
+  async function clearOtherAccountCaches(account) {
+    const current = String(account || "");
+    if (!current) return false;
+    const stores = (tx) => [
+      tx.objectStore(STORE_META),
+      tx.objectStore(STORE_SNAPSHOTS),
+      tx.objectStore(STORE_HISTORIES),
+    ];
+    try {
+      const db = await openDb();
+      if (!db) return false;
+      const readTx = db.transaction(
+        [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES],
+        "readonly",
+      );
+      const readDone = txDone(readTx);
+      const { accounts } = await otherAccounts(stores(readTx), current);
+      await readDone;
+      if (!accounts.size) return false;
+      // Per-account epochs only: the current account's writes must survive.
+      for (const acct of accounts) {
+        accountEpochs.set(acct, accountEpoch(acct) + 1);
+        await settlePendingWrites(`snapshot:${acct}\0`, acct);
+        await settlePendingWrites(`history:${acct}\0`, acct);
+      }
+      const tx = db.transaction(
+        [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES],
+        "readwrite",
+      );
+      const done = txDone(tx);
+      const txStores = stores(tx);
+      const [metaStore, snapStore, histStore] = txStores;
+      const seen = await otherAccounts(txStores, current);
+      const deletions = [];
+      if (seen.accounts.has(String(seen.meta?.account || ""))) {
+        deletions.push(idbRequest(metaStore.delete(metaKey)));
+      }
+      const sweep = (store, keys, prefix) => {
+        for (const k of keys) {
+          if (seen.accounts.has(keyAccount(k, prefix))) {
+            deletions.push(idbRequest(store.delete(k)));
+          }
+        }
+      };
+      sweep(metaStore, seen.metaKeys, lruPrefix);
+      sweep(snapStore, seen.snapKeys, scopePrefix);
+      sweep(histStore, seen.histKeys, scopePrefix);
+      await Promise.all(deletions);
+      await done;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function clearAllLocalCache() {
     globalEpoch++;
     accountEpochs.clear();
@@ -494,6 +584,7 @@ export function createLocalCache(
     loadCachedHistory,
     saveCachedHistory,
     clearAccountCache,
+    clearOtherAccountCaches,
     clearAllLocalCache,
     clearAllProfilesLocalCache,
     clearMediaCache,

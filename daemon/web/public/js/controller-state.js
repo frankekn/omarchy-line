@@ -17,6 +17,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   let resyncAfterHydration = false;
   let hydratedLinkChat = "";
   let draftsLoadedFor = "";
+  let sweptFor = "";
   let liveStateReceived = false;
   let bootstrapController = null;
   function isSameStream(incoming) {
@@ -194,6 +195,20 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         for (const [id, message] of model.queued) {
           if (message.from === previousAccount) model.queued.delete(id);
         }
+      }
+      if (account !== sweptFor) {
+        // A switch seen above clears the account this page knew. Copies of
+        // any other account stay when live state beat the cached read, or
+        // when an earlier page missed the switch, so sweep them once per
+        // account. The media cache is shared, so it goes only when another
+        // account's copies were there.
+        sweptFor = account;
+        const mediaCleared = accountSwitch;
+        Promise.resolve(ctx.clearOtherAccountCaches?.(account)).then(
+          (found) => {
+            if (found && !mediaCleared) return ctx.clearMediaCache();
+          },
+        ).catch(() => {});
       }
       model.account = account;
       ctx.setLastAccount(account);

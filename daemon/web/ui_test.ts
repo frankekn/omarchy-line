@@ -5041,6 +5041,133 @@ Deno.test("local-cache persists snapshot and history, enforces caps/isolation, a
   }
 });
 
+Deno.test("a page that learns its account clears other accounts' offline copies once, whether or not it hydrated first", async () => {
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  async function scenario(
+    { seed, live, hydrateFirst }: {
+      seed: (cache: ReturnType<typeof createLocalCache>) => Promise<void>;
+      live: string;
+      hydrateFirst: boolean;
+    },
+  ) {
+    const fakeIdb = makeFakeIndexedDb();
+    const cache = createLocalCache("default", fakeIdb as never);
+    const work = createLocalCache("work", fakeIdb as never);
+    await work.saveCachedSnapshot("u-W", { me: { mid: "u-W" }, chats: [] });
+    await work.saveCachedHistory("u-W", "c-W", [{ id: "w1", text: "keep" }]);
+    await seed(cache);
+    let media = 0;
+    const cleared: string[] = [];
+    const model = createModel();
+    const state = createStateController({
+      model,
+      loadCachedSnapshot: cache.loadCachedSnapshot,
+      saveCachedSnapshot: cache.saveCachedSnapshot,
+      clearAccountCache: (acct: string) => {
+        cleared.push(acct);
+        return cache.clearAccountCache(acct);
+      },
+      clearOtherAccountCaches: cache.clearOtherAccountCaches,
+      clearAllLocalCache: cache.clearAllLocalCache,
+      clearMediaCache: () => {
+        media++;
+        return Promise.resolve();
+      },
+      renderLogin: () => {},
+      renderAccount: () => {},
+      renderNotices: () => {},
+      renderChats: () => {},
+      setLastAccount: () => {},
+      clearLastAccount: () => {},
+      saveComposer: () => {},
+      closeChat: () => {},
+      clearHistoryCache: () => {},
+      loadHistory: () => {},
+      isViewingChat: () => false,
+      flushSendQueue: () => {},
+    });
+    const frame = {
+      web: "state",
+      state: {
+        bootId: "b",
+        login: { status: "ok" },
+        me: { mid: live },
+        chats: [{ mid: `c-${live}` }],
+      },
+    };
+    const hydrate = state.hydrateFromCache();
+    if (hydrateFirst) await hydrate;
+    state.onFrame(frame);
+    await hydrate;
+    await settle();
+    // A second state frame for the same account does not sweep again.
+    state.onFrame(frame);
+    await settle();
+    return { model, cache, work, media, cleared };
+  }
+  const seedA = async (cache: ReturnType<typeof createLocalCache>) => {
+    await cache.saveCachedSnapshot("u-A", { me: { mid: "u-A" }, chats: [] });
+    await cache.saveCachedHistory("u-A", "c-A", [{ id: "a1", text: "old" }]);
+  };
+
+  // Live state for B beats the cached read of A: A's copies and the media
+  // cache go; B's new snapshot and the other profile stay.
+  const race = await scenario({
+    seed: seedA,
+    live: "u-B",
+    hydrateFirst: false,
+  });
+  assertEquals(race.model.account, "u-B");
+  assertEquals(race.media, 1);
+  assertEquals(await race.cache.loadCachedHistory("u-A", "c-A"), null);
+  assertEquals((await race.cache.loadCachedSnapshot())?.account, "u-B");
+  assertEquals((await race.work.loadCachedSnapshot())?.account, "u-W");
+  assertEquals(
+    (await race.work.loadCachedHistory("u-W", "c-W"))?.[0]?.id,
+    "w1",
+  );
+
+  // The cached read wins: the switch clears A once, and the sweep does not
+  // clear the media cache a second time.
+  const hydrated = await scenario({
+    seed: seedA,
+    live: "u-B",
+    hydrateFirst: true,
+  });
+  assertEquals(hydrated.cleared, ["u-A"]);
+  assertEquals(hydrated.media, 1);
+  assertEquals(await hydrated.cache.loadCachedHistory("u-A", "c-A"), null);
+
+  // A reload of the same account, in either order, keeps its copies and the
+  // media cache.
+  for (const hydrateFirst of [false, true]) {
+    const same = await scenario({ seed: seedA, live: "u-A", hydrateFirst });
+    assertEquals(same.media, 0);
+    assertEquals(same.cleared, []);
+    assertEquals(
+      (await same.cache.loadCachedHistory("u-A", "c-A"))?.[0]?.id,
+      "a1",
+    );
+  }
+
+  // An earlier page missed the switch: B is the last account, A's copies are
+  // left behind. A normal hydrated reload of B finds and clears them.
+  const orphan = await scenario({
+    seed: async (cache) => {
+      await seedA(cache);
+      await cache.saveCachedSnapshot("u-B", { me: { mid: "u-B" }, chats: [] });
+    },
+    live: "u-B",
+    hydrateFirst: true,
+  });
+  assertEquals(orphan.cleared, []);
+  assertEquals(orphan.media, 1);
+  assertEquals(await orphan.cache.loadCachedHistory("u-A", "c-A"), null);
+  assertEquals((await orphan.cache.loadCachedSnapshot())?.account, "u-B");
+});
+
 Deno.test("state hydration respects live state race, defers offline RPC until applyState, and clears on logout", async () => {
   // 1. Slow loadCachedSnapshot resolving after live applyState must not overwrite live state.
   let releaseSnap!: (snap: Record<string, unknown> | null) => void;
