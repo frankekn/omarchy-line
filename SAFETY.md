@@ -46,11 +46,13 @@ of them must update this page in the same commit.
   browser's own cache may also keep a file it fetched; the server lets it
   reuse one for up to a week. The web page's offline copies in the browser
   (recent chats, history, and pictures), which it may still show, stay until
-  the web page is open after you log out of LINE or another LINE account
-  logs in, or until the web page on that device finds that its web sign-in
+  the web page is open after you log out of LINE, or until the web page on
+  that device finds that its web sign-in
   has ended (you sign out of it there, or it connects after the sign-in
   expired or was revoked). A device that stays offline or is not opened
-  again keeps them. Clear the site's data and browser cache on that device to
+  again keeps them. A login to another LINE account usually clears the old
+  account's copies too, but a page that is just loading can miss the switch;
+  they then stay until its web sign-in ends. Clear the site's data and browser cache on that device to
   remove all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
@@ -295,8 +297,10 @@ session keys able to fetch it.
   on disk. If a field cannot be deleted (for example, the file is not
   writable), the logout reports an error and the token stays in
   `storage.json`. The panel or web page that sent the logout shows that error
-  on the login screen with a button to log out again, until you close it,
-  reload the page, or restart the panel. Fix the cause and log out again, or stop the
+  on the login screen, with buttons to log out again or dismiss it. Only that
+  panel or page keeps it, in memory: a web page loses it when it is closed or
+  reloaded, and the panel when it restarts. A later successful logout or login
+  also clears it. Fix the cause and log out again, or stop the
   daemon and delete `storage.json` from the state directory by hand. That
   also removes the E2EE keys and the login certificate; the next login creates
   new ones. A daemon that is
