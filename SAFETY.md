@@ -47,8 +47,10 @@ of them must update this page in the same commit.
   reuse one for up to a week. The web page's offline copies in the browser
   (recent chats, history, and pictures), which it may still show, stay until
   the web page is open after you log out of LINE or another LINE account
-  logs in, or until its web sign-in ends (you sign out, or the sign-in
-  expires or is revoked). Clear the site's data and browser cache on that device to
+  logs in, or until the web page on that device finds that its web sign-in
+  has ended (you sign out of it there, or it connects after the sign-in
+  expired or was revoked). A device that stays offline or is not opened
+  again keeps them. Clear the site's data and browser cache on that device to
   remove all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
   LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
@@ -219,8 +221,8 @@ login.
 
 Each browser also stores its web sign-in cookie and local drafts, reply
 targets, mentions and unconfirmed sends, keeps offline copies of recent
-chats and history in IndexedDB, and may keep pictures and other media in its
-media cache. Each chat draft and each unconfirmed send has a separate local
+chats and history in IndexedDB, and may keep thumbnails and profile pictures
+in its media cache. Each chat draft and each unconfirmed send has a separate local
 storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition
 finishes. It can
