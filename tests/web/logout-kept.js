@@ -59,8 +59,10 @@ export async function logoutKept(h) {
   // "pass": the stub's reply goes through. "hold": the stub never sees the
   // logout, and the test sends the reply and the states in its own order.
   let mode = "kept";
+  let refuse = false;
   const logouts = [];
   const tap = await tapSocket(page, {
+    refuse: () => refuse,
     client(frame) {
       if (frame.cmd !== "logout") return true;
       logouts.push(frame.id);
@@ -183,6 +185,11 @@ export async function logoutKept(h) {
   await until(() => logouts.length === sent + 1, "busy retry logout");
   assert.equal(await retry.getAttribute("aria-disabled"), "true");
   assert.equal(await kept.getAttribute("aria-busy"), "true");
+  assert.equal(
+    await retry.evaluate((node) => getComputedStyle(node).cursor),
+    "not-allowed",
+    "a busy retry looks like a disabled button",
+  );
   // Playwright waits on aria-disabled, so force the press: the handler must
   // ignore it on its own.
   await retry.click({ force: true });
@@ -274,10 +281,19 @@ export async function logoutKept(h) {
 
   // Signing in to LINE again clears it. The second logout comes from another
   // client, so this page gets the idle state and no reply of its own.
+  // The login comes from another client while focus is on the retry: focus
+  // goes to the chat list, not the page body.
   await signInToLine();
   await logoutFromSettings();
   await kept.waitFor();
-  await signInToLine();
+  await retry.focus();
+  await h.request({ cmd: "login" });
+  await page.locator("#workspace:not([hidden])").waitFor({ timeout: 30000 });
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "chat-list",
+    "focus on the hidden card moves to the chat list",
+  );
   await h.request({ cmd: "logout" });
   await page.locator("#line-login:not([hidden])").waitFor();
   assert.equal(await kept.isHidden(), true, "sign-in cleared the line");
@@ -318,5 +334,62 @@ export async function logoutKept(h) {
   await page.locator("#toast").waitFor();
   assert.equal(await kept.isHidden(), true);
   h.step("other-refusal-is-a-toast");
+
+  // A kept reply that lands while still signed in leaves a reason behind on
+  // the hidden line. A later logout from settings that fails another way is
+  // still a toast, not a note on that hidden line.
+  await page.locator("#toast").waitFor({ state: "hidden", timeout: 15000 });
+  sent = logouts.length;
+  await logoutFromSettings();
+  await until(() => logouts.length === sent + 1, "held logout 3");
+  tap.socket.send(JSON.stringify(keptReply(logouts.at(-1))));
+  await page.waitForTimeout(150);
+  assert.equal(await kept.isHidden(), true, "signed in: the line stays hidden");
+  sent = logouts.length;
+  await logoutFromSettings();
+  await until(() => logouts.length === sent + 1, "held logout 4");
+  tap.socket.send(JSON.stringify({
+    id: logouts.at(-1),
+    ok: false,
+    error: "登入中，請稍候",
+  }));
+  await page.locator("#toast").waitFor();
+  assert.equal(await page.locator("#logout-kept-note").textContent(), "");
+  h.step("late-kept-reply-leaves-settings-failure-a-toast");
+
+  // The socket drops while a retry waits: the retry settles and says so on
+  // its note. A retry with the daemon unreachable answers at once.
+  await page.locator("#toast").waitFor({ state: "hidden", timeout: 15000 });
+  mode = "kept";
+  await logoutFromSettings();
+  await kept.waitFor();
+  mode = "hold";
+  sent = logouts.length;
+  await retry.click();
+  await until(() => logouts.length === sent + 1, "retry before the drop");
+  refuse = true;
+  await tap.socket.close({ code: 4001, reason: "test disconnect" });
+  await until(
+    async () => (await retry.getAttribute("aria-disabled")) === null,
+    "retry settled by the drop",
+  );
+  assert.equal(await kept.getAttribute("aria-busy"), null);
+  const dropNote = await note.textContent();
+  assert.ok(dropNote, "the drop answers on the note");
+  assert.equal(
+    await page.locator("#logout-kept-message").textContent(),
+    KEPT_EN,
+    "the reason stays after the drop",
+  );
+  await page.evaluate(() =>
+    document.getElementById("logout-kept-note").textContent = ""
+  );
+  sent = logouts.length;
+  await retry.click();
+  await until(async () => (await note.textContent()) !== "", "offline note");
+  assert.equal(logouts.length, sent, "nothing goes out while offline");
+  assert.equal(await retry.getAttribute("aria-disabled"), null);
+  assert.equal(await page.locator("#toast").isVisible(), false, "no toast");
+  h.step("retry-with-socket-drop-or-offline-answers-on-the-note");
   await context.close();
 }

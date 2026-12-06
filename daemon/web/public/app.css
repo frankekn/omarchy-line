@@ -422,6 +422,7 @@ a:focus-visible {
 }
 /* aria-disabled, not disabled: a disabled button drops keyboard focus mid-retry. */
 .logout-kept-actions button[aria-disabled="true"] {
+  cursor: not-allowed;
   opacity: .55;
 }
 .qr-image {

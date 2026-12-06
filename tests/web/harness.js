@@ -134,6 +134,11 @@ function choosePort() {
 export async function tapSocket(page, hooks = {}) {
   const tap = { sent: [], received: [], socket: null, server: null };
   await page.routeWebSocket("**/api/ws", (socket) => {
+    // refuse(): the daemon is unreachable; the page stays offline.
+    if (hooks.refuse?.()) {
+      socket.close({ code: 4001, reason: "test offline" });
+      return;
+    }
     tap.socket = socket;
     const server = socket.connectToServer();
     tap.server = server;
