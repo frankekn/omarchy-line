@@ -135,9 +135,9 @@ let resumeRetries = 0;
  * The one gate both ways into a session -- a QR login and a token resume --
  * must pass, and the reason it is a flag rather than a status check.
  *
- * `client` alone is not enough: it is only assigned at the very end of
- * onLoggedIn(), so between "a login started" and "a login succeeded" it is
- * still null and every guard written against it waves the second caller
+ * `client` alone is not enough: it is only assigned when onLoggedIn() runs,
+ * after LINE accepted the login, so between "a login started" and "a login
+ * succeeded" it is still null and every guard written against it waves the second caller
  * through. `login.status` is not enough either, because the first thing both
  * paths do is await -- tryResume() awaits three session-store reads before it
  * ever reaches setLogin("starting"). That gap is small but real, and the
