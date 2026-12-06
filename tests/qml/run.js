@@ -3033,7 +3033,7 @@ ok(
 // shows only where a logout is accepted, and the two buttons do what they say.
 ok(
   (src.match(/request\("logout"/g) || []).length === 1 &&
-    /function requestLogout\(\) \{\s*if \(root\.logoutRetryPending\) return\s*var id = root\.nextId\+\+/
+    /function requestLogout\(\) \{\s*if \(root\.logoutRetryPending\) return\n/
       .test(src) &&
     /if \(root\.request\("logout", \{ _requestId: id \}\)\) \{\s*root\.logoutRequestId = id/
       .test(src),
@@ -3214,6 +3214,9 @@ ok(
 );
 
 e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
 e.sock.connected = false;
 const sentNow = e.sent.length;
 e.root.requestLogout();
@@ -3221,6 +3224,18 @@ ok(
   e.sent.length === sentNow && e.root.logoutRetryNote === Tzh("daemon.notRunning") &&
     e.root.notice === "",
   "a retry with no socket says so on the login screen, not in the chat pane",
+);
+
+// The list's 登出 with no socket: no kept line is on screen, so the answer is
+// the notice the list shows.
+e = loggedInEnv();
+e.sock.connected = false;
+const sentListNow = e.sent.length;
+e.root.requestLogout();
+ok(
+  e.sent.length === sentListNow && e.root.notice === Tzh("daemon.notRunning") &&
+    e.root.logoutRetryNote === "",
+  "the list's logout with no socket says so in the list",
 );
 
 group("(f5) a state file with no login block is not mistaken for a logout");

@@ -1036,9 +1036,6 @@ Panel {
   // historyCache 照鐵則 11 指派新物件，就地清空不會觸發綁定。
   function clearSession() {
     root.sessionEpoch++
-    // The pending entry of a logout goes with the session, so its reply (if
-    // any) is dropped in onReply; the next retry must not wait for it.
-    root.logoutRetryPending = false
     root.sessionBootId = ""
     // 上一個帳號在飛的那幾筆要當作取消。斷線走的是同一支，差別在這裡線還連著，
     // 回覆真的會回來：onReply 認的是 pending，清掉它慢一步的那份就進不了新的
@@ -2645,20 +2642,20 @@ Panel {
   // Every logout control sends through here, so onReply can tell its reply
   // from the ones clearSession() cancels. One at a time: while a logout is in
   // flight a click does nothing, so its reply is the only one to come back.
-  // Without a socket the answer is on the login screen, not in the chat pane
-  // where `notice` shows.
+  // Without a socket a retry answers on the kept line, the only place the
+  // login screen shows it; the list's 登出 answers through request()'s notice.
   function requestLogout() {
     if (root.logoutRetryPending) return
-    var id = root.nextId++
     root.logoutRetryNote = ""
-    if (!root.sockConnected) {
+    if (root.logoutKeptError !== "" && !root.sockConnected) {
       root.logoutRetryNote = tr("daemon.notRunning")
       return
     }
+    var id = root.nextId++
     if (root.request("logout", { _requestId: id })) {
       root.logoutRequestId = id
       root.logoutRetryPending = true
-    } else root.logoutRetryNote = tr("daemon.notRunning")
+    }
   }
 
   function dismissLogoutKept() {
