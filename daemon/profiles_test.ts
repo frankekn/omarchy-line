@@ -481,9 +481,10 @@ Deno.test("an add that a close() overtakes is refused and leaves the registry al
 Deno.test("a purge whose registry write fails still deletes the data, so the name added back starts clean", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-purge-registry-" });
   const removed: string[] = [];
+  const { exits, spawner } = lingeringSpawner(["SIGTERM"]);
   const mgr = new ProfileManager({
     baseStateDir: base,
-    spawner: lingeringSpawner(["SIGTERM"]).spawner,
+    spawner,
     log: () => {},
     onRemoved: (name) => removed.push(name),
   });
@@ -502,6 +503,8 @@ Deno.test("a purge whose registry write fails still deletes the data, so the nam
     assertEquals(await exists(`${dir}/storage.json`), false);
   } finally {
     mgr.close();
+    // The child added back writes into base for 50 ms after close()'s SIGTERM.
+    await Promise.all(exits);
     await Deno.remove(base, { recursive: true });
   }
 });

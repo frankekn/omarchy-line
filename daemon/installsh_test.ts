@@ -65,6 +65,7 @@ exit 0`,
   );
   await logging("systemctl", "exit 0");
   return {
+    root,
     plugin,
     home,
     async run() {
@@ -90,80 +91,96 @@ exit 0`,
 
 Deno.test("first run installs the unit, reloads, enables and restarts; a rerun only restarts", async () => {
   const f = await fixture();
-  const first = await f.run();
-  assertEquals(first.code, 0, first.err);
-  assertEquals(first.calls, [
-    `git -C ${f.plugin} rev-parse --git-dir`,
-    `git -C ${f.plugin} submodule sync --quiet --recursive`,
-    `git -C ${f.plugin} submodule update --init --recursive --quiet`,
-    `git -C ${f.plugin} submodule status -- daemon/vendor/linejs`,
-    "deno --version",
-    "systemctl --user daemon-reload",
-    "systemctl --user enable --quiet enil.service",
-    "systemctl --user restart enil.service",
-  ]);
-  const unit = `${f.home}/.config/systemd/user/enil.service`;
-  assertEquals(
-    await Deno.readTextFile(unit),
-    await Deno.readTextFile(`${DAEMON_DIR}enil.service`),
-  );
-  assert(first.out.includes("unit installed"), first.out);
-  assert(first.out.includes("deno 2.9.7"), first.out);
-
-  const second = await f.run();
-  assertEquals(second.code, 0, second.err);
-  // Same git and deno checks (they are what converge), no daemon-reload
-  // because the unit did not change, enable is idempotent, restart is the
-  // one effect a refresh is for.
-  assertEquals(
-    second.calls.filter((c) => c.startsWith("systemctl")),
-    [
+  try {
+    const first = await f.run();
+    assertEquals(first.code, 0, first.err);
+    assertEquals(first.calls, [
+      `git -C ${f.plugin} rev-parse --git-dir`,
+      `git -C ${f.plugin} submodule sync --quiet --recursive`,
+      `git -C ${f.plugin} submodule update --init --recursive --quiet`,
+      `git -C ${f.plugin} submodule status -- daemon/vendor/linejs`,
+      "deno --version",
+      "systemctl --user daemon-reload",
       "systemctl --user enable --quiet enil.service",
       "systemctl --user restart enil.service",
-    ],
-  );
-  assert(second.out.includes("unit unchanged"), second.out);
-
-  // The state dir is the daemon's: neither run may create it.
-  for (const dir of [`${f.home}/.local/state`, `${f.home}/.local`]) {
+    ]);
+    const unit = `${f.home}/.config/systemd/user/enil.service`;
     assertEquals(
-      await Deno.stat(dir).then(() => true).catch(() => false),
-      false,
-      `${dir} must not exist`,
+      await Deno.readTextFile(unit),
+      await Deno.readTextFile(`${DAEMON_DIR}enil.service`),
     );
+    assert(first.out.includes("unit installed"), first.out);
+    assert(first.out.includes("deno 2.9.7"), first.out);
+
+    const second = await f.run();
+    assertEquals(second.code, 0, second.err);
+    // Same git and deno checks (they are what converge), no daemon-reload
+    // because the unit did not change, enable is idempotent, restart is the
+    // one effect a refresh is for.
+    assertEquals(
+      second.calls.filter((c) => c.startsWith("systemctl")),
+      [
+        "systemctl --user enable --quiet enil.service",
+        "systemctl --user restart enil.service",
+      ],
+    );
+    assert(second.out.includes("unit unchanged"), second.out);
+
+    // The state dir is the daemon's: neither run may create it.
+    for (const dir of [`${f.home}/.local/state`, `${f.home}/.local`]) {
+      assertEquals(
+        await Deno.stat(dir).then(() => true).catch(() => false),
+        false,
+        `${dir} must not exist`,
+      );
+    }
+  } finally {
+    await Deno.remove(f.root, { recursive: true });
   }
 });
 
 Deno.test("an edited unit file is replaced and reloaded on the next run", async () => {
   const f = await fixture();
-  await f.run();
-  const unit = `${f.home}/.config/systemd/user/enil.service`;
-  await Deno.writeTextFile(unit, "[Unit]\nDescription=stale\n");
-  const r = await f.run();
-  assertEquals(r.code, 0, r.err);
-  assert(r.calls.includes("systemctl --user daemon-reload"));
-  assertEquals(
-    await Deno.readTextFile(unit),
-    await Deno.readTextFile(`${DAEMON_DIR}enil.service`),
-  );
+  try {
+    await f.run();
+    const unit = `${f.home}/.config/systemd/user/enil.service`;
+    await Deno.writeTextFile(unit, "[Unit]\nDescription=stale\n");
+    const r = await f.run();
+    assertEquals(r.code, 0, r.err);
+    assert(r.calls.includes("systemctl --user daemon-reload"));
+    assertEquals(
+      await Deno.readTextFile(unit),
+      await Deno.readTextFile(`${DAEMON_DIR}enil.service`),
+    );
+  } finally {
+    await Deno.remove(f.root, { recursive: true });
+  }
 });
 
 Deno.test("a Deno 1 stops the install before anything is written", async () => {
   const f = await fixture({ denoVersion: "1.46.3" });
-  const r = await f.run();
-  assertEquals(r.code, 1);
-  assert(r.err.includes("needs Deno 2"), r.err);
-  assertEquals(r.calls.filter((c) => c.startsWith("systemctl")), []);
-  assertEquals(
-    await Deno.stat(`${f.home}/.config`).then(() => true).catch(() => false),
-    false,
-  );
+  try {
+    const r = await f.run();
+    assertEquals(r.code, 1);
+    assert(r.err.includes("needs Deno 2"), r.err);
+    assertEquals(r.calls.filter((c) => c.startsWith("systemctl")), []);
+    assertEquals(
+      await Deno.stat(`${f.home}/.config`).then(() => true).catch(() => false),
+      false,
+    );
+  } finally {
+    await Deno.remove(f.root, { recursive: true });
+  }
 });
 
 Deno.test("outside a git checkout an empty vendor dir is a clear refusal", async () => {
   const f = await fixture({ git: false });
-  const r = await f.run();
-  assertEquals(r.code, 1);
-  assert(r.err.includes("recurse-submodules"), r.err);
-  assertEquals(r.calls.filter((c) => c.startsWith("systemctl")), []);
+  try {
+    const r = await f.run();
+    assertEquals(r.code, 1);
+    assert(r.err.includes("recurse-submodules"), r.err);
+    assertEquals(r.calls.filter((c) => c.startsWith("systemctl")), []);
+  } finally {
+    await Deno.remove(f.root, { recursive: true });
+  }
 });

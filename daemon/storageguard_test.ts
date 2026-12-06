@@ -46,57 +46,73 @@ async function siblings(dir: string): Promise<string[]> {
 
 Deno.test("a session file that no longer parses is quarantined, not wedged on", async () => {
   const dir = await Deno.makeTempDir();
-  const path = `${dir}/storage.json`;
-  // What a crash mid-writeFile leaves: a truncated JSON document.
-  await Deno.writeTextFile(path, '{"refreshToken":"abc".auth');
-  const { sessionStorage } = await load(path);
-  const storage = await sessionStorage();
-  assertEquals(storage.path, path);
-  const corpses = (await siblings(dir)).filter((n) =>
-    n.startsWith("storage.json.corrupt-")
-  );
-  assertEquals(corpses.length, 1, "the corpse was renamed aside");
-  // The corpse keeps the original bytes -- nothing about them is destroyed.
-  assertEquals(
-    await Deno.readTextFile(`${dir}/${corpses[0]}`),
-    '{"refreshToken":"abc".auth',
-  );
-  // And the store is usable again: the constructor recreated an empty file.
-  assertEquals(JSON.parse(await Deno.readTextFile(path)), {});
+  try {
+    const path = `${dir}/storage.json`;
+    // What a crash mid-writeFile leaves: a truncated JSON document.
+    await Deno.writeTextFile(path, '{"refreshToken":"abc".auth');
+    const { sessionStorage } = await load(path);
+    const storage = await sessionStorage();
+    assertEquals(storage.path, path);
+    const corpses = (await siblings(dir)).filter((n) =>
+      n.startsWith("storage.json.corrupt-")
+    );
+    assertEquals(corpses.length, 1, "the corpse was renamed aside");
+    // The corpse keeps the original bytes -- nothing about them is destroyed.
+    assertEquals(
+      await Deno.readTextFile(`${dir}/${corpses[0]}`),
+      '{"refreshToken":"abc".auth',
+    );
+    // And the store is usable again: the constructor recreated an empty file.
+    assertEquals(JSON.parse(await Deno.readTextFile(path)), {});
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("a healthy session file is opened in place, bytes untouched", async () => {
   const dir = await Deno.makeTempDir();
-  const path = `${dir}/storage.json`;
-  await Deno.writeTextFile(path, '{".auth":"tok","refreshToken":"ref"}');
-  const { sessionStorage } = await load(path);
-  await sessionStorage();
-  assertEquals((await siblings(dir)).sort(), ["storage.json"]);
-  assertEquals(
-    await Deno.readTextFile(path),
-    '{".auth":"tok","refreshToken":"ref"}',
-  );
+  try {
+    const path = `${dir}/storage.json`;
+    await Deno.writeTextFile(path, '{".auth":"tok","refreshToken":"ref"}');
+    const { sessionStorage } = await load(path);
+    await sessionStorage();
+    assertEquals((await siblings(dir)).sort(), ["storage.json"]);
+    assertEquals(
+      await Deno.readTextFile(path),
+      '{".auth":"tok","refreshToken":"ref"}',
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("a missing file is not a corpse: no rename, fresh store", async () => {
   const dir = await Deno.makeTempDir();
-  const path = `${dir}/storage.json`;
-  const { sessionStorage } = await load(path);
-  const storage = await sessionStorage();
-  assertEquals(storage.path, path);
-  assertEquals((await siblings(dir)).sort(), ["storage.json"]);
-  assertEquals(JSON.parse(await Deno.readTextFile(path)), {});
+  try {
+    const path = `${dir}/storage.json`;
+    const { sessionStorage } = await load(path);
+    const storage = await sessionStorage();
+    assertEquals(storage.path, path);
+    assertEquals((await siblings(dir)).sort(), ["storage.json"]);
+    assertEquals(JSON.parse(await Deno.readTextFile(path)), {});
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("a read failure that is not corruption stays the caller's to report", async () => {
   const dir = await Deno.makeTempDir();
-  // A directory throws IsADirectory, not SyntaxError: the file exists and is
-  // unreadable for a reason quarantining cannot fix.
-  const path = `${dir}/storage.json`;
-  await Deno.mkdir(path);
-  const { sessionStorage } = await load(path);
-  await assertRejects(() => sessionStorage(), Deno.errors.IsADirectory);
-  assertEquals((await siblings(dir)).sort(), ["storage.json"]);
+  try {
+    // A directory throws IsADirectory, not SyntaxError: the file exists and is
+    // unreadable for a reason quarantining cannot fix.
+    const path = `${dir}/storage.json`;
+    await Deno.mkdir(path);
+    const { sessionStorage } = await load(path);
+    await assertRejects(() => sessionStorage(), Deno.errors.IsADirectory);
+    assertEquals((await siblings(dir)).sort(), ["storage.json"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("both login paths open the store through the guard", async () => {
