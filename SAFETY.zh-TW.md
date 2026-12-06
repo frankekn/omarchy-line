@@ -237,16 +237,20 @@ daemon 刪掉，不管送出成功或失敗。
   等該 process 結束後再手動刪除。在目錄刪掉之前，用同一個名稱新增 profile 時會先刪掉這個
   目錄，刪不掉就拒絕新增。daemon 只在重新啟動前記得這件事；重新啟動後，同名的新 profile
   會沿用這個目錄和裡面的 session 金鑰。如果 profile 清單本身存不進磁碟，移除和刪除資料
-  照樣進行，指令會回報這個錯誤；刪除資料也失敗時，兩個錯誤一起回報。如果磁碟上的清單原本
-  列著這個 profile，在下一次會存下清單的變更成功之前，它都還列在上面。daemon 若在那之前
-  重新啟動，這個 profile 會回到清單；除非磁碟上的清單已記下它被停止，它的 daemon 也會再
-  啟動。這時如果原本的 session 金鑰還在磁碟上，它會沿用這些金鑰。要結束它的 LINE
-  session，請先讓該 profile 登出。
+  照樣進行，指令會回報這個錯誤；刪除資料也失敗時，兩個錯誤一起回報。排在它之前的存檔可能
+  已經記下這次移除；沒有的話，磁碟上的清單原本列著這個 profile，在下一次會存下清單的變更
+  成功之前，它都還列在上面。daemon 若在那之前重新啟動，這個 profile 可能會回到清單；除非
+  磁碟上的清單已記下它被停止，它的 daemon 也會再啟動。這時如果原本的 session 金鑰還在
+  磁碟上，它會沿用這些金鑰。要結束它的 LINE session，請先讓該 profile 登出。
 - **停止 profile**（`enil-ctl profiles stop <name>`）和不加 `--purge` 的移除，也用同樣
   方式停掉它的 daemon：送 SIGTERM，5 秒後再送 SIGKILL。停止指令不等它結束就回覆；不加
   `--purge` 的移除會等它結束，並把 `profiles/<name>/` 留在磁碟上。停止之後如果 profile
-  清單存不進磁碟，profile 照樣會停止，指令會回報錯誤，但在下一次會存下清單的變更成功之前，
-  磁碟上的清單仍記著它是啟用的；主 daemon 若在那之前重新啟動，這個 profile 會再啟動。
+  清單存不進磁碟，profile 照樣會停止，指令會回報錯誤；除非排在它之前的存檔已經記下這次
+  停止，在下一次會存下清單的變更成功之前，磁碟上的清單仍記著它是啟用的；主 daemon 若在
+  那之前重新啟動，這個 profile 可能會再啟動。啟動 profile 時清單存不進磁碟，profile 照樣
+  會啟動，指令會回報錯誤；在下一次存檔成功之前重新啟動主 daemon，它可能不會啟動。新增
+  profile 時清單存不進磁碟，則不會新增，也不會啟動它的 daemon；`profiles/<name>/` 會留在
+  磁碟上。
   主 daemon 自己關閉時，關閉本身只對各 profile 的 daemon 送 SIGTERM；幾秒前才被停止的
   profile 仍可能收到那次停止送出的 SIGKILL。用 `enil.service` 執行時，`systemctl stop`
   的時候，以及主 daemon 每次自己結束時（當掉或正常結束），systemd 都會對這個 service

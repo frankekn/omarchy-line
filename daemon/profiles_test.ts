@@ -502,7 +502,10 @@ Deno.test("a purge whose registry write fails still deletes the data, so the nam
     );
     // The list on disk still names it: a restart brings it back.
     assert(err.message.includes("已移除，但"), err.message);
-    assert(err.message.includes("重新啟動 daemon，它會回到清單"), err.message);
+    assert(
+      err.message.includes("重新啟動 daemon，它可能會回到清單"),
+      err.message,
+    );
     assertEquals(removed, ["work"], "push forgets the profile all the same");
     assertEquals(await exists(dir), false);
     await Deno.remove(`${base}/profiles.json`);
@@ -669,7 +672,7 @@ Deno.test("concurrent adds of one name, or past the cap, let only one through", 
   }
 });
 
-Deno.test("a stop whose registry write fails still stops, and says a restart starts it again", async () => {
+Deno.test("a stop whose registry write fails still stops, and says a restart may start it again", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-stop-registry-" });
   const { spawned, spawner } = fakeSpawner();
   const mgr = new ProfileManager({
@@ -683,7 +686,10 @@ Deno.test("a stop whose registry write fails still stops, and says a restart sta
     await Deno.mkdir(`${base}/profiles.json`);
     const err = await assertRejects(() => mgr.stop("work"), Error, "directory");
     assert(err.message.includes("已停止，但"), err.message);
-    assert(err.message.includes("重新啟動 daemon，它會再啟動"), err.message);
+    assert(
+      err.message.includes("重新啟動 daemon，它可能會再啟動"),
+      err.message,
+    );
     assertEquals(spawned[0].killed, true);
     const work = (await mgr.list()).find((p) => p.name === "work");
     assertEquals([work?.enabled, work?.running], [false, false]);
@@ -693,6 +699,63 @@ Deno.test("a stop whose registry write fails still stops, and says a restart sta
     const onDisk = await readRegistry(base);
     assertEquals(onDisk.map((r) => [r.name, r.enabled]), [
       ["work", false],
+      ["home", true],
+    ]);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("an add whose registry write fails keeps no profile, and a start whose write fails still starts or reports both", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-add-start-registry-" });
+  const { spawned, spawner } = fakeSpawner();
+  let failSpawn = false;
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: (name, dir) => {
+      if (failSpawn) throw new Error("synthetic spawn failure");
+      return spawner(name, dir);
+    },
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await mgr.stop("work");
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    const added = await assertRejects(
+      () => mgr.add("home"),
+      Error,
+      "directory",
+    );
+    assert(added.message.includes("沒有建立"), added.message);
+    assertEquals((await mgr.list()).map((p) => p.name), ["default", "work"]);
+    assertEquals(spawned.map((s) => s.name), ["work"]);
+    const started = await assertRejects(
+      () => mgr.start("work"),
+      Error,
+      "directory",
+    );
+    assert(started.message.includes("已啟動，但"), started.message);
+    assert(started.message.includes("它可能不會啟動"), started.message);
+    const work = (await mgr.list()).find((p) => p.name === "work");
+    assertEquals([work?.enabled, work?.running], [true, true]);
+    await assertRejects(() => mgr.stop("work"), Error, "已停止，但");
+    failSpawn = true;
+    const both = await assertRejects(
+      () => mgr.start("work"),
+      Error,
+      "synthetic spawn failure",
+    );
+    assert(both.message.includes("沒有啟動"), both.message);
+    assert(both.message.includes("profile 清單也存不進磁碟"), both.message);
+    assert(both.message.includes("它可能不會啟動"), both.message);
+    failSpawn = false;
+    await Deno.remove(`${base}/profiles.json`);
+    await mgr.add("home");
+    assertEquals((await readRegistry(base)).map((r) => [r.name, r.enabled]), [
+      ["work", true],
       ["home", true],
     ]);
   } finally {
@@ -723,7 +786,10 @@ Deno.test({
     const err = await assertRejects(() => mgr.remove("work", true), Error);
     assert(err.message.includes("資料未能完全刪除"), err.message);
     assert(err.message.includes("profile 清單也存不進磁碟"), err.message);
-    assert(err.message.includes("重新啟動 daemon，它會回到清單"), err.message);
+    assert(
+      err.message.includes("重新啟動 daemon，它可能會回到清單"),
+      err.message,
+    );
     assertEquals(await exists(`${dir}/storage.json`), true);
   } finally {
     mgr.close();
@@ -1023,13 +1089,18 @@ Deno.test("web gateway exposes /api/profiles and isolates /p/<name>/api/{file,up
 Deno.test("the web API maps the profile manager's own errors to status codes", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-web-profile-errors-" });
   await Deno.mkdir(`${base}/media`, { recursive: true });
-  // "keys" exits at once; every other child is stuck past SIGKILL.
+  // "keys" and "late" exit at once; every other child is stuck past SIGKILL.
   const stuck = lingeringSpawner([]);
   const fake = fakeSpawner();
+  let failSpawn = false;
   const mgr = new ProfileManager({
     baseStateDir: base,
-    spawner: (name, dir) =>
-      name === "keys" ? fake.spawner(name, dir) : stuck.spawner(name, dir),
+    spawner: (name, dir) => {
+      if (failSpawn) throw new Error("synthetic spawn failure");
+      return name === "keys" || name === "late"
+        ? fake.spawner(name, dir)
+        : stuck.spawner(name, dir);
+    },
     log: () => {},
     stopGraceMs: 20,
   });
@@ -1091,8 +1162,22 @@ Deno.test("the web API maps the profile manager's own errors to status codes", a
     assertEquals(await call("POST", "/api/profiles", "list"), 201);
     await Deno.remove(`${base}/profiles.json`);
     await Deno.mkdir(`${base}/profiles.json`);
+    assertEquals(await call("POST", "/api/profiles", "late"), 500);
     assertEquals(await call("POST", "/api/profiles/list/stop"), 500);
     assertEquals(await call("DELETE", "/api/profiles/list"), 500);
+    await Deno.remove(`${base}/profiles.json`);
+    assertEquals(await call("POST", "/api/profiles", "late"), 201);
+    assertEquals(await call("POST", "/api/profiles/late/stop"), 204);
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    assertEquals(await call("POST", "/api/profiles/late/start"), 500);
+    await Deno.remove(`${base}/profiles.json`);
+    assertEquals(await call("POST", "/api/profiles/late/stop"), 204);
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    failSpawn = true;
+    assertEquals(await call("POST", "/api/profiles/late/start"), 500);
+    failSpawn = false;
     await Deno.remove(`${base}/profiles.json`);
     // The daemon is shutting down; the web API still serves for a moment.
     mgr.close();
