@@ -5059,6 +5059,7 @@ Deno.test("a page that learns its account clears other accounts' offline copies 
     await work.saveCachedHistory("u-W", "c-W", [{ id: "w1", text: "keep" }]);
     await seed(cache);
     let media = 0;
+    let sweeps = 0;
     const cleared: string[] = [];
     const model = createModel();
     const state = createStateController({
@@ -5069,7 +5070,10 @@ Deno.test("a page that learns its account clears other accounts' offline copies 
         cleared.push(acct);
         return cache.clearAccountCache(acct);
       },
-      clearOtherAccountCaches: cache.clearOtherAccountCaches,
+      clearOtherAccountCaches: (acct: string) => {
+        sweeps++;
+        return cache.clearOtherAccountCaches(acct);
+      },
       clearAllLocalCache: cache.clearAllLocalCache,
       clearMediaCache: () => {
         media++;
@@ -5105,6 +5109,7 @@ Deno.test("a page that learns its account clears other accounts' offline copies 
     // A second state frame for the same account does not sweep again.
     state.onFrame(frame);
     await settle();
+    assertEquals(sweeps, 1);
     return { model, cache, work, media, cleared };
   }
   const seedA = async (cache: ReturnType<typeof createLocalCache>) => {
@@ -5168,6 +5173,20 @@ Deno.test("a page that learns its account clears other accounts' offline copies 
   assertEquals((await orphan.cache.loadCachedSnapshot())?.account, "u-B");
 });
 
+Deno.test("history writes queued for another account do not come back after the sweep deletes its copies", async () => {
+  const cache = createLocalCache("default", makeFakeIndexedDb() as never);
+  await cache.saveCachedHistory("u-A", "c-0", [{ id: "a0", text: "old" }]);
+  const chats = ["c-0", "c-1", "c-2", "c-3", "c-4", "c-5"];
+  const writes = chats.slice(1).map((chat) =>
+    cache.saveCachedHistory("u-A", chat, [{ id: chat, text: "old" }])
+  );
+  assertEquals(await cache.clearOtherAccountCaches("u-B"), true);
+  await Promise.all(writes);
+  for (const chat of chats) {
+    assertEquals(await cache.loadCachedHistory("u-A", chat), null, chat);
+  }
+});
+
 Deno.test("state hydration respects live state race, defers offline RPC until applyState, and clears on logout", async () => {
   // 1. Slow loadCachedSnapshot resolving after live applyState must not overwrite live state.
   let releaseSnap!: (snap: Record<string, unknown> | null) => void;
@@ -5176,6 +5195,7 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
     model: raceModel,
     loadCachedSnapshot: () => new Promise((resolve) => releaseSnap = resolve),
     saveCachedSnapshot: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => Promise.resolve(),
     clearAllLocalCache: () => Promise.resolve(),
     clearMediaCache: () => Promise.resolve(),
@@ -5219,6 +5239,7 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
   const idleModel = createModel();
   const idleBase = {
     saveCachedSnapshot: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => Promise.resolve(),
     renderLogin: () => {},
     renderAccount: () => {},
@@ -5367,6 +5388,7 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
       savedHistories++;
       return Promise.resolve();
     },
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: (acct: string) => {
       clearedAccounts.push(acct);
       return Promise.resolve();
@@ -6239,6 +6261,7 @@ Deno.test("phase 2 starting -> ok hydration transition keeps cached state until 
           ]),
         saveCachedHistory: () => Promise.resolve(),
         clearAllLocalCache: () => Promise.resolve(),
+        clearOtherAccountCaches: () => Promise.resolve(false),
         clearAccountCache: () => Promise.resolve(),
         clearMediaCache: () => Promise.resolve(),
         hydrateFromCache: () => state.hydrateFromCache(),
@@ -6854,6 +6877,7 @@ Deno.test("applyState clears A hydrated cache when B starting frame arrives and 
         chatList: null,
       }),
     saveCachedSnapshot: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: (acct: string) => {
       clearedAccounts.push(acct);
       return Promise.resolve();
@@ -7075,6 +7099,7 @@ Deno.test("applyState clears A hydrated cache when B starting frame arrives and 
           : null,
       ),
     saveCachedHistory: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => Promise.resolve(),
     clearAllLocalCache: () => Promise.resolve(),
     clearMediaCache: () => Promise.resolve(),
@@ -7393,6 +7418,7 @@ Deno.test("hydrateFromCache consumes linkChat on same account and replays across
       loadHistory: noop,
       cacheHistoryEvent: noop,
       clearHistoryCache: noop,
+      clearOtherAccountCaches: () => Promise.resolve(false),
       clearAccountCache: noop,
       clearAllLocalCache: noop,
       clearMediaCache: noop,
@@ -8015,6 +8041,7 @@ Deno.test("durable streamId preserves seq across daemon restarts and truncated e
     renderMessages: () => {},
     setLastAccount: () => {},
     clearLastAccount: () => {},
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => {},
     clearAllLocalCache: () => {},
     clearMediaCache: () => {},
@@ -8564,6 +8591,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     model: bootModel,
     loadCachedSnapshot: () => Promise.resolve(null),
     saveCachedSnapshot: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => Promise.resolve(),
     clearAllLocalCache: () => Promise.resolve(),
     clearMediaCache: () => Promise.resolve(),
@@ -8645,6 +8673,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     model: raceModel,
     loadCachedSnapshot: () => Promise.resolve(null),
     saveCachedSnapshot: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => Promise.resolve(),
     clearAllLocalCache: () => Promise.resolve(),
     clearMediaCache: () => Promise.resolve(),
@@ -8693,6 +8722,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     model: holdModel,
     loadCachedSnapshot: () => Promise.resolve(null),
     saveCachedSnapshot: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => Promise.resolve(),
     clearAllLocalCache: () => Promise.resolve(),
     clearMediaCache: () => Promise.resolve(),
@@ -9554,6 +9584,7 @@ Deno.test("offline requestPreview defers cleanly, scroll markCurrentRead respect
     saveCachedHistory: () => Promise.resolve(),
     loadCachedSnapshot: () => Promise.resolve(null),
     saveCachedSnapshot: () => Promise.resolve(),
+    clearOtherAccountCaches: () => Promise.resolve(false),
     clearAccountCache: () => Promise.resolve(),
     clearAllLocalCache: () => Promise.resolve(),
     clearMediaCache: () => Promise.resolve(),

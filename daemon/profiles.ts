@@ -421,6 +421,7 @@ export class ProfileManager {
     // Before the first await: a second add() of the name, or one past the
     // cap, is refused instead of passing the checks above as well.
     this.#adding.add(name);
+    const rec: ProfileRecord = { name, enabled: true, createdAt: Date.now() };
     try {
       const dir = profileStateDir(this.#baseStateDir, name);
       if (this.#unpurged.has(name)) {
@@ -440,11 +441,21 @@ export class ProfileManager {
       // A close() during the awaits above: the manager takes no more changes,
       // and a registry write now would start this profile at the next boot.
       if (this.#closed) throw new Error("Profile manager is stopped");
-      this.#records.set(name, { name, enabled: true, createdAt: Date.now() });
+      this.#records.set(name, rec);
     } finally {
       this.#adding.delete(name);
     }
-    await this.#persist();
+    try {
+      await this.#persist();
+    } catch (e) {
+      this.#records.delete(name);
+      throw new Error(
+        `Profile "${name}" 沒有建立：profile 清單存不進磁碟（${
+          errorText(e)
+        }）：清單下次存檔成功前若重新啟動 daemon，它可能會出現在清單上並啟動`,
+        { cause: e },
+      );
+    }
     await this.#ensureRunning(name);
     const list = await this.list();
     return list.find((p) => p.name === name)!;
@@ -471,8 +482,33 @@ export class ProfileManager {
     // start counts as done and undone.
     if ((this.#stops.get(name) ?? 0) !== stops) return;
     rec.enabled = true;
-    await this.#persist();
-    await this.#ensureRunning(name);
+    let listError: unknown = null;
+    try {
+      await this.#persist();
+    } catch (e) {
+      listError = e;
+    }
+    try {
+      await this.#ensureRunning(name);
+    } catch (e) {
+      if (listError === null) throw e;
+      throw new Error(
+        `Profile "${name}" 沒有啟動（${
+          errorText(e)
+        }）；profile 清單也存不進磁碟（${
+          errorText(listError)
+        }）：清單下次存檔成功前若重新啟動 daemon，它可能不會啟動`,
+        { cause: e },
+      );
+    }
+    if (listError !== null) {
+      throw new Error(
+        `Profile "${name}" 已啟動，但 profile 清單存不進磁碟（${
+          errorText(listError)
+        }）：清單下次存檔成功前若重新啟動 daemon，它可能不會啟動`,
+        { cause: listError },
+      );
+    }
   }
 
   async stop(name: string): Promise<void> {
@@ -495,7 +531,7 @@ export class ProfileManager {
       throw new Error(
         `Profile "${name}" 已停止，但 profile 清單存不進磁碟（${
           errorText(e)
-        }）：清單下次存檔成功前若重新啟動 daemon，它會再啟動`,
+        }）：清單下次存檔成功前若重新啟動 daemon，它可能會再啟動`,
         { cause: e },
       );
     }
@@ -528,7 +564,7 @@ export class ProfileManager {
         registryError = e;
       }
       const listEffect =
-        "清單下次存檔成功前若重新啟動 daemon，它會回到清單，清單沒記下它已停止的話也會再啟動";
+        "清單下次存檔成功前若重新啟動 daemon，它可能會回到清單，清單沒記下它已停止的話也會再啟動";
       const listNote = registryError === null
         ? ""
         : `；profile 清單也存不進磁碟（${

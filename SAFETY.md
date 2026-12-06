@@ -333,21 +333,28 @@ session keys able to fetch it.
   with the same name reuses the directory and its session keys. If the
   profile list itself cannot be saved, the removal and the purge still go
   ahead and the command reports that error, together with the purge error if
-  the purge fails too. If the list on disk named the profile, it still names
-  it until the next change that saves the list succeeds. If the daemon
-  restarts before that, the profile is back in the list, and its daemon
-  starts again unless the list on disk already had it stopped. It then uses
-  its old session keys if they are still on disk. Log the profile out first
+  the purge fails too. A save queued before it may already have recorded the
+  removal; if not, the list on disk still names the profile until the next
+  change that saves the list succeeds. If the daemon restarts before that,
+  the profile can be back in the list, and its daemon then starts again
+  unless the list on disk already had it stopped. It then uses its old
+  session keys if they are still on disk. Log the profile out first
   to end its LINE session.
 - **Stopping a profile** (`enil-ctl profiles stop <name>`) and removing it
   without `--purge` stop its daemon the same way: SIGTERM, then SIGKILL after
   5 seconds. A stop answers without waiting for that; a remove without
   `--purge` waits for it and keeps `profiles/<name>/` on disk. If the profile
   list cannot be saved after a stop, the profile still stops and the command
-  reports an error, but the list on disk still has the profile enabled until
-  the next change that saves the list succeeds. If the main daemon restarts
-  before that, the profile starts again. When the main daemon itself shuts
-  down, the shutdown sends the profile daemons only SIGTERM; a profile
+  reports an error, and unless a save queued before it already recorded the
+  stop, the list on disk still has the profile enabled until the next change
+  that saves the list succeeds. If the main daemon restarts before that, the
+  profile can start again. A start whose list save fails still starts the
+  profile and reports an error; a restart before the next successful save
+  can leave it stopped. An add whose list save fails adds nothing and starts
+  no daemon, unless a save queued before it already recorded the add; a
+  restart before the next successful save can then list the profile and
+  start its daemon. `profiles/<name>/` stays on disk. When the main daemon itself
+  shuts down, the shutdown sends the profile daemons only SIGTERM; a profile
   stopped a few seconds before can still get the SIGKILL its stop sends.
   Under `enil.service`, on a `systemctl stop` and also each time the main
   daemon exits by itself (a crash or a clean exit), systemd sends SIGTERM to

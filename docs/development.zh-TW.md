@@ -44,7 +44,9 @@ rm -rf -- "$qml_imports"
   state 目錄。
 - `python3 tests/qml/supervisor_test.py` 用離屏 Quickshell、假的 systemctl、socket 與
   state 測試恢復流程；沒裝 Quickshell 就略過，不會操作真實服務或 LINE 帳號。
-- `tests/qml/keytest/run.sh` 在 offscreen 的 `qmltestrunner` 下跑列表的按鍵路徑。
+- `tests/qml/keytest/run.sh` 在 offscreen 的 `qmltestrunner` 下跑面板的 QML 測試：
+  登出按鍵路徑、連結提示的 binding loop、工具列塞得進窗格、分類區段、row model、
+  焦點規則、lightbox 保留滑鼠指標。
 - `python3 daemon/stub_test.py` 拿 stub 對照協定，在自己的暫存 `XDG_STATE_HOME` 裡跑。
 - `omarchy plugin validate .` 和 `qmllint` 需要本機的 Omarchy shell。暫時建立的
   `qs` 連結讓 `qmllint` 能找到 QML import 的正確根目錄。
