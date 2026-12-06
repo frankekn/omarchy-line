@@ -65,9 +65,11 @@ async function stopDaemon(
     child.status.then(() => true),
     new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0)),
   ]);
+  // A /proc it cannot read only loses the leftover-child sweep: the SIGTERM
+  // below must still go out, or the daemon outlives the test.
   const before = exited
     ? new Map<number, string>()
-    : await childProcesses(child.pid);
+    : await childProcesses(child.pid).catch(() => new Map<number, string>());
   try {
     child.kill("SIGTERM");
   } catch { /* already exited */ }
