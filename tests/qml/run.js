@@ -3052,6 +3052,29 @@ ok(
   e.root.logoutRetryNote === "" && e.root.logoutKeptError === "",
   "a drop under the list's logout writes no kept-line note",
 );
+// Closing the panel destroys the socket (opened is false by then). The
+// daemon is still running, so the reopened panel shows the reason with the
+// retry ready and no note; a reconnect then has nothing to clear.
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+e.root.opened = false;
+e.root.dropSocket();
+e.root.opened = true;
+ok(
+  e.root.logoutRetryPending === false && e.root.logoutRetryNote === "" &&
+    e.root.logoutKeptError === KEPT,
+  "closing the panel under a retry writes no not-running note: " +
+    JSON.stringify(e.root.logoutRetryNote),
+);
+const sentAfterClose = e.sent.length;
+e.root.requestLogout();
+ok(
+  e.sent.length === sentAfterClose + 1 && e.root.logoutRetryPending === true,
+  "the reopened panel's retry goes out",
+);
 
 // Close waits for a retry in flight: the login screen shows no notice, so a
 // retry whose line was closed would answer nowhere.
@@ -3155,20 +3178,57 @@ ok(
       .test(connBranch),
     "a reconnect clears a note that only said the daemon was not running",
   );
-  const shownDecl = /readonly property bool logoutKeptShown: (.+)\n/.exec(src);
-  const shownHandler = /onLogoutKeptShownChanged: (.+)\n/.exec(src);
-  ok(
-    !!shownDecl && shownDecl[1] === "root.canLogin && root.logoutKeptError.length > 0" &&
-      /visible: root\.canLogin && root\.logoutKeptError\.length > 0/.test(keptBox),
-    "logoutKeptShown is the kept line's own visible condition",
+  // Panel.qml's own onLoginStatusChanged text, run on each status. A QR/PIN
+  // login, a daemon start or a new session clears the retry's answer; idle
+  // and error keep the line up; "" is a state.json read that failed, which
+  // says nothing about the retry.
+  const statusAt = src.indexOf("  onLoginStatusChanged: ");
+  const statusHandler = src.slice(
+    statusAt + "  onLoginStatusChanged: ".length,
+    src.indexOf("\n  ", src.indexOf("root.logoutRetryNote = \"\"", statusAt)) + 1,
   );
-  const hideRoot = { logoutKeptShown: false, logoutRetryNote: "old answer" };
-  new Function("root", shownHandler[1])(hideRoot);
-  const showRoot = { logoutKeptShown: true, logoutRetryNote: "answer" };
-  new Function("root", shownHandler[1])(showRoot);
+  const afterStatus = (status) => {
+    const r = { loginStatus: status, logoutRetryNote: "answer" };
+    new Function("root", statusHandler)(r);
+    return r.logoutRetryNote;
+  };
   ok(
-    hideRoot.logoutRetryNote === "" && showRoot.logoutRetryNote === "answer",
-    "the line hiding (a QR/PIN login) clears the note; showing keeps it",
+    statusAt > 0 &&
+      ["starting", "qr", "pin", "ok"].every((s) => afterStatus(s) === "") &&
+      ["idle", "error"].every((s) => afterStatus(s) === "answer"),
+    "a starting, QR, PIN or ok state clears the note; idle and error keep it",
+  );
+  ok(
+    afterStatus("") === "answer",
+    "a state.json read that fails (status \"\") keeps the note",
+  );
+  // Through parseState: a bad read, then a good idle read, keeps the answer;
+  // a QR login after a bad read still clears it (the line was already hidden,
+  // so a handler on the line hiding would not run again).
+  const statusEnv = loggedInEnv();
+  statusEnv.root.requestLogout();
+  statusEnv.parseState(S("idle", ""));
+  statusEnv.onReply(keptReply(lastLogout(statusEnv).id));
+  statusEnv.root.logoutRetryNote = "answer";
+  const step = (content) => {
+    const before = statusEnv.root.loginStatus;
+    statusEnv.parseState(content);
+    if (statusEnv.root.loginStatus !== before) {
+      new Function("root", statusHandler)(statusEnv.root);
+    }
+    return statusEnv.root.loginStatus;
+  };
+  const badStatus = step("{not json");
+  const keptAfterBad = statusEnv.root.logoutRetryNote;
+  step(S("idle", ""));
+  const keptAfterIdle = statusEnv.root.logoutRetryNote;
+  step("{not json");
+  step(S("qr", ""));
+  ok(
+    badStatus === "" && keptAfterBad === "answer" && keptAfterIdle === "answer" &&
+      statusEnv.root.logoutRetryNote === "" &&
+      statusEnv.root.logoutKeptError === KEPT,
+    "a bad state.json read keeps the answer; a QR login after one clears it",
   );
   const dismissBlock = keptBox.slice(keptBox.indexOf("id: logoutDismissLabel"));
   ok(
@@ -3177,6 +3237,30 @@ ok(
       /cursorShape: root\.logoutRetryPending \? Qt\.ArrowCursor : Qt\.PointingHandCursor/
         .test(dismissBlock),
     "Close looks inactive while a retry is in flight",
+  );
+  // A Text with no role is missing from the AT-SPI tree (observed on the
+  // layer-shell panel); each line names itself and is announced on arrival.
+  const reasonText = keptBox.slice(keptBox.indexOf("id: logoutKeptReasonText"),
+                                   keptBox.indexOf("id: logoutRetryNoteText"));
+  const noteText = keptBox.slice(keptBox.indexOf("id: logoutRetryNoteText"),
+                                 keptBox.indexOf("Row {"));
+  ok(
+    /Accessible\.role: Accessible\.StaticText\n\s+Accessible\.name: text\n/.test(reasonText) &&
+      /onVisibleChanged: if \(visible\) Accessible\.announce\(text\)/.test(reasonText) &&
+      /text: root\.trErr\(root\.logoutKeptError\)/.test(reasonText),
+    "the kept line's reason is in the accessibility tree and announced when the line shows",
+  );
+  ok(
+    /Accessible\.role: Accessible\.StaticText\n\s+Accessible\.name: text\n/.test(noteText) &&
+      /onTextChanged: function\(\) \{\n\s+if \(text\.length > 0 && logoutKeptBox\.visible\) Accessible\.announce\(text\)\n/
+        .test(noteText),
+    "the retry's answer is in the accessibility tree and announced when it lands",
+  );
+  ok(
+    /\n\s+enabled: !root\.logoutRetryPending\n/.test(
+      dismissBlock.slice(0, dismissBlock.indexOf("MouseArea {")),
+    ),
+    "Close is disabled while a retry is in flight, so assistive tech reads it as unavailable",
   );
   const openedSrc = body("  onOpenedChanged: {");
   const closeAt = openedSrc.indexOf("msgMenu.close()");
@@ -4470,6 +4554,54 @@ ok(e.zoomAt(3.5, 0, 0, 0, 0, 4).scale === 4, "4x is the ceiling");
 z = e.zoomAt(1.2, 30, 30, 10, 10, 0.1);
 ok(z.scale === 1 && z.x === 0 && z.y === 0, "falling to 1x resets the pan too");
 ok(e.zoomAt(1, 0, 0, 0, 0, 0.5).scale === 1, "1x is the floor");
+
+group("(l5b) nothing under the lightbox reacts to the pointer");
+{
+  // The backdrop from its comment to the end of its MouseArea. The keytest
+  // tst_lightbox_input.qml runs this text over a thumbnail, a message body's
+  // HoverHandler and WheelSpeed, and checks that none of them reacts.
+  const layerAt = src.indexOf("        id: lightboxLayer");
+  const backAt = src.indexOf("        // 燈箱蓋住整張卡片", layerAt);
+  const backdrop = src.slice(backAt, src.indexOf("\n        }\n", backAt) + 11);
+  ok(
+    layerAt > 0 && backAt > layerAt && backAt < src.indexOf("id: lightStage", layerAt),
+    "the backdrop sits in the lightbox layer, under the picture",
+  );
+  ok(
+    /\n\s+acceptedButtons: Qt\.AllButtons\n/.test(backdrop),
+    "the backdrop takes every button, so a right click opens no menu under it",
+  );
+  ok(
+    /onClicked: function\(mouse\) \{ if \(mouse\.button === Qt\.LeftButton\) root\.closeLightbox\(\) \}/
+      .test(backdrop),
+    "only a left click on the backdrop closes the lightbox",
+  );
+  ok(
+    /\n\s+hoverEnabled: true\n/.test(backdrop),
+    "the backdrop takes the hover, so nothing under it lights up",
+  );
+  ok(
+    /\n\s+cursorShape: Qt\.ArrowCursor\n/.test(backdrop),
+    "the backdrop sets the arrow, so a thumbnail's hand does not show through",
+  );
+  ok(
+    /onWheel: function\(wheel\) \{ wheel\.accepted = true \}/.test(backdrop),
+    "the backdrop takes the wheel, so the list under it does not scroll",
+  );
+  const area = src.slice(src.indexOf("            id: lightArea"),
+                         src.indexOf("            id: lightArea") + 400);
+  ok(
+    /acceptedButtons: Qt\.LeftButton\n/.test(area) && /onWheel: function/.test(src.slice(
+      src.indexOf("            id: lightArea"), src.indexOf("        Text {\n          id: lightCaption"))),
+    "lightArea takes only the left button and the wheel, as the keytest's picture does",
+  );
+  const copy = fs.readFileSync(
+    path.join(REPO, "tests/qml/keytest/tst_lightbox_input.qml"), "utf8");
+  ok(copy.includes(backdrop), "the keytest runs the backdrop verbatim from Panel.qml");
+  const keyRunner = fs.readFileSync(path.join(REPO, "tests/qml/keytest/run.sh"), "utf8");
+  ok(/\bfor t in [^\n]*\btst_lightbox_input\.qml\b/.test(keyRunner),
+    "tests/qml/keytest/run.sh runs the lightbox keytest");
+}
 
 group("(l6) Esc closes the lightbox only, and gives focus back");
 e = makeEnv({ twoPane: true, view: "chat", activeChat: { mid: "C1" } });

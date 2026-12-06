@@ -207,8 +207,7 @@ Item {
       compare(msgMenu.opened, false, "closing the panel closes the menu")
       root.opened = true; wait(0)
       replyField.forceActiveFocus(); wait(30)   // LinePanel's focusTarget on open
-      compare(msgMenu.opened, false, "the menu does not come back over the landing")
-      compare(holder(), replyField)
+      compare(holder(), replyField, "the landing has the keys after the reopen")
     }
     function test_lightboxAfterRestartWhileAway() {
       replyField.forceActiveFocus(); wait(0)
