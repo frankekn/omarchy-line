@@ -2484,11 +2484,14 @@ class EventTest(unittest.TestCase):
             for t in threads:
                 t.join(timeout=20)
             seqs = []
-            while len(seqs) < 60:
+            messages = 0
+            while messages < 60:
                 msg = json.loads(rf.readline().decode())
-                if "event" in msg and msg["event"]["kind"] == "message":
+                if "event" in msg:
                     seqs.append(msg["event"]["seq"])
                     self.assertEqual(list(range(1, len(seqs) + 1)), seqs)
+                    if msg["event"]["kind"] == "message":
+                        messages += 1
         finally:
             rf.close()
             watcher.close()

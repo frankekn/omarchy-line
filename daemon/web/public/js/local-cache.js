@@ -1,6 +1,5 @@
 // Persistent IndexedDB cache for last signed-in snapshot and recent chat
-// histories, plus bounded media CacheStorage clearing helpers. Failure-safe:
-// unavailable or quota-limited storage falls back silently to no-ops.
+// histories, plus bounded media CacheStorage clearing helpers.
 const DB_NAME = "enil-cache-v1";
 const DB_VERSION = 1;
 const STORE_META = "meta";

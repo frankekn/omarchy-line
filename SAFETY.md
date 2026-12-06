@@ -351,7 +351,9 @@ session keys able to fetch it.
   profile can start again. A start whose list save fails still starts the
   profile and reports an error; a restart before the next successful save
   can leave it stopped. An add whose list save fails adds nothing and starts
-  no daemon; `profiles/<name>/` stays on disk. When the main daemon itself
+  no daemon, unless a save queued before it already recorded the add; a
+  restart before the next successful save can then list the profile and
+  start its daemon. `profiles/<name>/` stays on disk. When the main daemon itself
   shuts down, the shutdown sends the profile daemons only SIGTERM; a profile
   stopped a few seconds before can still get the SIGKILL its stop sends.
   Under `enil.service`, on a `systemctl stop` and also each time the main

@@ -249,8 +249,9 @@ daemon 刪掉，不管送出成功或失敗。
   停止，在下一次會存下清單的變更成功之前，磁碟上的清單仍記著它是啟用的；主 daemon 若在
   那之前重新啟動，這個 profile 可能會再啟動。啟動 profile 時清單存不進磁碟，profile 照樣
   會啟動，指令會回報錯誤；在下一次存檔成功之前重新啟動主 daemon，它可能不會啟動。新增
-  profile 時清單存不進磁碟，則不會新增，也不會啟動它的 daemon；`profiles/<name>/` 會留在
-  磁碟上。
+  profile 時清單存不進磁碟，則不會新增，也不會啟動它的 daemon；但如果排在它之前的存檔已經
+  記下這次新增，在下一次存檔成功之前重新啟動主 daemon，清單上可能會有這個 profile，並啟動
+  它的 daemon。`profiles/<name>/` 會留在磁碟上。
   主 daemon 自己關閉時，關閉本身只對各 profile 的 daemon 送 SIGTERM；幾秒前才被停止的
   profile 仍可能收到那次停止送出的 SIGKILL。用 `enil.service` 執行時，`systemctl stop`
   的時候，以及主 daemon 每次自己結束時（當掉或正常結束），systemd 都會對這個 service
