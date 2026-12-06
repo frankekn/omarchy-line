@@ -363,13 +363,17 @@ Panel {
   // Why a logout left its token in storage.json (LOGOUT_TOKEN_KEPT).
   // clearSession() empties `notice` when the state turns idle, so the login
   // screen shows this one instead, next to a retry: a logout sent while idle
-  // runs the teardown again. Cleared by Close, by a logout that succeeds, or
-  // by a new session. A retry that fails does not replace it: its result goes
+  // runs the teardown again. Cleared by Close (once no retry is in flight), by
+  // a logout that succeeds, or by a new session. A retry that fails does not replace it: its result goes
   // to logoutRetryNote on a second line, so "still on disk" stays on screen.
   property string logoutKeptError: ""
   // What the last retry answered, when it did not succeed. Cleared on the next
-  // send and with the reason.
+  // send, with the reason, when the line hides (a QR/PIN login: a failed QR
+  // shows the line again, and an old answer must not come back with it), and
+  // on a reconnect when it only said the daemon was not running.
   property string logoutRetryNote: ""
+  readonly property bool logoutKeptShown: root.canLogin && root.logoutKeptError.length > 0
+  onLogoutKeptShownChanged: if (!root.logoutKeptShown) root.logoutRetryNote = ""
   // One logout in flight. A second click before its reply would leave two
   // replies for one request, and the first could land in notice.
   property bool logoutRetryPending: false
@@ -2324,7 +2328,7 @@ Panel {
         // 斷線後補齊靠 events.json：ring 讀完之前推播要先排隊，不然中間那段的
         // seq 會被當成已吃過而丟掉。
         if (!connected) {
-          root.dropInFlight()
+          root.dropSocket()
           return
         }
         root.reconciliationEpoch++
@@ -2332,6 +2336,7 @@ Panel {
         // 踢 daemon 那條路留下的，線活了就不再是事實。
         if (root.notice === root.tr("daemon.notRunning")
             || root.notice === root.tr("daemon.starting")) root.notice = ""
+        if (root.logoutRetryNote === root.tr("daemon.notRunning")) root.logoutRetryNote = ""
         // Events that accrued while disconnected live in events.json — the
         // ring read must settle before pushes resume or the gap in between is
         // skipped as already-seen. Queue them until the read lands.
@@ -2353,7 +2358,7 @@ Panel {
       }
       // 物件被拆掉＝這條線死了：在飛的請求跟著清，跟斷線同一套收尾 ——
       // onConnectionStateChanged 在物件已死的路上不一定會送到，這裡接住。
-      Component.onDestruction: root.dropInFlight()
+      Component.onDestruction: root.dropSocket()
     }
   }
 
@@ -2385,6 +2390,18 @@ Panel {
   // 那一份就會拿「還在等」當真：openWanted 留著的話，燈箱裡按 o 會以為原圖
   // 還在路上，改去等一個永遠不來的回覆。
   // 燈箱本身不動 —— 縮圖是本地檔案，斷線不影響看，收掉只是平白搶走畫面。
+  // The socket went away. A kept-line retry in flight gets no reply now, and
+  // the login screen shows no notice, so its answer goes on the line's note.
+  // Only here: clearSession() also runs dropInFlight(), and a logout's reply
+  // still arrives after the idle state that ran it. Both the disconnect and
+  // the object's destruction can run this for one drop; the second finds no
+  // retry pending.
+  function dropSocket() {
+    var retryLost = root.logoutRetryPending && root.logoutKeptError !== ""
+    root.dropInFlight()
+    if (retryLost) root.logoutRetryNote = tr("daemon.notRunning")
+  }
+
   function dropInFlight() {
     var queuedImages = Object.assign({}, root.imageRetryQueue)
     for (var imagePendingId in root.pending) {
@@ -2654,7 +2671,10 @@ Panel {
     }
   }
 
+  // Not while a retry is in flight: the login screen shows no notice, so a
+  // retry whose line was closed would have nowhere to put its answer.
   function dismissLogoutKept() {
+    if (root.logoutRetryPending) return
     root.logoutKeptError = ""
     root.logoutRetryNote = ""
   }
@@ -4299,8 +4319,12 @@ Panel {
   }
 
   onOpenedChanged: {
-    if (!opened) backToList()
-    else {
+    if (!opened) {
+      // An open menu would come back with the panel, over the landing that
+      // LinePanel focuses: the keys would go under it and Esc would not close it.
+      msgMenu.close()
+      backToList()
+    } else {
       // 時鐘關著時是停的，先對一次，「幾分鐘前」才不會停在上次關起來的那一刻。
       root.nowMs = Date.now()
       listFlick.positionViewAtBeginning()
@@ -5517,7 +5541,9 @@ Panel {
             Text {
               id: logoutDismissLabel
               text: tr("logout.dismiss")
-              color: logoutDismissHover.containsMouse ? Color.accent : root.dim
+              // Dim and no hand while a retry is in flight: Close waits for it.
+              color: logoutDismissHover.containsMouse && !root.logoutRetryPending
+                ? Color.accent : root.dim
               font.family: root.fontFamily
               font.pixelSize: root.fontBody
 
@@ -5530,7 +5556,7 @@ Panel {
                 anchors.fill: parent
                 anchors.margins: -Style.space(4)
                 hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
+                cursorShape: root.logoutRetryPending ? Qt.ArrowCursor : Qt.PointingHandCursor
                 onClicked: root.dismissLogoutKept()
               }
             }
