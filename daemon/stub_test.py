@@ -2475,6 +2475,15 @@ class EventTest(unittest.TestCase):
                 c.close()
 
         try:
+            # connect() returns once the stub's listen backlog holds the
+            # connection, before its handler thread has joined panel_pushers.
+            # Sends from the bursts can land in that gap, and the watcher then
+            # never hears the first seqs and waits out its timeout for them.
+            # A reply comes back only after the handler registered, so one
+            # round trip proves the watcher is listening.
+            rf.write(b'{"id":1,"cmd":"ping"}\n')
+            rf.flush()
+            self.assertTrue(read_reply(rf)["ok"])
             threads = [threading.Thread(target=burst) for _ in range(4)]
             for t in threads:
                 t.start()
