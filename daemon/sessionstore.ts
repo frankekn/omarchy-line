@@ -227,6 +227,10 @@ export class SessionStore extends BaseStorage {
       // later login's publish, must not land.
       if (this.ended() && (credential || key === "reqseq")) return;
       const data = await this.getAll();
+      if (
+        Object.hasOwn(data, key) &&
+        JSON.stringify(data[key]) === JSON.stringify(value)
+      ) return;
       data[key] = value;
       await this.write(data, credential);
     });

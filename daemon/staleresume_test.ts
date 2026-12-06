@@ -237,6 +237,7 @@ Deno.test("a failed resume's late refresh does not land over the next QR login",
     const path = `${dir}/storage.json`;
     const before = JSON.stringify(original);
     await Deno.writeTextFile(path, before);
+    const inode = (await Deno.stat(path)).ino;
     const harness = await load(path);
 
     // The resume fails on the network: credentials kept, store not retired.
@@ -247,6 +248,7 @@ Deno.test("a failed resume's late refresh does not land over the next QR login",
     assertEquals(failed?.settled, false);
     assertEquals(harness.cleanups, [{ revoke: false, candidate: false }]);
     assertEquals(await Deno.readTextFile(path), before);
+    assertEquals((await Deno.stat(path)).ino, inode);
 
     // A QR login publishes a new session to the same file.
     assertEquals(await harness.startLogin(), true);
