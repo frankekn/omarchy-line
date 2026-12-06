@@ -3085,10 +3085,7 @@ const handlerIn = (anchor, prefix) => {
   return src.slice(from + prefix.length, src.indexOf("\n", from));
 };
 const keptVisibleSrc = handlerIn("          id: logoutKeptBox", "onVisibleChanged: ");
-const needsLoginSrc = handlerIn(
-  "  readonly property bool needsLogin",
-  "onNeedsLoginChanged: ",
-);
+const needsLoginSrc = nested("  onNeedsLoginChanged: {", "  }");
 const keyHandlerSrc = nested("      onTextKey: function(t) {", "      }");
 const focusCalls = [];
 const focusable = (name) => ({ forceActiveFocus: () => focusCalls.push(name) });
@@ -3134,19 +3131,31 @@ ok(
 );
 ok(handback(true, true).length === 0, "the line showing does not move focus");
 ok(handback(false, false).length === 0, "off the login screen the line hiding moves nothing");
-focusCalls.length = 0;
-new Function("needsLogin", "keyCatcher", needsLoginSrc)(
-  true, focusable("keyCatcher"),
-);
+const loginTurn = (needsLogin, catcherFocus, view) => {
+  focusCalls.length = 0;
+  new Function("needsLogin", "root", "keyCatcher", "replyField", "searchField", needsLoginSrc)(
+    needsLogin, { view },
+    { ...focusable("keyCatcher"), focus: catcherFocus },
+    focusable("replyField"), focusable("searchField"),
+  );
+  return JSON.stringify(focusCalls);
+};
 ok(
-  JSON.stringify(focusCalls) === '["keyCatcher"]',
+  loginTurn(true, false, "chat") === '["keyCatcher"]',
   "the turn to the login screen hands focus to the catcher (hidden search box or list would keep it)",
 );
-focusCalls.length = 0;
-new Function("needsLogin", "keyCatcher", needsLoginSrc)(
-  false, focusable("keyCatcher"),
+ok(
+  loginTurn(false, true, "chat") === '["replyField"]',
+  "the turn back from a reconnect hands the catcher's focus to the reply box, not its shortcuts",
 );
-ok(focusCalls.length === 0, "the turn off the login screen leaves focus where it is");
+ok(
+  loginTurn(false, true, "list") === '["searchField"]',
+  "and on the list to the search box, as an opened panel would",
+);
+ok(
+  loginTurn(false, false, "chat") === "[]",
+  "the turn back leaves focus alone when the catcher no longer holds it",
+);
 
 e = loggedInEnv();
 e.root.requestLogout();

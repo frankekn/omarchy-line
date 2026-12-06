@@ -519,7 +519,15 @@ Panel {
   // A logout (the list's 登出, or a retry) hides the list and leaves the
   // search box or the list holding focus, where a key press would type into a
   // hidden field. Hand focus to the key catcher on the turn to the login screen.
-  onNeedsLoginChanged: if (needsLogin) keyCatcher.forceActiveFocus()
+  // A daemon restart or reconnect makes the same turn and comes back, so the
+  // turn back hands focus on to where an opened panel puts it; left on the
+  // catcher, a reply typed after a reconnect would run its shortcuts (Esc
+  // closes the panel). The panel hosts apply focusLanding only when they open,
+  // and its binding may not have updated yet here, so its rule is repeated.
+  onNeedsLoginChanged: {
+    if (needsLogin) keyCatcher.forceActiveFocus()
+    else if (keyCatcher.focus) (root.view === "chat" ? replyField : searchField).forceActiveFocus()
+  }
 
   // 清單順序：未讀在前，其餘照時間。清單可捲，不另外設上限
   //（state.chats 本身就是最近 50 個）。鍵盤選取與滑鼠點的是同一份。
