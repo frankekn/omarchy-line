@@ -36,8 +36,9 @@ export function createLoginView(ctx) {
   // kept it, and the reply that says which goes only to the client that sent
   // it. Clearing on that state would hide a token that is still on disk.
   let logoutKept = "";
-  // What the last retry answered when it did not succeed. It has its own line,
-  // so the reason above stays true.
+  // The line's retry is waiting for its answer; a second press is ignored.
+  // The answer, when it is not a success, goes on the line's second row
+  // (setKeptNote), so the reason above stays true.
   let keptRetryPending = false;
   // The login state the card last showed, so the kept line can update without
   // repainting the card from a state it was never meant to show.
@@ -255,8 +256,14 @@ export function createLoginView(ctx) {
       // keyboard focus on it.
       const from = $(loggedIn ? "corner-settings" : "settings-open");
       const keep = document.activeElement === from;
+      // A login from any client hides the card. Focus on it (the sign-in
+      // button, the kept line's retry) would fall to the page body; the chat
+      // list takes it instead, and opens no on-screen keyboard.
+      const fromCard = loggedIn &&
+        $("line-login").contains(document.activeElement);
       $("workspace").hidden = !loggedIn;
       if (keep) $(loggedIn ? "settings-open" : "corner-settings").focus();
+      else if (fromCard) $("chat-list").focus({ preventScroll: true });
     }
     if ($("line-login").hidden !== loggedIn) $("line-login").hidden = loggedIn;
     $("line-logout-row").hidden = !loggedIn;
@@ -546,7 +553,11 @@ export function createLoginView(ctx) {
       (error) => {
         settle();
         const kept = error?.code === "LOGOUT_TOKEN_KEPT";
-        if (!logoutKept) {
+        // Only the line's own retry answers on the line. A logout from
+        // settings is signed in, where the line is hidden even if a late
+        // reply left a reason behind; a retry whose line was closed while it
+        // waited has nowhere to answer either.
+        if (!retrying || !logoutKept) {
           if (kept) setLogoutKept(error?.message || t("genericError"));
           else displayError(error);
           return;
