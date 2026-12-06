@@ -44,6 +44,7 @@ export function createLoginView(ctx) {
   // repainting the card from a state it was never meant to show.
   let lastLogin = null;
   let lastLoginStatus = "";
+  let loginGeneration = 0;
   function toast(message, success = false) {
     const elToast = $("toast");
     elToast.setAttribute("role", success ? "status" : "alert");
@@ -272,6 +273,7 @@ export function createLoginView(ctx) {
     // heartbeat of the ending session must not wipe it.
     if (loggedIn && lastLoginStatus && lastLoginStatus !== "ok") {
       logoutKept = "";
+      loginGeneration++;
     }
     lastLoginStatus = login.status;
     lastLogin = { loggedIn, status: login.status };
@@ -286,7 +288,9 @@ export function createLoginView(ctx) {
       : login.status === "starting"
       ? t("lineStarting")
       : t("lineIdle");
-    $("line-login-message").textContent = text;
+    if ($("line-login-message").textContent !== text) {
+      $("line-login-message").textContent = text;
+    }
     const button = $("line-login-button");
     const hideButton = !["idle", "error"].includes(login.status);
     // Pressing it turns the state to starting, which hides it; keyboard focus
@@ -538,6 +542,7 @@ export function createLoginView(ctx) {
   // flight (aria-disabled, not disabled: a disabled button drops focus), and a
   // second press is ignored until the answer comes back.
   function logout(retrying = false) {
+    const generation = loginGeneration;
     const retry = $("logout-kept-retry");
     if (retrying) {
       if (keptRetryPending) return;
@@ -559,7 +564,8 @@ export function createLoginView(ctx) {
       },
       (error) => {
         settle();
-        const kept = error?.code === "LOGOUT_TOKEN_KEPT";
+        const kept = error.code === "LOGOUT_TOKEN_KEPT";
+        if (kept && generation !== loginGeneration) return;
         // Only the line's own retry answers on the line, and only while the
         // line is shown. A logout from settings is signed in, where the line
         // is hidden even if a late reply left a reason behind. A retry whose
@@ -567,16 +573,14 @@ export function createLoginView(ctx) {
         // while it waited has nowhere to answer either: a note written on the
         // hidden line is not announced and would come back stale with idle.
         if (!retrying || $("logout-kept").hidden) {
-          if (kept) setLogoutKept(error?.message || t("genericError"));
+          if (kept) setLogoutKept(error.message);
           else displayError(error);
           return;
         }
         // The reason is up and the token is still on disk, whatever this retry
         // says. Its answer goes on the line's second row; no toast repeats the
         // reason as if it were new.
-        setKeptNote(
-          kept ? t("logoutStillKept") : error?.message || t("genericError"),
-        );
+        setKeptNote(kept ? t("logoutStillKept") : error.message);
       },
     );
   }
