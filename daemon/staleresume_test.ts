@@ -8,7 +8,8 @@
  *
  * Driven through login.ts: the real tryResume(), startLogin(), sessionStorage()
  * (a new SessionStore per call, as in the daemon) and the login gate, with
- * linejs stubbed at loginWithAuthToken / loginWithQR's base client.
+ * linejs's own login wrappers and Client sliced in and only BaseClient's
+ * network stubbed.
  *
  *   deno test -A staleresume_test.ts
  */
@@ -72,6 +73,44 @@ async function load(path: string): Promise<Harness> {
     "export const loginWithQR =",
     "export interface WithPasswordOptions",
   );
+  const createBaseClient = between(
+    wrapper,
+    "const createBaseClient = (init: InitOptions) =>",
+    "export interface WithQROptions",
+  );
+  const tokenLoginAt = wrapper.indexOf("export const loginWithAuthToken =");
+  assert(tokenLoginAt >= 0, "slice anchor missing: loginWithAuthToken");
+  const loginWithAuthToken = wrapper.slice(tokenLoginAt);
+  const core = await Deno.readTextFile(
+    new URL(
+      "./vendor/linejs/packages/linejs/base/core/mod.ts",
+      import.meta.url,
+    ),
+  );
+  const storageLine =
+    /^\t\tthis\.storage = init\.storage \?\? new MemoryStorage\(\);$/m
+      .exec(core)?.[0];
+  assert(storageLine, "BaseClient no longer keeps init.storage as its store");
+  const clientSource = await Deno.readTextFile(
+    new URL(
+      "./vendor/linejs/packages/linejs/client/client.ts",
+      import.meta.url,
+    ),
+  );
+  const clientHead = between(
+    clientSource,
+    "export class Client extends TypedEventEmitter<ClientEvents> {",
+    "\n\tget liff(): LiffClient {",
+  );
+  const clientToken = between(
+    clientSource,
+    "\t/** Gets auth token for LINE. */",
+    "\n\t/**\n\t * Sends a compact talk message",
+  );
+  const authTokenModule = new URL(
+    "./vendor/linejs/packages/linejs/base/request/auth_token.ts",
+    import.meta.url,
+  );
   const vendor = await Deno.readTextFile(
     new URL(
       "./vendor/linejs/packages/linejs/base/login/mod.ts",
@@ -84,6 +123,7 @@ async function load(path: string): Promise<Harness> {
     "\n\t/**\n\t * Logs in the user",
   );
   const prelude = `
+import { parseAuthTokenInput } from "${authTokenModule}";
 export const states = [];
 export const cleanups = [];
 let SessionStore;
@@ -140,19 +180,9 @@ class Login {
   }
 ${ready}
 }
-class Client {
-  constructor(base) { this.base = base; }
-  get authToken() { return this.base.authToken; }
-}
-function createBaseClient(init) {
-  const base = {
-    storage: init.storage,
-    on() {}, emit() {},
-    auth: { async logoutZ() {} },
-    talk: { async getProfile() { return { mid: "synthetic-mid" }; } },
-  };
-  base.loginProcess = new Login(base);
-  return base;
+class TypedEventEmitter {}
+${clientHead}
+${clientToken}
 }
 // The resume's client: its token refresh is on the wire when the request
 // that needed it times out. tryRefreshToken() finishes the refresh anyway and
@@ -160,16 +190,31 @@ function createBaseClient(init) {
 // write released by landLateRefresh().
 let releaseRefresh = null;
 let lateRefresh = null;
-async function loginWithAuthToken(credential, init) {
-  const base = createBaseClient(init);
-  base.authToken = credential.accessToken;
+function getProfile(base) {
+  if (base.authToken !== "synthetic-old-access") {
+    return Promise.resolve({ mid: "synthetic-mid" });
+  }
   lateRefresh = new Promise((resolve) => { releaseRefresh = resolve; })
     .then(async () => {
       await base.storage.set("refreshToken", "synthetic-stale-refresh");
       await base.storage.set("expire", 150);
     });
-  throw new DOMException("synthetic resume timeout", "TimeoutError");
+  return Promise.reject(
+    new DOMException("synthetic resume timeout", "TimeoutError"),
+  );
 }
+class BaseClient {
+  constructor(init) {
+${storageLine}
+    this.loginProcess = new Login(this);
+    this.auth = { async logoutZ() {} };
+    this.talk = { getProfile: () => getProfile(this) };
+  }
+  on() {}
+  emit() {}
+}
+${createBaseClient}
+${loginWithAuthToken}
 export async function landLateRefresh() {
   releaseRefresh();
   await lateRefresh;
@@ -190,7 +235,7 @@ Deno.test("a failed resume's late refresh does not land over the next QR login",
   const dir = await Deno.makeTempDir({ prefix: "enil-staleresume-test-" });
   try {
     const path = `${dir}/storage.json`;
-    const before = JSON.stringify(original, null, 2) + "\n";
+    const before = JSON.stringify(original);
     await Deno.writeTextFile(path, before);
     const harness = await load(path);
 
