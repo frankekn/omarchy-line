@@ -461,6 +461,51 @@ Deno.test("a start after a stop that could not end the old child is refused unti
   }
 });
 
+Deno.test("an add that a close() overtakes is refused and leaves the registry alone", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-add-close-" });
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: lingeringSpawner(["SIGTERM"]).spawner,
+    log: () => {},
+  });
+  try {
+    const adding = mgr.add("work");
+    mgr.close();
+    await assertRejects(() => adding, Error, "stopped");
+    assertEquals(await readRegistry(base), []);
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("a purge whose registry write fails still deletes the data, so the name added back starts clean", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-purge-registry-" });
+  const removed: string[] = [];
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: lingeringSpawner(["SIGTERM"]).spawner,
+    log: () => {},
+    onRemoved: (name) => removed.push(name),
+  });
+  try {
+    await mgr.add("work");
+    const dir = `${base}/profiles/work`;
+    await Deno.writeTextFile(`${dir}/storage.json`, "synthetic");
+    // A directory where the registry goes: its rename fails.
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    await assertRejects(() => mgr.remove("work", true), Error, "directory");
+    assertEquals(removed, ["work"], "push forgets the profile all the same");
+    assertEquals(await exists(dir), false);
+    await Deno.remove(`${base}/profiles.json`);
+    await mgr.add("work");
+    assertEquals(await exists(`${dir}/storage.json`), false);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
 Deno.test("after close() a profile can no longer be removed, started or stopped", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-closed-" });
   const lingering = lingeringSpawner(["SIGTERM"]);

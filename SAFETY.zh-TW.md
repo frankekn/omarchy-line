@@ -232,7 +232,9 @@ daemon 刪掉，不管送出成功或失敗。
   刪不掉，profile 仍會從清單移除，指令會回報錯誤，目錄（包括 session 金鑰）會留在磁碟上；
   等該 process 結束後再手動刪除。在目錄刪掉之前，用同一個名稱新增 profile 時會先刪掉這個
   目錄，刪不掉就拒絕新增。daemon 只在重新啟動前記得這件事；重新啟動後，同名的新 profile
-  會沿用這個目錄和裡面的 session 金鑰。要結束它的 LINE session，請先讓該 profile 登出。
+  會沿用這個目錄和裡面的 session 金鑰。如果 profile 清單本身存不進磁碟，移除和刪除資料
+  照樣進行，指令會回報這個錯誤，但 daemon 重新啟動後這個 profile 會回到清單裡；有刪除資料
+  的話，它是空的。要結束它的 LINE session，請先讓該 profile 登出。
 - **停止 profile**（`enil-ctl profiles stop <name>`）和不加 `--purge` 的移除，也用同樣
   方式停掉它的 daemon：送 SIGTERM，5 秒後再送 SIGKILL。停止指令不等它結束就回覆；不加
   `--purge` 的移除會等它結束，並把 `profiles/<name>/` 留在磁碟上。主 daemon 自己關閉時，
