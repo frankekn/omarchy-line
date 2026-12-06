@@ -175,6 +175,7 @@ const B = {
   openMedia: body("  function openMedia(id, intent) {"),
   markOpen: body("  function markOpen(id, intent) {"),
   dropInFlight: body("  function dropInFlight() {"),
+  dropSocket: body("  function dropSocket() {"),
   reconcileAfterConnect: body("  function reconcileAfterConnect() {"),
   settleConfirmedSends: body(
     "  function settleConfirmedSends(chat, confirmed) {",
@@ -763,6 +764,9 @@ function makeEnv(opts) {
     // sliced dropInFlight -- a copy here would pass while the panel forgot one.
     dropInFlight() {
       api.dropInFlight();
+    },
+    dropSocket() {
+      api.dropSocket();
     },
     reconcileAfterConnect() {
       return api.reconcileAfterConnect();
@@ -1694,6 +1698,7 @@ function makeEnv(opts) {
   const fOpenMedia = mk("openMedia", ["id", "intent"]);
   const fMarkOpen = mk("markOpen", ["id", "intent"]);
   const fDropInFlight = mk("dropInFlight");
+  const fDropSocket = mk("dropSocket");
   const fReconcileAfterConnect = mk("reconcileAfterConnect");
   const fSettleConfirmedSends = mk("settleConfirmedSends", [
     "chat",
@@ -2044,6 +2049,7 @@ function makeEnv(opts) {
     openMedia: (id, intent) => q((...a) => fOpenMedia(...a, id, intent)),
     markOpen: (id, intent) => q((...a) => fMarkOpen(...a, id, intent)),
     dropInFlight: () => q(fDropInFlight),
+    dropSocket: () => q(fDropSocket),
     reconcileAfterConnect: () => q(fReconcileAfterConnect),
     settleConfirmedSends: (chat, confirmed) =>
       q((...a) => fSettleConfirmedSends(...a, chat, confirmed)),
@@ -3008,6 +3014,69 @@ ok(
   "the next logout after a drop goes out",
 );
 
+// The socket drops under a kept-line retry: no reply will come, and the
+// login screen shows no notice, so the line's note says so. clearSession()
+// runs dropInFlight() too, and the reply still comes after it: no note there.
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+e.root.dropSocket();
+ok(
+  e.root.logoutRetryPending === false &&
+    e.root.logoutRetryNote === Tzh("daemon.notRunning") &&
+    e.root.logoutKeptError === KEPT,
+  "a socket drop under a retry answers on the note: " +
+    JSON.stringify(e.root.logoutRetryNote),
+);
+e.root.dropSocket();
+ok(
+  e.root.logoutRetryNote === Tzh("daemon.notRunning"),
+  "a second drop call for the same drop changes nothing",
+);
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+e.root.dropInFlight();
+ok(
+  e.root.logoutRetryNote === "",
+  "dropInFlight alone (clearSession's path) writes no note",
+);
+e = loggedInEnv();
+e.root.requestLogout();
+e.root.dropSocket();
+ok(
+  e.root.logoutRetryNote === "" && e.root.logoutKeptError === "",
+  "a drop under the list's logout writes no kept-line note",
+);
+
+// Close waits for a retry in flight: the login screen shows no notice, so a
+// retry whose line was closed would answer nowhere.
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+e.root.dismissLogoutKept();
+ok(
+  e.root.logoutKeptError === KEPT,
+  "Close does nothing while a retry is in flight",
+);
+e.onReply(JSON.stringify({ id: lastLogout(e).id, ok: false, error: "boom" }));
+ok(
+  e.root.logoutKeptError === KEPT && e.root.logoutRetryNote === "boom" &&
+    e.root.notice === "",
+  "so the retry's answer lands on the line",
+);
+e.root.dismissLogoutKept();
+ok(
+  e.root.logoutKeptError === "" && e.root.logoutRetryNote === "",
+  "and Close works once it has answered",
+);
+
 // Logging in clears it.
 e = loggedInEnv();
 e.root.requestLogout();
@@ -3076,6 +3145,47 @@ ok(
       "Tried again: the login data is still on disk",
   "busy and still-kept lines are translated",
 );
+{
+  const connBranch = src.slice(
+    src.indexOf("      onConnectionStateChanged: {"),
+    src.indexOf("        root.eventsSyncing = true", src.indexOf("      onConnectionStateChanged: {")),
+  );
+  ok(
+    /if \(root\.logoutRetryNote === root\.tr\("daemon\.notRunning"\)\) root\.logoutRetryNote = ""/
+      .test(connBranch),
+    "a reconnect clears a note that only said the daemon was not running",
+  );
+  const shownDecl = /readonly property bool logoutKeptShown: (.+)\n/.exec(src);
+  const shownHandler = /onLogoutKeptShownChanged: (.+)\n/.exec(src);
+  ok(
+    !!shownDecl && shownDecl[1] === "root.canLogin && root.logoutKeptError.length > 0" &&
+      /visible: root\.canLogin && root\.logoutKeptError\.length > 0/.test(keptBox),
+    "logoutKeptShown is the kept line's own visible condition",
+  );
+  const hideRoot = { logoutKeptShown: false, logoutRetryNote: "old answer" };
+  new Function("root", shownHandler[1])(hideRoot);
+  const showRoot = { logoutKeptShown: true, logoutRetryNote: "answer" };
+  new Function("root", shownHandler[1])(showRoot);
+  ok(
+    hideRoot.logoutRetryNote === "" && showRoot.logoutRetryNote === "answer",
+    "the line hiding (a QR/PIN login) clears the note; showing keeps it",
+  );
+  const dismissBlock = keptBox.slice(keptBox.indexOf("id: logoutDismissLabel"));
+  ok(
+    /color: logoutDismissHover\.containsMouse && !root\.logoutRetryPending\s*\? Color\.accent : root\.dim/
+      .test(dismissBlock) &&
+      /cursorShape: root\.logoutRetryPending \? Qt\.ArrowCursor : Qt\.PointingHandCursor/
+        .test(dismissBlock),
+    "Close looks inactive while a retry is in flight",
+  );
+  const openedSrc = body("  onOpenedChanged: {");
+  const closeAt = openedSrc.indexOf("msgMenu.close()");
+  ok(
+    closeAt >= 0 && closeAt < openedSrc.indexOf("} else {") &&
+      openedSrc.indexOf("if (!opened) {") < closeAt,
+    "closing the panel closes the message menu",
+  );
+}
 group("(fk2) the Shift+L retry runs from Panel.qml");
 const handlerIn = (anchor, prefix) => {
   const at = src.indexOf(anchor);
@@ -5910,8 +6020,10 @@ const sockBlock = src.slice(
   src.indexOf("  function dropInFlight()"),
 );
 ok(
-  /if \(!connected\) \{[^}]*root\.dropInFlight\(\)[^}]*return/.test(sockBlock),
-  "losing the connection calls it",
+  /if \(!connected\) \{[^}]*root\.dropSocket\(\)[^}]*return/.test(sockBlock) &&
+    /Component\.onDestruction: root\.dropSocket\(\)/.test(sockBlock) &&
+    /function dropSocket\(\) \{[^}]*root\.dropInFlight\(\)/.test(src),
+  "losing the connection calls it (through dropSocket)",
 );
 
 // A server-side overload may close the socket after LINE accepted a send but
@@ -9363,7 +9475,7 @@ group("(t2.5) socket push: live frames, queued sync, file dedupe");
 // The connect handler is socket wiring; pin it against source the same way the
 // dropInFlight branch above is pinned.
 ok(
-  /if \(!connected\) \{[^}]*root\.dropInFlight\(\)[^}]*return/.test(sockBlock),
+  /if \(!connected\) \{[^}]*root\.dropSocket\(\)[^}]*return/.test(sockBlock),
   "losing the connection still drops the in-flight requests first",
 );
 ok(

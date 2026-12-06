@@ -21,6 +21,9 @@ Item {
   property bool twoPane: false
   property var lightbox: null
   property bool keptShown: true
+  // The panel itself (Panel.qml root.opened). Closing it closes the menu.
+  property bool opened: true
+  onOpenedChanged: if (!opened) msgMenu.close()
   readonly property Item focusLanding:
     root.needsLogin ? keyCatcher : (root.view === "chat" ? replyField : searchField)
   // Verbatim from Panel.qml.
@@ -82,7 +85,7 @@ Item {
       padding: 0; modal: false; focus: true
       closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
       x: 150; y: 100; width: 120; height: 60
-      onOpenedChanged: if (!opened) root.dropBodyFocus()
+      onOpenedChanged: if (!opened && root.opened) root.dropBodyFocus()
       contentItem: Column {
         Text { text: "menu" }
         TextField {
@@ -111,6 +114,7 @@ Item {
     function holder() { return keyCatcher.Window.activeFocusItem }
     function init() {
       root.lightbox = null; root.keptShown = true; root.needsLogin = false; root.view = "chat"; root.twoPane = false
+      root.opened = true; msgMenu.close()
       wait(0); root.focusPlaced = null
     }
     function test_restartBackToReply() {
@@ -144,10 +148,10 @@ Item {
       root.needsLogin = true; wait(0)
       compare(holder(), keyCatcher, "hidden search hands to catcher")
     }
-    function test_menuKeepsFocus() {
+    function test_visibleInputKeepsFocus() {
       otherInput.forceActiveFocus()
       root.needsLogin = true; wait(0); root.needsLogin = false; wait(0)
-      compare(holder(), otherInput, "visible menu input keeps focus")
+      compare(holder(), otherInput, "a visible input keeps focus across a restart")
     }
     function test_hiddenRetryOffline() {
       root.view = "list"; root.needsLogin = true; wait(0)
@@ -188,6 +192,16 @@ Item {
       compare(msgMenu.opened, true)
       keyClick(Qt.Key_Escape); wait(30)
       compare(msgMenu.opened, false, "Esc closes the menu")
+      compare(holder(), replyField)
+    }
+    function test_panelCloseClosesMenu() {
+      replyField.forceActiveFocus(); wait(0)
+      msgMenu.page = ""; msgMenu.open(); wait(30)
+      root.opened = false; wait(0)
+      compare(msgMenu.opened, false, "closing the panel closes the menu")
+      root.opened = true; wait(0)
+      replyField.forceActiveFocus(); wait(30)   // LinePanel's focusTarget on open
+      compare(msgMenu.opened, false, "the menu does not come back over the landing")
       compare(holder(), replyField)
     }
     function test_userMoveClearsPlaced() {
