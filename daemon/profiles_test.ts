@@ -506,6 +506,37 @@ Deno.test("a purge whose registry write fails still deletes the data, so the nam
   }
 });
 
+Deno.test("a purge that fails while the registry write fails reports both, and the next saved change drops the profile", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-purge-both-" });
+  // Never exits: the purge gives up after the grace period.
+  const stuck = lingeringSpawner([]);
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: stuck.spawner,
+    log: () => {},
+    stopGraceMs: 20,
+  });
+  try {
+    await mgr.add("work");
+    await Deno.writeTextFile(`${base}/profiles/work/storage.json`, "synthetic");
+    await Deno.remove(`${base}/profiles.json`);
+    await Deno.mkdir(`${base}/profiles.json`);
+    const err = await assertRejects(() => mgr.remove("work", true), Error);
+    // The restart would start the profile again on its session keys, so the
+    // registry error must not be lost behind the purge error.
+    assert(err.message.includes("沒有結束"), err.message);
+    assert(err.message.includes("profile 清單也存不進磁碟"), err.message);
+    assert(err.message.includes("directory"), err.message);
+    // The registry on disk still names the profile only until a later write.
+    await Deno.remove(`${base}/profiles.json`, { recursive: true });
+    await mgr.add("home");
+    assertEquals((await readRegistry(base)).map((r) => r.name), ["home"]);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
 Deno.test("a purge whose daemon did not exit deletes the old data when the name is added back", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-purge-stuck-" });
   const stuck = lingeringSpawner([]);

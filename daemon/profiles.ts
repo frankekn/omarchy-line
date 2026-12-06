@@ -490,13 +490,22 @@ export class ProfileManager {
       // Memory has already forgotten the profile and its daemon is stopping,
       // so a failed registry write must not skip the rest: without the purge
       // an add() of the name would reuse the old session keys. Reported after
-      // it; a purge failure, being about the data, is reported instead.
+      // it. A purge failure is reported instead and carries the registry
+      // error too: with both, a restart starts the profile again on the data
+      // the purge left, session keys included.
       let registryError: unknown = null;
       try {
         await this.#persist();
       } catch (e) {
         registryError = e;
       }
+      const listNote = registryError === null
+        ? ""
+        : `；profile 清單也存不進磁碟（${
+          registryError instanceof Error
+            ? registryError.message
+            : String(registryError)
+        }），daemon 重新啟動後它會回到清單並啟動`;
       this.#onRemoved?.(name);
       // The child flushes state, messages and a logout after SIGTERM, and
       // those writes recreate files in its directory. Purge only once it has
@@ -507,7 +516,7 @@ export class ProfileManager {
         if (!gone) {
           this.#unpurged.add(name);
           throw new Error(
-            `Profile "${name}" 已移除，但它的 daemon 沒有結束，資料未刪除：${dir}`,
+            `Profile "${name}" 已移除，但它的 daemon 沒有結束，資料未刪除：${dir}${listNote}`,
           );
         }
         // A launch caught at its mkdir spawns nothing now, but that mkdir may
@@ -521,7 +530,7 @@ export class ProfileManager {
             this.#unpurged.add(name);
             const reason = e instanceof Error ? e.message : String(e);
             throw new Error(
-              `Profile "${name}" 已移除，但資料未能完全刪除：${dir}（${reason}）`,
+              `Profile "${name}" 已移除，但資料未能完全刪除：${dir}（${reason}）${listNote}`,
             );
           }
           this.#unpurged.delete(name);
