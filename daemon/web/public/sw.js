@@ -253,8 +253,7 @@ async function cacheFirstImmutable(event, request, pathname) {
     const cloned = response.clone();
     event.waitUntil(
       (cache ? Promise.resolve(cache) : caches.open(IMMUTABLE_CACHE_NAME))
-        .then((target) => target.put(cacheKey, cloned))
-        .catch(() => {}),
+        .then((target) => target.put(cacheKey, cloned)),
     );
   }
   return response;
@@ -278,17 +277,15 @@ async function networkFirst(event, request, cacheKey, isNavigate = false) {
     if (response.ok && !response.redirected) {
       if (isNavigate) shellFallbackUntil = 0;
       if (response.type === "basic") {
-        event.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+        event.waitUntil(cache.put(cacheKey, response.clone()));
       }
       if (isNavigate && isSameOrigin(response)) {
         const cloned = response.clone();
         event.waitUntil(
-          cloned.text()
-            .then((html) => {
-              const m = /\/a\/([0-9a-f]{12})\//.exec(html);
-              if (m) return pruneImmutableAssets(m[1]);
-            })
-            .catch(() => {}),
+          cloned.text().then((html) => {
+            const m = /\/a\/([0-9a-f]{12})\//.exec(html);
+            if (m) return pruneImmutableAssets(m[1]);
+          }),
         );
       }
     }
