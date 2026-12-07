@@ -60,6 +60,7 @@ export async function logoutKept(h) {
   // logout, and the test sends the reply and the states in its own order.
   let mode = "kept";
   let refuse = false;
+  let held = false;
   const logouts = [];
   const tap = await tapSocket(page, {
     refuse: () => refuse,
@@ -69,11 +70,18 @@ export async function logoutKept(h) {
       return mode !== "hold";
     },
     server(frame, tap) {
+      if (held && (frame.web === "state" || frame.web === "state-delta")) {
+        return false;
+      }
       if (mode !== "kept" || !logouts.includes(frame.id)) return true;
       tap.socket.send(JSON.stringify(keptReply(frame.id)));
       return false;
     },
   });
+  const inject = (frame) => {
+    held = true;
+    tap.socket.send(frame);
+  };
   const kept = page.locator("#logout-kept");
   const retry = page.getByRole("button", { name: "Sign out again" });
   const close = kept.getByRole("button", { name: "Close" });
@@ -248,7 +256,7 @@ export async function logoutKept(h) {
     sent = logouts.length;
     await retry.click();
     await until(() => logouts.length === sent + 1, `${reply} retry before qr`);
-    tap.socket.send(qrState);
+    inject(qrState);
     await kept.waitFor({ state: "hidden" });
     tap.socket.send(JSON.stringify(
       reply === "kept" ? keptReply(logouts.at(-1)) : {
@@ -277,7 +285,7 @@ export async function logoutKept(h) {
       "",
       `${reply}: nothing on the hidden note`,
     );
-    tap.socket.send(idleState);
+    inject(idleState);
     await kept.waitFor();
     assert.equal(
       await note.textContent(),
@@ -319,7 +327,7 @@ export async function logoutKept(h) {
   });
   const signIn = page.locator("#line-login-button");
   await signIn.focus();
-  tap.socket.send(startingState);
+  inject(startingState);
   await signIn.waitFor({ state: "hidden" });
   assert.equal(
     await page.evaluate(() => document.activeElement?.id),
@@ -327,18 +335,18 @@ export async function logoutKept(h) {
     "focus leaves the hidden sign-in button for the card heading",
   );
   assert.equal(await focusInLiveRegion(), false, "a press is read once");
-  tap.socket.send(idleState);
+  inject(idleState);
   await signIn.waitFor();
   await kept.waitFor();
   await page.locator("#corner-settings").focus();
-  tap.socket.send(startingState);
+  inject(startingState);
   await signIn.waitFor({ state: "hidden" });
   assert.equal(
     await page.evaluate(() => document.activeElement?.id),
     "corner-settings",
     "focus that was not on the button stays put",
   );
-  tap.socket.send(idleState);
+  inject(idleState);
   await kept.waitFor();
   h.step("hidden-sign-in-button-hands-focus-to-the-card");
 
@@ -353,28 +361,28 @@ export async function logoutKept(h) {
         subtree: true,
       });
   });
-  tap.socket.send(startingState);
+  inject(startingState);
   await signIn.waitFor({ state: "hidden" });
   await until(
     () => page.evaluate(() => globalThis.cardWrites === 1),
     "starting writes the card text once",
   );
-  tap.socket.send(startingState);
-  tap.socket.send(startingState);
+  inject(startingState);
+  inject(startingState);
   await page.waitForTimeout(150);
   assert.equal(
     await page.evaluate(() => globalThis.cardWrites),
     1,
     "the same state again leaves the live region alone",
   );
-  tap.socket.send(idleState);
+  inject(idleState);
   await kept.waitFor();
   h.step("card-text-is-a-live-region-written-only-on-change");
 
   // QR and PIN hide the line, and the focus that was on it moves to the card
   // heading; idle and error bring it back.
   await retry.focus();
-  tap.socket.send(JSON.stringify({
+  inject(JSON.stringify({
     web: "state",
     state: { ...idle, login: { status: "qr" } },
   }));
@@ -389,24 +397,24 @@ export async function logoutKept(h) {
     false,
     "the card text is read once",
   );
-  tap.socket.send(JSON.stringify({
+  inject(JSON.stringify({
     web: "state",
     state: { ...idle, login: { status: "pin", pin: "1234" } },
   }));
   await kept.waitFor({ state: "hidden" });
-  tap.socket.send(JSON.stringify({ web: "state", state: idle }));
+  inject(JSON.stringify({ web: "state", state: idle }));
   await kept.waitFor();
   assert.equal(
     await page.locator("#logout-kept-message").textContent(),
     KEPT_EN,
     "idle shows the reason again",
   );
-  tap.socket.send(JSON.stringify({
+  inject(JSON.stringify({
     web: "state",
     state: { ...idle, login: { status: "error", error: "x" } },
   }));
   await kept.waitFor();
-  tap.socket.send(JSON.stringify({ web: "state", state: idle }));
+  inject(JSON.stringify({ web: "state", state: idle }));
   await kept.waitFor();
   h.step("qr-and-pin-hide-idle-and-error-show");
 
@@ -424,6 +432,7 @@ export async function logoutKept(h) {
   h.step("retry-sends-logout-and-success-clears");
 
   // Close.
+  held = false;
   await signInToLine();
   mode = "kept";
   await logoutFromSettings();
@@ -494,8 +503,8 @@ export async function logoutKept(h) {
   await logoutFromSettings();
   await until(() => logouts.length === sent + 1, "held logout");
   tap.socket.send(JSON.stringify(keptReply(logouts.at(-1))));
-  tap.socket.send(JSON.stringify({ web: "state", state: okState }));
-  tap.socket.send(JSON.stringify({
+  inject(JSON.stringify({ web: "state", state: okState }));
+  inject(JSON.stringify({
     web: "state",
     state: { ...okState, me: {}, chats: [], login: { status: "idle" } },
   }));
@@ -507,7 +516,7 @@ export async function logoutKept(h) {
   h.step("reply-before-idle-survives");
 
   // Any other refusal while signed in stays a toast, as before.
-  tap.socket.send(JSON.stringify({ web: "state", state: okState }));
+  inject(JSON.stringify({ web: "state", state: okState }));
   await page.locator("#workspace:not([hidden])").waitFor();
   sent = logouts.length;
   await logoutFromSettings();
@@ -546,6 +555,7 @@ export async function logoutKept(h) {
   // The socket drops while a retry waits: the retry settles and says so on
   // its note. A retry with the daemon unreachable answers at once.
   await page.locator("#toast").waitFor({ state: "hidden", timeout: 15000 });
+  held = false;
   mode = "kept";
   await logoutFromSettings();
   await kept.waitFor();
@@ -591,8 +601,8 @@ export async function logoutKept(h) {
   sent = logouts.length;
   await retry.click();
   await until(() => logouts.length === sent + 1, "retry before a login");
-  tap.socket.send(qrState);
-  tap.socket.send(okFrame);
+  inject(qrState);
+  inject(okFrame);
   await workspace.waitFor();
   tap.socket.send(JSON.stringify(keptReply(logouts.at(-1))));
   await until(
@@ -602,7 +612,7 @@ export async function logoutKept(h) {
       )) === null,
     "retry settled after the login",
   );
-  tap.socket.send(idleState);
+  inject(idleState);
   await signInCard.waitFor();
   assert.equal(
     await kept.isHidden(),
@@ -611,7 +621,7 @@ export async function logoutKept(h) {
   );
   h.step("retry-kept-answer-after-another-login-is-dropped");
 
-  tap.socket.send(okFrame);
+  inject(okFrame);
   await workspace.waitFor();
   sent = logouts.length;
   await logoutFromSettings();
@@ -619,14 +629,14 @@ export async function logoutKept(h) {
     () => logouts.length === sent + 1,
     "settings logout before a login",
   );
-  tap.socket.send(idleState);
+  inject(idleState);
   await signInCard.waitFor();
-  tap.socket.send(qrState);
-  tap.socket.send(okFrame);
+  inject(qrState);
+  inject(okFrame);
   await workspace.waitFor();
   tap.socket.send(JSON.stringify(keptReply(logouts.at(-1))));
   await page.waitForTimeout(150);
-  tap.socket.send(idleState);
+  inject(idleState);
   await signInCard.waitFor();
   assert.equal(
     await kept.isHidden(),
