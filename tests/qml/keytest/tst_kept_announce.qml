@@ -21,6 +21,11 @@ Item {
       width: parent.width
       visible: root.canLogin && root.logoutKeptError.length > 0
 
+      function announce(line) {
+        line.Accessible.announce(line.text)
+        root.heard = root.heard.concat([(line === logoutKeptReasonText ? "reason " : "note ") + line.text])
+      }
+
           Text {
             id: logoutKeptReasonText
             width: parent.width
@@ -33,7 +38,10 @@ Item {
             Accessible.role: Accessible.StaticText
             Accessible.name: text
             readonly property bool shown: root.opened && visible
-            onShownChanged: if (shown) Accessible.announce(text)
+            onShownChanged: if (shown) {
+              logoutKeptBox.announce(logoutKeptReasonText)
+              if (root.logoutRetryNote.length > 0) logoutKeptBox.announce(logoutRetryNoteText)
+            }
           }
 
           Text {
@@ -48,22 +56,8 @@ Item {
 
             Accessible.role: Accessible.StaticText
             Accessible.name: text
-            readonly property bool shown: root.opened && visible
-            onShownChanged: if (shown) Accessible.announce(text)
+            onTextChanged: if (root.logoutRetryNote.length > 0 && logoutKeptReasonText.shown) logoutKeptBox.announce(logoutRetryNoteText)
           }
-    }
-  }
-
-  Connections {
-    target: logoutKeptReasonText
-    function onShownChanged() {
-      if (logoutKeptReasonText.shown) root.heard = root.heard.concat(["reason " + logoutKeptReasonText.text])
-    }
-  }
-  Connections {
-    target: logoutRetryNoteText
-    function onShownChanged() {
-      if (logoutRetryNoteText.shown) root.heard = root.heard.concat(["note " + logoutRetryNoteText.text])
     }
   }
 
@@ -92,6 +86,14 @@ Item {
       compare(root.heard, ["reason kept", "reason kept"])
     }
 
+    function test_reopenWithNoteUp() {
+      root.logoutKeptError = "kept"
+      root.logoutRetryNote = "boom"
+      root.opened = false
+      root.opened = true
+      compare(root.heard, ["reason kept", "note boom", "reason kept", "note boom"])
+    }
+
     function test_flipWhileClosed() {
       root.opened = false
       root.logoutKeptError = "kept"
@@ -100,7 +102,7 @@ Item {
       root.logoutRetryNote = "boom"
       compare(root.heard, [])
       root.opened = true
-      compare(root.heard.slice().sort(), ["note boom", "reason kept"])
+      compare(root.heard, ["reason kept", "note boom"])
     }
 
     function test_noteLandsOnShownLine() {
@@ -116,6 +118,8 @@ Item {
       root.canLogin = false
       root.logoutRetryNote = "boom"
       compare(root.heard, ["reason kept"])
+      root.canLogin = true
+      compare(root.heard, ["reason kept", "reason kept", "note boom"])
     }
   }
 }

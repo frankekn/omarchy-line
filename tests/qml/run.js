@@ -3076,6 +3076,37 @@ ok(
   "the reopened panel's retry goes out",
 );
 
+// A not-running note is about the socket the panel had; closing the panel
+// ends that socket, so the close clears the note and the reopened panel does
+// not announce it before its own reconnect. A real answer stays.
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.sock.connected = false;
+e.root.requestLogout();
+const noteBeforeClose = e.root.logoutRetryNote;
+e.root.opened = false;
+e.close();
+ok(
+  noteBeforeClose === Tzh("daemon.notRunning") && e.root.logoutRetryNote === "" &&
+    e.root.logoutKeptError === KEPT,
+  "closing the panel clears a not-running note and keeps the reason: " +
+    JSON.stringify([noteBeforeClose, e.root.logoutRetryNote]),
+);
+e = loggedInEnv();
+e.root.requestLogout();
+e.parseState(S("idle", ""));
+e.onReply(keptReply(lastLogout(e).id));
+e.root.requestLogout();
+e.onReply(keptReply(lastLogout(e).id));
+e.root.opened = false;
+e.close();
+ok(
+  e.root.logoutRetryNote === Tzh("logout.stillKept") && e.root.logoutKeptError === KEPT,
+  "closing the panel keeps a retry's real answer: " + JSON.stringify(e.root.logoutRetryNote),
+);
+
 // Close waits for a retry in flight: the login screen shows no notice, so a
 // retry whose line was closed would answer nowhere.
 e = loggedInEnv();
@@ -3239,22 +3270,32 @@ ok(
     "Close looks inactive while a retry is in flight",
   );
   // A Text with no role is missing from the AT-SPI tree (observed on the
-  // layer-shell panel); each line names itself and is announced on arrival.
+  // layer-shell panel); each line names itself. Both announce through the
+  // box's announce(), which the keytest records in order.
   const reasonText = keptBox.slice(keptBox.indexOf("id: logoutKeptReasonText"),
                                    keptBox.indexOf("id: logoutRetryNoteText"));
   const noteText = keptBox.slice(keptBox.indexOf("id: logoutRetryNoteText"),
                                  keptBox.indexOf("Row {"));
-  const shownAnnounce =
-    /Accessible\.role: Accessible\.StaticText\n\s+Accessible\.name: text\n\s+readonly property bool shown: root\.opened && visible\n\s+onShownChanged: if \(shown\) Accessible\.announce\(text\)\n/;
+  const named = /Accessible\.role: Accessible\.StaticText\n\s+Accessible\.name: text\n/;
   ok(
-    shownAnnounce.test(reasonText) &&
-      /text: root\.trErr\(root\.logoutKeptError\)/.test(reasonText),
-    "the kept line's reason is in the accessibility tree and announced when the line shows in the open panel",
+    /\n\s+function announce\(line\) \{ line\.Accessible\.announce\(line\.text\) \}\n/
+      .test(keptBox.slice(0, keptBox.indexOf("id: logoutKeptReasonText"))),
+    "the kept line's announce() hands the line's own text to its Accessible.announce",
   );
   ok(
-    shownAnnounce.test(noteText) &&
-      /visible: root\.logoutRetryNote\.length > 0\n/.test(noteText),
-    "the retry's answer is in the accessibility tree and announced when it shows in the open panel",
+    named.test(reasonText) &&
+      /text: root\.trErr\(root\.logoutKeptError\)/.test(reasonText) &&
+      /readonly property bool shown: root\.opened && visible\n\s+onShownChanged: if \(shown\) \{\n\s+logoutKeptBox\.announce\(logoutKeptReasonText\)\n\s+if \(root\.logoutRetryNote\.length > 0\) logoutKeptBox\.announce\(logoutRetryNoteText\)\n\s+\}\n/
+        .test(reasonText),
+    "the kept line's reason is in the accessibility tree and announced, then any answer, when the line shows in the open panel",
+  );
+  ok(
+    named.test(noteText) &&
+      /visible: root\.logoutRetryNote\.length > 0\n/.test(noteText) &&
+      /onTextChanged: if \(root\.logoutRetryNote\.length > 0 && logoutKeptReasonText\.shown\) logoutKeptBox\.announce\(logoutRetryNoteText\)\n/
+        .test(noteText) &&
+      !/onShownChanged/.test(noteText),
+    "the retry's answer is in the accessibility tree and announced on its own only when it lands on the shown line",
   );
   const block = (id) => {
     const at = src.indexOf(`          Text {\n            id: ${id}\n`);

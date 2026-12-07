@@ -240,7 +240,7 @@ export function createLoginView(ctx) {
       // The buttons went away with the line; leave focus on the card, not on
       // the page body. The sign-in button shows only in idle and error.
       const button = ["idle", "error"].includes(status);
-      (button ? $("line-login-button") : $("line-login-message")).focus();
+      (button ? $("line-login-button") : $("line-login-title")).focus();
     }
   }
   // The note's region stays in the DOM: a live region that is hidden when its
@@ -258,7 +258,7 @@ export function createLoginView(ctx) {
       const from = $(loggedIn ? "corner-settings" : "settings-open");
       const keep = document.activeElement === from;
       // A login from any client hides the card. Focus on it (the sign-in
-      // button, the kept line, or the card text that took focus from them
+      // button, the kept line, or the card heading that took focus from them
       // when they hid in starting, QR or PIN) would fall to the page body;
       // the chat list takes it instead, and opens no on-screen keyboard.
       const fromCard = loggedIn &&
@@ -294,10 +294,10 @@ export function createLoginView(ctx) {
     const button = $("line-login-button");
     const hideButton = !["idle", "error"].includes(login.status);
     // Pressing it turns the state to starting, which hides it; keyboard focus
-    // on it would fall to the page body. The card text takes it instead.
+    // on it would fall to the page body. The card heading takes it instead.
     const buttonHadFocus = hideButton && document.activeElement === button;
     button.hidden = hideButton;
-    if (buttonHadFocus) $("line-login-message").focus();
+    if (buttonHadFocus) $("line-login-title").focus();
     button.textContent = login.status === "error"
       ? t("lineRetry")
       : t("lineLogin");

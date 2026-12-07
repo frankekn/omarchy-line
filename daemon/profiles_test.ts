@@ -1192,3 +1192,170 @@ Deno.test("the web API maps the profile manager's own errors to status codes", a
     await Deno.remove(base, { recursive: true });
   }
 });
+
+// Holds the next registry write at its mkdir and fails its rename; every
+// later write lands.
+function holdAndFailNextRegistryWrite(base: string) {
+  const target = `${base}/profiles.json`;
+  const fs: { mkdir: typeof Deno.mkdir; rename: typeof Deno.rename } = Deno;
+  const realMkdir = fs.mkdir;
+  const realRename = fs.rename;
+  const atMkdir = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  let failed = false;
+  fs.mkdir = (path, options) => {
+    if (path !== base || held) return realMkdir(path, options);
+    held = true;
+    atMkdir.resolve();
+    return gate.promise.then(() => realMkdir(path, options));
+  };
+  fs.rename = (from, to) => {
+    if (to !== target || failed) return realRename(from, to);
+    failed = true;
+    return Promise.reject(new Error("synthetic rename failure"));
+  };
+  return {
+    atMkdir: atMkdir.promise,
+    release: () => gate.resolve(),
+    restore: () => {
+      gate.resolve();
+      fs.mkdir = realMkdir;
+      fs.rename = realRename;
+    },
+  };
+}
+
+Deno.test("a start whose registry write fails while a stop or removal overtakes it says it did not start", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-start-overtaken-" });
+  await Deno.mkdir(`${base}/media`, { recursive: true });
+  const { spawned, spawner } = fakeSpawner();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    log: () => {},
+  });
+  const key = "test-key-0123456789abcdef";
+  const addr = "100.64.0.1:3440";
+  const web = await createWeb({
+    addr,
+    key,
+    stateDir: base,
+    profiles: mgr,
+    log: () => {},
+  });
+  let hold: ReturnType<typeof holdAndFailNextRegistryWrite> | null = null;
+  try {
+    const origin = `http://${addr}`;
+    const signin = await web.handle(
+      new Request(`${origin}/api/signin`, {
+        method: "POST",
+        headers: { host: addr, origin, "content-type": "application/json" },
+        body: JSON.stringify({ key }),
+      }),
+    );
+    const cookie = (signin.headers.get("set-cookie") ?? "").split(";")[0];
+    const call = async (method: string, path: string) => {
+      const res = await web.handle(
+        new Request(`${origin}${path}`, {
+          method,
+          headers: { host: addr, origin, cookie },
+        }),
+      );
+      return { status: res.status, text: await res.text() };
+    };
+    await mgr.add("work");
+    await mgr.add("home");
+    await mgr.stop("work");
+    await mgr.stop("home");
+    const before = spawned.length;
+
+    hold = holdAndFailNextRegistryWrite(base);
+    const starting = call("POST", "/api/profiles/work/start");
+    await hold.atMkdir;
+    const stopping = call("POST", "/api/profiles/work/stop");
+    hold.release();
+    const started = await starting;
+    assertEquals((await stopping).status, 204);
+    assertEquals(started.status, 500, started.text);
+    assert(started.text.includes("沒有啟動"), started.text);
+    assert(started.text.includes("被停止"), started.text);
+    assert(!started.text.includes("已啟動"), started.text);
+    hold.restore();
+
+    hold = holdAndFailNextRegistryWrite(base);
+    const startingHome = call("POST", "/api/profiles/home/start");
+    await hold.atMkdir;
+    const removing = call("DELETE", "/api/profiles/home");
+    hold.release();
+    const startedHome = await startingHome;
+    assertEquals((await removing).status, 204);
+    assertEquals(startedHome.status, 500, startedHome.text);
+    assert(startedHome.text.includes("沒有啟動"), startedHome.text);
+    assert(startedHome.text.includes("被移除"), startedHome.text);
+    assert(!startedHome.text.includes("已啟動"), startedHome.text);
+    hold.restore();
+
+    assertEquals(spawned.length, before);
+    assertEquals((await readRegistry(base)).map((r) => [r.name, r.enabled]), [
+      ["work", false],
+    ]);
+
+    hold = holdAndFailNextRegistryWrite(base);
+    const startingClosed = call("POST", "/api/profiles/work/start");
+    await hold.atMkdir;
+    mgr.close();
+    hold.release();
+    const closedStart = await startingClosed;
+    assertEquals(closedStart.status, 503, closedStart.text);
+    assert(closedStart.text.includes("沒有啟動"), closedStart.text);
+    assertEquals(spawned.length, before);
+  } finally {
+    hold?.restore();
+    web.close();
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("an add whose registry write fails releases what the add exposed through the removal hook", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-add-rollback-" });
+  const { spawned, spawner } = fakeSpawner();
+  const removed: string[] = [];
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner,
+    onRemoved: (name) => removed.push(name),
+    log: () => {},
+  });
+  const hold = holdAndFailNextRegistryWrite(base);
+  try {
+    const adding = mgr.add("work");
+    await hold.atMkdir;
+    const exposed = mgr.stateDirOf("work");
+    hold.release();
+    await assertRejects(() => adding, Error, "沒有建立");
+    assertEquals(exposed, profileStateDir(base, "work"));
+    assertEquals(mgr.stateDirOf("work"), null);
+    assertEquals(removed, ["work"]);
+    assertEquals(spawned.length, 0);
+    hold.restore();
+
+    const again = holdAndFailNextRegistryWrite(base);
+    try {
+      const addingHome = mgr.add("home");
+      await again.atMkdir;
+      const removing = mgr.remove("home");
+      again.release();
+      await assertRejects(() => addingHome, Error, "沒有建立");
+      await removing;
+      assertEquals(removed, ["work", "home"]);
+    } finally {
+      again.restore();
+    }
+  } finally {
+    hold.restore();
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});

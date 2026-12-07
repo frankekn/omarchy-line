@@ -897,3 +897,28 @@ Deno.test("a store opened before a later login published cannot touch its login"
     assertEquals(await new SessionStore(path).get(".auth"), undefined);
   });
 });
+
+Deno.test("a set with the value already stored leaves the file alone; a changed value rewrites it", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const store = new SessionStore(path);
+    await store.set("refreshToken", "synthetic-refresh");
+    await store.set("expire", 1700000000);
+    await store.set("reqseq", { talk: 3, square: 1 });
+    const before = await Deno.stat(path);
+    const bytes = await Deno.readFile(path);
+    await store.set("refreshToken", "synthetic-refresh");
+    await store.set("expire", 1700000000);
+    await store.set("reqseq", { talk: 3, square: 1 });
+    const same = await Deno.stat(path);
+    assertEquals(same.ino, before.ino);
+    assertEquals(same.mtime, before.mtime);
+    assertEquals(await Deno.readFile(path), bytes);
+    await store.set("expire", 1700000001);
+    const changed = await Deno.stat(path);
+    assert(changed.ino !== before.ino);
+    assertEquals(await store.get("expire"), 1700000001);
+    await store.set("reqseq", { talk: 4, square: 1 });
+    assert((await Deno.stat(path)).ino !== changed.ino);
+  });
+});
