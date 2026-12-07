@@ -352,7 +352,10 @@ session keys able to fetch it.
   profile and reports an error. The profile does not start, and the error
   says so, when its daemon cannot be launched or when a stop, a removal or
   the main daemon's shutdown comes before the start finishes. A restart
-  before the next successful save can leave a started profile stopped. An
+  before the next successful save can leave a started profile stopped. A
+  profile whose daemon could not be launched stays enabled: the next change
+  that saves the list records it as enabled, and a restart after that starts
+  it. An
   add whose list save fails adds nothing and starts no daemon, unless a
   save queued before it already recorded the add; a restart before the next
   successful save can then list the profile and start its daemon.
