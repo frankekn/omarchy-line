@@ -490,28 +490,33 @@ async function serviceWorkerOffline(h) {
   );
   assert.ok(scriptURL.endsWith("/sw.js"), `unexpected SW URL: ${scriptURL}`);
 
-  const cachesState = await page.evaluate(async () => {
-    const names = await caches.keys();
-    const shellName = names.find((name) => name.startsWith("enil-shell-"));
-    const assetsName = names.find((name) => name.startsWith("enil-assets-"));
-    const shell = shellName ? await caches.open(shellName) : null;
-    const assets = assetsName ? await caches.open(assetsName) : null;
-    const shellPaths = shell
-      ? (await shell.keys()).map((req) => new URL(req.url).pathname)
-      : [];
-    const assetPaths = assets
-      ? (await assets.keys()).map((req) => new URL(req.url).pathname)
-      : [];
-    return {
-      hasRoot: shellPaths.includes("/"),
-      hasManifest: shellPaths.includes("/manifest.webmanifest"),
-      hasAssetCss: assetPaths.some((path) => path.endsWith("/app.css")),
-    };
+  const readCaches = () =>
+    page.evaluate(async () => {
+      const names = await caches.keys();
+      const shellName = names.find((name) => name.startsWith("enil-shell-"));
+      const assetsName = names.find((name) => name.startsWith("enil-assets-"));
+      const shell = shellName ? await caches.open(shellName) : null;
+      const assets = assetsName ? await caches.open(assetsName) : null;
+      const shellPaths = shell
+        ? (await shell.keys()).map((req) => new URL(req.url).pathname)
+        : [];
+      const assetPaths = assets
+        ? (await assets.keys()).map((req) => new URL(req.url).pathname)
+        : [];
+      return {
+        hasRoot: shellPaths.includes("/"),
+        hasManifest: shellPaths.includes("/manifest.webmanifest"),
+        hasAssetCss: assetPaths.some((path) => path.endsWith("/app.css")),
+      };
+    });
+  let cachesState;
+  await until(async () => {
+    cachesState = await readCaches();
+    return cachesState.hasRoot && cachesState.hasManifest &&
+      cachesState.hasAssetCss;
+  }, "/, the manifest and app.css in the SW caches").catch((error) => {
+    throw new Error(`${error.message}: ${JSON.stringify(cachesState)}`);
   });
-  assert.ok(
-    cachesState.hasRoot && cachesState.hasManifest && cachesState.hasAssetCss,
-    JSON.stringify(cachesState),
-  );
 
   await context.setOffline(true);
   const offlineResult = await page.evaluate(async () => {
