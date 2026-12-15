@@ -542,9 +542,10 @@ async function onLoggedIn(c: Client): Promise<void> {
   // Every raw talk Operation, emitted before listen() decides what it is
   // (vendor/linejs client/client.ts:140). The read receipts, reactions and
   // unsends have no typed event of their own -- this is the only way to them.
+  // Queued operations and delayed decryptions can outlive their connection.
+  // Only the transport log above can prove a new link is receiving data.
   c.on("event", (op) => {
     if (!sessionIsCurrent(c, generation)) return;
-    markPushAlive();
     void notifyCall(op, c, generation);
     onTalkOp(op);
   });
@@ -555,7 +556,6 @@ async function onLoggedIn(c: Client): Promise<void> {
   let incomingPublication = Promise.resolve();
   c.on("message", (msg: TalkMsg) => {
     if (!sessionIsCurrent(c, generation)) return;
-    markPushAlive();
     // Notifications remain independent; only ring publication is serialized.
     void notify(msg, c, generation);
     const incomingId = String(msg.raw?.id ?? "");
@@ -572,7 +572,6 @@ async function onLoggedIn(c: Client): Promise<void> {
   // prepared must apply after the original lands, not before.
   c.on("message:edit", (msg: TalkMsg) => {
     if (!sessionIsCurrent(c, generation)) return;
-    markPushAlive();
     const prepared = prepareIncomingMessage(msg, c, generation);
     incomingPublication = incomingPublication.then(() =>
       onEditedMessage(prepared, c, generation)

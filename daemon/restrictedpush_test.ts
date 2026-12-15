@@ -144,6 +144,69 @@ Deno.test("a ping read from the transport advances the watchdog clock", async ()
   assertEquals(m.link?.push, "up");
 });
 
+Deno.test("maintenance retries Talk once and resumes sync on the replacement stream", async () => {
+  const m = await loadModule();
+  const replies: Uint8Array[] = [];
+  let attempts = 0;
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: () => {
+      const reply = replies[attempts++];
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Leave the response open. Only the client can end the failed turn.
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  // TalkException.MAINTENANCE_ERROR followed on the next connection by
+  // a full sync with nextRevision 42. Each connection starts with id 1.
+  replies.push(
+    frame(
+      base.thrift.writeThrift(
+        [[12, 1, [[8, 1, 33]]]],
+        "sync",
+        TCompactProtocol,
+      ),
+    ),
+    frame(
+      base.thrift.writeThrift(
+        [[12, 0, [[12, 2, [[10, 2, 42]]]]]],
+        "sync",
+        TCompactProtocol,
+      ),
+    ),
+  );
+  base.authToken = "fixture";
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  const loop = base.poll.initLegyPusher();
+  try {
+    await until(() => m.lastPushAt > 0 && !base.push.conns.length, 2_000);
+    assertEquals(m.restriction, null);
+    assertEquals(m.link?.push, "down");
+    assertEquals(attempts, 1);
+    await until(() => Number(base.poll.sync.talk.revision) === 42, 6_000);
+    assertEquals(Number(base.poll.sync.talk.revision), 42);
+    assertEquals(attempts, 2);
+    assertEquals(m.link?.push, "up");
+    assertEquals(Object.keys(base.push.signOnRequests), ["2"]);
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+    await loop;
+  }
+});
+
 Deno.test("push sync refusals halt before another connection can open", async () => {
   const codes = { ABUSE_BLOCK: 35, EXCESSIVE_ACCESS: 4, BANNED: 107 };
   for (const [code, value] of Object.entries(codes)) {
@@ -182,11 +245,30 @@ for (const lift of [false, true]) {
     const c = new Client(base);
     const m = await loadModule();
     m.setClient(c);
-    let delivered = 0;
-    c.on("event", () => {
-      delivered++;
+    const delivered: string[] = [];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const edited = Promise.withResolvers<void>();
+    let original = true;
+    base.e2ee.decryptE2EEMessage = async (message) => {
+      if (original) {
+        original = false;
+        started.resolve();
+        await release.promise;
+      }
+      return message;
+    };
+    c.on("message", () => delivered.push("original"));
+    c.on("message:edit", () => {
+      delivered.push("edit");
+      edited.resolve();
     });
     const reader = m.startListen();
+    const message = { id: "1" };
+    base.push.opStream.enqueue(
+      { type: "RECEIVE_MESSAGE", message } as Operation,
+    );
+    await started.promise;
     const reconnect = m.reconnectPush("manual");
     assertEquals(
       reader.signal.aborted,
@@ -199,11 +281,16 @@ for (const lift of [false, true]) {
       m.liftRestriction();
       void m.reconnectPush("manual");
     }
-    base.push.opStream.enqueue({ type: "NOTIFIED_READ_MESSAGE" } as Operation);
+    base.push.opStream.enqueue(
+      { type: "NOTIFIED_EDIT_MESSAGE", message } as Operation,
+    );
     // End the fake producer after its first attempt, without waiting for retry.
     base.authToken = undefined;
     await reconnect;
-    assertEquals(delivered, 1);
+    assertEquals(delivered, []);
+    release.resolve();
+    await edited.promise;
+    assertEquals(delivered, ["original", "edit"]);
     assertEquals(counts.push, 1);
     assertEquals(base.push.conns.length, 0);
   });

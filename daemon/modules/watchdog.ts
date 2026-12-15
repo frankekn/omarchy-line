@@ -259,6 +259,14 @@ function onPushLog(
     haltForRestriction(err);
     return;
   }
+  // The maintenance reply itself counted as incoming bytes. The producer
+  // closes that connection and owns the delayed retry. Keep a halt visible.
+  if (
+    type === "[LEGY/PUSH] sign-on failed" && data?.retrying === true &&
+    !restriction
+  ) {
+    setLinkState("down");
+  }
   if (!pusherError || loopAlive) return;
   lastPushAt = 0;
   watchdogTick();
