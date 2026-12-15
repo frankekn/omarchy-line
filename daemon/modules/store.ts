@@ -34,6 +34,7 @@
  * Nothing here imports env/session/state so tests drive a real instance at a
  * temp dir; the process singleton is constructed in env.ts.
  */
+import { Buffer } from "node:buffer";
 import { writeAtomicIf } from "../atomicfile.ts";
 import {
   comparableLine,
@@ -52,6 +53,10 @@ export { sealedVersion };
 const STORE_INDEX_MAX = 8_000;
 /** Chats kept indexed at once; a cold one just reparses its file on demand. */
 const STORE_FILES_MAX = 64;
+/** Serialized UTF-8 plus a small allowance for each id and its index entries. */
+const STORE_INDEX_BYTES = 24 * 1024 * 1024;
+const RECORD_OVERHEAD = 96;
+const READ_BYTES = 64 * 1024;
 /** Writes coalesce for this long -- a burst of pushes is one append. */
 const FLUSH_MS = 150;
 /** Below this many lines a chat file is never worth rewriting. */
@@ -76,7 +81,16 @@ function safeLine(fields: Json): string {
   }
 }
 
-interface ChatFile {
+interface MessageIndex {
+  /** ids in ascending message order. */
+  order: string[];
+  /** O(1) membership for `order`; the two never disagree. */
+  seen: Set<string>;
+  /** id -> merged raw with overlays applied. */
+  recs: Map<string, Json>;
+}
+
+interface ChatFile extends MessageIndex {
   path: string;
   /** `${myMid}/${chat}` -- the live-entry check for a deferred rewrite. */
   key: string;
@@ -84,12 +98,15 @@ interface ChatFile {
   loading: Promise<void> | null;
   /** Non-empty lines currently on disk; the compaction trigger's dividend. */
   diskLines: number;
-  /** ids in ascending message order. */
-  order: string[];
-  /** O(1) membership for `order`; the two never disagree. */
-  seen: Set<string>;
-  /** id -> merged raw with overlays applied. */
-  recs: Map<string, Json>;
+  /** Unknown until the first read or append, including after LRU eviction. */
+  needsSeparator?: boolean;
+  /** Estimated live lines outside the capped index, for compaction only. */
+  droppedLines: number;
+  droppedMin?: string;
+  droppedMax?: string;
+  /** Live sizes only. Replacing or dropping an id refunds its old charge. */
+  sizes: Map<string, number>;
+  bytes: number;
   /** serialized lines awaiting the next flush. */
   pending: string[];
   /** A rewrite is in flight -- eviction must skip this file (see compact). */
@@ -102,23 +119,25 @@ interface ChatFile {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-/**
- * The persisted reviver: wire binary fields arrive as Buffer and JSON keeps
- * them in the tagged {type:"Buffer",data:[...]} form Buffer.toJSON emits.
- * They have to come back as Uint8Array or the E2EE decryptor's
- * chunk[1].subarray fails -- and the whole message renders as a decrypt
- * error. The second shape covers a re-serialized Uint8Array, which JSON sees
- * as a plain {0:..,1:..} object (integer keys enumerate in numeric order).
- */
+/** Compaction uses an uncapped scratch index. Only cached files track bytes. */
 function applyLine(
-  recs: Map<string, Json>,
-  order: string[],
-  seen: Set<string>,
+  index: MessageIndex | ChatFile,
   line: Json,
-  indexMax: number = STORE_INDEX_MAX,
+  raw: string,
 ): void {
+  const { recs, order, seen } = index;
   const { id, full, deleted } = mergeJsonlRecord(recs, line);
   if (!id) return;
+  const cached = "sizes" in index ? index : null;
+  if (cached) {
+    const rec = recs.get(id);
+    if (!rec) return; // e.g. a reaction without a base
+    // Ordinary records already have a serialization. Only a merge needs one.
+    const bytes = RECORD_OVERHEAD +
+      Buffer.byteLength(rec === line ? raw : safeLine(rec));
+    cached.bytes += bytes - (cached.sizes.get(id) ?? 0);
+    cached.sizes.set(id, bytes);
+  }
   if (deleted) {
     if (seen.delete(id)) {
       const at = order.indexOf(id);
@@ -127,19 +146,30 @@ function applyLine(
     return;
   }
   if (!full || seen.has(id)) return;
+  if (cached && order.length === STORE_INDEX_MAX) {
+    const drop = idCompare(id, order[0]) < 0 ? id : order.shift()!;
+    // Track only the bounds of the evicted range. A re-fetched older page
+    // must not inflate the live count indefinitely. Holes in the range can
+    // trigger an earlier compaction, which replays the entire archive.
+    if (!cached.droppedMin || idCompare(drop, cached.droppedMin) < 0) {
+      cached.droppedMin = drop;
+      cached.droppedMax ??= drop;
+      cached.droppedLines += recs.get(drop)?._plain ? 2 : 1;
+    } else if (idCompare(drop, cached.droppedMax!) > 0) {
+      cached.droppedMax = drop;
+      cached.droppedLines += recs.get(drop)?._plain ? 2 : 1;
+    }
+    recs.delete(drop);
+    seen.delete(drop);
+    cached.bytes -= cached.sizes.get(drop)!;
+    cached.sizes.delete(drop);
+    if (drop === id) return;
+  }
   seen.add(id);
-  // Almost always the tail; insert sorted so an out-of-order page fetch
-  // cannot wedge an old message behind newer ones.
+  // Almost always the tail. Keep older page inserts ordered too.
   let i = order.length;
   while (i > 0 && idCompare(order[i - 1], id) > 0) i--;
   order.splice(i, 0, id);
-  if (order.length > indexMax) {
-    const drop = order.splice(0, order.length - indexMax);
-    for (const d of drop) {
-      recs.delete(d);
-      seen.delete(d);
-    }
-  }
 }
 
 /** A record as it should persist: merge artifacts (`_unsent`) never store. */
@@ -149,30 +179,95 @@ function stripped(rec: Json): Json {
   return out;
 }
 
-async function loadFile(f: ChatFile): Promise<void> {
-  let text = "";
-  try {
-    text = await Deno.readTextFile(f.path);
-  } catch {
-    // Missing or unreadable == empty disk cache; pending writes still apply.
-  }
-  // The file is the count: lines flushed before this first load were already
-  // added by flushFile, and counting them again here doubled diskLines --
-  // enough to compact the whole file on the next single overlay.
-  f.diskLines = 0;
-  const replay = (line: string) => {
-    const t = line.trim();
-    if (!t) return;
-    const parsed = parseJsonlLine(t);
-    if (parsed) applyLine(f.recs, f.order, f.seen, parsed);
+/**
+ * Count non-empty lines (including torn ones) and fold complete records.
+ * Temporary input storage is one chunk plus the longest unfinished line.
+ * Propagate read errors so compaction can never commit a partial replay.
+ */
+async function scanJsonl(
+  path: string,
+  visit: (line: Json, raw: string) => void,
+): Promise<{ lines: number; needsSeparator: boolean }> {
+  let lines = 0;
+  const consume = (text: string) => {
+    const raw = text.trim();
+    if (!raw) return;
+    lines++;
+    const line = parseJsonlLine(raw);
+    if (line) visit(line, raw);
   };
-  for (const line of text.split("\n")) {
-    if (line.trim()) f.diskLines++;
-    replay(line);
+  let carry = "";
+  const scan = (text: string) => {
+    let start = 0;
+    for (;;) {
+      const end = text.indexOf("\n", start);
+      if (end < 0) break;
+      consume(carry + text.slice(start, end));
+      carry = "";
+      start = end + 1;
+    }
+    carry += text.slice(start);
+  };
+  if ((await Deno.stat(path)).size <= READ_BYTES) {
+    scan(await Deno.readTextFile(path));
+  } else {
+    const buffer = new Uint8Array(READ_BYTES);
+    const decoder = new TextDecoder();
+    using file = await Deno.open(path, { read: true });
+    for (;;) {
+      const n = await file.read(buffer);
+      if (n === null) break;
+      scan(decoder.decode(buffer.subarray(0, n), { stream: true }));
+    }
+    carry += decoder.decode();
+  }
+  consume(carry); // a valid final record need not end with a newline
+  return { lines, needsSeparator: carry.length > 0 };
+}
+
+/** A cold append must not fuse with a torn line or an unterminated record. */
+async function needsSeparator(path: string): Promise<boolean> {
+  try {
+    using file = await Deno.open(path, { read: true });
+    await file.seek(-1, Deno.SeekMode.End);
+    const last = new Uint8Array(1);
+    return await file.read(last) === 1 && last[0] !== 0x0a;
+  } catch (error) {
+    // A blank line is harmless. A missing separator can swallow a recall.
+    return !(error instanceof Deno.errors.NotFound);
+  }
+}
+
+function clearIndex(f: ChatFile): void {
+  f.order = [];
+  f.seen.clear();
+  f.recs.clear();
+  f.sizes.clear();
+  f.bytes = 0;
+  f.droppedLines = 0;
+  f.droppedMin = f.droppedMax = undefined;
+}
+
+async function loadFile(f: ChatFile): Promise<void> {
+  try {
+    // Replace the count: lines flushed before this load are already on disk.
+    const snapshot = await scanJsonl(
+      f.path,
+      (line, raw) => applyLine(f, line, raw),
+    );
+    f.diskLines = snapshot.lines;
+    f.needsSeparator = snapshot.needsSeparator;
+  } catch {
+    // A partial snapshot could be missing later recalls or deletions.
+    clearIndex(f);
+    f.diskLines = 0;
   }
   // The writing chain prevents a flush from moving these lines to disk while
   // the snapshot is read. No append can interleave with this synchronous loop.
-  for (const line of f.pending) replay(line);
+  for (const raw of f.pending) {
+    const parsed = parseJsonlLine(raw);
+    if (parsed) applyLine(f, parsed, raw.trimEnd());
+  }
   f.loaded = true;
 }
 
@@ -183,7 +278,12 @@ export interface MessageStore {
    * the copy is identical, so conversions keyed by record identity (the
    * decrypt cache) still hit; the new record otherwise.
    */
-  append(myMid: string, chat: string, raws: unknown[]): Json[];
+  append(
+    myMid: string,
+    chat: string,
+    raws: unknown[],
+    servedPage?: Json[],
+  ): Json[];
   /**
    * Record what decrypting `record` (a sealed message the store holds)
    * produced. It sticks only while the store holds that same version.
@@ -236,6 +336,8 @@ export interface MessageStoreObserver {
 }
 
 export interface MessageStoreOptions {
+  /** Per-store estimated index budget. Zero disables idle retention. */
+  maxIndexBytes?: number;
   /** Test hook: lower the rewrite floor. Defaults to COMPACT_MIN_LINES. */
   compactMinLines?: number;
   /** Test hook: lower the rewrite ratio. Defaults to COMPACT_RATIO. */
@@ -251,6 +353,7 @@ export function createMessageStore(
   opts: MessageStoreOptions = {},
 ): MessageStore {
   const files = new Map<string, ChatFile>();
+  const maxIndexBytes = opts.maxIndexBytes ?? STORE_INDEX_BYTES;
   const compactMinLines = opts.compactMinLines ?? COMPACT_MIN_LINES;
   const compactRatio = opts.compactRatio ?? COMPACT_RATIO;
 
@@ -264,21 +367,29 @@ export function createMessageStore(
     return SEGMENT_RE.test(myMid) && SEGMENT_RE.test(chat);
   }
 
+  function idle(f: ChatFile): boolean {
+    return !f.loading && !f.busy && !f.compacting && !f.pending.length &&
+      f.timer === null;
+  }
+
   function trimFiles(keep?: ChatFile): void {
-    while (files.size > STORE_FILES_MAX) {
-      let oldest: string | undefined;
-      for (const [key, file] of files) {
-        if (
-          file !== keep && !file.loading && !file.busy && !file.compacting &&
-          !file.pending.length && file.timer === null
-        ) {
-          oldest = key;
-          break;
-        }
+    // Sum chat totals only on changes, never walk the records on a cache hit.
+    let bytes = 0;
+    for (const [key, file] of files) {
+      // A chat larger than the entire budget cannot be retained. Don't evict
+      // every smaller chat just to discover that this one still won't fit.
+      if (file.bytes > maxIndexBytes) {
+        if (file !== keep && idle(file)) files.delete(key);
+      } else {
+        bytes += file.bytes;
       }
-      // A busy or dirty file owns its path until the queued work settles.
-      if (oldest === undefined) return;
-      files.delete(oldest);
+    }
+    for (const [key, file] of files) {
+      if (files.size <= STORE_FILES_MAX && bytes <= maxIndexBytes) break;
+      // Dirty files own their path until the queued work settles and retries.
+      if (file === keep || !idle(file) || file.bytes > maxIndexBytes) continue;
+      files.delete(key);
+      bytes -= file.bytes;
     }
   }
 
@@ -286,7 +397,7 @@ export function createMessageStore(
     f.busy++;
     f.writing = f.writing.then(work).finally(() => {
       f.busy--;
-      trimFiles();
+      if (!f.loading) trimFiles();
     });
     return f.writing;
   }
@@ -301,9 +412,12 @@ export function createMessageStore(
         loaded: false,
         loading: null,
         diskLines: 0,
+        droppedLines: 0,
         order: [],
         seen: new Set(),
         recs: new Map(),
+        sizes: new Map(),
+        bytes: 0,
         pending: [],
         compacting: false,
         busy: 0,
@@ -315,7 +429,7 @@ export function createMessageStore(
       files.delete(key);
     }
     files.set(key, f);
-    trimFiles(f);
+    if (files.size > STORE_FILES_MAX) trimFiles(f);
     return f;
   }
 
@@ -336,24 +450,14 @@ export function createMessageStore(
     if (files.get(f.key) !== f) return;
     f.compacting = true;
     try {
-      let text = "";
-      try {
-        text = await Deno.readTextFile(f.path);
-      } catch {
-        return; // gone mid-flight; nothing to rewrite
-      }
-      const recs = new Map<string, Json>();
-      const order: string[] = [];
-      const seen = new Set<string>();
-      for (const line of text.split("\n")) {
-        const t = line.trim();
-        if (!t) continue;
-        const parsed = parseJsonlLine(t);
-        if (!parsed) continue;
-        // Uncapped replay: compaction answers to the disk file, not the
-        // in-memory index -- a capped index would silently drop old rows.
-        applyLine(recs, order, seen, parsed, Number.POSITIVE_INFINITY);
-      }
+      // Replay without the cache caps: a rewrite must retain older rows too.
+      const index: MessageIndex = {
+        recs: new Map(),
+        order: [],
+        seen: new Set(),
+      };
+      await scanJsonl(f.path, (line, raw) => applyLine(index, line, raw));
+      const { recs, order, seen } = index;
       const body: string[] = [];
       for (const id of order) {
         const rec = recs.get(id)!;
@@ -387,7 +491,10 @@ export function createMessageStore(
         0o600,
         () => files.get(f.key) === f,
       );
-      if (wrote) f.diskLines = body.length;
+      if (wrote) {
+        f.diskLines = body.length;
+        f.needsSeparator = false;
+      }
     } catch {
       // A failed rewrite leaves the append-only file exactly as it was.
     } finally {
@@ -402,9 +509,11 @@ export function createMessageStore(
    */
   function maybeCompact(f: ChatFile): boolean {
     if (!f.loaded || files.get(f.key) !== f || f.compacting) return false;
-    if (f.diskLines <= compactMinLines) return false;
+    let live = f.recs.size + f.droppedLines;
+    if (f.diskLines <= compactMinLines || f.diskLines <= live * compactRatio) {
+      return false;
+    }
     // A kept plaintext is a live line of its own, not a dead one.
-    let live = f.recs.size;
     for (const rec of f.recs.values()) if (rec._plain) live++;
     return f.diskLines > live * compactRatio;
   }
@@ -427,10 +536,19 @@ export function createMessageStore(
     const before = fileSynced
       ? await Deno.lstat(f.path).catch(() => null)
       : null;
-    await Deno.writeTextFile(f.path, lines.join(""), {
-      append: true,
-      mode: 0o600,
-    }).catch(() => {});
+    if (f.needsSeparator ?? await needsSeparator(f.path)) {
+      lines[0] = "\n" + lines[0];
+    }
+    try {
+      await Deno.writeTextFile(f.path, lines.join(""), {
+        append: true,
+        mode: 0o600,
+      });
+      f.needsSeparator = false;
+    } catch {
+      f.needsSeparator = undefined; // a partial write may have left a torn line
+      return;
+    }
     if (fileSynced) {
       const prevSize = before?.isFile ? before.size : 0;
       const after = await Deno.lstat(f.path).catch(() => null);
@@ -460,24 +578,26 @@ export function createMessageStore(
    * one compaction exists to shrink.
    */
   async function openFile(f: ChatFile): Promise<void> {
-    if (!f.loaded) {
-      if (!f.loading) {
-        f.loading = queueWork(f, () => loadFile(f)).finally(() => {
-          f.loading = null;
-          trimFiles();
-        });
-      }
-      await f.loading;
+    // Only loading or flushing changes diskLines. Both check compaction.
+    if (f.loaded) return;
+    if (!f.loading) {
+      f.loading = queueWork(f, () => loadFile(f)).finally(() => {
+        f.loading = null;
+      });
     }
+    await f.loading;
     if (maybeCompact(f)) {
       void queueWork(f, async () => {
         if (maybeCompact(f)) await compactFile(f);
       });
     }
+    trimFiles();
   }
 
   function enqueue(f: ChatFile, line: Json): void {
-    f.pending.push(safeLine(line) + "\n");
+    const raw = safeLine(line);
+    if (f.loaded) applyLine(f, line, raw);
+    f.pending.push(raw + "\n");
     if (f.timer !== null) return;
     f.timer = setTimeout(() => {
       f.timer = null;
@@ -488,8 +608,8 @@ export function createMessageStore(
   function appendLine(myMid: string, chat: string, line: Json): void {
     if (!storable(myMid, chat)) return;
     const f = fileFor(myMid, chat);
-    if (f.loaded) applyLine(f.recs, f.order, f.seen, line);
     enqueue(f, line);
+    if (f.loaded) trimFiles();
   }
 
   function visibleRecord(
@@ -502,16 +622,23 @@ export function createMessageStore(
   }
 
   return {
-    append(myMid, chat, raws) {
+    append(myMid, chat, raws, servedPage) {
       const validTarget = storable(myMid, chat);
       const f = validTarget ? fileFor(myMid, chat) : null;
+      // A large chat may leave the LRU before its revalidation returns.
+      // Reuse only exact matches from the page this request already holds.
+      const served = f && !f.loaded && servedPage?.length
+        ? new Map(servedPage.map((row) => [messageIdOf(row), row]))
+        : undefined;
       const out: Json[] = [];
       const written: Json[] = [];
       for (const raw of raws) {
         const line: Json = { chatMid: chat, ...(raw as Json) };
         if (opts.shouldKeep && !opts.shouldKeep(myMid, chat, line)) continue;
         const id = messageIdOf(line);
-        const loadedRec = f?.loaded && id ? f.recs.get(id) : undefined;
+        const loadedRec = id
+          ? (f?.loaded ? f.recs.get(id) : served?.get(id))
+          : undefined;
         if (loadedRec?._deleted === true) continue;
         // A head-page revalidation re-sends the page it just served, almost
         // always unchanged. Writing it again would grow the file by a page
@@ -525,10 +652,13 @@ export function createMessageStore(
           out.push(loadedRec);
           continue;
         }
-        appendLine(myMid, chat, line);
+        if (f) {
+          enqueue(f, line);
+          written.push(line);
+        }
         out.push(line);
-        if (validTarget) written.push(line);
       }
+      if (f?.loaded && written.length) trimFiles();
       if (written.length && opts.onWrite?.onAppend) {
         try {
           opts.onWrite.onAppend(myMid, chat, written);
@@ -596,7 +726,7 @@ export function createMessageStore(
       if (!storable(myMid, chat)) return null;
       const f = fileFor(myMid, chat);
       await openFile(f);
-      let at = f.order.indexOf(anchorId);
+      let at = f.order.lastIndexOf(anchorId);
       let deletedAnchor = false;
       if (at < 0) {
         if (f.recs.get(anchorId)?._deleted !== true) return null;
@@ -634,7 +764,15 @@ export function createMessageStore(
         clearTimeout(f.timer);
         f.timer = null;
       }
-      if (f.loading) await f.loading;
+      if (f.loading) {
+        // Keep ownership across the await even if the load exceeds the budget.
+        f.busy++;
+        try {
+          await f.loading;
+        } finally {
+          f.busy--;
+        }
+      }
       const ids = new Set<string>(f.recs.keys());
       for (const rawLine of f.pending) {
         const parsed = parseJsonlLine(rawLine.trim());
@@ -642,26 +780,21 @@ export function createMessageStore(
         if (id) ids.add(id);
       }
       f.pending = [];
-      f.order = [];
-      f.seen.clear();
-      f.recs.clear();
+      clearIndex(f);
       f.loaded = true;
       await queueWork(f, async () => {
         try {
-          const text = await Deno.readTextFile(f.path);
-          for (const line of text.split("\n")) {
-            const t = line.trim();
-            if (!t) continue;
-            const parsed = parseJsonlLine(t);
-            const id = parsed ? messageIdOf(parsed) : "";
+          await scanJsonl(f.path, (line) => {
+            const id = messageIdOf(line);
             if (id) ids.add(id);
-          }
+          });
         } catch { /* file may not exist yet */ }
         await Deno.remove(f.path).catch(() => {});
         await Deno.remove(`${f.path}.tmp`).catch(() => {});
         f.diskLines = 0;
+        f.needsSeparator = undefined;
       });
-      if (files.get(f.key) === f) files.delete(f.key);
+      if (files.get(f.key) === f && idle(f)) files.delete(f.key);
       if (opts.onWrite?.onDeleteChat) {
         try {
           opts.onWrite.onDeleteChat(myMid, chat);

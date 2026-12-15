@@ -139,7 +139,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `storage.json` | 你的登入 token、refresh token、E2EE 金鑰、登入憑證、聯絡人的 E2EE 公鑰，以及哪些聊天室使用 Letter Sealing。**這個檔案就是你的 LINE 帳號。** |
 | `storage.json.corrupt-<時間>` | 不是有效 JSON、或內容不是 JSON 物件，而被移到一旁的 session 檔，裡面可能還有你的金鑰。daemon 在移動前先把它設為 `0600`；設不了時（例如檔案屬於別的使用者）會記一行 log，並照樣移走。daemon 不會刪除它，每次啟動都會把它設回 `0600`，設不了時會在 log 記下檔名。移動本身失敗時，daemon 會記一行 log，`storage.json` 維持原樣：恢復登入與登入會回報錯誤，之後每次嘗試都會再移一次。 |
 | `storage.json.<pid>.<n>.tmp`（舊版為 `storage.json.<pid>.tmp`） | 寫入 session 時在改名前因當機中斷留下的檔案，內有整份 session，包括 token。daemon 每次啟動都會刪除這些檔案；刪不掉的會在 log 記下檔名並留著，下次啟動再試。 |
-| `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。不會自動清理。 |
+| `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。釋放記憶體索引會保留磁碟上的歷史紀錄，壓縮時也會保留有效訊息和刪除標記。 |
 | `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的可重建 SQLite + FTS5 搜尋索引（含解密後的 Letter Sealing 明文），權限同為 `0600`，不另加密。 |
 | `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |
 | `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音與影片；可選設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB` 限制影片大小）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
@@ -147,7 +147,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `media/avatars/` | 大頭貼。 |
 | `media/web-uploads/` | 從網頁版上傳的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |
 | `media/public-images/` | 貼圖與 FLEX 圖片。 |
-| `state.json` | 聊天列表，以及每個聊天室最後一則訊息的預覽。 |
+| `state.json` | 聊天列表，以及每個聊天室最後一則訊息的預覽。閒置時每 90 秒原子替換一次快照。 |
 | `events.json` | 最新 200 筆即時事件，包含最近訊息的完整內容。 |
 | `drafts.json` | daemon 共用的聊天室草稿與 Agent 建議草稿佇列，會綁定目前登入帳號（`ownerMid`）並在登出或切換帳號時清除，權限 `0600`。 |
 | `agent-rate-limit.json` | 記錄 Agent 外發送訊的時間戳記，供 CLI（`enil-ctl`）與 MCP（`enil-mcp`）共同執行 `ENIL_AGENT_RATE_LIMIT`，權限 `0600`。 |

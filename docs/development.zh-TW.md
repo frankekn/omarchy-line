@@ -388,3 +388,19 @@ cd daemon
 deno task bench:startup
 deno task bench:thrift
 ```
+
+狀態與歷史訊息的基準測試從 `daemon/` 執行，依賴套件須已快取。比較兩個版本時請使用
+同一個 Deno 版本與檔案系統。
+
+```bash
+export TMPDIR="$HOME/.local/state/enil-bench"
+mkdir -p "$TMPDIR"
+deno run --cached-only --frozen --v8-flags=--expose-gc --allow-env=TMPDIR \
+  --allow-read="$TMPDIR" --allow-write="$TMPDIR" bench/state_store_bench.ts
+```
+
+可在指令最後加上本次測試的索引預算（MiB）。測試使用 65,536 筆合成訊息，每頁 50 筆。
+輸出的 JSON 含 CPU 時間、經過時間、JSONL 邏輯讀取量、垃圾回收後的 heap 和程序峰值 RSS。
+冷讀時索引是空的，作業系統仍有檔案快取。峰值 RSS 包含產生測試資料的成本。
+心跳估算只模擬單一 156 間聊天室的快照，未計入其他寫入。建議每個版本啟動多次獨立程序，
+比較中位數，調低預算時也要檢查反向重訪是否增加檔案讀取。

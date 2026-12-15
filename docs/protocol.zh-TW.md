@@ -36,7 +36,8 @@
 
 ```jsonc
 {
-  "updatedAt": 1735000000000,          // 心跳，每 30 秒；超過 180 秒算 offline
+  "updatedAt": 1735000000000,          // 閒置時每 90 秒心跳，超過 180 秒算 offline
+  "heartbeatSeq": 1,                   // 選填，每次啟動重新計數，獨立於 chatsRevision
   "bootId": "…",                       // 這次 daemon 啟動的 id，重啟就換
   "me": { "mid": "u…", "displayName": "…" },   // 未登入時是 {}
   "login": {
@@ -114,13 +115,13 @@ durable 草稿；可重試的暫態失敗（`network`／未分類，或還沒建
 `getMessageBoxes` 成功、`chats` 寫進檔案的毫秒時間戳；`failures` 是從那之後連續
 失敗的次數，成功就歸 0；`reason` 只在 `failures > 0` 時存在，分類跟 `login.reason`
 同一套（`network`／`token_expired`／`restricted`／`unknown`）。失敗只在進入連錯的那一刻寫進檔案一次
-（跟 `link` 的邊寫同一個形狀），之後的計數靠 30 秒心跳帶上去；面板在
+（跟 `link` 的邊寫同一個形狀），之後每 30 秒檢查計數是否有變化；面板在
 `failures >= 2` 時把「LINE 清單可能過期」印在清單標題下那一行（一次 30 秒的 timeout
 手機熱點下就會發生，單次不跳字），未讀徽章不受影響。登入前沒有這個欄位，登出
 會拿掉。stub 每次寫檔都算一次成功，另有一個真 daemon 沒有的 `fail-refresh` 指令
 （跟 `poke` 同一個性質）把 `failures` 推上去，讓面板那句話不用等真的斷網也看得到。
 
-`chatsRevision` 只在 `chats` 內容或清單完整性改變時遞增，30 秒心跳不會動它。
+`chatsRevision` 只在 `chats` 內容或清單完整性改變時遞增，90 秒心跳不會動它。
 `chatList.complete === false` 代表 LINE 回覆 `hasNext`，但目前版本尚未確認
 `minChatId`／`maxChatId` 的安全翻頁語意；面板會明確說明只顯示及搜尋已載入的
 `loaded` 間聊天室，不會把一次成功刷新誤報成完整清單。
@@ -321,6 +322,7 @@ URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
   完整快照幀小於 20 KiB、帳號或 boot 變更、清單不相容，或 patch 沒有比較小時，
   bridge 會改送完整快照。時間戳記（包括心跳）仍留在 `state` 中。
 
+Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數，即使合併多次檔案通知也能收到心跳。
 只改到 `timings`、`stateBytes`、`updatedAt` 或 `refresh.at` 的寫入不會立刻送出，
 要等它的 `updatedAt` 比上次送出的晚 90 秒才送。網頁不顯示這些欄位，這樣也仍能讓
 網頁 180 秒的 offline 判斷持續收到心跳。下一個送出的幀會帶最新的值；其他變更都會

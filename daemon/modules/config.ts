@@ -277,7 +277,7 @@ export function loadDaemonConfig(env: EnvReader = Deno.env): DaemonConfig {
     READ_RECEIPT_MODE,
     DEVICE,
     LEGY,
-    HEARTBEAT_MS: 30_000,
+    HEARTBEAT_MS: 90_000,
     CHAT_LIMIT,
     PUSH_STALE_MS,
     WATCHDOG_MS: 60_000,

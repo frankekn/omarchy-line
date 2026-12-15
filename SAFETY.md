@@ -203,7 +203,7 @@ login.
 | `storage.json` | Your login token, refresh token, E2EE keys, login certificate, your contacts' E2EE public keys, and which chats use Letter Sealing. **This file is your LINE account.** |
 | `storage.json.corrupt-<time>` | A session file that was not valid JSON, or did not hold a JSON object, moved aside. It may still hold your keys. The daemon sets it to `0600` before the move; when it cannot (for example, another user owns the file), it logs that and moves the file anyway. The daemon does not delete it, and sets it back to `0600` each time it starts, logging the file name when it cannot. When the move itself fails, the daemon logs that and leaves `storage.json` as it was: resume and login then report an error, and each later attempt tries the move again. |
 | `storage.json.<pid>.<n>.tmp` (`storage.json.<pid>.tmp` from older versions) | A session write that a crash interrupted before its rename. It holds a whole copy of the session, tokens included. The daemon removes these each time it starts; one it cannot remove is logged by file name and left for the next start. |
-| `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. It is never cleaned up automatically. |
+| `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. Evicting the in-memory index leaves the archive on disk. Compaction preserves live history and deletion markers. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite + FTS5 search index built from `messages/` (including decrypted Letter Sealing text). Same permissions (`0600`) and plaintext trade-off as `messages/`. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
 | `media/` | Archived images, files, audio, and videos (all incoming media automatically downloaded by default; optional video cap via `ENIL_MEDIA_MAX_MB` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
@@ -211,7 +211,7 @@ login.
 | `media/avatars/` | Profile pictures. |
 | `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |
 | `media/public-images/` | Stickers and FLEX images. |
-| `state.json` | The chat list and the last message preview of each chat. |
+| `state.json` | The chat list and the last message preview of each chat. Idle snapshots are replaced atomically every 90 seconds. |
 | `events.json` | The newest 200 live events, including full recent messages. |
 | `drafts.json` | Daemon-shared chat drafts and Agent suggested-draft queue scoped to the logged-in account (`ownerMid`), cleared on logout or account switch, mode `0600`. |
 | `agent-rate-limit.json` | Timestamps of Agent outbound sends used to enforce `ENIL_AGENT_RATE_LIMIT` across CLI (`enil-ctl`) and MCP (`enil-mcp`) invocations, mode `0600`. |

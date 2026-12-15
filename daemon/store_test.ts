@@ -192,6 +192,304 @@ Deno.test("a torn tail line loses only itself", async () => {
   }
 });
 
+Deno.test("large cold replay spans UTF-8 boundaries, overlays and a final line without LF", async () => {
+  await withStore(async (store, dir) => {
+    const path = `${dir}/messages/${ME}/${CHAT}.jsonl`;
+    await Deno.mkdir(`${dir}/messages/${ME}`, { recursive: true });
+    // Split a four-byte code point after its first byte and span several reads.
+    const prefix = '{"id":"1","text":"';
+    const text = "a".repeat(64 * 1024 - prefix.length - 1) +
+      "𠮷中文".repeat(16_000);
+    await Deno.writeTextFile(
+      path,
+      [
+        prefix + text + '"}',
+        "  ",
+        JSON.stringify(msg(2, "old")),
+        '{"id":"3","text":"torn',
+        JSON.stringify(msg(4, "recalled")),
+        JSON.stringify({ id: "4", _unsent: true }),
+        JSON.stringify(msg(4, "late")),
+        JSON.stringify(msg(2, "edited")),
+        JSON.stringify({ id: "2", _reactions: [{ fromUserMid: "peer" }] }),
+        JSON.stringify({ id: "3", _deleted: true }),
+        JSON.stringify(msg(3, "deleted")),
+        JSON.stringify(msg(5, "末筆")),
+      ].join("\r\n"),
+    );
+    const read = Deno.readTextFile;
+    let wholeReads = 0;
+    Deno.readTextFile = (name, options) => {
+      if (name === path) wholeReads++;
+      return read(name, options);
+    };
+    try {
+      const tail = await store.tail(ME, CHAT, 10);
+      assertEquals(tail?.map((m) => m.id), ["1", "2", "4", "5"]);
+      assertEquals(tail?.[0].text, text);
+      assertEquals(tail?.[1].text, "edited");
+      assertEquals(tail?.[1].reactions, [{ fromUserMid: "peer" }]);
+      assertEquals(tail?.[2].contentMetadata, { UNSENT: "true" });
+      assertEquals(tail?.[3].text, "末筆");
+      assertEquals((await store.pageBefore(ME, CHAT, "3", 1))?.[0].id, "2");
+      store.append(ME, CHAT, [msg(6, "next")]);
+      await store.flush();
+      const reopened = createMessageStore(`${dir}/messages`);
+      assertEquals((await reopened.tail(ME, CHAT, 2))?.map((m) => m.id), [
+        "5",
+        "6",
+      ]);
+      assertEquals((await store.deleteChat(ME, CHAT)).sort(), [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+      ]);
+      assertEquals(wholeReads, 0);
+    } finally {
+      Deno.readTextFile = read;
+    }
+  });
+});
+
+Deno.test("a cold append after eviction isolates a recall from a torn last line", async () => {
+  await withStore(async (seed, dir) => {
+    const root = `${dir}/messages`;
+    seed.append(ME, CHAT, [msg(1, "x".repeat(70_000))]);
+    await seed.flush();
+    await Deno.writeTextFile(
+      `${root}/${ME}/${CHAT}.jsonl`,
+      '{"id":"2","text":"torn',
+      { append: true },
+    );
+    const store = createMessageStore(root, { maxIndexBytes: 1 });
+    assertEquals((await store.tail(ME, CHAT, 1))?.[0].id, "1");
+    store.tombstone(ME, CHAT, "1");
+    await store.flush();
+    const rows = await createMessageStore(root).tail(ME, CHAT, 2);
+    assertEquals(rows?.length, 1);
+    assertEquals(rows?.[0].contentMetadata, { UNSENT: "true" });
+  });
+});
+
+Deno.test("a failed tail probe still separates the first append from an unterminated line", async () => {
+  await withStore(async (store, dir) => {
+    const root = `${dir}/messages`;
+    const path = `${root}/${ME}/${CHAT}.jsonl`;
+    await Deno.mkdir(`${root}/${ME}`, { recursive: true });
+    await Deno.writeTextFile(path, JSON.stringify(msg(1, "first")));
+    const open = Deno.open;
+    try {
+      Deno.open = (name, options) => {
+        if (name === path && options?.read) {
+          throw new Deno.errors.PermissionDenied();
+        }
+        return open(name, options);
+      };
+      store.append(ME, CHAT, [msg(2, "second")]);
+      await store.flush();
+    } finally {
+      Deno.open = open;
+    }
+    const rows = await createMessageStore(root).tail(ME, CHAT, 2);
+    assertEquals(rows?.map((row) => row.id), ["1", "2"]);
+  });
+});
+
+Deno.test("an oversized chat does not evict unrelated hot rows", async () => {
+  await withStore(async (seed, dir) => {
+    seed.append(ME, "small", [msg(1, "kept")]);
+    seed.append(ME, "large", [msg(2, "x".repeat(5000))]);
+    await seed.flush();
+    const store = createMessageStore(`${dir}/messages`, {
+      maxIndexBytes: 2048,
+    });
+    const small = await store.get(ME, "small", "1");
+    assert(small);
+    assert(await store.get(ME, "large", "2"));
+    assert((await store.get(ME, "small", "1")) === small);
+  });
+});
+
+Deno.test("cold rows revive numeric binary keys including escaped digits", async () => {
+  await withStore(async (store, dir) => {
+    const root = `${dir}/messages/${ME}`;
+    await Deno.mkdir(root, { recursive: true });
+    await Deno.writeTextFile(
+      `${root}/${CHAT}.jsonl`,
+      [
+        '{"id":"1","payload":{"0" : 7,"1":8}}',
+        '{"id":"2","payload":{"\\u0030":9}}',
+        '{"id":"3","text":"一般文字"}',
+      ].join("\n"),
+    );
+    assertEquals(
+      (await store.get(ME, CHAT, "1"))?.payload,
+      new Uint8Array([7, 8]),
+    );
+    assertEquals(
+      (await store.get(ME, CHAT, "2"))?.payload,
+      new Uint8Array([9]),
+    );
+    assertEquals((await store.get(ME, CHAT, "3"))?.text, "一般文字");
+  });
+});
+
+Deno.test("index budget evicts by UTF-8 size and recency across chats", async () => {
+  await withStore(async (seed, dir) => {
+    // Two serialized rows fit, three would fit only if counted as JS characters.
+    for (const chat of ["a", "b", "c"]) {
+      seed.append(ME, chat, [{ id: "1", text: "界".repeat(500) }]);
+    }
+    await seed.flush();
+    const store = createMessageStore(`${dir}/messages`, {
+      maxIndexBytes: 3800,
+    });
+    const a = await store.get(ME, "a", "1");
+    const b = await store.get(ME, "b", "1");
+    assert(a && b);
+    assert((await store.get(ME, "a", "1")) === a);
+    assert(await store.get(ME, "c", "1"));
+    assert((await store.get(ME, "a", "1")) === a);
+    const reloaded = await store.get(ME, "b", "1");
+    assert(reloaded !== b);
+    assertEquals(reloaded, b);
+  });
+});
+
+Deno.test("the budget charges merged live rows and protects pending oversized writes", async () => {
+  await withStore(async (seed, dir) => {
+    seed.append(ME, CHAT, [sealedMsg(1), msg(2, "anchor")]);
+    await seed.flush();
+    const root = `${dir}/messages`;
+    const store = createMessageStore(root, { maxIndexBytes: 2048 });
+    const anchor = await store.get(ME, CHAT, "2");
+    assert(anchor);
+    for (let i = 0; i < 20; i++) {
+      store.plain(ME, CHAT, sealedMsg(1), { text: `version ${i}` });
+    }
+    await store.flush();
+    assert((await store.get(ME, CHAT, "2")) === anchor);
+    const fields = { text: "密".repeat(1024) };
+    store.plain(ME, CHAT, sealedMsg(1), fields);
+    await store.tail(ME, "another", 1);
+    assert((await store.get(ME, CHAT, "2")) === anchor);
+    assertEquals(
+      (await store.pageBefore(ME, CHAT, "2", 1))?.[0]._plain,
+      fields,
+    );
+    await store.flush();
+    const reloaded = await store.get(ME, CHAT, "2");
+    assert(reloaded !== anchor);
+    assertEquals(reloaded, anchor);
+    assertEquals((await store.get(ME, CHAT, "1"))?._plain, fields);
+    assert((await store.get(ME, CHAT, "2")) !== reloaded);
+  });
+});
+
+Deno.test("budget pressure cannot detach a chat during an in-flight append", async () => {
+  await withStore(async (seed, dir) => {
+    const root = `${dir}/messages`;
+    seed.append(ME, CHAT, [msg(1, "original")]);
+    await seed.flush();
+    const store = createMessageStore(root, { maxIndexBytes: 1 });
+    store.append(ME, CHAT, [msg(1, "edited")]);
+    const held = await store.get(ME, CHAT, "1");
+    assertEquals(held?.text, "edited");
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const write = Deno.writeTextFile;
+    Deno.writeTextFile = async (path, data, options) => {
+      if (path === `${root}/${ME}/${CHAT}.jsonl`) {
+        entered.resolve();
+        await resume.promise;
+      }
+      await write(path, data, options);
+    };
+    const flushing = store.flush();
+    try {
+      await entered.promise;
+      await store.tail(ME, "other", 1);
+      assert((await store.get(ME, CHAT, "1")) === held);
+      store.tombstone(ME, CHAT, "1");
+    } finally {
+      resume.resolve();
+      Deno.writeTextFile = write;
+      await flushing;
+      await store.flush();
+    }
+    const reopened = await createMessageStore(root).get(ME, CHAT, "1");
+    assertEquals(reopened?.text, "edited");
+    assertEquals(reopened?.contentMetadata, { UNSENT: "true" });
+  });
+});
+
+Deno.test("a capped cold index does not trigger a rewrite of live history", async () => {
+  await withStore(async (seed, dir) => {
+    seed.append(
+      ME,
+      CHAT,
+      Array.from({ length: 16_001 }, (_, i) => ({ id: String(i + 1) })),
+    );
+    await seed.flush();
+    const root = `${dir}/messages`;
+    const path = `${root}/${ME}/${CHAT}.jsonl`;
+    const before = await Deno.stat(path);
+    const store = createMessageStore(root, { maxIndexBytes: 1 });
+    assertEquals((await store.tail(ME, CHAT, 1))?.[0].id, "16001");
+    await store.flush();
+    assertEquals((await Deno.stat(path)).ino, before.ino);
+  });
+});
+
+Deno.test("replayed copies of dropped messages cannot hide a bloated archive", async () => {
+  await withStore(async (seed, dir) => {
+    const rows = Array.from(
+      { length: 8001 },
+      (_, i) => ({ id: String(i + 1) }),
+    );
+    seed.append(ME, CHAT, rows);
+    seed.append(ME, CHAT, Array(10000).fill(rows[0]));
+    await seed.flush();
+    const store = createMessageStore(`${dir}/messages`);
+    assertEquals((await store.tail(ME, CHAT, 1))?.[0].id, "8001");
+    await store.flush();
+    assertEquals(await diskLines(dir), 8001);
+  });
+});
+
+Deno.test("dropping old rows refunds bytes and compaction preserves the entire archive", async () => {
+  await withStore(async (seed, dir) => {
+    seed.append(ME, CHAT, [{ id: "1", text: "x".repeat(512 * 1024) }]);
+    seed.append(
+      ME,
+      CHAT,
+      Array.from({ length: 8000 }, (_, i) => ({ id: String(i + 2) })),
+    );
+    seed.append(ME, CHAT, [{ id: "8001", text: "edit" }]);
+    await seed.flush();
+    const store = createMessageStore(`${dir}/messages`, {
+      // Room for 8,000 small records, but not the older half-MiB message.
+      maxIndexBytes: 1400 * 1024,
+      compactRatio: 1,
+    });
+    const latest = await store.get(ME, CHAT, "8001");
+    assertEquals(latest?.text, "edit");
+    await store.flush();
+    assert((await store.get(ME, CHAT, "8001")) === latest);
+    assertEquals(await store.get(ME, CHAT, "1"), null);
+    assertEquals(await store.pageBefore(ME, CHAT, "2", 1), []);
+    assertEquals(
+      (await store.pageBefore(ME, CHAT, "8001", 2))?.map((m) => m.id),
+      ["7999", "8000"],
+    );
+    assertEquals(await diskLines(dir), 8001);
+    assertEquals((await store.deleteChat(ME, CHAT)).length, 8001);
+  });
+});
+
 Deno.test("stores for different accounts never share a file", async () => {
   await withStore(async (store, dir) => {
     const other = "u" + "9".repeat(31) + "9";
@@ -428,6 +726,39 @@ Deno.test("kept plaintext rides on the record, across a restart", async () => {
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test("an identical sealed copy after eviction preserves plaintext across reload and compaction", async () => {
+  await withStore(async (seed, dir) => {
+    const root = `${dir}/messages`;
+    const record = sealedMsg(1);
+    seed.append(ME, CHAT, [record]);
+    seed.plain(ME, CHAT, record, PLAIN);
+    await seed.flush();
+    const cold = createMessageStore(root, {
+      maxIndexBytes: 1,
+      compactMinLines: 2,
+      compactRatio: 1,
+    });
+    const served = await cold.tail(ME, CHAT, 1);
+    assert(served);
+    assertEquals(served[0]._plain, PLAIN);
+    const [same] = cold.append(ME, CHAT, [sealedMsg(1)], served);
+    assert(
+      same === served[0],
+      "revalidation must reuse the decrypted page after eviction",
+    );
+    cold.append(ME, CHAT, [sealedMsg(1)]);
+    await cold.flush();
+    assertEquals((await cold.get(ME, CHAT, "1"))?._plain, PLAIN);
+    await cold.flush();
+    const reopened = createMessageStore(root);
+    assertEquals((await reopened.get(ME, CHAT, "1"))?._plain, PLAIN);
+    cold.append(ME, CHAT, [{ ...record, chunks: [Buffer.from([9])] }]);
+    await cold.flush();
+    assertEquals((await cold.get(ME, CHAT, "1"))?._plain, undefined);
+    await cold.flush();
+  });
 });
 
 Deno.test("LINE's identical copy keeps the record and its plaintext", async () => {

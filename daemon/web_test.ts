@@ -1,6 +1,7 @@
 // State snapshots and their recovery across the web bridge.
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
+  diagnosticsOnly,
   eventsCursor,
   eventsFrame,
   notifyStateWritten,
@@ -24,6 +25,20 @@ type State = {
   updatedAt: number;
   wanted?: { chat: string };
 };
+
+Deno.test("a scheduled heartbeat following a change still reaches idle Web and proxy clients", () => {
+  const state = { ...largeState(), heartbeatSeq: 0 };
+  const pulse = {
+    ...state,
+    heartbeatSeq: 1,
+    updatedAt: state.updatedAt + 1000,
+  };
+  assertEquals(diagnosticsOnly(state, pulse), false);
+  assertEquals(
+    diagnosticsOnly(pulse, { ...pulse, updatedAt: pulse.updatedAt + 1000 }),
+    true,
+  );
+});
 
 function largeState(): State {
   return {

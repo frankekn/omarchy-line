@@ -458,3 +458,21 @@ cd daemon
 deno task bench:startup
 deno task bench:thrift
 ```
+
+For the state and history benchmark, run from `daemon/` with the dependencies
+already cached. Use the same Deno version and filesystem for both revisions.
+
+```bash
+export TMPDIR="$HOME/.local/state/enil-bench"
+mkdir -p "$TMPDIR"
+deno run --cached-only --frozen --v8-flags=--expose-gc --allow-env=TMPDIR \
+  --allow-read="$TMPDIR" --allow-write="$TMPDIR" bench/state_store_bench.ts
+```
+
+An optional final argument sets the index budget in MiB for that run. The JSON
+output covers 65,536 synthetic messages, 50-row pages, CPU and wall times,
+logical JSONL reads, post-GC heap and process peak RSS. A cold store starts with
+an empty index and a warm OS file cache. Peak RSS includes fixture generation.
+The heartbeat estimate models one 156-chat snapshot and excludes other writes.
+Compare the median of several fresh processes and check reverse traversal for
+extra file reads when lowering the budget.

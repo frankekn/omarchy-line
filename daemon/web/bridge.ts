@@ -176,7 +176,11 @@ function shown(state: StateObject): string {
  */
 export function diagnosticsOnly(previous: unknown, next: unknown): boolean {
   const before = object(previous), after = object(next);
-  if (!before || !after) return false;
+  // Always forward the scheduled pulse. A chat change just before it can
+  // otherwise defer the next frame beyond the client's 105s socket timeout.
+  if (!before || !after || before.heartbeatSeq !== after.heartbeatSeq) {
+    return false;
+  }
   const sent = Number(before.updatedAt), now = Number(after.updatedAt);
   if (!Number.isFinite(sent) || !Number.isFinite(now)) return false;
   if (now - sent >= HEARTBEAT_MS || now < sent) return false;

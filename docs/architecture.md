@@ -59,8 +59,9 @@ The daemon stores four state artifacts in `~/.local/state/enil/` (or
 `$XDG_STATE_HOME/enil/`), and the panel reads the relevant files and socket:
 
 - `state.json` holds the login state, the chat list, and unread counts. The
-  daemon rewrites it in full and updates its `updatedAt` heartbeat every 30
-  seconds.
+  daemon checks for unpublished list or refresh changes every 30 seconds.
+  An idle daemon writes one complete snapshot every 90 seconds. The Web
+  bridge forwards each new `heartbeatSeq` even after a recent chat change.
 - `events.json` is a ring of the newest 200 live events: new messages, reads,
    reactions, unsends, and edits.
 - `eventlog.db` is the durable SQLite event log. The daemon restores the event
@@ -71,6 +72,14 @@ The daemon stores four state artifacts in `~/.local/state/enil/` (or
   one JSON reply per line. While the panel is connected, the daemon also
   pushes each new event over the socket, so new messages appear within a
   second. `events.json` is the catch-up path after the socket drops.
+
+The history store scans cold JSONL files over 64 KiB in chunks. It still
+reads the full file to apply edits, recalls and deletions in order. Each store
+retains up to 64 chats with up to 8,000 ordered messages per chat. A 24 MiB
+budget estimates the serialized size of live records plus 96 bytes per entry.
+The store evicts the least recently used idle chats first. Pending writes and
+compaction can temporarily exceed the budget. A chat larger than the budget
+is served without keeping its index after the work finishes.
 
 When `state.json`'s `updatedAt` has not moved for 3 minutes, the panel shows
 `DAEMON OFFLINE`.

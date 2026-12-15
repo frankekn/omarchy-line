@@ -260,7 +260,7 @@ async function revalidateHistory(
   owner: Client,
   generation: number,
   served: PluginMessage[] | null,
-  servedRaws: unknown[] = [],
+  servedRaws: Json[] = [],
   readRangeLoad: Promise<void> | null = null,
 ): Promise<void> {
   const servedAt = ++historyServeSeq;
@@ -334,7 +334,7 @@ async function revalidateHistory(
     let records: unknown[] = raws;
     if (raws.length) {
       rememberPaginationCursor(chatMid, String(raws[0].id ?? ""));
-      records = messageStore.append(myMid, chatMid, raws);
+      records = messageStore.append(myMid, chatMid, raws, servedRaws);
     }
     const fresh = await convertHistoryPage(records, chatMid, owner, generation);
     publishHistoryPage(chatMid, owner, generation, served, servedAt, fresh);

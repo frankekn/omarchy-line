@@ -38,8 +38,10 @@ Both sides live in `~/.local/state/enil/` (or `$XDG_STATE_HOME/enil`):
 
 ```jsonc
 {
-  // heartbeat every 30 s; over 180 s is offline
+  // idle heartbeat every 90 s, offline after 180 s
   "updatedAt": 1735000000000,
+  // optional per-boot heartbeat counter, independent of chatsRevision
+  "heartbeatSeq": 1,
   // this daemon boot's id, changes on restart
   "bootId": "…",
   "me": { "mid": "u…", "displayName": "…" },   // {} while logged out
@@ -134,7 +136,7 @@ it isn't merged into `link`. `at` is the ms timestamp of the last successful
 since, reset by a success. `reason` exists only when `failures > 0` and shares
 `login.reason`'s classes (`network`/`token_expired`/`restricted`/`unknown`). A failure only
 lands in the file at the moment the streak begins (same edge-write shape as
-`link`). Later counting rides the 30 s heartbeat. At `failures >= 2` the panel
+`link`). The daemon checks for changed counts every 30 seconds. At `failures >= 2` the panel
 prints "Chat list may be stale" under the list title line (a single 30 s timeout happens
 on phone hotspots and doesn't trip this). The unread badge is unaffected. The
 field is absent before login and removed on logout. The stub counts every
@@ -143,7 +145,7 @@ nature as `poke`) that pushes `failures` up so the message is testable without
 a real outage.
 
 `chatsRevision` only bumps when `chats` content or list completeness changes.
-The 30 s heartbeat never moves it. `chatList.complete === false` means LINE
+The 90 s heartbeat never moves it. `chatList.complete === false` means LINE
 answered `hasNext`, but the safe pagination semantics of
 `minChatId`/`maxChatId` aren't confirmed in this version. The panel clearly
 states it only shows and searches the `loaded` chats rather than misreporting
@@ -388,6 +390,8 @@ external changes; intermediate writes can be skipped. A browser offers the
   list, or when the patch is not smaller. Timestamps, including the heartbeat,
   remain in `state`.
 
+The bridge sends each new `heartbeatSeq` immediately. The counter remains in
+subsequent snapshots so coalesced file notifications preserve the heartbeat.
 A write that changes only `timings`, `stateBytes`, `updatedAt` or
 `refresh.at` is not sent until its `updatedAt` is 90 s past the last one sent.
 The page does not show those fields, and this still keeps its 180 s offline

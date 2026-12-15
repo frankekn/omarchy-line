@@ -103,7 +103,14 @@ export function reviveJson(_k: string, v: unknown): unknown {
 /** Parse one trimmed JSONL line into an object, or `null` if torn/invalid. */
 export function parseJsonlLine(line: string): Json | null {
   try {
-    const value: unknown = JSON.parse(line, reviveJson);
+    // Buffer.data requires an array. A serialized Uint8Array requires a
+    // numeric key. Escaped keys can spell either, so take the full reviver
+    // path for Unicode escapes as well. Ordinary text rows need no JS walk.
+    const binary = line.includes("[") || line.includes("\\u") ||
+      /"[0-9]+"\s*:/.test(line);
+    const value: unknown = binary
+      ? JSON.parse(line, reviveJson)
+      : JSON.parse(line);
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       return null;
     }
@@ -193,6 +200,12 @@ export function mergeJsonlRecord(
     });
     return { id, full: !isStub };
   }
-  recs.set(id, line);
+  // A cold append cannot deduplicate a re-fetched sealed record. Preserve
+  // its plaintext on replay under the same version rule as a new overlay.
+  if (prior?._plain && prior._of && prior._of === sealedVersion(line)) {
+    recs.set(id, { ...line, _plain: prior._plain, _of: prior._of });
+  } else {
+    recs.set(id, line);
+  }
   return { id, full: true };
 }

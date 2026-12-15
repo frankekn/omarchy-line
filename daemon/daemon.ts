@@ -51,6 +51,7 @@ import { errorLine } from "./modules/text.ts";
 import { sweepSessionLeftovers } from "./sessionstore.ts";
 import {
   categoryStore,
+  HEARTBEAT_CHECKS,
   hydrateEventLog,
   loadHidden,
   login,
@@ -61,6 +62,7 @@ import {
   setOnRefreshRecovered,
   setStateSink,
   writeState,
+  writeStateHeartbeat,
 } from "./modules/state.ts";
 import { MEDIA_SWEEP_MS, sweepMedia } from "./modules/caches.ts";
 import { refreshChats } from "./modules/refresh.ts";
@@ -330,7 +332,7 @@ async function main() {
   // Nothing below awaits, so this check covers all of it.
   if (stopping) return;
 
-  setInterval(writeState, HEARTBEAT_MS); // keeps the panel "online"
+  setInterval(writeStateHeartbeat, HEARTBEAT_MS / HEARTBEAT_CHECKS);
   // Sweep once at startup to catch what expired while we were down, then on an
   // interval. A failed sweep must never take the daemon with it.
   const sweep = () => {

@@ -3592,6 +3592,7 @@ ok(
   "one older frame for A on the wire",
 );
 e.openChat({ mid: "B" }); // switch before A's page returns
+ok(e.root.loadedAt === 0, "switching chats clears the previous history timestamp");
 ok(e.root.loadingOlder === false, "loadingOlder cleared by openChat");
 e.onReply(JSON.stringify({ id: 2, ok: true, data: [{ id: "b9" }] })); // B's history lands
 ok(
@@ -9518,6 +9519,30 @@ ok(
     JSON.stringify(marks),
 );
 
+group("(t2d) the panel clock retries only missing history on a live session");
+{
+  const retry = new Function("root", body("  function retryMissingHistory() {"));
+  const calls = [];
+  const ready = {
+    opened: true, online: true, loggedIn: true, sockConnected: true,
+    loading: false, loadedAt: 0, activeChat: { mid: "C1" }, twoPane: true,
+    view: "list", state: { heartbeatSeq: 0 },
+    chatById: () => ({ lastTime: 10 }), viewingChat: () => false,
+    loadHistory: (chat, markRead) => calls.push([chat, markRead]),
+  };
+  for (const blocked of [
+    { opened: false }, { online: false }, { loggedIn: false },
+    { sockConnected: false }, { loading: true }, { loadedAt: 20 },
+    { activeChat: null }, { twoPane: false }, { state: {} },
+    { state: { heartbeatSeq: 1, link: { reason: "restricted" } } },
+    { chatById: () => null },
+  ]) retry({ ...ready, ...blocked });
+  ok(calls.length === 0, "no clock retry on a closed, restricted, busy, loaded or legacy panel");
+  retry(ready);
+  retry({ ...ready, view: "chat", viewingChat: () => true });
+  ok(JSON.stringify(calls) === '[["C1",false],["C1",true]]', "retry keeps the two-pane read-receipt guard");
+}
+
 group("(t2d) a closed panel does no idle work");
 ok(
   /id: eventsView\n\s*path: root\.stateDir \+ "\/events\.json"\n\s*watchChanges: root\.opened && !root\.sockConnected$/m
@@ -10337,7 +10362,7 @@ ok(e.sent.filter((r) => r.cmd === "markRead").length === 1,
    "single pane, chat open: the receipt still goes out");
 ok(/root\.viewingChat\(\)/.test(B.applyEvents) &&
      !/root\.view === "chat"/.test(B.applyEvents) &&
-     (src.match(/root\.loadHistory\([^)]*root\.viewingChat\(\)\)/g) || []).length === 3 &&
+     (src.match(/root\.loadHistory\([^)]*root\.viewingChat\(\)\)/g) || []).length === 4 &&
      !/loadHistory\([^)]*!root\.twoPane \|\| root\.view === "chat"\)/.test(src),
    "applyEvents and every gated loadHistory caller ask the one viewingChat() predicate");
 e = makeEnv({ activeChat: { mid: "C1" } });

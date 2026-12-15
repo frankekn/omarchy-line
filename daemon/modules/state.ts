@@ -25,6 +25,7 @@ import {
   BOOT_ID,
   CATEGORIES_PATH,
   EVENTS_PATH,
+  HEARTBEAT_MS,
   HIDDEN_PATH,
   MUTED_PATH,
   PINNED_PATH,
@@ -521,7 +522,28 @@ async function invalidateStateWrites(): Promise<void> {
   stateEpoch = Math.max(stateEpoch, target);
 }
 
-function writeState(): Promise<void> {
+/**
+ * Check for unpublished changes three times per heartbeat. In particular the
+ * second failed refresh must reach the stale-list notice within 30 seconds.
+ * Keep the periodic tick independent of intervening diagnostic-only writes,
+ * which a Web bridge may suppress.
+ */
+const HEARTBEAT_CHECKS = 3;
+let heartbeatTick = 0;
+let lastHeartbeatAt = Date.now();
+let stateWriteFailed = false;
+// Persist the pulse number across subsequent writes. A file watcher may only
+// observe the last rename of a burst and still needs to forward that pulse.
+let heartbeatSeq = 0;
+function writeStateHeartbeat(): Promise<void> {
+  const age = Date.now() - lastHeartbeatAt;
+  if (++heartbeatTick >= HEARTBEAT_CHECKS || age >= HEARTBEAT_MS || age < 0) {
+    return writeState(true);
+  }
+  return stateWriteFailed || stateWriteOwed() ? writeState() : writing;
+}
+
+function writeState(heartbeat = false): Promise<void> {
   // Logout keeps this barrier raised across remote token revocation and every
   // local cache reset. Background heartbeats may still run during those
   // awaits, but they must not publish a half-retired session.
@@ -563,6 +585,7 @@ function writeState(): Promise<void> {
       chats: rowsStamped(stateSnapshot.chats),
       ...(categories.length ? { categories } : {}),
       updatedAt: Date.now(),
+      heartbeatSeq: heartbeatSeq + (heartbeat ? 1 : 0),
       ...(Object.keys(timingSnapshot).length
         ? { timings: timingSnapshot }
         : {}),
@@ -612,6 +635,13 @@ function writeState(): Promise<void> {
       }
       await Deno.rename(tmp, STATE_PATH); // atomic: the plugin watches this
       committed = true;
+      // A blocked or failed pulse remains due at the next check.
+      stateWriteFailed = false;
+      if (heartbeat) {
+        lastHeartbeatAt = stateObj.updatedAt;
+        heartbeatSeq++;
+        heartbeatTick = 0;
+      }
       // Recorded at the commit, not the capture: a snapshot that an
       // invalidation or a failed write kept off disk never reached the panel.
       noteStatePublished(stateSnapshot.chatsRevision, stateSnapshot.refresh);
@@ -628,7 +658,10 @@ function writeState(): Promise<void> {
         stateWriteBytes.record(bytes.byteLength);
       }
     }
-  }).catch((e) => console.error("[state] write failed:", e));
+  }).catch((e) => {
+    stateWriteFailed = true;
+    console.error("[state] write failed:", e);
+  });
   return writing;
 }
 // enil:statepersist-end
@@ -648,7 +681,7 @@ function writeState(): Promise<void> {
  * streak resets failures, which is a change this does see. Everything else
  * writeState publishes either has its own write on its own edge (login, me,
  * link, wanted, hidden) or is diagnostics (timings, stateBytes, updatedAt)
- * that the 30s heartbeat keeps fresh well inside the panel's 180s online
+ * that the 90s heartbeat keeps fresh inside the panel's 180s online
  * window.
  */
 let publishedChatsRevision: number | null = null;
@@ -883,6 +916,7 @@ export {
   dirtyMids,
   events,
   eventSeq,
+  HEARTBEAT_CHECKS,
   hiddenStamped,
   invalidateStateWrites,
   isChatMid,
@@ -916,6 +950,7 @@ export {
   setWanted,
   stateWriteOwed,
   writeState,
+  writeStateHeartbeat,
 };
 export type { DirtyMid };
 

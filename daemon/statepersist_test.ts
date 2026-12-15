@@ -15,6 +15,9 @@ interface StatePersistModule {
   releaseStateWrites(): void;
   setStateSink(sink: (() => void) | null): void;
   writeState(): Promise<void>;
+  writeStateHeartbeat(): Promise<void>;
+  setFailures(n: number): void;
+  failOnce(): void;
   invalidateStateWrites(): Promise<void>;
   addEvent(seq: number, kind?: string): void;
   hide(mid: string): void;
@@ -26,6 +29,7 @@ async function mod(path?: string): Promise<StatePersistModule> {
 type Json = Record<string, unknown>;
 const STATE_PATH = ${JSON.stringify(path ?? "/state.json")};
 const BOOT_ID = "boot";
+const HEARTBEAT_MS = 90_000;
 let me: Json = { mid: "old" };
 let login: Json = { status: "ok" };
 let chats: Json[] = [{ mid: "old-chat" }];
@@ -49,7 +53,12 @@ function hiddenStamped<T extends { mid: string }>(rows: T[]): T[] {
 const rowsStamped = hiddenStamped;
 const categoryStore = { names: (): string[] => [] };
 function noteStateWritten() {}
-function noteStatePublished(_revision: number, _refresh: unknown) {}
+let publishedFailures = 0;
+export function setFailures(n: number) { refreshHealth = { at: 1, failures: n }; }
+function noteStatePublished(_revision: number, refresh?: { failures: number }) {
+  publishedFailures = refresh?.failures ?? 0;
+}
+function stateWriteOwed() { return (refreshHealth?.failures ?? 0) !== publishedFailures; }
 export const timingSamples: number[] = [];
 const timings = {
   snapshot: () => timingSamples.length
@@ -86,8 +95,11 @@ let first = true;
 export const writes: string[] = [];
 export let renames = 0;
 export let removes = 0;
+let failNext = false;
+export function failOnce() { failNext = true; }
 const fakeDeno = {
   open(_path: string, _opts?: unknown) {
+    if (failNext) { failNext = false; throw new Error("synthetic open failure"); }
     return Promise.resolve({
       write(bytes: Uint8Array) {
         writes.push(new TextDecoder().decode(bytes));
@@ -123,11 +135,53 @@ export {
   releaseStateWrites,
   setStateSink,
   writeState,
+  writeStateHeartbeat,
   invalidateStateWrites,
 };
 `;
   return await loadBlock<StatePersistModule>("statepersist", prelude);
 }
+
+Deno.test("idle checks skip disk work, but publish stale counts promptly and retry a blocked pulse", async () => {
+  const m = await mod();
+  m.release();
+  await m.writeState();
+  await m.writeStateHeartbeat();
+  await m.writeStateHeartbeat();
+  assertEquals(m.writes.length, 1);
+  await m.writeStateHeartbeat();
+  assertEquals(JSON.parse(m.writes[1]).heartbeatSeq, 1);
+  m.setFailures(2);
+  await m.writeStateHeartbeat();
+  const stale = JSON.parse(m.writes[2]);
+  assertEquals(stale.refresh.failures, 2);
+  assertEquals(stale.heartbeatSeq, 1);
+  await m.writeStateHeartbeat();
+  m.blockStateWrites();
+  await m.writeStateHeartbeat();
+  assertEquals(m.writes.length, 3);
+  m.releaseStateWrites();
+  await m.writeStateHeartbeat();
+  assertEquals(JSON.parse(m.writes[3]).heartbeatSeq, 2);
+});
+
+Deno.test("a clock jump or failed ordinary write makes the next state check due", async () => {
+  const m = await mod();
+  m.release();
+  await m.writeState();
+  m.setNow(190_100);
+  await m.writeStateHeartbeat();
+  assertEquals(JSON.parse(m.writes[1]).updatedAt, 190_100);
+  m.setLoginState("starting");
+  m.failOnce();
+  await m.writeState();
+  assertEquals(m.writes.length, 2);
+  await m.writeStateHeartbeat();
+  assertEquals(JSON.parse(m.writes[2]).login.status, "starting");
+  m.setNow(50);
+  await m.writeStateHeartbeat();
+  assertEquals(JSON.parse(m.writes[3]).updatedAt, 50);
+});
 
 Deno.test("state notifications follow successful atomic commits only", async () => {
   const m = await mod();

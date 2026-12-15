@@ -4232,6 +4232,8 @@ Panel {
     // 就重算完、onActiveHiddenChanged 也跟著跑完了，這一行留在後面的話，從搜尋
     // 點進來的隱藏聊天會在畫面出現之前就被彈回清單。
     root.hiddenOnOpen = chat && root.chatHidden(chat.mid) ? String(chat.mid || "") : ""
+    // 上一間的載入時間不能擋住新聊天室首次載入失敗後的補抓。
+    if (!root.activeChat || root.activeChat.mid !== chat.mid) root.loadedAt = 0
     root.activeChat = chat
     // 有快取就先貼上去 —— messages 非空時那個「載入中…」佔位就不顯示了，
     // 底下照樣重抓一次，回來整份替換。
@@ -4368,7 +4370,7 @@ Panel {
         root.unreadMarkId = ""
         // socket 是跟著 opened 重連的，這一刻常常還沒連上；沒連上就別送
         // （送了只會留假的「daemon 沒在跑」），把 loadedAt 歸零，
-        // daemon 每 30 秒的心跳一寫 state，parseState 就會補抓。
+        // socket 重連、面板時鐘或下一份 state 都能補抓。
         // 重抓不帶 markRead：只是打開面板、沒點開聊天室，不能把留著的對話
         // 標成已讀 —— 未讀分隔線照畫，標已讀留給 openChat 那一趟。
         if (root.sockConnected) root.loadHistory(root.activeChat.mid, false)
@@ -5196,6 +5198,19 @@ Panel {
     }
   }
 
+  // 閒置時快照每 90 秒才更新。沿用面板時鐘補抓首次載入失敗的對話，
+  // 舊版 daemon 仍由原本的 30 秒快照處理。
+  function retryMissingHistory() {
+    if (!root.opened || !root.online || !root.loggedIn || !root.sockConnected
+        || root.loading || root.loadedAt !== 0 || !root.activeChat
+        || (!root.twoPane && root.view !== "chat") || !root.state
+        || root.state.heartbeatSeq === undefined
+        || (root.state.link && root.state.link.reason === "restricted")) return
+    var fresh = root.chatById(root.activeChat.mid)
+    if (fresh && Number(fresh.lastTime || 0) > 0)
+      root.loadHistory(root.activeChat.mid, root.viewingChat())
+  }
+
   // 時鐘只在面板開著時走：nowMs 一變，清單每一列的「幾分鐘前」、日期分隔線都要重算，
   // 關著的時候沒人看，每個螢幕各算一份更是白做。打開那一刻先對一次（onOpenedChanged），
   // 不然第一眼看到的是關起來那時的時間。
@@ -5204,13 +5219,16 @@ Panel {
     interval: 30000
     running: root.opened
     repeat: true
-    onTriggered: root.nowMs = Date.now()
+    onTriggered: {
+      root.nowMs = Date.now()
+      root.retryMissingHistory()
+    }
   }
 
   // 但 bar 圖示關著也看得到，它的離線燈（online）是拿 nowMs 比 state.updatedAt。
   // 時鐘停了 nowMs 就凍住，daemon 死掉之後 updatedAt 不再前進，差值永遠不會超過
   // 180 秒，燈就一直亮著「在線」。所以另外排一個單發的鬧鐘：每次 state 換新就把它
-  // 對準「這一份過期」的那一刻；daemon 活著時每 30 秒的心跳都會把它往後推，永遠
+  // 對準「這一份過期」的那一刻；daemon 活著時每 90 秒的心跳都會把它往後推，永遠
   // 響不到，死了才響一次，把 nowMs 對齊、online 翻成 false。比慢速輪詢省：活著的
   // 時候 nowMs 一次都不動，清單也就一次都不用重算。
   Timer {
