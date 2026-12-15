@@ -89,9 +89,8 @@ function pushIsStale(now: number = Date.now()): boolean {
  * aborts the request stream, which is the only thing that can end the read()
  * hanging on a half-open socket.
  *
- * A reconnect already in flight swallows further calls instead of queueing
- * one: rebuilding a connection we just rebuilt is pure churn, and the watchdog
- * fires again a minute later if it did not take.
+ * Concurrent calls share one rebuild. If a restriction removed the reader,
+ * a manual lift can reattach it while the producer is still recovering.
  */
 async function reconnectPush(
   reason: "stale" | "resume" | "error" | "manual" | "outage",
@@ -132,11 +131,7 @@ async function reconnectPush(
       (reason === "manual" ? "" : ` attempt=${reconnectAttempts}`),
   );
   try {
-    try {
-      void c.base.push.conns[0]?.close();
-    } catch (e) {
-      console.error("[push] close failed:", errorLine(e));
-    }
+    void c.base.push.conns[0]?.close();
     // Keep the same reader across retries. It may still be decrypting an
     // earlier event, which must finish before the next event is delivered.
     if (c.base.poll.islisten && !listenAbort) subscribe();

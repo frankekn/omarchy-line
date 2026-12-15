@@ -48,6 +48,18 @@ export function setClient(c: Client | null): void {
   client = c;
 }
 
+/** Log only aggregate counts and byte sizes, never the request contents. */
+export function logResources(): void {
+  if (!client) return;
+  const { push } = client.base;
+  const { rss, heapUsed, external } = Deno.memoryUsage();
+  console.log(
+    `[resources] rss=${rss} heapUsed=${heapUsed} external=${external}` +
+      ` pushConnections=${push.conns.length} attempts=${push.connectionAttempts}` +
+      ` pending=${Object.keys(push.signOnRequests).length}`,
+  );
+}
+
 /** Advances the generation, retiring every in-flight task of the old session. */
 export function bumpSessionGeneration(): void {
   sessionGeneration++;

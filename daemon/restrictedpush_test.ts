@@ -13,7 +13,7 @@
  *
  *   deno test -A restrictedpush_test.ts
  */
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
 import type { Operation } from "@evex/linejs-types";
@@ -22,6 +22,8 @@ import { loadBlocks } from "./slice_helper.ts";
 
 interface Module {
   calls: { listen: number };
+  lastPushAt: number;
+  link: { push: string } | null;
   onPushLog(type: string, data: unknown, loopAlive: boolean): void;
   restriction: { code: string; since: number } | null;
   haltForRestriction(error: unknown): void;
@@ -46,7 +48,7 @@ export const PUSH_STALE_MS = 180_000;
 export const RECONNECT_BASE_MS = 1_000;
 export const RECONNECT_CAP_MS = 60_000;
 export const PUSH_REINIT_GRACE_MS = 5;
-export let lastPushAt = Date.now();
+export let lastPushAt = 0;
 let reconnecting = false;
 let lastReconnectAt = 0;
 let reconnectAttempts = 0;
@@ -54,7 +56,7 @@ let nextReconnectAt = 0;
 let forceFullRefresh = true;
 function setForceFullRefresh(value: boolean) { forceFullRefresh = value; }
 export let login: LoginState = { status: "ok" };
-export let link: LinkState | null = { push: "up", since: 1 };
+export let link: LinkState | null = { push: "down", since: 1 };
 export let listenAbort: AbortController | null = null;
 export let client: Client | null = null;
 export let restriction: { code: string; since: number } | null = null;
@@ -83,11 +85,10 @@ export { haltForRestriction, liftRestriction, reconnectPush, onPushLog };
 }
 
 /**
- * A LINE that drops the push socket of a refused account: every /PUSH
- * connect is counted and answered with a body that ends at once, which is
- * what sends the vendor loop around again after its 4s sleep.
+ * Count each /PUSH request, optionally deliver one frame, then end the
+ * response so a running producer would retry after its four-second sleep.
  */
-function countingTransport() {
+function countingTransport(frame?: Uint8Array) {
   const counts = { push: 0, other: 0 };
   const fetch = (req: Request): Response => {
     if (!req.url.includes("/PUSH/")) {
@@ -97,6 +98,7 @@ function countingTransport() {
     counts.push++;
     const body = new ReadableStream<Uint8Array>({
       start(c) {
+        if (frame) c.enqueue(frame);
         c.close();
       },
     });
@@ -119,6 +121,25 @@ async function until(check: () => boolean, ms: number): Promise<void> {
   const deadline = Date.now() + ms;
   while (!check() && Date.now() < deadline) await delay(50);
 }
+
+Deno.test("a ping read from the transport advances the watchdog clock", async () => {
+  // Three-byte ping payload, ACK required, ping ID 1.
+  const { counts, fetch } = countingTransport(
+    new Uint8Array([0, 3, 1, 2, 0, 1]),
+  );
+  const base = new BaseClient({ device: "ANDROIDSECONDARY", fetch });
+  const m = await loadModule();
+  m.setClient(new Client(base));
+  base.on("log", ({ type, data }) => m.onPushLog(type, data, true));
+  await base.push.initializeConn();
+  assertEquals(m.lastPushAt, 0);
+  assertEquals(m.link?.push, "down");
+  await base.push.InitAndRead([8]);
+  assertEquals(counts, { push: 1, other: 0 });
+  assertEquals(base.push.currPingId, 1);
+  assert(m.lastPushAt > 0);
+  assertEquals(m.link?.push, "up");
+});
 
 Deno.test("push sync refusals halt before another connection can open", async () => {
   const codes = { ABUSE_BLOCK: 35, EXCESSIVE_ACCESS: 4, BANNED: 107 };
