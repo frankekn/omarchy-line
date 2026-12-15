@@ -13,7 +13,13 @@
  */
 import { link, login, setLink, writeState } from "./state.ts";
 import { refreshChats, setForceFullRefresh } from "./refresh.ts";
-import { abortListen, client, setListenAbort } from "./session.ts";
+import {
+  abortListen,
+  client,
+  listenAbort,
+  listenForPush,
+  setListenAbort,
+} from "./session.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { classifyLoginError, errorLine } from "./text.ts";
 import {
@@ -89,9 +95,8 @@ function pushIsStale(now: number = Date.now()): boolean {
  * aborts the request stream, which is the only thing that can end the read()
  * hanging on a half-open socket.
  *
- * A reconnect already in flight swallows further calls instead of queueing
- * one: rebuilding a connection we just rebuilt is pure churn, and the watchdog
- * fires again a minute later if it did not take.
+ * Concurrent calls share one rebuild. If a restriction removed the reader,
+ * a manual lift can reattach it while the producer is still recovering.
  */
 async function reconnectPush(
   reason: "stale" | "resume" | "error" | "manual" | "outage",
@@ -99,7 +104,17 @@ async function reconnectPush(
   const c = client;
   if (!c || login.status !== "ok") return; // no session to repair
   if (restriction) return; // halted: only syncNow or a login may reconnect
-  if (reconnecting) return;
+  const subscribe = () => {
+    abortListen();
+    const abort = setListenAbort(new AbortController());
+    listenForPush(c, abort.signal);
+  };
+  // A manual lift can arrive inside an earlier reconnect's grace period.
+  // Restore a missing reader even when the connection work coalesces.
+  if (reconnecting) {
+    if (c.base.poll.islisten && !listenAbort) subscribe();
+    return;
+  }
   // A reconnect that is about to happen is already a broken link, whatever the
   // reason -- the resume path gets here before the watchdog ever sees a gap.
   setLinkState("down");
@@ -122,34 +137,13 @@ async function reconnectPush(
       (reason === "manual" ? "" : ` attempt=${reconnectAttempts}`),
   );
   try {
-    abortListen();
-    const before = c.base?.push?.conns?.[0] ?? null;
-    try {
-      before?.close();
-    } catch (e) {
-      console.error("[push] close failed:", errorLine(e));
-    }
-    // Give linejs' own pusher loop the chance to reconnect first: two loops
-    // would fight over conns[0] and deliver every event twice.
+    void c.base.push.conns[0]?.close();
+    // Keep the same reader across retries. It may still be decrypting an
+    // earlier event, which must finish before the next event is delivered.
+    if (c.base.poll.islisten && !listenAbort) subscribe();
     await delay(PUSH_REINIT_GRACE_MS);
-    if (client !== c) return; // logged out while we waited
-    // Accepted race: initializeConn assigns conns[0] before the handshake
-    // completes, so a reassign-then-fail inside this same cycle reads as
-    // "healed". It costs one cycle, not a stuck daemon -- the next tick (~60s)
-    // finds conns[0] unchanged and clears islisten then.
-    const now = c.base?.push?.conns?.[0] ?? null;
-    if (now === null || now === before) {
-      // The loop is gone: initLegyPusher rethrows when initializeConn fails
-      // and never clears islisten (linejs 3.3.2 base/polling/mod.ts:160-164),
-      // so listen() would return without starting anything at all.
-      try {
-        c.base.poll.islisten = false;
-      } catch (e) {
-        console.error("[push] islisten reset:", errorLine(e));
-      }
-    }
-    const abort = setListenAbort(new AbortController());
-    c.listen({ talk: true, square: false, signal: abort.signal });
+    if (client !== c || restriction || login.status !== "ok") return;
+    if (!c.base.poll.islisten || !listenAbort) subscribe();
     // The link just came back from the dead -- anything could have happened on
     // the server while it was down, so the first round answers for the whole
     // list instead of only the chats pushes happened to name.
@@ -201,9 +195,8 @@ function reconnectAfterOutage(lastFailureAt: number): void {
  * layer we have: linejs owns the `for await` behind listen(), so nothing here
  * ever sees the op stream itself end.
  *
- * `[LEGY/PUSH]` is the byte-level liveness signal -- ConnManager prefixes every
- * push log with it, the 30s pings included. Errors are excluded on purpose: a
- * loop failing every 4s would otherwise look alive for ever.
+ * Only inbound bytes prove liveness. Opening a connection and writing the
+ * initial frames also log `[LEGY/PUSH]` on every unsuccessful attempt.
  *
  * `LegyPusherError` is one type for three different failures, and `loopAlive`
  * is what tells them apart (vendor/linejs base/polling/mod.ts:163-204 and
@@ -214,8 +207,7 @@ function reconnectAfterOutage(lastFailureAt: number): void {
  *     over one message that would not decrypt is the worse bug -- and a sender
  *     whose messages keep failing would ask for it over and over.
  *   - `InitAndRead` failing inside initLegyPusher. That loop sleeps 4s and
- *     reconnects itself; a reconnect from here would fight it over conns[0],
- *     which is the very race PUSH_REINIT_GRACE_MS exists to avoid.
+ *     reconnects itself. The watchdog leaves that retry to the producer.
  *   - initializeConn failing, which rethrows out of initLegyPusher. That one is
  *     terminal: #startLegyPusher errors both shared streams, so every listen
  *     loop over them ends and nothing is ever delivered again -- upstream
@@ -243,17 +235,17 @@ function onPushLog(
   // The keepalive noop (every third ping) and the square fetchMyEvents run
   // unawaited inside the pusher (vendor base/push/connManager.ts). A failure
   // there used to be an unhandled rejection that restarted the daemon; linejs
-  // now logs it, under the same "[LEGY/PUSH] " prefix as its traffic, so it
-  // is picked out before that prefix can count it as a sign of life. Neither
+  // now logs it under the same "[LEGY/PUSH] " prefix as its traffic. Neither
   // one means the pusher loop is gone: it is journalled and checked for a
   // restriction, never reconnected. A talk path that stays broken (a dead
   // token, a moved endpoint) is the refresh round's to report: it runs at
   // least every POLL_MS, classifies the same errors, and puts the reason in
   // front of the user (refreshErrorHint). A restart would not have fixed
   // either one -- resume fails the same way.
-  const talkFailure = type === "[LEGY/PUSH] noop failed" ||
+  const talkFailure = type === "[LEGY/PUSH] sign-on failed" ||
+    type === "[LEGY/PUSH] noop failed" ||
     type === "[LEGY/PUSH] fetchMyEvents failed";
-  if (!talkFailure && type.startsWith("[LEGY/PUSH]")) {
+  if (type === "[LEGY/PUSH] readByte") {
     markPushAlive();
     return;
   }

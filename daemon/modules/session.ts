@@ -9,10 +9,34 @@
  * because an imported binding cannot be assigned from outside its module --
  * the values, timing and ordering are unchanged.
  *
- * Dependency direction: session.ts is a leaf (type-only imports). Every other
+ * Dependency direction: session.ts is a leaf within the daemon. Every other
  * module may import from it.
  */
 import type { Client } from "@evex/linejs";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Closing linejs's event stream leaves queued decryptions running. Tag the
+// reader's async work so the session fetch can distinguish a late key lookup
+// from a user-initiated send on the same client.
+const pushWork = new AsyncLocalStorage<boolean>();
+
+/**
+ * The tag follows the reader and all its async descendants, including
+ * event handlers, refresh timers and notification callbacks. Leave it in
+ * place for automatic work. Only an explicit user action may exit it.
+ */
+export function listenForPush(c: Client, signal: AbortSignal): void {
+  pushWork.run(true, () => c.listen({ talk: true, square: false, signal }));
+}
+
+/** Keep a user action and its continuations separate from the originating push. */
+export function outsidePushWork<T>(action: () => T): T {
+  return pushWork.exit(action);
+}
+
+export function inPushWork(): boolean {
+  return pushWork.getStore() === true;
+}
 
 let client: Client | null = null;
 /**
@@ -46,6 +70,18 @@ function sessionIsCurrent(c: Client, generation: number): boolean {
 /** Login/logout are the only writers; see the module doc above. */
 export function setClient(c: Client | null): void {
   client = c;
+}
+
+/** Log only aggregate counts and byte sizes, never the request contents. */
+export function logResources(): void {
+  if (!client) return;
+  const { push } = client.base;
+  const { rss, heapUsed, external } = Deno.memoryUsage();
+  console.log(
+    `[resources] rss=${rss} heapUsed=${heapUsed} external=${external}` +
+      ` pushConnections=${push.conns.length} attempts=${push.connectionAttempts}` +
+      ` pending=${Object.keys(push.signOnRequests).length}`,
+  );
 }
 
 /** Advances the generation, retiring every in-flight task of the old session. */

@@ -14,6 +14,9 @@
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
+import { Client } from "@evex/linejs";
+import type { Operation } from "@evex/linejs-types";
+import { listenForPush } from "./modules/session.ts";
 import { MemoryStorage } from "@evex/linejs/storage";
 import { CREDENTIAL_KEYS } from "./sessionstore.ts";
 import {
@@ -212,6 +215,9 @@ export function getClient() { return client; }
 export function setClient(c) { client = c; }
 function bumpSessionGeneration() { sessionGeneration++; }
 function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g; }
+import { inPushWork, listenForPush } from "${
+    new URL("./modules/session.ts", import.meta.url).href
+  }";
 function setListenAbort(a) { return a; }
 let restriction = null;
 export function setRestriction(held) { restriction = held; }
@@ -1501,6 +1507,33 @@ async function passes(f: (url: string) => Promise<Response>, path: string) {
   return await f(LEGY + path).then(() => true, () => false);
 }
 
+Deno.test("a restriction blocks a queued push key lookup but leaves manual requests alone", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  const base = new BaseClient({ device: "ANDROIDSECONDARY", fetch: send });
+  const reader = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const lookup = Promise.withResolvers<boolean>();
+  base.e2ee.decryptE2EEMessage = async (message) => {
+    started.resolve();
+    await resume.promise;
+    lookup.resolve(passes(send, "/S4"));
+    return message;
+  };
+  listenForPush(new Client(base), reader.signal);
+  base.push.opStream.enqueue({ type: "RECEIVE_MESSAGE" } as Operation);
+  await started.promise;
+  m.setRestriction({ code: "ABUSE_BLOCK", since: Date.now() });
+  reader.abort();
+  resume.resolve();
+  assertEquals(await lookup.promise, false);
+  assert(await passes(send, "/S4"), "a manual request uses the same endpoint");
+  assert(!(await passes(send, "/PUSH/1/subs")));
+  assert(await passes(send, "/RS4"), "explicit logout can still revoke");
+});
+
 Deno.test("an ended session sends nothing but its logout's revoke", async () => {
   const m = await load();
   assertEquals(await m.tryResume(), "ok");
@@ -1583,6 +1616,19 @@ Deno.test("a push connection opened before a logout sends no frame after it begi
   held.release();
   assertEquals(await out, { ok: true });
   assertEquals(await upload.done, false, "the upload is cut");
+  assertEquals(upload.frames, ["before"]);
+});
+
+Deno.test("a restriction cuts off an already open push upload", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const frames = await openPush(m.inits[0].fetch);
+  const [upload] = m.sent;
+  frames.enqueue(new TextEncoder().encode("before"));
+  await delivered(upload, 1);
+  m.setRestriction({ code: "EXCESSIVE_ACCESS", since: Date.now() });
+  frames.enqueue(new TextEncoder().encode("after"));
+  assertEquals(await upload.done, false);
   assertEquals(upload.frames, ["before"]);
 });
 

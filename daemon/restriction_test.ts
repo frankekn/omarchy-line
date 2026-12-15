@@ -103,6 +103,9 @@ export let listenAbort: AbortController | null = null;
 export let client: FakeClient | null = null;
 export let restriction: { code: string; since: number } | null = null;
 function setLink(next: LinkState | null) { link = next; }
+import { listenForPush } from "${
+    new URL("./modules/session.ts", import.meta.url).href
+  }";
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 export function startListen() { return setListenAbort(new AbortController()); }

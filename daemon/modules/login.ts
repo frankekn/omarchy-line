@@ -55,6 +55,8 @@ import {
   abortListen,
   bumpSessionGeneration,
   client,
+  inPushWork,
+  listenForPush,
   sessionGeneration,
   sessionIsCurrent,
   setClient,
@@ -414,16 +416,24 @@ function gatedInit<S>(storage: S) {
   const init = linejsInit(storage);
   const gate: SessionGate = { live: false, revokeOnly: false, closed: false };
   const open = init.fetch;
-  const refused = (path: string) =>
-    gate.closed ||
-    ((gate.revokeOnly || (stopRequested && gate.live)) && path !== "/RS4");
-  const refusal = () =>
-    // Can reach the panel or the web UI through errorText(), like the other
-    // replies a user sees.
-    new Error("請求沒有送出：已登出，或 enil 正在關閉");
+  const refusal = (path: string): Error | null => {
+    if (
+      gate.closed ||
+      ((gate.revokeOnly || (stopRequested && gate.live)) && path !== "/RS4")
+    ) {
+      return new Error("請求沒有送出：已登出，或 enil 正在關閉");
+    }
+    if (
+      gate.live && restriction && (path.startsWith("/PUSH/") || inPushWork())
+    ) {
+      return new Error(RESTRICTED_TEXT);
+    }
+    return null;
+  };
   const fetch: typeof open = (input, options) => {
     const path = requestPath(input);
-    if (refused(path)) return Promise.reject(refusal());
+    const blocked = refusal(path);
+    if (blocked) return Promise.reject(blocked);
     if (!path.startsWith("/PUSH/")) return open(input, options);
     const req = new Request(input, options);
     if (!req.body) return open(req);
@@ -431,7 +441,8 @@ function gatedInit<S>(storage: S) {
     const body = req.body.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, out) {
-          if (refused(path)) out.error(refusal());
+          const blocked = refusal(path);
+          if (blocked) out.error(blocked);
           else out.enqueue(chunk);
         },
       }),
@@ -570,7 +581,7 @@ async function onLoggedIn(c: Client): Promise<void> {
   });
   markPushAlive();
   const abort = setListenAbort(new AbortController());
-  c.listen({ talk: true, square: false, signal: abort.signal });
+  listenForPush(c, abort.signal);
 
   // The first round of a fresh session -- QR login or resume alike -- is a
   // full one: there is no list yet that pushes could have kept current.
