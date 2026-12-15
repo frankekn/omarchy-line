@@ -341,11 +341,18 @@ reads "Syncing…" while working, usually settling on "Synced HH:MM" within
 seconds (if a refetch was already in flight it waits out that round and the
 button stays on "Syncing…" meanwhile). A failure prints its reason
 (`Sync failed: Can't reach LINE — try again later` and similar), never
-silence. The rebuild
-itself takes eight seconds (linejs's own pusher must get its recovery window
-first, or both loops fight over one connection) but the sync does not wait for
-it. The refetch needs no new connection, so the view comes back first and
-the link heals behind it.
+silence. The refetch runs independently of push recovery. If the push loop
+is still running, the daemon keeps its reader so in-flight decryption stays
+in order. If a restriction removed that reader, a manual sync restores it
+even during the eight-second recovery window. When that window ends,
+`listen()` starts a new loop only if the previous one has exited. Each
+attempt cancels its streams on exit and releases its pending requests.
+Only incoming bytes mark the link healthy.
+
+Every five minutes `[resources]` records process memory in bytes (`rss`,
+`heapUsed`, `external`), tracked push connections, total connection attempts
+for the session and pending push requests. Compare samples from the same PID
+and session to track growth across reconnects.
 
 Reconnect records live here:
 

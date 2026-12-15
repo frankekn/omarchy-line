@@ -25,6 +25,12 @@ of them must update this page in the same commit.
   pane after you press Esc to go back to the list, but it gets no read
   receipts until you view it again. Clicking into its reply box counts as viewing it, and sends one read
   receipt for the messages that arrived in the meantime.
+- **Each signed-in session uses one push loop.** It cancels the previous
+  request before retrying. Only incoming push data confirms that the link
+  is live. Every five minutes the daemon writes process memory usage in
+  bytes and counts of tracked push connections, connection attempts and
+  pending push requests to the local journal. These samples contain no
+  account identifiers or message content.
 - **It does not retry around a restriction.** When LINE answers any request
   with `ABUSE_BLOCK`, `BANNED`, or `EXCESSIVE_ACCESS`, the daemon makes no
   LINE request on its own until you act. It ends the push loop instead of

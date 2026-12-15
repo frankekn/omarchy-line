@@ -64,6 +64,7 @@ import {
 } from "./modules/state.ts";
 import { MEDIA_SWEEP_MS, sweepMedia } from "./modules/caches.ts";
 import { refreshChats } from "./modules/refresh.ts";
+import { client } from "./modules/session.ts";
 import {
   createLocalBridgeBus,
   serve,
@@ -358,9 +359,17 @@ async function main() {
   setOnRefreshRecovered((reason, lastFailureAt) => {
     if (reason === "network") reconnectAfterOutage(lastFailureAt);
   });
-  // refreshChats() returns immediately when there is no session, so this is
-  // free while logged out.
-  setInterval(() => void refreshChats(), POLL_MS);
+  setInterval(() => {
+    if (!client) return;
+    const { push } = client.base;
+    const { rss, heapUsed, external } = Deno.memoryUsage();
+    console.log(
+      `[resources] rss=${rss} heapUsed=${heapUsed} external=${external}` +
+        ` pushConnections=${push.conns.length} attempts=${push.connectionAttempts}` +
+        ` pending=${Object.keys(push.signOnRequests).length}`,
+    );
+    void refreshChats();
+  }, POLL_MS);
   // logind exists only on Linux. Elsewhere, such as macOS with Homebrew dbus,
   // dbus-monitor finds no system bus, exits, and is respawned every 30 s.
   if (Deno.build.os === "linux") startSleepMonitor();

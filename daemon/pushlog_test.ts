@@ -132,14 +132,17 @@ function settle(): Promise<void> {
   return new Promise((r) => setTimeout(r, 80));
 }
 
-Deno.test("a push log is the traffic clock, and never an error", async () => {
+Deno.test("only received push data advances the traffic clock", async () => {
   const m = await loadModule();
   m.setClient(m.makeClient());
   m.watchdogTick(); // nothing stale yet
   const before = m.state().lastPushAt;
   await new Promise((r) => setTimeout(r, 5));
   const lines = await capture(() => {
-    m.onPushLog("[LEGY/PUSH] ping 3", { id: 3 }, true);
+    m.onPushLog("[LEGY/PUSH] writeByte", {}, true);
+    m.onPushLog("[LEGY/PUSH] CONN start read push.", {}, true);
+    assertEquals(m.state().lastPushAt, before);
+    m.onPushLog("[LEGY/PUSH] readByte", {}, true);
   });
   assertEquals(lines, [], "a ping is not journal noise");
   assert(m.state().lastPushAt > before, "the clock moved");

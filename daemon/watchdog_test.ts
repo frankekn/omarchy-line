@@ -31,6 +31,7 @@ interface WatchdogModule {
   setLastPushAt(at: number): void;
   setLastReconnectAt(at: number): void;
   setLogin(login: { status: string; reason?: string }): void;
+  setRestriction(r: { code: string; since: number } | null): void;
   state(): {
     lastPushAt: number;
     reconnecting: boolean;
@@ -93,7 +94,7 @@ export function makeClient(): FakeClient {
   return {
     base: {
       push: { conns: [conn] },
-      poll: { islisten: true },   // linejs leaves this true when its loop dies
+      poll: { islisten: true },
     },
     listen() { calls.listen++; },
   };
@@ -215,7 +216,8 @@ Deno.test("a manual reconnect rebuilds the link without spending the backoff", a
     paced.nextReconnectAt,
     "and so is the gate",
   );
-  assertEquals(m.calls.listen, 2, "the manual one still rebuilt the link");
+  assertEquals(m.calls.close, 2, "the manual one still rebuilt the link");
+  assertEquals(m.calls.listen, 1, "the existing reader stays attached");
 
   // The automatic reasons keep pacing themselves.
   m.setLastPushAt(Date.now() - 5_000);
@@ -240,27 +242,40 @@ Deno.test("push traffic resets the attempt counter and the gate", async () => {
   assertEquals(m.calls.listen, 1); // not stale any more
 });
 
-Deno.test("islisten is cleared only when linejs did not rebuild the conn", async () => {
-  // conns[0] unchanged after the grace wait => the library's pusher loop is
-  // gone and listen() would be a silent no-op without the reset.
-  const dead = await loadModule({ staleMs: 1_000, grace: 10 });
-  const dc = dead.makeClient();
-  dead.setClient(dc);
-  dead.setLastPushAt(Date.now() - 5_000);
-  await dead.reconnectPush("stale");
-  assertEquals(dc.base.poll.islisten, false);
+Deno.test("a reconnect leaves the producer running even between attempts", async () => {
+  const waiting = await loadModule({ grace: 5 });
+  const client = waiting.makeClient();
+  waiting.setClient(client);
+  for (const conns of [client.base.push.conns, []]) {
+    client.base.push.conns = conns;
+    await waiting.reconnectPush("stale");
+    assertEquals(client.base.poll.islisten, true);
+  }
+  assertEquals(waiting.calls.listen, 1);
 
-  // A fresh conn appeared => the loop healed itself; touching islisten would
-  // start a second one.
   const alive = await loadModule({ staleMs: 1_000, grace: 40 });
   const c = alive.makeClient();
   alive.setClient(c);
   alive.setLastPushAt(Date.now() - 5_000);
   const t = setTimeout(() => c.base.push.conns[0] = { close() {} }, 10);
-  await alive.reconnectPush("stale");
+  const pending = alive.reconnectPush("stale");
+  assertEquals(alive.calls.listen, 1, "ready for events during recovery");
+  await pending;
   clearTimeout(t);
   assertEquals(c.base.poll.islisten, true);
   assertEquals(alive.calls.listen, 1);
+});
+
+Deno.test("a restriction during the grace wait stops both listen and refresh", async () => {
+  const m = await loadModule({ grace: 5 });
+  const client = m.makeClient();
+  client.base.poll.islisten = false;
+  m.setClient(client);
+  const pending = m.reconnectPush("manual");
+  m.setRestriction({ code: "ABUSE_BLOCK", since: Date.now() });
+  await pending;
+  assertEquals(m.calls.listen, 0);
+  assertEquals(m.calls.refresh, 0);
 });
 
 Deno.test("a recovered network rebuilds a quiet push link at once, past the backoff gate", async () => {
@@ -281,7 +296,8 @@ Deno.test("a recovered network rebuilds a quiet push link at once, past the back
   // before a later failed round, so it was made while the network was down.
   m.reconnectAfterOutage(Date.now());
   await new Promise((r) => setTimeout(r, 40));
-  assertEquals(m.calls.listen, 2);
+  assertEquals(m.calls.close, 2);
+  assertEquals(m.calls.listen, 1);
 });
 
 Deno.test("a recovery right after a reconnect leaves the fresh link alone", async () => {
@@ -318,5 +334,6 @@ Deno.test("a link rebuilt mid-outage is rebuilt again when the network returns",
   const lastFailureAt = Date.now(); // a later round still failed
   m.reconnectAfterOutage(lastFailureAt);
   await new Promise((r) => setTimeout(r, 40));
-  assertEquals(m.calls.listen, 2);
+  assertEquals(m.calls.close, 2);
+  assertEquals(m.calls.listen, 1);
 });

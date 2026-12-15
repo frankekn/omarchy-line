@@ -16,10 +16,13 @@
 import { assertEquals } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
+import type { Operation } from "@evex/linejs-types";
+import { TCompactProtocol } from "thrift";
 import { loadBlocks } from "./slice_helper.ts";
 
 interface Module {
   calls: { listen: number };
+  onPushLog(type: string, data: unknown, loopAlive: boolean): void;
   restriction: { code: string; since: number } | null;
   haltForRestriction(error: unknown): void;
   liftRestriction(): void;
@@ -33,6 +36,7 @@ const PUSHER_TURN_MS = 4_500;
 
 async function loadModule() {
   const prelude = `
+type Json = Record<string, unknown>;
 type LoginState = { status: string; reason?: string };
 type LinkState = { push: string; since: number; reason?: string; code?: string };
 type Client = import("@evex/linejs").Client;
@@ -70,10 +74,10 @@ function errorLine(e: unknown) { return String((e as Error).message ?? e); }
 // The file is restriction_test.ts's concern; this test is about the pusher.
 function saveRestriction(_held: { code: string; since: number }) {}
 function eraseRestriction() {}
-export { haltForRestriction, liftRestriction, reconnectPush };
+export { haltForRestriction, liftRestriction, reconnectPush, onPushLog };
 `;
   return await loadBlocks<Module>(
-    ["loginerror", "restriction", "watchdog"],
+    ["loginerror", "restriction", "watchdog", "pushlog"],
     prelude,
   );
 }
@@ -114,6 +118,71 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, ms: number): Promise<void> {
   const deadline = Date.now() + ms;
   while (!check() && Date.now() < deadline) await delay(50);
+}
+
+Deno.test("push sync refusals halt before another connection can open", async () => {
+  const codes = { ABUSE_BLOCK: 35, EXCESSIVE_ACCESS: 4, BANNED: 107 };
+  for (const [code, value] of Object.entries(codes)) {
+    const { counts, fetch } = countingTransport();
+    const base = new BaseClient({ device: "ANDROIDSECONDARY", fetch });
+    const m = await loadModule();
+    m.setClient(new Client(base));
+    base.on("log", ({ type, data }) => m.onPushLog(type, data, true));
+    const conn = await base.push.initializeConn();
+    base.push.signOnRequests[1] = [8, "sync", null];
+    const response = base.thrift.writeThrift(
+      [[12, 1, [[8, 1, value]]]],
+      "sync",
+      TCompactProtocol,
+    );
+    // The final response and a ping requiring an ack arrive in one read.
+    const refusal = base.push.buildRequest(
+      3,
+      new Uint8Array([0x80, 1, ...response]),
+    );
+    const ping = base.push.buildRequest(1, new Uint8Array([2, 0, 3]));
+    conn.onDataReceived(new Uint8Array([...refusal, ...ping]));
+    assertEquals(m.restriction?.code, code);
+    assertEquals(base.push.currPingId, 0, "the halt also stops queued frames");
+    assertEquals(conn.reqStream?.abort.signal.aborted, true);
+    await base.push.initializeConn().catch(() => {});
+    assertEquals(counts.push, 1);
+  }
+});
+
+for (const lift of [false, true]) {
+  Deno.test(`reconnect delivers events during grace, restriction lifted = ${lift}`, async () => {
+    const { counts, fetch } = countingTransport();
+    const base = new BaseClient({ device: "ANDROIDSECONDARY", fetch });
+    base.authToken = "fixture";
+    const c = new Client(base);
+    const m = await loadModule();
+    m.setClient(c);
+    let delivered = 0;
+    c.on("event", () => {
+      delivered++;
+    });
+    const reader = m.startListen();
+    const reconnect = m.reconnectPush("manual");
+    assertEquals(
+      reader.signal.aborted,
+      false,
+      "keep the reader and its in-flight decryption",
+    );
+    if (lift) {
+      m.haltForRestriction(refused("ABUSE_BLOCK"));
+      assertEquals(reader.signal.aborted, true);
+      m.liftRestriction();
+      void m.reconnectPush("manual");
+    }
+    base.push.opStream.enqueue({ type: "NOTIFIED_READ_MESSAGE" } as Operation);
+    // End the fake producer after its first attempt, without waiting for retry.
+    base.authToken = undefined;
+    await reconnect;
+    assertEquals(delivered, 1);
+    assertEquals(counts.push, 1);
+    assertEquals(base.push.conns.length, 0);
+  });
 }
 
 Deno.test({
