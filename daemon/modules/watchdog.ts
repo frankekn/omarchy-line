@@ -13,7 +13,13 @@
  */
 import { link, login, setLink, writeState } from "./state.ts";
 import { refreshChats, setForceFullRefresh } from "./refresh.ts";
-import { abortListen, client, listenAbort, setListenAbort } from "./session.ts";
+import {
+  abortListen,
+  client,
+  listenAbort,
+  listenForPush,
+  setListenAbort,
+} from "./session.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { classifyLoginError, errorLine } from "./text.ts";
 import {
@@ -101,7 +107,7 @@ async function reconnectPush(
   const subscribe = () => {
     abortListen();
     const abort = setListenAbort(new AbortController());
-    c.listen({ talk: true, square: false, signal: abort.signal });
+    listenForPush(c, abort.signal);
   };
   // A manual lift can arrive inside an earlier reconnect's grace period.
   // Restore a missing reader even when the connection work coalesces.

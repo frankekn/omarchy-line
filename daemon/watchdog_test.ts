@@ -78,6 +78,9 @@ export let restriction: { code: string; since: number } | null = null;
 export function setRestriction(r: { code: string; since: number } | null) {
   restriction = r;
 }
+import { listenForPush } from "${
+    new URL("./modules/session.ts", import.meta.url).href
+  }";
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 function haltForRestriction() { calls.halt++; }

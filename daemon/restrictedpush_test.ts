@@ -61,12 +61,15 @@ export let listenAbort: AbortController | null = null;
 export let client: Client | null = null;
 export let restriction: { code: string; since: number } | null = null;
 function setLink(next: LinkState | null) { link = next; }
+import { listenForPush } from "${
+    new URL("./modules/session.ts", import.meta.url).href
+  }";
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 export function startListen() {
   const ctrl = setListenAbort(new AbortController());
   calls.listen++;
-  client!.listen({ talk: true, square: false, signal: ctrl.signal });
+  listenForPush(client!, ctrl.signal);
   return ctrl;
 }
 export function setClient(c: Client | null) { client = c; }

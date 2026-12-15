@@ -9,10 +9,24 @@
  * because an imported binding cannot be assigned from outside its module --
  * the values, timing and ordering are unchanged.
  *
- * Dependency direction: session.ts is a leaf (type-only imports). Every other
+ * Dependency direction: session.ts is a leaf within the daemon. Every other
  * module may import from it.
  */
 import type { Client } from "@evex/linejs";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Closing linejs's event stream leaves queued decryptions running. Tag the
+// reader's async work so the session fetch can distinguish a late key lookup
+// from a user-initiated send on the same client.
+const pushWork = new AsyncLocalStorage<boolean>();
+
+export function listenForPush(c: Client, signal: AbortSignal): void {
+  pushWork.run(true, () => c.listen({ talk: true, square: false, signal }));
+}
+
+export function inPushWork(): boolean {
+  return pushWork.getStore() === true;
+}
 
 let client: Client | null = null;
 /**

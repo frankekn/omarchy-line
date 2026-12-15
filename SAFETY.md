@@ -33,8 +33,9 @@ of them must update this page in the same commit.
   account identifiers or message content.
 - **It does not retry around a restriction.** When LINE answers any request
   with `ABUSE_BLOCK`, `BANNED`, or `EXCESSIVE_ACCESS`, the daemon makes no
-  LINE request on its own until you act. It ends the push loop instead of
-  only ignoring its events. The panel shows `LINE restricted this account
+  LINE request on its own until you act. It ends the push loop and blocks
+  further frames on open push uploads and key lookups from queued push
+  events. The panel shows `LINE restricted this account
   (<code>); connection paused — tap to retry`. Automatic traffic starts again
   only when you tap that line, which runs a manual sync, or log in. A restart
   does not lift it: the daemon keeps the pause in `restriction.json`, and at
