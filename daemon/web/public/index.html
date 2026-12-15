@@ -337,8 +337,14 @@
               <g class="reply-art">
                 <path fill="currentColor" stroke="var(--bg)" stroke-width="6"
                   d="M200 71h44a34 34 0 0 1 12 66l4 17-27-15h-33a34 34 0 0 1 0-68Z" />
-                <path stroke="var(--accent-ink)" stroke-width="9"
-                  d="M202 105h.1m20 0h.1m20 0h.1" />
+                <g class="art-signals" stroke="var(--accent-ink)">
+                  <path class="art-dots" stroke-width="9"
+                    d="M202 105h.1m20 0h.1m20 0h.1" />
+                  <use class="art-search" href="#i-search" x="200" y="83"
+                    width="44" height="44" stroke-width="2" />
+                  <use class="art-next" href="#i-right" x="196" y="79"
+                    width="52" height="52" stroke-width="2" />
+                </g>
               </g>
               <path stroke="currentColor" stroke-width="3"
                 d="M236 44l8-20m4 30 20-8M81 105l-12 9" />
@@ -357,12 +363,12 @@
           </div>
           <div id="chat-view" class="chat-view" hidden>
             <header
-              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h2 id="active-name"></h2><span id="active-subtitle" class="muted"></span></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
+              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h2 id="active-name"></h2><span id="active-subtitle" class="muted"></span><time id="reading-day" hidden></time></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
             <div id="messages" class="messages" role="log" aria-live="polite"
               aria-relevant="additions text" aria-labelledby="active-name"
               tabindex="0"></div>
             <div
-              class="message-navigation"><button id="jump-latest" class="icon-button" type="button" hidden data-i18n-title="jumpLatest" aria-label="回到最新訊息" title="回到最新訊息"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></div>
+              class="message-navigation"><button id="jump-latest" class="icon-button" type="button" hidden data-i18n-title="jumpLatest" aria-label="回到最新訊息" title="回到最新訊息"><span id="latest-arrival" data-i18n="latestArrival" hidden></span><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></div>
             <div id="drop-overlay" class="drop-overlay" hidden
               data-i18n="dropFiles">放開以上傳檔案</div>
             <div class="composer-area">
@@ -552,7 +558,11 @@
       </div>
       <ul id="switcher-list" class="switcher-list" role="listbox"
         aria-labelledby="switcher-title"></ul>
-      <p id="switcher-status" class="sr-only" role="status"></p>
+      <div class="switcher-footer">
+        <span id="switcher-status" role="status"></span>
+        <span class="switcher-keys"
+          aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd><span data-i18n="selectChat"></span><kbd>Enter</kbd><span data-i18n="openChatKey"></span></span>
+      </div>
     </dialog>
     <dialog id="message-search" class="switcher message-search"
       aria-labelledby="message-search-title">

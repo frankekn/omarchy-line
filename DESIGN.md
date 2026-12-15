@@ -28,9 +28,9 @@ the top of `app.css`. Check every change in a real browser.
   | Token | Light | Dark | Use |
   | --- | --- | --- | --- |
   | `--bg` | `#f5f5f7` | `#111111` | Conversation and sign-in background |
-  | `--panel` | `#ffffff` | `#181818` | Sidebar, chat header, dialogs, menus |
+  | `--panel` | `#ffffff` | `#181818` | Sidebar, mobile chat header, dialogs, menus |
   | `--panel2` | `#f5f5f7` | `#212121` | Inputs and filled buttons |
-  | `--hover` | `#efeff1` | `#262626` | Hover, and the open chat when it is beside the list |
+  | `--hover` | `#efeff1` | `#262626` | Hover and press feedback |
   | `--line` | `#e3e3e6` | `#2e2e2e` | Hairlines and avatar fill |
   | `--text` | `#181818` | `#ededed` | Primary text |
   | `--muted` | `#6a6a6a` | `#a1a1a1` | Secondary text |
@@ -44,6 +44,9 @@ the top of `app.css`. Check every change in a real browser.
 - The ten named Omarchy themes stay as options. They set the same tokens with
   their own colors.
 - The lightbox stays black in every theme.
+- On desktop the conversation and its header share `--bg` with a 12px outer
+  inset on three sides. The active row mixes 9% `--accent` into `--panel`.
+  The reading date must fit in the header without shifting the messages.
 
 ## Type
 

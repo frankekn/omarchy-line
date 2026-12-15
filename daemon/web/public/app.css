@@ -581,19 +581,17 @@ textarea::placeholder {
    list, so the list marks only a press or hover, like a phone app. */
 @media (width > 700px) {
   .chat-row.active {
-    background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+    background: color-mix(in srgb, var(--accent) 9%, var(--panel));
   }
   .chat-row.active .avatar:not(:has(img)) {
     background: var(--accent);
     color: var(--accent-ink);
   }
-  .chat-row.active .avatar:has(img) {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   .nav-actions .text-button {
     flex: 1 1 auto;
-    min-height: 32px;
+    min-height: 36px;
+    color: var(--text);
+    font-weight: 500;
   }
 }
 @media (hover:hover) and (pointer:fine) {
@@ -762,12 +760,35 @@ textarea::placeholder {
   padding: 24px;
 }
 .empty-art {
-  width: min(100%, 360px);
-  height: min(176px, 28dvh);
+  width: min(100%, 440px);
+  height: min(216px, 28dvh);
   margin-bottom: 16px;
 }
 .empty-art .flight {
   opacity: .48;
+}
+.art-search,
+.art-next,
+.empty-chat:has(.empty-actions button:focus-visible) .art-dots {
+  opacity: 0;
+}
+.empty-chat:has(#empty-switch:focus-visible) .art-search,
+.empty-chat:has(#empty-unread:focus-visible) .art-next {
+  opacity: 1;
+}
+@media (hover:hover) and (pointer:fine) {
+  .empty-chat:has(.empty-actions button:hover) .art-dots {
+    opacity: 0;
+  }
+  .empty-chat:not(:has(:focus-visible)):has(#empty-switch:hover) .art-search,
+  .empty-chat:not(:has(:focus-visible)):has(#empty-unread:hover) .art-next {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .art-signals > * {
+    transition: opacity 140ms ease-out;
+  }
 }
 .empty-chat h2 {
   color: var(--text);
@@ -777,7 +798,7 @@ textarea::placeholder {
 }
 .empty-actions {
   display: grid;
-  width: min(100%, 20rem);
+  width: min(100%, 22rem);
   gap: 8px;
   margin-top: 12px;
 }
@@ -833,9 +854,69 @@ textarea::placeholder {
   background: var(--panel);
   flex: none;
 }
+#reading-day {
+  display: block;
+  flex: none;
+  max-width: 36%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: calc(12rem / 14);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+@media (width > 700px) {
+  .workspace {
+    background: var(--panel);
+  }
+  .conversation {
+    margin: 12px 12px 12px 0;
+    border-radius: 24px;
+    overflow: clip;
+  }
+  .chat-header {
+    background: var(--bg);
+    padding-block: calc(16px + var(--safe-top)) 12px;
+  }
+  .chat-header .avatar {
+    width: 40px;
+    height: 40px;
+  }
+  .chat-actions {
+    background: var(--panel);
+    border-radius: 24px;
+  }
+  .chat-actions .icon-button {
+    border-radius: 50%;
+  }
+  .sidebar-bottom {
+    padding-block: 16px;
+  }
+}
 .chat-heading {
   min-width: 0;
   flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+/* Keep the date inside the existing header height so it cannot move the
+   message under the reader's finger. */
+@container (max-width: 480px) {
+  .chat-heading {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    min-height: calc((var(--message-font-size) * 18 / 14 + 12rem / 14) * 1.2 +
+      8px);
+    gap: 0;
+    line-height: 1.2;
+  }
+  #reading-day {
+    max-width: 100%;
+  }
 }
 .chat-heading h2 {
   margin: 0;
@@ -989,8 +1070,8 @@ textarea::placeholder {
 .sender {
   color: var(--muted);
   font-size: calc(12rem / 14);
-  font-weight: 500;
-  margin: 0 0 4px 4px;
+  font-weight: 600;
+  margin: 0 0 4px;
   min-width: 0;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -1018,6 +1099,11 @@ textarea::placeholder {
 .message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-text:only-child) {
   min-height: 44px;
   align-content: center;
+}
+@container (min-width: 480px) {
+  .bubble:has(> .message-text:only-child) {
+    padding-inline: 16px;
+  }
 }
 .own .bubble {
   background: var(--own);
@@ -1273,6 +1359,17 @@ button.mention {
   cursor: pointer;
   border-radius: 8px;
 }
+.message-menu-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+}
+.message-menu-item .icon {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+}
 .message-menu-item:focus-visible,
 .category-menu-item:focus-visible {
   background: var(--hover);
@@ -1521,11 +1618,16 @@ button.mention {
   cursor: pointer;
 }
 .day-divider {
-  font-weight: 500;
-  text-align: center;
+  width: fit-content;
+  max-width: 100%;
+  margin: 20px auto;
+  padding: 4px 12px;
   color: var(--muted);
+  background: var(--panel);
+  border-radius: 24px;
+  text-align: center;
   font-size: calc(12rem / 14);
-  margin: 24px 0;
+  font-weight: 500;
 }
 .loading-message {
   text-align: center;
@@ -1571,6 +1673,22 @@ button.mention {
 #jump-latest .icon {
   transform: rotate(180deg);
 }
+#jump-latest:has(#latest-arrival:not([hidden])) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 16px 12px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  min-height: 44px;
+  height: auto;
+  border-radius: 24px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+  font-size: calc(14rem / 14);
+  font-weight: 600;
+}
 .composer-area {
   /* Pickers sit above this containing block. Subtract its actual height
      from the chat's height so replies and the on-screen keyboard also fit. */
@@ -1597,10 +1715,60 @@ button.mention {
 .composer:focus-within {
   border-color: var(--accent);
 }
+@media (width > 700px) and (pointer: fine) {
+  .composer {
+    padding: 8px;
+    gap: 8px;
+    border-radius: 16px;
+  }
+  .composer:not(:focus-within) {
+    border-color: var(--line);
+  }
+  .composer-tools {
+    gap: 4px;
+  }
+  .composer .tool-button {
+    border-radius: 50%;
+  }
+  .composer textarea:placeholder-shown + .send-button {
+    background: var(--panel2);
+    color: var(--muted);
+  }
+  .composer textarea:placeholder-shown + .send-button:is(:hover, :focus-visible) {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .composer,
   .search-wrap {
     transition: border-color 140ms ease-out;
+  }
+  /* Keep the scroll surface and pointer targets stationary. */
+  .switcher[open]::backdrop,
+  #settings[open]::backdrop {
+    animation: reveal-surface 150ms ease-out;
+  }
+  .message-menu:popover-open .icon,
+  #chat-options[open] > summary .icon,
+  .chat-row.active .avatar,
+  .chat-open #active-avatar,
+  #latest-arrival:not([hidden]),
+  .composer:has(textarea:not(:placeholder-shown)) .send-button .icon {
+    animation: confirm-action 180ms ease-out;
+  }
+  @keyframes reveal-surface {
+    from {
+      opacity: .72;
+    }
+  }
+  @keyframes confirm-action {
+    from {
+      transform: scale(.92);
+    }
+    65% {
+      transform: scale(1.025);
+    }
   }
   .empty-art .reply-art {
     transform-origin: 62% 60%;
@@ -1628,9 +1796,19 @@ button.mention {
   font-size: var(--message-font-size);
   line-height: 1.4;
 }
-.search-wrap input:focus-visible {
+.search-wrap:has(input:focus-visible) {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: -2px;
+}
+@media (width > 700px) and (pointer: fine) {
+  .search-wrap:has(input:placeholder-shown):not(:focus-within)::after {
+    content: "/" / "";
+    color: var(--muted);
+    background: var(--panel);
+    border-radius: 8px;
+    font-size: calc(12rem / 14);
+    padding: 4px 8px;
+  }
 }
 .send-button {
   display: grid;
@@ -2860,8 +3038,8 @@ button.mention {
 .nav-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 4px;
+  margin-top: 8px;
 }
 .nav-actions .text-button,
 .chat-actions .text-button,
@@ -3036,6 +3214,45 @@ button.mention {
   flex: none;
   width: 44px;
   height: 44px;
+}
+.switcher-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px 16px;
+  gap: 12px;
+  color: var(--muted);
+  font-size: calc(12rem / 14);
+  font-variant-numeric: tabular-nums;
+}
+.switcher-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.switcher-keys kbd {
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+}
+.switcher-keys span + kbd {
+  margin-left: 8px;
+}
+@media (max-width: 700px), (max-height: 480px), (pointer: coarse) {
+  .switcher-footer {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .switcher-keys {
+    display: none;
+  }
 }
 .switcher-list {
   list-style: none;
@@ -3457,6 +3674,9 @@ button.mention {
 .search-snippet {
   overflow-wrap: anywhere;
 }
+.row-preview mark,
+.row-name mark,
+.switcher-name mark,
 .search-snippet mark {
   color: inherit;
   background: none;

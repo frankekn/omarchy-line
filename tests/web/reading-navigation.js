@@ -49,10 +49,17 @@ export async function readingNavigation(h, exposeFollowContext) {
     await page.locator(".day-divider").filter({ hasText: "Yesterday" }).count(),
     1,
   );
+  const viewport = await page.locator("#messages").boundingBox();
   await page.locator("#messages").evaluate((list) => {
     list.scrollTop -= 500;
   });
   await jump.waitFor();
+  const day = page.locator("#reading-day");
+  await day.waitFor();
+  assert.equal(await day.textContent(), "Today");
+  assert.deepEqual(await page.locator("#messages").boundingBox(), viewport);
+  const arrival = page.locator("#latest-arrival");
+  assert.equal(await arrival.isVisible(), false);
   const receive = (index) =>
     page.evaluate((index) => {
       const model = globalThis.__followModel, ctx = globalThis.__followCtx;
@@ -68,6 +75,8 @@ export async function readingNavigation(h, exposeFollowContext) {
     }, index);
   await receive(61);
   assert.equal(await jump.isVisible(), true);
+  await arrival.waitFor();
+  assert.equal(await jump.getAttribute("aria-describedby"), "latest-arrival");
   const bounds = await jump.boundingBox();
   assert.ok(bounds.width >= 44 && bounds.height >= 44);
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390);
@@ -77,6 +86,8 @@ export async function readingNavigation(h, exposeFollowContext) {
     return list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
   });
   assert.equal(await jump.isVisible(), false);
+  assert.equal(await page.locator("#jump-latest").getAttribute("aria-describedby"), null);
+  assert.equal(await day.isVisible(), false);
   assert.equal(
     await page.locator("#messages").evaluate((node) =>
       node === document.activeElement
@@ -98,6 +109,11 @@ export async function readingNavigation(h, exposeFollowContext) {
     await page.locator(".day-divider").filter({ hasText: "Yesterday" }).count(),
     1,
   );
+  await page.locator("#messages").evaluate((list) => list.scrollTop -= 500);
+  await day.waitFor();
+  assert.equal(await day.textContent(), "Yesterday");
+  await jump.click();
+  await day.waitFor({ state: "hidden" });
   h.step(
     "history keeps its position and can return to live following; day captions update across midnight",
   );

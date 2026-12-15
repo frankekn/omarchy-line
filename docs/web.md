@@ -199,7 +199,12 @@ see the sparse-cache limitation below. The page keeps the loaded history while
 you read above the bottom, and defers removal when it would disturb an unread
 marker, a selection, focus or media. After scrolling away from the bottom,
 **Jump to latest** returns to the newest loaded messages and resumes following.
-New messages do not pull you away from older content.
+When you pause while scrolling through history, the header shows the date of
+the first visible message. The date clears when you return to the latest messages.
+When a new incoming message arrives while you are reading older content,
+the button shows **New messages** without moving your reading position.
+This cue is local to the open conversation and clears when you return to the
+bottom.
 
 Adjacent messages from the same author within five minutes form a visual run.
 Dates, unread dividers, replies, system events, unsent messages, pending sends

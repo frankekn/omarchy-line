@@ -7,6 +7,24 @@ export function el(tag, className, text) {
   if (text !== undefined) node.textContent = String(text);
   return node;
 }
+// Fuzzy and normalized matches may not have a contiguous display range.
+// Only mark a literal match in the original spelling, never parsed HTML.
+export function searchHighlighter(query) {
+  const literal = query && query.length <= 256 &&
+    new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+  return (node, text) => {
+    const match = literal && literal.exec(text);
+    if (match) {
+      node.replaceChildren(
+        text.slice(0, match.index),
+        el("mark", "", match[0]),
+        text.slice(match.index + match[0].length),
+      );
+    } else if (node.firstElementChild || node.textContent !== text) {
+      node.textContent = text;
+    }
+  };
+}
 /** A stroke icon from the sprite in index.html. */
 export function icon(name) {
   const ns = "http://www.w3.org/2000/svg";

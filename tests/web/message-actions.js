@@ -432,7 +432,15 @@ export async function messageActions(h) {
   }
   await page.locator(".message-more").last().click();
   await arrive("menu-before-switch");
+  const openBox = await menu.boundingBox();
+  const composer = await page.locator(".composer-area").boundingBox();
+  assert.ok(openBox.y + openBox.height <= composer.y, "menu leaves composer visible");
   const otherMore = page.locator(".message-more").nth(-5);
+  assert.equal(await otherMore.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return button.contains(target);
+  }), true, "the open menu leaves adjacent actions reachable");
   await otherMore.click();
   assert.equal(await menu.isVisible(), true);
   assert.equal(await otherMore.getAttribute("aria-expanded"), "true");

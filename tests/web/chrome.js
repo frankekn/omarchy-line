@@ -140,10 +140,29 @@ async function desktop(h) {
     await page.locator("#empty-unread").textContent(),
     /Open unread chat\s*(Alt\+↓|⌥↓)/,
   );
+  const finePointer = await page.evaluate(() =>
+    matchMedia("(hover: hover) and (pointer: fine)").matches
+  );
+  if (finePointer) {
+    await emptySwitch.hover();
+    await page.waitForFunction(() =>
+      getComputedStyle(document.querySelector(".art-search")).opacity === "1"
+    );
+    h.step("empty-search-pointer-feedback");
+  }
   await emptySwitch.click();
   await page.locator("#switcher-input:focus").waitFor();
   await page.keyboard.press("Escape");
   await page.locator("#empty-switch:focus").waitFor();
+  await page.mouse.move(0, 0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.keyboard.press("Tab");
+  await page.locator("#empty-unread:focus-visible").waitFor();
+  assert.deepEqual(await page.locator(".art-next").evaluate((node) => {
+    const style = getComputedStyle(node);
+    return [style.opacity, style.transitionDuration];
+  }), ["1", "0s"]);
+  await page.emulateMedia({ reducedMotion: null });
   h.step("list-header-buttons-and-empty-pane");
 
   const opener = await bottomLeft(page, "#settings-open");

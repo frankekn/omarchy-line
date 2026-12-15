@@ -1,6 +1,6 @@
 // Quick switcher dialog (Ctrl+K / Cmd+K), the unread tab title and favicon,
 // and the next-unread action. Reads the model; opens chats through ctx.
-import { $, el, setAvatar } from "./dom.js";
+import { $, el, searchHighlighter, setAvatar } from "./dom.js";
 import { visibleChats } from "./protocol.js";
 
 /**
@@ -154,13 +154,19 @@ export function createSwitcherView(ctx) {
     if (dialog.open) {
       results.forEach((chat, i) => previous.set(chat, list.children[i]));
     }
-    results = rankChats(model.chats, input.value).slice(0, MAX_RESULTS);
+    const matches = rankChats(model.chats, input.value);
+    results = matches.slice(0, MAX_RESULTS);
     index = Math.min(index, Math.max(0, results.length - 1));
+    const highlight = searchHighlighter(input.value.trim());
     const nodes = results.map((chat, i) => {
       const reused = previous.get(chat);
       const option = reused || el("li", "switcher-option");
       option.id = `switcher-option-${i}`;
       option.setAttribute("aria-selected", String(i === index));
+      const label = String(chat.name || chat.mid);
+      const name = reused?.querySelector(".switcher-name") ||
+        el("span", "switcher-name");
+      highlight(name, label);
       if (reused) {
         previous.delete(chat);
         return option;
@@ -170,7 +176,6 @@ export function createSwitcherView(ctx) {
       const avatar = el("span", "avatar");
       avatar.setAttribute("aria-hidden", "true");
       setAvatar(avatar, chat.avatarPath, chat.name);
-      const name = el("span", "switcher-name", String(chat.name || chat.mid));
       const details = el("span", "switcher-details");
       details.append(name);
       option.append(avatar, details);
@@ -202,7 +207,12 @@ export function createSwitcherView(ctx) {
       list.append(empty);
     }
     select(index);
-    status.textContent = `${results.length} ${t("switcherResults")}`;
+    const count = matches.length > MAX_RESULTS
+      ? `${results.length} / ${matches.length}`
+      : String(results.length);
+    status.textContent = `${count} ${
+      t(matches.length === 1 ? "switcherResult" : "switcherResults")
+    }`;
   }
   function select(next) {
     if (!results.length) {

@@ -33,7 +33,14 @@ export async function navigation(h) {
   h.step("unread-title-and-favicon");
 
   // The switcher: Ctrl+K from the search box, ranking, keys and ARIA.
-  await page.getByLabel("搜尋聊天").focus();
+  const search = page.getByLabel("搜尋聊天");
+  await search.fill("nav poke");
+  assert.equal(await page.locator(".row-preview mark").first().textContent(), "nav poke");
+  await search.fill("alice");
+  assert.equal(await page.locator(".row-name mark").first().textContent(), "Alice");
+  await search.fill("");
+  assert.equal(await page.locator(".chat-row mark").count(), 0);
+  await search.focus();
   await page.keyboard.press("Control+k");
   const dialog = page.locator("#switcher");
   await dialog.waitFor();
@@ -47,6 +54,8 @@ export async function navigation(h) {
     page.locator("#switcher-list [role=option] .switcher-name")
       .allTextContents();
   assert.equal((await names())[0], "STUB Alice");
+  const marks = page.locator("#switcher-list .switcher-name mark");
+  assert.equal(await marks.first().textContent(), "STUB A");
   const alice = await page.locator("#switcher-list .avatar").first().elementHandle();
   await input.fill("stub alice");
   assert.deepEqual(await names(), ["STUB Alice"]);
@@ -54,6 +63,9 @@ export async function navigation(h) {
   await alice.dispose();
   await input.fill("sb家群");
   assert.deepEqual(await names(), ["STUB 家庭群組"]);
+  assert.equal(await marks.count(), 0);
+  await input.fill("[");
+  assert.deepEqual(await names(), []);
   await input.fill("午餐");
   const lunch = page.getByRole("option", { name: /STUB 午餐揪團.*已隱藏/ });
   await lunch.waitFor();

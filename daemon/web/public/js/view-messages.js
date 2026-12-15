@@ -592,6 +592,7 @@ export function createMessagesView(ctx) {
       renderedTail = null;
       followedTop = null;
       wasAtBottom = true;
+      arrival = null;
       renderedChat = model.active;
       renderedAccount = model.account;
     }
@@ -600,6 +601,14 @@ export function createMessagesView(ctx) {
       String(newest.id) !== String(renderedTail.id) &&
       compareMessages(newest, renderedTail) > 0 &&
       !records.has(`message:${newest.id}:0`);
+    // A local navigation cue only. Never infer a server unread count from
+    // the visible window, or count a history page as a live arrival.
+    if (
+      mode === "follow" && appended && !following && !model.loading &&
+      !newest.unsent && newest.from !== model.account
+    ) {
+      arrival = `message:${newest.id}:0`;
+    }
     let deferTrim = false;
     if (
       mode === "follow" && following && appended && !chatChanged &&
@@ -759,6 +768,7 @@ export function createMessagesView(ctx) {
     renderedTail = lastConfirmed(rows);
     renderedRows = rows;
     renderedDesired = desired;
+    const dayChanged = renderedToday !== today;
     renderedToday = today;
     renderedUnread = model.unreadMarkId;
     const keys = changedStart
@@ -948,18 +958,63 @@ export function createMessagesView(ctx) {
       list.scrollTop = oldTop;
     }
     if (deferTrim) scheduleTrim(list);
-    updateNavigation();
+    updateNavigation(dayChanged || mode === "anchor");
   }
   const list = $("messages"), jumpLatest = $("jump-latest");
-  let wasAtBottom = true;
+  let wasAtBottom = true, arrival = null;
+  const arrivalLabel = $("latest-arrival"), readingDay = $("reading-day");
+  let dayTimer = 0;
+  // Only measure after scrolling settles. Reuse the divider's localized
+  // date rather than formatting every row or observing the entire history.
+  function updateReadingDay() {
+    dayTimer = 0;
+    if (jumpLatest.hidden) return;
+    const row = findVisibleAnchor(list)?.anchor;
+    const time = Number(rowMessages.get(row)?.time);
+    const date = new Date(time);
+    const divider = time && records.get(`day:${date.toDateString()}:0`)?.node;
+    if (!divider) {
+      readingDay.hidden = true;
+      return;
+    }
+    if (readingDay.title !== divider.title) {
+      readingDay.title = divider.title;
+      readingDay.dateTime = date.toISOString();
+    }
+    if (readingDay.textContent !== divider.textContent) {
+      readingDay.textContent = divider.textContent;
+    }
+    readingDay.hidden = false;
+  }
   function isAtBottom() {
     return isFollowing(list) ||
       list.scrollHeight - list.scrollTop - list.clientHeight < 120;
   }
-  function updateNavigation() {
+  function updateNavigation(refreshDay = false) {
     const atBottom = isAtBottom();
     if (!atBottom) wasAtBottom = false;
     const hidden = !model.active || atBottom;
+    if (
+      arrival &&
+      (hidden || !records.has(arrival) || records.get(arrival).message.unsent)
+    ) {
+      arrival = null;
+    }
+    if (arrivalLabel.hidden !== !arrival) {
+      arrivalLabel.hidden = !arrival;
+      if (arrival) jumpLatest.setAttribute("aria-describedby", arrivalLabel.id);
+      else jumpLatest.removeAttribute("aria-describedby");
+    }
+    if (hidden) {
+      if (dayTimer) clearTimeout(dayTimer);
+      dayTimer = 0;
+      if (!readingDay.hidden) readingDay.hidden = true;
+    } else if (
+      refreshDay || jumpLatest.hidden || (!dayTimer && readingDay.hidden)
+    ) {
+      clearTimeout(dayTimer);
+      dayTimer = setTimeout(updateReadingDay, 90);
+    }
     if (jumpLatest.hidden !== hidden) jumpLatest.hidden = hidden;
   }
   jumpLatest.addEventListener("click", () => {
@@ -1016,7 +1071,7 @@ export function createMessagesView(ctx) {
       // Track an anchoring nudge down so a later small move up still leaves.
       followedTop = Math.max(followedTop, list.scrollTop);
     }
-    updateNavigation();
+    updateNavigation(true);
     const atBottomNow = isAtBottom();
     if (atBottomNow && !wasAtBottom && !model.loading) {
       wasAtBottom = true;

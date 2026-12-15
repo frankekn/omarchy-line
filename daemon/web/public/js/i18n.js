@@ -107,6 +107,7 @@ const strings = {
   noMessages: ["還沒有訊息。", "No messages yet."],
   older: ["載入更早的訊息", "Load older messages"],
   jumpLatest: ["回到最新訊息", "Jump to latest"],
+  latestArrival: ["新訊息", "New messages"],
   today: ["今天", "Today"],
   yesterday: ["昨天", "Yesterday"],
   unreadDivider: ["未讀訊息", "Unread"],
@@ -286,7 +287,10 @@ const strings = {
   // Quick switcher, next unread and the tab title.
   switcher: ["切換聊天室", "Switch chat"],
   switcherPlaceholder: ["輸入聊天室名稱", "Type a chat name"],
+  switcherResult: ["個結果", "result"],
   switcherResults: ["個結果", "results"],
+  selectChat: ["選擇", "Select"],
+  openChatKey: ["開啟", "Open"],
   unreadCount: ["未讀", "Unread"],
   nextUnread: ["下一個未讀", "Next unread"],
   openUnread: ["開啟未讀聊天", "Open unread chat"],

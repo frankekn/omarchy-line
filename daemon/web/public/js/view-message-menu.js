@@ -29,6 +29,14 @@ export function makeMessageMenu(t, onClose = () => {}) {
       )
     ) {
       const button = el("button", "message-menu-item", original.title);
+      const glyph = original.querySelector(".icon");
+      if (glyph) button.prepend(glyph.cloneNode(true));
+      if (
+        original.dataset.action === "deleteMessage" ||
+        original.dataset.action === "unsend"
+      ) {
+        button.classList.add("danger-text");
+      }
       button.type = "button";
       button.setAttribute("role", "menuitem");
       button.tabIndex = -1;
@@ -55,15 +63,25 @@ export function makeMessageMenu(t, onClose = () => {}) {
     const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
     const width = viewport?.width || innerWidth,
       height = viewport?.height || innerHeight;
-    menu.style.left = `${
-      Math.max(left + 8, Math.min(anchor.left, left + width - rect.width - 8))
-    }px`;
-    menu.style.top = `${
-      Math.max(
-        top + 8,
-        Math.min(anchor.bottom + 4, top + height - rect.height - 8),
-      )
-    }px`;
+    const pane = trigger.closest(".messages").getBoundingClientRect();
+    const right = left + width - rect.width - 8;
+    const bottom = top + height - rect.height - 8;
+    // Open toward the middle of the conversation. Leave the column of
+    // triggers available for switching rows, even with the menu open.
+    const own = trigger.closest(".own");
+    const side = own ? anchor.left - rect.width - 4 : anchor.right + 4;
+    const fits = side >= Math.max(left, pane.left) + 8 &&
+      side <= Math.min(right, pane.right - rect.width - 8);
+    const x = fits ? side : own ? anchor.right - rect.width : anchor.left;
+    const below = anchor.bottom + 4, above = anchor.top - rect.height - 4;
+    const limit = Math.min(bottom, pane.bottom - rect.height - 8);
+    const y = fits
+      ? Math.min(anchor.top, Math.max(pane.top + 8, limit))
+      : below > limit && above >= top + 8
+      ? above
+      : below;
+    menu.style.left = `${Math.max(left + 8, Math.min(x, right))}px`;
+    menu.style.top = `${Math.max(top + 8, Math.min(y, bottom))}px`;
     menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
   }
   // Run before the conversation's Escape handler (including reaction pickers).

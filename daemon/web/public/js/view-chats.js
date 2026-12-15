@@ -1,6 +1,13 @@
 // Chat list and navigation DOM. Uses protocol sorting and forwards user actions
 // to the controller.
-import { $, el, formatTime, icon, setAvatar } from "./dom.js";
+import {
+  $,
+  el,
+  formatTime,
+  icon,
+  searchHighlighter,
+  setAvatar,
+} from "./dom.js";
 import { categoryNames, flattenGroups, groupChats } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 // The pin and mute marks come from the icon sprite in index.html.
@@ -161,12 +168,13 @@ export function createChatsView(ctx) {
     record.node.classList.toggle("quiet", muted);
     record.badge.classList.toggle("quiet", muted);
   }
-  function updateChat(record, chat, today, times) {
+  function updateChat(record, chat, today, times, query, highlight) {
     const active = record.mid === model.active;
     const selected = record.mid === model.selectedChat;
     // Chat patches replace one row and keep the other row objects intact.
     if (
       record.row === chat && record.values?.today === today &&
+      record.values.query === query &&
       record.active === active && record.selected === selected
     ) return;
     record.row = chat;
@@ -177,6 +185,7 @@ export function createChatsView(ctx) {
       }`,
       avatarPath: chat.avatarPath || "",
       avatarName: chat.name || "",
+      query,
       lastTime: Number(chat.lastTime || 0),
       today,
       preview: `${chat.lastFrom ? `${chat.lastFrom}: ` : ""}${
@@ -191,8 +200,8 @@ export function createChatsView(ctx) {
       !previous || previous.pinned !== values.pinned ||
       previous.muted !== values.muted
     ) updateMarks(record, values.pinned, values.muted);
-    if (!previous || previous.label !== values.label) {
-      record.name.textContent = values.label;
+    if (previous?.query !== query || previous.label !== values.label) {
+      highlight(record.name, values.label);
     }
     if (
       !previous || previous.avatarPath !== values.avatarPath ||
@@ -211,8 +220,8 @@ export function createChatsView(ctx) {
       const label = times.get(minute);
       if (record.timeText.data !== label) record.timeText.data = label;
     }
-    if (!previous || previous.preview !== values.preview) {
-      record.preview.textContent = values.preview;
+    if (previous?.query !== query || previous.preview !== values.preview) {
+      highlight(record.preview, values.preview);
     }
     if (!previous || previous.unread !== values.unread) {
       record.node.classList.toggle("has-unread", values.unread > 0);
@@ -248,7 +257,8 @@ export function createChatsView(ctx) {
       pressed.accountChanged = true;
     }
     const list = $("chat-list"),
-      query = $("search").value,
+      query = $("search").value.trim(),
+      highlight = searchHighlighter(query),
       groups = groupChats(
         model.chats,
         query,
@@ -333,7 +343,7 @@ export function createChatsView(ctx) {
           };
         records.set(key, record);
       }
-      if (chat) updateChat(record, chat, today, times);
+      if (chat) updateChat(record, chat, today, times, query, highlight);
     }
     placeKeyedNodes(list, keys, records, changes);
     order = keys;
