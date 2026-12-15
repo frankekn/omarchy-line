@@ -273,7 +273,9 @@ chat you open. If LINE refuses that request, the panel shows LINE's error.
 Other codes do not halt the daemon. A Talk sync `MAINTENANCE_ERROR` leaves
 no successor request, even if the connection keeps receiving pings. The daemon
 marks the link down and linejs closes that stream. The same producer retries
-from the saved revision after its usual four-second delay. `NOT_AVAILABLE_USER` can
+from the saved revision after 4, 8, 16, 32 and then 60 seconds. During
+maintenance, pings keep the transport clock current. Only a successful Talk
+sync restores the link and resets the delay. `NOT_AVAILABLE_USER` can
 come from the target of one request, such as a send to a deleted account.
 `ACCOUNT_NOT_MATCHED` belongs to the login flow. Both fail only the request
 that got them.

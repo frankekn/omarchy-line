@@ -23,6 +23,7 @@ import { loadBlocks } from "./slice_helper.ts";
 interface Module {
   calls: { listen: number };
   lastPushAt: number;
+  linkEdges: string[];
   link: { push: string } | null;
   onPushLog(type: string, data: unknown, loopAlive: boolean): void;
   restriction: { code: string; since: number } | null;
@@ -60,7 +61,11 @@ export let link: LinkState | null = { push: "down", since: 1 };
 export let listenAbort: AbortController | null = null;
 export let client: Client | null = null;
 export let restriction: { code: string; since: number } | null = null;
-function setLink(next: LinkState | null) { link = next; }
+export const linkEdges: string[] = [];
+function setLink(next: LinkState | null) {
+  if (next) linkEdges.push(next.push);
+  link = next;
+}
 import { listenForPush } from "${
     new URL("./modules/session.ts", import.meta.url).href
   }";
@@ -144,13 +149,15 @@ Deno.test("a ping read from the transport advances the watchdog clock", async ()
   assertEquals(m.link?.push, "up");
 });
 
-Deno.test("maintenance retries Talk once and resumes sync on the replacement stream", async () => {
+Deno.test("repeated maintenance backs off and pings cannot restore Talk before sync", async () => {
   const m = await loadModule();
   const replies: Uint8Array[] = [];
+  const times: number[] = [];
   let attempts = 0;
   const base = new BaseClient({
     device: "ANDROIDSECONDARY",
     fetch: () => {
+      times.push(performance.now());
       const reply = replies[attempts++];
       return new Response(
         new ReadableStream<Uint8Array>({
@@ -164,16 +171,17 @@ Deno.test("maintenance retries Talk once and resumes sync on the replacement str
   });
   const frame = (payload: Uint8Array) =>
     base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
-  // TalkException.MAINTENANCE_ERROR followed on the next connection by
-  // a full sync with nextRevision 42. Each connection starts with id 1.
+  // Two maintenance replies, then a full sync with nextRevision 42. Each
+  // connection starts with id 1. The second one receives a ping first.
+  const maintenance = frame(base.thrift.writeThrift(
+    [[12, 1, [[8, 1, 33]]]],
+    "sync",
+    TCompactProtocol,
+  ));
+  const ping = base.push.buildRequest(1, new Uint8Array([2, 0, 1]));
   replies.push(
-    frame(
-      base.thrift.writeThrift(
-        [[12, 1, [[8, 1, 33]]]],
-        "sync",
-        TCompactProtocol,
-      ),
-    ),
+    maintenance,
+    new Uint8Array([...ping, ...maintenance]),
     frame(
       base.thrift.writeThrift(
         [[12, 0, [[12, 2, [[10, 2, 42]]]]]],
@@ -195,9 +203,18 @@ Deno.test("maintenance retries Talk once and resumes sync on the replacement str
     assertEquals(m.restriction, null);
     assertEquals(m.link?.push, "down");
     assertEquals(attempts, 1);
-    await until(() => Number(base.poll.sync.talk.revision) === 42, 6_000);
+    assertEquals(base.push.maintenanceRetryMs, 4_000);
+    await until(() => attempts === 2 && !base.push.conns.length, 6_000);
+    assertEquals(base.push.currPingId, 1);
+    assertEquals(base.push.maintenanceRetryMs, 8_000);
+    assertEquals(m.linkEdges, ["up", "down"]);
+    await until(() => Number(base.poll.sync.talk.revision) === 42, 10_000);
     assertEquals(Number(base.poll.sync.talk.revision), 42);
-    assertEquals(attempts, 2);
+    assertEquals(attempts, 3);
+    assert(times[1] - times[0] >= 3_900);
+    assert(times[2] - times[1] >= 7_900);
+    assertEquals(base.push.maintenanceRetryMs, 0);
+    assertEquals(m.linkEdges, ["up", "down", "up"]);
     assertEquals(m.link?.push, "up");
     assertEquals(Object.keys(base.push.signOnRequests), ["2"]);
   } finally {
@@ -230,6 +247,7 @@ Deno.test("push sync refusals halt before another connection can open", async ()
     const ping = base.push.buildRequest(1, new Uint8Array([2, 0, 3]));
     conn.onDataReceived(new Uint8Array([...refusal, ...ping]));
     assertEquals(m.restriction?.code, code);
+    assertEquals(base.push.maintenanceRetryMs, 0);
     assertEquals(base.push.currPingId, 0, "the halt also stops queued frames");
     assertEquals(conn.reqStream?.abort.signal.aborted, true);
     await base.push.initializeConn().catch(() => {});
