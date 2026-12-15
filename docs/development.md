@@ -469,7 +469,10 @@ deno run --cached-only --frozen --v8-flags=--expose-gc --allow-env=TMPDIR \
   --allow-read="$TMPDIR" --allow-write="$TMPDIR" bench/state_store_bench.ts
 ```
 
-An optional final argument sets the index budget in MiB for that run. The JSON
+Pass `--sqlite` after the script name to build `index.db` from the same fixture
+and time page reads separately from the initial build. The reported database
+size covers the main database file only. Peak RSS includes the initial build.
+For the JSONL path an optional numeric argument sets the index budget in MiB. The JSON
 output covers 65,536 synthetic messages, 50-row pages, CPU and wall times,
 logical JSONL reads, post-GC heap and process peak RSS. A cold store starts with
 an empty index and a warm OS file cache. Peak RSS includes fixture generation.

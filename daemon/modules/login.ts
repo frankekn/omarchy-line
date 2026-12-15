@@ -1054,7 +1054,7 @@ async function logoutClaimed(
     // would hand it messages, reactions and 已讀 that are not its own. `eventSeq`
     // deliberately does not reset -- a seq that went backwards inside one bootId
     // is the one thing the panel cannot make sense of.
-    clearEvents();
+    await clearEvents();
     if (revokeCredentials && publishIdle && draftStore.clearAll()) {
       await draftStore.save().catch(() => {});
     }

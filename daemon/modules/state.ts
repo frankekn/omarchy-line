@@ -887,12 +887,30 @@ export function setChatListHealth(
 }
 
 /** Logout empties the ring; eventSeq deliberately keeps counting. */
-export function clearEvents(): void {
+export function clearEvents(): Promise<void> {
   events = [];
   try {
     attachedEventLog?.clear();
   } catch { /* best-effort */ }
-  scheduleEventsWrite();
+  // Logout blocks ordinary state writes. Drain the old writer, then clear
+  // the legacy ring before another account can connect on the same boot.
+  if (eventsWriteTimer !== null) clearTimeout(eventsWriteTimer);
+  eventsWriteTimer = null;
+  eventsWriting = eventsWriting.then(async () => {
+    try {
+      await writeAtomic(
+        EVENTS_PATH,
+        JSON.stringify({ bootId: BOOT_ID, events: [], updatedAt: Date.now() }),
+      );
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) {
+        await Deno.remove(EVENTS_PATH);
+      }
+    }
+  }).catch((error) =>
+    console.error("[state] events clear failed:", errorLine(error))
+  );
+  return eventsWriting;
 }
 
 /** A hand-off or a ringing call from a retired session must not survive logout. */

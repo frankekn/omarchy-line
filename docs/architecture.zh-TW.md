@@ -54,8 +54,15 @@ daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）保存四項 s
 - `state.json` 存登入狀態、聊天列表和未讀數。daemon 每 30 秒檢查是否有尚未發布的清單或
   更新狀態變化，閒置時每 90 秒寫一次完整快照。即使剛更新過聊天清單，Web bridge 也會轉送
   每次新的 `heartbeatSeq`。
-- 歷史訊息快取未命中時，超過 64 KiB 的 JSONL 檔會分段讀取。為了依序套用編輯、收回及刪除，
-  仍會讀完整個檔案。每個 store 最多保留 64 間聊天室，每間最多索引 8,000 筆有序訊息。
+- 歷史訊息快取未命中時，daemon 優先從 SQLite 分頁或查詢單則訊息。`history_rows` 保存
+  合併後的訊息及十進位排序鍵，`history_sources` 保存來源檔案的大小、時間戳記與 inode。
+  JSONL 追加成功後，同一批分頁資料與檔案進度在同一筆 SQLite 交易內更新，搜尋仍即時可見。
+  舊搜尋索引會在下次帳號掃描時補建分頁。預期外的檔案異動會觸發該聊天室完整重讀。
+  掃描會跳過仍有待寫入資料的聊天室，避免舊資料蓋掉剛收到的收回標記。每個帳號最多快取
+  兩頁 SQLite 查詢結果，每頁最多 100 筆、131,072 個 UTF-16 碼元。索引寫入時清除此快取。
+- JSONL 仍是復原來源。尚有待寫入訊息、索引失效、編號格式不支援或本機隱藏規則需要補足頁面時，
+  程式可回退至檔案，超過 64 KiB 的檔案分段讀取，依序套用編輯、收回及刪除。
+  每個 store 最多保留 64 間聊天室，每間最多索引 8,000 筆有序訊息。
   快取以有效紀錄序列化後的大小加上每筆 96 位元組估算，預算 24 MiB。超額時先釋放最久未用的
   閒置聊天室。待寫入或壓縮中的資料可暫時超出預算。單間超額時，處理完成後就釋放該間索引。
 - `events.json` 是最新 200 筆即時事件的環狀緩衝：新訊息、已讀、表情回應、收回、
@@ -67,14 +74,19 @@ daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）保存四項 s
   的時候，daemon 也會把每一筆新事件直接推過 socket，所以新訊息一秒內就會出現。
   socket 斷掉之後，面板靠 `events.json` 補齊。
 
+主程序共用 Web gateway 和瀏覽器推播服務。各帳號的 LINE 連線、金鑰、限制狀態、事件序號、
+媒體與訊息快取仍各自使用獨立程序與狀態目錄。合併程序需要先隔離所有模組層級快取，也會
+擴大程序崩潰時的影響範圍。變更這些邊界前，先比較各帳號的 `[resources]` 取樣與快取未命中次數。
+
 `state.json` 的 `updatedAt` 超過 3 分鐘沒動，面板就顯示 `DAEMON 離線`。
 
 網頁版（[web.zh-TW.md](web.zh-TW.md)）是 daemon 的另一個 client，不是第三個
 session 擁有者。有設 `ENIL_WEB_ADDR` 時，daemon 會同時提供 `daemon/web/`。
 default profile 使用 in-process bridge bus；獨立 server 和 named child profile 則使用
 各自 profile 的 unix socket。兩條路共用指令、回應、session 擷取時機與 queue admission
-契約；事件回補路徑則分開：in-process bus 可以讀持久的 SQLite event log，socket bridge
-讀 `events.json`。daemon 原子寫入 `state.json` 後，內嵌模式會立刻通知共用的 feed；
+契約。v2 事件游標使用 SQLite 事件紀錄。內嵌模式直接讀取，socket bridge 另開短期連線，
+向該帳號的 daemon 發出 `events` 查詢，原連線保留即時推送。事件有缺口時重新載入歷史。
+舊版仍使用 `events.json`。daemon 原子寫入 `state.json` 後，內嵌模式會立刻通知共用的 feed；
 獨立 server 則每 500 毫秒輪詢外部檔案變動。中間的快照可能略過。協商 state-delta
 子協定的網頁，對大型聊天清單會在 patch 較小時使用帶版本的聊天列差異；舊版網頁
 仍收到完整快照。每條連線先收到完整快照，patch 沒有對應基礎時重新連線。bridge

@@ -36,6 +36,7 @@
  */
 import { Buffer } from "node:buffer";
 import { writeAtomicIf } from "../atomicfile.ts";
+import { type FileStamp, type PageQuery, stamp } from "./historypages.ts";
 import {
   comparableLine,
   idCompare,
@@ -98,6 +99,7 @@ interface ChatFile extends MessageIndex {
   loading: Promise<void> | null;
   /** Non-empty lines currently on disk; the compaction trigger's dividend. */
   diskLines: number;
+  nextCompactCheck?: number;
   /** Unknown until the first read or append, including after LRU eviction. */
   needsSeparator?: boolean;
   /** Estimated live lines outside the capped index, for compaction only. */
@@ -184,7 +186,7 @@ function stripped(rec: Json): Json {
  * Temporary input storage is one chunk plus the longest unfinished line.
  * Propagate read errors so compaction can never commit a partial replay.
  */
-async function scanJsonl(
+export async function scanJsonl(
   path: string,
   visit: (line: Json, raw: string) => void,
 ): Promise<{ lines: number; needsSeparator: boolean }> {
@@ -322,8 +324,23 @@ export interface MessageStore {
 }
 
 export interface MessageStoreObserver {
+  /** Protect synchronous search updates from an older archive replay. */
+  setPending?(key: string, pending: boolean): void;
+  pageCount?(myMid: string, chat: string): number;
+  readPage?(
+    myMid: string,
+    chat: string,
+    file: FileStamp,
+    query: PageQuery,
+  ): Json[] | undefined;
   onAppend?(myMid: string, chat: string, records: Json[]): void;
-  onPlain?(myMid: string, chat: string, id: string, fields: Json): void;
+  onPlain?(
+    myMid: string,
+    chat: string,
+    id: string,
+    fields: Json,
+    of: string,
+  ): void;
   onTombstone?(myMid: string, chat: string, id: string): void;
   onDeleteMessage?(myMid: string, chat: string, id: string): void;
   onDeleteChat?(myMid: string, chat: string): void;
@@ -331,7 +348,8 @@ export interface MessageStoreObserver {
     myMid: string,
     chat: string,
     prevSize: number,
-    stat: { size: number; mtimeMs: number; ino: number },
+    stat: FileStamp,
+    batch?: { before: FileStamp | null; lines: readonly string[] },
   ): void;
 }
 
@@ -397,6 +415,9 @@ export function createMessageStore(
     f.busy++;
     f.writing = f.writing.then(work).finally(() => {
       f.busy--;
+      if (!f.busy && !f.pending.length) {
+        opts.onWrite?.setPending?.(f.key, false);
+      }
       if (!f.loading) trimFiles();
     });
     return f.writing;
@@ -539,8 +560,9 @@ export function createMessageStore(
     if (f.needsSeparator ?? await needsSeparator(f.path)) {
       lines[0] = "\n" + lines[0];
     }
+    const body = lines.join("");
     try {
-      await Deno.writeTextFile(f.path, lines.join(""), {
+      await Deno.writeTextFile(f.path, body, {
         append: true,
         mode: 0o600,
       });
@@ -552,18 +574,15 @@ export function createMessageStore(
     if (fileSynced) {
       const prevSize = before?.isFile ? before.size : 0;
       const after = await Deno.lstat(f.path).catch(() => null);
-      if (after?.isFile && after.size > prevSize) {
+      if (after?.isFile && after.size - prevSize === Buffer.byteLength(body)) {
         const sep = f.key.indexOf("/");
         if (sep > 0) {
           fileSynced(
             f.key.slice(0, sep),
             f.key.slice(sep + 1),
             prevSize,
-            {
-              size: after.size,
-              mtimeMs: after.mtime ? Math.trunc(after.mtime.getTime()) : 0,
-              ino: after.ino ?? 0,
-            },
+            stamp(after),
+            { before: before?.isFile ? stamp(before) : null, lines },
           );
         }
       }
@@ -597,6 +616,7 @@ export function createMessageStore(
   function enqueue(f: ChatFile, line: Json): void {
     const raw = safeLine(line);
     if (f.loaded) applyLine(f, line, raw);
+    if (!f.pending.length) opts.onWrite?.setPending?.(f.key, true);
     f.pending.push(raw + "\n");
     if (f.timer !== null) return;
     f.timer = setTimeout(() => {
@@ -619,6 +639,31 @@ export function createMessageStore(
   ): boolean {
     if (!rec || rec._deleted === true) return false;
     return !opts.shouldKeep || opts.shouldKeep(myMid, chat, rec);
+  }
+
+  // Read one indexed page only when the file has no newer in-memory state.
+  // Keep the stat and SQLite read in the same turn as the ownership check.
+  function indexed(f: ChatFile, me: string, chat: string, query: PageQuery) {
+    const read = opts.onWrite?.readPage;
+    if (!read || !idle(f) || f.observerDirty) return undefined;
+    // Periodically replay a busy archive to check its compaction ratio.
+    // A capped memory index cannot answer pages older than its first row.
+    if (f.loaded && !f.droppedLines) return undefined;
+    try {
+      if (!f.loaded && f.diskLines > (f.nextCompactCheck ?? compactMinLines)) {
+        const live = opts.onWrite?.pageCount?.(me, chat) ?? 0;
+        if (f.diskLines > live * compactRatio) return undefined;
+        f.nextCompactCheck = live * compactRatio;
+      }
+      const info = Deno.lstatSync(f.path);
+      if (!info.isFile) return undefined;
+      const rows = read(me, chat, stamp(info), query);
+      // A local cutoff can hide a whole page. Let the file store fill it.
+      if (rows?.every((row) => visibleRecord(me, chat, row))) return rows;
+    } catch {
+      // A missing, locked or damaged index leaves JSONL available.
+    }
+    return undefined;
   }
 
   return {
@@ -676,7 +721,7 @@ export function createMessageStore(
       appendLine(myMid, chat, { chatMid: chat, id, _plain: fields, _of: of });
       if (storable(myMid, chat) && opts.onWrite?.onPlain) {
         try {
-          opts.onWrite.onPlain(myMid, chat, id, fields);
+          opts.onWrite.onPlain(myMid, chat, id, fields, of);
         } catch {
           const f = files.get(`${myMid}/${chat}`);
           if (f) f.observerDirty = true;
@@ -704,6 +749,8 @@ export function createMessageStore(
     async get(myMid, chat, id) {
       if (!storable(myMid, chat) || !id) return null;
       const f = fileFor(myMid, chat);
+      const page = indexed(f, myMid, chat, { id });
+      if (page) return page[0] ?? null;
       await openFile(f);
       const rec = f.recs.get(id);
       return visibleRecord(myMid, chat, rec) ? rec! : null;
@@ -711,6 +758,8 @@ export function createMessageStore(
     async tail(myMid, chat, count) {
       if (!storable(myMid, chat)) return null;
       const f = fileFor(myMid, chat);
+      const page = indexed(f, myMid, chat, { count });
+      if (page) return page.length ? page : null;
       await openFile(f);
       if (!f.order.length) return null;
       const want = Math.max(1, count);
@@ -725,6 +774,8 @@ export function createMessageStore(
     async pageBefore(myMid, chat, anchorId, count) {
       if (!storable(myMid, chat)) return null;
       const f = fileFor(myMid, chat);
+      const page = indexed(f, myMid, chat, { count, before: anchorId });
+      if (page) return page;
       await openFile(f);
       let at = f.order.lastIndexOf(anchorId);
       let deletedAnchor = false;
@@ -779,6 +830,7 @@ export function createMessageStore(
         const id = parsed ? messageIdOf(parsed) : "";
         if (id) ids.add(id);
       }
+      opts.onWrite?.setPending?.(f.key, true);
       f.pending = [];
       clearIndex(f);
       f.loaded = true;

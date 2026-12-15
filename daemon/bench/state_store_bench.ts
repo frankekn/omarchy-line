@@ -12,9 +12,11 @@ import { resourceUsage } from "node:process";
 import { writeAtomic } from "../atomicfile.ts";
 import { loadDaemonConfig } from "../modules/config.ts";
 import { createMessageStore } from "../modules/store.ts";
+import { createMessageIndex } from "../modules/index.ts";
 import type { PluginChat } from "../modules/types.ts";
 
-const budget = Deno.args.length ? Number(Deno.args[0]) : undefined;
+const sqlite = Deno.args[0] === "--sqlite";
+const budget = !sqlite && Deno.args.length ? Number(Deno.args[0]) : undefined;
 if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 0)) {
   throw new Error("Expected a non-negative index budget in MiB");
 }
@@ -74,12 +76,11 @@ function memoryAfterGc() {
 }
 
 async function history(root: string, sizes: Map<string, number>) {
-  const store = createMessageStore(
-    root,
-    budget === undefined ? {} : {
-      maxIndexBytes: budget * 1024 * 1024,
-    },
-  );
+  const index = sqlite ? createMessageIndex(`${root}/index.db`) : null;
+  const store = createMessageStore(root, {
+    maxIndexBytes: budget === undefined ? undefined : budget * 1024 * 1024,
+    onWrite: index?.storeObserver,
+  });
   const ordinary = Array.from({ length: ordinaryChats }, (_, i) => i + 1);
   const { readTextFile, open } = Deno;
   let opens = 0, bytes = 0;
@@ -144,12 +145,21 @@ async function history(root: string, sizes: Map<string, number>) {
   }
 
   try {
+    const start = performance.now();
+    await index?.syncAccount(account, root);
+    const build = index
+      ? {
+        wallMs: performance.now() - start,
+        dbBytes: (await Deno.stat(`${root}/index.db`)).size,
+      }
+      : null;
     const baselineAfterGc = memoryAfterGc();
     const largeCold = await scan([0]);
-    if (!largeCold.jsonlLogicalReadBytes) {
-      throw new Error("Cold JSONL read was not instrumented");
+    if (Boolean(largeCold.jsonlLogicalReadBytes) === sqlite) {
+      throw new Error("Unexpected history read source");
     }
     return {
+      build,
       baselineAfterGc,
       largeCold,
       largeWarm: await scan(Array<number>(100).fill(0)),
@@ -161,6 +171,7 @@ async function history(root: string, sizes: Map<string, number>) {
     Deno.readTextFile = readTextFile;
     Deno.open = open;
     await store.flush(); // keep the store reachable through the last GC
+    index?.close();
   }
 }
 

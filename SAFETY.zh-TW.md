@@ -140,7 +140,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `storage.json.corrupt-<時間>` | 不是有效 JSON、或內容不是 JSON 物件，而被移到一旁的 session 檔，裡面可能還有你的金鑰。daemon 在移動前先把它設為 `0600`；設不了時（例如檔案屬於別的使用者）會記一行 log，並照樣移走。daemon 不會刪除它，每次啟動都會把它設回 `0600`，設不了時會在 log 記下檔名。移動本身失敗時，daemon 會記一行 log，`storage.json` 維持原樣：恢復登入與登入會回報錯誤，之後每次嘗試都會再移一次。 |
 | `storage.json.<pid>.<n>.tmp`（舊版為 `storage.json.<pid>.tmp`） | 寫入 session 時在改名前因當機中斷留下的檔案，內有整份 session，包括 token。daemon 每次啟動都會刪除這些檔案；刪不掉的會在 log 記下檔名並留著，下次啟動再試。 |
 | `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。釋放記憶體索引會保留磁碟上的歷史紀錄，壓縮時也會保留有效訊息和刪除標記。 |
-| `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的可重建 SQLite + FTS5 搜尋索引（含解密後的 Letter Sealing 明文），權限同為 `0600`，不另加密。 |
+| `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的 SQLite 歷史分頁與 FTS5 搜尋索引，可從 JSONL 重建。資料庫也保存完整訊息、表情回應、收回與刪除標記、二進位訊息欄位以及快取的 Letter Sealing 解密明文。權限為 `0600`，不另加密。 |
 | `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |
 | `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音與影片；可選設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB` 限制影片大小）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
 | `media/albums/` | 使用者檢視相簿或相簿預覽時透過 LINE Moa（`channelId: 1375220249`）即時下載的相簿照片／影片，以權限 `0600` 原子儲存在 `media/albums/<chatMid>/<albumId>/<oid>`，並受 `ENIL_MEDIA_MAX_AGE_DAYS`／`ENIL_MEDIA_MAX_MB` 保留策略控管（遇限流／封鎖訊號同規立即停止）。 |

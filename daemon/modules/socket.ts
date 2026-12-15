@@ -975,10 +975,15 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         let truncated = false;
         if (cursor === "tail") {
           eventsOut = [];
+        } else if (cursor && cursor.streamId && !sameStream) {
+          eventsOut = [];
+          truncated = true;
         } else if (cursor && (sameStream || sameBoot)) {
           const page = eventLog.since(cursor.seq, { limit: 1_000 });
-          eventsOut = page.events;
-          truncated = page.truncated;
+          truncated = page.truncated ||
+            cursor.seq + page.events.length !== lastSeq ||
+            page.events.some((event, i) => event.seq !== cursor.seq + i + 1);
+          eventsOut = truncated ? [] : page.events;
         } else {
           const fromSeq = Math.max(0, lastSeq - 200);
           eventsOut = eventLog.since(fromSeq, { limit: 200 }).events;

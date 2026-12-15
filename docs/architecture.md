@@ -73,13 +73,34 @@ The daemon stores four state artifacts in `~/.local/state/enil/` (or
   pushes each new event over the socket, so new messages appear within a
   second. `events.json` is the catch-up path after the socket drops.
 
-The history store scans cold JSONL files over 64 KiB in chunks. It still
-reads the full file to apply edits, recalls and deletions in order. Each store
+The daemon uses SQLite for cold history pages and single-message lookups.
+`history_rows` stores merged messages with a decimal sort key. `history_sources`
+records the size, timestamp and inode of each source file. A successful JSONL
+append folds its batch and advances the file markers in one SQLite transaction.
+Search updates remain immediately visible. An older search-only database gains
+the page tables during the next account scan. An unexpected file change requires
+replaying that chat because the earlier bytes may also have changed.
+Reconciliation skips a chat with pending writes to avoid restoring an older
+version over a live recall. Each profile retains at most two recent SQLite
+pages with at most 100 rows and 128 Ki UTF-16 code units per page. Index
+writes invalidate both pages.
+
+JSONL remains the recovery archive. Pending writes, a stale or unavailable
+index, unsupported ids or a local visibility filter can require file replay.
+The store scans files over 64 KiB in chunks and applies edits, recalls and
+deletions in order. Each store
 retains up to 64 chats with up to 8,000 ordered messages per chat. A 24 MiB
 budget estimates the serialized size of live records plus 96 bytes per entry.
 The store evicts the least recently used idle chats first. Pending writes and
 compaction can temporarily exceed the budget. A chat larger than the budget
 is served without keeping its index after the work finishes.
+
+The parent process shares the Web gateway and browser push delivery across
+profiles. Keep each profile's LINE session, keys, restriction state, event
+sequence, media and message caches in its own process and state directory.
+Combining those processes would require isolating every module-level cache
+and would enlarge the impact of a crash. Compare per-profile `[resources]`
+samples and cache misses before changing those boundaries.
 
 When `state.json`'s `updatedAt` has not moved for 3 minutes, the panel shows
 `DAEMON OFFLINE`.
@@ -89,8 +110,10 @@ session owner. When `ENIL_WEB_ADDR` is set, the daemon also serves
 `daemon/web/`. The default profile uses the in-process bridge bus; standalone
 servers and named child profiles use the profile's Unix socket. Both paths
 share the command, reply, session-capture, and queue-admission contract. Their
-event catch-up paths remain separate: the in-process bus can read the durable
-SQLite event log, while the socket bridge reads `events.json`. After an
+v2 event cursors use the durable SQLite log. The embedded bus reads it directly.
+The socket bridge queries the profile's `events` command over a short-lived
+connection while live pushes queue on the original connection. A gap requires
+a history reload. Legacy clients still use `events.json`. After an
 atomic `state.json` write, the embedded daemon immediately notifies a shared
 feed; standalone servers use a 500 ms poll for external file changes.
 Intermediate snapshots may be skipped. Large chat lists use versioned row

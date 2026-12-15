@@ -7,8 +7,8 @@
  * live write-observer hooks, and automatically rebuilds on corruption or schema
  * version change.
  *
- * Dependency direction: imports only search.ts, store.ts (sealedVersion), and
- * types.ts. Never imports env/state/session.
+ * The file store and the page index share JSONL replay and version checks.
+ * This module never imports env/state/session.
  */
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { pooledMap } from "../pool.ts";
@@ -17,8 +17,6 @@ import {
   isRecordUnsent,
   JSONL_FILE_RE,
   MEDIA_CONTENT_TYPES,
-  mergeJsonlRecord,
-  messageIdOf,
   parseJsonlLine,
   sealedVersion,
   SEGMENT_RE,
@@ -39,14 +37,23 @@ import {
   removeDbFiles,
   WAL_JOURNAL_SIZE_LIMIT,
 } from "./sqlite.ts";
-import type { MessageStoreObserver } from "./store.ts";
+import { type MessageStoreObserver, scanJsonl } from "./store.ts";
+import {
+  appendPages,
+  forgetPages,
+  matchesSource,
+  PAGE_SCHEMA,
+  pageBatch,
+  readPage,
+  savePages,
+  stamp,
+} from "./historypages.ts";
 import type { Json } from "./types.ts";
 
 const SCHEMA_VERSION = 2;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const CHECKPOINT_EVERY_WRITES = 50;
 const INDEX_STAT_WIDTH = 16;
-const MAX_TAIL_BYTES = 2 * 1024 * 1024;
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -54,6 +61,7 @@ PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
 PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT};
 
+${PAGE_SCHEMA}
 CREATE TABLE IF NOT EXISTS indexed_files (
   my_mid TEXT NOT NULL,
   chat_mid TEXT NOT NULL,
@@ -129,6 +137,7 @@ PRAGMA user_version = ${SCHEMA_VERSION};
 `;
 
 interface IndexedFileRow {
+  pages_ready: number;
   chat_mid: string;
   size: number;
   mtime_ms: number;
@@ -216,57 +225,6 @@ function extractSingleCjkBigram(query: string): string | null {
     return null;
   }
   return query;
-}
-
-/**
- * Read bytes appended strictly after a newline boundary (`prevSize - 1` == `\n`),
- * returning null on partial/corrupt slices so the caller falls back to full reindex.
- */
-async function readTailDelta(
-  path: string,
-  prevSize: number,
-  nextSize: number,
-): Promise<string | null> {
-  if (prevSize <= 0 || nextSize <= prevSize) return null;
-  if (nextSize - prevSize > MAX_TAIL_BYTES) return null;
-  try {
-    const file = await Deno.open(path, { read: true });
-    try {
-      const buf = new Uint8Array(nextSize - prevSize + 1);
-      await file.seek(prevSize - 1, Deno.SeekMode.Start);
-      let offset = 0;
-      while (offset < buf.length) {
-        const n = await file.read(buf.subarray(offset));
-        if (n === null) break;
-        offset += n;
-      }
-      if (offset < 2 || buf[0] !== 0x0a || buf[offset - 1] !== 0x0a) {
-        return null;
-      }
-      return new TextDecoder("utf-8", { fatal: true }).decode(
-        buf.subarray(1, offset),
-      );
-    } finally {
-      file.close();
-    }
-  } catch {
-    return null;
-  }
-}
-
-function mergeFileLines(text: string): Map<string, Json> {
-  const recs = new Map<string, Json>();
-  for (const raw of text.split("\n")) {
-    const t = raw.trim();
-    if (!t) continue;
-    const line = parseJsonlLine(t);
-    if (!line) continue;
-    mergeJsonlRecord(recs, line, { ignoreReactions: true });
-  }
-  for (const [id, rec] of recs) {
-    if (rec._deleted === true) recs.delete(id);
-  }
-  return recs;
 }
 
 function toIndexedRecord(rec: Json): IndexedRecord | null {
@@ -388,6 +346,8 @@ export function createMessageIndex(
     : DEFAULT_BUSY_TIMEOUT_MS;
   let db: DatabaseSync | null = null;
   let writesSinceCheckpoint = 0;
+  const recentPages = new Map<string, Json[]>();
+  const pendingFiles = new Set<string>();
 
   function ensureDb(): DatabaseSync {
     if (!db) db = openDatabase(dbPath, busyTimeoutMs);
@@ -395,6 +355,7 @@ export function createMessageIndex(
   }
 
   function resetDbOnFailure(err: unknown): never {
+    recentPages.clear();
     closeQuietly(db);
     db = null;
     if (isRecoverableDbCorruption(err)) {
@@ -529,7 +490,7 @@ export function createMessageIndex(
         file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE messages.file_size END,
         edited = MAX(messages.edited, excluded.edited),
         has_media = CASE WHEN excluded.unsent = 1 AND excluded.has_media = 0 THEN messages.has_media ELSE excluded.has_media END,
-        sealed_version = CASE WHEN excluded.sealed_version != '' THEN excluded.sealed_version ELSE messages.sealed_version END
+        sealed_version = CASE WHEN excluded.unsent = 1 THEN messages.sealed_version ELSE excluded.sealed_version END
       RETURNING rowid, text, file_name
     `);
 
@@ -558,6 +519,7 @@ export function createMessageIndex(
   }
 
   function runInTransaction(database: DatabaseSync, fn: () => void): void {
+    recentPages.clear();
     database.exec("BEGIN");
     try {
       fn();
@@ -571,6 +533,21 @@ export function createMessageIndex(
   }
 
   const storeObserver: MessageStoreObserver = {
+    setPending(key, pending) {
+      if (pending) pendingFiles.add(key);
+      else pendingFiles.delete(key);
+    },
+    pageCount(me, chat) {
+      if (!db) return 0;
+      const row = db.prepare(
+        "SELECT count(*) AS n FROM history_rows WHERE my_mid=? AND chat_mid=?",
+      ).get(me, chat);
+      return Number(row?.n ?? 0);
+    },
+    readPage(me, chat, file, query) {
+      if (!db) return undefined;
+      return readPage(db, me, chat, file, query, recentPages);
+    },
     onAppend(myMid, chat, records) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
       const indexed = records
@@ -583,7 +560,7 @@ export function createMessageIndex(
       });
       noteWriteForCheckpoint(database);
     },
-    onPlain(myMid, chat, id, fields) {
+    onPlain(myMid, chat, id, fields, of) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
       const text = typeof fields.text === "string" ? fields.text : "";
       const meta = fields.contentMetadata &&
@@ -596,7 +573,7 @@ export function createMessageIndex(
       if (!text && !fileName) return;
       const database = ensureDb();
       runInTransaction(database, () => {
-        applyPlainUpdate(database, myMid, chat, id, text, fileName);
+        applyPlainUpdate(database, myMid, chat, id, text, fileName, of);
       });
       noteWriteForCheckpoint(database);
     },
@@ -629,46 +606,83 @@ export function createMessageIndex(
     onDeleteChat(myMid, chat) {
       deleteChat(myMid, chat);
     },
-    onFileSynced(myMid, chat, prevSize, stat) {
+    onFileSynced(myMid, chat, prevSize, stat, batch) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
       if (stat.size <= prevSize) return;
       try {
         const database = ensureDb();
-        if (prevSize === 0) {
-          database.prepare(
-            `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
+        // FTS is visible synchronously. Fold each durable JSONL batch and
+        // advance its page and search watermarks in one transaction.
+        runInTransaction(database, () => {
+          if (batch) {
+            if (prevSize === 0) forgetPages(database, myMid, chat);
+            else if (
+              !batch.before || batch.before.ino !== stat.ino ||
+              !matchesSource(database, myMid, chat, batch.before)
+            ) return;
+            const lines = batch.lines.map((line) => {
+              const parsed = parseJsonlLine(line);
+              if (!parsed) throw new Error("Invalid appended history row");
+              return parsed;
+            });
+            const merged = appendPages(database, myMid, chat, stat, lines);
+            for (const [id, rec] of merged) {
+              // A cold re-fetch may have reached FTS before its deletion marker was loaded.
+              if (rec._deleted === true) {
+                removeSearchRow(database, myMid, chat, id);
+              }
+            }
+          }
+          if (prevSize === 0) {
+            database.prepare(
+              `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
              VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
                size = excluded.size,
                mtime_ms = excluded.mtime_ms,
                ino = excluded.ino
              WHERE indexed_files.size = 0`,
-          ).run(myMid, chat, stat.size, stat.mtimeMs, stat.ino);
-        } else {
-          database.prepare(
-            `UPDATE indexed_files
+            ).run(myMid, chat, stat.size, stat.mtimeMs, stat.ino);
+          } else {
+            database.prepare(
+              `UPDATE indexed_files
              SET size = ?, mtime_ms = ?, ino = ?
              WHERE my_mid = ? AND chat_mid = ? AND size = ?`,
-          ).run(stat.size, stat.mtimeMs, stat.ino, myMid, chat, prevSize);
-        }
+            ).run(stat.size, stat.mtimeMs, stat.ino, myMid, chat, prevSize);
+          }
+        });
       } catch {
         // Non-fatal: syncAccount reconciles against disk on its next pass.
       }
     },
   };
 
+  function removeSearchRow(
+    database: DatabaseSync,
+    myMid: string,
+    chatMid: string,
+    id: string,
+  ) {
+    const deleted = database.prepare(
+      `DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? AND id = ? RETURNING rowid`,
+    ).all(myMid, chatMid, id) as unknown as { rowid: number | bigint }[];
+    deleteCjkFtsRowids(database, deleted.map((r) => r.rowid));
+  }
+
   function deleteMessage(myMid: string, chatMid: string, id: string): void {
     if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chatMid) || !id) return;
     try {
       const database = ensureDb();
       runInTransaction(database, () => {
-        const deleted = database.prepare(
-          `DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? AND id = ?
-           RETURNING rowid`,
-        ).all(myMid, chatMid, id) as unknown as {
-          rowid: number | bigint;
-        }[];
-        deleteCjkFtsRowids(database, deleted.map((r) => r.rowid));
+        removeSearchRow(database, myMid, chatMid, id);
+        database.prepare(
+          `UPDATE history_rows SET payload=?, sort_id=NULL WHERE my_mid=? AND chat_mid=? AND id=?`,
+        ).run(
+          JSON.stringify({ chatMid, id, _deleted: true }),
+          myMid,
+          chatMid,
+          id,
+        );
       });
       noteWriteForCheckpoint(database);
     } catch (err) {
@@ -681,6 +695,7 @@ export function createMessageIndex(
     try {
       const database = ensureDb();
       runInTransaction(database, () => {
+        forgetPages(database, myMid, chatMid);
         const deleted = database.prepare(
           `DELETE FROM messages WHERE my_mid = ? AND chat_mid = ?
            RETURNING rowid`,
@@ -696,111 +711,6 @@ export function createMessageIndex(
     } catch (err) {
       resetDbOnFailure(err);
     }
-  }
-
-  function applyTailIncremental(
-    database: DatabaseSync,
-    myMid: string,
-    chatMid: string,
-    info: { size: number; mtimeMs: number; ino: number },
-    tailText: string,
-  ): boolean {
-    const merged = new Map<string, Json>();
-    const deletedIds = new Set<string>();
-    const plainUpdates: Array<{
-      id: string;
-      text: string;
-      fileName: string;
-      of: string;
-    }> = [];
-
-    for (const raw of tailText.split("\n")) {
-      const t = raw.trim();
-      if (!t) continue;
-      const line = parseJsonlLine(t);
-      if (!line) return false;
-      if (line._deleted === true) {
-        const id = messageIdOf(line);
-        if (id) deletedIds.add(id);
-        mergeJsonlRecord(merged, line, { ignoreReactions: true });
-        continue;
-      }
-      if (Array.isArray(line._reactions)) continue;
-      if (line._plain && typeof line._plain === "object") {
-        const id = messageIdOf(line);
-        if (!id) continue;
-        if (merged.has(id)) {
-          mergeJsonlRecord(merged, line, { ignoreReactions: true });
-        } else if (
-          !deletedIds.has(id) &&
-          typeof line._of === "string" &&
-          line._of.length > 0
-        ) {
-          const plain = line._plain as Json;
-          const meta = plain.contentMetadata &&
-              typeof plain.contentMetadata === "object"
-            ? plain.contentMetadata as Json
-            : null;
-          plainUpdates.push({
-            id,
-            text: typeof plain.text === "string" ? plain.text : "",
-            fileName: typeof meta?.FILE_NAME === "string" ? meta.FILE_NAME : "",
-            of: line._of,
-          });
-        }
-        continue;
-      }
-      mergeJsonlRecord(merged, line, { ignoreReactions: true });
-    }
-
-    const records: IndexedRecord[] = [];
-    for (const rec of merged.values()) {
-      if (rec._deleted === true) continue;
-      const idx = toIndexedRecord(rec);
-      if (idx) records.push(idx);
-    }
-
-    runInTransaction(database, () => {
-      if (deletedIds.size) {
-        const delStmt = database.prepare(
-          `DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? AND id = ?
-           RETURNING rowid`,
-        );
-        const delRowids: Array<number | bigint> = [];
-        for (const id of deletedIds) {
-          const rows = delStmt.all(myMid, chatMid, id) as unknown as {
-            rowid: number | bigint;
-          }[];
-          for (const row of rows) delRowids.push(row.rowid);
-        }
-        deleteCjkFtsRowids(database, delRowids);
-      }
-      if (records.length) {
-        upsertRecords(database, myMid, chatMid, records, true);
-      }
-      for (const u of plainUpdates) {
-        if (u.text || u.fileName) {
-          applyPlainUpdate(
-            database,
-            myMid,
-            chatMid,
-            u.id,
-            u.text,
-            u.fileName,
-            u.of,
-          );
-        }
-      }
-      database.prepare(
-        `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
-           size = excluded.size,
-           mtime_ms = excluded.mtime_ms,
-           ino = excluded.ino`,
-      ).run(myMid, chatMid, info.size, info.mtimeMs, info.ino);
-    });
-    return true;
   }
 
   async function syncAccount(
@@ -852,19 +762,36 @@ export function createMessageIndex(
     try {
       const database = ensureDb();
       const existingRows = database.prepare(
-        "SELECT chat_mid, size, mtime_ms, ino FROM indexed_files WHERE my_mid = ?",
+        `SELECT i.chat_mid, i.size, i.mtime_ms, i.ino, COALESCE(h.usable, -1) AS pages_ready
+         FROM indexed_files i LEFT JOIN history_sources h
+         USING (my_mid,chat_mid,size,mtime_ms,ino) WHERE i.my_mid = ?`,
       ).all(myMid) as unknown as IndexedFileRow[];
       const indexedByChat = new Map(
         existingRows.map((r) => [
           r.chat_mid,
-          { size: r.size, mtimeMs: r.mtime_ms, ino: r.ino },
+          {
+            size: r.size,
+            mtimeMs: r.mtime_ms,
+            ino: r.ino,
+            pages: r.pages_ready,
+          },
         ]),
       );
 
       // Prune chats whose files were deleted from disk.
       const removedChats = existingRows
         .map((r) => r.chat_mid)
-        .filter((chatMid) => !diskFiles.has(chatMid));
+        .filter((chatMid) => {
+          if (
+            diskFiles.has(chatMid) || pendingFiles.has(`${myMid}/${chatMid}`)
+          ) return false;
+          // A new file may have landed while the directory was being scanned.
+          try {
+            return !Deno.lstatSync(`${dir}/${chatMid}.jsonl`).isFile;
+          } catch (error) {
+            return error instanceof Deno.errors.NotFound;
+          }
+        });
       if (removedChats.length) {
         runInTransaction(database, () => {
           const delMsg = database.prepare(
@@ -875,6 +802,7 @@ export function createMessageIndex(
           );
           const delRowids: Array<number | bigint> = [];
           for (const chatMid of removedChats) {
+            forgetPages(database, myMid, chatMid);
             const rows = delMsg.all(myMid, chatMid) as unknown as {
               rowid: number | bigint;
             }[];
@@ -886,38 +814,41 @@ export function createMessageIndex(
       }
 
       for (const [chatMid, info] of diskFiles) {
+        const key = `${myMid}/${chatMid}`;
+        if (pendingFiles.has(key)) continue;
         const prev = indexedByChat.get(chatMid);
         if (
-          prev && prev.size === info.size &&
+          prev && prev.pages >= 0 && prev.size === info.size &&
           prev.mtimeMs === info.mtimeMs && prev.ino === info.ino
         ) {
           continue;
         }
-        if (
-          prev && prev.ino > 0 && prev.ino === info.ino &&
-          info.size > prev.size
-        ) {
-          const tail = await readTailDelta(info.path, prev.size, info.size);
-          if (
-            tail !== null &&
-            applyTailIncremental(database, myMid, chatMid, info, tail)
-          ) {
-            continue;
-          }
-        }
-        let text = "";
+        // Only our own successful flush can vouch for an append. Outside
+        // changes can rewrite the prefix without replacing the inode.
+        const batch = pageBatch();
         try {
-          text = await Deno.readTextFile(info.path);
+          await scanJsonl(info.path, batch.add);
+          // No await between the final checks and the transaction. A pending
+          // recall is already in FTS but may still be waiting for JSONL flush.
+          if (pendingFiles.has(key)) continue;
+          const current = Deno.lstatSync(info.path);
+          if (!current.isFile) continue;
+          const after = stamp(current);
+          if (
+            info.size !== after.size || info.ino !== after.ino ||
+            info.mtimeMs !== after.mtimeMs
+          ) continue;
         } catch {
           continue;
         }
-        const merged = mergeFileLines(text);
         const records: IndexedRecord[] = [];
-        for (const rec of merged.values()) {
+        for (const rec of batch.records.values()) {
+          if (rec._deleted === true) continue;
           const idx = toIndexedRecord(rec);
           if (idx) records.push(idx);
         }
         runInTransaction(database, () => {
+          savePages(database, myMid, chatMid, info, batch, true);
           const deleted = database.prepare(
             "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? RETURNING rowid",
           ).all(myMid, chatMid) as unknown as { rowid: number | bigint }[];
@@ -1219,6 +1150,7 @@ export function createMessageIndex(
   }
 
   function close(): void {
+    recentPages.clear();
     if (db) {
       checkpointWalIfLarge(db, dbPath);
       closeQuietly(db);

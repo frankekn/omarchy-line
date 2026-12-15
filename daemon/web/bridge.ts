@@ -7,9 +7,9 @@
  * Frames to the browser: daemon lines verbatim, and
  *   {"web":"state",...,"state":<state.json>} on connect and full updates
  *   {"web":"state-delta",...}                 for smaller large-state updates
- *   {"web":"events","events":<events.json>} on connect, when the file exists
- *     (a page that offers an enil-events-v1 subprotocol gets only the part
- *     after its position, plus the ring's last `seq`: see eventsFrame)
+ *   {"web":"stream","streamId":...} before state for durable replay
+ *   {"web":"events","events":...} on connect, from the durable log for v2
+ *     reconnects or the compatibility ring (see eventsFrame)
  * Close code 4001 means the daemon is not there; the page reconnects.
  *
  * What the bridge refuses: any command the page does not send, the
@@ -52,6 +52,8 @@ const STATE_DELTA_PROTOCOL = "enil-state-delta-v1";
  */
 const EVENTS_CURSOR_PREFIX = "enil-events-v1.";
 const EVENTS_V2_PREFIX = "enil-events-v2.";
+const REPLAY_LIMIT = 1_000;
+const REPLAY_TIMEOUT_MS = 2_000;
 /**
  * A write that changes only diagnostics still goes out once this much newer
  * than the last one sent, so the page's 180 s `updatedAt` check (the offline
@@ -271,9 +273,19 @@ export class StateFeed {
   }
 
   /** Check the file before seeding a new subscriber with a full snapshot. */
-  async add(send: Send, delta = false): Promise<void> {
+  async add(
+    send: Send,
+    delta = false,
+    beforeSeed?: () => boolean,
+  ): Promise<void> {
+    // A socket replay must validate the refreshed session and send its stream
+    // id before this subscriber can receive the first state frame.
+    if (beforeSeed) {
+      await this.#poll();
+      if (!beforeSeed()) return;
+    }
     this.#subscribers.set(send, { delta, initialized: false });
-    await this.#poll();
+    if (!beforeSeed) await this.#poll();
     // The shared poll may have passed its send loop before this add. A
     // missing or invalid file clears the key, so stale text is not sent.
     if (this.#text && this.#fileKey) this.#sendInitial();
@@ -283,6 +295,25 @@ export class StateFeed {
   async snapshot(): Promise<string> {
     await this.#poll();
     return this.#text && this.#fileKey ? this.#text : "";
+  }
+
+  /** Logout clears the log but keeps its stream id and sequence. */
+  async captureReplaySession() {
+    await this.#poll();
+    const current = () => this.#fileKey ? object(this.#state) : null;
+    const state = current();
+    const boot = typeof state?.bootId === "string" ? state.bootId : undefined;
+    const account = object(state?.me)?.mid;
+    const status = object(state?.login)?.status;
+    return {
+      boot,
+      status,
+      valid() {
+        const next = current();
+        return next?.bootId === boot && object(next?.me)?.mid === account &&
+          object(next?.login)?.status === status;
+      },
+    };
   }
 
   delete(send: Send): void {
@@ -476,13 +507,13 @@ export function eventsFrame(
   }
   if (!cursor) return `{"web":"events","events":${text}}`;
   const file = object(parsed);
+  const bootId = typeof file?.bootId === "string" ? file.bootId : "";
   const all = Array.isArray(file?.events) ? file.events : [];
   let last = 0;
   for (const event of all) {
     const seq = Number(object(event)?.seq);
     if (Number.isFinite(seq) && seq > last) last = seq;
   }
-  const bootId = typeof file?.bootId === "string" ? file.bootId : "";
   let events: unknown[] = all;
   if (cursor === "tail") events = [];
   else if (bootId && cursor.boot === bootId) {
@@ -492,6 +523,45 @@ export function eventsFrame(
     web: "events",
     events: { ...file, bootId, events, seq: last },
   });
+}
+
+/** The API's lastSeq is the log head, not necessarily the last row returned.
+ * Signal a history reload for pruning, missing rows, or a capped page. Never
+ * apply a position from one stream to rows from another, even on the same boot. */
+function durableReplay(data: unknown, cursor: Exclude<EventsCursor, "tail">) {
+  const page = object(data);
+  if (!page) return null;
+  const { bootId, streamId, events, lastSeq } = page;
+  if (
+    typeof bootId !== "string" || !bootId ||
+    typeof streamId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(streamId) ||
+    typeof lastSeq !== "number" || !Number.isSafeInteger(lastSeq) ||
+    lastSeq < 0 ||
+    !Array.isArray(events) || events.length > REPLAY_LIMIT
+  ) return null;
+  const sameStream = streamId === cursor.streamId;
+  let truncated = !sameStream || page.truncated === true;
+  let previous = cursor.seq;
+  const rows = sameStream ? events : [];
+  for (const event of rows) {
+    const seq = object(event)?.seq;
+    if (
+      typeof seq !== "number" || !Number.isSafeInteger(seq) ||
+      seq <= previous || seq > lastSeq
+    ) return null;
+    if (seq !== previous + 1) truncated = true;
+    previous = seq;
+  }
+  // Never publish a partial prefix with the head's watermark. A later
+  // deletion in the missing suffix must not be hidden by that watermark.
+  const incomplete = truncated || previous !== lastSeq;
+  return {
+    bootId,
+    streamId,
+    events: incomplete ? [] : rows,
+    seq: lastSeq,
+    ...(incomplete ? { truncated: true } : {}),
+  };
 }
 
 export interface BridgeDeps {
@@ -630,6 +700,8 @@ async function queryDaemon(
         error: String(reply.error || `${label} unavailable`),
         errorCode: typeof reply.errorCode === "string"
           ? reply.errorCode
+          : typeof reply.code === "string"
+          ? reply.code
           : undefined,
         status: 502,
       };
@@ -1020,14 +1092,66 @@ export function bridge(
     if (deps.assetsVersion) {
       send(JSON.stringify({ web: "version", version: deps.assetsVersion }));
     }
-    await deps.feed.add(send, delta);
-    const events = eventsFrame(
-      await Deno.readTextFile(deps.eventsPath).catch(() => ""),
-      cursor,
-    );
-    if (events) send(events);
-    ready();
     try {
+      // The live connection is already subscribed. Leave pushes queued there
+      // until replay is sent. A short-lived query socket keeps its reply (even
+      // a late one) out of the page's command id space and push stream.
+      let events: string | null = null;
+      if (cursor && cursor !== "tail" && cursor.streamId) {
+        const session = await deps.feed.captureReplaySession();
+        if (closed) return;
+        const result = await queryDaemon(
+          deps,
+          { id: 1, cmd: "events", sinceSeq: cursor.seq, limit: REPLAY_LIMIT },
+          "events",
+          REPLAY_TIMEOUT_MS,
+          localAbort.signal,
+        );
+        if (closed) return;
+        const replay = result.ok ? durableReplay(result.data, cursor) : null;
+        const refused = !result.ok && (result.errorCode === "NOT_LOGGED_IN" ||
+          classifyWireError(result.error)?.code === "NOT_LOGGED_IN");
+        // The compatibility file has no account identity. A v2 client must
+        // reload on query failure instead of applying an unverified old ring.
+        if (!session.boot || session.status === "starting") {
+          shut(CLOSE_DAEMON_OFFLINE, "daemon starting");
+          return;
+        }
+        if (!refused && session.status === "ok") {
+          events = JSON.stringify({
+            web: "events",
+            events: replay ?? {
+              bootId: session.boot,
+              events: [],
+              seq: cursor.seq,
+              truncated: true,
+            },
+          });
+        }
+        await deps.feed.add(send, delta, () => {
+          if (closed) return false;
+          if (
+            !session.valid() ||
+            (replay && session.boot && replay.bootId !== session.boot)
+          ) {
+            shut(CLOSE_DAEMON_OFFLINE, "daemon session changed");
+            return false;
+          }
+          if (replay && events) {
+            send(JSON.stringify({ web: "stream", streamId: replay.streamId }));
+          }
+          return !closed;
+        });
+      } else {
+        await deps.feed.add(send, delta);
+        events = eventsFrame(
+          await Deno.readTextFile(deps.eventsPath).catch(() => ""),
+          cursor,
+        );
+      }
+      if (closed) return;
+      if (events) send(events);
+      ready();
       await fromDaemon(conn);
     } catch { /* closed under us */ }
     shut(CLOSE_DAEMON_OFFLINE, "daemon offline");

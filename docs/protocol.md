@@ -416,8 +416,17 @@ commands and accepts `sendFile` only for an upload owned by the web server.
 
 ### Incremental event catch-up
 
-The page names its event position in a second offered subprotocol. The
-bridge reads it but never selects it, so the `/api/ws` URL does not change:
+A client with a durable cursor offers `enil-events-v2.<streamId>.<seq>`.
+This takes precedence over v1. The bridge sends the current stream ID before
+the initial state and replays up to 1,000 consecutive events after `seq`,
+including across restarts of the same stream. If the stream changed, the log
+has a gap or the page stops before the log head, the bridge sets `truncated`
+and sends an empty list so the client reloads history. A socket replay query
+has a two-second deadline. On timeout the client reloads instead of replaying
+an unverified file. A session change during the query closes the connection.
+
+Clients without a durable cursor can still use the following v1 positions.
+The bridge reads these offered subprotocols without selecting them.
 
 - `enil-events-v1.tail`: the page has seen no events yet (first connection).
   The events frame has an empty `events` list. A page loads history when it
@@ -431,7 +440,7 @@ bridge reads it but never selects it, so the `/api/ws` URL does not change:
   A different `bootId` means the daemon restarted and its `seq` began again
   at 1: the frame has the whole ring.
 
-With a position, the frame is
+With a v1 position, the frame is
 `{ "web": "events", "events": { "bootId": …, "updatedAt": …, "events": [ … ],
 "seq": N } }`. `seq` is the largest `seq` in the file (0 when the ring is
 empty). The page raises its watermark to it and never lowers it. A page that

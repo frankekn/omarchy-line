@@ -399,7 +399,8 @@ deno run --cached-only --frozen --v8-flags=--expose-gc --allow-env=TMPDIR \
   --allow-read="$TMPDIR" --allow-write="$TMPDIR" bench/state_store_bench.ts
 ```
 
-可在指令最後加上本次測試的索引預算（MiB）。測試使用 65,536 筆合成訊息，每頁 50 筆。
+在腳本名稱後加上 `--sqlite`，可用同一批資料建立 `index.db`，分開量測首次建立與分頁讀取。
+資料庫大小只計入主檔，峰值 RSS 包含首次建立的成本。測試 JSONL 時可在指令最後加上索引預算（MiB）。測試使用 65,536 筆合成訊息，每頁 50 筆。
 輸出的 JSON 含 CPU 時間、經過時間、JSONL 邏輯讀取量、垃圾回收後的 heap 和程序峰值 RSS。
 冷讀時索引是空的，作業系統仍有檔案快取。峰值 RSS 包含產生測試資料的成本。
 心跳估算只模擬單一 156 間聊天室的快照，未計入其他寫入。建議每個版本啟動多次獨立程序，
