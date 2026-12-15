@@ -21,7 +21,7 @@ import {
   setWanted,
   writeState,
 } from "./state.ts";
-import { sessionIsCurrent } from "./session.ts";
+import { outsidePushWork, sessionIsCurrent } from "./session.ts";
 import { errorLine } from "./text.ts";
 import type { Client } from "@evex/linejs";
 import type { RawOperationFields } from "./protocol.ts";
@@ -320,7 +320,7 @@ async function notify(
     // notify-send prints the chosen action's name and nothing else.
     if (new TextDecoder().decode(out.stdout).trim() === NOTIFY_ACTION) {
       if (!sessionIsCurrent(owner, generation)) return;
-      openChat(chatMid);
+      outsidePushWork(() => openChat(chatMid));
     }
   } catch (e) {
     // A missing notify-send would otherwise log once per incoming message.

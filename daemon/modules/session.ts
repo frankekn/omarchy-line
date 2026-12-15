@@ -20,8 +20,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // from a user-initiated send on the same client.
 const pushWork = new AsyncLocalStorage<boolean>();
 
+/**
+ * The tag follows the reader and all its async descendants, including
+ * event handlers, refresh timers and notification callbacks. Leave it in
+ * place for automatic work. Only an explicit user action may exit it.
+ */
 export function listenForPush(c: Client, signal: AbortSignal): void {
   pushWork.run(true, () => c.listen({ talk: true, square: false, signal }));
+}
+
+/** Keep a user action and its continuations separate from the originating push. */
+export function outsidePushWork<T>(action: () => T): T {
+  return pushWork.exit(action);
 }
 
 export function inPushWork(): boolean {
