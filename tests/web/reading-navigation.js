@@ -127,8 +127,23 @@ export async function readingNavigation(h, exposeFollowContext) {
       })
     );
   await settle();
+  // WebKit can still replace estimated heights near the top after jumping
+  // from the bottom. Settle that layout before measuring the two appends.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const list = document.getElementById("messages");
+    let previous = -1, stable = 0;
+    for (let n = 0; n < 60; n++) {
+      await new Promise(requestAnimationFrame);
+      const height = list.scrollHeight;
+      stable = height === previous ? stable + 1 : 0;
+      if (stable === 5) return;
+      previous = height;
+    }
+    throw new Error("message list did not settle before append");
+  });
   // Both deliveries occur before a paint can remember the first tail's size.
-  const { before, after } = await page.evaluate(() => {
+  const { before, after } = await page.evaluate(async () => {
     const model = globalThis.__followModel, ctx = globalThis.__followCtx;
     const deliver = (message) =>
       ctx.onFrame({
@@ -151,6 +166,8 @@ export async function readingNavigation(h, exposeFollowContext) {
     });
     const before = measure();
     deliver(globalThis.__readingMessage(200));
+    await new Promise(requestAnimationFrame);
+    if (!document.querySelector('[data-message-id="900200"]')) throw new Error("trailing row not painted");
     return { before, after: measure() };
   });
   assert.ok(before.height > 150);
@@ -158,7 +175,7 @@ export async function readingNavigation(h, exposeFollowContext) {
     Math.abs(after.height - before.height) <= 1,
     JSON.stringify({ before, after }),
   );
-  assert.ok(after.scrollHeight >= before.scrollHeight);
+  assert.ok(after.scrollHeight >= before.scrollHeight, JSON.stringify({before,after}));
   await jump.click();
   await settle();
   await receive(201);

@@ -246,6 +246,22 @@ a:focus-visible,
   background: var(--panel);
   border-radius: 24px;
 }
+.auth-mark,
+.sidebar-mark,
+.empty-art {
+  color: var(--accent);
+  display: block;
+}
+.auth-mark {
+  width: 48px;
+  height: 44px;
+  margin-bottom: 24px;
+}
+.sidebar-mark {
+  flex: none;
+  width: 28px;
+  height: 24px;
+}
 .auth-card h1,
 .login-card h1 {
   font-size: calc(18rem / 14);
@@ -489,9 +505,9 @@ a:focus-visible,
 }
 .section-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 .section-heading h1 {
   font-size: calc(18rem / 14);
@@ -565,7 +581,19 @@ textarea::placeholder {
    list, so the list marks only a press or hover, like a phone app. */
 @media (width > 700px) {
   .chat-row.active {
-    background: var(--hover);
+    background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+  }
+  .chat-row.active .avatar:not(:has(img)) {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  .chat-row.active .avatar:has(img) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .nav-actions .text-button {
+    flex: 1 1 auto;
+    min-height: 32px;
   }
 }
 @media (hover:hover) and (pointer:fine) {
@@ -585,6 +613,15 @@ textarea::placeholder {
   overflow: hidden;
   font-size: calc(18rem / 14);
   font-weight: 600;
+}
+.avatar[data-tone="1"] {
+  background: var(--own);
+}
+.avatar[data-tone="2"] {
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel));
+}
+.avatar[data-tone="3"] {
+  background: color-mix(in srgb, var(--text) 16%, var(--panel));
 }
 .avatar img {
   width: 100%;
@@ -607,10 +644,29 @@ textarea::placeholder {
 }
 .row-name {
   font-size: calc(var(--message-font-size) * 16 / 14);
-  font-weight: 600;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.chat-row.active .row-name,
+.chat-row.has-unread:not(.quiet) .row-name {
+  font-weight: 600;
+}
+.chat-row.has-unread:not(.quiet) .row-preview {
+  color: var(--text);
+}
+.chat-row.has-unread:not(.quiet) .row-time {
+  color: var(--text);
+  font-weight: 500;
+}
+.chat-list,
+.messages,
+.switcher-list,
+#settings {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 60%, transparent)
+    transparent;
 }
 .row-time {
   font-size: calc(12rem / 14);
@@ -626,16 +682,16 @@ textarea::placeholder {
 }
 .badge {
   flex: none;
-  min-width: 20px;
+  min-width: max(20px, calc(20rem / 14));
   min-height: 20px;
-  border-radius: 10px;
+  border-radius: 100px;
   padding: 0 4px;
   text-align: center;
   background: var(--accent);
   color: var(--accent-ink);
   font-size: calc(12rem / 14);
   font-weight: 600;
-  line-height: 20px;
+  line-height: max(20px, calc(20rem / 14));
 }
 .empty-list {
   padding: 24px 12px;
@@ -688,7 +744,7 @@ textarea::placeholder {
   font-size: calc(12rem / 14);
 }
 .conversation {
-  --conversation-gutter: max(24px, calc((100% - 960px) / 2));
+  --conversation-gutter: max(24px, calc((100% - clamp(768px, 52vw, 816px)) / 2));
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -705,20 +761,62 @@ textarea::placeholder {
   color: var(--muted);
   padding: 24px;
 }
+.empty-art {
+  width: min(100%, 360px);
+  height: min(176px, 28dvh);
+  margin-bottom: 16px;
+}
+.empty-art .flight {
+  opacity: .48;
+}
 .empty-chat h2 {
   color: var(--text);
   font-size: calc(18rem / 14);
   margin: 0 0 8px;
   font-weight: 600;
 }
-.empty-chat p {
+.empty-actions {
+  display: grid;
+  width: min(100%, 20rem);
+  gap: 8px;
+  margin-top: 12px;
+}
+.empty-actions button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  min-height: 48px;
+  background: var(--panel);
+  border: 0;
+  border-radius: 12px;
+  color: var(--text);
   font-size: calc(14rem / 14);
-  line-height: 1.5;
+  text-align: start;
+}
+.empty-actions .icon {
+  color: var(--accent);
+}
+.empty-actions button:is(:hover, :focus-visible) {
+  background: var(--hover);
 }
 .empty-chat kbd {
+  margin-left: auto;
+  padding: 4px 8px;
+  background: var(--panel2);
+  border-radius: 8px;
   font: inherit;
-  color: var(--text);
-  font-weight: 600;
+  font-size: calc(12rem / 14);
+  white-space: nowrap;
+}
+@media (max-height: 360px) {
+  .empty-art {
+    display: none;
+  }
+  .empty-chat {
+    overflow: auto;
+    justify-content: safe center;
+  }
 }
 .chat-view {
   height: 100%;
@@ -731,7 +829,7 @@ textarea::placeholder {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: calc(8px + var(--safe-top)) 24px 8px;
+  padding: calc(8px + var(--safe-top)) var(--conversation-gutter) 8px;
   background: var(--panel);
   flex: none;
 }
@@ -765,7 +863,6 @@ textarea::placeholder {
   overflow: auto;
   overscroll-behavior: contain;
   padding: 24px var(--conversation-gutter);
-  scrollbar-color: var(--line) transparent;
 }
 .message-row {
   content-visibility: auto;
@@ -895,6 +992,7 @@ textarea::placeholder {
   font-weight: 500;
   margin: 0 0 4px 4px;
   min-width: 0;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .message-row:not(.unsent):not(.event-notice) .sender {
@@ -914,6 +1012,12 @@ textarea::placeholder {
   grid-row: 2;
   align-self: end;
   min-width: 0;
+}
+/* Match the adjacent action target so a single line leaves the same gap
+   between bubbles as a wrapped message. */
+.message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-text:only-child) {
+  min-height: 44px;
+  align-content: center;
 }
 .own .bubble {
   background: var(--own);
@@ -1130,8 +1234,14 @@ button.mention {
   opacity: 0;
 }
 .message-meta time,
-.row-time {
+.row-time,
+.badge,
+.count {
   font-variant-numeric: tabular-nums;
+}
+/* Keep the time in the accessibility tree and reserve the same width. */
+.message-row.shared-minute .message-meta time {
+  opacity: 0;
 }
 .message-menu,
 .category-menu {
@@ -1239,6 +1349,18 @@ button.mention {
    long history can hold many. */
 .media-placeholder.failed {
   height: 72px;
+}
+/* Notes keep their link in the same place through loading, success and error. */
+.media-image.note-preview,
+.media-placeholder.note-preview {
+  width: 200px;
+  height: 144px;
+  text-align: center;
+}
+/* Preserve a visible thumbnail's footprint on failure. Previously failed
+   pictures still open compactly on the next visit. */
+.media-placeholder.failed.keep-space {
+  margin-block: 88px;
 }
 .media-upload-wrap {
   position: relative;
@@ -1475,6 +1597,21 @@ button.mention {
 .composer:focus-within {
   border-color: var(--accent);
 }
+@media (prefers-reduced-motion: no-preference) {
+  .composer,
+  .search-wrap {
+    transition: border-color 140ms ease-out;
+  }
+  .empty-art .reply-art {
+    transform-origin: 62% 60%;
+    animation: settle-mark 360ms cubic-bezier(.2,.8,.2,1);
+  }
+  @keyframes settle-mark {
+    from {
+      transform: translateY(8px) rotate(-8deg);
+    }
+  }
+}
 .composer-tools {
   display: flex;
 }
@@ -1655,6 +1792,13 @@ button.mention {
   padding: 8px 12px;
   color: var(--danger);
   overflow-wrap: anywhere;
+}
+/* Keep room for a 360px photo, sender and message actions alongside
+   the picker on desktop. The four sticker columns keep 44px targets. */
+@media (width > 700px) {
+  .sticker-picker {
+    max-width: 280px;
+  }
 }
 .sticker-picker {
   position: absolute;
@@ -1907,6 +2051,9 @@ button.mention {
     margin-bottom: 0;
     padding-left: 44px;
   }
+  .sidebar-mark {
+    display: none;
+  }
   .sidebar-top.tools-open .section-heading {
     flex-wrap: wrap;
   }
@@ -2049,6 +2196,35 @@ button.mention {
   .chat-row .avatar {
     width: 48px;
     height: 48px;
+  }
+  @media (max-width: 360px) {
+    .chat-row {
+      position: relative;
+      padding-inline: 12px;
+      gap: 8px;
+    }
+    .chat-row .avatar {
+      width: 40px;
+      height: 40px;
+    }
+    .chat-row .row-top {
+      gap: 4px;
+    }
+    .chat-row .row-marks {
+      position: absolute;
+      left: 36px;
+      top: calc(50% + 4px);
+      flex-direction: column;
+      background: var(--panel);
+      border-radius: 12px;
+    }
+    .chat-row .row-mark-icon {
+      width: 20px;
+      height: 20px;
+    }
+    .chat-row.pinned.quiet .row-marks {
+      top: calc(50% - 20px);
+    }
   }
   .conversation {
     --conversation-gutter: 16px;
@@ -2203,7 +2379,8 @@ button.mention {
 :root[data-message-text-size="150"] {
   --message-font-size: 21px;
 }
-:root[data-theme="catppuccin"] {
+:root[data-theme="catppuccin"],
+.theme-swatch[data-theme="catppuccin"] {
   color-scheme: dark;
   --bg: #161622;
   --panel: #1e1e2e;
@@ -2220,7 +2397,8 @@ button.mention {
   --warn: #f9e2af;
   --shadow: 0 4px 16px #0006;
 }
-:root[data-theme="catppuccin-latte"] {
+:root[data-theme="catppuccin-latte"],
+.theme-swatch[data-theme="catppuccin-latte"] {
   color-scheme: light;
   --bg: #e3e4e8;
   --panel: #eff1f5;
@@ -2237,7 +2415,8 @@ button.mention {
   --warn: #7d5010;
   --shadow: 0 4px 16px #0000001f;
 }
-:root[data-theme="everforest"] {
+:root[data-theme="everforest"],
+.theme-swatch[data-theme="everforest"] {
   color-scheme: dark;
   --bg: #21272c;
   --panel: #2d353b;
@@ -2254,7 +2433,8 @@ button.mention {
   --warn: #e4cc9e;
   --shadow: 0 4px 16px #0006;
 }
-:root[data-theme="gruvbox"] {
+:root[data-theme="gruvbox"],
+.theme-swatch[data-theme="gruvbox"] {
   color-scheme: dark;
   --bg: #1e1e1e;
   --panel: #282828;
@@ -2271,7 +2451,8 @@ button.mention {
   --warn: #e0b879;
   --shadow: 0 4px 16px #0006;
 }
-:root[data-theme="kanagawa"] {
+:root[data-theme="kanagawa"],
+.theme-swatch[data-theme="kanagawa"] {
   color-scheme: dark;
   --bg: #17171e;
   --panel: #1f1f28;
@@ -2288,7 +2469,8 @@ button.mention {
   --warn: #d9c8a8;
   --shadow: 0 4px 16px #0006;
 }
-:root[data-theme="nord"] {
+:root[data-theme="nord"],
+.theme-swatch[data-theme="nord"] {
   color-scheme: dark;
   --bg: #222730;
   --panel: #2e3440;
@@ -2305,7 +2487,8 @@ button.mention {
   --warn: #ebcb8b;
   --shadow: 0 4px 16px #0006;
 }
-:root[data-theme="rose-pine"] {
+:root[data-theme="rose-pine"],
+.theme-swatch[data-theme="rose-pine"] {
   color-scheme: light;
   --bg: #ede7e1;
   --panel: #faf4ed;
@@ -2322,7 +2505,8 @@ button.mention {
   --warn: #7a521b;
   --shadow: 0 4px 16px #0000001f;
 }
-:root[data-theme="flexoki-light"] {
+:root[data-theme="flexoki-light"],
+.theme-swatch[data-theme="flexoki-light"] {
   color-scheme: light;
   --bg: #f2efe4;
   --panel: #FFFCF0;
@@ -2339,7 +2523,8 @@ button.mention {
   --warn: #745b0c;
   --shadow: 0 4px 16px #0000001f;
 }
-:root[data-theme="matte-black"] {
+:root[data-theme="matte-black"],
+.theme-swatch[data-theme="matte-black"] {
   color-scheme: dark;
   --bg: #0d0d0d;
   --panel: #121212;
@@ -2356,7 +2541,8 @@ button.mention {
   --warn: #dd9292;
   --shadow: 0 4px 16px #0006;
 }
-:root[data-theme="tokyo-night"] {
+:root[data-theme="tokyo-night"],
+.theme-swatch[data-theme="tokyo-night"] {
   color-scheme: dark;
   --bg: #13141c;
   --panel: #1a1b26;
@@ -2398,6 +2584,26 @@ button.mention {
   color: var(--text);
   box-shadow: var(--shadow);
   overflow: auto;
+}
+#settings {
+  width: min(32rem, calc(100vw - 32px - env(safe-area-inset-left, 0px) -
+    env(safe-area-inset-right, 0px)));
+  scroll-padding-top: 72px;
+}
+@media (max-width: 400px) {
+  #settings .settings-body {
+    padding-inline: 16px;
+  }
+  #settings > .settings-header {
+    padding-inline: 16px 8px;
+  }
+}
+#settings > .settings-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  padding-top: 12px;
 }
 .settings::backdrop {
   background: #0008;
@@ -2460,14 +2666,51 @@ button.mention {
   cursor: pointer;
   background: var(--panel2);
 }
-/* Themes: equal cells, two per row in the dialog, one at 200% text. Match
-   system takes a full row so the ten named themes fill five rows. */
+.text-sizes:not(.themes) {
+  padding: 4px;
+  background: var(--panel2);
+  border-radius: 12px;
+  gap: 4px;
+}
+.text-sizes:not(.themes) label {
+  padding-inline: 4px;
+  border-radius: 8px;
+}
+/* Keep each palette next to its name even with enlarged text. */
 .text-sizes.themes {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(140px, 10rem)),
+    1fr));
 }
-.themes label {
-  text-align: center;
+.themes label:not(:first-child) {
+  grid-template-columns: 32px minmax(0, 1fr);
+  justify-items: start;
+  gap: 8px;
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.theme-swatch {
+  width: 32px;
+  height: 28px;
+  display: grid;
+  padding: 4px;
+  align-content: space-evenly;
+  border-radius: 8px;
+  background: var(--panel);
+  pointer-events: none;
+}
+.theme-swatch::before,
+.theme-swatch::after {
+  content: "";
+  width: 16px;
+  height: 8px;
+  border-radius: 4px 4px 4px 0;
+  background: var(--text);
+}
+.theme-swatch::after {
+  justify-self: end;
+  border-radius: 4px 4px 0 4px;
+  background: var(--accent);
 }
 .themes label:first-child {
   grid-column: 1 / -1;
@@ -2505,10 +2748,46 @@ button.mention {
   margin-top: -24px;
 }
 .settings-toggle input {
-  width: 20px;
-  height: 20px;
-  margin: 0;
+  margin: 0 0 0 auto;
+  order: 1;
+  flex: none;
+  cursor: pointer;
   accent-color: var(--accent);
+}
+@media (forced-colors: none) {
+  .settings-toggle input {
+    appearance: none;
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: var(--muted);
+    display: grid;
+    align-items: center;
+    padding-inline: 4px;
+  }
+  .settings-toggle input::before {
+    content: "";
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--panel);
+  }
+  .settings-toggle input:checked {
+    background: var(--accent);
+  }
+  .settings-toggle input:checked::before {
+    background: var(--accent-ink);
+    transform: translateX(20px);
+  }
+  .settings-toggle input:disabled {
+    opacity: .5;
+    cursor: default;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .settings-toggle input::before {
+      transition: transform 140ms ease-out;
+    }
+  }
 }
 .push-settings {
   display: grid;
@@ -2618,6 +2897,9 @@ button.mention {
     gap: 0 4px;
     margin-top: 0;
   }
+  .nav-actions .text-button {
+    min-height: 44px;
+  }
   .nav-actions .text-button,
   .chat-actions .text-button,
   .filter-unread-button,
@@ -2711,6 +2993,45 @@ button.mention {
   min-width: 0;
   margin: 0;
 }
+#switcher .switcher-header {
+  position: relative;
+}
+#switcher .switcher-header > .icon {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+  color: var(--muted);
+}
+#switcher-input {
+  padding-left: calc(20px + 24rem / 14);
+}
+@media (max-width: 360px) {
+  #switcher .switcher-header > .icon {
+    display: none;
+  }
+  #switcher-input {
+    padding-inline: 12px;
+  }
+  #switcher-list .switcher-option {
+    padding-inline: 8px;
+  }
+}
+#switcher-list .avatar {
+  width: 36px;
+  height: 36px;
+  font-size: calc(14rem / 14);
+}
+.switcher-details {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.switcher-details .switcher-name {
+  flex: 1 1 auto;
+}
 .switcher-close {
   flex: none;
   width: 44px;
@@ -2762,6 +3083,17 @@ button.mention {
   position: relative;
   z-index: 2;
   flex-wrap: nowrap;
+}
+/* Keep back, search and options at full touch size. In a narrow pane
+   give the title the space occupied by the redundant avatar. */
+@container (max-width: 360px) {
+  .chat-header .avatar {
+    display: none;
+  }
+  .chat-header {
+    padding-inline: 8px;
+    gap: 4px;
+  }
 }
 .chat-header:has(#chat-options[open]) {
   z-index: 6;

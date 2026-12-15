@@ -501,6 +501,15 @@ async function contrast(h) {
     });
     // The system theme only differs by scheme; named themes need one pass.
     const themes = colorScheme === "dark" ? THEMES : ["system"];
+    // Capture previews before switching themes: inheriting the active palette
+    // would otherwise pass when checking the currently selected swatch.
+    const previews = await page.locator("#themes .theme-swatch").evaluateAll(
+      (nodes) => Object.fromEntries(nodes.map((node) => [node.dataset.theme, [
+        getComputedStyle(node).backgroundColor,
+        getComputedStyle(node, "::before").backgroundColor,
+        getComputedStyle(node, "::after").backgroundColor,
+      ]])),
+    );
     for (const theme of themes) {
       await page.evaluate((theme) => {
         globalThis.enilSettings.apply({
@@ -510,6 +519,14 @@ async function contrast(h) {
           sound: false,
         });
       }, theme);
+      if (theme !== "system") {
+        const palette = await page.evaluate(() => [
+          getComputedStyle(document.querySelector(".sidebar")).backgroundColor,
+          getComputedStyle(document.body).color,
+          getComputedStyle(document.querySelector(".sidebar-mark")).color,
+        ]);
+        assert.deepEqual(previews[theme], palette, `${theme} preview`);
+      }
       // Settings, and the quick switcher with its tinted choice.
       for (const open of [null, "#settings-open", "#switcher-open"]) {
         if (open) await page.locator(open).click();

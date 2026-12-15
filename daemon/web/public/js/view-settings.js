@@ -131,7 +131,14 @@ export function createSettingsView(ctx) {
     input.checked = checked;
     input.addEventListener("change", change);
     const label = el("label");
-    label.append(input, text);
+    label.append(input);
+    if (name === "theme" && value !== "system") {
+      const swatch = el("span", "theme-swatch");
+      swatch.dataset.theme = value;
+      swatch.setAttribute("aria-hidden", "true");
+      label.append(swatch);
+    }
+    label.append(text);
     group.append(label);
   }
   const sizes = $("text-sizes");

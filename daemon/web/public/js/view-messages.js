@@ -287,6 +287,7 @@ export function createMessagesView(ctx) {
     records.delete(key);
   }
   function setOlderAvailable(node, available) {
+    if (node.disabled === !available) return;
     node.disabled = !available;
     node.style.visibility = available ? "" : "hidden";
   }
@@ -493,14 +494,31 @@ export function createMessagesView(ctx) {
     clearTimeout(pagingTimer);
     pagingTimer = setTimeout(() => suppressPaging = false, delay);
   }
-  function findVisibleAnchor(list, skipNode = null) {
+  function findVisibleAnchor(list, skipNode = null, retainedOnly = false) {
     const area = list.getBoundingClientRect();
-    const anchor = [...list.querySelectorAll(".message-row")].find((row) => {
-      if (row === skipNode) return false;
+    // Children are stacked in document order. Locate the viewport without
+    // measuring every deferred row between the start and the reader.
+    const nodes = list.children;
+    let lo = 0, hi = nodes.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (nodes[mid].getBoundingClientRect().bottom <= area.top) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < nodes.length; i++) {
+      const row = nodes[i];
       const rect = row.getBoundingClientRect();
-      return rect.bottom > area.top && rect.top < area.bottom;
-    });
-    return anchor ? { anchor, top: anchor.getBoundingClientRect().top } : null;
+      if (rect.top >= area.bottom) break;
+      if (row === skipNode || !row.classList.contains("message-row")) continue;
+      if (
+        retainedOnly &&
+        !model.messages.some((message) =>
+          String(message.id) === row.dataset.messageId
+        )
+      ) continue;
+      return { anchor: row, top: rect.top };
+    }
+    return null;
   }
   function renderMessages(mode = "preserve") {
     const list = $("messages");
@@ -526,7 +544,9 @@ export function createMessagesView(ctx) {
     let anchor, anchorTop;
     if (mode === "anchor") {
       suspendPaging(200);
-      const pinned = findVisibleAnchor(list);
+      // A deletion and a tail append may share this paint. Anchor to a
+      // surviving row so appended height cannot move the reading position.
+      const pinned = findVisibleAnchor(list, null, true);
       anchor = pinned?.anchor;
       anchorTop = pinned?.top;
     }
@@ -637,50 +657,45 @@ export function createMessagesView(ctx) {
         }
       }
     }
-    rows.sort(compareMessages);
     const currentDate = new Date();
     const today = currentDate.toDateString();
     const previousDate = new Date(currentDate);
     previousDate.setDate(previousDate.getDate() - 1);
     const yesterday = previousDate.toDateString();
-    let appendOnly = false, tail, tailTime = 0, tailDay = "";
+    // A burst can append several rows in one paint. Reuse the sorted prefix
+    // only if every existing row is unchanged and no divider has to move.
+    const last = renderedDesired.at(-1);
+    let desired, changedStart = 0;
     if (
-      deferTrim && !pendingRows.length && !model.sent.size &&
-      !model.sending?.size && !model.uploads.size &&
-      rows.length === renderedRows.length + 1 && renderedToday === today &&
-      renderedUnread === model.unreadMarkId &&
-      (model.noOlder || records.has("control:older"))
+      mode === "follow" && appended && last?.type === "message" && last.day &&
+      !pendingRows.length && !model.sent.size && !model.sending?.size &&
+      !model.uploads.size && rows.length > renderedRows.length &&
+      renderedToday === today && renderedUnread === model.unreadMarkId &&
+      (model.noOlder || records.has("control:older")) &&
+      renderedRows.every((row, i) => rows[i] === row && !row.pending)
     ) {
-      tail = rows[rows.length - 1];
-      const lastItem = renderedDesired[renderedDesired.length - 1];
-      tailTime = Number(tail?.time || 0);
-      const tailDate = new Date(tailTime);
-      tailDay = Number.isNaN(tailDate.getTime()) ? "" : tailDate.toDateString();
-      appendOnly = tail === newest && lastItem?.type === "message" &&
-        !!lastItem.day && lastItem.day === tailDay &&
-        String(tail.id || "") !== model.unreadMarkId;
-    }
-    if (appendOnly) {
-      for (let i = 0; i < renderedRows.length; i++) {
-        if (rows[i] !== renderedRows[i] || rows[i].pending) {
-          appendOnly = false;
-          break;
-        }
+      const suffix = [], seen = new Set();
+      for (let i = renderedRows.length; i < rows.length; i++) {
+        const message = rows[i], id = String(message.id || "");
+        const key = `message:${id}:0`, time = Number(message.time || 0);
+        if (
+          !id || message.pending || id === model.unreadMarkId ||
+          seen.has(id) || records.has(key) ||
+          compareMessages(rows[i - 1], message) > 0 ||
+          new Date(time).toDateString() !== last.day
+        ) break;
+        seen.add(id);
+        const item = { key, type: "message", message, time, day: last.day };
+        item.continuation = continuesMessageRun(suffix.at(-1) ?? last, item);
+        suffix.push(item);
+      }
+      if (suffix.length === rows.length - renderedRows.length) {
+        changedStart = renderedDesired.length - 1;
+        desired = renderedDesired.concat(suffix);
       }
     }
-    let desired;
-    if (appendOnly) {
-      desired = renderedDesired.slice();
-      const item = {
-        key: `message:${tail.id}:0`,
-        type: "message",
-        message: tail,
-        time: tailTime,
-        day: tailDay,
-      };
-      item.continuation = continuesMessageRun(desired.at(-1), item);
-      desired.push(item);
-    } else {
+    if (!desired) {
+      rows.sort(compareMessages);
       desired = [];
       // Keep the control's space after an empty page: removing it at the top
       // can move a message between pointer down and pointer up.
@@ -733,9 +748,12 @@ export function createMessagesView(ctx) {
         desired.push(item);
       }
     }
-    for (let i = 0; i < desired.length; i++) {
+    for (let i = changedStart; i < desired.length; i++) {
       if (desired[i].type === "message") {
-        desired[i].continuesNext = Boolean(desired[i + 1]?.continuation);
+        const item = desired[i], next = desired[i + 1];
+        item.continuesNext = Boolean(next?.continuation);
+        item.sharedMinute = item.continuesNext &&
+          Math.floor(item.time / 60000) === Math.floor(next.time / 60000);
       }
     }
     renderedTail = lastConfirmed(rows);
@@ -743,12 +761,15 @@ export function createMessagesView(ctx) {
     renderedDesired = desired;
     renderedToday = today;
     renderedUnread = model.unreadMarkId;
-    const keys = desired.map((item) => item.key);
+    const keys = changedStart
+      ? order.concat(desired.slice(order.length).map((item) => item.key))
+      : desired.map((item) => item.key);
     const changes = planKeyChanges(order, keys);
     for (const key of changes.removed) {
       removeRecord(key);
     }
-    for (const item of desired) {
+    for (let i = changedStart; i < desired.length; i++) {
+      const item = desired[i];
       const prior = records.get(item.key);
       if (item.type === "message") {
         const id = String(item.message.id || "");
@@ -757,7 +778,8 @@ export function createMessagesView(ctx) {
         const unchanged = prior?.message === item.message &&
           prior.preview === preview && prior.hasPreview === hasPreview &&
           prior.continuation === item.continuation &&
-          prior.continuesNext === item.continuesNext;
+          prior.continuesNext === item.continuesNext &&
+          prior.sharedMinute === item.sharedMinute;
         if (unchanged) continue;
         const signature = messageSignature(item.message, preview, hasPreview);
         if (prior?.signature === signature) {
@@ -768,6 +790,8 @@ export function createMessagesView(ctx) {
           if (prior.continuesNext !== item.continuesNext) {
             prior.node.classList.toggle("group-continued", item.continuesNext);
           }
+          prior.node.classList.toggle("shared-minute", item.sharedMinute);
+          prior.sharedMinute = item.sharedMinute;
           prior.message = item.message;
           prior.continuation = item.continuation;
           prior.continuesNext = item.continuesNext;
@@ -782,6 +806,7 @@ export function createMessagesView(ctx) {
         let node = messageNode(item.message, !keepMedia);
         node.classList.toggle("continuation", item.continuation);
         node.classList.toggle("group-continued", item.continuesNext);
+        node.classList.toggle("shared-minute", item.sharedMinute);
         if (prior) {
           if (!keepMedia) ctx.unobservePreviews(prior.node);
           updateMessageParts(
@@ -801,6 +826,7 @@ export function createMessagesView(ctx) {
           signature,
           continuation: item.continuation,
           continuesNext: item.continuesNext,
+          sharedMinute: item.sharedMinute,
           mediaSignature,
           preview,
           hasPreview,
@@ -1168,6 +1194,21 @@ export function createMessagesView(ctx) {
           stopMediaIn(oldMedia);
           oldMedia?.remove();
         } else if (oldMedia) {
+          const failed = freshMedia.querySelector(
+            ".media-placeholder.failed:not(.note-preview)",
+          );
+          if (
+            failed &&
+            oldMedia.querySelector(
+              ".media-placeholder:not(.failed), .media-image",
+            )
+          ) {
+            const area = list.getBoundingClientRect(),
+              box = oldMedia.getBoundingClientRect();
+            if (box.bottom > area.top && box.top < area.bottom) {
+              failed.classList.add("keep-space");
+            }
+          }
           stopMediaIn(oldMedia);
           oldMedia.replaceWith(freshMedia);
         } else {

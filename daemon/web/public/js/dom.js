@@ -54,13 +54,27 @@ export function httpsUrl(value) {
   }
 }
 const avatars = new WeakMap();
+// Keep the fallback recognisable across the list, header and conversation.
+function showInitial(node, name) {
+  let tone = 0;
+  for (const char of String(name || "")) {
+    tone = (tone * 31 + char.codePointAt(0)) & 3;
+  }
+  node.dataset.tone = String(tone);
+  const initial = avatarInitial(name);
+  if (node.textContent !== initial || node.firstElementChild) {
+    node.textContent = initial;
+  }
+}
+
 export function setAvatar(node, path, name) {
   const source = path ? String(path) : "";
   const previous = avatars.get(node);
   if (previous?.source === source) {
+    if (previous.name === name) return;
     previous.name = name;
     if (!previous.image || previous.image.parentNode !== node) {
-      node.textContent = avatarInitial(name);
+      showInitial(node, name);
     }
     return;
   }
@@ -68,6 +82,7 @@ export function setAvatar(node, path, name) {
   avatars.set(node, current);
   node.replaceChildren();
   if (source) {
+    delete node.dataset.tone;
     const image = el("img");
     current.image = image;
     image.alt = "";
@@ -76,12 +91,10 @@ export function setAvatar(node, path, name) {
     image.src = fileUrl(source);
     image.addEventListener("error", () => {
       if (avatars.get(node) !== current) return;
-      node.replaceChildren(
-        document.createTextNode(avatarInitial(current.name)),
-      );
+      showInitial(node, current.name);
     }, { once: true });
     node.append(image);
-  } else node.textContent = avatarInitial(name);
+  } else showInitial(node, name);
 }
 // Building a locale formatter is the slow part of formatting a time; long
 // histories format hundreds at once, so each one is built once.

@@ -1518,6 +1518,9 @@ export async function messageWindow(h) {
       text: `Fixture live ${id}${long ? " long".repeat(50) : ""}`,
     };
     await deliver([message]);
+    // The watermark advances before the trailing paint of a burst. Check
+    // selection and trimming only once this fixture row is in the DOM.
+    await page.locator(`article[data-message-id="${message.id}"]`).waitFor({ state: "attached" });
     return message.id;
   }
 
@@ -1648,9 +1651,11 @@ export async function messageWindow(h) {
   let beforeTrim, maxBottom = 0, maxTailMove = 0;
   for (let i = 50; i < 750; i += 25) {
     if (i === 725) {
-      beforeTrim = await page.locator(".message-row").last().evaluate((node) =>
-        node.getBoundingClientRect().bottom
-      );
+      // The previous burst can still be painting after its sequence advances.
+      // Measure its actual tail, not a row about to move up by 24 siblings.
+      beforeTrim = await page.locator(
+        `article[data-message-id="${row(i - 1).id}"]`,
+      ).evaluate((node) => node.getBoundingClientRect().bottom);
       for (let j = 0; j < 25; j++) {
         await deliver([row(i + j)]);
         await page.evaluate(() => new Promise(requestAnimationFrame));
@@ -1668,6 +1673,9 @@ export async function messageWindow(h) {
     } else if (i === 500) {
       await deliver([row(i)]);
       const older = page.getByRole("button", { name: "Load older messages" });
+      // deliver() waits for the watermark. The trailing paint and its trim
+      // can each take a frame before the older-page control is restored.
+      await older.waitFor({ state: "visible" });
       const trimState = await current();
       if (trimState.noOlder) await reportBottom(trimState);
       assert.equal(trimState.noOlder, false);

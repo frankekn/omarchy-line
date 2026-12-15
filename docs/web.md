@@ -218,7 +218,9 @@ or scroll messages. These character shortcuts do not run on other controls.
 On the first workspace render, the list gets focus if the viewport is wider
 than 700 px, the primary pointer is not coarse, and nothing else is focused.
 Its focus ring stays hidden until the first key press. With no chat open, the
-empty pane names the switcher and next-unread keys.
+conversation pane offers a button to search chats and, when there are unmuted
+unread chats, a button to open the next one. Each button shows its keyboard
+shortcut.
 Clicking a blank area can move focus to the page body; the character shortcuts
 then stop until you focus the list or messages again.
 
@@ -375,6 +377,14 @@ applied, or the whole recent list after a daemon restart. See
 [protocol.md](protocol.md#incremental-event-catch-up). The chat list preview
 is at most 200 characters, so list search matches only that part of a long
 last message.
+
+### Note previews
+
+The web page shows the excerpt and first preview image supplied by LINE.
+When the preview is unavailable, **Open in LINE** still opens the original
+post if LINE supplied a supported link. The preview keeps its space so that
+surrounding messages stay in place. After a failed request the page waits
+five minutes before retrying that note on a subsequent chat open.
 
 ### Message actions, voice and location
 

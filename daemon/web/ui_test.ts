@@ -844,6 +844,34 @@ Deno.test("previews persist across chat switches within an account and clear on 
   await Promise.resolve();
   assertEquals(model.previews.get("transient-fail"), "recovered-thumb");
 
+  // A note can finish failing after the reader has already switched chats.
+  Object.assign(model, {
+    messages: [{ id: "note", postEvent: { kind: "note", text: "" } }],
+  });
+  const now = Date.now;
+  const start = now();
+  try {
+    Date.now = () => start;
+    chat2.requestPreview("note", "c1");
+    chat2.openChat("c2");
+    chatReplies[2].reject(new Error("preview unavailable"));
+    await Promise.resolve();
+    await Promise.resolve();
+    chat2.openChat("c1");
+    chat2.requestPreview("note", "c1");
+    assertEquals(chatReplies.length, 3);
+    Date.now = () => start + 300_001;
+    chat2.openChat("c2");
+    chat2.openChat("c1");
+    chat2.requestPreview("note", "c1");
+    assertEquals(chatReplies.length, 4);
+    chatReplies[3].resolve({ path: "recovered-note" });
+    await Promise.resolve();
+    assertEquals(model.previews.get("note"), "recovered-note");
+  } finally {
+    Date.now = now;
+  }
+
   // closeChat() (logout / account switch) clears caches and ignores stale in-flight replies.
   chat.requestPreview("inflight-before-logout", "c2");
   assertEquals(replies.length, 2);

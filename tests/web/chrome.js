@@ -133,12 +133,17 @@ async function desktop(h) {
     };
   });
   assert.deepEqual(header, { filled: true, rows: 1, left: 0, right: 0 });
-  // The empty pane names the keys that get to a chat.
+  // The empty pane exposes the platform shortcuts as working controls.
+  const emptySwitch = page.locator("#empty-switch");
+  assert.match(await emptySwitch.textContent(), /Search chats\s*(Ctrl\+K|⌘K)/);
   assert.match(
-    await page.locator("#empty-description").textContent(),
-    /^Press (Ctrl\+K|⌘K) to switch chats, or (Alt\+↓|⌥↓) for the next unread\.$/,
+    await page.locator("#empty-unread").textContent(),
+    /Open unread chat\s*(Alt\+↓|⌥↓)/,
   );
-  assert.equal(await page.locator("#empty-description kbd").count(), 2);
+  await emptySwitch.click();
+  await page.locator("#switcher-input:focus").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#empty-switch:focus").waitFor();
   h.step("list-header-buttons-and-empty-pane");
 
   const opener = await bottomLeft(page, "#settings-open");

@@ -17,6 +17,9 @@ export function makeHistoryStore({
   const chatEpochs = new Map();
   const hydratingReads = new Map();
   const writeChains = new Map();
+  // Only complete snapshots waiting behind an earlier write are replaceable.
+  // Hydration, cold projections and in-flight writes retain their order.
+  const queuedSnapshots = new WeakMap();
   const pendingProjections = new Map();
   const readerCounts = new Map();
   let globalEpoch = 0;
@@ -99,12 +102,20 @@ export function makeHistoryStore({
       trackWrite(key, write);
       return Promise.resolve(write).catch(() => {});
     }
+    const waiting = queuedSnapshots.get(prevWrite);
+    if (waiting && waiting.global === g && waiting.chat === c) {
+      waiting.rows = rows;
+      return prevWrite;
+    }
+    const snapshot = { global: g, chat: c, rows };
     const job = prevWrite.then(async () => {
+      queuedSnapshots.delete(job);
       if (!isCurrent(key, g, c)) return;
-      await saveCachedHistory(account, chat, rows);
+      await saveCachedHistory(account, chat, snapshot.rows);
     }).catch(() => {}).finally(() => {
       if (writeChains.get(key) === job) writeChains.delete(key);
     });
+    queuedSnapshots.set(job, snapshot);
     writeChains.set(key, job);
     return job;
   }

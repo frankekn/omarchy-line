@@ -15,6 +15,7 @@ export function createChatsView(ctx) {
   const model = ctx.model, t = ctx.t, english = ctx.english;
   const records = new Map();
   let order = [], initialFocusDone = false, unreadOnly = false;
+  let drawnChats = null, drawnActive = "";
   let lastActivity = Date.now();
   const list = $("chat-list");
   const sidebarTop = document.querySelector(".sidebar-top");
@@ -161,6 +162,14 @@ export function createChatsView(ctx) {
     record.badge.classList.toggle("quiet", muted);
   }
   function updateChat(record, chat, today, times) {
+    const active = record.mid === model.active;
+    const selected = record.mid === model.selectedChat;
+    // Chat patches replace one row and keep the other row objects intact.
+    if (
+      record.row === chat && record.values?.today === today &&
+      record.active === active && record.selected === selected
+    ) return;
+    record.row = chat;
     const unread = Number(chat.unread);
     const values = {
       label: `${chat.name || chat.mid}${
@@ -206,24 +215,35 @@ export function createChatsView(ctx) {
       record.preview.textContent = values.preview;
     }
     if (!previous || previous.unread !== values.unread) {
+      record.node.classList.toggle("has-unread", values.unread > 0);
       if (values.unread) {
         record.badge.textContent = values.unread > 99 ? "99+" : values.unread;
         if (!record.badge.parentNode) record.bottom.append(record.badge);
       } else record.badge.remove();
     }
     record.values = values;
-    const active = record.mid === model.active;
-    if (record.active !== active) {
-      record.node.classList.toggle("active", active);
-      record.active = active;
-    }
-    const selected = record.mid === model.selectedChat;
+    setActive(record, active);
     if (record.selected !== selected) {
       record.node.classList.toggle("keyboard-selected", selected);
       record.selected = selected;
     }
   }
-  function renderChats() {
+  function setActive(record, active) {
+    if (!record || record.active === active) return;
+    record.node.classList.toggle("active", active);
+    if (active) record.node.setAttribute("aria-current", "true");
+    else record.node.removeAttribute("aria-current");
+    record.active = active;
+  }
+  function renderChats(activeOnly = false) {
+    // Opening a conversation doesn't regroup the list unless the unread
+    // filter is keeping the open chat visible, or a patch is waiting to draw.
+    if (activeOnly === true && !unreadOnly && drawnChats === model.chats) {
+      setActive(records.get(`chat:${drawnActive}:0`), false);
+      setActive(records.get(`chat:${model.active}:0`), true);
+      drawnActive = model.active;
+      return;
+    }
     if (pressed && pressed.account !== model.account) {
       pressed.accountChanged = true;
     }
@@ -317,6 +337,8 @@ export function createChatsView(ctx) {
     }
     placeKeyedNodes(list, keys, records, changes);
     order = keys;
+    drawnChats = model.chats;
+    drawnActive = model.active;
     if (focused?.isConnected && document.activeElement !== focused) {
       focused.focus({ preventScroll: true });
     }

@@ -24,7 +24,9 @@ of them must update this page in the same commit.
   `Center of screen` and `App window` placements, a chat stays in the right
   pane after you press Esc to go back to the list, but it gets no read
   receipts until you view it again. Clicking into its reply box counts as viewing it, and sends one read
-  receipt for the messages that arrived in the meantime.
+  receipt for the messages that arrived in the meantime. When the web page
+  batches live updates, it rechecks the active chat, read policy and scroll
+  position after updating the message list before acknowledging the batch.
 - **Each signed-in session uses one push loop.** It cancels the previous
   request before retrying. Only incoming push data confirms that the link
   is live. Every five minutes the daemon writes process memory usage in

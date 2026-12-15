@@ -1,6 +1,6 @@
 // Quick switcher dialog (Ctrl+K / Cmd+K), the unread tab title and favicon,
 // and the next-unread action. Reads the model; opens chats through ctx.
-import { $, el } from "./dom.js";
+import { $, el, setAvatar } from "./dom.js";
 import { visibleChats } from "./protocol.js";
 
 /**
@@ -121,6 +121,7 @@ export function createSwitcherView(ctx) {
           icon.setAttribute("href", href);
         }
         $("next-unread").hidden = total === 0;
+        $("empty-unread").hidden = total === 0;
       }
     }
     updateAppBadge(state === "titleSignin" ? 0 : total);
@@ -147,23 +148,40 @@ export function createSwitcherView(ctx) {
   }
 
   function renderResults() {
+    // Patches replace chat objects. Keep only unchanged options from the
+    // current dialog so typing does not restart avatar loads on every key.
+    const previous = new Map();
+    if (dialog.open) {
+      results.forEach((chat, i) => previous.set(chat, list.children[i]));
+    }
     results = rankChats(model.chats, input.value).slice(0, MAX_RESULTS);
     index = Math.min(index, Math.max(0, results.length - 1));
     const nodes = results.map((chat, i) => {
-      const option = el("li", "switcher-option");
+      const reused = previous.get(chat);
+      const option = reused || el("li", "switcher-option");
       option.id = `switcher-option-${i}`;
-      option.setAttribute("role", "option");
       option.setAttribute("aria-selected", String(i === index));
+      if (reused) {
+        previous.delete(chat);
+        return option;
+      }
+      option.setAttribute("role", "option");
       option.dataset.chatId = String(chat.mid);
-      option.append(el("span", "switcher-name", String(chat.name || chat.mid)));
+      const avatar = el("span", "avatar");
+      avatar.setAttribute("aria-hidden", "true");
+      setAvatar(avatar, chat.avatarPath, chat.name);
+      const name = el("span", "switcher-name", String(chat.name || chat.mid));
+      const details = el("span", "switcher-details");
+      details.append(name);
+      option.append(avatar, details);
       if (chat.hidden) {
-        option.append(el("span", "switcher-tag", t("hidden")));
+        details.append(el("span", "switcher-tag", t("hidden")));
       }
       if (chat.pinned) {
-        option.append(el("span", "switcher-tag", t("pinnedChat")));
+        details.append(el("span", "switcher-tag", t("pinnedChat")));
       }
       if (chat.muted) {
-        option.append(el("span", "switcher-tag", t("mutedChat")));
+        details.append(el("span", "switcher-tag", t("mutedChat")));
       }
       const unread = Number(chat.unread) || 0;
       if (unread > 0) {
@@ -276,13 +294,20 @@ export function createSwitcherView(ctx) {
     mac ? "Meta+K" : "Control+K",
   );
   $("switcher-open").title = `${t("switcher")} (${mac ? "⌘K" : "Ctrl+K"})`;
-  // The empty conversation pane names the two keys that get to a chat.
-  const keys = { switch: mac ? "⌘K" : "Ctrl+K", next: mac ? "⌥↓" : "Alt+↓" };
-  $("empty-description").replaceChildren(
-    ...t("emptyDescription").split(/\{(switch|next)\}/).map((part, i) =>
-      i % 2 ? el("kbd", "", keys[part]) : part
-    ),
-  );
+  for (
+    const [id, source, key, action] of [
+      ["empty-switch", "switcher-open", mac ? "⌘K" : "Ctrl+K", open],
+      ["empty-unread", "next-unread", mac ? "⌥↓" : "Alt+↓", nextUnread],
+    ]
+  ) {
+    const button = $(id);
+    button.querySelector("kbd").textContent = key;
+    button.setAttribute(
+      "aria-keyshortcuts",
+      $(source).getAttribute("aria-keyshortcuts"),
+    );
+    button.addEventListener("click", action);
+  }
 
   document.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;

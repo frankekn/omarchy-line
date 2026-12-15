@@ -165,19 +165,47 @@ export function firstUnreadIndex(messages, unread, myMid) {
 export function mergeMessage(rows, message, myMid) {
   if (!message?.id) return rows;
   const id = String(message.id), requestId = String(message.requestId || "");
-  const next = rows.filter((m) =>
-    String(m.id) !== id &&
-    !(message.from === myMid && requestId && m.pending &&
-      m.requestId === requestId)
-  );
+  const next = [];
+  let sorted = true;
+  for (const row of rows) {
+    if (
+      String(row.id) === id ||
+      (message.from === myMid && requestId && row.pending &&
+        row.requestId === requestId)
+    ) continue;
+    if (sorted && next.length && compareMessages(next.at(-1), row) > 0) {
+      sorted = false;
+    }
+    next.push(row);
+  }
+  if (sorted && (!next.length || compareMessages(next.at(-1), message) <= 0)) {
+    next.push(message);
+    return next;
+  }
   next.push(message);
   return next.sort(compareMessages);
 }
 
 export function mergeHistory(rows, fresh, myMid) {
-  let result = rows.slice();
-  for (const message of fresh) result = mergeMessage(result, message, myMid);
-  return result;
+  // Match successive mergeMessage calls, including last-copy wins and echoes
+  // that retire a pending send. Sort the merged page only once.
+  const ids = new Set(), requests = new Set(), additions = [];
+  for (let i = fresh.length - 1; i >= 0; i--) {
+    const message = fresh[i];
+    if (!message?.id) continue;
+    const id = String(message.id);
+    if (!ids.has(id) && !(message.pending && requests.has(message.requestId))) {
+      additions.push(message);
+    }
+    ids.add(id);
+    const requestId = String(message.requestId || "");
+    if (message.from === myMid && requestId) requests.add(requestId);
+  }
+  if (!ids.size) return rows.slice();
+  const kept = rows.filter((row) =>
+    !ids.has(String(row.id)) && !(row.pending && requests.has(row.requestId))
+  );
+  return kept.concat(additions.reverse()).sort(compareMessages);
 }
 
 // Keep a contiguous suffix of server messages. Pending rows cannot be fetched

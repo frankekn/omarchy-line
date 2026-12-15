@@ -67,11 +67,6 @@ const strings = {
   pullToSync: ["下拉同步", "Pull to sync"],
   releaseToSync: ["放開同步", "Release to sync"],
   emptyTitle: ["選擇一個聊天室", "Choose a conversation"],
-  // {switch} and {next} become the platform's keys (js/view-switcher.js).
-  emptyDescription: [
-    "按 {switch} 切換聊天室，按 {next} 跳到下一個未讀。",
-    "Press {switch} to switch chats, or {next} for the next unread.",
-  ],
   noChats: ["沒有符合的聊天室。", "No chats found."],
   noUnreadChats: ["沒有未讀的聊天室。", "No unread chats."],
   unreadOnly: ["未讀", "Unread"],
@@ -205,6 +200,7 @@ const strings = {
   postAlbum: ["更新了相簿「{album}」", "Updated the album “{album}”"],
   postNote: ["記事本：{text}", "Note: {text}"],
   postNoteBare: ["發佈了記事本貼文", "Posted a note"],
+  notePreviewFailed: ["暫時無法顯示記事本預覽", "Note preview unavailable"],
   openInLine: ["在 LINE 開啟", "Open in LINE"],
   albums: ["相簿", "Albums"],
   viewAlbum: ["瀏覽相簿", "View album"],
@@ -293,6 +289,7 @@ const strings = {
   switcherResults: ["個結果", "results"],
   unreadCount: ["未讀", "Unread"],
   nextUnread: ["下一個未讀", "Next unread"],
+  openUnread: ["開啟未讀聊天", "Open unread chat"],
   titleSignin: ["需要登入", "Sign-in required"],
   titleOffline: ["離線", "Offline"],
   // Daemon status in the settings dialog.

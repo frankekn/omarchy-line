@@ -96,7 +96,7 @@ await runSuite("window-growth", async (h) => {
   const checkpoints = new Set([500, 5000, 10000, 15000, 20000]);
   let recent = [];
   for (let count = 0; count < 20000; count += 50) {
-    const result = await page.evaluate(({ count, chat }) => {
+    const result = await page.evaluate(async ({ count, chat }) => {
       const model = globalThis.__growthModel;
       const samples = [];
       for (let i = count; i < count + 50; i++) {
@@ -117,9 +117,12 @@ await runSuite("window-growth", async (h) => {
         samples.push(performance.now() - start);
       }
       const latest = String(2_000_000 + count + 49);
+      const latestInModel = model.messages.some((message) => message.id === latest);
+      // State is synchronous. The burst must be visible by the next paint.
+      await new Promise(requestAnimationFrame);
       return {
         samples,
-        latestInModel: model.messages.some((message) => message.id === latest),
+        latestInModel,
         latestRendered: !!document.querySelector(
           `article[data-message-id="${latest}"]`,
         ),

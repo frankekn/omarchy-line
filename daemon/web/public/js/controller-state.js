@@ -11,8 +11,20 @@ import {
 import { profileApiBase } from "./dom.js";
 import { isRestricted } from "./model.js";
 
+// A heartbeat can be a full legacy snapshot or a delta that reuses row
+// objects. Compare all fields: a pin, mute or avatar may change without a
+// newer list revision. A nested change conservatively invalidates the view.
+function sameFields(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
+}
+
 export function createStateController(ctx, { fetchBootstrap } = {}) {
   const model = ctx.model;
+  const scheduleFrame = globalThis.requestAnimationFrame?.bind(globalThis);
   let hydrateEpoch = 0;
   let resyncAfterHydration = false;
   let hydratedLinkChat = "";
@@ -20,6 +32,88 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   let sweptFor = "";
   let liveStateReceived = false;
   let bootstrapController = null;
+  let listDay = "";
+  // Advance the model and cache immediately. Only acknowledge a live row
+  // after its paint, while its chat is still visible and at the bottom.
+  let pendingPaint = null;
+  // A scroll or focus change can request a receipt while the DOM still
+  // ends at the previous tail. Recheck visibility after the queued render.
+  function deferReadUntilPaint() {
+    if (
+      !pendingPaint?.messages || pendingPaint.account !== model.account ||
+      pendingPaint.chat !== model.active ||
+      pendingPaint.generation !== model.historyGeneration
+    ) return false;
+    pendingPaint.markCurrent = true;
+    return true;
+  }
+  function flushPaint() {
+    const paint = pendingPaint;
+    pendingPaint = null;
+    if (!paint || paint.account !== model.account) return;
+    if (paint.chats) {
+      ctx.renderChats();
+      if (paint.header && model.active === paint.header) {
+        ctx.renderActiveHeader();
+      }
+    }
+    if (
+      paint.messages && paint.chat === model.active &&
+      paint.generation === model.historyGeneration
+    ) {
+      ctx.renderMessages(paint.messages);
+      if (paint.markCurrent) ctx.markCurrentRead();
+      else if (
+        paint.receipt &&
+        model.messages.some((row) =>
+          String(row.id) === paint.receipt && !row.unsent &&
+          row.from !== model.account
+        )
+      ) acknowledge(paint.receipt);
+    }
+  }
+  function acknowledge(id) {
+    if (
+      !ctx.isViewingChat() || isRestricted(model.state) ||
+      ctx.isAtBottom?.() === false
+    ) return;
+    ctx.command("markRead", { chat: model.active, upTo: id })
+      .catch(() => console.debug("[markRead] failed"));
+  }
+  function schedulePaint(mode, header = "") {
+    if (!scheduleFrame) {
+      if (mode !== "chats") return ctx.renderMessages(mode);
+      ctx.renderChats();
+      if (header) ctx.renderActiveHeader();
+      return;
+    }
+    const schedule = !pendingPaint;
+    if (!pendingPaint || pendingPaint.account !== model.account) {
+      pendingPaint = { account: model.account };
+    }
+    if (schedule) scheduleFrame(flushPaint);
+    if (mode === "chats") {
+      pendingPaint.chats = true;
+      if (header) pendingPaint.header = header;
+    } else {
+      if (
+        pendingPaint.chat !== model.active ||
+        pendingPaint.generation !== model.historyGeneration
+      ) {
+        pendingPaint.messages = null;
+        pendingPaint.receipt = null;
+        pendingPaint.markCurrent = false;
+        pendingPaint.chat = model.active;
+        pendingPaint.generation = model.historyGeneration;
+        // Keep the first delivery synchronous for selection, scrolling and
+        // quote navigation. Later events in the burst share one trailing paint.
+        ctx.renderMessages(mode);
+        return;
+      }
+      // A history correction in a burst may have inserted rows above the reader.
+      if (pendingPaint.messages !== "history") pendingPaint.messages = mode;
+    }
+  }
   function isSameStream(incoming) {
     return Boolean(model.streamId && incoming && model.streamId === incoming);
   }
@@ -168,8 +262,20 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       model.hydrated = true;
       if (changedBoot) resyncAfterHydration = true;
     }
+    const previousState = model.state;
+    let sameList = false;
     if (!keepHydrated) {
-      Object.assign(model, applyChatState(model, state));
+      const next = applyChatState(model, state);
+      if (
+        loggedIn && previousState?.login?.status === "ok" &&
+        account === previousAccount && !wasHydrated && !changedBoot &&
+        next.chats.length === model.chats.length
+      ) {
+        sameList = sameFields(model.chatList, next.chatList) &&
+          next.chats.every((row, i) => sameFields(row, model.chats[i]));
+        if (sameList) next.chats = model.chats;
+      }
+      Object.assign(model, next);
     }
     model.state = state;
     if (account) {
@@ -238,12 +344,11 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
       ctx.flushSendQueue();
     }
-    if (loggedIn && Array.isArray(state.chats)) {
-      ctx.saveCachedSnapshot(account, {
-        me: state.me,
-        chats: model.chats,
-        chatList: model.chatList,
-      });
+    if (
+      loggedIn && Array.isArray(state.chats) &&
+      (!sameList || !sameFields(previousState.me, state.me))
+    ) {
+      saveCurrentList();
     }
     ctx.renderLogin(
       keepHydrated ? { ...state, login: { status: "ok" } } : state,
@@ -255,8 +360,16 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       if (model.active !== chat) ctx.openChat(chat);
     }
     ctx.renderNotices();
-    ctx.renderChats();
-    if (model.active) ctx.renderActiveHeader();
+    const today = new Date().toDateString();
+    if (
+      !sameList || pendingPaint?.chats || listDay !== today ||
+      !sameFields(previousState.categories, state.categories)
+    ) {
+      if (pendingPaint) pendingPaint.chats = false;
+      listDay = today;
+      ctx.renderChats();
+      if (model.active) ctx.renderActiveHeader();
+    }
     ctx.syncNotifications?.(loggedIn ? account : "");
     // Older stub versions keep the event ring in state.json.
     if (Array.isArray(state.events)) {
@@ -283,10 +396,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       }
     }
   }
-  function applyChatPatch(row, revision, boot) {
-    const updated = applyChatPush(model, row, revision, boot);
-    if (updated === model) return;
-    Object.assign(model, updated);
+  function saveCurrentList() {
     if (model.account && model.state?.login?.status === "ok") {
       ctx.saveCachedSnapshot(model.account, {
         me: model.state.me,
@@ -294,8 +404,16 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         chatList: model.chatList,
       });
     }
-    ctx.renderChats();
-    if (model.active === String(row.mid)) ctx.renderActiveHeader();
+  }
+  function applyChatPatch(row, revision, boot) {
+    const updated = applyChatPush(model, row, revision, boot);
+    if (updated === model) return;
+    Object.assign(model, updated);
+    saveCurrentList();
+    schedulePaint(
+      "chats",
+      model.active === String(row.mid) ? model.active : "",
+    );
   }
   function consumeEvents(payload) {
     if (!payload || typeof payload !== "object") return;
@@ -407,6 +525,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       ctx.abortUploads?.({ chat });
       ctx.removeChatCache?.(chat);
       model.chats = model.chats.filter((row) => String(row.mid) !== chat);
+      saveCurrentList();
       ctx.renderChats();
       if (model.active === chat) ctx.closeChat();
       return;
@@ -461,22 +580,21 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       model.account,
       model.readerCount,
     );
-    if (
-      event.kind === "message" && event.message &&
-      event.message.from !== model.account &&
-      event.message.id && ctx.isViewingChat() && !isRestricted(model.state) &&
-      ctx.isAtBottom?.() !== false
-    ) {
-      ctx.command("markRead", {
-        chat: model.active,
-        upTo: String(event.message.id),
-      }).catch(() => console.debug("[markRead] failed"));
-    }
+    const receipt = event.kind === "message" && event.message?.id &&
+        event.message.from !== model.account && !event.message.unsent &&
+        ctx.isViewingChat() && !isRestricted(model.state) &&
+        ctx.isAtBottom?.() !== false
+      ? String(event.message.id)
+      : "";
     if (render) {
       if (model.account && model.active) {
         ctx.cacheHistoryEvent(model.active, event);
       }
-      ctx.renderMessages(event.kind === "history" ? "history" : "follow");
+      schedulePaint(event.kind === "message" ? "follow" : "history");
+    }
+    if (receipt) {
+      if (render && pendingPaint?.messages) pendingPaint.receipt = receipt;
+      else acknowledge(receipt);
     }
   }
   function onFrame(frame) {
@@ -514,6 +632,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   return {
     hydrateFromCache,
     hydrateFromBootstrap,
+    deferReadUntilPaint,
     onFrame,
     applyEvent,
     reconcilePending,

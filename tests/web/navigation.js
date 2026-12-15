@@ -47,8 +47,11 @@ export async function navigation(h) {
     page.locator("#switcher-list [role=option] .switcher-name")
       .allTextContents();
   assert.equal((await names())[0], "STUB Alice");
+  const alice = await page.locator("#switcher-list .avatar").first().elementHandle();
   await input.fill("stub alice");
   assert.deepEqual(await names(), ["STUB Alice"]);
+  assert.equal(await alice.evaluate((node) => node.isConnected), true);
+  await alice.dispose();
   await input.fill("sb家群");
   assert.deepEqual(await names(), ["STUB 家庭群組"]);
   await input.fill("午餐");

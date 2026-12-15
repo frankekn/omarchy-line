@@ -793,6 +793,7 @@ export function createMediaView(ctx) {
   // and a link that hands the post to the LINE app (a browser cannot show it).
   function addPost(bubble, message, chat) {
     if (message.decryptFailed || !message.postEvent) return;
+    const note = message.postEvent.kind === "note";
     if (message.previewable) {
       const id = String(message.id),
         path = model.previews.get(id) || message.mediaPath;
@@ -800,6 +801,7 @@ export function createMediaView(ctx) {
         const url = fileUrl(path, false, "", true),
           image = safeImage(url, "media-image", t("image"));
         attachPreviewError(image, id, chat, path, url);
+        if (note) image.classList.add("note-preview");
         clickableImage(
           image,
           chat,
@@ -813,8 +815,9 @@ export function createMediaView(ctx) {
         const placeholder = el(
           "div",
           failed ? "media-placeholder failed" : "media-placeholder",
-          failed ? t("mediaFailed") : t("loading"),
+          failed ? t(note ? "notePreviewFailed" : "mediaFailed") : t("loading"),
         );
+        if (note) placeholder.classList.add("note-preview");
         placeholder.dataset.messageId = id;
         placeholder.dataset.chat = chat;
         bubble.append(placeholder);

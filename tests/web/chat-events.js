@@ -1,4 +1,4 @@
-import { assert, CHAT, tapSocket } from "./harness.js";
+import { assert, CHAT, tapSocket, until } from "./harness.js";
 
 export async function chatEvents(h) {
   for (const locale of ["en-US", "zh-TW"]) {
@@ -230,5 +230,64 @@ export async function chatEvents(h) {
     assert(bounds.x >= 0 && bounds.x + bounds.width <= 320);
     assert.equal(await row.locator("time").count(), 1);
     h.step(`chat-events-${locale}-meaning-mask-and-compact-layout`);
+  }
+  for (const width of [390, 1280]) {
+    await delayedPreview(h, width, true);
+    await delayedPreview(h, width, false);
+  }
+}
+
+async function delayedPreview(h, width, note) {
+  const context = await h.context({ locale: "en-US", viewport: { width, height: 800 } });
+  try {
+    const page = await context.newPage();
+    const previews = [];
+    const time = Date.now() - 60000;
+    const rows = Array.from({ length: 50 }, (_, i) => ({
+      id: String(720000 + i), chat: CHAT, from: "ustub-mom", fromName: "Test",
+      text: `Test row ${i}`, contentType: "NONE", time: time + i * 1000,
+    }));
+    const url = "https://line.me/R/group/home/posts/post?homeId=c1&postId=2";
+    Object.assign(rows[46], note ? {
+      contentType: "POSTNOTIFICATION", text: "Posted a note", previewable: true,
+      postEvent: {kind: "note", text: "", url},
+    } : {contentType:"IMAGE", text:"", hasMedia:true, previewable:true, mediaState:"ok"});
+    const tap = await tapSocket(page, {
+      client(frame, connection) {
+        if (frame.cmd === "history" && frame.chat === CHAT && !frame.before) {
+          connection.socket.send(JSON.stringify({id: frame.id, ok:true, data:rows}));
+          return false;
+        }
+        if (frame.cmd === "preview" && frame.messageId === rows[46].id) {
+          previews.push(frame);
+          return false;
+        }
+      },
+    });
+    await h.signIn(page);
+    await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+    await until(() => previews.length, "held preview");
+    const settle = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+    const measure = () => page.evaluate(() => {
+      const list = document.querySelector("#messages");
+      const top = (id) => document.querySelector(`article[data-message-id="${id}"]`).getBoundingClientRect().top;
+      return [top(720045),top(720046),top(720047),list.scrollHeight-list.scrollTop-list.clientHeight];
+    });
+    await settle();
+    const before = await measure();
+    tap.socket.send(JSON.stringify({id:previews[0].id,ok:false,error:"縮圖下載失敗"}));
+    const row = page.locator('article[data-message-id="720046"]');
+    await row.locator(".media-placeholder.failed").waitFor();
+    await settle();
+    const after = await measure();
+    assert.ok(after.every((v,i) => Math.abs(v-before[i]) <= 2), JSON.stringify({before,after}));
+    if (note) {
+      await row.getByText("Note preview unavailable").waitFor();
+      assert.equal(await row.locator("a.post-link").getAttribute("href"),url);
+    }
+    h.step(`stable failed ${note ? "note" : "image"} preview at ${width}px`);
+  } finally {
+    await context.close();
   }
 }

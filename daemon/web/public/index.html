@@ -72,6 +72,14 @@
           d="M11.5 21C16.74 21 21 16.74 21 11.5C21 6.25 16.74 2 11.5 2C6.25 2 2 6.25 2 11.5C2 16.74 6.25 21 11.5 21Z" />
         <path d="M22 22L20 20" />
       </symbol>
+      <symbol id="enil-mark" viewBox="0 0 64 56">
+        <g stroke="currentColor" stroke-width="4" stroke-linecap="round"
+          stroke-linejoin="round" fill="none">
+          <path d="M14 35 5 41l2-12A16 16 0 0 1 20 4h8a16 16 0 0 1 0 32h-3" />
+          <path
+            d="M50 21 59 15l-2 12a16 16 0 0 1-13 25h-8a16 16 0 0 1 0-32h3" />
+        </g>
+      </symbol>
       <symbol id="i-plus" viewBox="-1.333 -1.333 26.667 26.667">
         <path d="M6 12H18" />
         <path d="M12 18V6" />
@@ -203,6 +211,9 @@
     </svg>
     <main id="signin-screen" class="auth-screen" hidden>
       <section class="auth-card" aria-labelledby="signin-title">
+        <svg class="auth-mark" aria-hidden="true">
+          <use href="#enil-mark" />
+        </svg>
         <h1 id="signin-title" data-i18n="signinTitle">連接你的 LINE</h1>
         <form id="signin-form">
           <label for="web-key" data-i18n="webKey">Web key</label>
@@ -258,6 +269,9 @@
           id="sidebar">
           <div class="sidebar-top">
             <div class="section-heading">
+              <svg class="sidebar-mark" aria-hidden="true">
+                <use href="#enil-mark" />
+              </svg>
               <h1 data-i18n="chats">聊天</h1>
               <span id="chat-count" class="count"></span>
               <button id="mobile-search-toggle"
@@ -309,8 +323,37 @@
         <section id="conversation" class="conversation" aria-label="聊天室"
           data-i18n-aria-label="direct">
           <div id="empty-chat" class="empty-chat">
+            <svg class="empty-art" viewBox="0 0 360 176" aria-hidden="true"
+              stroke-linecap="round" stroke-linejoin="round" fill="none">
+              <path class="flight" stroke="currentColor" stroke-width="2"
+                stroke-dasharray="2 7"
+                d="M12 124c54 0 79-104 35-96S49 163 185 143s147-116 114-106-17 81 49 64" />
+              <g transform="rotate(-8 152 72)">
+                <path fill="var(--panel)" stroke="var(--line)" stroke-width="2"
+                  d="M119 26h66a32 32 0 0 1 32 32v16a32 32 0 0 1-32 32h-51l-28 17 4-19a32 32 0 0 1-23-30V58a32 32 0 0 1 32-32Z" />
+                <path stroke="var(--text)" stroke-width="6"
+                  d="M116 56h68m-68 18h36" />
+              </g>
+              <g class="reply-art">
+                <path fill="currentColor" stroke="var(--bg)" stroke-width="6"
+                  d="M200 71h44a34 34 0 0 1 12 66l4 17-27-15h-33a34 34 0 0 1 0-68Z" />
+                <path stroke="var(--accent-ink)" stroke-width="9"
+                  d="M202 105h.1m20 0h.1m20 0h.1" />
+              </g>
+              <path stroke="currentColor" stroke-width="3"
+                d="M236 44l8-20m4 30 20-8M81 105l-12 9" />
+            </svg>
             <h2 data-i18n="emptyTitle">選擇一個聊天室</h2>
-            <p id="empty-description"></p>
+            <div class="empty-actions">
+              <button type="button" id="empty-switch" aria-haspopup="dialog">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+                <span data-i18n="search"></span><kbd></kbd>
+              </button>
+              <button type="button" id="empty-unread" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg>
+                <span data-i18n="openUnread"></span><kbd></kbd>
+              </button>
+            </div>
           </div>
           <div id="chat-view" class="chat-view" hidden>
             <header
@@ -495,6 +538,9 @@
       <div class="switcher-header">
         <h2 id="switcher-title" class="sr-only"
           data-i18n="switcher">切換聊天室</h2>
+        <svg class="icon" aria-hidden="true">
+          <use href="#i-search" />
+        </svg>
         <input id="switcher-input" type="text" role="combobox"
           aria-labelledby="switcher-title" aria-expanded="true"
           aria-controls="switcher-list" aria-autocomplete="list"

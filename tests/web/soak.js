@@ -531,10 +531,10 @@ await runSuite("soak", async (h) => {
   await openChat(chatIds[0]);
   await phase("history", targets.older, async () => {
     const previous = counts.older;
-    await page.locator("#messages").evaluate((node) => {
-      node.scrollTop = 0;
-      node.dispatchEvent(new Event("scroll"));
-    });
+    // A real paging gesture releases the temporary scroll guard installed
+    // while the last page settles. A synthetic scroll event alone cannot.
+    await page.locator("#messages").hover();
+    await page.mouse.wheel(0, -100000);
     await until(() => counts.older > previous, "older history request", 120000);
     await settle();
     assert.equal(counts.older, previous + 1);
