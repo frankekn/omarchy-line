@@ -195,8 +195,11 @@ function reconnectAfterOutage(lastFailureAt: number): void {
  * layer we have: linejs owns the `for await` behind listen(), so nothing here
  * ever sees the op stream itself end.
  *
- * Only inbound bytes prove liveness. Opening a connection and writing the
- * initial frames also log `[LEGY/PUSH]` on every unsuccessful attempt.
+ * Opening a connection and writing the initial frames also log `[LEGY/PUSH]`.
+ * Normally only readByte proves liveness. ConnManager reports a retrying
+ * sign-on failure for Talk maintenance and keeps maintenanceRetryMs positive
+ * until a successful reply emits Talk sync resumed. Pings during maintenance
+ * keep the transport clock current without claiming that sync has recovered.
  *
  * `LegyPusherError` is one type for three different failures, and `loopAlive`
  * is what tells them apart (vendor/linejs base/polling/mod.ts:163-204 and
@@ -245,7 +248,13 @@ function onPushLog(
   const talkFailure = type === "[LEGY/PUSH] sign-on failed" ||
     type === "[LEGY/PUSH] noop failed" ||
     type === "[LEGY/PUSH] fetchMyEvents failed";
-  if (type === "[LEGY/PUSH] readByte") {
+  if (type === "[LEGY/PUSH] readByte" && client?.base.push.maintenanceRetryMs) {
+    if (!restriction) lastPushAt = Date.now();
+    return;
+  }
+  if (
+    type === "[LEGY/PUSH] readByte" || type === "[LEGY/PUSH] Talk sync resumed"
+  ) {
     markPushAlive();
     return;
   }
@@ -258,6 +267,15 @@ function onPushLog(
   if (classifyLoginError(err) === "restricted") {
     haltForRestriction(err);
     return;
+  }
+  // The maintenance reply itself counted as incoming bytes. The producer
+  // closes that connection and owns the delayed retry. A late failure must
+  // preserve the restriction code and pause timestamp already shown to users.
+  if (
+    type === "[LEGY/PUSH] sign-on failed" && data?.retrying === true &&
+    !restriction
+  ) {
+    setLinkState("down");
   }
   if (!pusherError || loopAlive) return;
   lastPushAt = 0;

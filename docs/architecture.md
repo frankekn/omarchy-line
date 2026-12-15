@@ -270,8 +270,12 @@ While LINE refuses the account, the daemon makes no LINE request on its own.
 What you do in the panel still goes to LINE, such as a message you send or a
 chat you open. If LINE refuses that request, the panel shows LINE's error.
 
-Other codes do not halt the daemon. `MAINTENANCE_ERROR` clears by itself, so
-the daemon keeps retrying with its normal backoff. `NOT_AVAILABLE_USER` can
+Other codes do not halt the daemon. A Talk sync `MAINTENANCE_ERROR` leaves
+no successor request, even if the connection keeps receiving pings. The daemon
+marks the link down and linejs closes that stream. The same producer retries
+from the saved revision after 4, 8, 16, 32 and then 60 seconds. During
+maintenance, pings keep the transport clock current. Only a successful Talk
+sync restores the link and resets the delay. `NOT_AVAILABLE_USER` can
 come from the target of one request, such as a send to a deleted account.
 `ACCOUNT_NOT_MATCHED` belongs to the login flow. Both fail only the request
 that got them.
@@ -344,7 +348,9 @@ button stays on "Syncing…" meanwhile). A failure prints its reason
 silence. The refetch runs independently of push recovery. If the push loop
 is still running, the daemon keeps its reader so in-flight decryption stays
 in order. If a restriction removed that reader, a manual sync restores it
-even during the eight-second recovery window. When that window ends,
+even during the eight-second recovery window. The replacement stream buffers
+incoming events until the previous reader finishes decryption and drains its
+queue, so an edit cannot overtake its original. When that window ends,
 `listen()` starts a new loop only if the previous one has exited. Each
 attempt cancels its streams on exit and releases its pending requests.
 Only incoming bytes mark the link healthy.

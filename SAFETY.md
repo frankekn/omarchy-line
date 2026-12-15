@@ -62,8 +62,11 @@ of them must update this page in the same commit.
   account. Clear the site's data and browser cache on that device to remove
   all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
-  LINE refuses it. Other errors, such as `MAINTENANCE_ERROR`, do
-  not stop the daemon. [When LINE restricts the
+  LINE refuses it. A Talk sync reply of `MAINTENANCE_ERROR` closes that
+  push connection. While the session is active and unrestricted, the existing
+  loop waits four seconds before retrying. Each consecutive maintenance reply
+  doubles the delay up to 60 seconds. A successful Talk sync resets it.
+  [When LINE restricts the
   account](docs/architecture.md#when-line-restricts-the-account) has the
   details.
 - **Text follows what the daemon knows about each chat's encryption.** The
