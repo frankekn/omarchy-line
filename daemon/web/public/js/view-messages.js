@@ -524,7 +524,9 @@ export function createMessagesView(ctx) {
     const list = $("messages");
     keepSelectedNewestVisible(list);
     if (model.noOlder) ctx.refreshOlderAvailability();
-    const wasFollowing = isFollowing(list);
+    // Opening at the bottom discards the old viewport. Reading it here
+    // would force layout of the outgoing chat after the header changed.
+    const wasFollowing = mode !== "bottom" && isFollowing(list);
     // History can prepend rows above the reader or append to a live tail.
     // Choose at render time: the reader can scroll while the request runs.
     if (mode === "history") {
@@ -539,8 +541,8 @@ export function createMessagesView(ctx) {
       cancelAnimationFrame(trimFrame);
       trimFrame = 0;
     }
-    const oldHeight = list.scrollHeight,
-      oldTop = list.scrollTop;
+    const oldHeight = mode === "anchor" ? list.scrollHeight : 0,
+      oldTop = mode === "bottom" ? 0 : list.scrollTop;
     let anchor, anchorTop;
     if (mode === "anchor") {
       suspendPaging(200);
@@ -576,10 +578,8 @@ export function createMessagesView(ctx) {
       followFrame = 0;
       trimFrame = 0;
       ctx.resetReactionPickers();
-      for (const record of records.values()) {
-        if (record.message) ctx.unobservePreviews(record.node);
-      }
       // #messages holds only managed record nodes (no static children).
+      ctx.unobservePreviews(list);
       stopMediaIn(list);
       list.replaceChildren();
       records.clear();

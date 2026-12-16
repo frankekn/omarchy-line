@@ -15,10 +15,15 @@ export function searchHighlighter(query) {
   return (node, text) => {
     const match = literal && literal.exec(text);
     if (match) {
+      // The single-line flex items preserve spaces at the match boundaries.
+      // Normalize breaks without shifting the literal's UTF-16 offsets.
+      text = text.replace(/[\r\n\t]/g, " ");
       node.replaceChildren(
-        text.slice(0, match.index),
+        match.index
+          ? el("span", "match-prefix", text.slice(0, match.index))
+          : "",
         el("mark", "", match[0]),
-        text.slice(match.index + match[0].length),
+        el("span", "match-suffix", text.slice(match.index + match[0].length)),
       );
     } else if (node.firstElementChild || node.textContent !== text) {
       node.textContent = text;

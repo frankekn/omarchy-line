@@ -230,6 +230,21 @@ export function createChatsView(ctx) {
         if (!record.badge.parentNode) record.bottom.append(record.badge);
       } else record.badge.remove();
     }
+    // Flex items around a highlighted match introduce spaces in the
+    // computed name, even inside a word. Announce the unsplit search row.
+    if (query) {
+      record.node.setAttribute(
+        "aria-label",
+        [
+          values.label,
+          values.pinned && t("pinnedChat"),
+          values.muted && t("mutedChat"),
+          record.timeText.data,
+          values.preview,
+          values.unread && `${t("unreadCount")} ${values.unread}`,
+        ].filter(Boolean).join(" · "),
+      );
+    } else if (previous?.query) record.node.removeAttribute("aria-label");
     record.values = values;
     setActive(record, active);
     if (record.selected !== selected) {

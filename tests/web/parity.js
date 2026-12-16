@@ -109,7 +109,7 @@ export async function parity(h) {
               ...row,
               unread: 2,
               lastFrom: "UniqueSender",
-              lastText: "UniquePreview",
+              lastText: `UniquePreview\n${"long preview ".repeat(9)}EndMatch`,
             }
             : row
         );
@@ -197,6 +197,15 @@ export async function parity(h) {
   assert.equal(await page.locator(".chat-row").count(), 1);
   await page.getByLabel("Search chats").fill("uniquepreview");
   assert.equal(await page.locator(".chat-row").count(), 1);
+  await page.getByLabel("Search chats").fill("endmatch");
+  const match = page.locator(".chat-row .row-preview mark");
+  assert.equal(await match.textContent(), "EndMatch");
+  assert.ok(await match.evaluate((node) => {
+    const parent = node.parentElement.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    return box.width > 0 && box.left >= parent.left - 1 &&
+      box.right <= parent.right + 1 && parent.height <= box.height + 1;
+  }), "a late hit stays visible inside a single preview line");
   h.step("search-sender-preview");
   holdHistory = true;
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();

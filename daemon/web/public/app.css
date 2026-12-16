@@ -3741,6 +3741,25 @@ button.mention {
 .search-snippet {
   overflow-wrap: anywhere;
 }
+/* Give the match priority over the start of a single-line preview. Keep
+   the full prefix in the accessible name without measuring every row. */
+.chat-row :is(.row-name, .row-preview):has(mark) {
+  display: flex;
+  min-width: 0;
+}
+.chat-row :is(.match-prefix, .match-suffix, mark) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.chat-row .match-prefix {
+  flex-shrink: 6;
+}
+.chat-row mark {
+  flex-shrink: 0;
+  max-width: 100%;
+}
 .row-preview mark,
 .row-name mark,
 .switcher-name mark,
@@ -4122,6 +4141,13 @@ button.mention {
   }
   /* The fill is the ::before layer here, so the transparent border only
      costs width. */
+  .sidebar-top.tools-open .section-heading {
+    gap: 0;
+  }
+  .sidebar-top.tools-open .count {
+    margin-left: 4px;
+  }
+  .sidebar-top.tools-open :is(.filter-unread-button, .sync-button),
   .nav-actions .text-button {
     padding-inline: 4px;
     border-width: 0;

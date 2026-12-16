@@ -93,11 +93,14 @@ export function makeMessageNodeBuilder(deps) {
   }
 
   function messageAction(label, symbol) {
-    const button = el("button", "message-action");
+    // Only the open popover needs SVGs. Keep the original handlers on the
+    // row so updates, focus restoration and reaction state still share them.
+    const title = t(label);
+    const button = el("button", "message-action", title);
     button.type = "button";
     button.dataset.action = label;
-    button.title = t(label);
-    button.append(icon(symbol), el("span", "sr-only", t(label)));
+    button.dataset.symbol = symbol;
+    button.title = title;
     return button;
   }
 

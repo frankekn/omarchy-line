@@ -294,6 +294,8 @@ export async function messageActions(h) {
   await more.press("ArrowDown");
   const menu = page.getByRole("menu", { name: "Message actions" });
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
+  assert.equal(await menu.locator(":focus svg use").getAttribute("href"), "#i-reply");
+  assert.equal(await log.locator(".message-action svg").count(), 0);
   await page.keyboard.press("End");
   assert.equal(await menu.locator(":focus").textContent(), "Delete");
   await page.keyboard.press("Home");
