@@ -408,6 +408,34 @@ async function postPreviewBlob(
  * linejs threw knows which it was.
  */
 // enil:mediacache-begin
+function abortedError(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error
+    ? signal.reason
+    : new DOMException("Aborted", "AbortError");
+}
+
+function readChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>,
+  signal?: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array<ArrayBuffer>>> {
+  if (!signal) return reader.read();
+  if (signal.aborted) return Promise.reject(abortedError(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortedError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    reader.read().then(
+      (res) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(res);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 function downloadMedia(
   tm: TalkMsg,
   id: string,
@@ -430,9 +458,36 @@ function downloadMedia(
         preview && String(tm.raw?.contentType) === "POSTNOTIFICATION"
           ? await postPreviewBlob(tm.raw, signal)
           : await getData(preview, signal);
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (!bytes.byteLength) throw new Error("empty media response");
-      await Deno.writeFile(temp, bytes);
+      if (blob.size === 0) throw new Error("empty media response");
+      if (signal?.aborted) throw abortedError(signal);
+      const reader = blob.stream().getReader();
+      const handle = await Deno.open(temp, {
+        write: true,
+        create: true,
+        truncate: true,
+        mode: 0o600,
+      });
+      let total = 0;
+      try {
+        while (true) {
+          if (signal?.aborted) throw abortedError(signal);
+          const { value, done } = await readChunk(reader, signal);
+          if (done) break;
+          if (!value?.byteLength) continue;
+          total += value.byteLength;
+          let offset = 0;
+          while (offset < value.byteLength) {
+            if (signal?.aborted) throw abortedError(signal);
+            const written = await handle.write(value.subarray(offset));
+            if (written <= 0) throw new Error("media write stalled");
+            offset += written;
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+        handle.close();
+      }
+      if (total === 0) throw new Error("empty media response");
       await Deno.rename(temp, path);
       return { path };
     } catch (e) {

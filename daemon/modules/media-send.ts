@@ -170,10 +170,12 @@ async function readAndUpload(
   const ticket = sentRequests.begin(to, requestId, {
     contentType: SENT_CONTENT_TYPE[kind],
   });
+  const payload = new Blob([bytes as BlobPart]);
+  bytes = new Uint8Array(0);
   let result: Awaited<ReturnType<typeof uploadMedia>>;
   try {
     result = await uploadMedia(owner, {
-      data: new Blob([bytes as BlobPart]),
+      data: payload,
       oType: kind,
       to,
       filename: uploadName,

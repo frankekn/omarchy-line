@@ -37,9 +37,9 @@ Omarchy Quickshell 面板、網頁版、手機 PWA，以及 AI Agent（`daemon/e
   本機 `media/` 檔案，有檔即直接提供，僅在「本機無檔且超過
   `FILE_EXPIRE_TIMESTAMP`」時才回報過期（已收回訊息仍維持 `unsent`）。
 - **背景自動歸檔佇列**：收訊及開窗預熱時自動下載 `IMAGE` 原圖、`FILE`、
-  `AUDIO` 與 `VIDEO`（預設影片不設大小上限 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0`，
-  有需要可透過 `ENIL_MEDIA_AUTO_DOWNLOAD` 與 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`
-  設為正數上限或關閉），維持低併發、去重與遇風控立即停機。
+  `AUDIO` 與 `VIDEO`（預設影片上限 50 MB，`ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=50`；
+  設為 `0` 表示不限大小，亦可調整 `ENIL_MEDIA_AUTO_DOWNLOAD`），維持低併發、
+  去重與遇風控立即停機。
 - **可設定的永久保留策略**：以 `ENIL_MEDIA_MAX_AGE_DAYS`（預設 `0`，永久保留）
   與 `ENIL_MEDIA_MAX_MB`（預設 `0`，不限容量）取代寫死的 14 天／500 MB 清理，
   `media/public-images/` 與 `media/avatars/` 維持原有上限。

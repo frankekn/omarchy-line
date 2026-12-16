@@ -233,16 +233,47 @@ function rememberBoxCursor(chat: string, cursor: MessageCursor): void {
  * than released and re-taken, because between a decrement and the waiter's
  * microtask a fresh caller would see a free slot that is already spoken for.
  */
-function limiter(max: number): <T>(fn: () => Promise<T>) => Promise<T> {
+function limiter(
+  max: number,
+): <T>(fn: () => Promise<T>, signal?: AbortSignal) => Promise<T> {
   let active = 0;
   const waiting: (() => void)[] = [];
-  return async <T>(fn: () => Promise<T>): Promise<T> => {
+  return async <T>(
+    fn: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError");
+    }
     if (active >= max) {
-      await new Promise<void>((resolve) => waiting.push(resolve));
+      await new Promise<void>((resolve, reject) => {
+        const grant = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          const idx = waiting.indexOf(grant);
+          if (idx >= 0) waiting.splice(idx, 1);
+          reject(
+            signal?.reason instanceof Error
+              ? signal.reason
+              : new DOMException("Aborted", "AbortError"),
+          );
+        };
+        waiting.push(grant);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
     } else {
       active++;
     }
     try {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError");
+      }
       return await fn();
     } finally {
       const next = waiting.shift();

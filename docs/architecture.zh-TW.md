@@ -233,11 +233,14 @@ socket 開始接受連線前讀回它，之後的恢復登入直接回 `error`�
 LINE 拒絕這個帳號的期間，daemon 不會自己發出任何 LINE 請求。你在面板上的操作還是會
 送到 LINE，例如傳訊息或打開聊天室。LINE 拒絕那個請求的話，面板會顯示 LINE 的錯誤。
 
-其他代碼不會讓 daemon 暫停。若 Talk 同步回覆 `MAINTENANCE_ERROR`，即使仍收到 ping，
-也不會有下一筆同步請求。daemon 會把連線標為中斷，linejs 會關閉該串流。原本的推播迴圈
-會從保留的同步進度重試，依序等 4、8、16、32 秒，之後每次等 60 秒。維護期間，ping 只會
-更新最近收到資料的時間。Talk 同步成功後才會恢復連線狀態並重設等待時間。
-`NOT_AVAILABLE_USER` 可能來自某一個請求的對象，例如傳訊息給已刪除的
+若 Talk 同步回覆永久驗證失效代碼（`NOT_AUTHORIZED_DEVICE`、`AUTHENTICATION_FAILED`、
+`V3_TOKEN_CLIENT_LOGGED_OUT`），會清除過期 token 並直接結束推播迴圈、不做退避重試。
+其他非限流且非永久失效的 Talk 同步拒絕（例如 `MAINTENANCE_ERROR` 或
+`MUST_REFRESH_V3_TOKEN`），即使仍收到 ping，也不會有下一筆同步請求：daemon 會把連線
+標為中斷，linejs 會關閉該串流（遇 `MUST_REFRESH_V3_TOKEN` 時會在重連前先刷新一次
+token），原本的推播迴圈從保留的同步進度重試，依序等 4、8、16、32 秒，之後每次等
+60 秒。等待重試期間，ping 只會更新最近收到資料的時間。Talk 同步成功後才會恢復
+連線狀態並重設等待時間。`NOT_AVAILABLE_USER` 可能來自某一個請求的對象，例如傳訊息給已刪除的
 帳號。`ACCOUNT_NOT_MATCHED` 屬於登入流程。這兩個都只讓收到它的那個請求失敗。
 
 ## 睡醒與斷線

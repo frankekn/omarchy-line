@@ -10,6 +10,7 @@ import {
   planAutoDownloads,
   rankBackfillCandidates,
 } from "./modules/media-archive.ts";
+import { loadDaemonConfig } from "./modules/config.ts";
 import { hydrateLocalMediaState } from "./modules/messages.ts";
 import type { PluginMessage } from "./modules/types.ts";
 
@@ -34,7 +35,7 @@ function baseMsg(overrides: Partial<PluginMessage> = {}): PluginMessage {
 
 Deno.test("planAutoDownloads covers IMAGE, FILE, AUDIO, VIDEO, and mode switches", () => {
   if (Deno.env.get("ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB") === undefined) {
-    assertEquals(MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES, Infinity);
+    assertEquals(MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES, 50 * MB);
   }
   const defaultPolicy = { mode: "default" as const, videoMaxBytes: 50 * MB };
 
@@ -447,4 +448,25 @@ Deno.test("rankBackfillCandidates prioritizes non-IMAGE attachments, oldest unex
     "audio-3",
     "img-old",
   ]);
+});
+
+Deno.test("loadDaemonConfig defaults video auto-download cap to 50 MB with 0 meaning unlimited", () => {
+  const cfg = (vars: Record<string, string>) =>
+    loadDaemonConfig({ get: (k) => vars[k] });
+  assertEquals(cfg({}).MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES, 50 * MB);
+  assertEquals(
+    cfg({ ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB: "0" })
+      .MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+    Infinity,
+  );
+  assertEquals(
+    cfg({ ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB: "100" })
+      .MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+    100 * MB,
+  );
+  assertEquals(
+    cfg({ ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB: "-5" })
+      .MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+    50 * MB,
+  );
 });

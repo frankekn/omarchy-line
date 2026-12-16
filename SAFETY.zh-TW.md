@@ -39,9 +39,13 @@
   也可能留著抓過的檔案；伺服器允許瀏覽器重用它最多一週。網頁在瀏覽器裡的離線副本（最近的
   聊天、歷史訊息和圖片）會留到你登出 LINE 後網頁開著的時候，或那個裝置上的網頁
   發現它的網頁登入已結束為止（你在那裡登出網頁，或它之後連線時登入已過期或被撤銷），網頁仍可能顯示它們。一直離線或不再打開的裝置會一直留著。換另一個 LINE 帳號登入後，那個裝置上的網頁打開並看到新帳號時，也會清掉舊帳號的副本。要刪掉瀏覽器裡的全部副本，請在該裝置的瀏覽器清除網站資料與瀏覽器快取。你自己傳的訊息還是會送到 LINE，LINE 拒絕
-  的話，面板會顯示 LINE 的錯誤。若 Talk 同步回覆 `MAINTENANCE_ERROR`，程式會關閉該推播連線。
-  仍在登入狀態且帳號未受限制時，原本的推播迴圈會等四秒再重試。每次連續收到維護回覆，
-  等待時間就加倍，最長 60 秒。Talk 同步成功後會重設等待時間。細節見
+  的話，面板會顯示 LINE 的錯誤。若 Talk 同步回覆任何非限流且非永久失效的錯誤
+  （例如 `MAINTENANCE_ERROR` 或 `MUST_REFRESH_V3_TOKEN`），程式會關閉該推播連線。
+  遇到 `MUST_REFRESH_V3_TOKEN` 時，推播迴圈會在重連前先嘗試刷新一次 V3 token；
+  若遇永久驗證失敗（`NOT_AUTHORIZED_DEVICE`、`AUTHENTICATION_FAILED`、
+  `V3_TOKEN_CLIENT_LOGGED_OUT`）或刷新失敗且無可用憑證，則清除過期 token 並停止重試，
+  等待重新登入。仍處於可重試狀態且帳號未受限制時，推播迴圈以四秒起跳重試、每次連續失敗
+  等待時間加倍，最長 60 秒；Talk 同步成功後重設等待時間。細節見
   [LINE 限制帳號的時候](docs/architecture.zh-TW.md#line-限制帳號的時候)。
 - **文字訊息依 daemon 對每個聊天室加密狀態的紀錄傳送。** daemon 會記住每個聊天室
   是否接受端對端加密訊息，以及對方目前的公鑰。傳給紀錄為使用 Letter Sealing 的聊天室，
@@ -144,7 +148,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。釋放記憶體索引會保留磁碟上的歷史紀錄，壓縮時也會保留有效訊息和刪除標記。 |
 | `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的 SQLite 歷史分頁與 FTS5 搜尋索引，可從 JSONL 重建。資料庫也保存完整訊息、表情回應、收回與刪除標記、二進位訊息欄位以及快取的 Letter Sealing 解密明文。權限為 `0600`，不另加密。 |
 | `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |
-| `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音與影片；可選設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB` 限制影片大小）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
+| `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音及 50 MB 以下的影片；可透過 `ENIL_MEDIA_AUTO_DOWNLOAD` 或設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` 放寬為不限大小）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
 | `media/albums/` | 使用者檢視相簿或相簿預覽時透過 LINE Moa（`channelId: 1375220249`）即時下載的相簿照片／影片，以權限 `0600` 原子儲存在 `media/albums/<chatMid>/<albumId>/<oid>`，並受 `ENIL_MEDIA_MAX_AGE_DAYS`／`ENIL_MEDIA_MAX_MB` 保留策略控管（遇限流／封鎖訊號同規立即停止）。 |
 | `media/avatars/` | 大頭貼。 |
 | `media/web-uploads/` | 從網頁版上傳的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |

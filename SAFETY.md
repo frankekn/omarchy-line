@@ -64,10 +64,16 @@ of them must update this page in the same commit.
   account. Clear the site's data and browser cache on that device to remove
   all of the browser's copies. A message
   you send yourself still goes to LINE, and the panel shows LINE's error if
-  LINE refuses it. A Talk sync reply of `MAINTENANCE_ERROR` closes that
-  push connection. While the session is active and unrestricted, the existing
-  loop waits four seconds before retrying. Each consecutive maintenance reply
-  doubles the delay up to 60 seconds. A successful Talk sync resets it.
+  LINE refuses it. Any non-restricted, non-permanent Talk sync refusal
+  (such as `MAINTENANCE_ERROR` or `MUST_REFRESH_V3_TOKEN`) closes that
+  push connection. On `MUST_REFRESH_V3_TOKEN`, the push loop runs one
+  V3 token refresh before reconnecting. On permanent authentication failures
+  (`NOT_AUTHORIZED_DEVICE`, `AUTHENTICATION_FAILED`,
+  `V3_TOKEN_CLIENT_LOGGED_OUT`), or when token refresh fails with one, the
+  loop clears the expired token and stops retrying until you sign in again.
+  For retrying refusals while signed in and unrestricted, the loop waits
+  four seconds before retrying and doubles the delay up to 60 seconds; a
+  successful Talk sync resets it.
   [When LINE restricts the
   account](docs/architecture.md#when-line-restricts-the-account) has the
   details.
@@ -208,7 +214,7 @@ login.
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. Evicting the in-memory index leaves the archive on disk. Compaction preserves live history and deletion markers. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite history pages and FTS5 search index built from `messages/`. The database also holds full message records, reactions, recall and deletion markers, binary message fields and cached decrypted Letter Sealing text. It uses `0600` permissions and no additional encryption. JSONL remains the recovery source. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
-| `media/` | Archived images, files, audio, and videos (all incoming media automatically downloaded by default; optional video cap via `ENIL_MEDIA_MAX_MB` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
+| `media/` | Archived images, files, audio, and videos (all incoming images, files, and audio plus videos up to 50 MB automatically downloaded by default; override with `ENIL_MEDIA_AUTO_DOWNLOAD` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` for unlimited / `ENIL_MEDIA_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
 | `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600` and governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`. |
 | `media/avatars/` | Profile pictures. |
 | `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |

@@ -87,3 +87,36 @@ Deno.test("errorLine redacts the mid a linejs error text quotes", async () => {
     "Refused: <mid>",
   );
 });
+
+Deno.test("errorLine appends allowlisted error codes without leaking unsafe data.code values", async () => {
+  const { errorLine } = await loadBlock<{ errorLine(e: unknown): string }>(
+    "mediastate",
+    "type Json = Record<string, unknown>;\nexport { errorLine };",
+  );
+  const signOn = Object.assign(new Error("push sign-on refused"), {
+    data: { code: "MUST_REFRESH_V3_TOKEN" },
+  });
+  assertEquals(
+    errorLine(signOn),
+    "Error: push sign-on refused [MUST_REFRESH_V3_TOKEN]",
+  );
+
+  const numeric = Object.assign(new Error("push sign-on refused"), {
+    data: { code: 20 },
+  });
+  assertEquals(errorLine(numeric), "Error: push sign-on refused [20]");
+
+  const alreadyIncluded = Object.assign(
+    new Error('Request failed -> {"code":"INTERNAL_ERROR"}'),
+    { data: { code: "INTERNAL_ERROR" } },
+  );
+  assertEquals(
+    errorLine(alreadyIncluded),
+    'Error: Request failed -> {"code":"INTERNAL_ERROR"}',
+  );
+
+  const unsafe = Object.assign(new Error("push sign-on refused"), {
+    data: { code: "https://example.com/u0123456789abcdef0123456789abcdef" },
+  });
+  assertEquals(errorLine(unsafe), "Error: push sign-on refused");
+});
