@@ -123,12 +123,18 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   );
   assert(allowRunBlock, "profiles.ts defines child allowRun list");
   const runAllowed = new Set(byName.get("--allow-run")?.split(","));
+  const runAllowedChild = new Set<string>();
   for (const [, bin] of allowRunBlock[1].matchAll(/"([^"]+)"/g)) {
+    runAllowedChild.add(bin);
     assert(
       runAllowed.has(bin),
       `${bin} in profiles.ts child allowRun is missing from enil-flags.sh --allow-run`,
     );
   }
+  assert(
+    !runAllowedChild.has("dbus-monitor"),
+    "child profiles delegate sleep wake via SIGUSR1 and must not allow dbus-monitor",
+  );
   const allowEnvBlock = profilesSrc.match(
     /const allowEnv = \[([\s\S]*?)\]\.join\(","\)/,
   );

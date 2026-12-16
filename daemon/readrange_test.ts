@@ -24,6 +24,7 @@
 import { assert, assertEquals } from "@std/assert";
 import * as protocolMod from "./modules/protocol.ts";
 import {
+  BoundedMap,
   READ_RANGE_CACHE_MAX,
   readIndex,
   readIndexFor,
@@ -332,6 +333,27 @@ Deno.test("readRanges and readIndex bound entries via LRU and cascade eviction",
     assertEquals(readRanges.has("chat-0"), true);
     assertEquals(readRanges.has("chat-1"), false);
     assertEquals(readIndex.has("chat-1"), false);
+
+    // Reading via get() and readIndexFor() refreshes LRU recency in both maps.
+    readRanges.get("chat-2");
+    readIndexFor("chat-3");
+    for (let j = 0; j < 2; j++) {
+      const extra = `chat-extra-${j + 2}`;
+      readRanges.set(extra, new Map([[A, BigInt(700 + j)]]));
+      readIndexFor(extra);
+    }
+    assertEquals(readRanges.has("chat-2"), true);
+    assertEquals(readRanges.has("chat-3"), true);
+    assertEquals(readRanges.has("chat-4"), false);
+    assertEquals(readRanges.has("chat-5"), false);
+
+    // Explicit delete() triggers #onEvict cascade into readIndex.
+    assertEquals(readRanges.delete("chat-0"), true);
+    assertEquals(readIndex.has("chat-0"), false);
+
+    const nanMap = new BoundedMap<string, number>(NaN);
+    nanMap.set("a", 1);
+    assertEquals(nanMap.size, 0);
   } finally {
     readRanges.clear();
     readIndex.clear();

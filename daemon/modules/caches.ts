@@ -113,15 +113,23 @@ function capUnsentBeforePublication(): void {
 
 const READ_RANGE_CACHE_MAX = 200;
 
-/** Fixed-capacity LRU Map that refreshes insertion recency on updates. */
+/** Fixed-capacity LRU Map that refreshes recency on reads and writes. */
 class BoundedMap<K, V> extends Map<K, V> {
   readonly #max: number;
   readonly #onEvict?: (key: K, value: V) => void;
 
   constructor(max: number, onEvict?: (key: K, value: V) => void) {
     super();
-    this.#max = Math.max(0, Math.trunc(max));
+    this.#max = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
     this.#onEvict = onEvict;
+  }
+
+  override get(key: K): V | undefined {
+    if (!super.has(key)) return undefined;
+    const value = super.get(key) as V;
+    super.delete(key);
+    super.set(key, value);
+    return value;
   }
 
   override set(key: K, value: V): this {
@@ -134,6 +142,14 @@ class BoundedMap<K, V> extends Map<K, V> {
       this.#onEvict?.(oldest[0], oldest[1]);
     }
     return this;
+  }
+
+  override delete(key: K): boolean {
+    if (!super.has(key)) return false;
+    const value = super.get(key) as V;
+    const deleted = super.delete(key);
+    if (deleted) this.#onEvict?.(key, value);
+    return deleted;
   }
 }
 
@@ -155,11 +171,11 @@ const readIndex: Map<string, bigint[]> = new BoundedMap(READ_RANGE_CACHE_MAX);
 function readIndexFor(chatMid: string): bigint[] {
   let sorted = readIndex.get(chatMid);
   if (sorted) {
-    readIndex.set(chatMid, sorted);
-  } else {
-    sorted = readIndexOf(readRanges.get(chatMid), String(me.mid ?? ""));
-    readIndex.set(chatMid, sorted);
+    readRanges.get(chatMid);
+    return sorted;
   }
+  sorted = readIndexOf(readRanges.get(chatMid), String(me.mid ?? ""));
+  readIndex.set(chatMid, sorted);
   return sorted;
 }
 
@@ -410,6 +426,7 @@ function clearSessionCaches(): void {
 }
 
 export {
+  BoundedMap,
   capCursors,
   capMap,
   capUnsentBeforePublication,

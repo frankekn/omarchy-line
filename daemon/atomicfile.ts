@@ -84,7 +84,7 @@ export async function writeAtomic(
 }
 
 const STATE_LEFTOVER_RE =
-  /^(?:(?:state|events|hidden|notices|pinned|muted|categories|drafts|deleted|avatars|names|restriction|sent-requests|profiles)\.json\.\d+(?:\.\d+)?\.tmp|eventlog\.db\.migrate-[0-9a-f-]+\.tmp(?:-(?:wal|shm))?)$/;
+  /^(?:(?:state|events|hidden|notices|pinned|muted|categories|drafts|deleted|avatars|names|restriction|sent-requests|profiles)\.json\.\d+(?:\.\d+)?\.tmp|web-push\.json\.[0-9a-f-]+\.tmp|eventlog\.db\.migrate-[0-9a-f-]+\.tmp(?:-(?:wal|shm|journal))?)$/;
 
 /**
  * Remove stale atomic-write and migration temp files left by interrupted

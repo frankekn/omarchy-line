@@ -1,4 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
+import { DatabaseSync } from "node:sqlite";
 import { stamp } from "./modules/historypages.ts";
 import { sealedVersion } from "./modules/jsonl.ts";
 import { createMessageIndex } from "./modules/index.ts";
@@ -954,6 +955,84 @@ Deno.test("flushFile stat mismatch triggers onFileDirty so syncAccountIfNeeded r
       assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), false);
     } finally {
       Deno.lstat = origLstat;
+      index.close();
+    }
+  });
+});
+
+Deno.test("flushFile calls onFileDirty after intervening sync and on write failure", async () => {
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const index = createMessageIndex(dbPath);
+    const store = createMessageStore(messagesDir, {
+      onWrite: index.storeObserver,
+    });
+    const path = `${messagesDir}/${ME}/${A}.jsonl`;
+    const origLstat = Deno.lstat;
+    const origWriteText = Deno.writeTextFile;
+    let spoilAfterStat = false;
+    let failNextWrite = false;
+    try {
+      store.append(ME, A, [msg(1, "alpha")]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+
+      // Force post-write lstat mismatch -> f.observerDirty = true.
+      let lstatCalls = 0;
+      Deno.lstat = (async (file: string | URL) => {
+        const st = await origLstat(file);
+        if (spoilAfterStat && file === path && ++lstatCalls === 2) {
+          return { ...st, size: 0 };
+        }
+        return st;
+      }) as typeof Deno.lstat;
+
+      store.append(ME, A, [msg(2, "beta")]);
+      spoilAfterStat = true;
+      await store.flush();
+      spoilAfterStat = false;
+
+      // Intervening sync clears syncedAccounts while f.observerDirty stays true in memory.
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), false);
+
+      // Next flush skips onFileSynced (dirty was true) and must notify onFileDirty.
+      store.append(ME, A, [msg(3, "gamma")]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+      const diskStat = await Deno.stat(path);
+      const inspect = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const row = inspect.prepare(
+          "SELECT size FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
+        ).get(ME, A) as { size: number } | undefined;
+        assertEquals(row?.size, diskStat.size);
+      } finally {
+        inspect.close();
+      }
+
+      // Write failure after synchronous onAppend must mark observerDirty and notify onFileDirty.
+      Deno.writeTextFile =
+        ((...argsList: Parameters<typeof Deno.writeTextFile>) => {
+          if (failNextWrite && argsList[0] === path) {
+            failNextWrite = false;
+            return Promise.reject(new Error("simulated disk full"));
+          }
+          return origWriteText(...argsList);
+        }) as typeof Deno.writeTextFile;
+
+      store.append(ME, A, [msg(4, "ghost")]);
+      failNextWrite = true;
+      await store.flush();
+      // Synchronous onAppend wrote "ghost" into index.db before writeTextFile threw;
+      // syncAccountIfNeeded must run (onFileDirty set) and reconcile index back to disk.
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+      assertEquals(
+        index.search(ME, args("ghost"), () => false).hits,
+        [],
+      );
+    } finally {
+      Deno.lstat = origLstat;
+      Deno.writeTextFile = origWriteText;
       index.close();
     }
   });

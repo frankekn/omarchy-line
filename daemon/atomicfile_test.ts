@@ -101,6 +101,9 @@ Deno.test("sweepStateLeftovers removes stale state and migration temps while kee
         "eventlog.db.migrate-deadbeef-1234.tmp",
         "eventlog.db.migrate-deadbeef-1234.tmp-wal",
         "eventlog.db.migrate-deadbeef-1234.tmp-shm",
+        "eventlog.db.migrate-deadbeef-1234.tmp-journal",
+        "web-push.json",
+        "web-push.json.11112222-3333-4444-5555-666677778888.tmp",
         "storage.json.4321.1.tmp",
         "random.txt",
       ]
@@ -110,7 +113,7 @@ Deno.test("sweepStateLeftovers removes stale state and migration temps while kee
     await Deno.symlink(target, `${dir}/state.json.111.tmp`);
 
     const removed = await sweepStateLeftovers(dir);
-    assertEquals(removed, 6);
+    assertEquals(removed, 8);
     assertEquals(await names(dir), [
       "eventlog.db",
       "keep-target",
@@ -118,6 +121,7 @@ Deno.test("sweepStateLeftovers removes stale state and migration temps while kee
       "state.json",
       "state.json.111.tmp",
       "storage.json.4321.1.tmp",
+      "web-push.json",
     ]);
   });
 });

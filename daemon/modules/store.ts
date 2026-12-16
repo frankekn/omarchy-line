@@ -564,6 +564,16 @@ export function createMessageStore(
     return f.diskLines > live * compactRatio;
   }
 
+  function notifyFileDirty(f: ChatFile): void {
+    const sep = f.key.indexOf("/");
+    if (sep > 0) {
+      opts.onWrite?.onFileDirty?.(
+        f.key.slice(0, sep),
+        f.key.slice(sep + 1),
+      );
+    }
+  }
+
   async function flushFile(f: ChatFile): Promise<void> {
     if (!f.pending.length) return;
     const lines = f.pending;
@@ -594,9 +604,13 @@ export function createMessageStore(
       f.needsSeparator = false;
     } catch {
       f.needsSeparator = undefined; // a partial write may have left a torn line
+      f.observerDirty = true;
+      notifyFileDirty(f);
       return;
     }
-    if (fileSynced) {
+    if (dirty) {
+      notifyFileDirty(f);
+    } else if (fileSynced) {
       const prevSize = before?.isFile ? before.size : 0;
       const after = await Deno.lstat(f.path).catch(() => null);
       const sep = f.key.indexOf("/");
@@ -613,12 +627,7 @@ export function createMessageStore(
         );
       } else {
         f.observerDirty = true;
-        if (sep > 0) {
-          opts.onWrite?.onFileDirty?.(
-            f.key.slice(0, sep),
-            f.key.slice(sep + 1),
-          );
-        }
+        notifyFileDirty(f);
       }
     }
     f.diskLines += lines.length;

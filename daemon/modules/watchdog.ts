@@ -55,17 +55,25 @@ const PORTABLE_CHASSIS_TYPES = new Set([8, 9, 10, 11, 14, 30, 31, 32]);
 function isNonLoopbackWebAddr(raw: string | undefined): boolean {
   const trimmed = (raw ?? "").trim().toLowerCase();
   if (!trimmed) return false;
+  if (/^:\d+$/.test(trimmed)) return true;
   let host: string;
-  if (trimmed.startsWith("[")) {
-    const end = trimmed.indexOf("]");
-    host = end > 0 ? trimmed.slice(1, end) : trimmed;
-  } else if (trimmed === "::1") {
-    host = "::1";
-  } else {
+  try {
+    const authority = !trimmed.startsWith("[") &&
+        trimmed.indexOf(":") !== trimmed.lastIndexOf(":")
+      ? `[${trimmed}]`
+      : trimmed;
+    host = new URL(`http://${authority}/`).hostname;
+  } catch {
     const colon = trimmed.indexOf(":");
     host = colon >= 0 ? trimmed.slice(0, colon) : trimmed;
   }
-  return host !== "localhost" && host !== "::1" && !/^127\./.test(host);
+  const bare = host.startsWith("[") && host.endsWith("]")
+    ? host.slice(1, -1)
+    : host;
+  return bare !== "localhost" &&
+    bare !== "::1" &&
+    !/^127\./.test(bare) &&
+    !/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(bare);
 }
 
 /** Probe Linux system bus, battery, DMI chassis type, and Wayland session sockets (read-only). */
