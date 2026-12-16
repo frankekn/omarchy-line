@@ -351,6 +351,12 @@ export interface MessageStoreObserver {
     stat: FileStamp,
     batch?: { before: FileStamp | null; lines: readonly string[] },
   ): void;
+  onFileCompacted?(
+    myMid: string,
+    chat: string,
+    before: FileStamp,
+    after: FileStamp,
+  ): void;
 }
 
 export interface MessageStoreOptions {
@@ -470,6 +476,12 @@ export function createMessageStore(
   async function compactFile(f: ChatFile): Promise<void> {
     if (files.get(f.key) !== f) return;
     f.compacting = true;
+    const fileCompacted = f.observerDirty
+      ? undefined
+      : opts.onWrite?.onFileCompacted;
+    const before = fileCompacted
+      ? await Deno.lstat(f.path).catch(() => null)
+      : null;
     try {
       // Replay without the cache caps: a rewrite must retain older rows too.
       const index: MessageIndex = {
@@ -515,6 +527,18 @@ export function createMessageStore(
       if (wrote) {
         f.diskLines = body.length;
         f.needsSeparator = false;
+        if (fileCompacted && before?.isFile) {
+          const after = await Deno.lstat(f.path).catch(() => null);
+          const sep = f.key.indexOf("/");
+          if (after?.isFile && sep > 0) {
+            fileCompacted(
+              f.key.slice(0, sep),
+              f.key.slice(sep + 1),
+              stamp(before),
+              stamp(after),
+            );
+          }
+        }
       }
     } catch {
       // A failed rewrite leaves the append-only file exactly as it was.

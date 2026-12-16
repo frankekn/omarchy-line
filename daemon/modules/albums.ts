@@ -486,6 +486,9 @@ export async function sweepAlbumMedia(
   maxAgeMs = MEDIA_RETENTION_MAX_AGE_MS,
   maxBytes = MEDIA_RETENTION_MAX_BYTES,
 ): Promise<{ removed: number; freed: number; kept: number; bytes: number }> {
+  if (maxAgeMs === Infinity && maxBytes === Infinity) {
+    return { removed: 0, freed: 0, kept: 0, bytes: 0 };
+  }
   const files: {
     path: string;
     albumDir: string;

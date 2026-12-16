@@ -81,7 +81,6 @@ import {
   refreshInFlight,
   refreshing,
   resetRefreshRound,
-  scheduleRefresh,
   setForceFullRefresh,
 } from "./refresh.ts";
 import { lastNotified, notify, notifyCall } from "./notify.ts";
@@ -565,7 +564,6 @@ async function onLoggedIn(c: Client): Promise<void> {
       onIncomingMessage(incomingId, prepared, c, generation)
     );
     void incomingPublication;
-    scheduleRefresh();
   });
   // The sender rewrote a message (LINE's edit). Same conversion and the same
   // publication chain: an edit landing while its message is still being

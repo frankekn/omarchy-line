@@ -557,9 +557,20 @@ Deno.test("albums: sweepAlbumMedia evicts oldest items, prunes empty subdirs, an
       30 * DAY,
     );
 
-    // Infinity/Infinity preserves everything without following symlinks.
-    const preserved = await sweepAlbumMedia(dir, NOW, Infinity, Infinity);
-    assertEquals(preserved, { removed: 0, freed: 0, kept: 3, bytes: 45 });
+    // Infinity/Infinity skips scanning and preserves everything intact.
+    const origReadDir = Deno.readDir;
+    let scanned = 0;
+    Deno.readDir = ((path: string | URL) => {
+      scanned++;
+      return origReadDir(path);
+    }) as typeof Deno.readDir;
+    try {
+      const preserved = await sweepAlbumMedia(dir, NOW, Infinity, Infinity);
+      assertEquals(preserved, { removed: 0, freed: 0, kept: 0, bytes: 0 });
+      assertEquals(scanned, 0);
+    } finally {
+      Deno.readDir = origReadDir;
+    }
 
     // 14-day maxAge + 25-byte cap removes aged item (pruning CHAT_A/101 & CHAT_A)
     // and oldest within-age item (pruning CHAT_B/201), keeping freshItem (20B)

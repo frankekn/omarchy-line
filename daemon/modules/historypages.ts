@@ -36,7 +36,7 @@ export interface FileStamp {
 export function stamp(info: Deno.FileInfo): FileStamp {
   return {
     size: info.size,
-    mtimeMs: info.mtime?.getTime() ?? 0,
+    mtimeMs: Math.trunc(info.mtime?.getTime() ?? 0),
     ino: info.ino ?? 0,
   };
 }

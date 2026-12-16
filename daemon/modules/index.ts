@@ -55,11 +55,16 @@ const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const CHECKPOINT_EVERY_WRITES = 50;
 const INDEX_STAT_WIDTH = 16;
 
-const SCHEMA_SQL = `
+const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -16384;
 PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT};
+`;
+
+const SCHEMA_SQL = `
+PRAGMA auto_vacuum = INCREMENTAL;
 
 ${PAGE_SCHEMA}
 CREATE TABLE IF NOT EXISTS indexed_files (
@@ -288,6 +293,7 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
     schemaSql: SCHEMA_SQL,
+    pragmaSql: PRAGMA_SQL,
     busyTimeoutMs,
     validate: (db) => {
       db.prepare(
@@ -295,6 +301,15 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
       ).get();
       db.prepare(
         "SELECT my_mid, chat_mid, size, mtime_ms, ino FROM indexed_files LIMIT 1",
+      ).get();
+      db.prepare(
+        "SELECT my_mid, chat_mid, size, mtime_ms, ino, usable FROM history_sources LIMIT 1",
+      ).get();
+      db.prepare(
+        "SELECT my_mid, chat_mid, id, sort_id, payload FROM history_rows LIMIT 1",
+      ).get();
+      db.prepare(
+        "SELECT rowid FROM messages_fts LIMIT 1",
       ).get();
       db.prepare(
         "SELECT rowid FROM messages_cjk_fts LIMIT 1",
@@ -315,6 +330,8 @@ export interface RecalledRecord {
 export interface MessageIndex {
   readonly storeObserver: MessageStoreObserver;
   syncAccount(myMid: string, messagesRoot: string): Promise<void>;
+  syncAccountIfNeeded(myMid: string, messagesRoot: string): Promise<boolean>;
+  markAccountDirty(myMid?: string): void;
   search(
     myMid: string,
     args: SearchArgs,
@@ -348,6 +365,36 @@ export function createMessageIndex(
   let writesSinceCheckpoint = 0;
   const recentPages = new Map<string, Json[]>();
   const pendingFiles = new Set<string>();
+  const syncedAccounts = new Set<string>();
+  const syncInFlight = new Map<string, Promise<void>>();
+  const accountEpochs = new Map<string, number>();
+
+  function markAccountDirty(myMid?: string): void {
+    if (myMid !== undefined) {
+      syncedAccounts.delete(myMid);
+      accountEpochs.set(myMid, (accountEpochs.get(myMid) ?? 0) + 1);
+      return;
+    }
+    syncedAccounts.clear();
+    for (const [mid, epoch] of accountEpochs) {
+      accountEpochs.set(mid, epoch + 1);
+    }
+  }
+
+  function reclaimFreelist(database: DatabaseSync): void {
+    try {
+      database.exec("PRAGMA incremental_vacuum(64);");
+    } catch { /* best-effort */ }
+  }
+
+  function observeAccountWrite(myMid: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      markAccountDirty(myMid);
+      throw err;
+    }
+  }
 
   function ensureDb(): DatabaseSync {
     if (!db) db = openDatabase(dbPath, busyTimeoutMs);
@@ -356,6 +403,7 @@ export function createMessageIndex(
 
   function resetDbOnFailure(err: unknown): never {
     recentPages.clear();
+    markAccountDirty();
     closeQuietly(db);
     db = null;
     if (isRecoverableDbCorruption(err)) {
@@ -554,11 +602,13 @@ export function createMessageIndex(
         .map(toIndexedRecord)
         .filter((r): r is IndexedRecord => r !== null);
       if (!indexed.length) return;
-      const database = ensureDb();
-      runInTransaction(database, () => {
-        upsertRecords(database, myMid, chat, indexed);
+      observeAccountWrite(myMid, () => {
+        const database = ensureDb();
+        runInTransaction(database, () => {
+          upsertRecords(database, myMid, chat, indexed);
+        });
+        noteWriteForCheckpoint(database);
       });
-      noteWriteForCheckpoint(database);
     },
     onPlain(myMid, chat, id, fields, of) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
@@ -571,15 +621,16 @@ export function createMessageIndex(
         ? meta.FILE_NAME
         : "";
       if (!text && !fileName) return;
-      const database = ensureDb();
-      runInTransaction(database, () => {
-        applyPlainUpdate(database, myMid, chat, id, text, fileName, of);
+      observeAccountWrite(myMid, () => {
+        const database = ensureDb();
+        runInTransaction(database, () => {
+          applyPlainUpdate(database, myMid, chat, id, text, fileName, of);
+        });
+        noteWriteForCheckpoint(database);
       });
-      noteWriteForCheckpoint(database);
     },
     onTombstone(myMid, chat, id) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
-      const database = ensureDb();
       const stub: IndexedRecord = {
         id,
         idSort: idSortKey(id),
@@ -595,10 +646,13 @@ export function createMessageIndex(
         hasMedia: 0,
         sealedVersion: "",
       };
-      runInTransaction(database, () => {
-        upsertRecords(database, myMid, chat, [stub]);
+      observeAccountWrite(myMid, () => {
+        const database = ensureDb();
+        runInTransaction(database, () => {
+          upsertRecords(database, myMid, chat, [stub]);
+        });
+        noteWriteForCheckpoint(database);
       });
-      noteWriteForCheckpoint(database);
     },
     onDeleteMessage(myMid, chat, id) {
       deleteMessage(myMid, chat, id);
@@ -608,9 +662,13 @@ export function createMessageIndex(
     },
     onFileSynced(myMid, chat, prevSize, stat, batch) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
-      if (stat.size <= prevSize) return;
+      if (stat.size <= prevSize) {
+        markAccountDirty(myMid);
+        return;
+      }
       try {
         const database = ensureDb();
+        let syncedCleanly = false;
         // FTS is visible synchronously. Fold each durable JSONL batch and
         // advance its page and search watermarks in one transaction.
         runInTransaction(database, () => {
@@ -634,7 +692,7 @@ export function createMessageIndex(
             }
           }
           if (prevSize === 0) {
-            database.prepare(
+            const res = database.prepare(
               `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
              VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
@@ -643,16 +701,61 @@ export function createMessageIndex(
                ino = excluded.ino
              WHERE indexed_files.size = 0`,
             ).run(myMid, chat, stat.size, stat.mtimeMs, stat.ino);
+            syncedCleanly = Number(res.changes ?? 0) > 0;
           } else {
-            database.prepare(
+            const res = database.prepare(
               `UPDATE indexed_files
              SET size = ?, mtime_ms = ?, ino = ?
              WHERE my_mid = ? AND chat_mid = ? AND size = ?`,
             ).run(stat.size, stat.mtimeMs, stat.ino, myMid, chat, prevSize);
+            syncedCleanly = Number(res.changes ?? 0) > 0;
           }
         });
+        if (!syncedCleanly) markAccountDirty(myMid);
       } catch {
+        markAccountDirty(myMid);
         // Non-fatal: syncAccount reconciles against disk on its next pass.
+      }
+    },
+    onFileCompacted(myMid, chat, before, after) {
+      if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
+      try {
+        const database = ensureDb();
+        let updatedIndex = false;
+        runInTransaction(database, () => {
+          const idxRes = database.prepare(
+            `UPDATE indexed_files
+             SET size = ?, mtime_ms = ?, ino = ?
+             WHERE my_mid = ? AND chat_mid = ? AND size = ? AND mtime_ms = ? AND ino = ?`,
+          ).run(
+            after.size,
+            after.mtimeMs,
+            after.ino,
+            myMid,
+            chat,
+            before.size,
+            before.mtimeMs,
+            before.ino,
+          );
+          updatedIndex = Number(idxRes.changes ?? 0) > 0;
+          database.prepare(
+            `UPDATE history_sources
+             SET size = ?, mtime_ms = ?, ino = ?
+             WHERE my_mid = ? AND chat_mid = ? AND size = ? AND mtime_ms = ? AND ino = ? AND usable = 1`,
+          ).run(
+            after.size,
+            after.mtimeMs,
+            after.ino,
+            myMid,
+            chat,
+            before.size,
+            before.mtimeMs,
+            before.ino,
+          );
+        });
+        if (!updatedIndex) markAccountDirty(myMid);
+      } catch {
+        markAccountDirty(myMid);
       }
     },
   };
@@ -694,6 +797,7 @@ export function createMessageIndex(
     if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chatMid)) return;
     try {
       const database = ensureDb();
+      let changed = false;
       runInTransaction(database, () => {
         forgetPages(database, myMid, chatMid);
         const deleted = database.prepare(
@@ -703,10 +807,12 @@ export function createMessageIndex(
           rowid: number | bigint;
         }[];
         deleteCjkFtsRowids(database, deleted.map((r) => r.rowid));
-        database.prepare(
+        const idxRes = database.prepare(
           "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
         ).run(myMid, chatMid);
+        changed = deleted.length > 0 || Number(idxRes.changes ?? 0) > 0;
       });
+      if (changed) reclaimFreelist(database);
       noteWriteForCheckpoint(database);
     } catch (err) {
       resetDbOnFailure(err);
@@ -718,6 +824,8 @@ export function createMessageIndex(
     messagesRoot: string,
   ): Promise<void> {
     if (!SEGMENT_RE.test(myMid)) return;
+    const epoch = accountEpochs.get(myMid) ?? 0;
+    let skippedPending = false;
     const dir = `${messagesRoot}/${myMid}`;
     const diskFiles = new Map<
       string,
@@ -782,9 +890,11 @@ export function createMessageIndex(
       const removedChats = existingRows
         .map((r) => r.chat_mid)
         .filter((chatMid) => {
-          if (
-            diskFiles.has(chatMid) || pendingFiles.has(`${myMid}/${chatMid}`)
-          ) return false;
+          if (pendingFiles.has(`${myMid}/${chatMid}`)) {
+            skippedPending = true;
+            return false;
+          }
+          if (diskFiles.has(chatMid)) return false;
           // A new file may have landed while the directory was being scanned.
           try {
             return !Deno.lstatSync(`${dir}/${chatMid}.jsonl`).isFile;
@@ -811,11 +921,15 @@ export function createMessageIndex(
           }
           deleteCjkFtsRowids(database, delRowids);
         });
+        reclaimFreelist(database);
       }
 
       for (const [chatMid, info] of diskFiles) {
         const key = `${myMid}/${chatMid}`;
-        if (pendingFiles.has(key)) continue;
+        if (pendingFiles.has(key)) {
+          skippedPending = true;
+          continue;
+        }
         const prev = indexedByChat.get(chatMid);
         if (
           prev && prev.pages >= 0 && prev.size === info.size &&
@@ -830,15 +944,22 @@ export function createMessageIndex(
           await scanJsonl(info.path, batch.add);
           // No await between the final checks and the transaction. A pending
           // recall is already in FTS but may still be waiting for JSONL flush.
-          if (pendingFiles.has(key)) continue;
+          if (pendingFiles.has(key)) {
+            skippedPending = true;
+            continue;
+          }
           const current = Deno.lstatSync(info.path);
           if (!current.isFile) continue;
           const after = stamp(current);
           if (
             info.size !== after.size || info.ino !== after.ino ||
             info.mtimeMs !== after.mtimeMs
-          ) continue;
+          ) {
+            skippedPending = true;
+            continue;
+          }
         } catch {
+          skippedPending = true;
           continue;
         }
         const records: IndexedRecord[] = [];
@@ -866,10 +987,32 @@ export function createMessageIndex(
           ).run(myMid, chatMid, info.size, info.mtimeMs, info.ino);
         });
       }
+      if (!skippedPending && (accountEpochs.get(myMid) ?? 0) === epoch) {
+        syncedAccounts.add(myMid);
+      }
       checkpointWalIfLarge(database, dbPath);
     } catch (err) {
       resetDbOnFailure(err);
     }
+  }
+
+  async function syncAccountIfNeeded(
+    myMid: string,
+    messagesRoot: string,
+  ): Promise<boolean> {
+    if (!SEGMENT_RE.test(myMid)) return false;
+    if (syncedAccounts.has(myMid)) return false;
+    const inflight = syncInFlight.get(myMid);
+    if (inflight) {
+      await inflight;
+      return false;
+    }
+    const run = syncAccount(myMid, messagesRoot).finally(() => {
+      if (syncInFlight.get(myMid) === run) syncInFlight.delete(myMid);
+    });
+    syncInFlight.set(myMid, run);
+    await run;
+    return true;
   }
 
   function search(
@@ -1151,6 +1294,7 @@ export function createMessageIndex(
 
   function close(): void {
     recentPages.clear();
+    markAccountDirty();
     if (db) {
       checkpointWalIfLarge(db, dbPath);
       closeQuietly(db);
@@ -1161,6 +1305,8 @@ export function createMessageIndex(
   return {
     storeObserver,
     syncAccount,
+    syncAccountIfNeeded,
+    markAccountDirty,
     search,
     listRecalled,
     getMessageRow,

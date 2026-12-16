@@ -60,6 +60,7 @@ import {
   dirtyMids,
   me,
   pushEvent,
+  scheduleStateWrite,
   setChats,
 } from "./state.ts";
 import { scheduleRefresh, setForceFullRefresh } from "./refresh.ts";
@@ -264,11 +265,13 @@ async function onIncomingMessage(
     // Leave unread untouched; the following full refresh remains the server
     // authority for counts and reconciles anything the operation omitted.
     const at = chats.findIndex((row) => row.mid === chat);
+    const hadCachedSummary = at >= 0 && chatSummaryStore.summaryCache.has(chat);
     const lastText = pushedPreviewText(message, raw, isMe(message.from));
     const lastTime = message.time;
     const lastFrom = isMe(message.from) ? "我" : message.fromName;
     let publishedSummary = false;
     let repaintedRow = false;
+    let repaintedChat: PluginChat | null = null;
     if (at >= 0) {
       const previous = chats[at];
       const identityIsCurrent = summaryMessageIsCurrent(
@@ -282,15 +285,18 @@ async function onIncomingMessage(
         chatSummaryChanged(previous, { lastText, lastTime, lastFrom })
       ) {
         const rows = chats.slice();
-        rows[at] = { ...previous, lastText, lastTime, lastFrom };
+        const updated = { ...previous, lastText, lastTime, lastFrom };
+        rows[at] = updated;
         setChats(rows.sort((a, b) => b.lastTime - a.lastTime));
-        bumpChatsRevision(rows[at]);
+        bumpChatsRevision(updated);
         publishedSummary = true;
         repaintedRow = true;
+        repaintedChat = updated;
       } else if (identityIsCurrent) {
         // An exact duplicate can still carry the id needed to match a later
         // recall of the summary currently shown in the chat list.
         publishedSummary = true;
+        repaintedChat = previous;
       }
     } else {
       // A push can introduce a chat that was absent from the boxes snapshot
@@ -316,22 +322,31 @@ async function onIncomingMessage(
     if (publishedSummary) {
       chatSummaryStore.chatSummaryMessageIds.set(chat, message.id);
     }
-    chatSummaryStore.summaryCache.delete(chat);
-    // The unread debt ledger. A push that repaints a row the list already had
-    // leaves unread untouched ("Leave unread untouched" above), so the
-    // message it just showed is displayed but not counted -- and the
-    // incremental round's strict-newer rule can never see it either, because
-    // the push already moved the row's lastTime onto this message. Book one
-    // here per pushed message; the incremental round pays the entry off when
-    // it rebuilds the row. A push that creates the row counted its message
-    // literally (unread 1) and owes nothing; our own messages never belong in
-    // the count; a stale or duplicate push showed nothing new.
+    const canSettleLocally = repaintedChat !== null && hadCachedSummary &&
+      publishedSummary && !message.decryptFailed;
+    const priorEntry = dirtyMids.get(chat);
+    // Keep priorDebt -> owesOne -> dirtyMids.set ordering (pinned by tests).
     const priorDebt = dirtyMids.get(chat)?.pending ?? 0;
     const owesOne = repaintedRow && !isMe(message.from);
-    dirtyMids.set(chat, {
-      reason: "message",
-      pending: priorDebt + (owesOne ? 1 : 0),
-    });
+    const nextPending = priorDebt + (owesOne ? 1 : 0);
+    if (!priorEntry && repaintedChat && canSettleLocally && nextPending === 0) {
+      chatSummaryStore.summaryCache.set(chat, {
+        lastMessageId: message.id,
+        chat: repaintedChat,
+      });
+      if (repaintedRow) scheduleStateWrite();
+    } else {
+      chatSummaryStore.summaryCache.delete(chat);
+      const local = canSettleLocally &&
+        (!priorEntry || priorEntry.reason === "message");
+      dirtyMids.set(chat, {
+        reason: "message",
+        pending: nextPending,
+        ...(local ? { local: true } : {}),
+      });
+      if (repaintedRow && local && nextPending === 0) scheduleStateWrite();
+      scheduleRefresh();
+    }
     chatSummaryStore.chatSummaryEpoch++;
     // Map#set does not refresh insertion order. Move an existing chat to the
     // end so the cap removes the least recently changed summary.

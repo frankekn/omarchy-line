@@ -24,9 +24,11 @@ import {
   chatSummaryStore,
   chatSummaryVersions,
   dirtyMids,
+  link,
   me,
   noteRefreshFailed,
   noteRefreshOk,
+  refreshHealthValue,
   setChatListHealth,
   setChats,
   stateWriteOwed,
@@ -640,6 +642,18 @@ async function runIncrementalRefresh(
             },
           };
         }
+        if (entry.local && entry.pending === 0) {
+          const standing = chats.find((row) => row.mid === mid);
+          const standingId = chatSummaryStore.chatSummaryMessageIds.get(mid) ??
+            "";
+          if (standing && standingId && !dirtyMids.has(mid)) {
+            chatSummaryStore.summaryCache.set(mid, {
+              lastMessageId: standingId,
+              chat: standing,
+            });
+            return { mid, chat: null, messageId: "", pending: 0 };
+          }
+        }
         let messages;
         try {
           messages = await c.base.talk.getRecentMessagesV2({
@@ -888,16 +902,25 @@ async function runIncrementalRefresh(
 }
 // enil:incremental-end
 
+const HEALTHY_BACKSTOP_POLL_MS = 30 * 60_000;
+let lastFullRefreshAt = 0;
+
 /**
  * Told after every published full round. socket.ts uses the first one of a
  * session to warm the most recent chats; the hook keeps refresh.ts from
  * importing socket.ts, which already imports it.
  */
-let fullRoundListener: ((c: Client, generation: number) => void) | null = null;
+let fullRoundListener: ((c: Client, generation: number) => void) | null =
+  () => {
+    lastFullRefreshAt = Date.now();
+  };
 export function onFullRound(
   listener: (c: Client, generation: number) => void,
 ): void {
-  fullRoundListener = listener;
+  fullRoundListener = (c, generation) => {
+    lastFullRefreshAt = Date.now();
+    listener(c, generation);
+  };
 }
 
 /** Login resets the round bookkeeping it retires; see logoutClaimed. */
@@ -906,6 +929,50 @@ export function resetRefreshRound(generation: number): void {
   refreshAgain = false;
   refreshGeneration = generation;
   refreshInFlight = null;
+  lastFullRefreshAt = 0;
+}
+
+/** Skip periodic getMessageBoxes polls for 30m when push + refresh are healthy. */
+export function isHealthyBackstopSkipped(opts: {
+  hasClient: boolean;
+  forceFull: boolean;
+  dirtyCount: number;
+  pushState: unknown;
+  refreshFailures: number | null;
+  lastFullRefreshAt: number;
+  now?: number;
+  intervalMs?: number;
+}): boolean {
+  if (!opts.hasClient || opts.forceFull || opts.dirtyCount > 0) {
+    return false;
+  }
+  if (opts.pushState !== "up") return false;
+  if (opts.refreshFailures === null || opts.refreshFailures > 0) {
+    return false;
+  }
+  if (opts.lastFullRefreshAt <= 0) return false;
+  const elapsed = (opts.now ?? Date.now()) - opts.lastFullRefreshAt;
+  return elapsed >= 0 &&
+    elapsed < (opts.intervalMs ?? HEALTHY_BACKSTOP_POLL_MS);
+}
+
+/** Backstop poll invoked on POLL_MS; relaxes to 30m while push/refresh stay healthy. */
+function pollBackstopRefresh(now: number = Date.now()): Promise<boolean> {
+  const health = refreshHealthValue();
+  if (
+    isHealthyBackstopSkipped({
+      hasClient: Boolean(client),
+      forceFull: forceFullRefresh,
+      dirtyCount: dirtyMids.size,
+      pushState: link?.push,
+      refreshFailures: health ? health.failures : null,
+      lastFullRefreshAt,
+      now,
+    })
+  ) {
+    return Promise.resolve(true);
+  }
+  return refreshChats();
 }
 
 /** Push paths, login edges, the socket, the watchdog and manual sync flip
@@ -937,6 +1004,8 @@ function refreshChat(
 
 export {
   clearRefreshRetry,
+  HEALTHY_BACKSTOP_POLL_MS,
+  pollBackstopRefresh,
   refreshChat,
   refreshChats,
   refreshDebouncer,

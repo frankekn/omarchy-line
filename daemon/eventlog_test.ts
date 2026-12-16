@@ -576,3 +576,90 @@ Deno.test("createEventLog checkpoints and truncates oversized WAL on close", asy
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("createEventLog configures incremental auto_vacuum, migrates legacy DBs once, and reclaims pruned pages", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-eventlog-vacuum-" });
+  const freshPath = `${dir}/fresh.db`;
+  const legacyPath = `${dir}/legacy.db`;
+  try {
+    const freshLog = createEventLog(freshPath);
+    try {
+      assertEquals(freshLog.lastSeq(), 0);
+    } finally {
+      freshLog.close();
+    }
+    const freshInspect = new DatabaseSync(freshPath, { readOnly: true });
+    try {
+      assertEquals(
+        (freshInspect.prepare("PRAGMA auto_vacuum").get() as {
+          auto_vacuum: number;
+        }).auto_vacuum,
+        2,
+      );
+    } finally {
+      freshInspect.close();
+    }
+
+    // Legacy auto_vacuum=0 DB with dead freelist pages migrates on first open.
+    const legacy = new DatabaseSync(legacyPath);
+    try {
+      legacy.exec(`
+        PRAGMA auto_vacuum = NONE;
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE events (
+          seq INTEGER PRIMARY KEY,
+          at INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          chat TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE INDEX idx_events_chat_seq ON events (chat, seq);
+        INSERT INTO event_meta (key, value) VALUES ('stream_id', 's-1'), ('last_seq', '200');
+        PRAGMA user_version = 1;
+      `);
+      const ins = legacy.prepare(
+        "INSERT INTO events (seq, at, kind, chat, payload) VALUES (?, ?, 'message', 'c1', ?)",
+      );
+      const pad = "p".repeat(1500);
+      for (let i = 1; i <= 200; i++) {
+        ins.run(i, i, JSON.stringify({ seq: i, pad }));
+      }
+      legacy.exec("DELETE FROM events WHERE seq <= 190;");
+    } finally {
+      legacy.close();
+    }
+
+    const migrated = createEventLog(legacyPath, { maxEvents: 10 });
+    try {
+      assertEquals(migrated.streamId(), "s-1");
+      assertEquals(migrated.lastSeq(), 200);
+      for (let i = 201; i <= 215; i++) {
+        migrated.record({ seq: i, at: i, kind: "read", chat: "c1", by: "u2" });
+      }
+      migrated.clear();
+    } finally {
+      migrated.close();
+    }
+
+    const inspect = new DatabaseSync(legacyPath, { readOnly: true });
+    try {
+      assertEquals(
+        (inspect.prepare("PRAGMA auto_vacuum").get() as {
+          auto_vacuum: number;
+        }).auto_vacuum,
+        2,
+      );
+      assertEquals(
+        (inspect.prepare("PRAGMA freelist_count").get() as {
+          freelist_count: number;
+        }).freelist_count,
+        0,
+      );
+    } finally {
+      inspect.close();
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

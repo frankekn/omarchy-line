@@ -329,8 +329,7 @@ once a minute whether the push has been quiet for over three minutes,
 rebuilding it on its own and retrying with a backoff that starts at 1 s and caps
 at 60 s. When the chat list recovers from network failures, the network is
 back, so a push link that has been quiet for over 45 s is rebuilt right away
-instead of waiting for that check. A full chat-list refetch also runs every
-five minutes as a floor.
+instead of waiting for that check. A full chat-list refetch also runs as a backstop every 5 minutes when degraded or dirty, relaxing to 30 minutes while push and refresh stay healthy.
 Errors the push connection throws with nobody listening are journaled as
 `[unhandled]`. Anything judged a network problem takes the reconnect path
 above and does not restart the daemon. Anything else is journaled the same way
@@ -368,15 +367,14 @@ signal as well. An older transport rebuilt the request and dropped that
 signal, which meant no timeout at all. After a laptop woke, the keep-alive
 connection was long dead while the kernel disagreed, and one chat-list request
 sat there for ten minutes blocking every refresh behind it. Now the worst case
-is a 30 s failure plus an automatic refetch 15 s later, without waiting for
-the five-minute floor poll. Tune with `ENIL_REQUEST_TIMEOUT_MS` (milliseconds).
+is a 30 s failure plus an automatic refetch 15 s later, without waiting for the five-minute degraded-state backstop poll. Tune with `ENIL_REQUEST_TIMEOUT_MS` (milliseconds).
 The timeout itself (`TimeoutError`/`AbortError`) counts as a network problem
 and takes the same path as a severed connection: previously it was classified
 as an unknown error, where a single timed-out request nobody answered was
 enough to kill the daemon for a systemd restart.
 
 Both layers above are automatic but both make you wait: the watchdog checks
-once a minute, the floor poll every five. To skip the wait, press **Sync** in
+once a minute, and the backstop poll runs every five minutes when degraded or dirty (or thirty minutes while healthy). To skip the wait, press **Sync** in
 the controls beside the list search box, or below it when the list is narrow
 (keyboard `r`, or click the "LINE link down, reconnecting" line under the
 title). It rebuilds the push connection and refetches the chat list

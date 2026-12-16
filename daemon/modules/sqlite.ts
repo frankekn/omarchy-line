@@ -66,6 +66,7 @@ export function checkpointWalIfLarge(
 export interface OpenVersionedDbOptions {
   schemaVersion: number;
   schemaSql: string;
+  pragmaSql?: string;
   busyTimeoutMs: number;
   validate?: (db: DatabaseSync) => void;
 }
@@ -93,6 +94,7 @@ export function openVersionedDatabase(
       } catch { /* best-effort */ }
       fresh.exec(`PRAGMA busy_timeout = ${opts.busyTimeoutMs};`);
       fresh.exec(opts.schemaSql);
+      if (opts.pragmaSql) fresh.exec(opts.pragmaSql);
       return fresh;
     } catch (err) {
       closeQuietly(fresh);
@@ -113,7 +115,17 @@ export function openVersionedDatabase(
       removeDbFiles(dbPath);
       return initFresh();
     }
-    db.exec(opts.schemaSql);
+    if (version === 0) db.exec(opts.schemaSql);
+    if (opts.pragmaSql) db.exec(opts.pragmaSql);
+    if (version !== 0) {
+      // Schema DDL was skipped for the matching version; verify OS write
+      // permission and lock availability without dirtying page 1.
+      if (dbPath !== ":memory:" && !dbPath.startsWith("file:")) {
+        const handle = Deno.openSync(dbPath, { read: true, write: true });
+        handle.close();
+      }
+      db.exec("BEGIN IMMEDIATE; ROLLBACK;");
+    }
     opts.validate?.(db);
     try {
       Deno.chmodSync(dbPath, 0o600);

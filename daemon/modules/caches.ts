@@ -309,6 +309,9 @@ export async function sweepMedia(
   maxBytes: number = MEDIA_MAX_BYTES,
   label = "sweep",
 ): Promise<{ removed: number; freed: number; kept: number; bytes: number }> {
+  if (maxAgeMs === Infinity && maxBytes === Infinity) {
+    return { removed: 0, freed: 0, kept: 0, bytes: 0 };
+  }
   const files: { path: string; mtime: number; size: number }[] = [];
   try {
     for await (const e of Deno.readDir(dir)) {
