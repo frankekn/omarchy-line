@@ -880,7 +880,30 @@ async function messageInteractionsDuringUpdates(h) {
     await page.evaluate(() => getSelection().toString()),
     message.text,
   );
+  const receipt = messageRow.locator(".message-read");
+  const stamp = await messageRow.locator("time").elementHandle();
+  const label = await receipt.elementHandle();
+  push({ kind: "read", upTo: message.id, by: "u-second" });
+  await receipt.filter({ hasText: "Read 2" }).waitFor();
+  assert.equal(await label.evaluate((node) => node.isConnected), true);
+  assert.equal(await stamp.evaluate((node) => node.isConnected), true);
+  assert.equal(await page.evaluate(() => getSelection().toString()), message.text);
   h.step("reaction and read updates keep selected message text");
+
+  await messageRow.locator(".message-more").click();
+  const menu = page.getByRole("menu", { name: "Message actions" });
+  await menu.waitFor();
+  push({ kind: "read", upTo: message.id, by: "u-third" });
+  await receipt.filter({ hasText: "Read 3" }).waitFor();
+  assert.equal(await menu.isVisible(), true);
+  assert.equal(await menu.locator(":focus").textContent(), "Reply");
+  await page.keyboard.press("Escape");
+  // A replacement snapshot can remove read metadata without editing the body.
+  push({ kind: "history", messages: [{ ...message, reactions: [{ ...reactions[0], count: 2 }, reactions[1]] }] });
+  await receipt.waitFor({ state: "detached" });
+  assert.equal(await stamp.evaluate((node) => node.isConnected), true);
+  assert.equal(await originalText.evaluate((node) => node.isConnected), true);
+  h.step("read counts update in place with the menu open and clear on replacement");
 
   const box = await quote.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

@@ -42,6 +42,7 @@ export function createMessagesView(ctx) {
   const {
     messageNode,
     updateMessageParts,
+    updateReadLabel,
     actionFocus,
     populateActions,
     setContinuation,
@@ -189,8 +190,10 @@ export function createMessagesView(ctx) {
   // A positional selector invalidates the entire history on each append.
   // Mark only the rows crossing the boundary of the measured tail.
   const tailSize = 30;
-  let measuredTail = new Set();
+  let measuredTail = new Set(), tailTimer = 0;
   function updateMeasuredTail(keys) {
+    if (tailTimer) clearTimeout(tailTimer);
+    tailTimer = 0;
     const next = new Set();
     for (let i = Math.max(0, keys.length - tailSize); i < keys.length; i++) {
       const record = records.get(keys[i]);
@@ -205,19 +208,21 @@ export function createMessagesView(ctx) {
     }
     measuredTail = next;
   }
-  function keepSelectedNewestVisible(list) {
+  function restoreMeasuredTail() {
+    if (!tailTimer) return;
+    keepSelectedNewestVisible();
+    updateMeasuredTail(order);
+  }
+  function keepSelectedNewestVisible() {
     releaseSelectionVisibility();
     const selection = globalThis.getSelection();
     if (!selection || selection.isCollapsed) return;
     // The newest rows stay visible. WebKit can temporarily lose
     // selected text when an append moves one of them back to auto.
-    const rows = list.children;
-    for (let i = Math.max(0, rows.length - tailSize); i < rows.length; i++) {
-      const row = rows[i];
-      if (
-        !row.classList.contains("message-row") ||
-        selectionVisibility.has(row) || !selectionIncludes(row, selection)
-      ) continue;
+    for (const row of measuredTail) {
+      if (selectionVisibility.has(row) || !selectionIncludes(row, selection)) {
+        continue;
+      }
       selectionVisibility.set(row, {
         value: row.style.getPropertyValue("content-visibility"),
         priority: row.style.getPropertyPriority("content-visibility"),
@@ -292,6 +297,9 @@ export function createMessagesView(ctx) {
   function followBottom(list) {
     if (actionMenu.row || programmaticScroll || touchPhase !== "idle") return;
     if (followFrame) cancelAnimationFrame(followFrame);
+    // A tall last bubble can grow beyond the estimated bottom, so measure
+    // before the first scroll even when the reader jumps during a burst.
+    restoreMeasuredTail();
     list.scrollTop = list.scrollHeight;
     followedTop = list.scrollTop;
     const chat = renderedChat, account = renderedAccount;
@@ -508,8 +516,13 @@ export function createMessagesView(ctx) {
     return key ? (model.localPreviews.get(key) || "") : "";
   }
   function messageSignature(message, preview, hasPreview) {
+    // Receipt metadata has its own patch path. A single group read can
+    // advance hundreds of labels without changing the bubbles or actions.
+    const content = message.readBy || message.readSeen
+      ? { ...message, readBy: undefined, readSeen: undefined }
+      : message;
     return JSON.stringify([
-      message,
+      content,
       preview,
       hasPreview,
       localPreviewFor(message),
@@ -556,7 +569,7 @@ export function createMessagesView(ctx) {
   }
   function renderMessages(mode = "preserve") {
     const list = $("messages");
-    keepSelectedNewestVisible(list);
+    keepSelectedNewestVisible();
     if (model.noOlder) ctx.refreshOlderAvailability();
     // Opening at the bottom discards the old viewport. Reading it here
     // would force layout of the outgoing chat after the header changed.
@@ -638,7 +651,10 @@ export function createMessagesView(ctx) {
       !records.has(`message:${newest.id}:0`);
     // Read the outgoing tail before trimming or changing group corners.
     // Measuring it between removal and insertion forces an extra layout.
-    const oldTail = appended && records.get(order.at(-1));
+    const readingHistory = mode === "follow" && !following && appended &&
+      !programmaticScroll && !actionMenu.row &&
+      list.scrollHeight - oldTop > 2 * list.clientHeight;
+    const oldTail = appended && !tailTimer && records.get(order.at(-1));
     const oldTailHeight = oldTail?.message
       ? oldTail.node.getBoundingClientRect().height
       : 0;
@@ -650,6 +666,7 @@ export function createMessagesView(ctx) {
     ) {
       arrival = `message:${newest.id}:0`;
     }
+    const beforeTrim = model.messages;
     let deferTrim = false;
     if (
       mode === "follow" && following && appended && !chatChanged &&
@@ -712,20 +729,28 @@ export function createMessagesView(ctx) {
     const previousDate = new Date(currentDate);
     previousDate.setDate(previousDate.getDate() - 1);
     const yesterday = previousDate.toDateString();
-    // A burst can append several rows in one paint. Reuse the sorted prefix
-    // only if every existing row is unchanged and no divider has to move.
+    // Reuse the sorted middle of a sliding window only when every retained
+    // message is identical. For a trim, require the older control and first
+    // day heading to survive, with no other divider among the removed rows.
     const last = renderedDesired.at(-1);
+    const cut = beforeTrim.length - model.messages.length;
+    const retained = renderedRows.length - cut;
+    const firstMessage = 2; // older button, then day heading
+    const head = renderedDesired[firstMessage + cut];
     let desired, changedStart = 0;
     if (
       mode === "follow" && appended && last?.type === "message" && last.day &&
       !pendingRows.length && !model.sent.size && !model.sending?.size &&
-      !model.uploads.size && rows.length > renderedRows.length &&
+      !model.uploads.size && retained > 0 && rows.length > retained &&
       renderedToday === today && renderedUnread === model.unreadMarkId &&
       (model.noOlder || records.has("control:older")) &&
-      renderedRows.every((row, i) => rows[i] === row && !row.pending)
+      (!cut || (renderedDesired[0]?.type === "older" &&
+        renderedDesired[1]?.type === "day" && head?.message === rows[0] &&
+        head.day === renderedDesired[1].day)) &&
+      renderedRows.every((row, i) => !row.pending && beforeTrim[i] === row)
     ) {
       const suffix = [], seen = new Set();
-      for (let i = renderedRows.length; i < rows.length; i++) {
+      for (let i = retained; i < rows.length; i++) {
         const message = rows[i], id = String(message.id || "");
         const key = `message:${id}:0`, time = Number(message.time || 0);
         if (
@@ -739,7 +764,15 @@ export function createMessagesView(ctx) {
         item.continuation = continuesMessageRun(suffix.at(-1) ?? last, item);
         suffix.push(item);
       }
-      if (suffix.length === rows.length - renderedRows.length) {
+      if (suffix.length === rows.length - retained) {
+        if (cut) {
+          for (const key of order.splice(firstMessage, cut)) removeRecord(key);
+          renderedDesired.splice(firstMessage, cut);
+          if (head.continuation) {
+            head.continuation = false;
+            setContinuation(records.get(head.key), false);
+          }
+        }
         changedStart = renderedDesired.length - 1;
         desired = renderedDesired.concat(suffix);
       }
@@ -834,6 +867,15 @@ export function createMessagesView(ctx) {
         if (unchanged) continue;
         const signature = messageSignature(item.message, preview, hasPreview);
         if (prior?.signature === signature) {
+          if (prior.message !== item.message) {
+            if (prior.message.readBy !== item.message.readBy) {
+              updateReadLabel(
+                prior.node.querySelector(".message-meta"),
+                item.message,
+              );
+            }
+            rowMessages.set(prior.node, item.message);
+          }
           // Keep the selected text, actions and media when grouping changes.
           if (prior.continuation !== item.continuation) {
             setContinuation(prior, item.continuation);
@@ -920,7 +962,7 @@ export function createMessagesView(ctx) {
         records.set(item.key, { node, text: item.text, today });
       }
     }
-    if (order.at(-1) !== keys.at(-1)) {
+    if (!tailTimer && order.at(-1) !== keys.at(-1)) {
       const formerTail = records.get(order.at(-1));
       if (formerTail?.message) {
         // WebKit can discard the measured size when the visible tail becomes
@@ -935,7 +977,16 @@ export function createMessagesView(ctx) {
         }
       }
     }
-    updateMeasuredTail(keys);
+    // Keep isolated deliveries measured, including tall replies. Once an
+    // offscreen burst starts, measure the tail once after a quiet interval
+    // or before returning to the bottom. Never defer edits or prepends.
+    if (
+      readingHistory && changedStart > 0 &&
+      (tailTimer || changes.added.length > 1)
+    ) {
+      clearTimeout(tailTimer);
+      tailTimer = setTimeout(restoreMeasuredTail, 150);
+    } else updateMeasuredTail(keys);
     // A top trim followed by an append leaves all retained nodes in order.
     if (
       changes.removed.length && !changes.moved.length &&

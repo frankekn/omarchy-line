@@ -218,6 +218,23 @@ export function makeMessageNodeBuilder(deps) {
     else row.prepend(senderAvatar(record.message));
   }
 
+  function updateReadLabel(meta, message) {
+    const label = meta.querySelector(".message-read");
+    if (
+      message.from !== model.account || !(message.readBy?.count > 0) ||
+      message.pending || message.unsent ||
+      (message.contentType === "CHATEVENT" && !message.decryptFailed)
+    ) {
+      label?.remove();
+      return;
+    }
+    const text = message.readBy.all && model.active.startsWith("u")
+      ? t("read")
+      : `${t("read")} ${message.readBy.count}`;
+    if (!label) meta.prepend(el("span", "message-read", text));
+    else if (label.firstChild.data !== text) label.firstChild.data = text;
+  }
+
   function messageNode(message, includeMedia = true, continuation = false) {
     const chat = model.active,
       own = message.from === model.account,
@@ -327,20 +344,7 @@ export function makeMessageNodeBuilder(deps) {
       footer.append(reactions);
     }
     const meta = el("div", "message-meta");
-    if (
-      own && !eventNotice && message.readBy?.count > 0 && !message.pending &&
-      !message.unsent
-    ) {
-      meta.append(
-        el(
-          "span",
-          "message-read",
-          message.readBy.all && chat.startsWith("u")
-            ? t("read")
-            : `${t("read")} ${message.readBy.count}`,
-        ),
-      );
-    }
+    if (message.readBy) updateReadLabel(meta, message);
     if (message.pending) {
       const status = message.status === "failed"
         ? t("failed")
@@ -671,6 +675,7 @@ export function makeMessageNodeBuilder(deps) {
   return {
     messageNode,
     updateMessageParts,
+    updateReadLabel,
     actionFocus,
     populateActions,
     setContinuation,

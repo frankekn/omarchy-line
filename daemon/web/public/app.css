@@ -842,6 +842,8 @@ textarea::placeholder {
 .chat-view {
   height: 100%;
   container-type: size;
+  /* Keep message and composer layout local without clipping popovers. */
+  contain: layout;
   display: flex;
   flex-direction: column;
 }

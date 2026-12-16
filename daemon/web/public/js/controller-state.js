@@ -574,8 +574,9 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         ctx.cancelReply?.();
       }
     }
+    const previous = model.messages;
     model.messages = projectEvent(
-      model.messages,
+      previous,
       event,
       model.account,
       model.readerCount,
@@ -590,6 +591,9 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       if (model.account && model.active) {
         ctx.cacheHistoryEvent(model.active, event);
       }
+      // The cached window may differ from the visible one. Project into
+      // both before skipping a paint that would only repeat a read count.
+      if (event.kind === "read" && previous === model.messages) return;
       schedulePaint(event.kind === "message" ? "follow" : "history");
     }
     if (receipt) {

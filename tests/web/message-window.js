@@ -1231,6 +1231,23 @@ async function conversationGrouping(h) {
       ),
       following: list.scrollHeight - list.clientHeight - list.scrollTop <= 2,
     };
+    // A live append first trims within a day, then removes its final row.
+    // The next run must keep its DOM and reacquire the sender at the cut.
+    model.noOlder = false;
+    model.messages = Array.from({ length: 500 }, (_, i) => message(1000 + i));
+    for (const m of model.messages.slice(0, 3)) m.time -= 86400000;
+    ctx.renderMessages("bottom");
+    const retainedHead = row(1002), nextDay = row(1003);
+    model.messages = model.messages.concat(message(1500), message(1501));
+    ctx.renderMessages("follow");
+    checks.slide = list.querySelector(".message-row") === retainedHead &&
+      !grouped(1002) && avatar(1002)?.textContent === "P" &&
+      list.querySelectorAll(".day-divider").length === 2 && grouped(1501);
+    model.messages = model.messages.concat(message(1502));
+    ctx.renderMessages("follow");
+    checks.crossDay = list.querySelector(".message-row") === nextDay &&
+      list.querySelectorAll(".day-divider").length === 1 && !grouped(1003) &&
+      list.querySelectorAll(".message-row").length === 500;
     // Exceed the trim batch to exercise the append-only desired-items path.
     model.messages = Array.from(
       { length: 702 },
