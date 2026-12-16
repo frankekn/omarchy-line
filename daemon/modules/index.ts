@@ -852,6 +852,7 @@ export function createMessageIndex(
       string,
       { path: string; size: number; mtimeMs: number; ino: number }
     >();
+    let dirMissing = false;
     try {
       const entries: Array<[string, string]> = [];
       for await (const entry of Deno.readDir(dir)) {
@@ -884,8 +885,16 @@ export function createMessageIndex(
           ino: item.ino,
         });
       }
-    } catch {
-      return;
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) return;
+      dirMissing = true;
+    }
+    if (dirMissing && !db) {
+      try {
+        Deno.lstatSync(dbPath);
+      } catch (error) {
+        if (error instanceof Deno.errors.NotFound) return;
+      }
     }
 
     try {
@@ -907,9 +916,21 @@ export function createMessageIndex(
         ]),
       );
 
-      // Prune chats whose files were deleted from disk.
-      const removedChats = existingRows
-        .map((r) => r.chat_mid)
+      const knownChats = new Set<string>(existingRows.map((r) => r.chat_mid));
+      for (
+        const r of database.prepare(
+          `SELECT DISTINCT chat_mid FROM messages WHERE my_mid = ?
+           UNION
+           SELECT chat_mid FROM history_sources WHERE my_mid = ?
+           UNION
+           SELECT DISTINCT chat_mid FROM history_rows WHERE my_mid = ?`,
+        ).all(myMid, myMid, myMid) as unknown as Array<{ chat_mid: string }>
+      ) {
+        knownChats.add(r.chat_mid);
+      }
+
+      // Prune chats whose files are absent on disk.
+      const removedChats = [...knownChats]
         .filter((chatMid) => {
           if (pendingFiles.has(`${myMid}/${chatMid}`)) {
             skippedPending = true;
