@@ -48,6 +48,7 @@ var STRINGS = {
                              en: "Enter an http:// or https:// remote host URL" },
   "remote.switching":      { zh: "正在切換連線模式…", en: "Switching daemon mode…" },
   "remote.saveFailed":     { zh: "無法儲存遠端主機設定", en: "Failed to save remote host config" },
+  "remote.readFailed":     { zh: "無法讀取遠端主機設定，請檢查 remote.json 和檔案權限", en: "Cannot read remote host settings. Check remote.json and its permissions." },
   "remote.loginHint":      { zh: "或直接貼上遠端主機（Tailscale）連結，免本機登入：",
                              en: "Or paste your remote host (Tailscale) URL to connect without logging in locally:" },
   "acc.remote":            { zh: "設定遠端主機連結", en: "Configure remote host URL" },

@@ -399,6 +399,8 @@ Panel {
   // 記下當下的世代，回來對不上就整趟丟掉（見 onReply 的 outdated）。事件補進來的
   // 新訊息只接在尾巴、messages[0] 沒動，所以那條路不算換代。
   property int historyGen: 0
+  // Tombstones for this visit also guard against overlapping history events.
+  property var historyRemovals: ({})
   // 手動同步：送出到回來這段要看得見在動（按鈕自己會變成「同步中…」），
   // 回來之後要留下「什麼時候同步的」，不然按了跟沒按長得一樣。
   property bool syncing: false
@@ -663,10 +665,8 @@ Panel {
     if (!urlChanged && !profileChanged) return
     root.lastRemoteUrlSetting = url
     root.lastRemoteProfileSetting = profile
-    var targetUrl = urlChanged ? url
-      : (DaemonSupervisor.remoteLoaded ? DaemonSupervisor.remoteUrl : url)
-    var targetProfile = profileChanged ? profile
-      : (DaemonSupervisor.remoteLoaded ? DaemonSupervisor.remoteProfile : profile)
+    var targetUrl = urlChanged ? url : null
+    var targetProfile = profileChanged ? profile : null
     if (!root.validRemoteUrl(targetUrl) || !root.validRemoteProfile(targetProfile)) {
       root.notice = tr("remote.invalid")
       return
@@ -681,6 +681,10 @@ Panel {
       : String(rawProfile || "").trim().toLowerCase()
     if (!root.validRemoteUrl(url) || !root.validRemoteProfile(profile)) {
       root.notice = tr("remote.invalid")
+      return false
+    }
+    if (DaemonSupervisor.remoteReadFailed) {
+      DaemonSupervisor.saveRemoteConfig(url, profile) // report the failure and retry the read
       return false
     }
     root.notice = ""
@@ -727,6 +731,7 @@ Panel {
 
   function finishEventsSync() {
     root.eventsSyncing = false
+    if (root.deferredReadChat) Qt.callLater(root.flushDeferredRead)
     var queued = root.queuedPushes
     if (queued.length === 0) return
     root.queuedPushes = []
@@ -772,10 +777,18 @@ Panel {
                                evState ? evState.bootId : "",
                                consumed ? root.lastBootId : "",
                                root.lastSeq)
+    // Only adopt the part of the first ring preceding the first live push.
+    // Otherwise finishEventsSync would discard that push as already seen.
+    var firstPush = root.queuedPushes[0]
+    if (!consumed && firstPush && evState && evState.bootId && firstPush.boot === evState.bootId
+        && firstPush.event.seq <= evs.seq) {
+      evs = root.eventsSince(evState.events, evState.bootId, evState.bootId, firstPush.event.seq - 1)
+    }
     root.lastBootId = evState ? String(evState.bootId || "") : root.lastBootId
     root.lastSeq = evs.seq
     root.eventsLive = evs.live
     if (evState) root.eventsConsumed = true
+    if (evs.reload) root.historyCache = ({})
 
     // A new message in the chat you are reading should just appear.
     // twoPane 時對話一直開著，view 會是 "list" 也照樣要更新。
@@ -786,8 +799,11 @@ Panel {
       // 會寫 events 的 daemon：一則新訊息就只是接一顆泡泡，不再重抓整頁歷史。
       // loadedAt 是 0 代表手上根本還沒有這一份（重開面板時 socket 常常還沒接上），
       // 事件補不了一份不存在的歷史。
-      if (evs.live && root.loadedAt > 0 && !evs.reload) root.applyEvents(evs.list)
-      else if (moved || evs.reload) {
+      // Record the ring before queued pushes are deduplicated, even while
+      // the first page is in flight. A missing page still needs a fetch.
+      if (evs.live && !evs.reload) root.applyEvents(evs.list)
+      if (!root.activeChat) return
+      if ((moved && (!evs.live || root.loadedAt === 0)) || evs.reload) {
         root.historyReloadAfterGeneration = Math.max(root.historyReloadAfterGeneration,
                                                      root.historyGen + 1)
         root.historyReloadChat = String(root.activeChat.mid || "")
@@ -992,7 +1008,10 @@ Panel {
     if (stBoot.length > 0) root.lastBootId = stBoot
     // 新的一輪 seq 從 1 重來。lastBootId 已經換成新的，events.json 和推播都
     // 不會再判出重啟 —— 舊的 watermark 留著，新一輪前面那幾百筆會被當成吃過。
-    if (bootChanged) root.lastSeq = 0
+    if (bootChanged) {
+      root.lastSeq = 0
+      root.historyCache = ({})
+    }
 
     // 要自己抓歷史的三個條件：手上根本沒有這一間（loadedAt === 0，推進來的事件
     // 只接得動泡泡接不動整頁）；這個 daemon 不寫 events（舊版，或 events.json
@@ -1046,6 +1065,9 @@ Panel {
     // session —— 不清的話上一個帳號沒送出去的那句話會被還進新帳號的輸入框，
     // 一張上一個帳號的圖也會補回剛清空的 imagePaths。
     root.dropInFlight()
+    root.deferredReadChat = ""
+    root.historyRemovals = ({})
+    root.queuedPushes = []
     root.ambiguousSendsByChat = ({})
     root.historyRefreshNeeded = false
     root.historyRefreshRemovedByChat = ({})
@@ -2653,8 +2675,7 @@ Panel {
               displayedComposer: displayedComposer,
               invalidate: (cmd === "image" || cmd === "preview")
                 && extra && extra.invalidate === true,
-              // 送出的這一刻是第幾份歷史。只有 older 回來時比對它，但記在這裡就不必
-              // 為了一個 cmd 在 request 裡多開一條路。
+              // A new loadHistory supersedes both page types, even within one visit.
               gen: root.historyGen }
     root.pending = p
     return root.sockSend(req)
@@ -2751,12 +2772,11 @@ Panel {
     // 同一間聊天室也會過期：older 還在飛的時候整份重讀過一次（新訊息、同步、重連、
     // 重開面板都會走 loadHistory），那趟問的是舊錨點上面那一頁，回來時 messages 已經
     // 換人 —— 去重是在回覆抵達的當下用 root.messages 算的，會拿重讀後的最新一批當
-    // 基準，於是把一頁很舊的訊息接在新訊息前面。只有 older 看這面旗子，其餘的 cmd
-    // 跟「這是哪一份歷史」無關。今天 daemon 的 servePanel 一次只處理一個請求，回覆
-    // 順序等於送出順序，所以還撞不到；面板不再靠那個前提（daemon.ts servePanel 那裡
-    // 有對應的註解）。
+    // 基準，於是把一頁很舊的訊息接在新訊息前面。Proxy 非同步處理媒體時，
+    // 同一間的 history 也可能晚於下一次開啟的回覆抵達。
     var outdated = Number(entry.gen) !== root.historyGen
     var p = root.pending; delete p[res.id]; root.pending = p
+    if ((cmd === "history" || cmd === "older") && outdated) return
 
     if (cmd === "preview") {
       var previews = Object.assign({}, root.previewRequests)
@@ -2876,7 +2896,7 @@ Panel {
       // 提早清掉的話同一間聊天室會有兩趟 older 同時在飛，撞壞去重跟錨點。
       // 失敗照舊不 latch noMoreOlder：翻頁是捲動驅動的，latch 會讓這間在重開之前
       // 再也翻不上去。
-      if (cmd === "older") { if (!outdated) root.loadingOlder = false; return }
+      if (cmd === "older") { root.loadingOlder = false; return }
       // Ctrl+V 貼到的是文字。剪貼簿在 daemon 那一邊，所以「改貼字」只能等到這裡；
       // 認的是那一句話本身，其餘每一句拒絕都是真的錯，照樣留在橫幅上。
       // 位置在 stale 底下：換了聊天室之後才回來的那份不該把字貼進另一間的框裡。
@@ -2991,9 +3011,11 @@ Panel {
     if (cmd === "older") {
       // 同上：先確認是不是現在這間、而且還是同一份歷史，才輪得到動 loadingOlder。
       // 對不上就整趟丟掉：messages、prependAnchorIndex、noMoreOlder 一個都不能動。
-      if (stale || outdated) return
+      if (stale) return
       root.loadingOlder = false
-      var older = Array.isArray(res.data) ? res.data : []
+      var older = EventLog.replayPage(Array.isArray(res.data) ? res.data : [],
+                                      entry.liveEvents, true, root.myMid, root.readerCount)
+      older = EventLog.guardRemovals(older, root.historyRemovals)
       // 空的一頁就是「沒有更舊的了」。錨點（messages[0]）沒有動，再問一次只會拿回
       // 同一個答案，所以記下來別再問 —— 預抓的門檻有一個畫面高那麼寬，不記的話
       // 翻到底之後每捲一下就打一次 daemon。
@@ -3020,12 +3042,15 @@ Panel {
       // 已經沒人在看這份了：只有在完全沒開聊天室時才把轉圈關掉，
       // 不然會把現在這間還在飛的那次 loadHistory 的轉圈提早關掉。
       if (stale) { if (!root.activeChat) root.loading = false; return }
+      var reconciled = EventLog.replayPage(Array.isArray(res.data) ? res.data : [],
+                                          entry.liveEvents, false, root.myMid, root.readerCount)
       var historyRows = EventLog.keepPreviewPaths(root.messages,
-          Array.isArray(res.data) ? res.data : [])
+          EventLog.guardRemovals(reconciled, root.historyRemovals))
       var retainedRows = root.mergeFailedMessages(askedFor, historyRows)
       var fetched = root.withDay(root.preserveAmbiguousBubbles(askedFor, retainedRows))
       // 快取已經貼上去；內容相同就略過同步與捲動定位。
-      if (!EventLog.sameRows(root.messages, fetched)) root.setMessages(fetched, true)
+      if (!EventLog.sameRows(root.messages, fetched))
+        root.setMessages(fetched, root.messages.length === 0 ? true : undefined)
       root.reconcileAmbiguous(askedFor, root.messages, Number(entry.gen || 0))
       var deferredReload = root.historyReloadChat === askedFor
           ? root.historyReloadAfterGeneration : 0
@@ -3036,6 +3061,7 @@ Panel {
       root.loadedAt = Date.now()
       root.loading = false
       root.previewRefreshNeeded = false
+      if (root.deferredReadChat === askedFor) Qt.callLater(root.flushDeferredRead)
       // 開聊天室那一刻記下的未讀數，要等這一份回來才知道是哪一則。只認第一份：
       // 之後的重抓（同步、新訊息進來）再算一次會把分隔線一路往下推。
       if (root.unreadMarkCount > 0) {
@@ -3056,7 +3082,7 @@ Panel {
       root.notice = tr("synced", root.clockText(root.syncedAt))
       // 清單是 daemon 寫 state.json、面板自己重讀的，對話那半邊沒有那條路 ——
       // 不自己再抓一次，「同步」對眼前正在看的訊息等於沒做事。
-      if (root.activeChat) root.loadHistory(root.activeChat.mid)
+      if (root.activeChat) root.loadHistory(root.activeChat.mid, root.viewingChat())
     } else if (cmd === "probeClipboardImage") {
       var stage = String(res.data && res.data.stage ? res.data.stage : "")
       if (stage.length === 0) {
@@ -3123,8 +3149,8 @@ Panel {
     function onRemoteSwitching() {
       root.notice = root.tr("remote.switching")
     }
-    function onRemoteSaveFailed() {
-      root.notice = root.tr("remote.saveFailed")
+    function onRemoteSaveFailed(error) {
+      root.notice = root.tr(error === "remote.json read failed" ? "remote.readFailed" : "remote.saveFailed")
     }
     function onFinished(healthy) {
       if (root.notice === root.tr("daemon.starting") || root.notice === root.tr("remote.switching"))
@@ -3740,7 +3766,7 @@ Panel {
   }
 
   // messages 一律從這裡換；RowModel 逐列同步完成後再還原位置。
-  // follow 是「這次要不要跟到最後一則」：開聊天室、重抓歷史一律要，
+  // follow 是「這次要不要跟到最後一則」：開聊天室和首次載入要，
   // 沒給就照使用者換之前在不在底部。
   function setMessages(list, follow) {
     msgList.settlePrepend = null
@@ -3832,7 +3858,6 @@ Panel {
     var mid = root.activeChat ? String(root.activeChat.mid || "") : ""
     var next = root.messages
     var activeDeleted = false
-    var deletedMessage = false
     // 這批裡最新的一則對方訊息：id 給 markRead 當 upTo，時間用來比誰比較新。
     // 照 seq 走通常就是照時間走，但補進來的舊訊息不能把 upTo 往回拉。
     var incoming = ""
@@ -3841,6 +3866,23 @@ Panel {
       var ev = evs[i]
       var evChat = ev ? String(ev.chat || "") : ""
       if (!ev || evChat.length === 0) continue
+      if (ev.kind === "unsend" || ev.kind === "edit" || ev.kind === "history"
+          || ev.kind === "deleteMessage") root.forgetHistoryCache(evChat)
+      if (evChat === mid) {
+        if ((ev.kind === "deleteMessage" || ev.kind === "unsend") && ev.messageId) {
+          var removedKey = "id:" + ev.messageId
+          if (root.historyRemovals[removedKey] !== "deleteMessage")
+            root.historyRemovals[removedKey] = ev.kind
+        }
+        // The request owns its replay, including on disconnect or logout.
+        for (var requestId in root.pending) {
+          var page = root.pending[requestId]
+          if (page.chat !== mid || page.gen !== root.historyGen
+              || (page.cmd !== "history" && page.cmd !== "older")) continue
+          if (!page.liveEvents) page.liveEvents = []
+          page.liveEvents.push(ev)
+        }
+      }
       if (ev.kind === "deleteChat") {
         root.forgetHistoryCache(evChat)
         if (mid && evChat === mid) {
@@ -3854,14 +3896,10 @@ Panel {
         continue
       }
       if (ev.kind === "deleteMessage") {
-        if (!mid || evChat !== mid) {
-          root.forgetHistoryCache(evChat)
-          continue
-        }
+        if (!mid || evChat !== mid) continue
         var afterDel = root.applyDeleteMessage(next, ev.messageId)
         if (afterDel !== next) {
           next = afterDel
-          deletedMessage = true
         }
         var delId = String(ev.messageId || "")
         if (delId.length > 0 && root.replyTarget && String(root.replyTarget.id || "") === delId) {
@@ -3873,6 +3911,7 @@ Panel {
         continue
       }
       if (!mid || evChat !== mid) continue
+      if (ev.message && root.historyRemovals["id:" + ev.message.id]) continue
       if (ev.kind === "message") {
         if (activeDeleted) activeDeleted = false
         var was = next
@@ -3888,7 +3927,8 @@ Panel {
       else if (ev.kind === "reaction") next = root.applyReaction(next, ev.messageId, ev.reactions)
       else if (ev.kind === "unsend") next = root.applyUnsend(next, ev.messageId)
       else if (ev.kind === "edit") next = root.applyEdit(next, ev.message)
-      else if (ev.kind === "history") next = root.applyHistory(next, ev.messages)
+      else if (ev.kind === "history") next = root.applyHistory(next,
+          EventLog.guardRemovals(ev.messages, root.historyRemovals))
     }
     if (activeDeleted) {
       root.clearDeletedActiveChat(mid)
@@ -3898,7 +3938,6 @@ Panel {
     // 下面幾支沒改到東西時原封不動回傳同一份，所以參考沒變就是這一輪什麼都沒發生。
     // 照樣呼叫 setMessages 的話，每一次心跳都會把捲動位置重算一遍。
     if (next === root.messages) return
-    if (deletedMessage && next.length === 0) root.forgetHistoryCache(mid)
     root.setMessages(root.withDay(next))
     root.reconcileAmbiguous(mid, root.messages)
     // 標已讀本來是搭「重抓整頁」順便做的（history 的 markRead）。整頁不抓了，這件事
@@ -3910,7 +3949,11 @@ Panel {
     // 一批事件只送一次，相簿一次進來十則不必標十次。
     // 只有人正在看這間才標：twoPane 按 Esc 回清單後右欄還留著對話，進來的訊息
     // 沒人看到，標了對方就會以為已讀。回到聊天室走 openChat，那一趟自己會補標。
-    if (incoming && root.viewingChat()) root.request("markRead", { chat: mid, upTo: incoming })
+    if (incoming && root.viewingChat() && !root.loading) {
+      if (root.request("markRead", { chat: mid, upTo: incoming })) root.deferredReadChat = ""
+    } else if (incoming && root.opened && (!root.receiptReady || root.loading)) {
+      root.deferredReadChat = mid
+    }
   }
 
   // 改過的那一則要換成新物件：純 JS 物件就地改內容不會發變更訊號，
@@ -3964,6 +4007,8 @@ Panel {
     root.forgetHistoryCache(key)
     if (!root.activeChat || String(root.activeChat.mid || "") !== key) return
     root.historyGen++
+    root.historyRemovals = ({})
+    root.deferredReadChat = ""
     root.lightbox = null
     root.replyTarget = null
     root.mentionPicks = []
@@ -4100,8 +4145,34 @@ Panel {
   // 「人正在看這間」。單欄時開著的對話就是在看；twoPane 右欄一直都在，所以要看
   // view 是不是 chat —— Esc 回清單後對話留著但沒人在看。面板關起來的情況不用問：
   // opened 一掉 socket 就跟著拆了，什麼事件都不會進來。
+  property string deferredReadChat: ""
+  function canReadNow() {
+    return root.opened && !root.lightbox && (!root.appWindow || keyCatcher.Window.active)
+        && !(root.state && root.state.link && root.state.link.reason === "restricted")
+        && (root.keepContentY >= 0 ? root.atBottom
+            : msgList.contentY >= msgList.originY + msgList.contentHeight - msgList.height - Style.space(24))
+  }
+  readonly property bool receiptReady: canReadNow()
+  onReceiptReadyChanged: if (receiptReady && deferredReadChat) Qt.callLater(root.flushDeferredRead)
+
   function viewingChat() {
-    return !!root.activeChat && (!root.twoPane || root.view === "chat")
+    return root.receiptReady && !!root.activeChat && (!root.twoPane || root.view === "chat")
+  }
+
+  function flushDeferredRead() {
+    if (!root.deferredReadChat || !root.viewingChat() || !root.sockConnected || root.eventsSyncing
+        || root.loading || root.deferredReadChat !== root.activeChat.mid) return
+    var mid = root.deferredReadChat
+    // A backfill can arrive last. Match the live path's time ordering and
+    // keep the cursor of a recalled row, whose placeholder is still shown.
+    var newest = null
+    for (var i = 0; i < root.messages.length; i++) {
+      var m = root.messages[i]
+      if (!m || !m.id || m.pending || m.failed || String(m.from || "") === root.myMid) continue
+      if (!newest || Number(m.time || 0) >= Number(newest.time || 0)) newest = m
+    }
+    if (newest && root.request("markRead", { chat: mid, upTo: String(newest.id) }))
+      root.deferredReadChat = ""
   }
 
   // 雙欄時直接點右邊的輸入框也是「在看這間」：不然人正在回訊息，進來的新訊息卻一則
@@ -4113,13 +4184,8 @@ Panel {
     var mid = String(root.activeChat.mid || "")
     var live = root.chatById(mid)
     if (!live || Number(live.unread || 0) <= 0) return
-    for (var i = root.messages.length - 1; i >= 0; i--) {
-      var m = root.messages[i]
-      if (m && m.id !== undefined && String(m.id).length > 0 && String(m.from || "") !== root.myMid) {
-        root.request("markRead", { chat: mid, upTo: String(m.id) })
-        return
-      }
-    }
+    root.deferredReadChat = mid
+    root.flushDeferredRead()
   }
 
   // atBottom 不在這裡設：這支只是把請求送出去，回來要停在哪由 setMessages
@@ -4150,7 +4216,12 @@ Panel {
     // LINE、再排一次整份重抓，換來的是一個本來就是 0 的數字。清單裡找不到這一列
     // （state 還沒讀到、剛從通知跳進來）就照呼叫端的意思送，由 daemon 那邊判斷。
     var live = root.chatById(mid)
-    var wantRead = markRead !== false && (!live || Number(live.unread || 0) > 0)
+    var unread = !live || Number(live.unread || 0) > 0
+    // App windows can lose focus while the remote page is in flight. Check
+    // again after the reply instead of authorizing a receipt with the fetch.
+    var wantRead = markRead !== false && unread && root.viewingChat() && !root.appWindow
+    if (unread && root.view === "chat" && (!root.receiptReady || (root.appWindow && markRead !== false)))
+      root.deferredReadChat = mid
     if (!request("history", { chat: mid, count: root.historyPage,
                               markRead: wantRead }))
       root.loading = false
@@ -4233,7 +4304,11 @@ Panel {
     // 點進來的隱藏聊天會在畫面出現之前就被彈回清單。
     root.hiddenOnOpen = chat && root.chatHidden(chat.mid) ? String(chat.mid || "") : ""
     // 上一間的載入時間不能擋住新聊天室首次載入失敗後的補抓。
-    if (!root.activeChat || root.activeChat.mid !== chat.mid) root.loadedAt = 0
+    if (!root.activeChat || root.activeChat.mid !== chat.mid) {
+      root.loadedAt = 0
+      root.historyRemovals = ({})
+    }
+    root.deferredReadChat = ""
     root.activeChat = chat
     // 有快取就先貼上去 —— messages 非空時那個「載入中…」佔位就不顯示了，
     // 底下照樣重抓一次，回來整份替換。
@@ -4316,6 +4391,7 @@ Panel {
     // 離開前留一份：翻上去的舊訊息也在裡面，下次進來不用從頭再等一次。
     if (root.activeChat && root.messages.length > 0)
       root.rememberHistory(root.activeChat.mid, root.messages)
+    root.deferredReadChat = ""
     root.view = "list"
     root.notice = ""
     root.loading = false
