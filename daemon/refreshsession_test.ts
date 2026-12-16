@@ -7,6 +7,10 @@
  */
 import { assert, assertEquals } from "@std/assert";
 import { loadDaemonConfig } from "./modules/config.ts";
+import {
+  HEALTHY_BACKSTOP_POLL_MS,
+  isHealthyBackstopSkipped,
+} from "./modules/refresh.ts";
 import { sliceBlock } from "./slice_helper.ts";
 
 const PUSH = new URL("./modules/push.ts", import.meta.url);
@@ -201,7 +205,7 @@ let INCREMENTAL_REFRESH = true;
 let forceFullRefresh = true;
 const dirtyMids = new Map<
   string,
-  { reason: "message" | "unsend"; pending: number }
+  { reason: "message" | "unsend"; pending: number; local?: boolean }
 >();
 export function replacementSucceeds(value: boolean) { replacementResult = value; }
 export function start() { return startRound(clientA, 1); }
@@ -291,8 +295,9 @@ export function dirty(
   mid: string,
   reason: "message" | "unsend" = "message",
   pending = 0,
+  local?: boolean,
 ) {
-  dirtyMids.set(mid, { reason, pending });
+  dirtyMids.set(mid, { reason, pending, ...(local ? { local } : {}) });
 }
 export function dirtySize() { return dirtyMids.size; }
 export function dirtySet() { return [...dirtyMids.keys()]; }
@@ -1348,4 +1353,74 @@ Deno.test("a read on another device clears the phone; its echo and a peer's do n
   read("18000000000007");
   read("18000000000012", "u" + "f".repeat(32));
   assertEquals(m.clearedList(), []);
+});
+
+Deno.test("locally settled push entries skip getRecentMessagesV2 when pending is 0", async () => {
+  const m = await loadModule();
+  m.clearForceFull();
+  const row = {
+    mid: "local-chat",
+    name: "Local Chat",
+    unread: 0,
+    lastText: "from me",
+    lastTime: 50,
+    lastFrom: "我",
+  };
+  m.seedChats([row]);
+  m.seedSummaryId("local-chat", "m50");
+  m.dirty("local-chat", "message", 0, true);
+  assertEquals(await m.start(), true);
+  assertEquals(m.recentCallsList(), []);
+  assertEquals(m.summaryOf("local-chat"), { lastMessageId: "m50", chat: row });
+
+  // Non-zero pending debt still reconciles against getRecentMessagesV2.
+  m.seedRecent("local-chat", [{
+    id: "m51",
+    createdTime: 60,
+    from: "peer",
+    text: "next",
+  }]);
+  m.dirty("local-chat", "message", 1, true);
+  assertEquals(await m.start(), true);
+  assertEquals(m.recentCallsList(), ["local-chat"]);
+});
+
+Deno.test("isHealthyBackstopSkipped relaxes floor polling to 30m only when push and refresh are healthy", () => {
+  const now = 10_000_000;
+  const base = {
+    hasClient: true,
+    forceFull: false,
+    dirtyCount: 0,
+    pushState: "up",
+    refreshFailures: 0,
+    lastFullRefreshAt: now - (HEALTHY_BACKSTOP_POLL_MS - 1_000),
+    now,
+  };
+  assertEquals(isHealthyBackstopSkipped(base), true);
+  assertEquals(
+    isHealthyBackstopSkipped({
+      ...base,
+      lastFullRefreshAt: now - HEALTHY_BACKSTOP_POLL_MS,
+    }),
+    false,
+  );
+  assertEquals(isHealthyBackstopSkipped({ ...base, pushState: "down" }), false);
+  assertEquals(
+    isHealthyBackstopSkipped({ ...base, refreshFailures: 1 }),
+    false,
+  );
+  assertEquals(
+    isHealthyBackstopSkipped({ ...base, refreshFailures: null }),
+    false,
+  );
+  assertEquals(isHealthyBackstopSkipped({ ...base, forceFull: true }), false);
+  assertEquals(isHealthyBackstopSkipped({ ...base, dirtyCount: 1 }), false);
+  assertEquals(
+    isHealthyBackstopSkipped({ ...base, lastFullRefreshAt: 0 }),
+    false,
+  );
+  assertEquals(
+    isHealthyBackstopSkipped({ ...base, lastFullRefreshAt: now + 5_000 }),
+    false,
+  );
 });

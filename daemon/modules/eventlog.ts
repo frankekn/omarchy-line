@@ -27,11 +27,16 @@ const DEFAULT_SINCE_LIMIT = 200;
 const MAX_SINCE_LIMIT = 1_000;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 
-const SCHEMA_SQL = `
+const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -4096;
 PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT};
+`;
+
+const SCHEMA_SQL = `
+PRAGMA auto_vacuum = INCREMENTAL;
 
 CREATE TABLE IF NOT EXISTS event_meta (
   key TEXT PRIMARY KEY,
@@ -79,6 +84,7 @@ function openEventDb(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
     schemaSql: SCHEMA_SQL,
+    pragmaSql: PRAGMA_SQL,
     busyTimeoutMs,
     validate: (db) => {
       db.prepare("SELECT key, value FROM event_meta LIMIT 1").get();
@@ -111,6 +117,14 @@ export function createEventLog(
     if (db) return db;
     const opened = openEventDb(dbPath, busyTimeoutMs);
     try {
+      const avRow = opened.prepare("PRAGMA auto_vacuum").get() as
+        | { auto_vacuum?: number }
+        | undefined;
+      if (Number(avRow?.auto_vacuum ?? 0) !== 2) {
+        try {
+          opened.exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+        } catch { /* best-effort migration on existing eventlog.db */ }
+      }
       opened.prepare(
         "INSERT OR IGNORE INTO event_meta (key, value) VALUES ('stream_id', ?)",
       ).run(crypto.randomUUID());
@@ -160,15 +174,16 @@ export function createEventLog(
     return Number.isSafeInteger(val) && val > 0 ? val : 0;
   }
 
-  function pruneIfNeeded(database: DatabaseSync): void {
+  function pruneIfNeeded(database: DatabaseSync): boolean {
     insertsSincePrune++;
-    if (insertsSincePrune < pruneThreshold) return;
+    if (insertsSincePrune < pruneThreshold) return false;
     insertsSincePrune = 0;
-    database.prepare(
+    const res = database.prepare(
       `DELETE FROM events WHERE seq <= (
          SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?
        )`,
     ).run(maxEvents);
+    return Number(res.changes ?? 0) > 0;
   }
 
   return {
@@ -187,6 +202,7 @@ export function createEventLog(
       if (!Number.isSafeInteger(ev.seq) || ev.seq <= 0) return;
       const payload = JSON.stringify(ev);
       const writeOnce = (database: DatabaseSync) => {
+        let pruned = false;
         database.exec("BEGIN");
         try {
           database.prepare(
@@ -200,7 +216,7 @@ export function createEventLog(
                ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
             ).run(String(nextLastSeq));
           }
-          pruneIfNeeded(database);
+          pruned = pruneIfNeeded(database);
           database.exec("COMMIT");
           cachedLastSeq = nextLastSeq;
         } catch (e) {
@@ -208,6 +224,11 @@ export function createEventLog(
             database.exec("ROLLBACK");
           } catch { /* rolled back */ }
           throw e;
+        }
+        if (pruned) {
+          try {
+            database.exec("PRAGMA incremental_vacuum(64);");
+          } catch { /* best-effort */ }
         }
         writesSinceCheckpoint++;
         if (writesSinceCheckpoint >= CHECKPOINT_EVERY_WRITES) {
@@ -283,6 +304,9 @@ export function createEventLog(
       const database = ensureDb();
       database.exec("DELETE FROM events");
       insertsSincePrune = 0;
+      try {
+        database.exec("PRAGMA incremental_vacuum;");
+      } catch { /* best-effort */ }
     },
     close(): void {
       if (db) {

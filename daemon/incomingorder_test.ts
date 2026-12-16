@@ -475,3 +475,26 @@ Deno.test("incoming media background archival respects restriction state and hal
   await Promise.resolve();
   assertEquals(seenIds.includes("after-drain"), true);
 });
+
+Deno.test("push refresh scheduling happens only after dirtyMids update in onIncomingMessage", async () => {
+  const loginSrc = await Deno.readTextFile(
+    new URL("./modules/login.ts", import.meta.url),
+  );
+  const pushSrc = await Deno.readTextFile(
+    new URL("./modules/push.ts", import.meta.url),
+  );
+  const msgListenerStart = loginSrc.indexOf('c.on("message", (msg: TalkMsg)');
+  const msgListenerEnd = loginSrc.indexOf(
+    'c.on("message:edit"',
+    msgListenerStart,
+  );
+  const listenerBody = loginSrc.slice(msgListenerStart, msgListenerEnd);
+  assertEquals(listenerBody.includes("scheduleRefresh"), false);
+
+  const fnStart = pushSrc.indexOf("async function onIncomingMessage(");
+  const fnEnd = pushSrc.indexOf("// enil:readop-begin", fnStart);
+  const fnBody = pushSrc.slice(fnStart, fnEnd);
+  const dirtyAt = fnBody.indexOf("dirtyMids.set(chat, {");
+  const schedAt = fnBody.indexOf("scheduleRefresh();", dirtyAt);
+  assert(dirtyAt > 0 && schedAt > dirtyAt);
+});

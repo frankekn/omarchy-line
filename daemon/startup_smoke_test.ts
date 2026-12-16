@@ -223,9 +223,9 @@ Deno.test("daemon boots to idle against an empty state dir and stops clean", asy
     );
 
     // The console contract, order-free: the boot banner, the idle edge (the
-    // trailing space is setLogin's empty extra.error argument), and both sweep
-    // lines for the empty cache. The image directory does not exist yet, and a
-    // missing directory is the one sweep that stays silent by design.
+    // trailing space is setLogin's empty extra.error argument), and the avatar
+    // sweep (which has a finite quota). The permanent-retention media sweep and
+    // the absent image directory both skip scanning and stay silent by design.
     assert(
       lines.includes("[login] idle "),
       "resume of an empty store goes idle",
@@ -235,8 +235,8 @@ Deno.test("daemon boots to idle against an empty state dir and stops clean", asy
       "avatar sweep reports an empty cache",
     );
     assert(
-      lines.includes("[media] sweep: removed 0 (0.0 MB), kept 0 (0.0 MB)"),
-      "media sweep reports an empty cache",
+      !lines.some((line) => line.startsWith("[media] sweep:")),
+      "permanent-retention media sweep skips scanning by default",
     );
 
     // The first state file: exactly what the panel watches for.

@@ -65,7 +65,7 @@ import {
   writeStateHeartbeat,
 } from "./modules/state.ts";
 import { MEDIA_SWEEP_MS, sweepMedia } from "./modules/caches.ts";
-import { refreshChats } from "./modules/refresh.ts";
+import { pollBackstopRefresh } from "./modules/refresh.ts";
 import { logResources } from "./modules/session.ts";
 import {
   createLocalBridgeBus,
@@ -362,7 +362,7 @@ async function main() {
     if (reason === "network") reconnectAfterOutage(lastFailureAt);
   });
   setInterval(logResources, POLL_MS);
-  setInterval(() => void refreshChats(), POLL_MS);
+  setInterval(() => void pollBackstopRefresh(), POLL_MS);
   // logind exists only on Linux. Elsewhere, such as macOS with Homebrew dbus,
   // dbus-monitor finds no system bus, exits, and is respawned every 30 s.
   if (Deno.build.os === "linux") startSleepMonitor();

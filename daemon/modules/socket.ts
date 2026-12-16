@@ -694,9 +694,8 @@ export function wireSocketWorkers(): void {
     );
     const myMid = String(me.mid ?? "");
     if (myMid) {
-      void messageIndex.syncAccount(myMid, `${STATE_DIR}/messages`).catch((
-        e,
-      ) => console.error("[index] sync:", errorLine(e)));
+      void messageIndex.syncAccountIfNeeded(myMid, `${STATE_DIR}/messages`)
+        .catch((e) => console.error("[index] sync:", errorLine(e)));
     }
     void backfillArchivedMedia(owner, generation, mediaArchiveQueue).catch((
       e,
@@ -705,6 +704,7 @@ export function wireSocketWorkers(): void {
   onLogoutCleanup(() => {
     clearHistorySession();
     resetMediaBackfillSession();
+    messageIndex.markAccountDirty();
   });
 }
 

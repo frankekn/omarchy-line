@@ -825,6 +825,8 @@ interface DirtyMid {
   reason: "message" | "unsend";
   /** Messages shown by a push but not yet counted; the round pays them. */
   pending: number;
+  /** True when push already painted a complete, decrypted summary on a cached row. */
+  local?: boolean;
 }
 
 // Chats a push or a recall touched since the last round finished, with the
