@@ -574,3 +574,139 @@ Deno.test("permanent auth sign-on refusals stop /PUSH immediately without backof
     assertEquals(m.calls.listen, 0);
   }
 });
+
+Deno.test("MUST_REFRESH_V3_TOKEN failing with EXCESSIVE_ACCESS halts while preserving authToken for manual recovery", async () => {
+  const m = await loadModule();
+  let attempts = 0;
+  let restrictedOnce = true;
+  const replies: Uint8Array[] = [];
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: () => {
+      attempts++;
+      const reply = replies.shift();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  replies.push(
+    frame(base.thrift.writeThrift(
+      [[12, 1, [[8, 1, 119]]]], // MUST_REFRESH_V3_TOKEN
+      "sync",
+      TCompactProtocol,
+    )),
+    frame(base.thrift.writeThrift(
+      [[12, 0, [[12, 2, [[10, 2, 99]]]]]],
+      "sync",
+      TCompactProtocol,
+    )),
+  );
+  base.authToken = "live-token";
+  base.auth.tryRefreshToken = () => {
+    if (restrictedOnce) {
+      restrictedOnce = false;
+      return Promise.reject(
+        new InternalError(
+          "RequestError",
+          'Request internal failed -> {"code":"EXCESSIVE_ACCESS"}',
+          { code: "EXCESSIVE_ACCESS" },
+        ),
+      );
+    }
+    return Promise.resolve();
+  };
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  await base.poll.initLegyPusher();
+  assertEquals(attempts, 1);
+  assertEquals(m.restriction?.code, "EXCESSIVE_ACCESS");
+  assertEquals(base.authToken, "live-token");
+  assertEquals(base.poll.islisten, false);
+  assertEquals(m.calls.listen, 0);
+
+  m.liftRestriction();
+  await m.reconnectPush("manual");
+  try {
+    await until(() => Number(base.poll.sync.talk.revision) === 99, 3_000);
+    assertEquals(Number(base.poll.sync.talk.revision), 99);
+    assertEquals(attempts, 2);
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+  }
+});
+
+Deno.test("MUST_REFRESH_V3_TOKEN skips duplicate refresh when authToken already rotated", async () => {
+  const m = await loadModule();
+  const seenTokens: Array<string | null> = [];
+  let attempts = 0;
+  let refreshRpcCalls = 0;
+  const replies: Uint8Array[] = [];
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: (req) => {
+      seenTokens.push(req.headers.get("x-line-access"));
+      attempts++;
+      const reply = replies.shift();
+      if (attempts === 1) {
+        // Concurrent Talk RPC already rotated authToken while /PUSH held initial-token.
+        base.authToken = "already-rotated";
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  replies.push(
+    frame(base.thrift.writeThrift(
+      [[12, 1, [[8, 1, 119]]]], // MUST_REFRESH_V3_TOKEN
+      "sync",
+      TCompactProtocol,
+    )),
+    frame(base.thrift.writeThrift(
+      [[12, 0, [[12, 2, [[10, 2, 101]]]]]],
+      "sync",
+      TCompactProtocol,
+    )),
+  );
+  base.authToken = "initial-token";
+  base.auth.refresh = () => {
+    refreshRpcCalls++;
+    return Promise.reject(new Error("duplicate refresh should not run"));
+  };
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  const loop = base.poll.initLegyPusher();
+  try {
+    await until(() => Number(base.poll.sync.talk.revision) === 101, 7_000);
+    assertEquals(attempts, 2);
+    assertEquals(refreshRpcCalls, 0);
+    assertEquals(seenTokens, ["initial-token", "already-rotated"]);
+    assertEquals(m.link?.push, "up");
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+    await loop;
+  }
+});
