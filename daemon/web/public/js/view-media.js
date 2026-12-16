@@ -931,6 +931,7 @@ export function createMediaView(ctx) {
       return;
     }
     if (message.previewable) {
+      if (type === "IMAGE") bubble.classList.add("photo-preview");
       const id = String(message.id),
         path = model.previews.get(id) || message.mediaPath;
       if (path) {

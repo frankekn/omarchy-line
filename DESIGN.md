@@ -107,9 +107,12 @@ the top of `app.css`. Check every change in a real browser.
     pickers into `+` (`#attach-menu`), swipe-right from the left edge returns
     to the list, and toasts anchor below the top safe area so they do not cover
     the composer.
-  - Group conversations display cached sender avatars beside incoming bubbles,
-    message timestamps and read counts align beside the outer bottom edge of
-    bubbles, and consecutive bubbles tighten inner corners on the 4px grid.
+  - Group conversations display cached sender avatars beside incoming bubbles.
+    Consecutive bubbles tighten inner corners on the 4px grid. Timestamps and
+    read counts sit beside the bottom of each bubble. In conversation panes
+    480px wide or narrower, they sit below photos and quoted replies to leave
+    room for the content. Reserve the same photo height through loading and
+    failure while the photo is visible.
   - Pointer hover effects stay inside `@media (hover: hover) and (pointer: fine)`
     with explicit `:active` feedback and touch highlight/selection guards on UI
     chrome.

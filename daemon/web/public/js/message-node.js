@@ -229,11 +229,12 @@ export function makeMessageNodeBuilder(deps) {
     }
     const bubble = el("div", `bubble${system ? " system" : ""}`);
     if (message.replyTo && !message.unsent) {
-      const quote = message.replyTo,
-        text = `${quote.fromName ? `${quote.fromName}: ` : ""}${
-          quote.text || t("message")
-        }`;
-      const button = el("button", "quote", text);
+      const quote = message.replyTo;
+      const button = el("button", "quote");
+      if (quote.fromName) {
+        button.append(el("span", "quote-author", quote.fromName));
+      }
+      button.append(el("span", "quote-excerpt", quote.text || t("message")));
       button.type = "button";
       button.title = t("jumpToOrigin");
       button.addEventListener("click", () => scrollToMessage(quote.id));

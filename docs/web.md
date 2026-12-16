@@ -188,8 +188,9 @@ Use it to refresh the chat list and the open conversation. The LINE disconnected
 and restricted notices also offer retry. Search matches chat names, senders and
 message previews. To unhide a chat, search for it, open the **Hidden** result
 and choose **Unhide**. A divider marks the first unread message when it can be
-identified in the loaded history. Tap a quote to find its original in the
-loaded messages.
+identified in the loaded history. A quoted reply shows the original sender
+when available and up to two lines of text. Tap the quote to jump to the
+original if it is in the loaded messages.
 In the image viewer, use the arrows to switch images and the wheel,
 double-click, pinch or zoom buttons to change the zoom.
 

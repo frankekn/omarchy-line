@@ -1184,7 +1184,28 @@ button.mention {
   margin-bottom: 8px;
   color: var(--muted);
   font-size: calc(var(--message-font-size) * 12 / 14);
-  white-space: pre-wrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.quote-author {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 600;
+}
+.quote-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+@media (hover:hover) and (pointer:fine) {
+  .quote:hover .quote-excerpt {
+    color: var(--text);
+  }
 }
 .quote-target .bubble {
   outline: 2px solid var(--accent);
@@ -1208,6 +1229,7 @@ button.mention {
 }
 .own .message-footer > .reactions {
   justify-self: end;
+  justify-content: flex-end;
 }
 .message-row:not(.unsent):not(.event-notice) .reaction-picker {
   grid-column: 1 / -1;
@@ -1421,6 +1443,51 @@ button.mention {
   margin: 4px 0;
   cursor: pointer;
 }
+/* Reserve the same photo frame before and after decoding. On phones the
+   time column would otherwise leave a very narrow strip for the picture. */
+@container (max-width: 480px) {
+  .photo-preview {
+    --photo-height: clamp(148px, 54cqi, 240px);
+    display: flow-root;
+  }
+  .photo-preview > :is(.media-image, .media-placeholder:not(.failed)) {
+    width: 100%;
+    height: var(--photo-height);
+  }
+  .message-text + .photo-preview {
+    margin-top: 8px;
+  }
+  .message-row:not(.unsent):not(.event-notice) .message-column:has(.photo-preview, .quote) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+  }
+  .message-row.own:not(.unsent):not(.event-notice) .message-column:has(.photo-preview, .quote) {
+    align-items: flex-end;
+  }
+  .message-row:not(.unsent):not(.event-notice) .bubble:has(.photo-preview, .quote) {
+    align-self: auto;
+    max-width: 100%;
+  }
+  .message-column .bubble:has(.photo-preview) {
+    width: 100%;
+  }
+  .message-row:not(.unsent):not(.event-notice) .message-column:has(.photo-preview, .quote) .message-footer {
+    display: flex;
+    max-width: 100%;
+  }
+  .message-column:has(.photo-preview, .quote) .message-meta {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+  }
+  .message-column:has(.photo-preview, .quote) .message-footer > .reactions {
+    margin-top: 0;
+  }
+}
 /* Card images include icons and logos; keep their own size. */
 .media-image.flex-image {
   height: auto;
@@ -1457,7 +1524,7 @@ button.mention {
 /* Preserve a visible thumbnail's footprint on failure. Previously failed
    pictures still open compactly on the next visit. */
 .media-placeholder.failed.keep-space {
-  margin-block: 88px;
+  margin-block: calc((var(--photo-height, 240px) - 72px) / 2 + 4px);
 }
 .media-upload-wrap {
   position: relative;

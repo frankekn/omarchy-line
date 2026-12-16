@@ -67,7 +67,7 @@ export async function parity(h) {
       replyTo: {
         id: "parity1",
         fromName: "Peer",
-        text: "Original quoted message",
+        text: "Original quoted message\n".repeat(24),
       },
     }),
     makeMessage("parity7", "ustub-me-0000", "NONE", "A missing reply", {
@@ -489,6 +489,38 @@ export async function parity(h) {
   );
   await phone.getByRole("button", { name: /點此重試/ }).waitFor();
   h.step("mobile-restriction-sync");
+  const reply = phone.locator('article[data-message-id="parity6"]');
+  assert.equal(await reply.locator(".quote-author").textContent(), "Peer");
+  const excerpt = await reply.locator(".quote-excerpt").evaluate((node) => ({
+    lines: node.clientHeight / parseFloat(getComputedStyle(node).lineHeight),
+    clipped: node.scrollHeight > node.clientHeight,
+    text: node.textContent,
+  }));
+  assert.ok(excerpt.lines > 1 && excerpt.lines <= 2.05 && excerpt.clipped);
+  assert.equal(excerpt.text, messages[5].replyTo.text);
+  const picture = phone.locator('article[data-message-id="parity4"]');
+  const frames = await picture.evaluate((row) => {
+    const photo = row.querySelector(".message-media");
+    const image = photo.querySelector("img");
+    const height = () => photo.getBoundingClientRect().height;
+    const loaded = height();
+    const box = document.createElement("div");
+    box.className = "media-placeholder";
+    image.replaceWith(box);
+    const loading = height();
+    box.classList.add("failed", "keep-space");
+    const failed = height();
+    box.replaceWith(image);
+    return { loaded, loading, failed };
+  });
+  assert.ok(frames.loaded > 0 && Math.abs(frames.loaded - frames.loading) < 1);
+  assert.ok(Math.abs(frames.loaded - frames.failed) < 1, JSON.stringify(frames));
+  for (const row of [picture, reply]) {
+    const bubble = await row.locator(".bubble").boundingBox();
+    const meta = await row.locator(".message-meta").boundingBox();
+    assert.ok(meta.y >= bubble.y + bubble.height - 1);
+  }
+  h.step("mobile quotes keep the original and photo frames stay stable");
   await phone.locator('article[data-message-id="parity4"] img.media-image')
     .click();
   await dispatchTouches(phone, [
