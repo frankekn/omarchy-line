@@ -295,16 +295,59 @@ function errorChainText(e: unknown): string {
       name?: unknown;
       message?: unknown;
       cause?: unknown;
-      data?: { code?: unknown };
+      data?: {
+        code?: unknown;
+        errorCode?: unknown;
+        e?: { code?: unknown; errorCode?: unknown };
+        accessTokenRefreshException?: { errorCode?: unknown };
+      };
     };
     parts.push(
       String(err.name ?? ""),
       String(err.message ?? ""),
       String(err.data?.code ?? ""),
+      String(err.data?.errorCode ?? ""),
+      String(err.data?.e?.code ?? ""),
+      String(err.data?.e?.errorCode ?? ""),
+      String(err.data?.accessTokenRefreshException?.errorCode ?? ""),
     );
     cur = err.cause;
   }
   return parts.join(" ");
+}
+
+/**
+ * INVALID_REQUEST also exists in unrelated Square/Channel enums, so match it
+ * only in AccessTokenRefreshException / `/EXT/auth/tokenrefresh/v1` context.
+ */
+function hasRefreshInvalidRequest(e: unknown): boolean {
+  let cur: unknown = e;
+  for (let depth = 0; cur && depth < 5; depth++) {
+    const err = cur as {
+      message?: unknown;
+      cause?: unknown;
+      data?: {
+        errorCode?: unknown;
+        e?: { errorCode?: unknown };
+        accessTokenRefreshException?: { errorCode?: unknown };
+      };
+    };
+    const refreshCode = err.data?.accessTokenRefreshException?.errorCode;
+    if (refreshCode === "INVALID_REQUEST" || refreshCode === 1000) {
+      return true;
+    }
+    const msg = String(err.message ?? "");
+    const eCode = err.data?.errorCode ?? err.data?.e?.errorCode;
+    if (
+      /\/EXT\/auth\/tokenrefresh\/v1\b|AccessTokenRefreshException/.test(msg) &&
+      (/\bINVALID_REQUEST\b/.test(msg) || eCode === "INVALID_REQUEST" ||
+        eCode === 1000)
+    ) {
+      return true;
+    }
+    cur = err.cause;
+  }
+  return false;
 }
 
 /**
@@ -338,7 +381,7 @@ function classifyLoginError(
   // catches; listing it anyway covers the day LINE promotes it to the code.
   if (
     /RefreshError|MUST_REFRESH_V3_TOKEN|NOT_AUTHORIZED_DEVICE|AUTHENTICATION_FAILED|V3_TOKEN_CLIENT_LOGGED_OUT/
-      .test(text)
+      .test(text) || hasRefreshInvalidRequest(e)
   ) return "token_expired";
   // Checked second so a server refusal that happens to mention a socket still
   // reads as an expiry: a dead token is actionable, "try again later" is not.
