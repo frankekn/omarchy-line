@@ -82,3 +82,37 @@ export async function writeAtomic(
 ): Promise<void> {
   await writeAtomicIf(path, data, mode, () => true);
 }
+
+const STATE_LEFTOVER_RE =
+  /^(?:(?:state|events|hidden|notices|pinned|muted|categories|drafts|deleted|avatars|names|restriction|sent-requests|profiles)\.json\.\d+(?:\.\d+)?\.tmp|eventlog\.db\.migrate-[0-9a-f-]+\.tmp(?:-(?:wal|shm))?)$/;
+
+/**
+ * Remove stale atomic-write and migration temp files left by interrupted
+ * runs in `stateDir` (`storage.json.*.tmp` stays owned by `sweepSessionLeftovers`).
+ */
+export async function sweepStateLeftovers(stateDir: string): Promise<number> {
+  let removed = 0;
+  let iter: AsyncIterable<Deno.DirEntry>;
+  try {
+    iter = Deno.readDir(stateDir);
+    for await (const entry of iter) {
+      if (!entry.isFile || entry.isSymlink) continue;
+      if (!STATE_LEFTOVER_RE.test(entry.name)) continue;
+      try {
+        await Deno.remove(`${stateDir}/${entry.name}`);
+        removed++;
+      } catch (e) {
+        if (e instanceof Deno.errors.NotFound) continue;
+        console.error(
+          `[state] could not tidy ${entry.name}: ${
+            e instanceof Error ? e.name : e
+          }`,
+        );
+      }
+    }
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return 0;
+    throw e;
+  }
+  return removed;
+}

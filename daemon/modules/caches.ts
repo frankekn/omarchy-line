@@ -111,19 +111,52 @@ function capUnsentBeforePublication(): void {
   }
 }
 
+const READ_RANGE_CACHE_MAX = 200;
+
+/** Fixed-capacity LRU Map that refreshes insertion recency on updates. */
+class BoundedMap<K, V> extends Map<K, V> {
+  readonly #max: number;
+  readonly #onEvict?: (key: K, value: V) => void;
+
+  constructor(max: number, onEvict?: (key: K, value: V) => void) {
+    super();
+    this.#max = Math.max(0, Math.trunc(max));
+    this.#onEvict = onEvict;
+  }
+
+  override set(key: K, value: V): this {
+    if (super.has(key)) super.delete(key);
+    super.set(key, value);
+    while (this.size > this.#max) {
+      const oldest = this.entries().next().value as [K, V] | undefined;
+      if (!oldest) break;
+      super.delete(oldest[0]);
+      this.#onEvict?.(oldest[0], oldest[1]);
+    }
+    return this;
+  }
+}
+
 /** chat mid -> member mid -> the newest message id that member has read. */
-const readRanges = new Map<string, Map<string, bigint>>();
+const readRanges: Map<string, Map<string, bigint>> = new BoundedMap(
+  READ_RANGE_CACHE_MAX,
+  (evicted) => {
+    readIndex.delete(evicted);
+  },
+);
 /**
  * readIndexOf() over the map above, per chat, so a page of history sorts the
  * member list once instead of once per bubble. Dropped, never patched, when
  * the ranges move: rebuilding 553 entries costs less than getting the two
  * copies out of step.
  */
-const readIndex = new Map<string, bigint[]>();
+const readIndex: Map<string, bigint[]> = new BoundedMap(READ_RANGE_CACHE_MAX);
 
 function readIndexFor(chatMid: string): bigint[] {
   let sorted = readIndex.get(chatMid);
-  if (!sorted) {
+  if (sorted) {
+    readIndex.set(chatMid, sorted);
+  } else {
     sorted = readIndexOf(readRanges.get(chatMid), String(me.mid ?? ""));
     readIndex.set(chatMid, sorted);
   }
@@ -405,6 +438,7 @@ export {
   REACTION_CACHE_MAX,
   reactionsBeforePublication,
   reactionsByMessage,
+  READ_RANGE_CACHE_MAX,
   readIndex,
   readIndexFor,
   readRanges,

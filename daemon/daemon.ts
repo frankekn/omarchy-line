@@ -48,9 +48,11 @@ import {
 import { loadAvatarIndex, sweepAvatars } from "./modules/avatars.ts";
 import { sweepAlbumMedia } from "./modules/albums.ts";
 import { errorLine } from "./modules/text.ts";
+import { sweepStateLeftovers } from "./atomicfile.ts";
 import { sweepSessionLeftovers } from "./sessionstore.ts";
 import {
   categoryStore,
+  flushStateFiles,
   HEARTBEAT_CHECKS,
   hydrateEventLog,
   loadHidden,
@@ -74,8 +76,12 @@ import {
   wireSocketWorkers,
 } from "./modules/socket.ts";
 import {
+  detectSleepMonitorEnv,
   installRejectionGuard,
+  onSleepResume,
   reconnectAfterOutage,
+  reconnectPush,
+  shouldRunSleepMonitor,
   sleepMonitor,
   startSleepMonitor,
   watchdogTick,
@@ -106,6 +112,16 @@ let instanceLock: Deno.FsFile | null = null;
 
 async function main() {
   installRejectionGuard();
+  let stopping = false;
+  // Child profiles receive parent wake notifications via SIGUSR1 instead of
+  // spawning their own dbus-monitor. Register before any await (including
+  // claimInstance, runRemoteProxy, and tryResume) so an early wake signal
+  // never terminates the child with Linux's default SIGUSR1 disposition.
+  if (PROFILE !== DEFAULT_PROFILE && Deno.build.os === "linux") {
+    Deno.addSignalListener("SIGUSR1", () => {
+      if (!stopping) void reconnectPush("resume");
+    });
+  }
   // The first state write happens before token storage can be inspected. Mark
   // it as transient so a panel holding unresolved sends does not mistake a
   // daemon restart for an explicit logout.
@@ -130,6 +146,13 @@ async function main() {
     (error) =>
       console.error(
         `[storage] session leftover sweep failed: ${errorLine(error)}`,
+      ),
+  );
+  await sweepStateLeftovers(STATE_DIR).then(
+    (n) => n && console.log(`[state] removed ${n} interrupted temp file(s)`),
+    (error) =>
+      console.error(
+        `[state] temp leftover sweep failed: ${errorLine(error)}`,
       ),
   );
   // A login the last run's exit cut short left its QR on disk.
@@ -259,7 +282,6 @@ async function main() {
   // empties notices.json after it flushes that write instead of killing it.
   // A signal during the resume itself exits before it can tell whether a
   // session is stored, and the next start empties the file.
-  let stopping = false;
   const stop = () => {
     if (stopping) return;
     stopping = true;
@@ -288,6 +310,7 @@ async function main() {
       messageStore.flush(),
       sentRequests.flushed(),
       flushNoticesFile(),
+      flushStateFiles(),
     ]).then((results) => {
       for (const result of results) {
         if (result.status === "rejected") {
@@ -363,9 +386,24 @@ async function main() {
   });
   setInterval(logResources, POLL_MS);
   setInterval(() => void pollBackstopRefresh(), POLL_MS);
-  // logind exists only on Linux. Elsewhere, such as macOS with Homebrew dbus,
-  // dbus-monitor finds no system bus, exits, and is respawned every 30 s.
-  if (Deno.build.os === "linux") startSleepMonitor();
+  // logind exists only on Linux. Headless non-loopback servers without battery,
+  // portable DMI chassis, or Wayland sessions skip dbus-monitor; child
+  // profiles receive parent wake notifications via SIGUSR1 (registered at the
+  // top of main() before any await) instead of spawning their own monitor.
+  if (PROFILE === DEFAULT_PROFILE) {
+    onSleepResume(() => {
+      profileManager?.notifyResume();
+    });
+    if (
+      shouldRunSleepMonitor({
+        ...detectSleepMonitorEnv(),
+        isDefaultProfile: true,
+        webAddr,
+      })
+    ) {
+      startSleepMonitor();
+    }
+  }
 }
 
 if (import.meta.main) await main();

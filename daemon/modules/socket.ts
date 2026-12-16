@@ -253,11 +253,13 @@ async function markChatRead(
     chatSummaryStore.chatSummaryMessageIds.get(chat) ?? "",
   );
   const debt = dirtyMids.get(chat);
+  let settledDebt = false;
   if (
     debt && debt.pending > 0 && id !== null && summary !== null &&
     summary <= id
   ) {
     dirtyMids.set(chat, { ...debt, pending: 0 });
+    settledDebt = true;
   }
   if (chats[at].unread !== 0) {
     const rows = chats.slice();
@@ -266,6 +268,10 @@ async function markChatRead(
     bumpChatsRevision(rows[at]);
     // A row patch reaches open panels through the revision sink; the file
     // has no round coming to flush it, so it is queued here.
+    scheduleStateWrite();
+  } else if (settledDebt) {
+    // Clearing pushed unread debt lets a locally settled incremental round
+    // return changed=0; queue state.json here so disk readers stay prompt.
     scheduleStateWrite();
   }
   return true;

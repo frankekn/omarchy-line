@@ -323,8 +323,11 @@ only the request that got them.
 ## Sleep and disconnects
 
 While a laptop sleeps, LINE's push connection half-opens: the kernel still
-sees ESTABLISHED, but the daemon stops receiving anything. So the daemon both
-listens for logind's `PrepareForSleep` (reconnects 3 s after wake) and checks
+sees ESTABLISHED, but the daemon stops receiving anything. So the primary
+daemon listens for logind's `PrepareForSleep` (reconnects 3 s after wake and
+forwards `SIGUSR1` to child profiles, so child profiles do not spawn extra
+`dbus-monitor` processes; headless non-loopback servers without battery,
+portable chassis, or a Wayland session skip `dbus-monitor` altogether) and checks
 once a minute whether the push has been quiet for over three minutes,
 rebuilding it on its own and retrying with a backoff that starts at 1 s and caps
 at 60 s. When the chat list recovers from network failures, the network is

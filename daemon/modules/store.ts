@@ -357,6 +357,7 @@ export interface MessageStoreObserver {
     before: FileStamp,
     after: FileStamp,
   ): void;
+  onFileDirty?(myMid: string, chat: string): void;
 }
 
 export interface MessageStoreOptions {
@@ -598,15 +599,24 @@ export function createMessageStore(
     if (fileSynced) {
       const prevSize = before?.isFile ? before.size : 0;
       const after = await Deno.lstat(f.path).catch(() => null);
-      if (after?.isFile && after.size - prevSize === Buffer.byteLength(body)) {
-        const sep = f.key.indexOf("/");
+      const sep = f.key.indexOf("/");
+      if (
+        after?.isFile && after.size - prevSize === Buffer.byteLength(body) &&
+        sep > 0
+      ) {
+        fileSynced(
+          f.key.slice(0, sep),
+          f.key.slice(sep + 1),
+          prevSize,
+          stamp(after),
+          { before: before?.isFile ? stamp(before) : null, lines },
+        );
+      } else {
+        f.observerDirty = true;
         if (sep > 0) {
-          fileSynced(
+          opts.onWrite?.onFileDirty?.(
             f.key.slice(0, sep),
             f.key.slice(sep + 1),
-            prevSize,
-            stamp(after),
-            { before: before?.isFile ? stamp(before) : null, lines },
           );
         }
       }

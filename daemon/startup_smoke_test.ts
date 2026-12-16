@@ -648,6 +648,11 @@ Deno.test("daemon migrates legacy auto_vacuum=0 eventlog.db under production Den
   } finally {
     legacy.close();
   }
+  await Deno.writeTextFile(`${dir}/state.json.99999.tmp`, "stale");
+  await Deno.writeTextFile(
+    `${dir}/eventlog.db.migrate-deadbeef.tmp`,
+    "stale",
+  );
 
   let child: Deno.ChildProcess | null = null;
   let out: ReturnType<typeof lineReader> | null = null;
@@ -727,13 +732,36 @@ Deno.test("daemon migrates legacy auto_vacuum=0 eventlog.db under production Den
         }).n,
         10,
       );
+      const rows = inspect.prepare(
+        "SELECT seq, payload FROM events ORDER BY seq ASC",
+      ).all() as Array<{ seq: number; payload: string }>;
+      assertEquals(rows.map((r) => r.seq), [
+        191,
+        192,
+        193,
+        194,
+        195,
+        196,
+        197,
+        198,
+        199,
+        200,
+      ]);
+      const expectedPad = "p".repeat(1500);
+      for (const r of rows) {
+        assertEquals(JSON.parse(r.payload), { seq: r.seq, pad: expectedPad });
+      }
     } finally {
       inspect.close();
     }
 
+    assertEquals((await Deno.stat(dbPath)).mode! & 0o777, 0o600);
+
     const leftovers: string[] = [];
     for await (const e of Deno.readDir(dir)) {
-      if (e.name.includes(".migrate-")) leftovers.push(e.name);
+      if (e.name.includes(".migrate-") || e.name === "state.json.99999.tmp") {
+        leftovers.push(e.name);
+      }
     }
     assertEquals(leftovers, []);
   } finally {
@@ -742,4 +770,84 @@ Deno.test("daemon migrates legacy auto_vacuum=0 eventlog.db under production Den
     await stderr?.catch(() => {});
     await Deno.remove(stateHome, { recursive: true }).catch(() => {});
   }
+});
+
+Deno.test({
+  name: "child profile survives SIGUSR1 early at boot and in remote-proxy mode",
+  ignore: Deno.build.os !== "linux",
+  async fn() {
+    const reserve = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+    const unusedPort = (reserve.addr as Deno.NetAddr).port;
+    reserve.close();
+
+    for (const remote of [false, true]) {
+      const stateHome = await Deno.makeTempDir({ prefix: "enil-sigusr1-" });
+      let child: Deno.ChildProcess | null = null;
+      let out: ReturnType<typeof lineReader> | null = null;
+      let stderr: Promise<string> | null = null;
+      try {
+        const banner = remote ? "enil-proxy: " : "enil: ";
+        child = new Deno.Command(Deno.execPath(), {
+          args: [
+            "run",
+            ...await daemonPermissionFlags(stateHome, "work"),
+            new URL("./daemon.ts", import.meta.url).pathname,
+          ],
+          stdin: "null",
+          stdout: "piped",
+          stderr: "piped",
+          clearEnv: true,
+          env: smokeEnv(stateHome, {
+            ENIL_PROFILE: "work",
+            ...(remote
+              ? {
+                ENIL_REMOTE_URL: `http://127.0.0.1:${unusedPort}`,
+                ENIL_REMOTE_KEY: "test",
+              }
+              : {}),
+          }),
+        }).spawn();
+        stderr = new Response(child.stderr).text();
+        out = lineReader(child.stdout);
+
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          assert(Date.now() < deadline, `never printed ${banner}`);
+          const line = await out.read(5_000);
+          if (line === null) continue;
+          if (line.startsWith(banner)) break;
+        }
+
+        child.kill("SIGUSR1");
+        const earlyExit = await Promise.race([
+          child.status.then((s) => s),
+          new Promise<null>((r) => setTimeout(() => r(null), 200)),
+        ]);
+        assertEquals(
+          earlyExit,
+          null,
+          `SIGUSR1 must not terminate child (remote=${remote})`,
+        );
+
+        const status = await stopDaemon(child, 5_000);
+        child = null;
+        assertEquals(
+          status.code,
+          0,
+          `SIGTERM exits cleanly (remote=${remote})`,
+        );
+        const errText = await stderr;
+        assert(!/NotCapable/i.test(errText), errText);
+      } finally {
+        if (child) await stopDaemon(child, 3_000);
+        if (out) {
+          while (await out.read(1_000) !== null) {
+            /* drain to EOF */
+          }
+        }
+        await stderr?.catch(() => {});
+        await Deno.remove(stateHome, { recursive: true }).catch(() => {});
+      }
+    }
+  },
 });

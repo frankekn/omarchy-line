@@ -42,6 +42,109 @@ let lastReconnectAt = 0;
 let reconnectAttempts = 0;
 let nextReconnectAt = 0;
 let sleepMonitor: Deno.ChildProcess | null = null;
+let sleepResumeListener: (() => void) | null = null;
+
+/** Register a hook invoked alongside reconnectPush when logind reports wake from sleep. */
+function onSleepResume(listener: (() => void) | null): void {
+  sleepResumeListener = listener;
+}
+
+const PORTABLE_CHASSIS_TYPES = new Set([8, 9, 10, 11, 14, 30, 31, 32]);
+
+/** True when ENIL_WEB_ADDR binds a non-loopback address rather than localhost/127.x/::1. */
+function isNonLoopbackWebAddr(raw: string | undefined): boolean {
+  const trimmed = (raw ?? "").trim().toLowerCase();
+  if (!trimmed) return false;
+  let host: string;
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    host = end > 0 ? trimmed.slice(1, end) : trimmed;
+  } else if (trimmed === "::1") {
+    host = "::1";
+  } else {
+    const colon = trimmed.indexOf(":");
+    host = colon >= 0 ? trimmed.slice(0, colon) : trimmed;
+  }
+  return host !== "localhost" && host !== "::1" && !/^127\./.test(host);
+}
+
+/** Probe Linux system bus, battery, DMI chassis type, and Wayland session sockets (read-only). */
+function detectSleepMonitorEnv(): {
+  os: string;
+  hasSystemBus: boolean;
+  hasBattery: boolean;
+  isPortableChassis: boolean;
+  hasWaylandSocket: boolean;
+} {
+  let hasSystemBus = false;
+  try {
+    Deno.statSync("/run/dbus/system_bus_socket");
+    hasSystemBus = true;
+  } catch { /* absent or inaccessible */ }
+
+  let hasBattery = false;
+  try {
+    for (const entry of Deno.readDirSync("/sys/class/power_supply")) {
+      try {
+        const kind = Deno.readTextFileSync(
+          `/sys/class/power_supply/${entry.name}/type`,
+        ).trim();
+        if (kind === "Battery") {
+          hasBattery = true;
+          break;
+        }
+      } catch { /* ignore unreadable supply */ }
+    }
+  } catch { /* no power_supply class */ }
+
+  let isPortableChassis = false;
+  try {
+    const chassis = Number(
+      Deno.readTextFileSync("/sys/class/dmi/id/chassis_type").trim(),
+    );
+    isPortableChassis = PORTABLE_CHASSIS_TYPES.has(chassis);
+  } catch { /* no DMI chassis type */ }
+
+  let hasWaylandSocket = false;
+  try {
+    const status = Deno.readTextFileSync("/proc/self/status");
+    const m = /^Uid:\s+(\d+)/m.exec(status);
+    if (m) {
+      for (const entry of Deno.readDirSync(`/run/user/${m[1]}`)) {
+        if (/^wayland-\d+$/.test(entry.name)) {
+          hasWaylandSocket = true;
+          break;
+        }
+      }
+    }
+  } catch { /* no user runtime dir */ }
+
+  return {
+    os: Deno.build.os,
+    hasSystemBus,
+    hasBattery,
+    isPortableChassis,
+    hasWaylandSocket,
+  };
+}
+
+/** Decide whether this daemon process should spawn dbus-monitor for PrepareForSleep. */
+function shouldRunSleepMonitor(opts: {
+  os?: string;
+  isDefaultProfile: boolean;
+  hasSystemBus: boolean;
+  webAddr?: string;
+  hasBattery: boolean;
+  isPortableChassis: boolean;
+  hasWaylandSocket: boolean;
+}): boolean {
+  if ((opts.os ?? Deno.build.os) !== "linux") return false;
+  if (!opts.isDefaultProfile) return false;
+  if (!opts.hasSystemBus) return false;
+  const headlessWebHost = isNonLoopbackWebAddr(opts.webAddr) &&
+    !opts.hasBattery && !opts.isPortableChassis && !opts.hasWaylandSocket;
+  return !headlessWebHost;
+}
 
 // The block between the enil:watchdog markers is sliced out verbatim by the
 // unit test harness and evaluated against stubs, so it must not reach for
@@ -387,7 +490,10 @@ function startSleepMonitor(): void {
         console.log("[push] suspending");
       } else if (line.includes("boolean false")) {
         console.log("[push] resumed");
-        setTimeout(() => void reconnectPush("resume"), RESUME_DELAY_MS);
+        setTimeout(() => {
+          void reconnectPush("resume");
+          sleepResumeListener?.();
+        }, RESUME_DELAY_MS);
       }
     }
     console.error("[push] dbus-monitor exited, watchdog only");
@@ -414,11 +520,15 @@ function respawnSleepMonitor(): void {
 
 export {
   backoffDelay,
+  detectSleepMonitorEnv,
   installRejectionGuard,
+  isNonLoopbackWebAddr,
   markPushAlive,
   onPushLog,
+  onSleepResume,
   reconnectAfterOutage,
   reconnectPush,
+  shouldRunSleepMonitor,
   sleepMonitor,
   startSleepMonitor,
   watchdogTick,

@@ -760,6 +760,9 @@ export function createMessageIndex(
         markAccountDirty(myMid);
       }
     },
+    onFileDirty(myMid) {
+      if (SEGMENT_RE.test(myMid)) markAccountDirty(myMid);
+    },
   };
 
   function removeSearchRow(

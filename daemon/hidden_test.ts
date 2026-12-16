@@ -110,6 +110,13 @@ for (const failure of ["none", "error", "zero"] as const) {
         assertEquals(JSON.parse(saved), { mids: ["old", "新🔑"] });
       } else {
         assertEquals(saved, before);
+        assertEquals(
+          await Deno.stat(`${path}.${Deno.pid}.tmp`).then(
+            () => true,
+            () => false,
+          ),
+          false,
+        );
         await m.saveHidden(path);
         assertEquals(JSON.parse(await Deno.readTextFile(path)), {
           mids: ["old", "新🔑"],
