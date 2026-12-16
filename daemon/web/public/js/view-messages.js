@@ -1,6 +1,6 @@
 // Message list DOM, actions and scroll anchoring. Uses protocol and DOM
 // helpers.
-import { $, el, stopMediaIn } from "./dom.js";
+import { $, el, icon, stopMediaIn } from "./dom.js";
 import { compareMessages, trimHistory } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 import { continuesMessageRun } from "./message-grouping.js";
@@ -117,10 +117,16 @@ export function createMessagesView(ctx) {
     }
     ctx.resetReactionPickers();
   }
+  // Keep the named button in the tab order. Its decorative SVG only needs
+  // a shadow tree once the row is hovered, focused or long-pressed.
+  function ensureMenuIcon(button) {
+    if (button && !button.firstElementChild) button.append(icon("more"));
+  }
   function openMessageMenu(trigger) {
     const row = trigger.closest(".message-row");
     const message = rowMessages.get(row);
     if (!message || !list.contains(row)) return;
+    ensureMenuIcon(trigger);
     const actions = trigger.parentElement;
     if (!actions.querySelector(".message-action")) {
       populateActions(actions, message);
@@ -995,6 +1001,24 @@ export function createMessagesView(ctx) {
     updateNavigation(dayChanged || mode === "anchor");
   }
   const list = $("messages"), jumpLatest = $("jump-latest");
+  list.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch" || !(event.target instanceof Element)) {
+      return;
+    }
+    const row = event.target.closest(".message-row");
+    if (
+      !row ||
+      (event.relatedTarget instanceof Node && row.contains(event.relatedTarget))
+    ) return;
+    ensureMenuIcon(row.querySelector(".message-more"));
+  });
+  list.addEventListener("focusin", (event) => {
+    if (
+      event.target instanceof Element && event.target.matches(".message-more")
+    ) {
+      ensureMenuIcon(event.target);
+    }
+  });
   let wasAtBottom = true, arrival = null;
   const arrivalLabel = $("latest-arrival"), readingDay = $("reading-day");
   let dayTimer = 0;

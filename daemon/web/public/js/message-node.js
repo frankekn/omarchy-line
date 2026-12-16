@@ -473,7 +473,6 @@ export function makeMessageNodeBuilder(deps) {
     more.setAttribute("aria-haspopup", "menu");
     more.setAttribute("aria-expanded", "false");
     more.setAttribute("aria-controls", "message-action-menu");
-    more.append(icon("more"));
     more.setAttribute("popovertarget", "message-action-menu");
     more.addEventListener("click", (event) => {
       event.preventDefault();

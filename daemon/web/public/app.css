@@ -946,6 +946,8 @@ textarea::placeholder {
   padding: 24px var(--conversation-gutter);
 }
 .message-row {
+  /* Keep each row's layout isolated even as it enters the measured tail. */
+  contain: layout;
   content-visibility: auto;
   contain-intrinsic-size: auto 100px;
   display: flex;
@@ -1329,7 +1331,7 @@ button.mention {
   .message-row:hover .message-more {
     opacity: 1;
   }
-  .message-row:hover .message-meta:has(.message-more) > :not(.message-actions) {
+  .message-row:hover .message-meta:has(.message-more:not(:empty)) > :not(.message-actions) {
     opacity: 0;
   }
 }

@@ -664,6 +664,7 @@ export async function messageActions(h) {
         ),
         true,
       );
+      assert.equal(await row.locator(".message-more svg use").getAttribute("href"), "#i-more");
       assert.equal(
         await row.locator(".message-more").getAttribute("aria-expanded"),
         "true",
