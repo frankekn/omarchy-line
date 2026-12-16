@@ -257,7 +257,14 @@ ShellRoot {
       if (!sent && (DaemonSupervisor.remoteLoaded || DaemonSupervisor.remoteReadFailed)) {
         sent = true
         DaemonSupervisor.saveRemoteConfig("http://second", null)
-        if (!DaemonSupervisor.remoteReadFailed) DaemonSupervisor.saveRemoteConfig(null, "work")
+        if (!DaemonSupervisor.remoteReadFailed) {
+          // Simulate a watcher signal before the atomic save has completed.
+          if (DaemonSupervisor.remoteSaveInFlight) {
+            console.log("WATCH DURING SAVE")
+            DaemonSupervisor.reloadRemoteConfig()
+          }
+          DaemonSupervisor.saveRemoteConfig(null, "work")
+        }
       }
     }
   }
@@ -272,6 +279,7 @@ ShellRoot {
                         self.assertEqual(config.read_text(), initial)
                         self.assertEqual(actions, [])
                     else:
+                        self.assertIn("WATCH DURING SAVE", output)
                         self.assertIn("RESULT saved true", output)
                         expected = {"url": "http://second", "profile": "work"}
                         if initial:

@@ -28,6 +28,7 @@ function fixture() {
     phase: "idle", lastRequestMs: 0, requestMs: 0,
     suspectPid: "", suspectSinceMs: 0, graceMs: 10000, acted: false,
     remoteLoaded: false, remoteReadFailed: false, remoteSaveErrorVisible: false,
+    remoteReloading: false, remoteReloadAgain: false, remoteReadDeadline: timer(),
     remoteConfigObj: {}, remoteUrl: "", remoteProfile: "",
     remotePendingObj: null, remotePendingUrl: "", remotePendingProfile: "",
     remoteQueued: null, remoteSaveInFlight: false, remoteRestartPending: false,
@@ -47,7 +48,8 @@ function fixture() {
     request: ["force"], restart: [], beginProbe: [], probeReply: ["line"],
     probeFinished: ["healthy"], statusFinished: ["exitCode", "text"],
     runAction: ["action", "reason"], finish: ["healthy"],
-    reloadRemoteConfig: [], drainRemoteChanges: [], onRemoteConfigLoaded: ["text"],
+    reloadRemoteConfig: [], startRemoteRead: [], finishRemoteRead: [],
+    drainRemoteChanges: [], onRemoteConfigLoaded: ["text"],
     onRemoteConfigLoadFailed: ["error"], pumpRemoteSave: [],
     reportRemoteSaveFailure: ["error"],
     saveRemoteConfig: ["rawUrl", "rawProfile"],
@@ -292,6 +294,27 @@ for (const text of [undefined, "", "{", "null", "[]", "42", '"text"']) {
   f.root.actionProcess.running = false;
   f.root.finish(true);
   assert.equal(f.actions.length, 1, "the pending config restart supersedes the failed health probe");
+}
+{
+  const f = fixture();
+  f.root.onRemoteConfigLoaded("{}");
+  f.root.reloadRemoteConfig();
+  f.root.saveRemoteConfig("http://new", null);
+  f.root.reloadRemoteConfig();
+  f.root.onRemoteConfigLoaded('{"extra":1}');
+  assert.equal(f.written.length, 0, "a superseded read cannot authorize a write");
+  assert.equal(f.reloads, 2);
+  f.root.onRemoteConfigLoaded('{"extra":2}');
+  assert.equal(JSON.parse(f.written[0]).extra, 2);
+  f.root.reloadRemoteConfig();
+  assert.equal(f.reloads, 2, "fileChanged during the save waits for completion");
+  f.root.onRemoteConfigSaved();
+  assert.equal(f.reloads, 3);
+  f.root.onRemoteConfigLoadFailed(FileViewError.Unknown);
+  assert.equal(f.root.remoteReloading, false);
+  f.root.reloadRemoteConfig();
+  f.root.onRemoteConfigLoaded(f.written[0]);
+  assert.equal(f.actions.length, 1, "recovery drains the restart owed after a timed-out read");
 }
 // A persisted change is owed one restart even if its queued replacement fails.
 for (const service of ["idle", "busy", "timeout"]) {

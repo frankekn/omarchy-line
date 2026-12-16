@@ -31,6 +31,11 @@ QtObject {
   property bool remoteLoaded: false
   property bool remoteReadFailed: false
   property bool remoteReloading: false
+  property bool remoteReloadAgain: false
+  property Timer remoteReadDeadline: Timer {
+    interval: 10000
+    onTriggered: root.onRemoteConfigLoadFailed(FileViewError.Unknown)
+  }
   property bool remoteSaveErrorVisible: false
   property var remoteConfigObj: ({})
   property string remoteUrl: ""
@@ -144,15 +149,34 @@ QtObject {
   }
 
   function reloadRemoteConfig() {
-    if (root.remoteReloading) return
+    if (root.remoteReloading) {
+      root.remoteReloadAgain = true
+      return
+    }
     root.remoteReloading = true
-    // An atomic save also fires fileChanged. Quickshell can swallow reload()
-    // during that job, so wait for the writer before starting the read.
-    if (!root.remoteSaveInFlight) root.remoteConfigFile.reload()
+    // An atomic save also fires fileChanged. Wait for the write to unwind.
+    if (!root.remoteSaveInFlight) root.startRemoteRead()
+  }
+
+  function startRemoteRead() {
+    root.remoteReloadAgain = false
+    root.remoteReadDeadline.restart()
+    root.remoteConfigFile.reload()
+  }
+
+  function finishRemoteRead() {
+    root.remoteReadDeadline.stop()
+    if (root.remoteReloadAgain) {
+      // Another change invalidated this snapshot while the read was in flight.
+      Qt.callLater(root.startRemoteRead)
+      return false
+    }
+    root.remoteReloading = false
+    return true
   }
 
   function onRemoteConfigLoadFailed(error) {
-    root.remoteReloading = false
+    if (!root.finishRemoteRead()) return
     if (error === FileViewError.FileNotFound) {
       root.onRemoteConfigLoaded("{}")
       return
@@ -160,20 +184,20 @@ QtObject {
     // Keep the last good snapshot for display. Never merge edits against it
     // until a fresh read succeeds, or replay rejected edits after recovery.
     root.remoteReadFailed = true
-    if (root.remoteQueued) {
+    if (root.remoteQueued || root.remoteRestartPending) {
       root.remoteQueued = null
       root.reportRemoteSaveFailure("remote.json read failed")
     }
   }
 
   function onRemoteConfigLoaded(text) {
+    if (!root.finishRemoteRead()) return
     var parsed
     try { parsed = JSON.parse(text) } catch (e) { parsed = null }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       root.onRemoteConfigLoadFailed(FileViewError.Unknown)
       return
     }
-    root.remoteReloading = false
     root.remoteReadFailed = false
     root.remoteConfigObj = parsed
     root.remoteUrl = typeof parsed.url === "string" ? parsed.url.trim() : ""
@@ -253,7 +277,7 @@ QtObject {
       root.remoteRestartPending = true
     }
     if (root.remoteReloading) {
-      Qt.callLater(root.remoteConfigFile.reload)
+      Qt.callLater(root.startRemoteRead)
       return
     }
     Qt.callLater(root.drainRemoteChanges)
@@ -271,7 +295,7 @@ QtObject {
     console.warn("line", "remote.json save failed", error)
     root.flushRemoteRestart()
     root.reportRemoteSaveFailure(error)
-    if (root.remoteReloading) Qt.callLater(root.remoteConfigFile.reload)
+    if (root.remoteReloading) Qt.callLater(root.startRemoteRead)
   }
 
   function flushRemoteRestart() {
@@ -328,7 +352,7 @@ QtObject {
       var at = line.indexOf("=")
       if (at > 0) fields[line.slice(0, at)] = line.slice(at + 1).trim()
     })
-    if (root.remoteRestartPending) {
+    if (root.remoteRestartPending && !root.remoteReadFailed) {
       // One config restart also covers this outstanding health probe.
       root.finish(false)
       return
@@ -383,10 +407,7 @@ QtObject {
     root.processDeadline.stop()
     root.retryTimer.stop()
     root.phase = "idle"
-    if (root.remoteRestartPending) {
-      root.flushRemoteRestart()
-      return
-    }
+    if (root.flushRemoteRestart()) return
     root.finished(healthy)
   }
 }

@@ -2675,7 +2675,7 @@ Panel {
               displayedComposer: displayedComposer,
               invalidate: (cmd === "image" || cmd === "preview")
                 && extra && extra.invalidate === true,
-              // Both history and older replies belong to this visit.
+              // A new loadHistory supersedes both page types, even within one visit.
               gen: root.historyGen }
     root.pending = p
     return root.sockSend(req)
@@ -3949,7 +3949,7 @@ Panel {
     // 一批事件只送一次，相簿一次進來十則不必標十次。
     // 只有人正在看這間才標：twoPane 按 Esc 回清單後右欄還留著對話，進來的訊息
     // 沒人看到，標了對方就會以為已讀。回到聊天室走 openChat，那一趟自己會補標。
-    if (incoming && root.viewingChat() && !(root.appWindow && root.loading)) {
+    if (incoming && root.viewingChat() && !root.loading) {
       if (root.request("markRead", { chat: mid, upTo: incoming })) root.deferredReadChat = ""
     } else if (incoming && root.opened && (!root.receiptReady || root.loading)) {
       root.deferredReadChat = mid
@@ -4163,12 +4163,16 @@ Panel {
     if (!root.deferredReadChat || !root.viewingChat() || !root.sockConnected || root.eventsSyncing
         || root.loading || root.deferredReadChat !== root.activeChat.mid) return
     var mid = root.deferredReadChat
-    for (var i = root.messages.length - 1; i >= 0; i--) {
+    // A backfill can arrive last. Match the live path's time ordering and
+    // keep the cursor of a recalled row, whose placeholder is still shown.
+    var newest = null
+    for (var i = 0; i < root.messages.length; i++) {
       var m = root.messages[i]
-      if (!m || !m.id || m.pending || m.failed || m.unsent || String(m.from || "") === root.myMid) continue
-      if (root.request("markRead", { chat: mid, upTo: String(m.id) })) root.deferredReadChat = ""
-      return
+      if (!m || !m.id || m.pending || m.failed || String(m.from || "") === root.myMid) continue
+      if (!newest || Number(m.time || 0) >= Number(newest.time || 0)) newest = m
     }
+    if (newest && root.request("markRead", { chat: mid, upTo: String(newest.id) }))
+      root.deferredReadChat = ""
   }
 
   // 雙欄時直接點右邊的輸入框也是「在看這間」：不然人正在回訊息，進來的新訊息卻一則

@@ -2623,7 +2623,10 @@ group("history replies cannot roll back live events or a newer visit");
   ok(x.root.messages.map(m => m.id).join() === "1,3,4" && x.root.messages[0].unsent &&
     x.root.messages[1].text === "edited" && x.root.historyCache.A.messages[0].unsent,
     "late history preserves recall, deletion, edit, live append and the cached result");
-  ok(x.sent.filter(r => r.cmd === "markRead").length === 1, "replay sends no second receipt");
+  ok(!x.sent.some(r => r.cmd === "markRead"), "wait for the reconciled page to settle before marking read");
+  x.flushLater();
+  ok(x.sent.filter(r => r.cmd === "markRead").length === 1 && x.sent.at(-1).upTo === "4",
+    "replay sends one receipt after the page has settled");
   for (const kind of ["unsend", "edit"]) {
     x.root.rememberHistory("B", initial);
     x.applyEvents([{ kind, chat: "B", messageId: "1", message: msg("1", "changed") }]);
@@ -10461,6 +10464,19 @@ group("App window waits for focus and the bottom before sending receipts");
   x.flushLater();
   ok(x.sent.length === 2 && x.sent[1].upTo === "2", "a disconnect preserves a deferred read for this visit");
 }
+{
+  const x = makeEnv({ activeChat: { mid: "C1" }, twoPane: false, view: "chat" });
+  x.root.loadHistory("C1", false);
+  x.applyEvents([
+    EV(1, "message", "C1", {message: MSG("new", "THEM", "new", {time: 20})}),
+    EV(2, "unsend", "C1", {messageId: "new"}),
+    EV(3, "message", "C1", {message: MSG("old", "THEM", "old", {time: 10})}),
+  ]);
+  ok(x.sent.length === 1, "a layer panel also waits for its first page");
+  x.onReply(JSON.stringify({id: 1, ok: true, data: []}));
+  x.flushLater();
+  ok(x.sent.length === 2 && x.sent[1].upTo === "new", "a backfill after a recall cannot regress the deferred read cursor");
+}
 group("(rr) no receipt for a retained two-pane chat the user backed out of");
 e = makeEnv({ activeChat: { mid: "C1" }, twoPane: true, view: "list" });
 e.root.chats = [{ mid: "C1", unread: 0, lastTime: 500 }];
@@ -10479,6 +10495,9 @@ ok(e.sent.filter((r) => r.cmd === "history").length === 1 &&
 ok(e.sent.filter((r) => r.cmd === "markRead").length === 0,
    "and no second receipt rides along with that page");
 e.applyEvents([EV(2, "message", "C1", { message: MSG("m3", "THEM", "c") })]);
+ok(!e.sent.some(r => r.cmd === "markRead"), "a live bubble waits for the open history request");
+e.onReply(JSON.stringify({ id: e.sent.find(r => r.cmd === "history").id, ok: true, data: [] }));
+e.flushLater();
 ok(e.sent.filter((r) => r.cmd === "markRead").length === 1 &&
      e.sent.filter((r) => r.cmd === "markRead")[0].upTo === "m3",
    "viewing the two-pane chat again, the next message gets its receipt");
