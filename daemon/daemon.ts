@@ -112,6 +112,16 @@ let instanceLock: Deno.FsFile | null = null;
 
 async function main() {
   installRejectionGuard();
+  let stopping = false;
+  // Child profiles receive parent wake notifications via SIGUSR1 instead of
+  // spawning their own dbus-monitor. Register before any await (including
+  // claimInstance, runRemoteProxy, and tryResume) so an early wake signal
+  // never terminates the child with Linux's default SIGUSR1 disposition.
+  if (PROFILE !== DEFAULT_PROFILE && Deno.build.os === "linux") {
+    Deno.addSignalListener("SIGUSR1", () => {
+      if (!stopping) void reconnectPush("resume");
+    });
+  }
   // The first state write happens before token storage can be inspected. Mark
   // it as transient so a panel holding unresolved sends does not mistake a
   // daemon restart for an explicit logout.
@@ -272,7 +282,6 @@ async function main() {
   // empties notices.json after it flushes that write instead of killing it.
   // A signal during the resume itself exits before it can tell whether a
   // session is stored, and the next start empties the file.
-  let stopping = false;
   const stop = () => {
     if (stopping) return;
     stopping = true;
@@ -379,8 +388,8 @@ async function main() {
   setInterval(() => void pollBackstopRefresh(), POLL_MS);
   // logind exists only on Linux. Headless non-loopback servers without battery,
   // portable DMI chassis, or Wayland sessions skip dbus-monitor; child
-  // profiles receive parent wake notifications via SIGUSR1 instead of spawning
-  // their own monitor.
+  // profiles receive parent wake notifications via SIGUSR1 (registered at the
+  // top of main() before any await) instead of spawning their own monitor.
   if (PROFILE === DEFAULT_PROFILE) {
     onSleepResume(() => {
       profileManager?.notifyResume();
@@ -394,10 +403,6 @@ async function main() {
     ) {
       startSleepMonitor();
     }
-  } else if (Deno.build.os === "linux") {
-    Deno.addSignalListener("SIGUSR1", () => {
-      if (!stopping) void reconnectPush("resume");
-    });
   }
 }
 
