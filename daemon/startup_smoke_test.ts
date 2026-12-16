@@ -21,6 +21,7 @@
  */
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { TextLineStream } from "@std/streams/text-line-stream";
+import { DatabaseSync } from "node:sqlite";
 import { daemonPermissionFlags } from "./permissions_test.ts";
 
 function lineReader(stream: ReadableStream<Uint8Array>) {
@@ -605,6 +606,136 @@ Deno.test("a restriction an earlier run kept stops the boot resume before it rea
       Deno.errors.NotFound,
     );
     await Deno.stat(`${dir}/qr-notes.txt`);
+  } finally {
+    if (child) await stopDaemon(child, 3_000);
+    if (out) { while (await out.read(1_000) !== null) { /* drain to EOF */ } }
+    await stderr?.catch(() => {});
+    await Deno.remove(stateHome, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("daemon migrates legacy auto_vacuum=0 eventlog.db under production Deno permissions", async () => {
+  const stateHome = await Deno.makeTempDir({ prefix: "enil-smoke-vacuum-" });
+  const dir = `${stateHome}/enil`;
+  const dbPath = `${dir}/eventlog.db`;
+  await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+  const legacy = new DatabaseSync(dbPath);
+  try {
+    legacy.exec(`
+      PRAGMA auto_vacuum = NONE;
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE events (
+        seq INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        chat TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE INDEX idx_events_chat_seq ON events (chat, seq);
+      INSERT INTO event_meta (key, value)
+        VALUES ('stream_id', 'legacy-stream'), ('last_seq', '200');
+      PRAGMA user_version = 1;
+    `);
+    const ins = legacy.prepare(
+      "INSERT INTO events (seq, at, kind, chat, payload) VALUES (?, ?, 'message', 'c1', ?)",
+    );
+    const pad = "p".repeat(1500);
+    for (let i = 1; i <= 200; i++) {
+      ins.run(i, i, JSON.stringify({ seq: i, pad }));
+    }
+    legacy.exec("DELETE FROM events WHERE seq <= 190;");
+  } finally {
+    legacy.close();
+  }
+
+  let child: Deno.ChildProcess | null = null;
+  let out: ReturnType<typeof lineReader> | null = null;
+  let stderr: Promise<string> | null = null;
+  try {
+    child = new Deno.Command(Deno.execPath(), {
+      args: [
+        "run",
+        ...await daemonPermissionFlags(stateHome),
+        new URL("./daemon.ts", import.meta.url).pathname,
+      ],
+      stdin: "null",
+      stdout: "piped",
+      stderr: "piped",
+      clearEnv: true,
+      env: smokeEnv(stateHome),
+    }).spawn();
+    stderr = new Response(child.stderr).text();
+    out = lineReader(child.stdout);
+
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      assert(Date.now() < deadline, "daemon never printed its startup banner");
+      const line = await out.read(5_000);
+      if (line === null) continue;
+      if (line.startsWith("enil: ")) break;
+    }
+
+    const ping = await Deno.connect({
+      transport: "unix",
+      path: `${dir}/sock`,
+    });
+    try {
+      await ping.write(
+        new TextEncoder().encode('{"id":"vacuum-check","cmd":"ping"}\n'),
+      );
+      const reply = await lineReader(ping.readable).read(1_000);
+      assertEquals(JSON.parse(reply ?? "{}"), { ok: true, id: "vacuum-check" });
+    } finally {
+      ping.close();
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const status = await stopDaemon(child, 10_000);
+    child = null;
+    assertEquals(status.code, 0, "SIGTERM exits cleanly");
+    const errText = await stderr;
+    assert(!/NotCapable|too many attached/i.test(errText), errText);
+
+    const inspect = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assertEquals(
+        (inspect.prepare("PRAGMA auto_vacuum").get() as {
+          auto_vacuum: number;
+        }).auto_vacuum,
+        2,
+      );
+      assertEquals(
+        (inspect.prepare("PRAGMA freelist_count").get() as {
+          freelist_count: number;
+        }).freelist_count,
+        0,
+      );
+      assertEquals(
+        (inspect.prepare("SELECT value FROM event_meta WHERE key = 'stream_id'")
+          .get() as { value: string }).value,
+        "legacy-stream",
+      );
+      assertEquals(
+        (inspect.prepare("SELECT value FROM event_meta WHERE key = 'last_seq'")
+          .get() as { value: string }).value,
+        "200",
+      );
+      assertEquals(
+        (inspect.prepare("SELECT COUNT(*) AS n FROM events").get() as {
+          n: number;
+        }).n,
+        10,
+      );
+    } finally {
+      inspect.close();
+    }
+
+    const leftovers: string[] = [];
+    for await (const e of Deno.readDir(dir)) {
+      if (e.name.includes(".migrate-")) leftovers.push(e.name);
+    }
+    assertEquals(leftovers, []);
   } finally {
     if (child) await stopDaemon(child, 3_000);
     if (out) { while (await out.read(1_000) !== null) { /* drain to EOF */ } }
