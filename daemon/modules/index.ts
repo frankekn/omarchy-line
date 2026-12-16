@@ -368,6 +368,7 @@ export function createMessageIndex(
   const syncedAccounts = new Set<string>();
   const syncInFlight = new Map<string, Promise<void>>();
   const accountEpochs = new Map<string, number>();
+  let globalDirtyEpoch = 0;
 
   function markAccountDirty(myMid?: string): void {
     if (myMid !== undefined) {
@@ -375,6 +376,7 @@ export function createMessageIndex(
       accountEpochs.set(myMid, (accountEpochs.get(myMid) ?? 0) + 1);
       return;
     }
+    globalDirtyEpoch++;
     syncedAccounts.clear();
     for (const [mid, epoch] of accountEpochs) {
       accountEpochs.set(mid, epoch + 1);
@@ -825,6 +827,8 @@ export function createMessageIndex(
   ): Promise<void> {
     if (!SEGMENT_RE.test(myMid)) return;
     const epoch = accountEpochs.get(myMid) ?? 0;
+    accountEpochs.set(myMid, epoch);
+    const globalEpoch = globalDirtyEpoch;
     let skippedPending = false;
     const dir = `${messagesRoot}/${myMid}`;
     const diskFiles = new Map<
@@ -987,7 +991,11 @@ export function createMessageIndex(
           ).run(myMid, chatMid, info.size, info.mtimeMs, info.ino);
         });
       }
-      if (!skippedPending && (accountEpochs.get(myMid) ?? 0) === epoch) {
+      if (
+        !skippedPending &&
+        globalDirtyEpoch === globalEpoch &&
+        (accountEpochs.get(myMid) ?? 0) === epoch
+      ) {
         syncedAccounts.add(myMid);
       }
       checkpointWalIfLarge(database, dbPath);
@@ -1001,18 +1009,20 @@ export function createMessageIndex(
     messagesRoot: string,
   ): Promise<boolean> {
     if (!SEGMENT_RE.test(myMid)) return false;
-    if (syncedAccounts.has(myMid)) return false;
-    const inflight = syncInFlight.get(myMid);
-    if (inflight) {
-      await inflight;
-      return false;
+    while (!syncedAccounts.has(myMid)) {
+      const inflight = syncInFlight.get(myMid);
+      if (inflight) {
+        await inflight;
+        continue;
+      }
+      const run = syncAccount(myMid, messagesRoot).finally(() => {
+        if (syncInFlight.get(myMid) === run) syncInFlight.delete(myMid);
+      });
+      syncInFlight.set(myMid, run);
+      await run;
+      return true;
     }
-    const run = syncAccount(myMid, messagesRoot).finally(() => {
-      if (syncInFlight.get(myMid) === run) syncInFlight.delete(myMid);
-    });
-    syncInFlight.set(myMid, run);
-    await run;
-    return true;
+    return false;
   }
 
   function search(

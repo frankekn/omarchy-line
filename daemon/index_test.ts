@@ -853,3 +853,57 @@ Deno.test("syncAccountIfNeeded deduplicates session syncs and compactFile preser
     }
   });
 });
+
+Deno.test("global markAccountDirty during first syncAccount prevents stale clean state and retries concurrent waiter", async () => {
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const store = createMessageStore(messagesDir);
+    store.append(ME, A, [msg(1, "alpha")]);
+    await store.flush();
+
+    const index = createMessageIndex(dbPath);
+    const path = `${messagesDir}/${ME}/${A}.jsonl`;
+    const origReadText = Deno.readTextFile;
+    let enteredFirstRead!: () => void;
+    const hitFirstRead = new Promise<void>((r) => enteredFirstRead = r);
+    let releaseFirstRead!: () => void;
+    const firstGate = new Promise<void>((r) => releaseFirstRead = r);
+    let reads = 0;
+
+    Deno.readTextFile = (async (
+      file: string | URL,
+      options?: Deno.ReadFileOptions,
+    ) => {
+      if (file === path) {
+        reads++;
+        if (reads === 1) {
+          enteredFirstRead();
+          await firstGate;
+        }
+      }
+      return await origReadText(file, options);
+    }) as typeof Deno.readTextFile;
+
+    try {
+      const first = index.syncAccountIfNeeded(ME, messagesDir);
+      await hitFirstRead;
+      // Waiter joins in-flight first sync; another message lands + logout resets.
+      const waiter = index.syncAccountIfNeeded(ME, messagesDir);
+      store.append(ME, A, [msg(2, "beta")]);
+      await store.flush();
+      index.markAccountDirty();
+      releaseFirstRead();
+
+      assertEquals(await first, true);
+      assertEquals(await waiter, true);
+      assertEquals(reads, 2);
+      assertEquals(
+        index.search(ME, args("beta"), () => false).hits.map((h) => h.id),
+        ["2"],
+      );
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), false);
+    } finally {
+      Deno.readTextFile = origReadText;
+      index.close();
+    }
+  });
+});
