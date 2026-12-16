@@ -1,5 +1,5 @@
 // One native top-layer menu; original action buttons and handlers stay in rows.
-import { el } from "./dom.js";
+import { el, icon } from "./dom.js";
 
 export function makeMessageMenu(t, onClose = () => {}) {
   const menu = el("div", "message-menu");
@@ -29,8 +29,7 @@ export function makeMessageMenu(t, onClose = () => {}) {
       )
     ) {
       const button = el("button", "message-menu-item", original.title);
-      const glyph = original.querySelector(".icon");
-      if (glyph) button.prepend(glyph.cloneNode(true));
+      button.prepend(icon(original.dataset.symbol));
       if (
         original.dataset.action === "deleteMessage" ||
         original.dataset.action === "unsend"

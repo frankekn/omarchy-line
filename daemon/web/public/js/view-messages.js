@@ -1,6 +1,6 @@
 // Message list DOM, actions and scroll anchoring. Uses protocol and DOM
 // helpers.
-import { $, el, stopMediaIn } from "./dom.js";
+import { $, el, icon, stopMediaIn } from "./dom.js";
 import { compareMessages, trimHistory } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 import { continuesMessageRun } from "./message-grouping.js";
@@ -39,31 +39,37 @@ export function createMessagesView(ctx) {
   const pendingFor = (...args) => ctx.pendingFor(...args);
   const addMedia = (...args) => ctx.addMedia(...args);
   const retrySend = (...args) => ctx.retrySend(...args);
-  const { messageNode, updateMessageParts, actionFocus } =
-    makeMessageNodeBuilder({
-      model,
-      t,
-      english,
-      actionMenu,
-      rowMessages,
-      command,
-      openMention,
-      openMessageMenu,
-      scrollToMessage,
-      displayError,
-      addMedia,
-      retrySend,
-      suspendPaging,
-      copyText: (text) => ctx.copyText(text),
-      canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
-      downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
-      shareMessage: (chat, message) => ctx.shareMessage(chat, message),
-      forwardText: (text, focus) => ctx.forwardText(text, focus),
-      startReply: (message) => ctx.startReply(message),
-      closeReactionPicker: (id) => ctx.closeReactionPicker(id),
-      toggleReactionPicker: (id) => ctx.toggleReactionPicker(id),
-      toast: (text, polite) => ctx.toast(text, polite),
-    });
+  const {
+    messageNode,
+    updateMessageParts,
+    updateReadLabel,
+    actionFocus,
+    populateActions,
+    setContinuation,
+  } = makeMessageNodeBuilder({
+    model,
+    t,
+    english,
+    actionMenu,
+    rowMessages,
+    command,
+    openMention,
+    openMessageMenu,
+    scrollToMessage,
+    displayError,
+    addMedia,
+    retrySend,
+    suspendPaging,
+    copyText: (text) => ctx.copyText(text),
+    canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
+    downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
+    shareMessage: (chat, message) => ctx.shareMessage(chat, message),
+    forwardText: (text, focus) => ctx.forwardText(text, focus),
+    startReply: (message) => ctx.startReply(message),
+    closeReactionPicker: (id) => ctx.closeReactionPicker(id),
+    toggleReactionPicker: (id) => ctx.toggleReactionPicker(id),
+    toast: (text, polite) => ctx.toast(text, polite),
+  });
   function alignQuoteTarget(target) {
     if (quoteFrame) cancelAnimationFrame(quoteFrame);
     const chat = renderedChat, account = renderedAccount;
@@ -117,10 +123,23 @@ export function createMessagesView(ctx) {
     }
     ctx.resetReactionPickers();
   }
+  // Keep the named button in the tab order. Its decorative SVG only needs
+  // a shadow tree once the row is hovered, focused or long-pressed.
+  function ensureMenuIcon(button) {
+    if (button && !button.firstElementChild) button.append(icon("more"));
+  }
   function openMessageMenu(trigger) {
+    const row = trigger.closest(".message-row");
+    const message = rowMessages.get(row);
+    if (!message || !list.contains(row)) return;
+    ensureMenuIcon(trigger);
+    const actions = trigger.parentElement;
+    if (!actions.querySelector(".message-action")) {
+      populateActions(actions, message);
+    }
     const owner = actionMenu.row;
     const resume = owner ? menuWasFollowing : isFollowing(list);
-    if (owner && owner !== trigger.closest(".message-row")) {
+    if (owner && owner !== row) {
       actionMenu.close(false, false);
     }
     endProgrammaticScroll();
@@ -128,10 +147,7 @@ export function createMessagesView(ctx) {
     interruptFollowing();
     menuWasFollowing = resume;
     actionMenu.open(trigger);
-    const row = trigger.closest(".message-row");
-    if (row && renderedChat) {
-      ctx.prepareShare?.(renderedChat, rowMessages.get(row));
-    }
+    if (renderedChat) ctx.prepareShare?.(renderedChat, message);
     updateNavigation();
   }
   function resumeMenuFollowing(allowed) {
@@ -171,19 +187,42 @@ export function createMessagesView(ctx) {
       selectionVisibility.delete(row);
     }
   }
-  function keepSelectedNewestVisible(list) {
+  // A positional selector invalidates the entire history on each append.
+  // Mark only the rows crossing the boundary of the measured tail.
+  const tailSize = 30;
+  let measuredTail = new Set(), tailTimer = 0;
+  function updateMeasuredTail(keys) {
+    if (tailTimer) clearTimeout(tailTimer);
+    tailTimer = 0;
+    const next = new Set();
+    for (let i = Math.max(0, keys.length - tailSize); i < keys.length; i++) {
+      const record = records.get(keys[i]);
+      if (!record?.message) continue;
+      next.add(record.node);
+      if (!measuredTail.has(record.node)) {
+        record.node.setAttribute("data-tail", "");
+      }
+    }
+    for (const node of measuredTail) {
+      if (!next.has(node)) node.removeAttribute("data-tail");
+    }
+    measuredTail = next;
+  }
+  function restoreMeasuredTail() {
+    if (!tailTimer) return;
+    keepSelectedNewestVisible();
+    updateMeasuredTail(order);
+  }
+  function keepSelectedNewestVisible() {
     releaseSelectionVisibility();
     const selection = globalThis.getSelection();
     if (!selection || selection.isCollapsed) return;
-    // CSS keeps the newest 30 rows visible. WebKit can temporarily lose
+    // The newest rows stay visible. WebKit can temporarily lose
     // selected text when an append moves one of them back to auto.
-    const rows = list.children;
-    for (let i = Math.max(0, rows.length - 30); i < rows.length; i++) {
-      const row = rows[i];
-      if (
-        !row.classList.contains("message-row") ||
-        selectionVisibility.has(row) || !selectionIncludes(row, selection)
-      ) continue;
+    for (const row of measuredTail) {
+      if (selectionVisibility.has(row) || !selectionIncludes(row, selection)) {
+        continue;
+      }
       selectionVisibility.set(row, {
         value: row.style.getPropertyValue("content-visibility"),
         priority: row.style.getPropertyPriority("content-visibility"),
@@ -258,6 +297,9 @@ export function createMessagesView(ctx) {
   function followBottom(list) {
     if (actionMenu.row || programmaticScroll || touchPhase !== "idle") return;
     if (followFrame) cancelAnimationFrame(followFrame);
+    // A tall last bubble can grow beyond the estimated bottom, so measure
+    // before the first scroll even when the reader jumps during a burst.
+    restoreMeasuredTail();
     list.scrollTop = list.scrollHeight;
     followedTop = list.scrollTop;
     const chat = renderedChat, account = renderedAccount;
@@ -430,8 +472,7 @@ export function createMessagesView(ctx) {
           if (item.continuation !== continuation) {
             item.continuation = continuation;
             const record = records.get(item.key);
-            record.continuation = continuation;
-            record.node.classList.toggle("continuation", continuation);
+            setContinuation(record, continuation);
           }
         }
         previous = item;
@@ -446,6 +487,7 @@ export function createMessagesView(ctx) {
         order.unshift("control:older");
         renderedDesired.unshift({ key: "control:older", type: "older" });
       } else setOlderAvailable(records.get("control:older").node, true);
+      updateMeasuredTail(order);
       // Let the browser clamp the scroll position after the removals. Read
       // and correct it in the next frame, after layout has caught up.
       trimFrame = requestAnimationFrame(() => {
@@ -474,8 +516,13 @@ export function createMessagesView(ctx) {
     return key ? (model.localPreviews.get(key) || "") : "";
   }
   function messageSignature(message, preview, hasPreview) {
+    // Receipt metadata has its own patch path. A single group read can
+    // advance hundreds of labels without changing the bubbles or actions.
+    const content = message.readBy || message.readSeen
+      ? { ...message, readBy: undefined, readSeen: undefined }
+      : message;
     return JSON.stringify([
-      message,
+      content,
       preview,
       hasPreview,
       localPreviewFor(message),
@@ -522,9 +569,11 @@ export function createMessagesView(ctx) {
   }
   function renderMessages(mode = "preserve") {
     const list = $("messages");
-    keepSelectedNewestVisible(list);
+    keepSelectedNewestVisible();
     if (model.noOlder) ctx.refreshOlderAvailability();
-    const wasFollowing = isFollowing(list);
+    // Opening at the bottom discards the old viewport. Reading it here
+    // would force layout of the outgoing chat after the header changed.
+    const wasFollowing = mode !== "bottom" && isFollowing(list);
     // History can prepend rows above the reader or append to a live tail.
     // Choose at render time: the reader can scroll while the request runs.
     if (mode === "history") {
@@ -539,8 +588,8 @@ export function createMessagesView(ctx) {
       cancelAnimationFrame(trimFrame);
       trimFrame = 0;
     }
-    const oldHeight = list.scrollHeight,
-      oldTop = list.scrollTop;
+    const oldHeight = mode === "anchor" ? list.scrollHeight : 0,
+      oldTop = mode === "bottom" ? 0 : list.scrollTop;
     let anchor, anchorTop;
     if (mode === "anchor") {
       suspendPaging(200);
@@ -576,13 +625,12 @@ export function createMessagesView(ctx) {
       followFrame = 0;
       trimFrame = 0;
       ctx.resetReactionPickers();
-      for (const record of records.values()) {
-        if (record.message) ctx.unobservePreviews(record.node);
-      }
       // #messages holds only managed record nodes (no static children).
+      ctx.unobservePreviews(list);
       stopMediaIn(list);
       list.replaceChildren();
       records.clear();
+      measuredTail.clear();
       releaseSelectionVisibility();
       order = [];
       renderedRows = [];
@@ -601,6 +649,15 @@ export function createMessagesView(ctx) {
       String(newest.id) !== String(renderedTail.id) &&
       compareMessages(newest, renderedTail) > 0 &&
       !records.has(`message:${newest.id}:0`);
+    // Read the outgoing tail before trimming or changing group corners.
+    // Measuring it between removal and insertion forces an extra layout.
+    const readingHistory = mode === "follow" && !following && appended &&
+      !programmaticScroll && !actionMenu.row &&
+      list.scrollHeight - oldTop > 2 * list.clientHeight;
+    const oldTail = appended && !tailTimer && records.get(order.at(-1));
+    const oldTailHeight = oldTail?.message
+      ? oldTail.node.getBoundingClientRect().height
+      : 0;
     // A local navigation cue only. Never infer a server unread count from
     // the visible window, or count a history page as a live arrival.
     if (
@@ -609,6 +666,7 @@ export function createMessagesView(ctx) {
     ) {
       arrival = `message:${newest.id}:0`;
     }
+    const beforeTrim = model.messages;
     let deferTrim = false;
     if (
       mode === "follow" && following && appended && !chatChanged &&
@@ -671,20 +729,28 @@ export function createMessagesView(ctx) {
     const previousDate = new Date(currentDate);
     previousDate.setDate(previousDate.getDate() - 1);
     const yesterday = previousDate.toDateString();
-    // A burst can append several rows in one paint. Reuse the sorted prefix
-    // only if every existing row is unchanged and no divider has to move.
+    // Reuse the sorted middle of a sliding window only when every retained
+    // message is identical. For a trim, require the older control and first
+    // day heading to survive, with no other divider among the removed rows.
     const last = renderedDesired.at(-1);
+    const cut = beforeTrim.length - model.messages.length;
+    const retained = renderedRows.length - cut;
+    const firstMessage = 2; // older button, then day heading
+    const head = renderedDesired[firstMessage + cut];
     let desired, changedStart = 0;
     if (
       mode === "follow" && appended && last?.type === "message" && last.day &&
       !pendingRows.length && !model.sent.size && !model.sending?.size &&
-      !model.uploads.size && rows.length > renderedRows.length &&
+      !model.uploads.size && retained > 0 && rows.length > retained &&
       renderedToday === today && renderedUnread === model.unreadMarkId &&
       (model.noOlder || records.has("control:older")) &&
-      renderedRows.every((row, i) => rows[i] === row && !row.pending)
+      (!cut || (renderedDesired[0]?.type === "older" &&
+        renderedDesired[1]?.type === "day" && head?.message === rows[0] &&
+        head.day === renderedDesired[1].day)) &&
+      renderedRows.every((row, i) => !row.pending && beforeTrim[i] === row)
     ) {
       const suffix = [], seen = new Set();
-      for (let i = renderedRows.length; i < rows.length; i++) {
+      for (let i = retained; i < rows.length; i++) {
         const message = rows[i], id = String(message.id || "");
         const key = `message:${id}:0`, time = Number(message.time || 0);
         if (
@@ -698,7 +764,15 @@ export function createMessagesView(ctx) {
         item.continuation = continuesMessageRun(suffix.at(-1) ?? last, item);
         suffix.push(item);
       }
-      if (suffix.length === rows.length - renderedRows.length) {
+      if (suffix.length === rows.length - retained) {
+        if (cut) {
+          for (const key of order.splice(firstMessage, cut)) removeRecord(key);
+          renderedDesired.splice(firstMessage, cut);
+          if (head.continuation) {
+            head.continuation = false;
+            setContinuation(records.get(head.key), false);
+          }
+        }
         changedStart = renderedDesired.length - 1;
         desired = renderedDesired.concat(suffix);
       }
@@ -793,9 +867,18 @@ export function createMessagesView(ctx) {
         if (unchanged) continue;
         const signature = messageSignature(item.message, preview, hasPreview);
         if (prior?.signature === signature) {
-          // Boundary-only changes must retain every child, including selection.
+          if (prior.message !== item.message) {
+            if (prior.message.readBy !== item.message.readBy) {
+              updateReadLabel(
+                prior.node.querySelector(".message-meta"),
+                item.message,
+              );
+            }
+            rowMessages.set(prior.node, item.message);
+          }
+          // Keep the selected text, actions and media when grouping changes.
           if (prior.continuation !== item.continuation) {
-            prior.node.classList.toggle("continuation", item.continuation);
+            setContinuation(prior, item.continuation);
           }
           if (prior.continuesNext !== item.continuesNext) {
             prior.node.classList.toggle("group-continued", item.continuesNext);
@@ -803,7 +886,6 @@ export function createMessagesView(ctx) {
           prior.node.classList.toggle("shared-minute", item.sharedMinute);
           prior.sharedMinute = item.sharedMinute;
           prior.message = item.message;
-          prior.continuation = item.continuation;
           prior.continuesNext = item.continuesNext;
           continue;
         }
@@ -813,7 +895,7 @@ export function createMessagesView(ctx) {
           hasPreview,
         );
         const keepMedia = prior?.mediaSignature === mediaSignature;
-        let node = messageNode(item.message, !keepMedia);
+        let node = messageNode(item.message, !keepMedia, item.continuation);
         node.classList.toggle("continuation", item.continuation);
         node.classList.toggle("group-continued", item.continuesNext);
         node.classList.toggle("shared-minute", item.sharedMinute);
@@ -880,19 +962,31 @@ export function createMessagesView(ctx) {
         records.set(item.key, { node, text: item.text, today });
       }
     }
-    if (order.at(-1) !== keys.at(-1)) {
+    if (!tailTimer && order.at(-1) !== keys.at(-1)) {
       const formerTail = records.get(order.at(-1));
       if (formerTail?.message) {
         // WebKit can discard the measured size when the visible tail becomes
         // deferred. Preserve its block size before changing the last child.
         // This is a fallback, not fixed sizing. Edits, resizing or text-size
         // changes can leave offscreen estimates stale until the row is laid out.
-        const height = formerTail.node.getBoundingClientRect().height;
+        const height = formerTail === oldTail
+          ? oldTailHeight
+          : formerTail.node.getBoundingClientRect().height;
         if (height > 0) {
           formerTail.node.style.containIntrinsicBlockSize = `auto ${height}px`;
         }
       }
     }
+    // Keep isolated deliveries measured, including tall replies. Once an
+    // offscreen burst starts, measure the tail once after a quiet interval
+    // or before returning to the bottom. Never defer edits or prepends.
+    if (
+      readingHistory && changedStart > 0 &&
+      (tailTimer || changes.added.length > 1)
+    ) {
+      clearTimeout(tailTimer);
+      tailTimer = setTimeout(restoreMeasuredTail, 150);
+    } else updateMeasuredTail(keys);
     // A top trim followed by an append leaves all retained nodes in order.
     if (
       changes.removed.length && !changes.moved.length &&
@@ -961,6 +1055,24 @@ export function createMessagesView(ctx) {
     updateNavigation(dayChanged || mode === "anchor");
   }
   const list = $("messages"), jumpLatest = $("jump-latest");
+  list.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch" || !(event.target instanceof Element)) {
+      return;
+    }
+    const row = event.target.closest(".message-row");
+    if (
+      !row ||
+      (event.relatedTarget instanceof Node && row.contains(event.relatedTarget))
+    ) return;
+    ensureMenuIcon(row.querySelector(".message-more"));
+  });
+  list.addEventListener("focusin", (event) => {
+    if (
+      event.target instanceof Element && event.target.matches(".message-more")
+    ) {
+      ensureMenuIcon(event.target);
+    }
+  });
   let wasAtBottom = true, arrival = null;
   const arrivalLabel = $("latest-arrival"), readingDay = $("reading-day");
   let dayTimer = 0;

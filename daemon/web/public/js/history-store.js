@@ -191,9 +191,16 @@ export function makeHistoryStore({
     return mutate(
       account,
       chat,
-      (rows) =>
-        projectEvent(rows, event, account, readerCountFor(account, chat))
-          .filter((m) => m && !m.pending),
+      (rows) => {
+        const next = projectEvent(
+          rows,
+          event,
+          account,
+          readerCountFor(account, chat),
+        );
+        if (event.kind === "read" && next === rows) return null;
+        return next.filter((m) => m && !m.pending);
+      },
       onUpdated,
     );
   }

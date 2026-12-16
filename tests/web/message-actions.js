@@ -230,6 +230,8 @@ export async function messageActions(h) {
   assert.ok(
     tap.sent.some((m) => m.cmd === "download" && m.messageId === "voice-known"),
   );
+  await unknown.getByRole("button", { name: "Message actions" }).click();
+  await page.keyboard.press("Escape");
   assert.equal(
     await unknown.locator('[data-action="save"]').count(),
     1,
@@ -282,6 +284,8 @@ export async function messageActions(h) {
     hasText: "Forwarded to STUB Alice",
   }).waitFor();
   assert.equal(await page.locator("dialog.forward-dialog[open]").count(), 0);
+  await place.getByRole("button", { name: "Message actions" }).click();
+  await page.keyboard.press("Escape");
   assert.equal(
     await place.locator('[data-action="forward"]').count(),
     0,
@@ -294,6 +298,8 @@ export async function messageActions(h) {
   await more.press("ArrowDown");
   const menu = page.getByRole("menu", { name: "Message actions" });
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
+  assert.equal(await menu.locator(":focus svg use").getAttribute("href"), "#i-reply");
+  assert.equal(await log.locator(".message-action svg").count(), 0);
   await page.keyboard.press("End");
   assert.equal(await menu.locator(":focus").textContent(), "Delete");
   await page.keyboard.press("Home");
@@ -658,6 +664,7 @@ export async function messageActions(h) {
         ),
         true,
       );
+      assert.equal(await row.locator(".message-more svg use").getAttribute("href"), "#i-more");
       assert.equal(
         await row.locator(".message-more").getAttribute("aria-expanded"),
         "true",

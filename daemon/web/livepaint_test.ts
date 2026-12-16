@@ -214,6 +214,66 @@ Deno.test("trailing receipts wait for layout and cannot cross a chat switch or r
   }
 });
 
+Deno.test("peer read advances replay without repainting or rewriting unchanged windows", async () => {
+  const model = createModel();
+  const mine = { id: "1", from: "me" };
+  const incoming = { id: "2", from: "other" };
+  Object.assign(model, {
+    active: "c",
+    account: "me",
+    boot: "boot",
+    readerCount: 2,
+    messages: [incoming],
+    loadingOlder: true,
+  });
+  let writes = 0, paints = 0;
+  const store = makeHistoryStore({
+    loadCachedHistory: () => Promise.resolve([mine, incoming]),
+    saveCachedHistory: () => {
+      writes++;
+      return Promise.resolve();
+    },
+  });
+  store.setReaderCount("me", "c", 2);
+  let saved = Promise.resolve();
+  const state = createStateController({
+    model,
+    renderMessages: () => paints++,
+    cacheHistoryEvent(chat: string, event: object) {
+      saved = store.applyEvent("me", chat, event);
+    },
+  });
+  async function read(seq: number, by: string, upTo: string) {
+    state.onFrame({
+      boot: "boot",
+      event: { kind: "read", seq, by, chat: "c", upTo },
+    });
+    await saved;
+  }
+  // Only the cold cache contains the outgoing message.
+  await read(1, "a", "1");
+  assertEquals([paints, writes], [0, 1]);
+  assertEquals(store.getSync("me", "c")[0].readBy, { count: 1, all: false });
+  await read(2, "a", "2");
+  assertEquals([paints, writes], [0, 1]);
+  assertEquals(model.historyEvents.length, 2);
+  // The visible window now includes a new send absent from the cache.
+  Object.assign(model, {
+    loadingOlder: false,
+    messages: [...store.getSync("me", "c"), { id: "3", from: "me" }],
+  });
+  await read(3, "a", "3");
+  assertEquals([paints, writes], [1, 1]);
+  await read(4, "b", "2");
+  await read(5, "b", "2");
+  assertEquals([paints, writes], [2, 2]);
+  const visible: { readBy?: { count: number; all: boolean } }[] =
+    model.messages;
+  assertEquals(visible[0].readBy, { count: 2, all: true });
+  assertEquals(visible[2].readBy, { count: 1, all: false });
+  assertEquals(model.seq, 5);
+});
+
 Deno.test("warm bursts save only the latest queued snapshot, including recalls", async () => {
   const first = Promise.withResolvers<void>();
   const writes: { id: string; text: string; unsent?: boolean }[][] = [];

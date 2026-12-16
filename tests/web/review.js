@@ -122,9 +122,13 @@ async function olderSuperseded(h) {
     .waitFor();
   await page.getByRole("button", { name: "Load older messages" }).click();
   await until(() => older, "older request before sync");
-  if (await page.locator("#jump-latest").isVisible()) {
-    await page.locator("#jump-latest").click();
-  }
+  // The history request can reach the stub before the scroll event reveals
+  // the button. This receipt scenario needs a reader following the tail.
+  await page.locator("#jump-latest").click();
+  await page.waitForFunction(() => {
+    const list = document.getElementById("messages");
+    return list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
+  });
   let seq = Math.max(0, ...(state.events || []).map((event) => event.seq)) +
     10000;
   tap.socket.send(JSON.stringify({
@@ -633,6 +637,8 @@ async function reactionPickerDuringUpdates(h) {
     name: "Message actions",
     exact: true,
   });
+  await more.focus();
+  await more.press("Enter");
   const originalReact = await react.elementHandle();
   const originalCopy = await messageRow.locator('[data-action="copy"]')
     .elementHandle();
@@ -650,8 +656,6 @@ async function reactionPickerDuringUpdates(h) {
     }));
 
   assert.equal(await react.getAttribute("aria-expanded"), "false");
-  await more.focus();
-  await more.press("Enter");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   const nice = messageRow.getByRole("button", { name: "Like", exact: true });
@@ -876,7 +880,30 @@ async function messageInteractionsDuringUpdates(h) {
     await page.evaluate(() => getSelection().toString()),
     message.text,
   );
+  const receipt = messageRow.locator(".message-read");
+  const stamp = await messageRow.locator("time").elementHandle();
+  const label = await receipt.elementHandle();
+  push({ kind: "read", upTo: message.id, by: "u-second" });
+  await receipt.filter({ hasText: "Read 2" }).waitFor();
+  assert.equal(await label.evaluate((node) => node.isConnected), true);
+  assert.equal(await stamp.evaluate((node) => node.isConnected), true);
+  assert.equal(await page.evaluate(() => getSelection().toString()), message.text);
   h.step("reaction and read updates keep selected message text");
+
+  await messageRow.locator(".message-more").click();
+  const menu = page.getByRole("menu", { name: "Message actions" });
+  await menu.waitFor();
+  push({ kind: "read", upTo: message.id, by: "u-third" });
+  await receipt.filter({ hasText: "Read 3" }).waitFor();
+  assert.equal(await menu.isVisible(), true);
+  assert.equal(await menu.locator(":focus").textContent(), "Reply");
+  await page.keyboard.press("Escape");
+  // A replacement snapshot can remove read metadata without editing the body.
+  push({ kind: "history", messages: [{ ...message, reactions: [{ ...reactions[0], count: 2 }, reactions[1]] }] });
+  await receipt.waitFor({ state: "detached" });
+  assert.equal(await stamp.evaluate((node) => node.isConnected), true);
+  assert.equal(await originalText.evaluate((node) => node.isConnected), true);
+  h.step("read counts update in place with the menu open and clear on replacement");
 
   const box = await quote.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

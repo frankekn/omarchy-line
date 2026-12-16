@@ -14,14 +14,24 @@ export async function deletes(h) {
     'article[data-message-id="cstub-family-m1"]',
   );
   await peerMsg.waitFor();
+  assert.equal(await peerMsg.locator(".message-action").count(), 0);
+  const more = peerMsg.getByRole("button", { name: "訊息動作" });
+  assert.equal(await more.locator("svg").count(), 0);
+  await more.focus();
+  assert.equal(await more.locator("svg use").getAttribute("href"), "#i-more");
+  await more.press("Enter");
   assert.equal(await peerMsg.locator('[data-action="unsend"]').count(), 0);
   const peerDelete = peerMsg.locator('[data-action="deleteMessage"]');
   assert.equal(await peerDelete.count(), 1);
+  await page.keyboard.press("Escape");
 
   const ownMsg = page.locator(
     'article[data-message-id="cstub-family-m2"]',
   );
   await ownMsg.waitFor();
+  assert.equal(await ownMsg.locator(".message-action").count(), 0);
+  await ownMsg.getByRole("button", { name: "訊息動作" }).click();
+  await page.keyboard.press("Escape");
   assert.equal(await ownMsg.locator('[data-action="unsend"]').count(), 1);
   assert.equal(
     await ownMsg.locator('[data-action="deleteMessage"]').count(),

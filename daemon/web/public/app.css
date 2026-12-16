@@ -7,9 +7,8 @@
   font-style: normal;
   font-display: swap;
 }
-/* Tokens and rules: DESIGN.md. The default palette is neutral, with one
-   accent for primary actions and key data. #6a6a6a keeps AA only on light
-   surfaces, so light surfaces stay at or above #ececee. */
+/* Tokens and rules: DESIGN.md. Incoming bubbles have their own secondary
+   and link colors so the stronger fill keeps text readable. */
 :root {
   color-scheme: dark;
   --bg: #111111;
@@ -21,7 +20,9 @@
   --muted: #a1a1a1;
   --accent: #4da3ff;
   --accent-ink: #0a0a0a;
-  --bubble: #232323;
+  --bubble: #333338;
+  --bubble-muted: var(--muted);
+  --bubble-accent: var(--accent);
   --own: #1b314b;
   --danger: #ff8a80;
   --warn: #e0b45c;
@@ -43,11 +44,15 @@
     --muted: #6a6a6a;
     --accent: #0066cc;
     --accent-ink: #ffffff;
-    --bubble: #ffffff;
+    --bubble: #d2d5db;
     --own: #e7f0fb;
     --danger: #b3261e;
     --warn: #8a5a00;
     --shadow: 0 8px 24px #00000014;
+  }
+  :root:not([data-theme]) {
+    --bubble-muted: #53565c;
+    --bubble-accent: #004f9f;
   }
 }
 * {
@@ -842,6 +847,8 @@ textarea::placeholder {
 .chat-view {
   height: 100%;
   container-type: size;
+  /* Keep message and composer layout local without clipping popovers. */
+  contain: layout;
   display: flex;
   flex-direction: column;
 }
@@ -946,6 +953,8 @@ textarea::placeholder {
   padding: 24px var(--conversation-gutter);
 }
 .message-row {
+  /* Keep each row's layout isolated even as it enters the measured tail. */
+  contain: layout;
   content-visibility: auto;
   contain-intrinsic-size: auto 100px;
   display: flex;
@@ -957,7 +966,7 @@ textarea::placeholder {
    Opening a chat scrolls to the bottom; rows there must not be estimated, or
    the scroll lands short. WebKit can otherwise skip a jump to an unrendered
    row. */
-.message-row:nth-last-child(-n + 30),
+.message-row[data-tail],
 .message-row.quote-target {
   content-visibility: visible;
 }
@@ -967,8 +976,9 @@ textarea::placeholder {
   font-size: calc(12rem / 14);
   align-self: flex-start;
 }
-.message-row.continuation .message-avatar {
-  visibility: hidden;
+/* Align the run without creating a hidden avatar for every message. */
+.message-row.group-sender.continuation .message-column {
+  margin-inline-start: 36px;
 }
 .message-row.own {
   justify-content: flex-end;
@@ -1054,7 +1064,7 @@ textarea::placeholder {
   max-width: min(82%, 680px);
   min-width: 0;
 }
-.message-row:has(> .message-avatar) .message-column {
+.message-row.group-sender .message-column {
   max-width: min(calc(100% - 36px), 680px);
 }
 .message-row:not(.unsent):not(.event-notice) .message-column {
@@ -1104,6 +1114,10 @@ textarea::placeholder {
   .bubble:has(> .message-text:only-child) {
     padding-inline: 16px;
   }
+}
+.message-row:not(.own):not(.unsent):not(.event-notice) .bubble {
+  --muted: var(--bubble-muted);
+  --accent: var(--bubble-accent);
 }
 .own .bubble {
   background: var(--own);
@@ -1329,7 +1343,7 @@ button.mention {
   .message-row:hover .message-more {
     opacity: 1;
   }
-  .message-row:hover .message-meta:has(.message-more) > :not(.message-actions) {
+  .message-row:hover .message-meta:has(.message-more:not(:empty)) > :not(.message-actions) {
     opacity: 0;
   }
 }
@@ -2501,7 +2515,7 @@ button.mention {
   .message-column {
     max-width: 100%;
   }
-  .message-row:has(> .message-avatar) .message-column {
+  .message-row.group-sender .message-column {
     max-width: calc(100% - 36px);
   }
   .composer-area {
@@ -2654,7 +2668,9 @@ button.mention {
   --muted: #55576d;
   --accent: #1852c4;
   --accent-ink: #ffffff;
-  --bubble: #e1e2e6;
+  --bubble: #c5c8cf;
+  --bubble-muted: #494b60;
+  --bubble-accent: #1346aa;
   --own: #c5d5f5;
   --danger: #b00d30;
   --warn: #7d5010;
@@ -2744,7 +2760,9 @@ button.mention {
   --muted: #5c5971;
   --accent: #3a656c;
   --accent-ink: #ffffff;
-  --bubble: #faf4ed;
+  --bubble: #d3cac7;
+  --bubble-muted: #514d62;
+  --bubble-accent: #2e555c;
   --own: #d9e1dd;
   --danger: #894b5d;
   --warn: #7a521b;
@@ -2762,7 +2780,8 @@ button.mention {
   --muted: #403E3C;
   --accent: #205EA6;
   --accent-ink: #ffffff;
-  --bubble: #efece2;
+  --bubble: #d6d1c5;
+  --bubble-accent: #194e8e;
   --own: #d2dce1;
   --danger: #9f3b31;
   --warn: #745b0c;
@@ -2780,7 +2799,7 @@ button.mention {
   --muted: #a6a6a8;
   --accent: #e68e0d;
   --accent-ink: #090909;
-  --bubble: #1e1e1e;
+  --bubble: #303032;
   --own: #3f2b0d;
   --danger: #e19292;
   --warn: #dd9292;
@@ -2798,7 +2817,7 @@ button.mention {
   --muted: #a9b1d6;
   --accent: #7aa2f7;
   --accent-ink: #0e0e14;
-  --bubble: #24283b;
+  --bubble: #30364a;
   --own: #27314c;
   --danger: #f991a5;
   --warn: #e0af68;
@@ -3741,6 +3760,25 @@ button.mention {
 .search-snippet {
   overflow-wrap: anywhere;
 }
+/* Give the match priority over the start of a single-line preview. Keep
+   the full prefix in the accessible name without measuring every row. */
+.chat-row :is(.row-name, .row-preview):has(mark) {
+  display: flex;
+  min-width: 0;
+}
+.chat-row :is(.match-prefix, .match-suffix, mark) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.chat-row .match-prefix {
+  flex-shrink: 6;
+}
+.chat-row mark {
+  flex-shrink: 0;
+  max-width: 100%;
+}
 .row-preview mark,
 .row-name mark,
 .switcher-name mark,
@@ -4122,6 +4160,13 @@ button.mention {
   }
   /* The fill is the ::before layer here, so the transparent border only
      costs width. */
+  .sidebar-top.tools-open .section-heading {
+    gap: 0;
+  }
+  .sidebar-top.tools-open .count {
+    margin-left: 4px;
+  }
+  .sidebar-top.tools-open :is(.filter-unread-button, .sync-button),
   .nav-actions .text-button {
     padding-inline: 4px;
     border-width: 0;

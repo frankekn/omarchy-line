@@ -1170,10 +1170,16 @@ async function conversationGrouping(h) {
     range.selectNodeContents(text);
     getSelection().removeAllRanges();
     getSelection().addRange(range);
-    const initial = !grouped(2) && grouped(3);
+    const avatar = (id) => row(id).querySelector(".message-avatar");
+    const aligned = (a, b) => Math.abs(
+      row(a).querySelector(".bubble").getBoundingClientRect().left -
+        row(b).querySelector(".bubble").getBoundingClientRect().left,
+    ) <= 1;
+    const initial = !grouped(2) && grouped(3) && avatar(2)?.textContent === "P" &&
+      !avatar(3) && aligned(2, 3);
     model.messages = [message(1), ...model.messages];
     ctx.renderMessages("anchor");
-    const prepend = grouped(2) && row(2) === retained &&
+    const prepend = grouped(2) && !avatar(2) && aligned(1, 2) && row(2) === retained &&
       retained.querySelector(".sender") === sender &&
       retained.querySelector("time") === stamp && media.isConnected &&
       retained.querySelector(".message-more") === action &&
@@ -1187,15 +1193,15 @@ async function conversationGrouping(h) {
     ctx.renderMessages("preserve");
     const tighter = runGap < retained.getBoundingClientRect().top -
         row(1).getBoundingClientRect().bottom;
-    const unsend = !grouped(2) && grouped(3) &&
+    const unsend = !grouped(2) && avatar(2)?.textContent === "P" && grouped(3) &&
       retained.querySelector("time") === stamp && media.isConnected;
     model.unreadMarkId = "3";
     ctx.renderMessages("preserve");
-    const unread = !grouped(3);
+    const unread = !grouped(3) && avatar(3)?.textContent === "P";
     model.unreadMarkId = "";
     model.messages = model.messages.slice(1);
     ctx.renderMessages("preserve");
-    const removal = !grouped(2) && grouped(3);
+    const removal = !grouped(2) && grouped(3) && !avatar(3);
     getSelection().removeAllRanges();
     ctx.renderMessages("bottom");
     ctx.onFrame({
@@ -1219,12 +1225,29 @@ async function conversationGrouping(h) {
       unsend,
       unread,
       removal,
-      append: grouped(4),
+      append: grouped(4) && !avatar(4),
       times: [...list.querySelectorAll(".message-row")].every((node) =>
         node.querySelector("time")?.textContent
       ),
       following: list.scrollHeight - list.clientHeight - list.scrollTop <= 2,
     };
+    // A live append first trims within a day, then removes its final row.
+    // The next run must keep its DOM and reacquire the sender at the cut.
+    model.noOlder = false;
+    model.messages = Array.from({ length: 500 }, (_, i) => message(1000 + i));
+    for (const m of model.messages.slice(0, 3)) m.time -= 86400000;
+    ctx.renderMessages("bottom");
+    const retainedHead = row(1002), nextDay = row(1003);
+    model.messages = model.messages.concat(message(1500), message(1501));
+    ctx.renderMessages("follow");
+    checks.slide = list.querySelector(".message-row") === retainedHead &&
+      !grouped(1002) && avatar(1002)?.textContent === "P" &&
+      list.querySelectorAll(".day-divider").length === 2 && grouped(1501);
+    model.messages = model.messages.concat(message(1502));
+    ctx.renderMessages("follow");
+    checks.crossDay = list.querySelector(".message-row") === nextDay &&
+      list.querySelectorAll(".day-divider").length === 1 && !grouped(1003) &&
+      list.querySelectorAll(".message-row").length === 500;
     // Exceed the trim batch to exercise the append-only desired-items path.
     model.messages = Array.from(
       { length: 702 },
@@ -1252,6 +1275,7 @@ async function conversationGrouping(h) {
     });
     const head = list.querySelector(".message-row");
     checks.trimmedHead = !head.classList.contains("continuation") &&
+      head.querySelector(".message-avatar")?.textContent === "P" &&
       getComputedStyle(head.querySelector(".sender")).clipPath === "none";
     checks.trimmedNext = head.nextElementSibling.classList.contains(
       "continuation",

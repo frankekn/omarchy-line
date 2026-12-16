@@ -48,6 +48,7 @@ export async function read(h) {
 
   await alice.own.hover();
   assert.deepEqual(await opacities(), { more: "1", read: "0", time: "0" });
+  assert.equal(await more.locator("svg use").getAttribute("href"), "#i-more");
 
   await more.click();
   await page.mouse.move(0, 0);
@@ -59,5 +60,8 @@ export async function read(h) {
   await page.mouse.move(0, 0);
   assert.equal(await more.getAttribute("aria-expanded"), "false");
   assert.deepEqual(await opacities(), { more: "0", read: "1", time: "1" });
+  await more.focus();
+  assert.equal(await more.locator("svg").count(), 1);
+  assert.deepEqual(await opacities(), { more: "1", read: "0", time: "0" });
   h.step("read-meta-hides-under-more");
 }

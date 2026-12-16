@@ -314,18 +314,24 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
   if (event.kind === "read" && event.by !== myMid) {
     const index = rows.findIndex((m) => String(m.id) === String(event.upTo));
     if (index < 0 || !event.by) return rows;
-    return rows.map((m, i) => {
-      if (i > index || m.from !== myMid || m.pending) return m;
+    // A peer can advance past many incoming messages without reading any
+    // new outgoing ones. Preserve identity until a row actually changes.
+    let next = rows;
+    for (let i = 0; i <= index; i++) {
+      const m = rows[i];
+      if (m.from !== myMid || m.pending) continue;
       const seen = Array.isArray(m.readSeen) ? m.readSeen : [];
-      if (seen.includes(event.by)) return m;
+      if (seen.includes(event.by)) continue;
+      if (next === rows) next = rows.slice();
       const readSeen = [...seen, event.by];
       const count = Math.max(Number(m.readBy?.count || 0), readSeen.length);
-      return {
+      next[i] = {
         ...m,
         readSeen,
         readBy: { count, all: readerCount > 0 && count >= readerCount },
       };
-    });
+    }
+    return next;
   }
   return rows;
 }

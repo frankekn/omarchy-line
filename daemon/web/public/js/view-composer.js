@@ -32,6 +32,9 @@ export function createComposerView(ctx) {
   function resizeComposer() {
     const input = $("message-input");
     input.style.height = "auto";
+    // The empty textarea already has rows=1. Avoid measuring the previous
+    // conversation just to restore an empty draft during a chat switch.
+    if (!input.value) return;
     input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
   }
   function updateReply() {
