@@ -202,7 +202,23 @@ export function makeMessageNodeBuilder(deps) {
     return body;
   }
 
-  function messageNode(message, includeMedia = true) {
+  function senderAvatar(message) {
+    const avatar = el("span", "avatar message-avatar");
+    avatar.setAttribute("aria-hidden", "true");
+    setAvatar(avatar, message.fromAvatar, message.fromName);
+    return avatar;
+  }
+
+  function setContinuation(record, continuation) {
+    record.continuation = continuation;
+    const row = record.node;
+    row.classList.toggle("continuation", continuation);
+    if (!row.classList.contains("group-sender")) return;
+    if (continuation) row.querySelector(":scope > .message-avatar")?.remove();
+    else row.prepend(senderAvatar(record.message));
+  }
+
+  function messageNode(message, includeMedia = true, continuation = false) {
     const chat = model.active,
       own = message.from === model.account,
       eventNotice = message.contentType === "CHATEVENT" &&
@@ -223,10 +239,8 @@ export function makeMessageNodeBuilder(deps) {
       (chat.startsWith("c") || chat.startsWith("r")) && message.fromName;
     if (showGroupSender) {
       if (!system) {
-        const avatar = el("span", "avatar message-avatar");
-        avatar.setAttribute("aria-hidden", "true");
-        setAvatar(avatar, message.fromAvatar, message.fromName);
-        row.append(avatar);
+        row.classList.add("group-sender");
+        if (!continuation) row.append(senderAvatar(message));
       }
       column.append(el("div", "sender", message.fromName));
     }
@@ -654,5 +668,11 @@ export function makeMessageNodeBuilder(deps) {
     }
   }
 
-  return { messageNode, updateMessageParts, actionFocus, populateActions };
+  return {
+    messageNode,
+    updateMessageParts,
+    actionFocus,
+    populateActions,
+    setContinuation,
+  };
 }

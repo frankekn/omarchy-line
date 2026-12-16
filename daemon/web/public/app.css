@@ -969,8 +969,9 @@ textarea::placeholder {
   font-size: calc(12rem / 14);
   align-self: flex-start;
 }
-.message-row.continuation .message-avatar {
-  visibility: hidden;
+/* Align the run without creating a hidden avatar for every message. */
+.message-row.group-sender.continuation .message-column {
+  margin-inline-start: 36px;
 }
 .message-row.own {
   justify-content: flex-end;
@@ -1056,7 +1057,7 @@ textarea::placeholder {
   max-width: min(82%, 680px);
   min-width: 0;
 }
-.message-row:has(> .message-avatar) .message-column {
+.message-row.group-sender .message-column {
   max-width: min(calc(100% - 36px), 680px);
 }
 .message-row:not(.unsent):not(.event-notice) .message-column {
@@ -2503,7 +2504,7 @@ button.mention {
   .message-column {
     max-width: 100%;
   }
-  .message-row:has(> .message-avatar) .message-column {
+  .message-row.group-sender .message-column {
     max-width: calc(100% - 36px);
   }
   .composer-area {

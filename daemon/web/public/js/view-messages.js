@@ -39,31 +39,36 @@ export function createMessagesView(ctx) {
   const pendingFor = (...args) => ctx.pendingFor(...args);
   const addMedia = (...args) => ctx.addMedia(...args);
   const retrySend = (...args) => ctx.retrySend(...args);
-  const { messageNode, updateMessageParts, actionFocus, populateActions } =
-    makeMessageNodeBuilder({
-      model,
-      t,
-      english,
-      actionMenu,
-      rowMessages,
-      command,
-      openMention,
-      openMessageMenu,
-      scrollToMessage,
-      displayError,
-      addMedia,
-      retrySend,
-      suspendPaging,
-      copyText: (text) => ctx.copyText(text),
-      canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
-      downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
-      shareMessage: (chat, message) => ctx.shareMessage(chat, message),
-      forwardText: (text, focus) => ctx.forwardText(text, focus),
-      startReply: (message) => ctx.startReply(message),
-      closeReactionPicker: (id) => ctx.closeReactionPicker(id),
-      toggleReactionPicker: (id) => ctx.toggleReactionPicker(id),
-      toast: (text, polite) => ctx.toast(text, polite),
-    });
+  const {
+    messageNode,
+    updateMessageParts,
+    actionFocus,
+    populateActions,
+    setContinuation,
+  } = makeMessageNodeBuilder({
+    model,
+    t,
+    english,
+    actionMenu,
+    rowMessages,
+    command,
+    openMention,
+    openMessageMenu,
+    scrollToMessage,
+    displayError,
+    addMedia,
+    retrySend,
+    suspendPaging,
+    copyText: (text) => ctx.copyText(text),
+    canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
+    downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
+    shareMessage: (chat, message) => ctx.shareMessage(chat, message),
+    forwardText: (text, focus) => ctx.forwardText(text, focus),
+    startReply: (message) => ctx.startReply(message),
+    closeReactionPicker: (id) => ctx.closeReactionPicker(id),
+    toggleReactionPicker: (id) => ctx.toggleReactionPicker(id),
+    toast: (text, polite) => ctx.toast(text, polite),
+  });
   function alignQuoteTarget(target) {
     if (quoteFrame) cancelAnimationFrame(quoteFrame);
     const chat = renderedChat, account = renderedAccount;
@@ -459,8 +464,7 @@ export function createMessagesView(ctx) {
           if (item.continuation !== continuation) {
             item.continuation = continuation;
             const record = records.get(item.key);
-            record.continuation = continuation;
-            record.node.classList.toggle("continuation", continuation);
+            setContinuation(record, continuation);
           }
         }
         previous = item;
@@ -830,9 +834,9 @@ export function createMessagesView(ctx) {
         if (unchanged) continue;
         const signature = messageSignature(item.message, preview, hasPreview);
         if (prior?.signature === signature) {
-          // Boundary-only changes must retain every child, including selection.
+          // Keep the selected text, actions and media when grouping changes.
           if (prior.continuation !== item.continuation) {
-            prior.node.classList.toggle("continuation", item.continuation);
+            setContinuation(prior, item.continuation);
           }
           if (prior.continuesNext !== item.continuesNext) {
             prior.node.classList.toggle("group-continued", item.continuesNext);
@@ -840,7 +844,6 @@ export function createMessagesView(ctx) {
           prior.node.classList.toggle("shared-minute", item.sharedMinute);
           prior.sharedMinute = item.sharedMinute;
           prior.message = item.message;
-          prior.continuation = item.continuation;
           prior.continuesNext = item.continuesNext;
           continue;
         }
@@ -850,7 +853,7 @@ export function createMessagesView(ctx) {
           hasPreview,
         );
         const keepMedia = prior?.mediaSignature === mediaSignature;
-        let node = messageNode(item.message, !keepMedia);
+        let node = messageNode(item.message, !keepMedia, item.continuation);
         node.classList.toggle("continuation", item.continuation);
         node.classList.toggle("group-continued", item.continuesNext);
         node.classList.toggle("shared-minute", item.sharedMinute);
