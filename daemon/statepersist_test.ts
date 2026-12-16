@@ -18,6 +18,7 @@ interface StatePersistModule {
   writeStateHeartbeat(): Promise<void>;
   setFailures(n: number): void;
   failOnce(): void;
+  failSyncOnce(): void;
   invalidateStateWrites(): Promise<void>;
   addEvent(seq: number, kind?: string): void;
   hide(mid: string): void;
@@ -96,7 +97,9 @@ export const writes: string[] = [];
 export let renames = 0;
 export let removes = 0;
 let failNext = false;
+let failNextSync = false;
 export function failOnce() { failNext = true; }
+export function failSyncOnce() { failNextSync = true; }
 const fakeDeno = {
   open(_path: string, _opts?: unknown) {
     if (failNext) { failNext = false; throw new Error("synthetic open failure"); }
@@ -106,6 +109,10 @@ const fakeDeno = {
         return Promise.resolve(bytes.byteLength);
       },
       sync() {
+        if (failNextSync) {
+          failNextSync = false;
+          return Promise.reject(new Error("synthetic sync failure"));
+        }
         return Promise.resolve();
       },
       close() {},
@@ -372,4 +379,13 @@ Deno.test("logout barrier blocks writes until terminal state is ready", async ()
   assertEquals(JSON.parse(m.writes[0]).login.status, "idle");
   assertEquals(JSON.parse(m.writes[0]).chats, []);
   assertEquals(m.renames, 1);
+});
+
+Deno.test("writeState removes its opened temp file if sync or rename fails", async () => {
+  const m = await mod();
+  m.release();
+  m.failSyncOnce();
+  await m.writeState();
+  assertEquals(m.removes, 1);
+  assertEquals(m.renames, 0);
 });

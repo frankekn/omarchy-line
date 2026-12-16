@@ -121,6 +121,7 @@ function migrateAutoVacuum(
   const stagePath = `${dbPath}.migrate-${crypto.randomUUID()}.tmp`;
   let oldInTx = false;
   let oldClosed = false;
+  let migrated = false;
   let stage: DatabaseSync | null = null;
   let stageInTx = false;
   try {
@@ -168,12 +169,14 @@ function migrateAutoVacuum(
 
     opened.exec("ROLLBACK");
     oldInTx = false;
+    try {
+      opened.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch { /* best-effort */ }
     opened.close();
     oldClosed = true;
-    removeWalSidecars(dbPath);
     Deno.renameSync(stagePath, dbPath);
     removeWalSidecars(dbPath);
-    return openEventDb(dbPath, busyTimeoutMs);
+    migrated = true;
   } catch {
     if (stageInTx && stage) {
       try {
@@ -189,6 +192,7 @@ function migrateAutoVacuum(
     }
     return oldClosed ? openEventDb(dbPath, busyTimeoutMs) : opened;
   }
+  return migrated ? openEventDb(dbPath, busyTimeoutMs) : opened;
 }
 
 export function createEventLog(

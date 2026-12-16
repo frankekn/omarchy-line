@@ -648,6 +648,11 @@ Deno.test("daemon migrates legacy auto_vacuum=0 eventlog.db under production Den
   } finally {
     legacy.close();
   }
+  await Deno.writeTextFile(`${dir}/state.json.99999.tmp`, "stale");
+  await Deno.writeTextFile(
+    `${dir}/eventlog.db.migrate-deadbeef.tmp`,
+    "stale",
+  );
 
   let child: Deno.ChildProcess | null = null;
   let out: ReturnType<typeof lineReader> | null = null;
@@ -727,13 +732,36 @@ Deno.test("daemon migrates legacy auto_vacuum=0 eventlog.db under production Den
         }).n,
         10,
       );
+      const rows = inspect.prepare(
+        "SELECT seq, payload FROM events ORDER BY seq ASC",
+      ).all() as Array<{ seq: number; payload: string }>;
+      assertEquals(rows.map((r) => r.seq), [
+        191,
+        192,
+        193,
+        194,
+        195,
+        196,
+        197,
+        198,
+        199,
+        200,
+      ]);
+      const expectedPad = "p".repeat(1500);
+      for (const r of rows) {
+        assertEquals(JSON.parse(r.payload), { seq: r.seq, pad: expectedPad });
+      }
     } finally {
       inspect.close();
     }
 
+    assertEquals((await Deno.stat(dbPath)).mode! & 0o777, 0o600);
+
     const leftovers: string[] = [];
     for await (const e of Deno.readDir(dir)) {
-      if (e.name.includes(".migrate-")) leftovers.push(e.name);
+      if (e.name.includes(".migrate-") || e.name === "state.json.99999.tmp") {
+        leftovers.push(e.name);
+      }
     }
     assertEquals(leftovers, []);
   } finally {

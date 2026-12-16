@@ -280,25 +280,32 @@ function saveHidden(path: string = HIDDEN_PATH): Promise<void> {
     // two writes would leave the file a click behind the panel.
     const blob = JSON.stringify({ mids: [...hiddenMids] });
     const tmp = `${path}.${Deno.pid}.tmp`;
-    const handle = await Deno.open(tmp, {
-      write: true,
-      create: true,
-      truncate: true,
-      mode: 0o600,
-    });
+    let opened = false;
     try {
-      const bytes = new TextEncoder().encode(blob);
-      let offset = 0;
-      while (offset < bytes.byteLength) {
-        const written = await handle.write(bytes.subarray(offset));
-        if (written <= 0) throw new Error("hidden file accepted no bytes");
-        offset += written;
+      const handle = await Deno.open(tmp, {
+        write: true,
+        create: true,
+        truncate: true,
+        mode: 0o600,
+      });
+      opened = true;
+      try {
+        const bytes = new TextEncoder().encode(blob);
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+          const written = await handle.write(bytes.subarray(offset));
+          if (written <= 0) throw new Error("hidden file accepted no bytes");
+          offset += written;
+        }
+        await handle.sync();
+      } finally {
+        handle.close();
       }
-      await handle.sync();
-    } finally {
-      handle.close();
+      await Deno.rename(tmp, path); // atomic, like every other file we own
+    } catch (e) {
+      if (opened) await Deno.remove(tmp).catch(() => {});
+      throw e;
     }
-    await Deno.rename(tmp, path); // atomic, like every other file we own
   }).catch((e) => {
     // Losing the file costs the user hiding a row again, never a message, so
     // it is a log line and not a refusal.
@@ -608,6 +615,7 @@ function writeState(heartbeat = false): Promise<void> {
     const tmp = `${STATE_PATH}.${Deno.pid}.tmp`;
     const bytes = textEncoder.encode(snapshot);
     let committed = false;
+    let opened = false;
     try {
       const handle = await Deno.open(tmp, {
         write: true,
@@ -615,6 +623,7 @@ function writeState(heartbeat = false): Promise<void> {
         truncate: true,
         mode: 0o600,
       });
+      opened = true;
       try {
         let offset = 0;
         while (offset < bytes.byteLength) {
@@ -650,6 +659,9 @@ function writeState(heartbeat = false): Promise<void> {
       } catch (error) {
         console.error("[state] notification failed:", error);
       }
+    } catch (e) {
+      if (opened) await Deno.remove(tmp).catch(() => {});
+      throw e;
     } finally {
       if (committed) {
         timings.record("state.write", performance.now() - started);
@@ -919,6 +931,16 @@ export function clearEvents(): Promise<void> {
 export function clearWanted(): void {
   wanted = null;
   ringing = null;
+}
+
+/** Flush queued state.json, hidden.json, and events.json atomic writes before shutdown. */
+export async function flushStateFiles(): Promise<void> {
+  cancelStateWrite();
+  if (eventsWriteTimer !== null) {
+    clearTimeout(eventsWriteTimer);
+    eventsWriteTimer = null;
+  }
+  await Promise.allSettled([writing, hiddenWriting, eventsWriting]);
 }
 
 export {

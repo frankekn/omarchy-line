@@ -322,8 +322,8 @@ async function onIncomingMessage(
     if (publishedSummary) {
       chatSummaryStore.chatSummaryMessageIds.set(chat, message.id);
     }
-    const canSettleLocally = repaintedChat !== null && hadCachedSummary &&
-      publishedSummary && !message.decryptFailed;
+    const canSettleLocally = Boolean(message.id) && repaintedChat !== null &&
+      hadCachedSummary && publishedSummary && !message.decryptFailed;
     const priorEntry = dirtyMids.get(chat);
     // Keep priorDebt -> owesOne -> dirtyMids.set ordering (pinned by tests).
     const priorDebt = dirtyMids.get(chat)?.pending ?? 0;
@@ -338,7 +338,9 @@ async function onIncomingMessage(
     } else {
       chatSummaryStore.summaryCache.delete(chat);
       const local = canSettleLocally &&
-        (!priorEntry || priorEntry.reason === "message");
+        (!priorEntry ||
+          (priorEntry.reason === "message" &&
+            (repaintedRow || priorEntry.local === true)));
       dirtyMids.set(chat, {
         reason: "message",
         pending: nextPending,

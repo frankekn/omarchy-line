@@ -229,6 +229,7 @@ Deno.test("debt on messages at or before upTo is settled with the row", async ()
   assertEquals(m.pendingDebt(PEER), 0);
   assertEquals(m.forceFull(), false);
   assertEquals(m.calls.scheduled, 0);
+  assertEquals(m.calls.stateWrites, 1);
 });
 
 Deno.test("a message that landed between the page and the send keeps its debt", async () => {

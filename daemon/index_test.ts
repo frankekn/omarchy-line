@@ -907,3 +907,54 @@ Deno.test("global markAccountDirty during first syncAccount prevents stale clean
     }
   });
 });
+
+Deno.test("flushFile stat mismatch triggers onFileDirty so syncAccountIfNeeded reconciles", async () => {
+  await withEnv(async (_dir, messagesDir, dbPath) => {
+    const index = createMessageIndex(dbPath);
+    const store = createMessageStore(messagesDir, {
+      onWrite: index.storeObserver,
+    });
+    const path = `${messagesDir}/${ME}/${A}.jsonl`;
+    const origLstat = Deno.lstat;
+    let spoilAfterStat = false;
+    let spoiled = false;
+    try {
+      store.append(ME, A, [msg(1, "alpha")]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), false);
+
+      // Force post-write lstat mismatch so flushFile skips onFileSynced.
+      let lstatCalls = 0;
+      Deno.lstat = (async (file: string | URL) => {
+        const st = await origLstat(file);
+        if (spoilAfterStat && file === path && ++lstatCalls === 2) {
+          spoiled = true;
+          return { ...st, size: 0 };
+        }
+        return st;
+      }) as typeof Deno.lstat;
+
+      store.append(ME, A, [msg(2, "beta")]);
+      spoilAfterStat = true;
+      await store.flush();
+      spoilAfterStat = false;
+      assert(spoiled);
+
+      // Concurrent external append only disk has (simulating external edit).
+      const raw = createMessageStore(messagesDir);
+      raw.append(ME, A, [msg(3, "gamma")]);
+      await raw.flush();
+
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+      assertEquals(
+        index.search(ME, args("gamma"), () => false).hits.map((h) => h.id),
+        ["3"],
+      );
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), false);
+    } finally {
+      Deno.lstat = origLstat;
+      index.close();
+    }
+  });
+});

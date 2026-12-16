@@ -641,6 +641,20 @@ export class ProfileManager {
     }
   }
 
+  /** Forward parent sleep-resume wake signal to running managed child daemons. */
+  notifyResume(): number {
+    if (this.#closed) return 0;
+    let notified = 0;
+    for (const entry of this.#children.values()) {
+      if (!entry.proc || entry.stopping) continue;
+      try {
+        entry.proc.kill("SIGUSR1");
+        notified++;
+      } catch { /* already exited */ }
+    }
+    return notified;
+  }
+
   /**
    * Saves #records as they are when this write's turn comes, after every
    * earlier write. A failed write rejects for its caller only; the next one

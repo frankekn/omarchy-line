@@ -9,6 +9,10 @@
  */
 import { assert, assertEquals } from "@std/assert";
 import { loadBlock } from "./slice_helper.ts";
+import {
+  isNonLoopbackWebAddr,
+  shouldRunSleepMonitor,
+} from "./modules/watchdog.ts";
 
 interface WatchClient {
   base: {
@@ -303,6 +307,80 @@ Deno.test("a recovered network rebuilds a quiet push link at once, past the back
   assertEquals(m.calls.listen, 1);
 });
 
+Deno.test("sleep monitor skips child profiles, non-Linux hosts, and headless servers", () => {
+  assertEquals(isNonLoopbackWebAddr(undefined), false);
+  assertEquals(isNonLoopbackWebAddr("127.0.0.1:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("localhost:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("[::1]:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("100.83.48.31:3440"), true);
+  assertEquals(isNonLoopbackWebAddr(":3440"), true);
+  assertEquals(isNonLoopbackWebAddr("0.0.0.0:3440"), true);
+
+  const linuxDesktop = {
+    os: "linux",
+    isDefaultProfile: true,
+    hasSystemBus: true,
+    webAddr: undefined,
+    hasBattery: false,
+    isPortableChassis: false,
+    hasWaylandSocket: false,
+  };
+  assertEquals(shouldRunSleepMonitor(linuxDesktop), true);
+  assertEquals(
+    shouldRunSleepMonitor({ ...linuxDesktop, isDefaultProfile: false }),
+    false,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({ ...linuxDesktop, os: "darwin" }),
+    false,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({ ...linuxDesktop, hasSystemBus: false }),
+    false,
+  );
+  // Headless remote host with non-loopback web gateway skips dbus-monitor.
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: "100.83.48.31:3440",
+    }),
+    false,
+  );
+  // Loopback-only web still monitors sleep on a desktop host.
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: "127.0.0.1:3440",
+    }),
+    true,
+  );
+  // Laptop / portable / Wayland desktop with remote web enabled still monitors sleep.
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: ":3440",
+      hasBattery: true,
+    }),
+    true,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: ":3440",
+      isPortableChassis: true,
+    }),
+    true,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: ":3440",
+      hasWaylandSocket: true,
+    }),
+    true,
+  );
+});
+
 Deno.test("a recovery right after a reconnect leaves the fresh link alone", async () => {
   const m = await loadModule({ grace: 5 });
   m.setClient(m.makeClient());
@@ -339,4 +417,78 @@ Deno.test("a link rebuilt mid-outage is rebuilt again when the network returns",
   await new Promise((r) => setTimeout(r, 40));
   assertEquals(m.calls.close, 2);
   assertEquals(m.calls.listen, 1);
+});
+
+Deno.test("sleep monitor skips child profiles, non-Linux hosts, and headless servers", () => {
+  assertEquals(isNonLoopbackWebAddr(undefined), false);
+  assertEquals(isNonLoopbackWebAddr("127.0.0.1:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("localhost:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("[::1]:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("100.83.48.31:3440"), true);
+  assertEquals(isNonLoopbackWebAddr(":3440"), true);
+  assertEquals(isNonLoopbackWebAddr("0.0.0.0:3440"), true);
+
+  const linuxDesktop = {
+    os: "linux",
+    isDefaultProfile: true,
+    hasSystemBus: true,
+    webAddr: undefined,
+    hasBattery: false,
+    isPortableChassis: false,
+    hasWaylandSocket: false,
+  };
+  assertEquals(shouldRunSleepMonitor(linuxDesktop), true);
+  assertEquals(
+    shouldRunSleepMonitor({ ...linuxDesktop, isDefaultProfile: false }),
+    false,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({ ...linuxDesktop, os: "darwin" }),
+    false,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({ ...linuxDesktop, hasSystemBus: false }),
+    false,
+  );
+  // Headless remote host with non-loopback web gateway skips dbus-monitor.
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: "100.83.48.31:3440",
+    }),
+    false,
+  );
+  // Loopback-only web still monitors sleep on a desktop host.
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: "127.0.0.1:3440",
+    }),
+    true,
+  );
+  // Laptop / portable / Wayland desktop with remote web enabled still monitors sleep.
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: ":3440",
+      hasBattery: true,
+    }),
+    true,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: ":3440",
+      isPortableChassis: true,
+    }),
+    true,
+  );
+  assertEquals(
+    shouldRunSleepMonitor({
+      ...linuxDesktop,
+      webAddr: ":3440",
+      hasWaylandSocket: true,
+    }),
+    true,
+  );
 });

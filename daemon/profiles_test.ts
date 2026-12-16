@@ -1359,3 +1359,37 @@ Deno.test("an add whose registry write fails releases what the add exposed throu
     await Deno.remove(base, { recursive: true });
   }
 });
+
+Deno.test("ProfileManager.notifyResume forwards SIGUSR1 only to active running children", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-notify-resume-" });
+  const sigs = new Map<string, Array<Deno.Signal | undefined>>();
+  const mgr = new ProfileManager({
+    baseStateDir: base,
+    spawner: (name) => {
+      const list: Array<Deno.Signal | undefined> = [];
+      sigs.set(name, list);
+      const exit = Promise.withResolvers<{ code: number; success: boolean }>();
+      return {
+        status: exit.promise,
+        kill(signal?: Deno.Signal) {
+          list.push(signal);
+          if (signal === "SIGTERM" || signal === "SIGKILL") {
+            exit.resolve({ code: 0, success: true });
+          }
+        },
+      };
+    },
+    log: () => {},
+  });
+  try {
+    await mgr.add("work");
+    await mgr.add("paused");
+    await mgr.stop("paused");
+    assertEquals(mgr.notifyResume(), 1);
+    assertEquals(sigs.get("work"), ["SIGUSR1"]);
+    assertEquals(sigs.get("paused"), ["SIGTERM"]);
+  } finally {
+    mgr.close();
+    await Deno.remove(base, { recursive: true });
+  }
+});

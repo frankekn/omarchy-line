@@ -6,7 +6,7 @@
  *   deno test -A atomicfile_test.ts
  */
 import { assertEquals, assertRejects } from "@std/assert";
-import { writeAtomic } from "./atomicfile.ts";
+import { sweepStateLeftovers, writeAtomic } from "./atomicfile.ts";
 
 async function withDir(body: (dir: string) => Promise<void>): Promise<void> {
   const dir = await Deno.makeTempDir({ prefix: "enil-atomicfile-test-" });
@@ -84,5 +84,40 @@ Deno.test("concurrent writes in one process do not collide on temp files", async
     };
     assertEquals(typeof parsed.seq, "number");
     assertEquals(await names(dir), ["concurrent.json"]);
+  });
+});
+
+Deno.test("sweepStateLeftovers removes stale state and migration temps while keeping storage temps and real files", async () => {
+  await withDir(async (dir) => {
+    const target = `${dir}/keep-target`;
+    await Deno.writeTextFile(target, "keep");
+    for (
+      const name of [
+        "state.json",
+        "state.json.1234.tmp",
+        "events.json.5678.1.tmp",
+        "hidden.json.99.tmp",
+        "eventlog.db",
+        "eventlog.db.migrate-deadbeef-1234.tmp",
+        "eventlog.db.migrate-deadbeef-1234.tmp-wal",
+        "eventlog.db.migrate-deadbeef-1234.tmp-shm",
+        "storage.json.4321.1.tmp",
+        "random.txt",
+      ]
+    ) {
+      await Deno.writeTextFile(`${dir}/${name}`, name);
+    }
+    await Deno.symlink(target, `${dir}/state.json.111.tmp`);
+
+    const removed = await sweepStateLeftovers(dir);
+    assertEquals(removed, 6);
+    assertEquals(await names(dir), [
+      "eventlog.db",
+      "keep-target",
+      "random.txt",
+      "state.json",
+      "state.json.111.tmp",
+      "storage.json.4321.1.tmp",
+    ]);
   });
 });

@@ -663,3 +663,84 @@ Deno.test("createEventLog configures incremental auto_vacuum, migrates legacy DB
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("createEventLog preserves legacy auto_vacuum=0 DB on readonly, lock, and unwritable staging dir", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-eventlog-legacy-err-" });
+  const dbPath = `${dir}/eventlog.db`;
+  try {
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(`
+        PRAGMA auto_vacuum = NONE;
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE events (
+          seq INTEGER PRIMARY KEY,
+          at INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          chat TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+        CREATE INDEX idx_events_chat_seq ON events (chat, seq);
+        INSERT INTO event_meta (key, value) VALUES ('stream_id', 's-err'), ('last_seq', '5');
+        INSERT INTO events (seq, at, kind, chat, payload)
+          VALUES (5, 5, 'read', 'c1', '{"seq":5}');
+        PRAGMA user_version = 1;
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    // 1. Readonly legacy DB refuses open without wiping or migrating.
+    await Deno.chmod(dbPath, 0o400);
+    const ro = createEventLog(dbPath);
+    try {
+      assertThrows(() => ro.streamId());
+    } finally {
+      ro.close();
+      for (const suffix of ["", "-wal", "-shm"]) {
+        await Deno.chmod(`${dbPath}${suffix}`, 0o600).catch(() => {});
+      }
+    }
+
+    // 2. Exclusive lock preserves legacy DB untouched.
+    const blocker = new DatabaseSync(dbPath);
+    const locked = createEventLog(dbPath, { busyTimeoutMs: 20 });
+    try {
+      blocker.exec("BEGIN EXCLUSIVE");
+      try {
+        assertThrows(() => locked.streamId());
+      } finally {
+        blocker.exec("ROLLBACK");
+      }
+    } finally {
+      locked.close();
+      blocker.close();
+    }
+
+    // 3. Unwritable parent dir blocks staging creation -> falls back cleanly.
+    // Hold an idle handle so existing WAL/SHM sidecars stay present on disk.
+    const walKeeper = new DatabaseSync(dbPath);
+    walKeeper.prepare("SELECT key FROM event_meta LIMIT 1").get();
+    await Deno.chmod(dir, 0o500);
+    const fallback = createEventLog(dbPath);
+    try {
+      assertEquals(fallback.streamId(), "s-err");
+      assertEquals(fallback.lastSeq(), 5);
+      assertEquals(fallback.since(0).events.length, 1);
+    } finally {
+      fallback.close();
+      walKeeper.close();
+      await Deno.chmod(dir, 0o700).catch(() => {});
+    }
+
+    const leftovers: string[] = [];
+    for await (const e of Deno.readDir(dir)) {
+      if (e.name.includes(".migrate-")) leftovers.push(e.name);
+    }
+    assertEquals(leftovers, []);
+  } finally {
+    await Deno.chmod(dir, 0o700).catch(() => {});
+    await Deno.remove(dir, { recursive: true });
+  }
+});

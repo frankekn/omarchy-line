@@ -23,6 +23,12 @@
  */
 import { assert, assertEquals } from "@std/assert";
 import * as protocolMod from "./modules/protocol.ts";
+import {
+  READ_RANGE_CACHE_MAX,
+  readIndex,
+  readIndexFor,
+  readRanges,
+} from "./modules/caches.ts";
 
 const ME = "u" + "0".repeat(31) + "1";
 const A = "u" + "0".repeat(31) + "2";
@@ -302,4 +308,32 @@ Deno.test("a page of history does not rescan the member list per message", async
   // ceil(log2(553)) = 10 probes a message, 300 for the page. The bound is
   // loose enough not to be brittle and far below even one linear scan.
   assert(reads <= 30 * 16, `binary search took ${reads} reads for 30 messages`);
+});
+
+Deno.test("readRanges and readIndex bound entries via LRU and cascade eviction", () => {
+  readRanges.clear();
+  readIndex.clear();
+  try {
+    for (let i = 0; i < READ_RANGE_CACHE_MAX; i++) {
+      const chat = `chat-${i}`;
+      readRanges.set(chat, new Map([[A, BigInt(100 + i)]]));
+      readIndexFor(chat);
+    }
+    assertEquals(readRanges.size, READ_RANGE_CACHE_MAX);
+    assertEquals(readIndex.size, READ_RANGE_CACHE_MAX);
+
+    // Refresh chat-0 recency in readRanges, then add one more entry -> chat-1 evicts.
+    readRanges.set("chat-0", new Map([[A, 999n]]));
+    readRanges.set("chat-extra", new Map([[A, 888n]]));
+    readIndexFor("chat-extra");
+
+    assertEquals(readRanges.size, READ_RANGE_CACHE_MAX);
+    assertEquals(readIndex.size, READ_RANGE_CACHE_MAX);
+    assertEquals(readRanges.has("chat-0"), true);
+    assertEquals(readRanges.has("chat-1"), false);
+    assertEquals(readIndex.has("chat-1"), false);
+  } finally {
+    readRanges.clear();
+    readIndex.clear();
+  }
 });
