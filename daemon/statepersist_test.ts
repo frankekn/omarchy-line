@@ -407,47 +407,87 @@ Deno.test("flushStateFiles writes queued throttled state.json and events.json un
     JSON.stringify(daemonDir + "modules/env.ts")
   };
 
-    await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
-    await writeState();
-    pushEvent({ kind: "deleteChat", chat: "c-initial" });
-    await flushStateFiles();
+    let clock = 1_700_000_000_000;
+    Date.now = () => clock;
+    const trackedTimers = new Set<number>();
+    let scheduledTimers = 0;
+    let clearedTimers = 0;
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    globalThis.setTimeout = ((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ): number => {
+      const id = origSetTimeout(fn, delay, ...args);
+      trackedTimers.add(id);
+      scheduledTimers++;
+      return id;
+    }) as typeof globalThis.setTimeout;
+    globalThis.clearTimeout = ((id?: number): void => {
+      if (id !== undefined && trackedTimers.delete(id)) clearedTimers++;
+      origClearTimeout(id);
+    }) as typeof globalThis.clearTimeout;
 
-    bumpChatsRevision();
-    scheduleStateWrite();
-    pushEvent({ kind: "deleteChat", chat: "c-flushed" });
+    try {
+      await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+      await writeState();
+      pushEvent({ kind: "deleteChat", chat: "c-initial" });
+      await flushStateFiles();
 
-    // Both trailing timers are queued within the 250ms throttle window.
-    const sBefore = JSON.parse(Deno.readTextFileSync(STATE_PATH));
-    const eBefore = JSON.parse(Deno.readTextFileSync(EVENTS_PATH));
-    assertEquals(sBefore.chatsRevision, 0);
-    assertEquals(
-      eBefore.events.map((e: { chat?: string }) => e.chat),
-      ["c-initial"],
-    );
+      clock += 10;
+      scheduledTimers = 0;
+      clearedTimers = 0;
+      bumpChatsRevision();
+      scheduleStateWrite();
+      pushEvent({ kind: "deleteChat", chat: "c-flushed" });
+      assertEquals(scheduledTimers, 2);
+      assertEquals(clearedTimers, 0);
 
-    await flushStateFiles();
+      // Both trailing timers are queued within the 250ms throttle window.
+      const sBefore = JSON.parse(Deno.readTextFileSync(STATE_PATH));
+      const eBefore = JSON.parse(Deno.readTextFileSync(EVENTS_PATH));
+      assertEquals(sBefore.chatsRevision, 0);
+      assertEquals(
+        eBefore.events.map((e: { chat?: string }) => e.chat),
+        ["c-initial"],
+      );
 
-    const s1 = JSON.parse(await Deno.readTextFile(STATE_PATH));
-    const e1 = JSON.parse(await Deno.readTextFile(EVENTS_PATH));
-    assertEquals(s1.chatsRevision, 1);
-    assertEquals(
-      e1.events.map((e: { chat?: string }) => e.chat),
-      ["c-initial", "c-flushed"],
-    );
+      await flushStateFiles();
+      assertEquals(scheduledTimers, 2);
+      assertEquals(clearedTimers, 2);
 
-    blockStateWrites();
-    bumpChatsRevision();
-    scheduleStateWrite();
-    pushEvent({ kind: "deleteChat", chat: "c-blocked" });
-    await flushStateFiles();
+      const s1 = JSON.parse(await Deno.readTextFile(STATE_PATH));
+      const e1 = JSON.parse(await Deno.readTextFile(EVENTS_PATH));
+      assertEquals(s1.chatsRevision, 1);
+      assertEquals(
+        e1.events.map((e: { chat?: string }) => e.chat),
+        ["c-initial", "c-flushed"],
+      );
 
-    const s2 = JSON.parse(await Deno.readTextFile(STATE_PATH));
-    const e2 = JSON.parse(await Deno.readTextFile(EVENTS_PATH));
-    assertEquals(s2.chatsRevision, 1);
-    assertEquals(
-      e2.events.map((e: { chat?: string }) => e.chat),
-      ["c-initial", "c-flushed"],
-    );
+      clock += 10;
+      scheduledTimers = 0;
+      clearedTimers = 0;
+      blockStateWrites();
+      bumpChatsRevision();
+      scheduleStateWrite();
+      pushEvent({ kind: "deleteChat", chat: "c-blocked" });
+      assertEquals(scheduledTimers, 2);
+      assertEquals(clearedTimers, 0);
+      await flushStateFiles();
+      assertEquals(clearedTimers, 2);
+
+      const s2 = JSON.parse(await Deno.readTextFile(STATE_PATH));
+      const e2 = JSON.parse(await Deno.readTextFile(EVENTS_PATH));
+      assertEquals(s2.chatsRevision, 1);
+      assertEquals(
+        e2.events.map((e: { chat?: string }) => e.chat),
+        ["c-initial", "c-flushed"],
+      );
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
   `;
   try {
     const out = await new Deno.Command(Deno.execPath(), {

@@ -1039,7 +1039,7 @@ Deno.test("flushFile calls onFileDirty after intervening sync and on write failu
 });
 
 Deno.test("syncAccount prunes orphan messages when new chat fails first write or account dir disappears", async () => {
-  await withEnv(async (dir, messagesDir, dbPath) => {
+  await withEnv(async (_dir, messagesDir, dbPath) => {
     // 1. Missing account dir with no existing index.db must not create index.db.
     const emptyIndex = createMessageIndex(dbPath);
     try {
@@ -1099,7 +1099,7 @@ Deno.test("syncAccount prunes orphan messages when new chat fails first write or
       );
 
       // 4. Removing the entire account directory (NotFound) prunes its orphan rows.
-      await Deno.remove(`${dir}/messages/${ME}`, { recursive: true });
+      await Deno.remove(`${messagesDir}/${ME}`, { recursive: true });
       await index.syncAccount(ME, messagesDir);
       assertEquals(index.search(ME, args("alpha"), () => false).hits, []);
     } finally {
