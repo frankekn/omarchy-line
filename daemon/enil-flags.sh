@@ -26,8 +26,11 @@
 #                    (watchdog.ts, suspend/resume), wl-paste (clipboard.ts),
 #                    ffmpegthumbnailer, ffmpeg and vips (video.ts and
 #                    web/files.ts; vips decodes tiled HEIC), omarchy-shell
-#                    and notify-send (notify.ts), and the Tailscale CLI
-#                    (web/tailscale.ts, owner authentication).
+#                    and notify-send (notify.ts), the Tailscale CLI
+#                    (web/tailscale.ts, owner authentication), deno, enil, and
+#                    (when set by enil-build.sh / enil-run.sh) ENIL_RUN_SELF,
+#                    the resolved executable path used for spawning child
+#                    profile daemons when enil or deno is not resolved from PATH.
 #   --allow-env      The variables modules/env.ts and web/server.ts read,
 #                    plus the two the npm dependencies read through Node's
 #                    process.env shim, which throws NotCapable for an
@@ -66,11 +69,26 @@ case "$ENIL_STATE_DIR" in
     return 1
     ;;
 esac
+ENIL_ALLOW_RUN="dbus-monitor,wl-paste,ffmpegthumbnailer,ffmpeg,vips,omarchy-shell,notify-send,tailscale,/Applications/Tailscale.app/Contents/MacOS/Tailscale,deno,enil"
+if [ -n "${ENIL_RUN_SELF:-}" ]; then
+  case "$ENIL_RUN_SELF" in
+    *'
+'*)
+      echo "enil: executable path cannot contain a newline" >&2
+      return 1
+      ;;
+    *,*)
+      echo "enil: executable path cannot contain a comma" >&2
+      return 1
+      ;;
+  esac
+  ENIL_ALLOW_RUN="$ENIL_ALLOW_RUN,$ENIL_RUN_SELF"
+fi
 IFS='
 '
 set -f
 ENIL_DENO_FLAGS="--allow-net
 --allow-read
 --allow-write=$ENIL_STATE_DIR
---allow-run=dbus-monitor,wl-paste,ffmpegthumbnailer,ffmpeg,vips,omarchy-shell,notify-send,tailscale,/Applications/Tailscale.app/Contents/MacOS/Tailscale,deno,enil
+--allow-run=$ENIL_ALLOW_RUN
 --allow-env=HOME,PATH,XDG_STATE_HOME,ENIL_PROFILE,ENIL_DEVICE,ENIL_LEGY,ENIL_INCREMENTAL,ENIL_CHAT_LIMIT,ENIL_PUSH_STALE_MS,ENIL_REQUEST_TIMEOUT_MS,ENIL_MEDIA_MAX_AGE_DAYS,ENIL_MEDIA_MAX_MB,ENIL_MEDIA_AUTO_DOWNLOAD,ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB,ENIL_READ_RECEIPT_MODE,ENIL_WEB_ADDR,ENIL_WEB_KEY,ENIL_WEB_TAILSCALE_LOGIN,ENIL_WEB_HTTPS,ENIL_REMOTE_URL,ENIL_REMOTE_KEY,Q_DEBUG,NODE_DEBUG"

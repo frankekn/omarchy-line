@@ -497,3 +497,59 @@ Deno.test("stop() refuses logins before anything else", async () => {
       .test(daemon),
   );
 });
+
+Deno.test("AccessTokenRefreshException INVALID_REQUEST classifies as expired only in refresh context", () => {
+  const { classifyLoginError } = textMod;
+  for (const errorCode of ["INVALID_REQUEST", 1000] as const) {
+    assertEquals(
+      classifyLoginError({
+        name: "RequestError",
+        message: "refresh failed",
+        data: { accessTokenRefreshException: { errorCode } },
+      }),
+      "token_expired",
+    );
+    assertEquals(
+      classifyLoginError({
+        name: "Error",
+        message: "wrapped",
+        cause: {
+          name: "RequestError",
+          message:
+            "Request internal failed, refresh(/EXT/auth/tokenrefresh/v1)",
+          data: { errorCode },
+        },
+      }),
+      "token_expired",
+    );
+  }
+  assertEquals(
+    classifyLoginError({
+      name: "RequestError",
+      message:
+        'Request internal failed, refresh(/EXT/auth/tokenrefresh/v1) -> {"accessTokenRefreshException":{"errorCode":"RETRY_REQUIRED"}}',
+      data: { accessTokenRefreshException: { errorCode: "RETRY_REQUIRED" } },
+    }),
+    "unknown",
+  );
+  // Unrelated INVALID_REQUEST (e.g. Square) must not clear credentials.
+  assertEquals(
+    classifyLoginError({
+      name: "RequestError",
+      message:
+        'Request internal failed, getSquare(/SQ1) -> {"errorCode":"INVALID_REQUEST"}',
+      data: { errorCode: "INVALID_REQUEST" },
+    }),
+    "unknown",
+  );
+  // Restriction still wins over AccessTokenRefreshException INVALID_REQUEST.
+  assertEquals(
+    classifyLoginError({
+      name: "RequestError",
+      message: "restricted",
+      data: { accessTokenRefreshException: { errorCode: "INVALID_REQUEST" } },
+      cause: { data: { code: "BANNED" } },
+    }),
+    "restricted",
+  );
+});

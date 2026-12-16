@@ -51,7 +51,22 @@ if [ -f "$dir/web/public/js/app.js" ] && [ -w "$dir/web/public/js" ]; then
 fi
 
 # The permission set, shared with `deno task build` (which bakes it into the
-# binary); the flag-by-flag justification lives in enil-flags.sh.
+# binary); the flag-by-flag justification lives in enil-flags.sh. Resolve the
+# physical deno path so child-profile spawning works even when systemd started
+# with deno off PATH.
+deno_real="$deno"
+if command -v realpath >/dev/null 2>&1 && resolved=$(realpath "$deno" 2>/dev/null) && [ -n "$resolved" ]; then
+  deno_real="$resolved"
+elif command -v readlink >/dev/null 2>&1 && resolved=$(readlink -f "$deno" 2>/dev/null) && [ -n "$resolved" ]; then
+  deno_real="$resolved"
+else
+  deno_dir=$(CDPATH= cd -P -- "$(dirname -- "$deno")" 2>/dev/null && pwd -P || true)
+  if [ -n "$deno_dir" ]; then
+    deno_real="$deno_dir/${deno##*/}"
+  fi
+fi
+ENIL_RUN_SELF="$deno_real"
 . "$dir/enil-flags.sh"
+unset ENIL_RUN_SELF
 # shellcheck disable=SC2086  # the flags are a word list on purpose
 exec "$deno" run $ENIL_DENO_FLAGS "$dir/daemon.ts"

@@ -500,7 +500,25 @@ Deno.test("streamed media write preserves multi-chunk bytes, rejects empty blobs
     const names: string[] = [];
     for await (const entry of Deno.readDir(dir)) names.push(entry.name);
     assertEquals(names, ["chunks"]);
-  } finally {
+
+    // If Deno.open fails (for example missing media dir), blob.stream() must never be locked.
     await Deno.remove(dir, { recursive: true });
+    let streamCalls = 0;
+    const unopenableBlob = {
+      size: 4,
+      stream: () => {
+        streamCalls++;
+        return new ReadableStream<Uint8Array<ArrayBuffer>>();
+      },
+    } as unknown as Blob;
+    const openFail = await m.cacheMedia(
+      { getData: () => Promise.resolve(unopenableBlob) },
+      "missing-dir",
+      false,
+    );
+    assertEquals(openFail.path, undefined);
+    assertEquals(streamCalls, 0);
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
   }
 });

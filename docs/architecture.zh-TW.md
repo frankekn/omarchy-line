@@ -184,12 +184,14 @@ systemd：inactive 或 failed 的 unit 用 `start`，不用 `restart`。同一�
   指出是哪一個。
 
 `enil-flags.sh` 用跟 `modules/env.ts` 一樣的方式，從 `XDG_STATE_HOME` 算出 state
-目錄。編譯好的執行檔會記住跑 `deno task build` 那個環境的目錄。建好之後才搬動
-`XDG_STATE_HOME` 的話，執行檔寫不進新目錄，要重新編譯。`enil-run.sh` 只在
+目錄。編譯好的執行檔會記住跑 `deno task build` 那個環境的 state 目錄與解析後
+的執行檔實體路徑（由 `enil-build.sh` 傳入 `ENIL_RUN_SELF`，供多帳號模式啟動子
+daemon）。建好之後才搬動 `XDG_STATE_HOME` 或移動外掛／程式庫目錄的話，執行檔
+會因路徑權限不符而無法寫入或啟動子 daemon，必須重新編譯。`enil-run.sh` 只在
 `enil.rev` 過期時才退回 `deno run`，目錄搬了它不會發現。
 
-state 路徑可以包含空格，但不能包含換行或逗號：shell 和 Deno 分別用它們分隔參數
-與權限路徑。啟動腳本會在執行 Deno 前拒絕這類路徑。
+state 與執行檔路徑可以包含空格，但不能包含換行或逗號：shell 和 Deno 分別用它
+們分隔參數與權限路徑。啟動腳本會在執行 Deno 前拒絕這類路徑。
 
 ## LINE 限制帳號的時候
 

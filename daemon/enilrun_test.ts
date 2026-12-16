@@ -586,6 +586,42 @@ Deno.test("enil-run.sh and enil-build.sh generate and fall back cleanly for app-
   assertEquals(await exists(`${f.plugin}/daemon/enil.rev`), false);
 });
 
+Deno.test("enil-build.sh and enil-run.sh pass resolved ENIL_RUN_SELF in --allow-run", async () => {
+  await using f = await fixture({
+    status: " 4d6aa18f daemon/vendor/linejs",
+    denoOnPath: true,
+    denoInHome: true,
+  });
+  const realDaemon = await Deno.realPath(`${f.plugin}/daemon`);
+  const build = await f.build();
+  assertEquals(build.code, 0, build.err);
+  assert(
+    build.out.includes(`,enil,${realDaemon}/enil --allow-env=`),
+    build.out,
+  );
+
+  // Remove compiled artifacts so enil-run.sh falls back to `deno run`.
+  await Deno.remove(`${f.plugin}/daemon/enil`);
+  await Deno.remove(`${f.plugin}/daemon/enil.rev`);
+
+  const realBinDeno = await Deno.realPath(`${f.bin}/deno`);
+  const pathRun = await f.run();
+  assertEquals(pathRun.code, 0, pathRun.err);
+  assert(
+    pathRun.out.includes(`,enil,${realBinDeno} --allow-env=`),
+    pathRun.out,
+  );
+
+  await Deno.remove(`${f.bin}/deno`);
+  const realHomeDeno = await Deno.realPath(`${f.home}/.deno/bin/deno`);
+  const homeRun = await f.run();
+  assertEquals(homeRun.code, 0, homeRun.err);
+  assert(
+    homeRun.out.includes(`,enil,${realHomeDeno} --allow-env=`),
+    homeRun.out,
+  );
+});
+
 async function exists(path: string): Promise<boolean> {
   try {
     await Deno.stat(path);

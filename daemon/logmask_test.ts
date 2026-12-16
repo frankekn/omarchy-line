@@ -119,4 +119,29 @@ Deno.test("errorLine appends allowlisted error codes without leaking unsafe data
     data: { code: "https://example.com/u0123456789abcdef0123456789abcdef" },
   });
   assertEquals(errorLine(unsafe), "Error: push sign-on refused");
+
+  const directErrorCode = Object.assign(new Error("refresh failed"), {
+    data: { errorCode: "RETRY_REQUIRED" },
+  });
+  assertEquals(
+    errorLine(directErrorCode),
+    "Error: refresh failed [RETRY_REQUIRED]",
+  );
+
+  // Full refresh failure message is >120 chars and truncates INVALID_REQUEST mid-word;
+  // nested accessTokenRefreshException.errorCode must still surface [INVALID_REQUEST].
+  const nestedRefreshErr = Object.assign(
+    new Error(
+      'Request internal failed, refresh(/EXT/auth/tokenrefresh/v1) -> {"accessTokenRefreshException":{"errorCode":"INVALID_REQUEST"}}',
+    ),
+    {
+      data: {
+        accessTokenRefreshException: { errorCode: "INVALID_REQUEST" },
+      },
+    },
+  );
+  assertEquals(
+    errorLine(nestedRefreshErr).endsWith(" [INVALID_REQUEST]"),
+    true,
+  );
 });
