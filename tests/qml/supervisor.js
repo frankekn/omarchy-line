@@ -28,7 +28,8 @@ function fixture() {
     phase: "idle", lastRequestMs: 0, requestMs: 0,
     suspectPid: "", suspectSinceMs: 0, graceMs: 10000, acted: false,
     remoteLoaded: false, remoteReadFailed: false, remoteSaveErrorVisible: false,
-    remoteReloading: false, remoteReloadAgain: false, remoteReadDeadline: timer(),
+    remoteReloading: false, remoteReloadAgain: false, remoteReadRetried: false,
+    remoteReadDeadline: timer(),
     remoteConfigObj: {}, remoteUrl: "", remoteProfile: "",
     remotePendingObj: null, remotePendingUrl: "", remotePendingProfile: "",
     remoteQueued: null, remoteSaveInFlight: false, remoteRestartPending: false,
@@ -48,7 +49,7 @@ function fixture() {
     request: ["force"], restart: [], beginProbe: [], probeReply: ["line"],
     probeFinished: ["healthy"], statusFinished: ["exitCode", "text"],
     runAction: ["action", "reason"], finish: ["healthy"],
-    reloadRemoteConfig: [], startRemoteRead: [], finishRemoteRead: [],
+    reloadRemoteConfig: [], startRemoteRead: [], remoteReadTimedOut: [], finishRemoteRead: [],
     drainRemoteChanges: [], onRemoteConfigLoaded: ["text"],
     onRemoteConfigLoadFailed: ["error"], pumpRemoteSave: [],
     reportRemoteSaveFailure: ["error"],
@@ -310,11 +311,29 @@ for (const text of [undefined, "", "{", "null", "[]", "42", '"text"']) {
   assert.equal(f.reloads, 2, "fileChanged during the save waits for completion");
   f.root.onRemoteConfigSaved();
   assert.equal(f.reloads, 3);
-  f.root.onRemoteConfigLoadFailed(FileViewError.Unknown);
-  assert.equal(f.root.remoteReloading, false);
-  f.root.reloadRemoteConfig();
+  f.root.remoteReadTimedOut();
+  assert.equal(f.reloads, 4, "a lost callback starts one automatic reread");
+  assert.equal(f.root.remoteReloading, true);
+  assert.equal(f.root.remoteReadFailed, false);
+  assert.deepEqual(f.saveErrors, []);
   f.root.onRemoteConfigLoaded(f.written[0]);
-  assert.equal(f.actions.length, 1, "recovery drains the restart owed after a timed-out read");
+  assert.equal(f.actions.length, 1, "the automatic reread drains the owed restart");
+}
+{
+  const f = fixture();
+  f.root.onRemoteConfigLoaded("{}");
+  f.root.reloadRemoteConfig();
+  f.root.saveRemoteConfig("http://new", null);
+  f.root.remoteReadTimedOut();
+  f.root.remoteReadTimedOut();
+  f.root.remoteReadTimedOut();
+  assert.equal(f.reloads, 2, "bound retries even when no callback ever arrives");
+  assert.equal(f.root.remoteReloading, false);
+  assert.equal(f.root.remoteReadFailed, true);
+  assert.equal(f.saveErrors.length, 1);
+  assert.equal(f.written.length, 0);
+  f.root.onRemoteConfigLoaded("{}");
+  assert.equal(f.written.length, 0, "a late response cannot replay a rejected edit");
 }
 // A persisted change is owed one restart even if its queued replacement fails.
 for (const service of ["idle", "busy", "timeout"]) {

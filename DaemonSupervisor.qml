@@ -32,9 +32,10 @@ QtObject {
   property bool remoteReadFailed: false
   property bool remoteReloading: false
   property bool remoteReloadAgain: false
+  property bool remoteReadRetried: false
   property Timer remoteReadDeadline: Timer {
     interval: 10000
-    onTriggered: root.onRemoteConfigLoadFailed(FileViewError.Unknown)
+    onTriggered: root.remoteReadTimedOut()
   }
   property bool remoteSaveErrorVisible: false
   property var remoteConfigObj: ({})
@@ -154,6 +155,7 @@ QtObject {
       return
     }
     root.remoteReloading = true
+    root.remoteReadRetried = false
     // An atomic save also fires fileChanged. Wait for the write to unwind.
     if (!root.remoteSaveInFlight) root.startRemoteRead()
   }
@@ -162,6 +164,19 @@ QtObject {
     root.remoteReloadAgain = false
     root.remoteReadDeadline.restart()
     root.remoteConfigFile.reload()
+  }
+
+  function remoteReadTimedOut() {
+    if (!root.remoteReloading || root.remoteSaveInFlight) return
+    // Only retry a missing callback. Malformed JSON and explicit read errors
+    // fail closed immediately. FileView has no request ID for late callbacks.
+    if (!root.remoteReadRetried) {
+      root.remoteReadRetried = true
+      root.startRemoteRead()
+      return
+    }
+    root.remoteReloadAgain = false
+    root.onRemoteConfigLoadFailed(FileViewError.Unknown)
   }
 
   function finishRemoteRead() {

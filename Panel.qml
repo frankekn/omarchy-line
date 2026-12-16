@@ -3149,8 +3149,8 @@ Panel {
     function onRemoteSwitching() {
       root.notice = root.tr("remote.switching")
     }
-    function onRemoteSaveFailed() {
-      root.notice = root.tr("remote.saveFailed")
+    function onRemoteSaveFailed(error) {
+      root.notice = root.tr(error === "remote.json read failed" ? "remote.readFailed" : "remote.saveFailed")
     }
     function onFinished(healthy) {
       if (root.notice === root.tr("daemon.starting") || root.notice === root.tr("remote.switching"))
