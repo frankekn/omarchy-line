@@ -957,7 +957,7 @@ textarea::placeholder {
    Opening a chat scrolls to the bottom; rows there must not be estimated, or
    the scroll lands short. WebKit can otherwise skip a jump to an unrendered
    row. */
-.message-row:nth-last-child(-n + 30),
+.message-row[data-tail],
 .message-row.quote-target {
   content-visibility: visible;
 }

@@ -122,9 +122,13 @@ async function olderSuperseded(h) {
     .waitFor();
   await page.getByRole("button", { name: "Load older messages" }).click();
   await until(() => older, "older request before sync");
-  if (await page.locator("#jump-latest").isVisible()) {
-    await page.locator("#jump-latest").click();
-  }
+  // The history request can reach the stub before the scroll event reveals
+  // the button. This receipt scenario needs a reader following the tail.
+  await page.locator("#jump-latest").click();
+  await page.waitForFunction(() => {
+    const list = document.getElementById("messages");
+    return list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
+  });
   let seq = Math.max(0, ...(state.events || []).map((event) => event.seq)) +
     10000;
   tap.socket.send(JSON.stringify({
@@ -633,6 +637,8 @@ async function reactionPickerDuringUpdates(h) {
     name: "Message actions",
     exact: true,
   });
+  await more.focus();
+  await more.press("Enter");
   const originalReact = await react.elementHandle();
   const originalCopy = await messageRow.locator('[data-action="copy"]')
     .elementHandle();
@@ -650,8 +656,6 @@ async function reactionPickerDuringUpdates(h) {
     }));
 
   assert.equal(await react.getAttribute("aria-expanded"), "false");
-  await more.focus();
-  await more.press("Enter");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   const nice = messageRow.getByRole("button", { name: "Like", exact: true });

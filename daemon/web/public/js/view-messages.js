@@ -39,7 +39,7 @@ export function createMessagesView(ctx) {
   const pendingFor = (...args) => ctx.pendingFor(...args);
   const addMedia = (...args) => ctx.addMedia(...args);
   const retrySend = (...args) => ctx.retrySend(...args);
-  const { messageNode, updateMessageParts, actionFocus } =
+  const { messageNode, updateMessageParts, actionFocus, populateActions } =
     makeMessageNodeBuilder({
       model,
       t,
@@ -118,9 +118,16 @@ export function createMessagesView(ctx) {
     ctx.resetReactionPickers();
   }
   function openMessageMenu(trigger) {
+    const row = trigger.closest(".message-row");
+    const message = rowMessages.get(row);
+    if (!message || !list.contains(row)) return;
+    const actions = trigger.parentElement;
+    if (!actions.querySelector(".message-action")) {
+      populateActions(actions, message);
+    }
     const owner = actionMenu.row;
     const resume = owner ? menuWasFollowing : isFollowing(list);
-    if (owner && owner !== trigger.closest(".message-row")) {
+    if (owner && owner !== row) {
       actionMenu.close(false, false);
     }
     endProgrammaticScroll();
@@ -128,10 +135,7 @@ export function createMessagesView(ctx) {
     interruptFollowing();
     menuWasFollowing = resume;
     actionMenu.open(trigger);
-    const row = trigger.closest(".message-row");
-    if (row && renderedChat) {
-      ctx.prepareShare?.(renderedChat, rowMessages.get(row));
-    }
+    if (renderedChat) ctx.prepareShare?.(renderedChat, message);
     updateNavigation();
   }
   function resumeMenuFollowing(allowed) {
@@ -171,14 +175,33 @@ export function createMessagesView(ctx) {
       selectionVisibility.delete(row);
     }
   }
+  // A positional selector invalidates the entire history on each append.
+  // Mark only the rows crossing the boundary of the measured tail.
+  const tailSize = 30;
+  let measuredTail = new Set();
+  function updateMeasuredTail(keys) {
+    const next = new Set();
+    for (let i = Math.max(0, keys.length - tailSize); i < keys.length; i++) {
+      const record = records.get(keys[i]);
+      if (!record?.message) continue;
+      next.add(record.node);
+      if (!measuredTail.has(record.node)) {
+        record.node.setAttribute("data-tail", "");
+      }
+    }
+    for (const node of measuredTail) {
+      if (!next.has(node)) node.removeAttribute("data-tail");
+    }
+    measuredTail = next;
+  }
   function keepSelectedNewestVisible(list) {
     releaseSelectionVisibility();
     const selection = globalThis.getSelection();
     if (!selection || selection.isCollapsed) return;
-    // CSS keeps the newest 30 rows visible. WebKit can temporarily lose
+    // The newest rows stay visible. WebKit can temporarily lose
     // selected text when an append moves one of them back to auto.
     const rows = list.children;
-    for (let i = Math.max(0, rows.length - 30); i < rows.length; i++) {
+    for (let i = Math.max(0, rows.length - tailSize); i < rows.length; i++) {
       const row = rows[i];
       if (
         !row.classList.contains("message-row") ||
@@ -446,6 +469,7 @@ export function createMessagesView(ctx) {
         order.unshift("control:older");
         renderedDesired.unshift({ key: "control:older", type: "older" });
       } else setOlderAvailable(records.get("control:older").node, true);
+      updateMeasuredTail(order);
       // Let the browser clamp the scroll position after the removals. Read
       // and correct it in the next frame, after layout has caught up.
       trimFrame = requestAnimationFrame(() => {
@@ -583,6 +607,7 @@ export function createMessagesView(ctx) {
       stopMediaIn(list);
       list.replaceChildren();
       records.clear();
+      measuredTail.clear();
       releaseSelectionVisibility();
       order = [];
       renderedRows = [];
@@ -601,6 +626,12 @@ export function createMessagesView(ctx) {
       String(newest.id) !== String(renderedTail.id) &&
       compareMessages(newest, renderedTail) > 0 &&
       !records.has(`message:${newest.id}:0`);
+    // Read the outgoing tail before trimming or changing group corners.
+    // Measuring it between removal and insertion forces an extra layout.
+    const oldTail = appended && records.get(order.at(-1));
+    const oldTailHeight = oldTail?.message
+      ? oldTail.node.getBoundingClientRect().height
+      : 0;
     // A local navigation cue only. Never infer a server unread count from
     // the visible window, or count a history page as a live arrival.
     if (
@@ -887,12 +918,15 @@ export function createMessagesView(ctx) {
         // deferred. Preserve its block size before changing the last child.
         // This is a fallback, not fixed sizing. Edits, resizing or text-size
         // changes can leave offscreen estimates stale until the row is laid out.
-        const height = formerTail.node.getBoundingClientRect().height;
+        const height = formerTail === oldTail
+          ? oldTailHeight
+          : formerTail.node.getBoundingClientRect().height;
         if (height > 0) {
           formerTail.node.style.containIntrinsicBlockSize = `auto ${height}px`;
         }
       }
     }
+    updateMeasuredTail(keys);
     // A top trim followed by an append leaves all retained nodes in order.
     if (
       changes.removed.length && !changes.moved.length &&

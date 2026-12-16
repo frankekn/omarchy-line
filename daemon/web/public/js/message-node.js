@@ -358,125 +358,140 @@ export function makeMessageNodeBuilder(deps) {
       !message.pending && !message.unsent &&
       !["CHATEVENT", "POSTNOTIFICATION"].includes(message.contentType)
     ) {
-      const actions = el("span", "message-actions");
-      const reply = messageAction("reply", "reply");
-      reply.addEventListener("click", () => {
-        const current = rowMessages.get(reply.closest(".message-row"));
-        if (current) startReply(current);
-      });
-      actions.append(reply);
-      const react = messageAction("reaction", "sticker");
-      const reactionId = encodeURIComponent(String(message.id));
-      react.id = `reaction-trigger-${reactionId}`;
-      react.setAttribute("aria-expanded", "false");
-      const closePicker = (picker) => {
-        closeReactionPicker(String(message.id));
-        react.setAttribute("aria-expanded", "false");
-        react.removeAttribute("aria-controls");
-        actionFocus(react)?.focus({ preventScroll: true });
-        picker?.remove();
-      };
-      react.addEventListener("click", () => {
-        const currentColumn = react.closest(".message-column");
-        if (!currentColumn) return;
-        const id = String(message.id);
-        if (!toggleReactionPicker(id)) {
-          closePicker(currentColumn.querySelector(".reaction-picker"));
-          return;
-        }
-        const picker = el("div", "reaction-picker");
-        picker.id = `reaction-picker-${reactionId}`;
-        picker.setAttribute("role", "group");
-        picker.setAttribute("aria-labelledby", react.id);
-        react.setAttribute("aria-expanded", "true");
-        react.setAttribute("aria-controls", picker.id);
-        for (const [type, emoji] of Object.entries(reactionTypes)) {
-          const button = el("button", "", emoji);
-          button.type = "button";
-          button.title = t(`reaction${type}`);
-          button.setAttribute("aria-label", t(`reaction${type}`));
-          button.addEventListener("click", () => {
-            closePicker(picker);
-            command("react", { chat, messageId: String(message.id), type })
-              .catch(
-                displayError,
-              );
-          });
-          picker.append(button);
-        }
-        const undo = el("button");
-        undo.append(icon("close"));
-        undo.type = "button";
-        undo.title = t("undoReaction");
-        undo.setAttribute("aria-label", t("undoReaction"));
-        undo.addEventListener("click", () => {
-          closePicker(picker);
-          command("react", {
-            chat,
-            messageId: String(message.id),
-            type: "UNDO",
-          })
-            .catch(displayError);
-        });
-        picker.append(undo);
-        currentColumn.append(picker);
-        picker.firstElementChild.focus({ preventScroll: true });
-        suspendPaging(200);
-        picker.scrollIntoView({ block: "nearest", behavior: "instant" });
-      });
-      actions.append(react);
-      appendMessageActions(actions, chat, message, system ? "" : body);
-      if (own) {
-        const unsend = messageAction("unsend", "unsend");
-        unsend.addEventListener("click", () => {
-          if (confirm(t("confirmUnsend"))) {
-            command("unsend", { chat, messageId: String(message.id) }).catch(
-              displayError,
-            );
-          }
-        });
-        actions.append(unsend);
-      }
-      const remove = messageAction("deleteMessage", "trash");
-      remove.addEventListener("click", () => {
-        if (confirm(t("confirmDeleteMessage"))) {
-          command("deleteMessage", { chat, messageId: String(message.id) })
-            .then(() => toast(t("messageDeleted"), true))
-            .catch(displayError);
-        }
-      });
-      actions.append(remove);
-      const more = el("button", "message-more");
-      more.type = "button";
-      more.title = t("messageActions");
-      more.setAttribute("aria-label", t("messageActions"));
-      more.setAttribute("aria-haspopup", "menu");
-      more.setAttribute("aria-expanded", "false");
-      more.setAttribute("aria-controls", "message-action-menu");
-      more.append(icon("more"));
-      more.setAttribute("popovertarget", "message-action-menu");
-      more.addEventListener("click", (event) => {
-        event.preventDefault();
-        openMessageMenu(more);
-      });
-      more.addEventListener("keydown", (event) => {
-        if (
-          event.isComposing || event.ctrlKey || event.metaKey || event.altKey
-        ) {
-          return;
-        }
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          openMessageMenu(more);
-        }
-      });
-      actions.append(more);
-      meta.append(actions);
+      meta.append(messageActions());
     }
     footer.append(meta);
     column.append(footer);
     row.append(column);
     return row;
+  }
+
+  // Most rows never open a menu. Build their backing buttons only on use,
+  // from the current message rather than the one that created the row.
+  function populateActions(actions, message) {
+    const chat = model.active;
+    const reply = messageAction("reply", "reply");
+    reply.addEventListener("click", () => {
+      const current = rowMessages.get(reply.closest(".message-row"));
+      if (current) startReply(current);
+    });
+    actions.append(reply);
+    const react = messageAction("reaction", "sticker");
+    const reactionId = encodeURIComponent(String(message.id));
+    react.id = `reaction-trigger-${reactionId}`;
+    react.setAttribute("aria-expanded", "false");
+    const closePicker = (picker) => {
+      closeReactionPicker(String(message.id));
+      react.setAttribute("aria-expanded", "false");
+      react.removeAttribute("aria-controls");
+      actionFocus(react)?.focus({ preventScroll: true });
+      picker?.remove();
+    };
+    react.addEventListener("click", () => {
+      const currentColumn = react.closest(".message-column");
+      if (!currentColumn) return;
+      const id = String(message.id);
+      if (!toggleReactionPicker(id)) {
+        closePicker(currentColumn.querySelector(".reaction-picker"));
+        return;
+      }
+      const picker = el("div", "reaction-picker");
+      picker.id = `reaction-picker-${reactionId}`;
+      picker.setAttribute("role", "group");
+      picker.setAttribute("aria-labelledby", react.id);
+      react.setAttribute("aria-expanded", "true");
+      react.setAttribute("aria-controls", picker.id);
+      for (const [type, emoji] of Object.entries(reactionTypes)) {
+        const button = el("button", "", emoji);
+        button.type = "button";
+        button.title = t(`reaction${type}`);
+        button.setAttribute("aria-label", t(`reaction${type}`));
+        button.addEventListener("click", () => {
+          closePicker(picker);
+          command("react", { chat, messageId: String(message.id), type })
+            .catch(
+              displayError,
+            );
+        });
+        picker.append(button);
+      }
+      const undo = el("button");
+      undo.append(icon("close"));
+      undo.type = "button";
+      undo.title = t("undoReaction");
+      undo.setAttribute("aria-label", t("undoReaction"));
+      undo.addEventListener("click", () => {
+        closePicker(picker);
+        command("react", {
+          chat,
+          messageId: String(message.id),
+          type: "UNDO",
+        })
+          .catch(displayError);
+      });
+      picker.append(undo);
+      currentColumn.append(picker);
+      picker.firstElementChild.focus({ preventScroll: true });
+      suspendPaging(200);
+      picker.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+    actions.append(react);
+    appendMessageActions(
+      actions,
+      chat,
+      message,
+      message.decryptFailed ? "" : messageBody(message),
+    );
+    if (message.from === model.account) {
+      const unsend = messageAction("unsend", "unsend");
+      unsend.addEventListener("click", () => {
+        if (confirm(t("confirmUnsend"))) {
+          command("unsend", { chat, messageId: String(message.id) }).catch(
+            displayError,
+          );
+        }
+      });
+      actions.append(unsend);
+    }
+    const remove = messageAction("deleteMessage", "trash");
+    remove.addEventListener("click", () => {
+      if (confirm(t("confirmDeleteMessage"))) {
+        command("deleteMessage", { chat, messageId: String(message.id) })
+          .then(() => toast(t("messageDeleted"), true))
+          .catch(displayError);
+      }
+    });
+    actions.append(remove);
+  }
+
+  function messageActions() {
+    const actions = el("span", "message-actions");
+    const more = el("button", "message-more");
+    more.type = "button";
+    more.title = t("messageActions");
+    more.setAttribute("aria-label", t("messageActions"));
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    more.setAttribute("aria-controls", "message-action-menu");
+    more.append(icon("more"));
+    more.setAttribute("popovertarget", "message-action-menu");
+    more.addEventListener("click", (event) => {
+      event.preventDefault();
+      openMessageMenu(more);
+    });
+    more.addEventListener("keydown", (event) => {
+      if (
+        event.isComposing || event.ctrlKey || event.metaKey || event.altKey
+      ) {
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        openMessageMenu(more);
+      }
+    });
+    actions.append(more);
+    return actions;
   }
 
   function updateReactions(oldReactions, newReactions) {
@@ -555,6 +570,9 @@ export function makeMessageNodeBuilder(deps) {
     const newMeta = newFooter.querySelector(":scope > .message-meta");
     const oldActions = oldMeta.querySelector(":scope > .message-actions");
     const newActions = newMeta.querySelector(":scope > .message-actions");
+    if (oldActions?.querySelector(".message-action") && newActions) {
+      populateActions(newActions, message);
+    }
     const keepActions = oldActions && newActions &&
       oldActions.children.length === newActions.children.length &&
       [...oldActions.children].every((button, index) =>
@@ -637,5 +655,5 @@ export function makeMessageNodeBuilder(deps) {
     }
   }
 
-  return { messageNode, updateMessageParts, actionFocus };
+  return { messageNode, updateMessageParts, actionFocus, populateActions };
 }
