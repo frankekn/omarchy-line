@@ -497,4 +497,10 @@ Deno.test("push refresh scheduling happens only after dirtyMids update in onInco
   const dirtyAt = fnBody.indexOf("dirtyMids.set(chat, {");
   const schedAt = fnBody.indexOf("scheduleRefresh();", dirtyAt);
   assert(dirtyAt > 0 && schedAt > dirtyAt);
+
+  const pubStart = fnBody.indexOf("if (publishedSummary) {");
+  const pubEnd = fnBody.indexOf("const canSettleLocally", pubStart);
+  const pubBlock = fnBody.slice(pubStart, pubEnd);
+  assert(pubBlock.includes("if (message.id) {"));
+  assert(pubBlock.includes("chatSummaryMessageIds.delete(chat)"));
 });

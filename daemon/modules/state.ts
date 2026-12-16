@@ -935,10 +935,14 @@ export function clearWanted(): void {
 
 /** Flush queued state.json, hidden.json, and events.json atomic writes before shutdown. */
 export async function flushStateFiles(): Promise<void> {
-  cancelStateWrite();
+  if (stateWriteTimer !== null) {
+    cancelStateWrite();
+    writeState();
+  }
   if (eventsWriteTimer !== null) {
     clearTimeout(eventsWriteTimer);
     eventsWriteTimer = null;
+    writeEventsFile();
   }
   await Promise.allSettled([writing, hiddenWriting, eventsWriting]);
 }

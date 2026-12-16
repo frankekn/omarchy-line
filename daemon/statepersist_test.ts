@@ -389,3 +389,67 @@ Deno.test("writeState removes its opened temp file if sync or rename fails", asy
   assertEquals(m.removes, 1);
   assertEquals(m.renames, 0);
 });
+
+Deno.test("flushStateFiles writes queued throttled state.json and events.json unless blocked", async () => {
+  const stateHome = await Deno.makeTempDir({ prefix: "enil-flushstate-" });
+  const daemonDir = new URL("./", import.meta.url).pathname;
+  const script = `
+    import { assertEquals } from "@std/assert";
+    import {
+      blockStateWrites,
+      bumpChatsRevision,
+      flushStateFiles,
+      pushEvent,
+      scheduleStateWrite,
+      writeState,
+    } from ${JSON.stringify(daemonDir + "modules/state.ts")};
+    import { EVENTS_PATH, STATE_DIR, STATE_PATH } from ${
+    JSON.stringify(daemonDir + "modules/env.ts")
+  };
+
+    await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+    await writeState();
+    bumpChatsRevision();
+    scheduleStateWrite();
+    pushEvent({ kind: "deleteChat", chat: "c-flushed" });
+    await flushStateFiles();
+
+    const s1 = JSON.parse(await Deno.readTextFile(STATE_PATH));
+    const e1 = JSON.parse(await Deno.readTextFile(EVENTS_PATH));
+    assertEquals(s1.chatsRevision, 1);
+    assertEquals(e1.events.map((e: { chat?: string }) => e.chat), ["c-flushed"]);
+
+    blockStateWrites();
+    bumpChatsRevision();
+    scheduleStateWrite();
+    pushEvent({ kind: "deleteChat", chat: "c-blocked" });
+    await flushStateFiles();
+
+    const s2 = JSON.parse(await Deno.readTextFile(STATE_PATH));
+    const e2 = JSON.parse(await Deno.readTextFile(EVENTS_PATH));
+    assertEquals(s2.chatsRevision, 1);
+    assertEquals(e2.events.map((e: { chat?: string }) => e.chat), ["c-flushed"]);
+  `;
+  try {
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: ["eval", "--ext=ts", script],
+      stdin: "null",
+      stdout: "piped",
+      stderr: "piped",
+      clearEnv: true,
+      env: {
+        HOME: Deno.env.get("HOME") ?? "/",
+        PATH: Deno.env.get("PATH") ?? "",
+        XDG_STATE_HOME: stateHome,
+      },
+    }).output();
+    assertEquals(
+      out.code,
+      0,
+      new TextDecoder().decode(out.stderr) +
+        new TextDecoder().decode(out.stdout),
+    );
+  } finally {
+    await Deno.remove(stateHome, { recursive: true }).catch(() => {});
+  }
+});

@@ -320,7 +320,11 @@ async function onIncomingMessage(
       publishedSummary = true;
     }
     if (publishedSummary) {
-      chatSummaryStore.chatSummaryMessageIds.set(chat, message.id);
+      if (message.id) {
+        chatSummaryStore.chatSummaryMessageIds.set(chat, message.id);
+      } else if (repaintedRow || repaintedChat === null) {
+        chatSummaryStore.chatSummaryMessageIds.delete(chat);
+      }
     }
     const canSettleLocally = Boolean(message.id) && repaintedChat !== null &&
       hadCachedSummary && publishedSummary && !message.decryptFailed;

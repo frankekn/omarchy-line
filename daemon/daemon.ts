@@ -395,6 +395,7 @@ async function main() {
       profileManager?.notifyResume();
     });
     if (
+      Deno.build.os === "linux" &&
       shouldRunSleepMonitor({
         ...detectSleepMonitorEnv(),
         isDefaultProfile: true,

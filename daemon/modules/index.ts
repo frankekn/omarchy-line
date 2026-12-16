@@ -760,8 +760,22 @@ export function createMessageIndex(
         markAccountDirty(myMid);
       }
     },
-    onFileDirty(myMid) {
-      if (SEGMENT_RE.test(myMid)) markAccountDirty(myMid);
+    onFileDirty(myMid, chat) {
+      if (!SEGMENT_RE.test(myMid)) return;
+      markAccountDirty(myMid);
+      if (!SEGMENT_RE.test(chat)) return;
+      try {
+        const database = ensureDb();
+        runInTransaction(database, () => {
+          forgetPages(database, myMid, chat);
+          database.prepare(
+            "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
+          ).run(myMid, chat);
+        });
+        markAccountDirty(myMid);
+      } catch {
+        // Non-fatal: markAccountDirty ensures next sync checks disk.
+      }
     },
   };
 

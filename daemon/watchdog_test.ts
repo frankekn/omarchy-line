@@ -350,6 +350,13 @@ Deno.test("sleep monitor skips child profiles, non-Linux hosts, and headless ser
   assertEquals(isNonLoopbackWebAddr("127.0.0.1:3440"), false);
   assertEquals(isNonLoopbackWebAddr("localhost:3440"), false);
   assertEquals(isNonLoopbackWebAddr("[::1]:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("::1"), false);
+  assertEquals(isNonLoopbackWebAddr("[0:0:0:0:0:0:0:1]:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("[::ffff:127.0.0.1]:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("[0:0:0:0:0:ffff:127.0.0.1]:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("[::ffff:127.0.0.0]:3440"), false);
+  assertEquals(isNonLoopbackWebAddr("[::ffff:100.83.48.31]:3440"), true);
+  assertEquals(isNonLoopbackWebAddr("[::]:3440"), true);
   assertEquals(isNonLoopbackWebAddr("100.83.48.31:3440"), true);
   assertEquals(isNonLoopbackWebAddr(":3440"), true);
   assertEquals(isNonLoopbackWebAddr("0.0.0.0:3440"), true);

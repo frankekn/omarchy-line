@@ -182,7 +182,6 @@ export function defaultProfileSpawner(
 ): ProfileSpawner {
   return (name: string, stateDir: string): SpawnedProcess => {
     const allowRun = [
-      "dbus-monitor",
       "wl-paste",
       "ffmpegthumbnailer",
       "ffmpeg",
