@@ -94,6 +94,103 @@ function openEventDb(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   });
 }
 
+function removeWalSidecars(dbPath: string): void {
+  for (const suffix of ["-wal", "-shm"]) {
+    try {
+      Deno.removeSync(`${dbPath}${suffix}`);
+    } catch { /* absent */ }
+  }
+}
+
+/**
+ * Rebuild a legacy `auto_vacuum=0` eventlog into a fresh staged DB and swap
+ * atomically. `VACUUM` itself uses SQLite's `ATTACH` mechanism and fails with
+ * `SQLITE_LIMIT_ATTACHED = 0` under Deno's scoped permission flags.
+ */
+function migrateAutoVacuum(
+  dbPath: string,
+  opened: DatabaseSync,
+  busyTimeoutMs: number,
+): DatabaseSync {
+  if (dbPath === ":memory:" || dbPath.startsWith("file:")) return opened;
+  const avRow = opened.prepare("PRAGMA auto_vacuum").get() as
+    | { auto_vacuum?: number }
+    | undefined;
+  if (Number(avRow?.auto_vacuum ?? 0) === 2) return opened;
+
+  const stagePath = `${dbPath}.migrate-${crypto.randomUUID()}.tmp`;
+  let oldInTx = false;
+  let oldClosed = false;
+  let stage: DatabaseSync | null = null;
+  let stageInTx = false;
+  try {
+    opened.exec("BEGIN IMMEDIATE");
+    oldInTx = true;
+
+    stage = openEventDb(stagePath, busyTimeoutMs);
+    const metaRows = opened.prepare("SELECT key, value FROM event_meta")
+      .all() as unknown as Array<{ key: string; value: string }>;
+    const eventRows = opened.prepare(
+      "SELECT seq, at, kind, chat, payload FROM events ORDER BY seq ASC",
+    ).all() as unknown as Array<{
+      seq: number;
+      at: number;
+      kind: string;
+      chat: string;
+      payload: string;
+    }>;
+
+    stage.exec("BEGIN");
+    stageInTx = true;
+    const insMeta = stage.prepare(
+      "INSERT OR REPLACE INTO event_meta (key, value) VALUES (?, ?)",
+    );
+    for (const row of metaRows) insMeta.run(row.key, row.value);
+    const insEv = stage.prepare(
+      "INSERT INTO events (seq, at, kind, chat, payload) VALUES (?, ?, ?, ?, ?)",
+    );
+    for (const row of eventRows) {
+      insEv.run(row.seq, row.at, row.kind, row.chat, row.payload);
+    }
+    stage.exec("COMMIT");
+    stageInTx = false;
+
+    stage.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    const stageAv = stage.prepare("PRAGMA auto_vacuum").get() as
+      | { auto_vacuum?: number }
+      | undefined;
+    if (Number(stageAv?.auto_vacuum ?? 0) !== 2) {
+      throw new Error("staged eventlog missing incremental auto_vacuum");
+    }
+    stage.close();
+    stage = null;
+    removeWalSidecars(stagePath);
+
+    opened.exec("ROLLBACK");
+    oldInTx = false;
+    opened.close();
+    oldClosed = true;
+    removeWalSidecars(dbPath);
+    Deno.renameSync(stagePath, dbPath);
+    removeWalSidecars(dbPath);
+    return openEventDb(dbPath, busyTimeoutMs);
+  } catch {
+    if (stageInTx && stage) {
+      try {
+        stage.exec("ROLLBACK");
+      } catch { /* rolled back */ }
+    }
+    closeQuietly(stage);
+    removeDbFiles(stagePath);
+    if (oldInTx && !oldClosed) {
+      try {
+        opened.exec("ROLLBACK");
+      } catch { /* rolled back */ }
+    }
+    return oldClosed ? openEventDb(dbPath, busyTimeoutMs) : opened;
+  }
+}
+
 export function createEventLog(
   dbPath: string,
   opts: { maxEvents?: number; busyTimeoutMs?: number } = {},
@@ -115,16 +212,9 @@ export function createEventLog(
 
   function ensureDb(): DatabaseSync {
     if (db) return db;
-    const opened = openEventDb(dbPath, busyTimeoutMs);
+    let opened = openEventDb(dbPath, busyTimeoutMs);
     try {
-      const avRow = opened.prepare("PRAGMA auto_vacuum").get() as
-        | { auto_vacuum?: number }
-        | undefined;
-      if (Number(avRow?.auto_vacuum ?? 0) !== 2) {
-        try {
-          opened.exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-        } catch { /* best-effort migration on existing eventlog.db */ }
-      }
+      opened = migrateAutoVacuum(dbPath, opened, busyTimeoutMs);
       opened.prepare(
         "INSERT OR IGNORE INTO event_meta (key, value) VALUES ('stream_id', ?)",
       ).run(crypto.randomUUID());
