@@ -1037,3 +1037,75 @@ Deno.test("flushFile calls onFileDirty after intervening sync and on write failu
     }
   });
 });
+
+Deno.test("syncAccount prunes orphan messages when new chat fails first write or account dir disappears", async () => {
+  await withEnv(async (dir, messagesDir, dbPath) => {
+    // 1. Missing account dir with no existing index.db must not create index.db.
+    const emptyIndex = createMessageIndex(dbPath);
+    try {
+      await emptyIndex.syncAccount(ME, messagesDir);
+      const exists = await Deno.stat(dbPath).then(() => true, () => false);
+      assertEquals(exists, false);
+    } finally {
+      emptyIndex.close();
+    }
+
+    const index = createMessageIndex(dbPath);
+    const store = createMessageStore(messagesDir, {
+      onWrite: index.storeObserver,
+    });
+    const pathB = `${messagesDir}/${ME}/${B}.jsonl`;
+    const origWriteText = Deno.writeTextFile;
+    const origReadDir = Deno.readDir;
+    let failWriteB = false;
+    try {
+      store.append(ME, A, [msg(1, "alpha")]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+
+      // 2. Brand-new chat B fails first Deno.writeTextFile after synchronous onAppend.
+      Deno.writeTextFile =
+        ((...argsList: Parameters<typeof Deno.writeTextFile>) => {
+          if (failWriteB && argsList[0] === pathB) {
+            failWriteB = false;
+            return Promise.reject(new Error("simulated disk full"));
+          }
+          return origWriteText(...argsList);
+        }) as typeof Deno.writeTextFile;
+      store.append(ME, B, [msg(2, "orphan-b", { to: B })]);
+      failWriteB = true;
+      await store.flush();
+      Deno.writeTextFile = origWriteText;
+
+      assertEquals(await index.syncAccountIfNeeded(ME, messagesDir), true);
+      assertEquals(
+        index.search(ME, args("orphan-b"), () => false).hits,
+        [],
+      );
+
+      // 3. Non-NotFound readDir error preserves indexed rows without pruning.
+      const denyReadDir = (() => {
+        throw new Deno.errors.PermissionDenied("denied");
+      }) as typeof Deno.readDir;
+      Deno.readDir = denyReadDir;
+      try {
+        await index.syncAccount(ME, messagesDir);
+      } finally {
+        Deno.readDir = origReadDir;
+      }
+      assertEquals(
+        index.search(ME, args("alpha"), () => false).hits.map((h) => h.id),
+        ["1"],
+      );
+
+      // 4. Removing the entire account directory (NotFound) prunes its orphan rows.
+      await Deno.remove(`${dir}/messages/${ME}`, { recursive: true });
+      await index.syncAccount(ME, messagesDir);
+      assertEquals(index.search(ME, args("alpha"), () => false).hits, []);
+    } finally {
+      Deno.writeTextFile = origWriteText;
+      Deno.readDir = origReadDir;
+      index.close();
+    }
+  });
+});
