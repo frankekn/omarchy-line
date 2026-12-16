@@ -412,7 +412,9 @@ const B = {
   avatarInitial: body("  function avatarInitial(text) {"),
   showAvatarAt: body("  function showAvatarAt(list, i) {"),
   takeWanted: body("  function takeWanted() {"),
+  canReadNow: body("  function canReadNow() {"),
   viewingChat: body("  function viewingChat() {"),
+  flushDeferredRead: body("  function flushDeferredRead() {"),
   resumeViewing: body("  function resumeViewing() {"),
   // U59: Ctrl+V. The panel cannot read the Wayland clipboard, so what the key
   // does is decided in two halves -- one frame out, one answer back -- and both
@@ -597,6 +599,10 @@ function makeEnv(opts) {
     // U70. The generation of the history on screen. loadHistory bumps it and
     // request() stamps every frame with it, so here it is just a number.
     historyGen: 0,
+    historyRemovals: {},
+    deferredReadChat: "",
+    get receiptReady() { return q(fCanReadNow); },
+    flushDeferredRead() { return q(fFlushRead); },
     atBottom: true,
     prependAnchorIndex: -1,
     keepContentY: -1,
@@ -1461,6 +1467,7 @@ function makeEnv(opts) {
   const execed = []; // argv vectors handed to Quickshell.execDetached
   const focused = []; // who was asked for focus, in order
   const keyCatcher = {
+    Window: { active: true },
     width: 800,
     height: 600,
     forceActiveFocus() {
@@ -1919,7 +1926,9 @@ function makeEnv(opts) {
   const fAvatarInitial = mk("avatarInitial", ["text"]);
   const fShowAvatarAt = mk("showAvatarAt", ["list", "i"]);
   const fTakeWanted = mk("takeWanted");
+  const fCanReadNow = mk("canReadNow");
   const fViewingChat = mk("viewingChat");
+  const fFlushRead = mk("flushDeferredRead");
   const fResumeViewing = mk("resumeViewing");
   const fPasteClipboard = mk("pasteClipboard");
   const fClipboardBusy = mk("clipboardBusy");
@@ -1937,6 +1946,7 @@ function makeEnv(opts) {
   );
   const api = {
     root,
+    keyCatcher,
     sock,
     replyField,
     searchField,
@@ -2583,6 +2593,83 @@ ok(
   e.historyCalls.length === 1,
   "the heartbeat picks it up once the socket is back",
 );
+
+group("history replies cannot roll back live events or a newer visit");
+{
+  const x = makeEnv({ activeChat: { mid: "A" }, twoPane: true, view: "chat" });
+  const msg = (id, text) => ({ id, time: Number(id), text, from: "peer" });
+  const reply = (id, data) => x.onReply(JSON.stringify({ id, ok: true, data }));
+  for (const mid of ["A", "B", "A"]) {
+    x.root.activeChat = { mid };
+    x.root.loadHistory(mid, false);
+  }
+  reply(3, [msg("1", "latest")]);
+  reply(1, [msg("1", "old")]);
+  ok(x.root.messages[0].text === "latest" && x.root.historyCache.A.messages[0].text === "latest",
+    "A-B-A ignores the first A reply after the second A");
+  x.root.loadHistory("A", false);
+  x.root.loadHistory("A", false);
+  x.onReply(JSON.stringify({ id: 4, ok: false, error: "old" }));
+  ok(x.root.loading && x.root.notice !== "old", "obsolete failure leaves the newer load alone");
+  const initial = [msg("1", "old"), msg("2", "old"), msg("3", "old")];
+  x.root.messages = initial;
+  x.applyEvents([
+    { chat: "A", kind: "unsend", messageId: "1" },
+    { chat: "A", kind: "deleteMessage", messageId: "2" },
+    { chat: "A", kind: "edit", message: msg("3", "edited") },
+    { chat: "A", kind: "message", message: msg("4", "live") },
+  ]);
+  reply(5, initial);
+  ok(x.root.messages.map(m => m.id).join() === "1,3,4" && x.root.messages[0].unsent &&
+    x.root.messages[1].text === "edited" && x.root.historyCache.A.messages[0].unsent,
+    "late history preserves recall, deletion, edit, live append and the cached result");
+  ok(x.sent.filter(r => r.cmd === "markRead").length === 1, "replay sends no second receipt");
+  for (const kind of ["unsend", "edit"]) {
+    x.root.rememberHistory("B", initial);
+    x.applyEvents([{ kind, chat: "B", messageId: "1", message: msg("1", "changed") }]);
+    ok(!x.root.historyCache.B, kind + " invalidates inactive chat history");
+  }
+}
+
+{
+  const x = makeEnv({activeChat: {mid: "A"}, view: "chat"});
+  const initial = [1, 2, 3].map(id => ({id: String(id), time: id, from: "peer", text: "old"}));
+  x.root.eventsConsumed = true;
+  x.root.lastBootId = "boot";
+  x.root.lastSeq = 10;
+  x.root.loadedAt = 0;
+  x.root.loadHistory("A", false);
+  x.root.eventsSyncing = true;
+  const events = [
+    { seq: 11, kind: "unsend", chat: "A", messageId: "1" },
+    { seq: 12, kind: "deleteMessage", chat: "A", messageId: "2" },
+    { seq: 13, kind: "history", chat: "A", messages: initial },
+    { seq: 14, kind: "message", chat: "A", message: {id: "4", from: "peer", time: 4} },
+  ];
+  x.onPushedEvent({boot: "boot", event: events[3]});
+  x.parseEventsText(JSON.stringify({bootId: "boot", events}));
+  x.onReply(JSON.stringify({id: 1, ok: true, data: initial}));
+  x.applyEvents([{kind: "history", chat: "A", messages: initial}]);
+  ok(x.root.lastSeq === 14 && x.root.messages.map(m => m.id).join() === "1,3,4" &&
+    x.root.messages[0].unsent && x.root.messages[0].text !== "old",
+    "ring catch-up during the first load keeps tombstones and the queued live tail");
+  const first = makeEnv({activeChat: {mid: "A"}});
+  first.root.eventsSyncing = true;
+  first.root.loadedAt = 0;
+  first.root.loadHistory("A", false);
+  first.onPushedEvent({boot: "boot", event: events[3]});
+  first.parseEventsText(JSON.stringify({bootId: "boot", events}));
+  first.onReply(JSON.stringify({id: 1, ok: true, data: []}));
+  ok(first.root.messages.map(m => m.id).join() === "4" && first.root.lastSeq === 14,
+    "first ring adopts only events older than the first queued push");
+  const older = makeEnv({activeChat: {mid: "A"}});
+  older.root.messages = [initial[2]];
+  older.loadOlder();
+  older.applyEvents(events.slice(0, 2));
+  older.onReply(JSON.stringify({id: 1, ok: true, data: initial}));
+  ok(older.root.messages.map(m => m.id).join() === "1,3" && older.root.messages[0].unsent,
+    "older page excludes a deletion and redacts a recall received in flight");
+}
 
 // ------------------------------------------------ (d) U14: stale history reply
 group("(d) a history reply for a chat that is no longer open is ignored");
@@ -10313,6 +10400,67 @@ ok(e.root.messages.every(m => typeof m.day === "string"),
 // A receipt means a person saw the message. In two-pane the right pane keeps
 // the conversation after Esc, so an event landing there is not seen yet: same
 // rule as the loadHistory callers, one predicate for both.
+group("App window waits for focus and the bottom before sending receipts");
+{
+  const x = makeEnv({ activeChat: { mid: "C1" }, appWindow: true, twoPane: true, view: "chat" });
+  x.keyCatcher.Window.active = false;
+  x.applyEvents([EV(1, "message", "C1", { message: MSG("m1", "THEM", "first") })]);
+  x.keyCatcher.Window.active = true;
+  x.root.keepContentY = -1;
+  x.msgList.contentHeight = 600;
+  x.root.flushDeferredRead();
+  x.applyEvents([EV(2, "message", "C1", { message: MSG("m2", "THEM", "second") })]);
+  ok(!x.sent.length, "neither a background chat nor a reader above the tail sends a receipt");
+  x.root.keepContentY = -1;
+  x.msgList.toBottom();
+  x.root.flushDeferredRead();
+  x.root.flushDeferredRead();
+  ok(x.sent.length === 1 && x.sent[0].upTo === "m2", "returning sends one receipt for the latest incoming message");
+  x.keyCatcher.Window.active = false;
+  x.applyEvents([EV(3, "message", "C1", { message: MSG("m3", "THEM", "third") })]);
+  x.root.activeChat = { mid: "C2" };
+  x.keyCatcher.Window.active = true;
+  x.root.flushDeferredRead();
+  ok(x.sent.length === 1, "a deferred read cannot follow a switch");
+}
+{
+  const x = makeEnv({ activeChat: { mid: "C1" }, appWindow: true, twoPane: true, view: "chat" });
+  x.root.chats = [{ mid: "C1", unread: 1 }];
+  x.root.loadHistory("C1");
+  ok(x.sent[0].markRead === false, "App window waits for the page before marking it read");
+  x.keyCatcher.Window.active = false;
+  x.onReply(JSON.stringify({ id: 1, ok: true, data: [MSG("m1", "THEM", "a")] }));
+  x.flushLater();
+  ok(x.sent.length === 1, "focus lost while history was pending suppresses its receipt");
+  x.keyCatcher.Window.active = true;
+  x.root.flushDeferredRead();
+  ok(x.sent.length === 2 && x.sent[1].upTo === "m1", "focus restores a deferred history read");
+  x.root.view = "list";
+  x.request("sync", {});
+  x.onReply(JSON.stringify({ id: x.sent.at(-1).id, ok: true, data: {} }));
+  ok(x.sent.at(-1).cmd === "history" && !x.sent.at(-1).markRead && !x.root.deferredReadChat,
+    "manual sync in the list leaves the retained conversation unread");
+}
+{
+  const x = makeEnv({activeChat: {mid: "C1"}, view: "chat", appWindow: true, twoPane: true});
+  x.root.chats = [{mid: "C1", unread: 2}];
+  x.msgList.contentHeight = 1200;
+  x.msgList.contentY = 400;
+  x.root.messages = [MSG("1", "THEM", "a")];
+  x.root.loadHistory("C1", x.viewingChat());
+  x.onReply(JSON.stringify({id: 1, ok: true, data: [MSG("2", "THEM", "b")]}));
+  x.flushLater();
+  ok(!x.root.atBottom && !x.sent[0].markRead && x.sent.length === 1,
+    "sync above the tail does not force a jump or a receipt");
+  x.root.dropSocket();
+  x.root.eventsSyncing = true;
+  x.msgList.toBottom();
+  x.root.flushDeferredRead();
+  ok(x.sent.length === 1, "wait for event catch-up before a reconnect receipt");
+  x.parseEventsText(JSON.stringify({bootId: "boot", events: []}));
+  x.flushLater();
+  ok(x.sent.length === 2 && x.sent[1].upTo === "2", "a disconnect preserves a deferred read for this visit");
+}
 group("(rr) no receipt for a retained two-pane chat the user backed out of");
 e = makeEnv({ activeChat: { mid: "C1" }, twoPane: true, view: "list" });
 e.root.chats = [{ mid: "C1", unread: 0, lastTime: 500 }];
@@ -10362,7 +10510,7 @@ ok(e.sent.filter((r) => r.cmd === "markRead").length === 1,
    "single pane, chat open: the receipt still goes out");
 ok(/root\.viewingChat\(\)/.test(B.applyEvents) &&
      !/root\.view === "chat"/.test(B.applyEvents) &&
-     (src.match(/root\.loadHistory\([^)]*root\.viewingChat\(\)\)/g) || []).length === 4 &&
+     (src.match(/root\.loadHistory\([^)]*root\.viewingChat\(\)\)/g) || []).length === 5 &&
      !/loadHistory\([^)]*!root\.twoPane \|\| root\.view === "chat"\)/.test(src),
    "applyEvents and every gated loadHistory caller ask the one viewingChat() predicate");
 e = makeEnv({ activeChat: { mid: "C1" } });
@@ -10655,8 +10803,9 @@ ok(
   "consumeEventsFile is where the ring is consumed, on the events.json read",
 );
 ok(
-  /evs\.live && root\.loadedAt > 0 && !evs\.reload/.test(B.consumeEventsFile),
-  "with the three conditions that decide between an append and a refetch in one place",
+  /evs\.live && !evs\.reload/.test(B.consumeEventsFile) &&
+    /moved && \(!evs\.live \|\| root\.loadedAt === 0\)/.test(B.consumeEventsFile),
+  "ring replay and first-page recovery are independent",
 );
 ok(
   /id: quoteBlock/.test(msgRows) &&

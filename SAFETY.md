@@ -23,8 +23,11 @@ of them must update this page in the same commit.
   `off` across all clients via `ENIL_READ_RECEIPT_MODE`. In the
   `Center of screen` and `App window` placements, a chat stays in the right
   pane after you press Esc to go back to the list, but it gets no read
-  receipts until you view it again. Clicking into its reply box counts as viewing it, and sends one read
-  receipt for the messages that arrived in the meantime. When the web page
+  receipts until you view it again. Clicking the reply box resumes the chat.
+  The panel defers receipts while you are reading above the bottom or viewing
+  a picture. In **App window** mode the window must also have focus. The panel
+  rechecks the active chat and sends a single deferred receipt when you return
+  to the latest messages. When the web page
   batches live updates, it rechecks the active chat, read policy and scroll
   position after updating the message list before acknowledging the batch.
 - **Each signed-in session uses one push loop.** It cancels the previous

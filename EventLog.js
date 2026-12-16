@@ -179,19 +179,59 @@ function applyReaction(list, id, rows) {
 // 收回：daemon 對歷史訊息做的那一套，這裡照做一次。少拿掉一樣，畫面上就會是
 // 一張照常顯示的貼圖旁邊寫著它已經被收回。mentions 也一定要拿掉 —— 位移是照
 // 原本那句話算的，套在「已收回訊息」上會把顏色塗在別的字上。
+function recalledRow(m) {
+  return withFields(m, {
+    text: "已收回訊息", unsent: true, mediaState: "unsent", hasMedia: false,
+    mentions: undefined, reactions: undefined, readBy: undefined, readSeen: undefined,
+    mediaPath: undefined, stickerUrl: undefined, flexImages: undefined, altText: undefined
+  })
+}
+
+function guardRemovals(rows, removals) {
+  if (!Array.isArray(rows)) return []
+  if (!removals || !Object.keys(removals).length) return rows
+  var next = []
+  for (var i = 0; i < rows.length; i++) {
+    var m = rows[i]
+    var kind = removals["id:" + m.id]
+    if (kind !== "deleteMessage") next.push(kind === "unsend" ? recalledRow(m) : m)
+  }
+  return next
+}
+
 function applyUnsend(list, id) {
   var target = String(id || "")
   for (var i = 0; i < list.length; i++) {
     if (String(list[i].id || "") !== target) continue
     var out = list.slice()
-    out[i] = withFields(list[i], {
-      text: "已收回訊息", unsent: true, mediaState: "unsent", hasMedia: false,
-      mentions: undefined, reactions: undefined, readBy: undefined, readSeen: undefined,
-      mediaPath: undefined, stickerUrl: undefined, flexImages: undefined, altText: undefined
-    })
+    out[i] = recalledRow(list[i])
     return out
   }
   return list
+}
+
+// Reconcile a delayed page without repeating UI actions or read receipts.
+// Older pages only correct rows already covered by that page. The live tail
+// is merged separately by the panel, including optimistic messages.
+function replayPage(rows, events, older, myMid, readerCount) {
+  if (!events || !events.length) return rows
+  var next = rows
+  for (var i = 0; i < events.length; i++) {
+    var ev = events[i]
+    if (ev.kind === "deleteChat") next = []
+    else if (ev.kind === "deleteMessage") next = applyDeleteMessage(next, ev.messageId)
+    else if (ev.kind === "unsend") next = applyUnsend(next, ev.messageId)
+    else if (ev.kind === "edit") next = applyEdit(next, ev.message)
+    else if (ev.kind === "reaction") next = applyReaction(next, ev.messageId, ev.reactions)
+    else if (ev.kind === "read") next = applyRead(next, ev.upTo, ev.by, myMid, readerCount)
+    else if (ev.kind === "history" && !older) next = applyHistory(next, ev.messages)
+    else if (ev.kind === "message" && !older && ev.message && ev.message.id) {
+      var id = String(ev.message.id)
+      if (!next.some(function(m) { return String(m.id) === id }))
+        next = mergeMessage(next, ev.message, myMid)
+    }
+  }
+  return next
 }
 
 function applyDeleteMessage(list, id) {

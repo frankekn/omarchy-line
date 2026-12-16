@@ -175,6 +175,112 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(expected, [a["action"] for a in operations])
         return actions
 
+    def test_app_receipt_waits_for_window_focus_and_scroll(self):
+        source = (REPO / "Panel.qml").read_text()
+        start = source.index("  property string deferredReadChat:")
+        end = source.index("\n  }", source.index("  function flushDeferredRead()", start)) + 4
+        receipt = source[start:end].replace("Style.space(24)", "24")
+        qml = '''import QtQuick
+import Quickshell
+ShellRoot {
+  id: root
+  property bool opened: true
+  property bool appWindow: true
+  property bool twoPane: true
+  property string view: "chat"
+  property bool sockConnected: true
+  property bool loading: false
+  property bool eventsSyncing: false
+  property var state: null
+  property var lightbox: null
+  property int keepContentY: -1
+  property bool atBottom: true
+  property string myMid: "me"
+  property var messages: [{id: "1", from: "peer"}]
+  property var activeChat: ({mid: "A"})
+  property int receipts: 0
+  function request(cmd, args) {
+    if (cmd === "markRead" && args.chat === "A" && args.upTo === "1") receipts++
+    return true
+  }
+  Window { id: win; visible: true; width: 400; height: 400; Item { id: keyCatcher } }
+  Window { id: other; visible: true; width: 200; height: 200 }
+  QtObject {
+    id: msgList
+    property int originY: 0
+    property int contentY: 0
+    property int contentHeight: 800
+    property int height: 300
+  }
+  RECEIPT
+  Timer {
+    interval: 100; running: true; repeat: true
+    property int step: 0
+    onTriggered: {
+      step++
+      if (step === 1) { root.deferredReadChat = "A"; win.requestActivate() }
+      if (step === 2) { console.log("ABOVE", win.active, root.receipts); other.requestActivate() }
+      if (step === 3) msgList.contentY = 500
+      if (step === 4) { console.log("BACKGROUND", win.active, root.receipts); win.requestActivate() }
+      if (step === 5) other.requestActivate()
+      if (step === 6) win.requestActivate()
+      if (step === 7) console.log("RESULT", root.receipts)
+    }
+  }
+}'''.replace("RECEIPT", receipt)
+        with tempfile.TemporaryDirectory(prefix="enil-receipt-") as tmp:
+            f = Fixture(Path(tmp), {"unit": "active", "responsive": True})
+            try:
+                output, actions = f.run(qml, duration=5)
+            finally:
+                f.close()
+        self.assertIn("ABOVE true 0", output)
+        self.assertIn("BACKGROUND false 0", output)
+        self.assertIn("RESULT 1", output)
+        self.assertEqual(actions, [])
+
+    def test_remote_config_read_and_write(self):
+        for initial in [None, '{"url":"http://first","extra":42}', '{invalid']:
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory(prefix="enil-remote-") as tmp:
+                f = Fixture(Path(tmp), {"unit": "active", "responsive": True})
+                config = Path(tmp) / "state/enil/remote.json"
+                if initial is not None:
+                    config.write_text(initial)
+                try:
+                    output, actions = f.run('''import QtQuick
+import Quickshell
+ShellRoot {
+  Timer {
+    interval: 50; running: true; repeat: true
+    property bool sent: false
+    onTriggered: {
+      if (!sent && (DaemonSupervisor.remoteLoaded || DaemonSupervisor.remoteReadFailed)) {
+        sent = true
+        DaemonSupervisor.saveRemoteConfig("http://second", null)
+        if (!DaemonSupervisor.remoteReadFailed) DaemonSupervisor.saveRemoteConfig(null, "work")
+      }
+    }
+  }
+  Connections {
+    target: DaemonSupervisor
+    function onRemoteSaveFailed(error) { console.log("RESULT rejected") }
+    function onFinished(healthy) { console.log("RESULT saved", healthy) }
+  }
+}''', duration=6)
+                    if initial == '{invalid':
+                        self.assertIn("RESULT rejected", output)
+                        self.assertEqual(config.read_text(), initial)
+                        self.assertEqual(actions, [])
+                    else:
+                        self.assertIn("RESULT saved true", output)
+                        expected = {"url": "http://second", "profile": "work"}
+                        if initial:
+                            expected["extra"] = 42
+                        self.assertEqual(json.loads(config.read_text()), expected)
+                        self.assertEqual([a["action"] for a in actions], ["restart"])
+                finally:
+                    f.close()
+
     def test_healthy_rpc_never_touches_systemd(self):
         self.assertEqual([], self.recovery({"unit": "active", "responsive": True}, [], True))
 

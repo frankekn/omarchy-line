@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../../DaemonSupervisor.qml"), "utf8");
+const FileViewError = { Unknown: 1, FileNotFound: 2, PermissionDenied: 3 };
 
 function body(name) {
   const lines = source.split("\n");
@@ -18,37 +19,51 @@ function fixture() {
   const results = [];
   const written = [];
   let switching = 0;
+  let reloads = 0;
+  let notice = "";
+  const actions = [];
   const saveErrors = [];
   const timer = () => ({ restart() {}, stop() {} });
   const root = {
     phase: "idle", lastRequestMs: 0, requestMs: 0,
     suspectPid: "", suspectSinceMs: 0, graceMs: 10000, acted: false,
-    remoteLoaded: false, remoteConfigObj: {}, remoteUrl: "", remoteProfile: "",
+    remoteLoaded: false, remoteReadFailed: false, remoteSaveErrorVisible: false,
+    remoteConfigObj: {}, remoteUrl: "", remoteProfile: "",
     remotePendingObj: null, remotePendingUrl: "", remotePendingProfile: "",
     remoteQueued: null, remoteSaveInFlight: false, remoteRestartPending: false,
-    statusProcess: { running: false }, actionProcess: { running: false },
+    statusProcess: { running: false },
+    actionProcess: {
+      running: false,
+      set command(value) { actions.push(value); },
+      get command() { return actions.at(-1); },
+    },
     probeDeadline: timer(), retryTimer: timer(), processDeadline: timer(),
-    remoteConfigFile: { setText: (text) => written.push(text) },
+    remoteConfigFile: { setText: (text) => written.push(text), reload() { reloads++; } },
     finished: (healthy) => results.push(healthy),
-    remoteSwitching: () => { switching++; },
-    remoteSaveFailed: (err) => saveErrors.push(err),
+    remoteSwitching: () => { switching++; notice = "switching"; },
+    remoteSaveFailed: (err) => { saveErrors.push(err); notice = "failed"; },
   };
   const args = {
     request: ["force"], restart: [], beginProbe: [], probeReply: ["line"],
     probeFinished: ["healthy"], statusFinished: ["exitCode", "text"],
     runAction: ["action", "reason"], finish: ["healthy"],
-    onRemoteConfigLoaded: ["text"], pumpRemoteSave: [],
+    reloadRemoteConfig: [], drainRemoteChanges: [], onRemoteConfigLoaded: ["text"],
+    onRemoteConfigLoadFailed: ["error"], pumpRemoteSave: [],
+    reportRemoteSaveFailure: ["error"],
     saveRemoteConfig: ["rawUrl", "rawProfile"],
     onRemoteConfigSaved: [], onRemoteConfigSaveFailed: ["error"],
     flushRemoteRestart: [],
   };
   for (const [name, names] of Object.entries(args)) {
-    const f = new Function("root", "Date", "console", ...names, body(name));
-    root[name] = (...values) => f(root, { now: () => now }, { log() {}, warn() {} }, ...values);
+    const f = new Function("root", "Date", "console", "FileViewError", "Qt", ...names, body(name));
+    root[name] = (...values) => f(root, { now: () => now }, { log() {}, warn() {} },
+      FileViewError, { callLater: (fn) => fn() }, ...values);
   }
   return {
-    root, results, written, saveErrors,
+    root, results, written, saveErrors, actions,
     get switching() { return switching; },
+    get reloads() { return reloads; },
+    get notice() { return notice; },
     advance: (ms) => { now += ms; },
     status(state, pid = "11", exitCode = 0) {
       root.statusProcess.running = false;
@@ -157,6 +172,7 @@ for (const [state, pid, code] of [["active", "0", 0], ["unknown", "11", 0], ["in
   // Save failure does not poison cached disk state and remains retryable.
   f.root.onRemoteConfigSaveFailed("disk full");
   assert.equal(f.saveErrors.length, 1);
+  assert.equal(f.actions.length, 0, "a failed first write never restarts the service");
   assert.equal(f.root.remoteUrl, "http://100.1.2.3:3440");
   assert.equal(f.root.saveRemoteConfig("http://100.9.9.9:3440", "work"), true);
   assert.equal(f.written.length, 2);
@@ -207,6 +223,130 @@ for (const [state, pid, code] of [["active", "0", 0], ["unknown", "11", 0], ["in
   assert.equal(f.written.length, 1, "no redundant write when queue collapsed back to A");
   assert.equal(f.switching, 1, "still restarts daemon after file changed to A");
 }
+// Only a genuinely missing file allows creation from an empty snapshot.
+{
+  const f = fixture();
+  f.root.saveRemoteConfig("http://host", "work");
+  f.root.onRemoteConfigLoadFailed(FileViewError.FileNotFound);
+  assert.equal(f.written.length, 1);
+  assert.deepEqual(JSON.parse(f.written[0]), { url: "http://host", profile: "work" });
+  assert.deepEqual(f.saveErrors, []);
+}
+for (const text of [undefined, "", "{", "null", "[]", "42", '"text"']) {
+  const f = fixture();
+  f.root.saveRemoteConfig("http://host", "work");
+  if (text === undefined) f.root.onRemoteConfigLoadFailed(FileViewError.PermissionDenied);
+  else f.root.onRemoteConfigLoaded(text);
+  assert.equal(f.root.remoteLoaded, false);
+  assert.equal(f.root.remoteQueued, null);
+  assert.equal(f.saveErrors.length, 1, "report failure of the pre-load edit");
+  assert.equal(f.root.saveRemoteConfig("http://host", "retry"), false);
+  assert.equal(f.saveErrors.length, 2, "edits while unreadable fail visibly");
+  assert.equal(f.reloads, 1);
+  f.root.onRemoteConfigLoaded('{"key":"recovered","extra":{"keep":true}}');
+  assert.equal(f.written.length, 0, "recovery never replays a rejected edit");
+  assert.equal(f.actions.length, 0);
+  assert.equal(f.root.saveRemoteConfig("http://host", "retry"), true);
+  assert.deepEqual(JSON.parse(f.written[0]), {
+    key: "recovered", extra: { keep: true }, url: "http://host", profile: "retry",
+  });
+  f.root.onRemoteConfigSaved();
+  assert.equal(f.switching, 1);
+}
+{
+  const f = fixture();
+  const previous = { url: "http://old", profile: "old", key: "keep" };
+  f.root.onRemoteConfigLoaded(JSON.stringify(previous));
+  f.root.onRemoteConfigLoaded("{bad json");
+  f.root.onRemoteConfigLoadFailed(FileViewError.PermissionDenied);
+  assert.deepEqual(f.root.remoteConfigObj, previous);
+  assert.equal(f.root.remoteUrl, previous.url);
+  assert.equal(f.root.remoteProfile, previous.profile);
+  assert.equal(f.root.saveRemoteConfig("", ""), false);
+  assert.equal(f.notice, "failed");
+  assert.equal(f.written.length, 0, "an old snapshot cannot authorize a write");
+  f.root.onRemoteConfigLoaded('{"key":"updated"}');
+  f.root.saveRemoteConfig("http://new", "");
+  assert.equal(JSON.parse(f.written[0]).key, "updated");
+}
+{
+  const f = fixture();
+  f.root.onRemoteConfigLoaded('{"url":"http://a"}');
+  f.root.reloadRemoteConfig();
+  f.root.saveRemoteConfig("http://b", "work");
+  assert.equal(f.written.length, 0);
+  f.root.onRemoteConfigLoaded('{"url":"http://a","extra":"new"}');
+  assert.equal(JSON.parse(f.written[0]).extra, "new");
+}
+{
+  const f = fixture();
+  f.root.onRemoteConfigLoaded("{}");
+  f.root.request(false);
+  f.failedProbe(); f.status("active", "11");
+  f.advance(12000); f.failedProbe();
+  f.root.saveRemoteConfig("http://a", "");
+  f.root.saveRemoteConfig("http://b", "");
+  f.root.onRemoteConfigSaved();
+  f.root.onRemoteConfigSaveFailed("write failed");
+  f.status("active", "11");
+  f.root.actionProcess.running = false;
+  f.root.finish(true);
+  assert.equal(f.actions.length, 1, "the pending config restart supersedes the failed health probe");
+}
+// A persisted change is owed one restart even if its queued replacement fails.
+for (const service of ["idle", "busy", "timeout"]) {
+  const f = fixture();
+  f.root.onRemoteConfigLoaded('{"key":"keep"}');
+  f.root.saveRemoteConfig("http://a", "a");
+  f.root.saveRemoteConfig("http://b", "b");
+  f.root.onRemoteConfigSaved();
+  assert.equal(f.written.length, 2);
+  f.root.finish(true);
+  assert.equal(f.actions.length, 0, "service completion cannot restart mid-batch");
+  f.root.statusProcess.running = service !== "idle";
+  f.root.onRemoteConfigSaveFailed("disk full");
+  assert.equal(f.root.remoteUrl, "http://a");
+  assert.equal(f.root.remoteProfile, "a");
+  assert.equal(f.notice, "failed");
+  if (service === "timeout") {
+    f.root.finish(false);
+    assert.equal(f.actions.length, 0, "wait for the timed-out process to exit");
+    f.status("unknown", "0", 1);
+  } else if (service === "busy") {
+    assert.equal(f.actions.length, 0);
+    f.root.statusProcess.running = false;
+    f.root.finish(true);
+  }
+  assert.deepEqual(f.actions, [["systemctl", "--user", "restart", "enil.service"]]);
+  assert.equal(f.notice, "failed", "restart does not hide B's error");
+  assert.deepEqual(f.saveErrors, ["disk full"]);
+  f.root.actionProcess.running = false;
+  f.root.finish(true);
+  assert.equal(f.actions.length, 1);
+  assert.equal(f.root.saveRemoteConfig("http://b", "b"), true);
+  assert.equal(f.written[2], f.written[1]);
+  f.root.onRemoteConfigSaved();
+  assert.equal(f.actions.length, 2, "a successful retry restarts for B");
+  assert.equal(f.notice, "switching");
+}
+// Retrying before the service is free coalesces A and the successful retry.
+{
+  const f = fixture();
+  f.root.onRemoteConfigLoaded("{}");
+  f.root.actionProcess.running = true;
+  f.root.saveRemoteConfig("http://a", "a");
+  f.root.saveRemoteConfig("http://b", "b");
+  f.root.onRemoteConfigSaved();
+  f.root.onRemoteConfigSaveFailed("disk full");
+  f.root.saveRemoteConfig("http://b", "b");
+  f.root.actionProcess.running = false;
+  f.root.finish(true);
+  assert.equal(f.actions.length, 0);
+  f.root.onRemoteConfigSaved();
+  assert.equal(f.actions.length, 1);
+  assert.equal(f.root.remoteUrl, "http://b");
+  assert.equal(f.notice, "switching");
+}
 // Panel.qml behavioral checks: startup with empty settings never overwrites
 // hand-written remote.json, and editing only remoteProfile preserves disk url.
 {
@@ -249,5 +389,16 @@ for (const [state, pid, code] of [["active", "0", 0], ["unknown", "11", 0], ["in
     profile: "work",
     key: "secret",
   });
+  const cold = fixture();
+  const edit = { ...panel, lastRemoteProfileSetting: "", remoteProfileSetting: "work" };
+  onEdited(edit, cold.root, (k) => k);
+  cold.root.onRemoteConfigLoaded('{"url":"http://old","extra":1}');
+  assert.equal(JSON.parse(cold.written[0]).url, "http://old");
+  edit.remoteUrlSetting = "http://new";
+  onEdited(edit, cold.root, (k) => k);
+  edit.remoteProfileSetting = "latest";
+  onEdited(edit, cold.root, (k) => k);
+  cold.root.onRemoteConfigSaved();
+  assert.deepEqual(JSON.parse(cold.written[1]), {url: "http://new", profile: "latest", extra: 1});
 }
 console.log("PASS shared daemon supervisor: coalescing, RPC, cooldown, status, grace, PID changes, remote config and failures");

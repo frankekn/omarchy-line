@@ -629,7 +629,10 @@ variables:
      **Remote host URL** in the Omarchy plugin settings) to enter a URL or
      click **Local** to switch back to a local daemon.
 3. The panel writes `~/.local/state/enil/remote.json` and restarts
-   `enil.service` into thin-proxy mode automatically.
+   `enil.service` into thin-proxy mode automatically. If the file exists but
+   cannot be read or parsed, the panel refuses to overwrite it. Correct the
+   file or permissions and retry. If a second change fails to save, the last
+   successfully saved configuration still takes effect.
 
 ### Option 2: Environment variable override (optional / headless)
 
