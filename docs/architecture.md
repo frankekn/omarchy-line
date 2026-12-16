@@ -238,15 +238,17 @@ still use `-A`.
   `permissions_test.ts` fails and names it.
 
 `enil-flags.sh` computes the state directory from `XDG_STATE_HOME` the same
-way `modules/env.ts` does. A compiled binary keeps the directory of the
-environment where `deno task build` ran. If you move `XDG_STATE_HOME` after
-the build, the binary cannot write to the new directory, so rebuild it.
+way `modules/env.ts` does. A compiled binary keeps both that directory and
+the resolved executable path (`ENIL_RUN_SELF`, passed by `enil-build.sh` for
+spawning child profile daemons) from the location where `deno task build` ran.
+If you move `XDG_STATE_HOME` or move the checkout/plugin directory after the
+build, rebuild the binary so its permissions match the new location.
 `enil-run.sh` falls back to `deno run` only when `enil.rev` is stale, not when
 the directory moved.
 
-State paths may contain spaces. They cannot contain a newline or comma: the
-shell and Deno use those characters to separate flags and permission paths.
-The launcher rejects such paths before starting Deno.
+State and resolved executable paths may contain spaces. They cannot contain a
+newline or comma: the shell and Deno use those characters to separate flags and
+permission paths. The launcher rejects such paths before starting Deno.
 
 ## When LINE restricts the account
 

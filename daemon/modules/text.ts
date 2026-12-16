@@ -152,8 +152,24 @@ function errorLine(err: unknown): string {
   // Chinese sentence "Error" would suggest something threw.
   const name = e ? e.name : "Refused";
   const msg = redactMids(String(e ? e.message : err)).slice(0, 120);
-  const rawCode = (err as { data?: { code?: unknown } } | null | undefined)
-    ?.data?.code;
+  const data = (
+    err as
+      | {
+        data?: {
+          code?: unknown;
+          errorCode?: unknown;
+          e?: { code?: unknown; errorCode?: unknown };
+          accessTokenRefreshException?: { errorCode?: unknown };
+        };
+      }
+      | null
+      | undefined
+  )?.data;
+  const rawCode = data?.code ??
+    data?.errorCode ??
+    data?.accessTokenRefreshException?.errorCode ??
+    data?.e?.code ??
+    data?.e?.errorCode;
   const code = typeof rawCode === "string" && ERROR_CODE_RE.test(rawCode)
     ? rawCode
     : typeof rawCode === "number" && Number.isFinite(rawCode)

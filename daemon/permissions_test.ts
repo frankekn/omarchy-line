@@ -202,3 +202,58 @@ Deno.test("the state dir follows XDG_STATE_HOME and falls back to ~/.local/state
     "/home/probe/.local/state/enil",
   );
 });
+
+Deno.test("ENIL_RUN_SELF appends the resolved executable path to --allow-run and rejects delimiters", async () => {
+  const out = await new Deno.Command("sh", {
+    args: [
+      "-c",
+      '. "$1/enil-flags.sh" && printf "%s" "$ENIL_DENO_FLAGS"',
+      "sh",
+      DAEMON_DIR,
+    ],
+    env: {
+      HOME: "/home/probe",
+      PATH: "/usr/bin:/bin",
+      ENIL_RUN_SELF: "/opt/enil/daemon/enil",
+    },
+    clearEnv: true,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assertEquals(out.code, 0, new TextDecoder().decode(out.stderr));
+  const flags = new TextDecoder().decode(out.stdout).split(/\s+/).filter(
+    Boolean,
+  );
+  const allowRun = flags.find((f) => f.startsWith("--allow-run=")) ?? "";
+  assertEquals(
+    allowRun.endsWith(",enil,/opt/enil/daemon/enil"),
+    true,
+    allowRun,
+  );
+  const allowEnv = flags.find((f) => f.startsWith("--allow-env=")) ?? "";
+  assert(!allowEnv.includes("ENIL_RUN_SELF"));
+
+  for (
+    const [bad, reason] of [["a\nb", "newline"], ["a,b", "comma"]] as const
+  ) {
+    const fail = await new Deno.Command("sh", {
+      args: [
+        "-c",
+        '. "$1/enil-flags.sh"',
+        "sh",
+        DAEMON_DIR,
+      ],
+      env: { HOME: "/home/probe", ENIL_RUN_SELF: bad },
+      clearEnv: true,
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert(fail.code !== 0);
+    assert(new TextDecoder().decode(fail.stderr).includes(reason));
+  }
+
+  const build = await Deno.readTextFile(`${DAEMON_DIR}enil-build.sh`);
+  const run = await Deno.readTextFile(`${DAEMON_DIR}enil-run.sh`);
+  assert(build.includes("ENIL_RUN_SELF="));
+  assert(run.includes("ENIL_RUN_SELF="));
+});

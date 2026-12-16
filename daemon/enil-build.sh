@@ -12,7 +12,8 @@ work=$(mktemp -d "$dir/.enil-build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 before=$(sh "$dir/enil-fingerprint.sh")
-"$@" "$work/enil"
+real_dir=$(CDPATH= cd -P -- "$dir" && pwd -P)
+ENIL_RUN_SELF="${ENIL_RUN_SELF:-$real_dir/enil}" "$@" "$work/enil"
 [ -x "$work/enil" ] || exit 1
 after=$(sh "$dir/enil-fingerprint.sh" "$work/enil")
 if [ "${after%:*}" != "$before" ]; then

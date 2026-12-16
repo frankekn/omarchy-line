@@ -72,8 +72,11 @@ of them must update this page in the same commit.
   push connection. On `MUST_REFRESH_V3_TOKEN`, the push loop runs one
   V3 token refresh before reconnecting. On permanent authentication failures
   (`NOT_AUTHORIZED_DEVICE`, `AUTHENTICATION_FAILED`,
-  `V3_TOKEN_CLIENT_LOGGED_OUT`), or when token refresh fails with one, the
-  loop clears the expired token and stops retrying until you sign in again.
+  `V3_TOKEN_CLIENT_LOGGED_OUT`), missing refresh credentials
+  (`RefreshError`), or a rejected refresh token (`INVALID_REQUEST`), the
+  loop clears the expired token and stops retrying until you sign in again;
+  transient refresh failures (such as `RETRY_REQUIRED`) keep the token and
+  back off before retrying.
   For retrying refusals while signed in and unrestricted, the loop waits
   four seconds before retrying and doubles the delay up to 60 seconds; a
   successful Talk sync resets it.
@@ -136,7 +139,7 @@ applies to `deno run` and to a compiled binary.
 | Network | Any host | FLEX messages and link previews name images on any HTTPS host, so the set of hosts is not known in advance. |
 | Read files | Any path | You can send any file you pick, and the thumbnailer reads it where it is. |
 | Write files | Only the state directory | Everything the daemon writes, temporary files included, lives in `~/.local/state/enil/`. |
-| Run programs | `dbus-monitor`, `wl-paste`, `ffmpegthumbnailer`, `ffmpeg`, `vips`, `omarchy-shell`, `notify-send`, `tailscale` (plus `/Applications/Tailscale.app/Contents/MacOS/Tailscale` on macOS), `deno`, and `enil` | Wake detection, clipboard images, video thumbnails, converting HEIC photos to JPEG, notifications, Tailscale owner checks and HTTPS certificate issuance/renewal, source-mode bundling, and multi-profile daemon spawning. |
+| Run programs | `dbus-monitor`, `wl-paste`, `ffmpegthumbnailer`, `ffmpeg`, `vips`, `omarchy-shell`, `notify-send`, `tailscale` (plus `/Applications/Tailscale.app/Contents/MacOS/Tailscale` on macOS), `deno`, `enil`, and (when set by `enil-build.sh` / `enil-run.sh`) the resolved daemon executable path (`ENIL_RUN_SELF`) | Wake detection, clipboard images, video thumbnails, converting HEIC photos to JPEG, notifications, Tailscale owner checks and HTTPS certificate issuance/renewal, source-mode bundling, and multi-profile daemon spawning (even when `enil` or `deno` is outside `PATH`). |
 | Environment variables | `HOME`, `PATH`, `XDG_STATE_HOME`, the `ENIL_*` variables, `Q_DEBUG`, and `NODE_DEBUG` | The daemon's settings, subprocess lookup, plus two names that dependencies read at startup. |
 | System information | None | |
 
@@ -217,7 +220,7 @@ login.
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. Evicting the in-memory index leaves the archive on disk. Compaction preserves live history and deletion markers. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite history pages and FTS5 search index built from `messages/`. The database also holds full message records, reactions, recall and deletion markers, binary message fields and cached decrypted Letter Sealing text. It uses `0600` permissions and no additional encryption. JSONL remains the recovery source. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
-| `media/` | Archived images, files, audio, and videos (all incoming images, files, and audio plus videos up to 50 MB automatically downloaded by default; override with `ENIL_MEDIA_AUTO_DOWNLOAD` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` for unlimited / `ENIL_MEDIA_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
+| `media/` | Archived images, files, audio, and videos (all incoming images, files, and audio plus videos up to 50 MB automatically downloaded by default; override with `ENIL_MEDIA_AUTO_DOWNLOAD` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` for unlimited; retention governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
 | `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600` and governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`. |
 | `media/avatars/` | Profile pictures. |
 | `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |

@@ -460,15 +460,17 @@ function downloadMedia(
           : await getData(preview, signal);
       if (blob.size === 0) throw new Error("empty media response");
       if (signal?.aborted) throw abortedError(signal);
-      const reader = blob.stream().getReader();
       const handle = await Deno.open(temp, {
         write: true,
         create: true,
         truncate: true,
         mode: 0o600,
       });
+      let reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | null =
+        null;
       let total = 0;
       try {
+        reader = blob.stream().getReader();
         while (true) {
           if (signal?.aborted) throw abortedError(signal);
           const { value, done } = await readChunk(reader, signal);
@@ -484,7 +486,7 @@ function downloadMedia(
           }
         }
       } finally {
-        await reader.cancel().catch(() => {});
+        if (reader) await reader.cancel().catch(() => {});
         handle.close();
       }
       if (total === 0) throw new Error("empty media response");

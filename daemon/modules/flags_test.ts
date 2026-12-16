@@ -81,6 +81,113 @@ Deno.test("run and build keep a state path with spaces in one argument", async (
   }
 });
 
+Deno.test("ENIL_RUN_SELF with spaces or globs stays inside --allow-run and rejects delimiters", async () => {
+  const f = await fixture();
+  try {
+    const globBin = `${f.root}/bin [*]`;
+    const denoGlob = `${globBin}/deno`;
+    await Deno.mkdir(globBin, { recursive: true });
+    await Deno.copyFile(`${f.bin}/deno`, denoGlob);
+    await Deno.chmod(denoGlob, 0o755);
+    const runArgOut = await new Deno.Command("/bin/sh", {
+      args: [`${f.daemon}/enil-run.sh`],
+      clearEnv: true,
+      env: {
+        HOME: `${f.root}/home`,
+        PATH: `${globBin}:${f.bin}:/usr/bin:/bin`,
+      },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(runArgOut.code, 0, new TextDecoder().decode(runArgOut.stderr));
+    const runArgs = new TextDecoder().decode(runArgOut.stdout).trim().split(
+      "\n",
+    );
+    const runAllow = runArgs.find((a) => a.startsWith("<--allow-run=")) ?? "";
+    assert(runAllow.endsWith(`,enil,${denoGlob}>`), runAllow);
+
+    const selfPath = `${globBin}/enil`;
+
+    const buildOut = await new Deno.Command("/bin/sh", {
+      args: [
+        "-c",
+        '. "$1/enil-flags.sh" && deno compile $ENIL_DENO_FLAGS',
+        "sh",
+        f.daemon,
+      ],
+      clearEnv: true,
+      env: {
+        HOME: `${f.root}/home`,
+        PATH: `${f.bin}:/usr/bin:/bin`,
+        ENIL_RUN_SELF: selfPath,
+      },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(buildOut.code, 0, new TextDecoder().decode(buildOut.stderr));
+    const buildArgs = new TextDecoder().decode(buildOut.stdout).trim().split(
+      "\n",
+    );
+    const allowRunArg = buildArgs.find((a) => a.startsWith("<--allow-run=")) ??
+      "";
+    assert(allowRunArg.endsWith(`,enil,${selfPath}>`), allowRunArg);
+
+    for (
+      const [suffix, reason] of [["\n/x", "newline"], [",/x", "comma"]] as const
+    ) {
+      const bad = await new Deno.Command("/bin/sh", {
+        args: ["-c", '. "$1/enil-flags.sh"', "sh", f.daemon],
+        clearEnv: true,
+        env: { HOME: `${f.root}/home`, ENIL_RUN_SELF: `/opt/enil${suffix}` },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assert(bad.code !== 0);
+      assert(new TextDecoder().decode(bad.stderr).includes(reason));
+    }
+  } finally {
+    await Deno.remove(f.root, { recursive: true });
+  }
+});
+
+Deno.test("ENIL_RUN_SELF grants run access for Deno.execPath() even when deno is off PATH", async () => {
+  const f = await fixture();
+  try {
+    const probe = `${f.root}/probe-run.ts`;
+    const selfPath = await Deno.realPath(Deno.execPath());
+    await Deno.writeTextFile(
+      probe,
+      `const qSelf = await Deno.permissions.query({ name: "run", command: Deno.execPath() });
+const qOther = await Deno.permissions.query({ name: "run", command: "/nonexistent/other/enil" });
+if (qSelf.state !== "granted") throw new Error("expected self run granted, got " + qSelf.state);
+if (qOther.state === "granted") throw new Error("unexpected grant for other path");
+`,
+    );
+    const out = await new Deno.Command("/bin/sh", {
+      args: [
+        "-c",
+        '. "$1/enil-flags.sh" && "$2" run --no-prompt $ENIL_DENO_FLAGS "$3"',
+        "sh",
+        f.daemon,
+        selfPath,
+        probe,
+      ],
+      clearEnv: true,
+      env: {
+        HOME: `${f.root}/home`,
+        PATH: "/usr/bin:/bin",
+        XDG_STATE_HOME: `${f.root}/state`,
+        ENIL_RUN_SELF: selfPath,
+      },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(out.code, 0, new TextDecoder().decode(out.stderr));
+  } finally {
+    await Deno.remove(f.root, { recursive: true });
+  }
+});
+
 Deno.test("Deno grants writes only inside the state path with spaces", async () => {
   const f = await fixture();
   try {

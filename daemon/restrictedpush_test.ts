@@ -710,3 +710,121 @@ Deno.test("MUST_REFRESH_V3_TOKEN skips duplicate refresh when authToken already 
     await loop;
   }
 });
+
+Deno.test("MUST_REFRESH_V3_TOKEN failing with AccessTokenRefreshException INVALID_REQUEST stops /PUSH and clears authToken", async () => {
+  const m = await loadModule();
+  let attempts = 0;
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: () => {
+      attempts++;
+      const reply = base.push.buildRequest(
+        3,
+        new Uint8Array([
+          0x80,
+          1,
+          ...base.thrift.writeThrift(
+            [[12, 1, [[8, 1, 119]]]], // MUST_REFRESH_V3_TOKEN
+            "sync",
+            TCompactProtocol,
+          ),
+        ]),
+      );
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  base.authToken = "expired-token";
+  base.auth.tryRefreshToken = () =>
+    Promise.reject(
+      new InternalError(
+        "RequestError",
+        'Request internal failed, refresh(/EXT/auth/tokenrefresh/v1) -> {"accessTokenRefreshException":{"errorCode":"INVALID_REQUEST"}}',
+        { accessTokenRefreshException: { errorCode: "INVALID_REQUEST" } },
+      ),
+    );
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  await base.poll.initLegyPusher();
+  assertEquals(attempts, 1);
+  assertEquals(base.authToken, undefined);
+  assertEquals(base.poll.islisten, false);
+  assertEquals(m.link?.push, "down");
+  assertEquals(m.calls.listen, 0);
+});
+
+Deno.test("MUST_REFRESH_V3_TOKEN failing with AccessTokenRefreshException RETRY_REQUIRED preserves authToken and retries", async () => {
+  const m = await loadModule();
+  let attempts = 0;
+  let transientOnce = true;
+  const replies: Uint8Array[] = [];
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: () => {
+      attempts++;
+      const reply = replies.shift();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  replies.push(
+    frame(base.thrift.writeThrift(
+      [[12, 1, [[8, 1, 119]]]], // MUST_REFRESH_V3_TOKEN
+      "sync",
+      TCompactProtocol,
+    )),
+    frame(base.thrift.writeThrift(
+      [[12, 0, [[12, 2, [[10, 2, 103]]]]]],
+      "sync",
+      TCompactProtocol,
+    )),
+  );
+  base.authToken = "live-token";
+  base.auth.tryRefreshToken = () => {
+    if (transientOnce) {
+      transientOnce = false;
+      return Promise.reject(
+        new InternalError(
+          "RequestError",
+          'Request internal failed, refresh(/EXT/auth/tokenrefresh/v1) -> {"accessTokenRefreshException":{"errorCode":"RETRY_REQUIRED"}}',
+          { accessTokenRefreshException: { errorCode: "RETRY_REQUIRED" } },
+        ),
+      );
+    }
+    return Promise.resolve();
+  };
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  const loop = base.poll.initLegyPusher();
+  try {
+    await until(() => Number(base.poll.sync.talk.revision) === 103, 7_000);
+    assertEquals(attempts, 2);
+    assertEquals(base.authToken, "live-token");
+    assertEquals(m.restriction, null);
+    assertEquals(m.link?.push, "up");
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+    await loop;
+  }
+});
