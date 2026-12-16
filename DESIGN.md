@@ -35,12 +35,15 @@ the top of `app.css`. Check every change in a real browser.
   | `--text` | `#181818` | `#ededed` | Primary text |
   | `--muted` | `#6a6a6a` | `#a1a1a1` | Secondary text |
   | `--accent` | `#0066cc` | `#4da3ff` | Primary actions and key data |
-  | `--bubble` | `#ffffff` | `#232323` | Messages from others |
+  | `--bubble` | `#d2d5db` | `#333338` | Messages from others |
+  | `--bubble-muted` | `#53565c` | `var(--muted)` | Secondary text in incoming bubbles |
+  | `--bubble-accent` | `#004f9f` | `var(--accent)` | Links and mentions in incoming bubbles |
   | `--own` | `#e7f0fb` | `#1b314b` | Your messages |
 
-- `#6a6a6a` meets WCAG AA (4.5:1) only on light surfaces. Every light surface
-  that can hold secondary text must be `#ececee` or lighter. The `settings`
-  web suite checks contrast with axe for every theme.
+- Keep incoming bubbles distinct from the conversation background (at least
+  1.3:1 across themes). This is a visual design target. Normal text, including
+  quotes and links, must meet WCAG AA (4.5:1). The `settings` web suite checks
+  both the bubble fill and text contrast.
 - The ten named Omarchy themes stay as options. They set the same tokens with
   their own colors.
 - The lightbox stays black in every theme.

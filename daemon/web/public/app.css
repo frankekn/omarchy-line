@@ -7,9 +7,8 @@
   font-style: normal;
   font-display: swap;
 }
-/* Tokens and rules: DESIGN.md. The default palette is neutral, with one
-   accent for primary actions and key data. #6a6a6a keeps AA only on light
-   surfaces, so light surfaces stay at or above #ececee. */
+/* Tokens and rules: DESIGN.md. Incoming bubbles have their own secondary
+   and link colors so the stronger fill keeps text readable. */
 :root {
   color-scheme: dark;
   --bg: #111111;
@@ -21,7 +20,9 @@
   --muted: #a1a1a1;
   --accent: #4da3ff;
   --accent-ink: #0a0a0a;
-  --bubble: #232323;
+  --bubble: #333338;
+  --bubble-muted: var(--muted);
+  --bubble-accent: var(--accent);
   --own: #1b314b;
   --danger: #ff8a80;
   --warn: #e0b45c;
@@ -43,11 +44,15 @@
     --muted: #6a6a6a;
     --accent: #0066cc;
     --accent-ink: #ffffff;
-    --bubble: #ffffff;
+    --bubble: #d2d5db;
     --own: #e7f0fb;
     --danger: #b3261e;
     --warn: #8a5a00;
     --shadow: 0 8px 24px #00000014;
+  }
+  :root:not([data-theme]) {
+    --bubble-muted: #53565c;
+    --bubble-accent: #004f9f;
   }
 }
 * {
@@ -1109,6 +1114,10 @@ textarea::placeholder {
   .bubble:has(> .message-text:only-child) {
     padding-inline: 16px;
   }
+}
+.message-row:not(.own):not(.unsent):not(.event-notice) .bubble {
+  --muted: var(--bubble-muted);
+  --accent: var(--bubble-accent);
 }
 .own .bubble {
   background: var(--own);
@@ -2659,7 +2668,9 @@ button.mention {
   --muted: #55576d;
   --accent: #1852c4;
   --accent-ink: #ffffff;
-  --bubble: #e1e2e6;
+  --bubble: #c5c8cf;
+  --bubble-muted: #494b60;
+  --bubble-accent: #1346aa;
   --own: #c5d5f5;
   --danger: #b00d30;
   --warn: #7d5010;
@@ -2749,7 +2760,9 @@ button.mention {
   --muted: #5c5971;
   --accent: #3a656c;
   --accent-ink: #ffffff;
-  --bubble: #faf4ed;
+  --bubble: #d3cac7;
+  --bubble-muted: #514d62;
+  --bubble-accent: #2e555c;
   --own: #d9e1dd;
   --danger: #894b5d;
   --warn: #7a521b;
@@ -2767,7 +2780,8 @@ button.mention {
   --muted: #403E3C;
   --accent: #205EA6;
   --accent-ink: #ffffff;
-  --bubble: #efece2;
+  --bubble: #d6d1c5;
+  --bubble-accent: #194e8e;
   --own: #d2dce1;
   --danger: #9f3b31;
   --warn: #745b0c;
@@ -2785,7 +2799,7 @@ button.mention {
   --muted: #a6a6a8;
   --accent: #e68e0d;
   --accent-ink: #090909;
-  --bubble: #1e1e1e;
+  --bubble: #303032;
   --own: #3f2b0d;
   --danger: #e19292;
   --warn: #dd9292;
@@ -2803,7 +2817,7 @@ button.mention {
   --muted: #a9b1d6;
   --accent: #7aa2f7;
   --accent-ink: #0e0e14;
-  --bubble: #24283b;
+  --bubble: #30364a;
   --own: #27314c;
   --danger: #f991a5;
   --warn: #e0af68;

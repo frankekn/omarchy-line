@@ -459,6 +459,16 @@ async function contrast(h) {
         }
         if (histories.delete(frame.id)) {
           frame.data.push({
+            id: "contrast-incoming",
+            chat: "cstub-family",
+            from: "fixture-peer",
+            fromName: "Peer",
+            time: Date.now() + 4000,
+            contentType: "NONE",
+            text: "Incoming https://example.com",
+            replyTo: { id: "fixture", fromName: "Peer", text: "Quoted text" },
+          });
+          frame.data.push({
             id: "contrast-own-link",
             chat: "cstub-family",
             from: meMid,
@@ -519,6 +529,30 @@ async function contrast(h) {
           sound: false,
         });
       }, theme);
+      const contrast = await page.evaluate(() => {
+        const incoming = document.querySelector('[data-message-id="contrast-incoming"] .bubble');
+        const luminance = (color) => {
+          const [r, g, b] = color.match(/\d+/g).map((value) => {
+            const c = Number(value) / 255;
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const fill = luminance(getComputedStyle(incoming).backgroundColor);
+        function ratio(color) {
+          const other = luminance(color);
+          return (Math.max(fill, other) + 0.05) / (Math.min(fill, other) + 0.05);
+        }
+        return {
+          background: ratio(getComputedStyle(document.querySelector(".conversation")).backgroundColor),
+          text: [".message-text", ".quote-excerpt", "a"].map((selector) =>
+            ratio(getComputedStyle(incoming.querySelector(selector)).color)
+          ),
+        };
+      });
+      const detail = `${theme} ${colorScheme} ${JSON.stringify(contrast)}`;
+      assert.ok(contrast.background >= 1.3, detail);
+      assert.ok(contrast.text.every((ratio) => ratio >= 4.5), detail);
       if (theme !== "system") {
         const palette = await page.evaluate(() => [
           getComputedStyle(document.querySelector(".sidebar")).backgroundColor,
