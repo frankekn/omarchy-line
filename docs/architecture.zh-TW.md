@@ -167,10 +167,11 @@ systemd：inactive 或 failed 的 unit 用 `start`，不用 `restart`。同一�
   後的媒體和大頭貼。daemon 產生的暫存檔也都在這裡，所以沒有 `/tmp` 這一項。
 - `--allow-run` 列出 daemon 會啟動的程式：`dbus-monitor`（睡眠與喚醒，
   `watchdog.ts`）、`wl-paste`（`clipboard.ts`）、`ffmpegthumbnailer`、`ffmpeg` 和 `vips`
-  （`video.ts` 與 `web/files.ts`；`vips` 負責解 FFmpeg 8.1 以前解不了的分塊 HEIC 照片），
-  以及 `omarchy-shell` 和 `notify-send`（`notify.ts`）。另外允許
-  Tailscale CLI（`web/tailscale.ts`）驗證選填的擁有者登入；macOS 的 CLI 位於
-  `Tailscale.app` 裡。
+  （`video.ts` 與 `web/files.ts`；`vips` 負責解 FFmpeg 8.1 以前解不了的分塊 HEIC 照片）、
+  `omarchy-shell` 和 `notify-send`（`notify.ts`）、驗證選填擁有者登入的
+  Tailscale CLI（`web/tailscale.ts`；macOS 上位於 `Tailscale.app` 裡），以及
+  `deno`、`enil` 和由 `enil-build.sh`／`enil-run.sh` 解析出的 daemon 執行檔實體路徑
+  （`ENIL_RUN_SELF`），供多帳號模式在 `enil` 或 `deno` 不在 `PATH` 時仍能啟動子 daemon。
 - `--allow-env` 列出 `modules/env.ts` 會讀的變數：`HOME`、`XDG_STATE_HOME`、
   `ENIL_DEVICE`、`ENIL_LEGY`、`ENIL_INCREMENTAL`、`ENIL_CHAT_LIMIT`、`ENIL_PUSH_STALE_MS`、
   `ENIL_REQUEST_TIMEOUT_MS`、`ENIL_MEDIA_MAX_AGE_DAYS`、`ENIL_MEDIA_MAX_MB`、

@@ -221,9 +221,12 @@ still use `-A`.
 - `--allow-run` names the programs the daemon starts: `dbus-monitor`
   (sleep and wake, `watchdog.ts`), `wl-paste` (`clipboard.ts`),
   `ffmpegthumbnailer`, `ffmpeg` and `vips` (`video.ts` and `web/files.ts`;
-  `vips` decodes tiled HEIC photos, which FFmpeg before 8.1 cannot), and `omarchy-shell` and
-  `notify-send` (`notify.ts`), plus the Tailscale CLI (`web/tailscale.ts`) for
-  optional owner authentication. On macOS the CLI is inside `Tailscale.app`.
+  `vips` decodes tiled HEIC photos, which FFmpeg before 8.1 cannot), `omarchy-shell`
+  and `notify-send` (`notify.ts`), the Tailscale CLI (`web/tailscale.ts`) for
+  optional owner authentication (inside `Tailscale.app` on macOS), plus `deno`,
+  `enil`, and (when set by `enil-build.sh` / `enil-run.sh`) the resolved
+  daemon executable path (`ENIL_RUN_SELF`) for multi-profile child spawning even
+  when `enil` or `deno` is outside `PATH`.
 - `--allow-env` names the variables that `modules/env.ts` reads: `HOME`,
   `XDG_STATE_HOME`, `ENIL_DEVICE`, `ENIL_LEGY`, `ENIL_INCREMENTAL`, `ENIL_CHAT_LIMIT`,
   `ENIL_PUSH_STALE_MS`, `ENIL_REQUEST_TIMEOUT_MS`, `ENIL_MEDIA_MAX_AGE_DAYS`,
