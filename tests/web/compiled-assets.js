@@ -149,6 +149,7 @@ try {
     DENO_FROZEN: "true",
     DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(temp, "no-system-bus")}`,
   };
+  delete env.ENIL_RUN_SELF;
   const build = start(
     "sh",
     [

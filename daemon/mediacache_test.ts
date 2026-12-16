@@ -501,6 +501,46 @@ Deno.test("streamed media write preserves multi-chunk bytes, rejects empty blobs
     for await (const entry of Deno.readDir(dir)) names.push(entry.name);
     assertEquals(names, ["chunks"]);
 
+    // If signal aborts while Deno.open is in flight, blob.stream() must not run,
+    // handle must close, and the temp file must be removed.
+    const abortAtOpen = new AbortController();
+    let openAbortStreamCalls = 0;
+    const origOpen = Deno.open;
+    Deno.open = async (openPath, options) => {
+      const handle = await origOpen(openPath, options);
+      abortAtOpen.abort();
+      return handle;
+    };
+    try {
+      const abortAtOpenBlob = {
+        size: 4,
+        stream: () => {
+          openAbortStreamCalls++;
+          return new ReadableStream<Uint8Array<ArrayBuffer>>();
+        },
+      } as unknown as Blob;
+      await assertRejects(
+        () =>
+          m.cacheMedia(
+            { getData: () => Promise.resolve(abortAtOpenBlob) },
+            "abort-at-open",
+            false,
+            false,
+            abortAtOpen.signal,
+          ),
+        DOMException,
+      );
+      assertEquals(openAbortStreamCalls, 0);
+      await new Promise((r) => setTimeout(r, 10));
+      const leftAfterOpenAbort: string[] = [];
+      for await (const entry of Deno.readDir(dir)) {
+        leftAfterOpenAbort.push(entry.name);
+      }
+      assertEquals(leftAfterOpenAbort, ["chunks"]);
+    } finally {
+      Deno.open = origOpen;
+    }
+
     // If Deno.open fails (for example missing media dir), blob.stream() must never be locked.
     await Deno.remove(dir, { recursive: true });
     let streamCalls = 0;

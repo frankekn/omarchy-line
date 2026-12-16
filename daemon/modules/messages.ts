@@ -470,6 +470,7 @@ function downloadMedia(
         null;
       let total = 0;
       try {
+        if (signal?.aborted) throw abortedError(signal);
         reader = blob.stream().getReader();
         while (true) {
           if (signal?.aborted) throw abortedError(signal);
