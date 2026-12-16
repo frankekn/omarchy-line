@@ -14,7 +14,7 @@
  *   deno test -A restrictedpush_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { BaseClient } from "@evex/linejs/base";
+import { BaseClient, InternalError } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
 import type { Operation } from "@evex/linejs-types";
 import { TCompactProtocol } from "thrift";
@@ -354,4 +354,359 @@ Deno.test({
     await delay(PUSHER_TURN_MS);
     assertEquals(base.poll.islisten, false, "the loop wound down for exit");
   },
+});
+
+Deno.test("non-maintenance Talk sync refusals back off and recover on resume", async () => {
+  const m = await loadModule();
+  const replies: Uint8Array[] = [];
+  const times: number[] = [];
+  let attempts = 0;
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: () => {
+      times.push(performance.now());
+      const reply = replies[attempts++];
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  const internalError = frame(base.thrift.writeThrift(
+    [[12, 1, [[8, 1, 20]]]], // INTERNAL_ERROR
+    "sync",
+    TCompactProtocol,
+  ));
+  replies.push(
+    internalError,
+    internalError,
+    frame(
+      base.thrift.writeThrift(
+        [[12, 0, [[12, 2, [[10, 2, 77]]]]]],
+        "sync",
+        TCompactProtocol,
+      ),
+    ),
+  );
+  base.authToken = "fixture";
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  const loop = base.poll.initLegyPusher();
+  try {
+    await until(() => attempts === 1 && !base.push.conns.length, 2_000);
+    assertEquals(m.restriction, null);
+    assertEquals(m.link?.push, "down");
+    assertEquals(base.push.maintenanceRetryMs, 4_000);
+    await until(() => attempts === 2 && !base.push.conns.length, 6_000);
+    assertEquals(base.push.maintenanceRetryMs, 8_000);
+    await until(() => Number(base.poll.sync.talk.revision) === 77, 10_000);
+    assertEquals(attempts, 3);
+    assert(times[1] - times[0] >= 3_900);
+    assert(times[2] - times[1] >= 7_900);
+    assertEquals(base.push.maintenanceRetryMs, 0);
+    assertEquals(m.link?.push, "up");
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+    await loop;
+  }
+});
+
+Deno.test("MUST_REFRESH_V3_TOKEN refreshes authToken before reconnecting /PUSH", async () => {
+  const m = await loadModule();
+  const seenTokens: Array<string | null> = [];
+  const replies: Uint8Array[] = [];
+  let attempts = 0;
+  let refreshCalls = 0;
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: (req) => {
+      seenTokens.push(req.headers.get("x-line-access"));
+      const reply = replies[attempts++];
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  replies.push(
+    frame(base.thrift.writeThrift(
+      [[12, 1, [[8, 1, 119]]]], // MUST_REFRESH_V3_TOKEN
+      "sync",
+      TCompactProtocol,
+    )),
+    frame(
+      base.thrift.writeThrift(
+        [[12, 0, [[12, 2, [[10, 2, 88]]]]]],
+        "sync",
+        TCompactProtocol,
+      ),
+    ),
+  );
+  base.authToken = "initial-token";
+  base.auth.tryRefreshToken = () => {
+    refreshCalls++;
+    base.authToken = "refreshed-token";
+    return Promise.resolve();
+  };
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  const loop = base.poll.initLegyPusher();
+  try {
+    await until(() => Number(base.poll.sync.talk.revision) === 88, 7_000);
+    assertEquals(attempts, 2);
+    assertEquals(refreshCalls, 1);
+    assertEquals(seenTokens, ["initial-token", "refreshed-token"]);
+    assertEquals(base.push.maintenanceRetryMs, 0);
+    assertEquals(m.link?.push, "up");
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+    await loop;
+  }
+});
+
+Deno.test("MUST_REFRESH_V3_TOKEN refresh failure ends pusher without reconnecting", async () => {
+  const m = await loadModule();
+  let attempts = 0;
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: () => {
+      attempts++;
+      const reply = base.push.buildRequest(
+        3,
+        new Uint8Array([
+          0x80,
+          1,
+          ...base.thrift.writeThrift(
+            [[12, 1, [[8, 1, 119]]]],
+            "sync",
+            TCompactProtocol,
+          ),
+        ]),
+      );
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  base.authToken = "expired-token";
+  base.auth.tryRefreshToken = () =>
+    Promise.reject(new InternalError("RefreshError", "refreshToken not found"));
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  await base.poll.initLegyPusher();
+  assertEquals(attempts, 1);
+  assertEquals(base.authToken, undefined);
+  assertEquals(base.poll.islisten, false);
+  assertEquals(m.link?.push, "down");
+  assertEquals(m.calls.listen, 0);
+});
+
+Deno.test("permanent auth sign-on refusals stop /PUSH immediately without backoff", async () => {
+  for (const code of [8, 1]) { // NOT_AUTHORIZED_DEVICE, AUTHENTICATION_FAILED
+    const m = await loadModule();
+    let attempts = 0;
+    const base = new BaseClient({
+      device: "ANDROIDSECONDARY",
+      fetch: () => {
+        attempts++;
+        const reply = base.push.buildRequest(
+          3,
+          new Uint8Array([
+            0x80,
+            1,
+            ...base.thrift.writeThrift(
+              [[12, 1, [[8, 1, code]]]],
+              "sync",
+              TCompactProtocol,
+            ),
+          ]),
+        );
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(reply);
+            },
+          }),
+        );
+      },
+    });
+    base.authToken = "dead-token";
+    base.poll.listenTarget = [8];
+    m.setClient(new Client(base));
+    base.on(
+      "log",
+      ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+    );
+    await base.poll.initLegyPusher();
+    assertEquals(attempts, 1);
+    assertEquals(base.push.maintenanceRetryMs, 0);
+    assertEquals(base.authToken, undefined);
+    assertEquals(base.poll.islisten, false);
+    assertEquals(m.link?.push, "down");
+    assertEquals(m.calls.listen, 0);
+  }
+});
+
+Deno.test("MUST_REFRESH_V3_TOKEN failing with EXCESSIVE_ACCESS halts while preserving authToken for manual recovery", async () => {
+  const m = await loadModule();
+  let attempts = 0;
+  let restrictedOnce = true;
+  const replies: Uint8Array[] = [];
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: () => {
+      attempts++;
+      const reply = replies.shift();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  replies.push(
+    frame(base.thrift.writeThrift(
+      [[12, 1, [[8, 1, 119]]]], // MUST_REFRESH_V3_TOKEN
+      "sync",
+      TCompactProtocol,
+    )),
+    frame(base.thrift.writeThrift(
+      [[12, 0, [[12, 2, [[10, 2, 99]]]]]],
+      "sync",
+      TCompactProtocol,
+    )),
+  );
+  base.authToken = "live-token";
+  base.auth.tryRefreshToken = () => {
+    if (restrictedOnce) {
+      restrictedOnce = false;
+      return Promise.reject(
+        new InternalError(
+          "RequestError",
+          'Request internal failed -> {"code":"EXCESSIVE_ACCESS"}',
+          { code: "EXCESSIVE_ACCESS" },
+        ),
+      );
+    }
+    return Promise.resolve();
+  };
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  await base.poll.initLegyPusher();
+  assertEquals(attempts, 1);
+  assertEquals(m.restriction?.code, "EXCESSIVE_ACCESS");
+  assertEquals(base.authToken, "live-token");
+  assertEquals(base.poll.islisten, false);
+  assertEquals(m.calls.listen, 0);
+
+  m.liftRestriction();
+  await m.reconnectPush("manual");
+  try {
+    await until(() => Number(base.poll.sync.talk.revision) === 99, 3_000);
+    assertEquals(Number(base.poll.sync.talk.revision), 99);
+    assertEquals(attempts, 2);
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+  }
+});
+
+Deno.test("MUST_REFRESH_V3_TOKEN skips duplicate refresh when authToken already rotated", async () => {
+  const m = await loadModule();
+  const seenTokens: Array<string | null> = [];
+  let attempts = 0;
+  let refreshRpcCalls = 0;
+  const replies: Uint8Array[] = [];
+  const base = new BaseClient({
+    device: "ANDROIDSECONDARY",
+    fetch: (req) => {
+      seenTokens.push(req.headers.get("x-line-access"));
+      attempts++;
+      const reply = replies.shift();
+      if (attempts === 1) {
+        // Concurrent Talk RPC already rotated authToken while /PUSH held initial-token.
+        base.authToken = "already-rotated";
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (reply) controller.enqueue(reply);
+          },
+        }),
+      );
+    },
+  });
+  const frame = (payload: Uint8Array) =>
+    base.push.buildRequest(3, new Uint8Array([0x80, 1, ...payload]));
+  replies.push(
+    frame(base.thrift.writeThrift(
+      [[12, 1, [[8, 1, 119]]]], // MUST_REFRESH_V3_TOKEN
+      "sync",
+      TCompactProtocol,
+    )),
+    frame(base.thrift.writeThrift(
+      [[12, 0, [[12, 2, [[10, 2, 101]]]]]],
+      "sync",
+      TCompactProtocol,
+    )),
+  );
+  base.authToken = "initial-token";
+  base.auth.refresh = () => {
+    refreshRpcCalls++;
+    return Promise.reject(new Error("duplicate refresh should not run"));
+  };
+  base.poll.listenTarget = [8];
+  m.setClient(new Client(base));
+  base.on(
+    "log",
+    ({ type, data }) => m.onPushLog(type, data, base.poll.islisten),
+  );
+  const loop = base.poll.initLegyPusher();
+  try {
+    await until(() => Number(base.poll.sync.talk.revision) === 101, 7_000);
+    assertEquals(attempts, 2);
+    assertEquals(refreshRpcCalls, 0);
+    assertEquals(seenTokens, ["initial-token", "already-rotated"]);
+    assertEquals(m.link?.push, "up");
+  } finally {
+    base.authToken = undefined;
+    await base.push.conns[0]?.close();
+    await loop;
+  }
 });

@@ -302,15 +302,18 @@ While LINE refuses the account, the daemon makes no LINE request on its own.
 What you do in the panel still goes to LINE, such as a message you send or a
 chat you open. If LINE refuses that request, the panel shows LINE's error.
 
-Other codes do not halt the daemon. A Talk sync `MAINTENANCE_ERROR` leaves
-no successor request, even if the connection keeps receiving pings. The daemon
-marks the link down and linejs closes that stream. The same producer retries
-from the saved revision after 4, 8, 16, 32 and then 60 seconds. During
-maintenance, pings keep the transport clock current. Only a successful Talk
-sync restores the link and resets the delay. `NOT_AVAILABLE_USER` can
-come from the target of one request, such as a send to a deleted account.
-`ACCOUNT_NOT_MATCHED` belongs to the login flow. Both fail only the request
-that got them.
+Permanent authentication codes (`NOT_AUTHORIZED_DEVICE`, `AUTHENTICATION_FAILED`,
+`V3_TOKEN_CLIENT_LOGGED_OUT`) on Talk sync clear the expired token and end the
+push loop without backoff. Any other non-restricted Talk sync refusal (such as
+`MAINTENANCE_ERROR` or `MUST_REFRESH_V3_TOKEN`) leaves no successor request, even
+if the connection keeps receiving pings: the daemon marks the link down and
+linejs closes that stream (`MUST_REFRESH_V3_TOKEN` triggers one token refresh
+before reconnecting). The same producer retries from the saved revision after 4,
+8, 16, 32 and then 60 seconds. During retries, pings keep the transport clock
+current. Only a successful Talk sync restores the link and resets the delay.
+`NOT_AVAILABLE_USER` can come from the target of one request, such as a send to
+a deleted account. `ACCOUNT_NOT_MATCHED` belongs to the login flow. Both fail
+only the request that got them.
 
 ## Sleep and disconnects
 

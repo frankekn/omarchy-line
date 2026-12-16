@@ -8,6 +8,7 @@
 import type { Client, TalkMessage } from "@evex/linejs";
 import {
   cursors,
+  limiter,
   mediaStateFor,
   rememberGoneMedia,
   unsentBeforePublication,
@@ -36,6 +37,7 @@ export interface MediaCommandDeps {
 }
 
 const MEDIA_COMMANDS = new Set(["image", "download", "preview"]);
+const manualMediaLimit = limiter(3);
 
 /** Returns null for commands outside the media fetch family. */
 export async function handleMediaCommand(
@@ -87,16 +89,25 @@ export async function handleMediaCommand(
       // three layers down that says nothing the user can act on.
       const state = mediaStateFrom(false, cursor.expiresAt, Date.now());
       if (state === "expired") return { ok: false, error: EXPIRED_ERROR };
-      const source = await mediaSource(
-        id,
-        cursor,
-        owner,
-        generation,
-        messageStore,
-        wrap,
-      );
-      if ("error" in source) return { ok: false, error: source.error };
-      cached = await cacheMedia(source.tm, id, false, false, signal);
+      const outcome = await manualMediaLimit(async () => {
+        const source = await mediaSource(
+          id,
+          cursor,
+          owner,
+          generation,
+          messageStore,
+          wrap,
+        );
+        if ("error" in source) {
+          return { ok: false as const, error: source.error };
+        }
+        return {
+          ok: true as const,
+          cached: await cacheMedia(source.tm, id, false, false, signal),
+        };
+      }, signal);
+      if (!outcome.ok) return outcome;
+      cached = outcome.cached;
     }
     if (!sessionIsCurrent(owner, generation)) {
       return { ok: false, error: "尚未登入" };
@@ -147,29 +158,38 @@ export async function handleMediaCommand(
         Date.now(),
       );
       if (state !== "ok") return { ok: false, error: "縮圖不可用" };
-      const source = await mediaSource(
-        id,
-        cursor,
-        owner,
-        generation,
-        messageStore,
-        wrap,
-      );
-      if ("error" in source) return { ok: false, error: source.error };
-      const wrapped = source.tm;
-      const raw = wrapped.raw;
-      // An E2EE video has no cheap preview: asking for one downloads the whole
-      // clip. The panel keeps its attachment placeholder for those.
-      if (!previewableMessage(raw)) {
-        return { ok: false, error: "縮圖不可用" };
-      }
-      cached = await cacheMedia(
-        wrapped,
-        id,
-        true,
-        req.invalidate === true,
-        signal,
-      );
+      const outcome = await manualMediaLimit(async () => {
+        const source = await mediaSource(
+          id,
+          cursor,
+          owner,
+          generation,
+          messageStore,
+          wrap,
+        );
+        if ("error" in source) {
+          return { ok: false as const, error: source.error };
+        }
+        const wrapped = source.tm;
+        const raw = wrapped.raw;
+        // An E2EE video has no cheap preview: asking for one downloads the whole
+        // clip. The panel keeps its attachment placeholder for those.
+        if (!previewableMessage(raw)) {
+          return { ok: false as const, error: "縮圖不可用" };
+        }
+        return {
+          ok: true as const,
+          cached: await cacheMedia(
+            wrapped,
+            id,
+            true,
+            req.invalidate === true,
+            signal,
+          ),
+        };
+      }, signal);
+      if (!outcome.ok) return outcome;
+      cached = outcome.cached;
       if (!sessionIsCurrent(owner, generation)) {
         return { ok: false, error: "尚未登入" };
       }

@@ -41,10 +41,10 @@ by the daemon, and serve archived attachments immediately across all clients.
   treating `FILE_EXPIRE_TIMESTAMP` as expired in message hydration, `download`,
   and `preview` commands (recalls still remain `unsent`).
 - **Background automatic archival queue**: Automatically archive incoming
-  `IMAGE` originals, `FILE`, `AUDIO`, and `VIDEO` (unlimited by default via
-  `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0`, with an optional positive MB cap and
-  `ENIL_MEDIA_AUTO_DOWNLOAD`), bounded in concurrency and halted immediately on
-  LINE restrictions.
+  `IMAGE` originals, `FILE`, `AUDIO`, and `VIDEO` (videos capped at 50 MB by
+  default via `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=50`; set `0` for unlimited
+  or configure `ENIL_MEDIA_AUTO_DOWNLOAD`), bounded in concurrency and halted
+  immediately on LINE restrictions.
 - **Configurable permanent retention**: Replace hardcoded 14-day / 500 MB chat
   media eviction with `ENIL_MEDIA_MAX_AGE_DAYS` (default `0`, permanent) and
   `ENIL_MEDIA_MAX_MB` (default `0`, unlimited), while preserving caps on

@@ -244,7 +244,7 @@ export function loadDaemonConfig(env: EnvReader = Deno.env): DaemonConfig {
   const mediaAutoDownloadVideoMaxMb = parseNonNegInt(
     "ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB",
     env.get("ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB"),
-    0,
+    50,
   );
   const READ_RECEIPT_MODE = parseReadReceiptMode(
     env.get("ENIL_READ_RECEIPT_MODE"),

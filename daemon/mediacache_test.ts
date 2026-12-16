@@ -418,3 +418,89 @@ Deno.test("a post notification's preview comes from its note picture, not getDat
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("streamed media write preserves multi-chunk bytes, rejects empty blobs, and cleans aborted temps", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await moduleFor(dir);
+
+    // Multi-part Blob preserves exact concatenated bytes without .tmp leftovers.
+    const multi = {
+      getData(): Promise<Blob> {
+        return Promise.resolve(
+          new Blob([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])]),
+        );
+      },
+    };
+    assertEquals(await m.cacheMedia(multi, "chunks", false), {
+      path: `${dir}/chunks`,
+    });
+    assertEquals(
+      [...await Deno.readFile(`${dir}/chunks`)],
+      [1, 2, 3, 4, 5],
+    );
+
+    // Empty Blob (size 0) or a stream producing 0 bytes rejects without creating file.
+    const emptyBlob = {
+      getData: () => Promise.resolve(new Blob([])),
+    };
+    const emptyRes = await m.cacheMedia(emptyBlob, "empty1", false);
+    assertEquals(emptyRes.error?.message, "empty media response");
+
+    const zeroStreamBlob = {
+      size: 4,
+      stream: () =>
+        new ReadableStream<Uint8Array<ArrayBuffer>>({
+          start(c) {
+            c.enqueue(new Uint8Array(0));
+            c.close();
+          },
+        }),
+    } as unknown as Blob;
+    const zeroRes = await m.cacheMedia(
+      { getData: () => Promise.resolve(zeroStreamBlob) },
+      "empty2",
+      false,
+    );
+    assertEquals(zeroRes.error?.message, "empty media response");
+
+    // Mid-stream abort cleans up .tmp-* and leaves target absent.
+    const controller = new AbortController();
+    let secondReadStarted!: () => void;
+    const gate = new Promise<void>((r) => secondReadStarted = r);
+    let chunkIndex = 0;
+    const streamingBlob = {
+      size: 6,
+      stream: () =>
+        new ReadableStream<Uint8Array<ArrayBuffer>>({
+          pull(c) {
+            chunkIndex++;
+            if (chunkIndex === 1) {
+              c.enqueue(new Uint8Array([10, 20]));
+              return;
+            }
+            secondReadStarted();
+            return new Promise(() => {});
+          },
+        }),
+    } as unknown as Blob;
+    const pending = m.cacheMedia(
+      { getData: () => Promise.resolve(streamingBlob) },
+      "aborted",
+      false,
+      false,
+      controller.signal,
+    );
+    await gate;
+    controller.abort();
+    await assertRejects(() => pending, DOMException);
+
+    // Wait one microtask turn so downloadMedia's catch removes the temp file.
+    await new Promise((r) => setTimeout(r, 10));
+    const names: string[] = [];
+    for await (const entry of Deno.readDir(dir)) names.push(entry.name);
+    assertEquals(names, ["chunks"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

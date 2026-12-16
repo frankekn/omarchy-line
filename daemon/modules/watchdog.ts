@@ -197,9 +197,10 @@ function reconnectAfterOutage(lastFailureAt: number): void {
  *
  * Opening a connection and writing the initial frames also log `[LEGY/PUSH]`.
  * Normally only readByte proves liveness. ConnManager reports a retrying
- * sign-on failure for Talk maintenance and keeps maintenanceRetryMs positive
- * until a successful reply emits Talk sync resumed. Pings during maintenance
- * keep the transport clock current without claiming that sync has recovered.
+ * sign-on failure for any non-restricted, non-permanent Talk sync refusal and
+ * backs off `maintenanceRetryMs` until a successful reply emits Talk sync
+ * resumed. Pings during maintenance keep the transport clock current without
+ * claiming that sync has recovered.
  *
  * `LegyPusherError` is one type for three different failures, and `loopAlive`
  * is what tells them apart (vendor/linejs base/polling/mod.ts:163-204 and
@@ -266,6 +267,12 @@ function onPushLog(
   // A refused account is the one push failure a reconnect must not answer.
   if (classifyLoginError(err) === "restricted") {
     haltForRestriction(err);
+    return;
+  }
+  if (
+    classifyLoginError(err) === "token_expired" && data?.retrying !== true
+  ) {
+    if (!restriction) setLinkState("down");
     return;
   }
   // The maintenance reply itself counted as incoming bytes. The producer

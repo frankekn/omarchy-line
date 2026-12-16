@@ -144,12 +144,24 @@ function refusal(error: string, logText: string): Json {
  * that dumps a whole response body cannot fill the journal. Never a request
  * payload -- the class and the cause are what could not be traced before.
  */
+const ERROR_CODE_RE = /^[A-Z0-9_]{2,48}$/;
+
 function errorLine(err: unknown): string {
   const e = err instanceof Error ? err : null;
   // A refusal the daemon writes itself has no class, and labelling our own
   // Chinese sentence "Error" would suggest something threw.
   const name = e ? e.name : "Refused";
-  return `${name}: ${redactMids(String(e ? e.message : err)).slice(0, 120)}`;
+  const msg = redactMids(String(e ? e.message : err)).slice(0, 120);
+  const rawCode = (err as { data?: { code?: unknown } } | null | undefined)
+    ?.data?.code;
+  const code = typeof rawCode === "string" && ERROR_CODE_RE.test(rawCode)
+    ? rawCode
+    : typeof rawCode === "number" && Number.isFinite(rawCode)
+    ? String(rawCode)
+    : "";
+  return code && !msg.includes(code)
+    ? `${name}: ${msg} [${code}]`
+    : `${name}: ${msg}`;
 }
 // enil:mediastate-end
 

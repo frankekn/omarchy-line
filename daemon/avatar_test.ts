@@ -49,7 +49,9 @@ interface AvatarModule {
     shape: string;
     url: string;
   }[];
-  limiter(max: number): <T>(work: () => Promise<T>) => Promise<T>;
+  limiter(
+    max: number,
+  ): <T>(work: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   pictureTokenOf(raw: unknown): string;
 }
 let M: AvatarModule | undefined;
@@ -273,6 +275,32 @@ Deno.test("a gate of one is a queue, and the work still runs in order", async ()
   await net.finishOne();
   assertEquals(await Promise.all(all), [0, 1]);
   assertEquals(net.peak(), 1);
+});
+
+Deno.test("an aborted waiter leaves the limiter immediately without starving later callers", async () => {
+  const m = await mod();
+  const gate = m.limiter(1);
+  const net = pendingFetch();
+  const first = gate(() => net.fetch(0));
+  const cancel = new AbortController();
+  let cancelledRan = 0;
+  const abortedWaiter = gate(() => {
+    cancelledRan++;
+    return net.fetch(1);
+  }, cancel.signal);
+  const third = gate(() => net.fetch(2));
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(net.started, [0]);
+
+  cancel.abort();
+  await assertRejects(() => abortedWaiter, DOMException);
+  assertEquals(cancelledRan, 0);
+
+  await net.finishOne();
+  assertEquals(net.started, [0, 2]);
+  await net.finishOne();
+  assertEquals(await first, 0);
+  assertEquals(await third, 2);
 });
 
 // downloadAvatar reaches for the two constants, the remembered-shape map and
