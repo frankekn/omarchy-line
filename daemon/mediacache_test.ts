@@ -65,6 +65,91 @@ export { cacheMedia };
   );
 }
 
+Deno.test("an old invalidation cannot deliver its refusal to a new session or remove its download", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await moduleFor(dir);
+    const old = Promise.withResolvers<Blob>();
+    const started = Promise.withResolvers<void>();
+    const first = m.cacheMedia(
+      {
+        getData() {
+          started.resolve();
+          return old.promise;
+        },
+      },
+      "shared",
+      true,
+      true,
+    );
+    await started.promise;
+    m.retire();
+    let calls = 0;
+    const replacement = {
+      getData() {
+        calls++;
+        return Promise.resolve(new Blob(["new"]));
+      },
+    };
+    const next = m.cacheMedia(replacement, "shared", true, true);
+    const joined = m.cacheMedia(replacement, "shared", true);
+    old.reject(new Error("BANNED"));
+    const [, second, third] = await Promise.all([first, next, joined]);
+    assertEquals(calls, 1);
+    assertEquals(second.path, `${dir}/shared-preview`);
+    assertEquals(third.path, second.path);
+    assertEquals(await Deno.readTextFile(second.path!), "new");
+    assertEquals(m.restricted(), false);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a new session waits for a retired rename before publishing its own copy", async () => {
+  const dir = await Deno.makeTempDir();
+  const rename = Deno.rename;
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const m = await moduleFor(dir);
+    let publications = 0;
+    Deno.rename = async (src, dest) => {
+      if (dest === `${dir}/shared-preview` && ++publications === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return await rename(src, dest);
+    };
+    const starts: string[] = [];
+    const download = (body: string) =>
+      m.cacheMedia(
+        {
+          getData() {
+            starts.push(body);
+            return Promise.resolve(new Blob([body]));
+          },
+        },
+        "shared",
+        true,
+        true,
+      );
+    const old = download("old");
+    await started.promise;
+    m.retire();
+    const fresh = download("new");
+    const beforeRelease = starts.slice();
+    release.resolve();
+    await Promise.all([old, fresh]);
+    assertEquals(beforeRelease, ["old"]);
+    assertEquals(publications, 2);
+    assertEquals(await Deno.readTextFile(`${dir}/shared-preview`), "new");
+  } finally {
+    release.resolve();
+    Deno.rename = rename;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("cache rechecks session and recall after stat before requesting media", async () => {
   const dir = await Deno.makeTempDir();
   try {

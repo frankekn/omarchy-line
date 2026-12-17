@@ -519,6 +519,7 @@ function downloadMedia(
         handle.close();
       }
       if (total === 0) throw new Error("empty media response");
+      if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
       await Deno.rename(temp, path);
       return { path };
     } catch (e) {
@@ -531,7 +532,9 @@ function downloadMedia(
         haltForRestriction(e);
       }
       await Deno.remove(temp).catch(() => {});
-      if (removeOnFailure) await removeInvalidMedia(path);
+      if (removeOnFailure && sessionIsCurrent(owner, generation)) {
+        await removeInvalidMedia(path);
+      }
       console.error(`[media] ${id}: ${errorLine(e)}`);
       return { error: e instanceof Error ? e : new Error(errorText(e)) };
     }
@@ -558,8 +561,14 @@ async function cacheMedia(
   const path = `${MEDIA_DIR}/${id}${preview ? "-preview" : ""}`;
   const active = mediaPending.get(path);
   if (active) {
+    const retired = active.owner !== owner || active.generation !== generation;
+    // Abort the old request but serialize path mutations behind any rename
+    // or unlink it already issued. Never subscribe to its result or refusal.
+    if (retired) active.controller.abort();
     if (active.controller.signal.aborted) {
       const successor = {
+        owner,
+        generation,
         job: Promise.resolve<MediaResult>({ path }),
         invalidating: invalidate,
         controller: new AbortController(),
@@ -571,7 +580,7 @@ async function cacheMedia(
           throw successor.controller.signal.reason ??
             new DOMException("Aborted", "AbortError");
         }
-        if (!invalidate) {
+        if (!invalidate && !retired) {
           try {
             const stat = await Deno.stat(path);
             if (stat.isFile && stat.size > 0) return { path };
@@ -598,6 +607,8 @@ async function cacheMedia(
       return await subscribeMedia(active, signal);
     }
     const replacement = {
+      owner,
+      generation,
       job: Promise.resolve<{ path: string } | { error: Error }>({ path }),
       invalidating: true,
       controller: new AbortController(),
@@ -629,6 +640,8 @@ async function cacheMedia(
     return await subscribeMedia(replacement, signal);
   }
   const entry = {
+    owner,
+    generation,
     job: Promise.resolve<{ path: string } | { error: Error }>({ path }),
     invalidating: invalidate,
     controller: new AbortController(),
@@ -668,6 +681,8 @@ async function cacheMedia(
 
 type MediaResult = { path: string } | { error: Error };
 interface MediaPendingEntry {
+  owner: Client | null;
+  generation: number;
   job: Promise<MediaResult>;
   invalidating: boolean;
   controller: AbortController;

@@ -504,6 +504,9 @@ export async function handleHistoryCommand(
   }
 
   if (out === null) {
+    if (!sessionIsCurrent(owner, generation)) {
+      return { ok: false, error: "尚未登入" };
+    }
     const end = before ? cursors.get(before) : cursors.get(`box:${chatMid}`);
     if (!end || end.chat !== chatMid) {
       // A chat opened before any cursor or stored rows exist (e.g. from a
@@ -517,7 +520,7 @@ export async function handleHistoryCommand(
       return { ok: false, error: RESTRICTED_TEXT };
     } else {
       readRangeLoad = startReadRange();
-      const [raws] = await Promise.all([
+      const fetched = await Promise.all([
         owner.base.talk.getPreviousMessagesV2WithRequest({
           request: {
             messageBoxId: chatMid,
@@ -529,10 +532,19 @@ export async function handleHistoryCommand(
           },
         }),
         readRangeLoad,
-      ]);
+      ]).catch((error: unknown) => {
+        // Do not let a retired account's refusal reach either transport's
+        // failure reporter, which acts on the currently logged-in account.
+        if (!sessionIsCurrent(owner, generation)) return null;
+        if (classifyLoginError(error) !== "restricted") throw error;
+        haltForRestriction(error);
+        return null;
+      });
       if (!sessionIsCurrent(owner, generation)) {
         return { ok: false, error: "尚未登入" };
       }
+      if (!fetched) return { ok: false, error: RESTRICTED_TEXT };
+      const [raws] = fetched;
       // LINE returns newest-first; the store and the panel both want
       // oldest-first.
       raws.reverse();

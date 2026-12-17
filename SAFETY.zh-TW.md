@@ -209,7 +209,8 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
   用到的兩倍時才會重寫）。
 - 有人收回訊息時，daemon 會把它標成已收回，原本的內容還留在磁碟上（`index.db`
   將 `recalled_text` 排除在一般搜尋與歷史畫面外，僅能透過明確啟用的 `recalled`
-  指令查閱）。
+  指令查閱）。收回後才完成解密的內容也遵守這項規則。索引從第 2 版升級到第 3 版時，
+  daemon 會標記缺少收回原文的聊天室，下次同步時重新核對一次本機 JSONL，不會向 LINE 補抓。
 - Agent 介面（`enil-ctl`、`enil-mcp`）提供 fail-closed 護欄：
   `ENIL_LOCK_PROFILE`、`ENIL_READONLY=1`、`ENIL_AGENT_DRAFT_ONLY=1`、
   `ENIL_ALLOW_CHATS`、`ENIL_AGENT_RATE_LIMIT`，以及僅限本機迴路的 `--webhook`

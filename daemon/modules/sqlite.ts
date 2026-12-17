@@ -66,6 +66,8 @@ export function checkpointWalIfLarge(
 export interface OpenVersionedDbOptions {
   schemaVersion: number;
   schemaSql: string;
+  /** Optional in-place upgrade from a compatible version, run atomically. */
+  upgrade?: { from: number; sql: string };
   pragmaSql?: string;
   busyTimeoutMs: number;
   validate?: (db: DatabaseSync) => void;
@@ -109,7 +111,8 @@ export function openVersionedDatabase(
       | { user_version?: number }
       | undefined;
     const version = Number(verRow?.user_version ?? 0);
-    if (version !== 0 && version !== opts.schemaVersion) {
+    const upgrade = opts.upgrade?.from === version ? opts.upgrade : undefined;
+    if (version !== 0 && version !== opts.schemaVersion && !upgrade) {
       db.close();
       db = null;
       removeDbFiles(dbPath);
@@ -124,7 +127,14 @@ export function openVersionedDatabase(
         const handle = Deno.openSync(dbPath, { read: true, write: true });
         handle.close();
       }
-      db.exec("BEGIN IMMEDIATE; ROLLBACK;");
+      if (upgrade) {
+        // On failure the outer catch closes the connection and rolls back
+        // both the data repair and the version change.
+        db.exec(`BEGIN IMMEDIATE; ${upgrade.sql}
+          PRAGMA user_version = ${opts.schemaVersion}; COMMIT;`);
+      } else {
+        db.exec("BEGIN IMMEDIATE; ROLLBACK;");
+      }
     }
     opts.validate?.(db);
     try {

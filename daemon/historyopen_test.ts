@@ -280,9 +280,10 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
   const script = `
     import type { Client } from "@evex/linejs";
     import { eventLog, messageIndex, messageStore, STATE_DIR } from "./modules/env.ts";
-    import { setClient } from "./modules/session.ts";
-    import { setMe } from "./modules/state.ts";
-    import { handle } from "./modules/socket.ts";
+    import { bumpSessionGeneration, setClient } from "./modules/session.ts";
+    import { restriction } from "./modules/restriction.ts";
+    import { setMe, flushStateFiles } from "./modules/state.ts";
+    import { createLocalBridgeBus, handle } from "./modules/socket.ts";
 
     await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
     setMe({ mid: "${ME}", displayName: "Me" });
@@ -343,6 +344,25 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
     const noAnchor = await handle({...page, before: "", refresh: true});
     const repair = {cached: cached.data.map(m => m.id), before: priorFetches, after: fetchCalls, result: repaired.data.map(m => m.id), stored: recovered?.id, noAnchor: noAnchor.ok, receipts: receipts.length};
 
+    // A late refusal from the retired session must never reach the shared
+    // failure reporter as a restriction on the replacement account.
+    const issued = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<never>();
+    fakeClient.base.talk.getPreviousMessagesV2WithRequest = () => {
+      issued.resolve();
+      return pending.promise;
+    };
+    const reply = createLocalBridgeBus().dispatch({...page, id: 1, refresh: true});
+    await issued.promise;
+    bumpSessionGeneration();
+    setClient({base:{push:{conns:[]}, talk:fakeClient.base.talk}} as unknown as Client);
+    pending.reject(new Error("EXCESSIVE_ACCESS"));
+    const retired = await reply;
+    const late = {ok:retired.ok, error:retired.error, restricted:!!restriction};
+    // The same refusal from the current account must still halt traffic.
+    const current = await createLocalBridgeBus().dispatch({...page, id: 2, refresh:true});
+    const held = current.ok === false && !!restriction;
+    await flushStateFiles();
     setClient(null);
     eventLog.close();
     messageIndex.close();
@@ -354,6 +374,8 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
       afterBeforeRange,
       afterBeforeFetch,
       repair,
+      late,
+      held,
       storedOk: storedRes.ok,
       storedIds: Array.isArray(storedRes.data) ? storedRes.data.map((m) => (m as { id?: string }).id) : [],
       badRes,
@@ -387,6 +409,8 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
         noAnchor: false,
         receipts: 0,
       },
+      late: { ok: false, error: "尚未登入", restricted: false },
+      held: true,
       storedOk: true,
       storedIds: ["101"],
       badRes: { ok: false, error: "不支援的聊天室" },

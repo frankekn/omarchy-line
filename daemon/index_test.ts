@@ -181,6 +181,117 @@ Deno.test("tombstones, UNSENT metadata, edits, and late re-fetches never leak re
   });
 });
 
+Deno.test("v2 recall gaps are repaired despite current file stamps without dropping unrelated chats", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    store.tombstone(ME, A, "1");
+    store.append(ME, A, [msg(1, "archived only")]);
+    const sealed = msg(3, "", { chunks: [new Uint8Array([8, 9])] });
+    store.append(ME, A, [sealed]);
+    store.plain(ME, A, sealed, { text: "already recovered" });
+    store.tombstone(ME, A, "3");
+    store.append(ME, A, [sealed]);
+    store.append(ME, B, [msg(2, "unrelated", { to: B })]);
+    await store.flush();
+    await index.syncAccount(ME, root);
+    index.close();
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec(
+        "PRAGMA user_version = 2; UPDATE messages SET recalled_text = '' WHERE unsent = 1 AND id = '1'",
+      );
+      assertEquals(
+        legacy.prepare("SELECT count(*) AS n FROM indexed_files").get()?.n,
+        2,
+      );
+    } finally {
+      legacy.close();
+    }
+    const upgraded = createMessageIndex(path);
+    try {
+      assertEquals(upgraded.getMessageRow(ME, B, "2")?.text, "unrelated");
+      await upgraded.syncAccountIfNeeded(ME, root);
+      assertEquals(upgraded.listRecalled(ME).map((r) => r.recalledText), [
+        "already recovered",
+        "archived only",
+      ]);
+      assertEquals(upgraded.search(ME, args("archived"), () => false).hits, []);
+    } finally {
+      upgraded.close();
+    }
+  });
+});
+
+Deno.test("a recall carrying new ciphertext rejects late plaintext for the previous version", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const replay = createMessageIndex(`${path}.replay`);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    try {
+      const original = msg(1, "", { chunks: [new Uint8Array([1])] });
+      const replaced = msg(1, "", {
+        chunks: [new Uint8Array([2])],
+        contentMetadata: { UNSENT: "true" },
+      });
+      store.append(ME, A, [original, replaced]);
+      store.plain(ME, A, original, { text: "stale" });
+      await store.flush();
+      assertEquals(index.listRecalled(ME), []);
+      store.plain(ME, A, replaced, { text: "latest" });
+      await store.flush();
+      await replay.syncAccount(ME, root);
+      assertEquals(index.listRecalled(ME)[0]?.recalledText, "latest");
+      assertEquals(index.listRecalled(ME), replay.listRecalled(ME));
+    } finally {
+      await store.flush();
+      index.close();
+      replay.close();
+    }
+  });
+});
+
+Deno.test("late plaintext for a recalled version stays out of search and agrees with JSONL replay", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const replay = createMessageIndex(`${path}.replay`);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    try {
+      const sealed = msg(1, "", { chunks: [new Uint8Array([1, 2, 3])] });
+      const file = msg(2, "", {
+        contentType: "FILE",
+        chunks: [new Uint8Array([5])],
+      });
+      store.append(ME, A, [sealed, file]);
+      store.tombstone(ME, A, "1");
+      store.tombstone(ME, A, "2");
+      await store.flush();
+      store.plain(ME, A, { ...sealed, chunks: [new Uint8Array([4])] }, {
+        text: "stale",
+      });
+      assertEquals(index.listRecalled(ME), []);
+      store.plain(ME, A, sealed, { text: "private 花蓮" });
+      store.plain(ME, A, file, {
+        contentMetadata: { FILE_NAME: "private.txt" },
+      });
+      await store.flush();
+      await replay.syncAccount(ME, root);
+      assertEquals(replay.listRecalled(ME).map((r) => r.recalledText), [
+        "private.txt",
+        "private 花蓮",
+      ]);
+      assertEquals(index.listRecalled(ME), replay.listRecalled(ME));
+      for (const q of ["private", "花蓮", "stale"]) {
+        assertEquals(index.search(ME, args(q), () => false).hits, []);
+      }
+    } finally {
+      await store.flush();
+      index.close();
+      replay.close();
+    }
+  });
+});
+
 Deno.test("decrypted E2EE _plain overlays are indexed both live and from JSONL replay", async () => {
   await withEnv(async (_dir, messagesDir, dbPath) => {
     const index = createMessageIndex(dbPath);
@@ -730,7 +841,7 @@ Deno.test("offline JSONL tail append handles full, _plain, _unsent, and _deleted
   });
 });
 
-Deno.test("legacy schema v1 index.db automatically upgrades to v2 on open", async () => {
+Deno.test("legacy schema v1 index.db automatically upgrades to v3 on open", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   await withEnv(async (_dir, messagesDir, dbPath) => {
     const store = createMessageStore(messagesDir);
@@ -784,7 +895,7 @@ Deno.test("legacy schema v1 index.db automatically upgrades to v2 on open", asyn
         const uv = inspect.prepare("PRAGMA user_version").get() as {
           user_version: number;
         };
-        assertEquals(uv.user_version, 2);
+        assertEquals(uv.user_version, 3);
       } finally {
         inspect.close();
       }

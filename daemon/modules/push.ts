@@ -230,7 +230,9 @@ function recoverPush(
     haltForRestriction(error);
     return;
   }
-  // An edit can change the preview without changing its cache key.
+  // An edit can change the preview without changing its cache key. An
+  // in-flight round may already have copied the old entry into its next cache.
+  chatSummaryStore.chatMetadataEpoch++;
   if (chat) chatSummaryStore.summaryCache.delete(chat);
   else chatSummaryStore.summaryCache.clear();
   setForceFullRefresh(true);
