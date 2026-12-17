@@ -30,7 +30,24 @@ receipts.
 
 ---
 
+## Architecture Reset
+
+This engineering track has its own numbering. Status describes the code in
+this tree. Deployment is tracked separately.
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Adaptive Web reconnect probes and recovery measurements | Implemented |
+| 1 | Web Sync Engine and reconciliation policy | Implemented |
+| 2 | Session ownership and background cancellation | Implemented |
+| 3 | JSONL, SQLite, cache and event replay consistency | Implemented |
+| 4 | Web controllers, state feed and bridge replay | Implemented |
+| 4.5 | Architecture checks, test isolation and paired documentation | Implemented |
+| 5 | Split `Panel.qml` while preserving keyboard and window behavior | Planned |
+
 ## Phases
+
+The following phases track product capabilities.
 
 ### Phase 1: Media & File Permanent Local Persistence — Completed
 

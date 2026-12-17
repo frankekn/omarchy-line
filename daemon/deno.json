@@ -55,6 +55,8 @@
     "no-any": "deno test -A no_any_test.ts",
     "fmt": "deno fmt --check",
     "lint": "deno lint",
+    "lint:architecture": "deno test --frozen --allow-read --allow-run=deno architecture_test.ts ownership_test.ts test_isolation_test.ts",
+    "lint:docs": "deno run --frozen --allow-run=git lint_docs.ts",
     "test": "deno task web:bundle && deno test -A",
     "web:bundle": "sh ./enil-bundle.sh",
     "build": "sh ./enil-build.sh sh -c '. ./enil-flags.sh && deno compile $ENIL_DENO_FLAGS --include web/public --output \"$1\" daemon.ts' sh",
