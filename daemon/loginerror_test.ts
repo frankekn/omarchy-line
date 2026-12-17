@@ -532,6 +532,15 @@ Deno.test("AccessTokenRefreshException INVALID_REQUEST classifies as expired onl
     }),
     "unknown",
   );
+  assertEquals(
+    classifyLoginError({
+      name: "RequestError",
+      message:
+        "Request internal failed, refresh(/EXT/auth/tokenrefresh/v1) -> INVALID_REQUEST",
+      data: { accessTokenRefreshException: { errorCode: "RETRY_REQUIRED" } },
+    }),
+    "unknown",
+  );
   // Unrelated INVALID_REQUEST (e.g. Square) must not clear credentials.
   assertEquals(
     classifyLoginError({

@@ -337,11 +337,12 @@ function hasRefreshInvalidRequest(e: unknown): boolean {
       return true;
     }
     const msg = String(err.message ?? "");
-    const eCode = err.data?.errorCode ?? err.data?.e?.errorCode;
+    const eCode = refreshCode ?? err.data?.errorCode ?? err.data?.e?.errorCode;
     if (
-      /\/EXT\/auth\/tokenrefresh\/v1\b|AccessTokenRefreshException/.test(msg) &&
-      (/\bINVALID_REQUEST\b/.test(msg) || eCode === "INVALID_REQUEST" ||
-        eCode === 1000)
+      /^Request internal failed, refresh\(\/EXT\/auth\/tokenrefresh\/v1\)/.test(
+        msg,
+      ) &&
+      (eCode === "INVALID_REQUEST" || eCode === 1000)
     ) {
       return true;
     }
