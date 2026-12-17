@@ -314,7 +314,7 @@ for client localization):
 
 | cmd | Args | `data` on success |
 |---|---|---|
-| `history` | `chat`, `count` (1–200, clamped, non-numbers count as 30), `before?` (message id to page back from), `markRead?` | message array, oldest first |
+| `history` | `chat`, `count` (1–200, clamped, non-numbers count as 30), `before?` (message id to page back from), `refresh?`, `markRead?` | message array, oldest first |
 | `search` | `q` (1–100 characters), `chat?` (one chat id), `limit?` (1–100, default 30), `before?` (ms time; only older hits) | `{results, partial, more, scanned}`; see [Search](#search) |
 | `markRead` | `chat`, `upTo` (newest message id read, as a decimal string) | `{ "marked": bool }`. It is `false` when nothing went to LINE: our own read cursor already covers `upTo`, the row already shows 0 unread with nothing uncounted, or LINE refused the check |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | none |
@@ -489,6 +489,12 @@ or non-chat `chat` with the same errors. A refusal names the broken rule in
 Chinese (reserved or overlong name, `最多 10 個分類`, a full category, a name
 already taken, `沒有這個分類`); show it as-is. `deleteChat` also takes the chat
 out of its category.
+
+To fill a gap in a cached page, use `enil-ctl history <chat> --before <id> --refresh`.
+`refresh: true` requires a `before` cursor from the same chat in this session.
+It requests one page from LINE even when older rows are cached, respects local
+removals and account restrictions, and never marks messages read. LINE can
+return fewer messages than requested.
 
 `history` may answer from a non-empty local cache page, including one shorter
 than `count`; that length does not prove that older messages do not exist.

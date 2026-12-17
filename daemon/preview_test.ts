@@ -292,6 +292,9 @@ interface FileClient {
     };
   };
 }
+const restriction = null;
+function classifyLoginError() { return "unknown"; }
+function haltForRestriction() { throw new Error("unexpected halt"); }
 export let client: FileClient | null = null;
 export function setClient(c: FileClient) { client = c; }
 let sessionGeneration = 0;

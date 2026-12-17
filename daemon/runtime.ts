@@ -14,6 +14,7 @@ export class WorkLane {
   readonly reservedForPriority: number;
   #active = 0;
   #ordinaryActive = 0;
+  #preferPriority = true;
   #waiters: WorkWaiter[] = [];
 
   constructor(limit: number, maxPending = 256, reservedForPriority = 0) {
@@ -125,8 +126,11 @@ export class WorkLane {
     this.#active--;
     if (!priority) this.#ordinaryActive--;
     for (;;) {
+      // Alternate classes on contested handoffs. A busy thumbnail stream
+      // must not starve older downloads, and reserved slots stay protected.
       let nextAt = this.#waiters.findIndex((waiter) =>
-        waiter.priority && !waiter.signal?.aborted && this.#canStart(true)
+        waiter.priority === this.#preferPriority && !waiter.signal?.aborted &&
+        this.#canStart(waiter.priority)
       );
       if (nextAt < 0) {
         nextAt = this.#waiters.findIndex((waiter) =>
@@ -144,6 +148,7 @@ export class WorkLane {
       }
       this.#active++;
       if (!next.priority) this.#ordinaryActive++;
+      this.#preferPriority = !next.priority;
       next.resolve();
       return;
     }

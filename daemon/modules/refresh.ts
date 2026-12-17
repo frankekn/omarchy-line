@@ -294,8 +294,10 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
               ? "我"
               : await resolveName(String(last.from ?? ""), c, generation);
             try {
+              if (restriction || !sessionIsCurrent(c, generation)) return null;
               const tm = await c.base.e2ee.decryptE2EEMessage(last)
-                .catch(() => {
+                .catch((error) => {
+                  if (classifyLoginError(error) === "restricted") throw error;
                   decryptFailed = true;
                   return last;
                 });
@@ -305,12 +307,17 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
                 await e2eeFilePayload(last, c, generation),
                 isMe(String(last.from ?? "")),
               );
-            } catch {
+            } catch (error) {
+              if (classifyLoginError(error) === "restricted") {
+                if (sessionIsCurrent(c, generation)) haltForRestriction(error);
+                throw error;
+              }
               decryptFailed = true;
               lastText = "[E2EE 解密失敗]";
             }
           }
         }
+        if (restriction || !sessionIsCurrent(c, generation)) return null;
         const chat: PluginChat = {
           mid: boxId,
           name: await resolveName(boxId, c, generation),
@@ -325,9 +332,9 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
         if (avatar) chat.avatarPath = avatar;
         return { chat, decryptFailed };
       },
-      () => sessionIsCurrent(c, generation),
+      () => sessionIsCurrent(c, generation) && !restriction,
     );
-    if (built === null) {
+    if (built === null || restriction) {
       // The session retired mid-pool. The callers' generation checks make
       // this round a quiet no-answer, not a failure the health state would
       // count and the panel would banner.
@@ -338,14 +345,16 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     timings.record("chats.decrypt", performance.now() - poolStarted);
     // A miss that repeats every round is one of these two, never cached on
     // purpose: a failed decrypt (retried) or a last message without an id.
-    const failed = built.filter((row) => row.decryptFailed).length;
+    const failed = built.filter((row) => row?.decryptFailed).length;
     const noId = misses.filter((miss) => !miss.cacheable).length;
     console.log(
       `[chats] decrypt hits=${hits} miss=${misses.length} failed=${failed} ` +
         `noid=${noId} width=${DECRYPT_WIDTH}`,
     );
     for (let i = 0; i < built.length; i++) {
-      const { chat, decryptFailed } = built[i];
+      const row = built[i];
+      if (!row) return false;
+      const { chat, decryptFailed } = row;
       const miss = misses[i];
       rows[miss.at] = chat;
       // A decrypt that failed used to be retried on every refresh; caching
@@ -429,7 +438,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     // A picture that settled while this round ran was written into the list
     // this round is about to replace (settleAvatar patches the published
     // rows), so take it along -- otherwise it vanished until the next full
-    // round, up to five minutes later. Nothing awaits between here and
+    // round, up to thirty minutes later. Nothing awaits between here and
     // setChats, so a later settle patches the published list itself.
     for (const row of next) {
       if (row.avatarPath) continue;
@@ -487,7 +496,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     console.error("[chats] refresh failed:", errorLine(e));
     const kind = classifyLoginError(e);
     noteRefreshFailed(kind);
-    if (kind === "restricted") haltForRestriction(e);
+    if (kind === "restricted" && !restriction) haltForRestriction(e);
     // guardedFetch now makes a dead post-suspend connection fail within 30s
     // instead of hanging, but the next scheduled refresh would still be the
     // 5-minute poll -- so take one shot sooner. Not "one only" in practice:
@@ -593,28 +602,26 @@ async function runIncrementalRefresh(
   const started = performance.now();
   refreshing = true;
   refreshGeneration = generation;
-  // Take the set and drop it in one step: a push landing mid-round re-adds
-  // its mid and the coalescing queues the next round for it, so iterating a
-  // snapshot costs nothing. The snapshot carries each entry's booked debt --
-  // paying it is this round's job, and an install that does not happen puts
-  // it back.
+  // Keep the entries visible to markChatRead while requests are in flight.
+  // Reads settle pending in place. Pushes replace the entry and carry its
+  // balance forward, so this round can only consume its original entries.
   const pending = [...dirtyMids];
-  dirtyMids.clear();
   let fetched = 0;
   let perMidFailed = false;
   try {
     const built = await pooledMap(
       pending,
       DECRYPT_WIDTH,
-      async ([mid, entry]): Promise<{
-        mid: string;
-        chat: PluginChat | null;
-        messageId: string;
-        /** Unread debt still owed if this chat's row is not installed. */
-        pending: number;
-        /** Count-only touch-up; the row's content is already local. */
-        unreadOnly?: boolean;
-      }> => {
+      async ([mid, entry]): Promise<
+        {
+          mid: string;
+          chat: PluginChat | null;
+          messageId: string;
+          fromPeer?: boolean;
+          /** Count-only touch-up; the row's content is already local. */
+          unreadOnly?: boolean;
+        } | null
+      > => {
         // The tombstone is already on the row, drawn locally when the
         // operation arrived. Re-reading the box now could still answer with
         // the pre-recall content and paint the message back, so an unsend
@@ -624,34 +631,18 @@ async function runIncrementalRefresh(
         // only look at the chat: pay it onto the standing row without an
         // API call. No standing row, nothing to pay onto.
         if (entry.reason === "unsend") {
-          if (entry.pending === 0) {
-            return { mid, chat: null, messageId: "", pending: 0 };
-          }
-          const standing = chats.find((row) => row.mid === mid);
-          if (!standing) {
-            return { mid, chat: null, messageId: "", pending: 0 };
-          }
-          return {
-            mid,
-            unreadOnly: true,
-            messageId: "",
-            pending: entry.pending,
-            chat: {
-              ...standing,
-              unread: Number(standing.unread ?? 0) + entry.pending,
-            },
-          };
+          return { mid, unreadOnly: true, messageId: "", chat: null };
         }
         if (entry.local && entry.pending === 0) {
           const standing = chats.find((row) => row.mid === mid);
           const standingId = chatSummaryStore.chatSummaryMessageIds.get(mid) ??
             "";
-          if (standing && standingId && !dirtyMids.has(mid)) {
+          if (standing && standingId && dirtyMids.get(mid) === entry) {
             chatSummaryStore.summaryCache.set(mid, {
               lastMessageId: standingId,
               chat: standing,
             });
-            return { mid, chat: null, messageId: "", pending: 0 };
+            return { mid, chat: null, messageId: "" };
           }
         }
         let messages;
@@ -661,34 +652,32 @@ async function runIncrementalRefresh(
             messagesCount: 1,
           });
         } catch (e) {
-          // One chat the API will not answer: leave its row as the push
-          // rendered it, and answer the whole list next time. The booked
-          // debt rides on the re-added entry -- it was not paid.
+          if (!sessionIsCurrent(c, generation) || restriction) return null;
+          if (classifyLoginError(e) === "restricted") {
+            haltForRestriction(e);
+            return null;
+          }
+          // Keep the dirty entry for the repairing full round.
           console.error(
             "[chats] incremental fetch failed:",
             errorLine(e),
           );
           forceFullRefresh = true;
           perMidFailed = true;
-          const live = dirtyMids.get(mid);
-          dirtyMids.set(mid, {
-            reason: entry.reason,
-            pending: entry.pending + (live?.pending ?? 0),
-          });
-          return { mid, chat: null, messageId: "", pending: 0 };
+          return null;
         }
+        if (!sessionIsCurrent(c, generation) || restriction) return null;
         fetched++;
         const last = (Array.isArray(messages) ? messages : [])[0] ?? null;
         const lastId = String(last?.id ?? "");
         const lastCreated = Number(last?.createdTime ?? 0);
         if (isLocallyDeletedChat(mid, lastId, lastCreated)) {
-          return { mid, chat: null, messageId: "", pending: 0 };
+          return { mid, chat: null, messageId: "" };
         }
         // The full round's miss path, on one message.
         let lastText = "";
         let lastFrom = "";
         let lastTime = 0;
-        let decryptFailed = false;
         if (last) {
           lastTime = lastCreated;
           if (isLocallyDeletedMessage(mid, lastId, lastTime)) {
@@ -701,61 +690,34 @@ async function runIncrementalRefresh(
               ? "我"
               : await resolveName(String(last.from ?? ""), c, generation);
             try {
-              const tm = await c.base.e2ee.decryptE2EEMessage(last)
-                .catch(() => {
-                  decryptFailed = true;
-                  return last;
-                });
+              if (!sessionIsCurrent(c, generation) || restriction) return null;
+              const tm = await c.base.e2ee.decryptE2EEMessage(last);
               lastText = previewText(
                 tm.text ?? "",
                 last,
                 await e2eeFilePayload(last, c, generation),
                 isMe(String(last.from ?? "")),
               );
-            } catch {
-              decryptFailed = true;
-              lastText = "[E2EE 解密失敗]";
+            } catch (e) {
+              if (!sessionIsCurrent(c, generation) || restriction) return null;
+              if (classifyLoginError(e) === "restricted") {
+                haltForRestriction(e);
+                return null;
+              }
+              // Keep the row and its dirty entry for a full round instead
+              // of caching a failed decrypt until a newer message arrives.
+              forceFullRefresh = true;
+              perMidFailed = true;
+              return null;
             }
           }
-          if (decryptFailed) {
-            // Caching the fallback text would freeze it until a newer
-            // message, exactly the rule the full round's miss path follows;
-            // keep the row that is shown and let a full round rebuild this
-            // one. The booked debt rides on the re-added entry.
-            forceFullRefresh = true;
-            perMidFailed = true;
-            const live = dirtyMids.get(mid);
-            dirtyMids.set(mid, {
-              reason: entry.reason,
-              pending: entry.pending + (live?.pending ?? 0),
-            });
-            return { mid, chat: null, messageId: "", pending: 0 };
-          }
         }
+        if (!sessionIsCurrent(c, generation) || restriction) return null;
         const existing = chats.find((row) => row.mid === mid);
-        // Two provable sources, nothing else. entry.pending is the debt the
-        // push path booked: messages it displayed on a row it already had,
-        // which it deliberately left uncounted and which the strict-newer
-        // rule below can never see, because the push already moved the row's
-        // lastTime onto them. A fetched message strictly newer than the
-        // row's summary is provably not in its unread count: the push path
-        // leaves a row it already had untouched ("Leave unread untouched")
-        // and its only increment is the literal 1 on a row it creates for a
-        // message that then is the row's summary. Equal-or-older fetched
-        // mail is inside the server count the last full round installed, and
-        // our own messages never belong in it. When unsure, add nothing --
-        // the next full round is the authority on counts.
-        let unread = Number(existing?.unread ?? 0) + entry.pending;
-        if (
-          last && !isMe(String(last.from ?? "")) &&
-          lastTime > Number(existing?.lastTime ?? 0)
-        ) {
-          unread += 1;
-        }
         const chat: PluginChat = {
           mid,
           name: await resolveName(mid, c, generation),
-          unread,
+          unread: 0, // Settled against the live row at publication.
           lastText,
           lastTime,
           lastFrom,
@@ -769,29 +731,32 @@ async function runIncrementalRefresh(
           mid,
           chat,
           messageId: String(last?.id ?? ""),
-          pending: entry.pending,
+          fromPeer: !!last && !isMe(String(last.from ?? "")),
         };
       },
-      () => sessionIsCurrent(c, generation),
+      () => sessionIsCurrent(c, generation) && !restriction,
     );
-    if (built === null) return false;
-    if (!sessionIsCurrent(c, generation)) return false;
+    if (built === null || restriction || !sessionIsCurrent(c, generation)) {
+      return false;
+    }
     const rows = chats.slice();
     let changed = 0;
-    for (const item of built) {
-      if (!item.chat) continue;
-      if (isLocallyDeletedChat(item.mid, item.messageId, item.chat.lastTime)) {
+    for (const [index, item] of built.entries()) {
+      const [mid, entry] = pending[index];
+      if (!item || dirtyMids.get(mid) !== entry) continue;
+      const at = rows.findIndex((row) => row.mid === mid);
+      const existing = at >= 0 ? rows[at] : undefined;
+      if (item.unreadOnly && existing && entry.pending) {
+        item.chat = { ...existing };
+      }
+      if (
+        !item.chat ||
+        isLocallyDeletedChat(mid, item.messageId, item.chat.lastTime)
+      ) {
+        dirtyMids.delete(mid);
         continue;
       }
-      const at = rows.findIndex((row) => row.mid === item.mid);
-      const existing = at >= 0 ? rows[at] : undefined;
-      // A push landing while this fetch was in flight may already show a
-      // newer message than the box answered with; keep the newer one. Its
-      // mid is dirty again either way, so the next round re-reads it -- and
-      // the unread debt this item carried was not paid, so it goes back on
-      // the book on top of whatever the racing push booked. An unread-only
-      // touch-up copies the standing row's own summary, so there is no
-      // fetched identity to lose and no guard to pass.
+      // A lagging box cannot settle unread debt against an older message.
       if (
         existing && !item.unreadOnly &&
         !summaryMessageIsCurrent(
@@ -801,14 +766,17 @@ async function runIncrementalRefresh(
           item.messageId,
         )
       ) {
-        if (item.pending > 0) {
-          const live = dirtyMids.get(item.mid);
-          dirtyMids.set(item.mid, {
-            reason: "message",
-            pending: item.pending + (live?.pending ?? 0),
-          });
-        }
+        if (!entry.pending) dirtyMids.delete(mid);
         continue;
+      }
+      dirtyMids.delete(mid);
+      // A read may have settled both the row and its debt during any await.
+      // Only a strictly newer fetched peer message adds another unread.
+      item.chat.unread = Number(existing?.unread ?? 0) + entry.pending;
+      if (
+        item.fromPeer && item.chat.lastTime > Number(existing?.lastTime ?? 0)
+      ) {
+        item.chat.unread++;
       }
       if (existing && JSON.stringify(existing) === JSON.stringify(item.chat)) {
         if (item.messageId) {
@@ -851,9 +819,9 @@ async function runIncrementalRefresh(
     // make it.
     if (fetched > 0 && !perMidFailed) noteRefreshOk();
     if (changed > 0) await writeState();
-    if (!sessionIsCurrent(c, generation)) return false;
+    if (!sessionIsCurrent(c, generation) || restriction) return false;
     if (perMidFailed) {
-      // Every chat that failed kept its row and its re-added dirty entry,
+      // Every chat that failed kept its row and its dirty entry,
       // and forceFullRefresh already names the next round full -- but
       // nothing would act on them: the outer retry chain only reacts to a
       // `false` round, and this one answers true so the panel is not

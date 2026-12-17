@@ -33,10 +33,10 @@ import {
 import { resolveName, warmNames } from "./names.ts";
 import { historyCount, historyDelta } from "./protocol.ts";
 import { loadReadRange, mediaArchiveQueue } from "./push.ts";
-import { restriction } from "./restriction.ts";
-import { sessionIsCurrent } from "./session.ts";
+import { haltForRestriction, restriction } from "./restriction.ts";
+import { client, sessionIsCurrent } from "./session.ts";
 import { isChatMid, me, pushEvent } from "./state.ts";
-import { errorLine, RESTRICTED_TEXT } from "./text.ts";
+import { classifyLoginError, errorLine, RESTRICTED_TEXT } from "./text.ts";
 import type { Json, PluginMessage, TalkMsg } from "./types.ts";
 
 /**
@@ -96,6 +96,10 @@ async function wrap(
     known.set(raw, tm);
     return tm;
   }
+  // A cold decrypt can fetch keys. Cache-only reads still work during a halt.
+  if (restriction && sealed(raw as unknown as Json)) {
+    return new TalkMessage({ client: owner, raw });
+  }
   try {
     // A copy: decryptE2EEMessage writes the plaintext into the object it is
     // given. Handed the store's own record, it put plaintext into what the
@@ -107,7 +111,10 @@ async function wrap(
     }, owner);
     known.set(raw, tm);
     return tm;
-  } catch {
+  } catch (error) {
+    if (client === owner && classifyLoginError(error) === "restricted") {
+      haltForRestriction(error);
+    }
     return new TalkMessage({ client: owner, raw });
   }
 }
@@ -293,7 +300,9 @@ async function revalidateHistory(
   historyRevalidations.add(chatMid);
   try {
     const myMid = String(me.mid ?? "");
-    if (!served?.length) return;
+    if (
+      !served?.length || !sessionIsCurrent(owner, generation) || restriction
+    ) return;
     // The box cursor, not the served page's tail: it is what refresh/push keep
     // pointed at LINE's newest delivery, so the fetch below includes whatever
     // arrived while nobody was looking.
@@ -317,9 +326,16 @@ async function revalidateHistory(
       }),
       readRangeLoad,
     ]).catch((e: unknown) => {
+      if (
+        sessionIsCurrent(owner, generation) &&
+        classifyLoginError(e) === "restricted"
+      ) {
+        haltForRestriction(e);
+      }
       console.error("[history] revalidate:", errorLine(e));
       return null;
     });
+    if (restriction) return;
     if (fetched === null) {
       // The page could not be re-read, but a range that did land still owes
       // the served page its 已讀; no read op will come to carry it later.
@@ -418,6 +434,10 @@ export async function handleHistoryCommand(
   }
   const count = historyCount(req.count);
   const before = req.before ? String(req.before) : "";
+  // Explicit page repair only. Never turn a routine history open into a
+  // synchronous network request or send a read receipt while repairing.
+  const repair = req.refresh === true;
+  if (repair && !before) return { ok: false, error: "補查需要指定分頁游標" };
   const myMid = String(me.mid ?? "");
 
   // Once per open, not once per page: this is the only moment 已讀 can be
@@ -450,7 +470,7 @@ export async function handleHistoryCommand(
   // pays a round trip. A head-page serve revalidates in the background and
   // quietly rebases the open view if LINE disagrees; a page-back miss simply
   // falls through to the network path below.
-  if (before) {
+  if (before && !repair) {
     const stored = await messageStore.pageBefore(
       myMid,
       chatMid,
@@ -463,7 +483,7 @@ export async function handleHistoryCommand(
       await readRangeLoad;
       out = await convertHistoryPage(stored, chatMid, owner, generation);
     }
-  } else {
+  } else if (!before) {
     const tail = await messageStore.tail(myMid, chatMid, count);
     if (tail && tail.length) {
       pageRaws = tail;
@@ -537,7 +557,7 @@ export async function handleHistoryCommand(
   // either way. After the range, so a stale range cannot land on top of the
   // cursor markChatRead just moved forward.
   if (
-    !restriction && req.markRead && out.length &&
+    !repair && !restriction && req.markRead && out.length &&
     shouldSendReadReceipt(READ_RECEIPT_MODE, "history", req.force === true)
   ) {
     const newest = out[out.length - 1];

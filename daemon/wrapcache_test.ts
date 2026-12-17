@@ -29,6 +29,10 @@ interface Module {
 const PRELUDE = `
 type Client = object;
 type TalkMsg = { raw: Record<string, unknown>; plain: boolean };
+const client = null;
+const restriction = null;
+function classifyLoginError() { return "unknown"; }
+function haltForRestriction() { throw new Error("unexpected halt"); }
 export const calls = { decrypt: 0 };
 let fail = false;
 export function failNext() { fail = true; }

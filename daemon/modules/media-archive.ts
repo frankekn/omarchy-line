@@ -67,13 +67,13 @@ export function planAutoDownloads(
       };
     case "VIDEO": {
       const preview = target.previewable && !target.hasCachedPreview;
-      const sizeKnown = target.fileSize !== undefined &&
-        Number.isFinite(target.fileSize) &&
-        target.fileSize > 0;
+      // A finite cap requires a known positive size. Manual downloads and
+      // genuine thumbnails do not depend on the original's size.
+      const size = target.fileSize;
       const withinLimit = policy.mode === "all" ||
-        !Number.isFinite(policy.videoMaxBytes) ||
-        !sizeKnown ||
-        (target.fileSize as number) <= policy.videoMaxBytes;
+        policy.videoMaxBytes === Infinity ||
+        (size !== undefined && Number.isFinite(size) && size > 0 &&
+          size <= policy.videoMaxBytes);
       return {
         preview,
         original: !target.hasCachedOriginal && withinLimit,

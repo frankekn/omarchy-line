@@ -62,6 +62,9 @@ type Client = typeof owner;
 export const events: Array<{ kind: string; chat: string; messages: PluginMessage[] }> = [];
 export const readRanges = new Map<string, Map<string, bigint>>();
 const readIndex = new Map<string, unknown>();
+let restriction = false;
+function classifyLoginError(e: unknown) { return String(e).includes("BANNED") ? "restricted" : "other"; }
+function haltForRestriction() { restriction = true; }
 let range: Record<string, bigint> = {};
 let page: string[] = [];
 let edits: Record<string, string> = {};
@@ -321,6 +324,24 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
     await messageStore.flush();
     const storedRes = await handle({ cmd: "history", chat: "${peerStored}" });
     const badRes = await handle({ cmd: "history", chat: "../bad" });
+    const stored = {id: "99", from: "${ME}", to: "${peerStored}", createdTime: 1699999999000, contentType: "NONE", text: "older"};
+    messageStore.append("${ME}", "${peerStored}", [stored]);
+    await messageStore.flush();
+    const page = {cmd: "history", chat: "${peerStored}", before: "101", count: 10};
+    const cached = await handle(page);
+    const priorFetches = fetchCalls;
+    const receipts = [];
+    fakeClient.base.talk.sendChatChecked = async () => { receipts.push(1); };
+    fakeClient.base.talk.getPreviousMessagesV2WithRequest = async ({request}) => {
+      if (String(request.endMessageId.messageId) !== "101") throw new Error("wrong anchor");
+      fetchCalls++;
+      return [{...stored, id: "100", createdTime: 1699999999500}, stored];
+    };
+    const repaired = await handle({...page, refresh: true, markRead: true});
+    await messageStore.flush();
+    const recovered = await messageStore.get("${ME}", "${peerStored}", "100");
+    const noAnchor = await handle({...page, before: "", refresh: true});
+    const repair = {cached: cached.data.map(m => m.id), before: priorFetches, after: fetchCalls, result: repaired.data.map(m => m.id), stored: recovered?.id, noAnchor: noAnchor.ok, receipts: receipts.length};
 
     setClient(null);
     eventLog.close();
@@ -332,6 +353,7 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
       beforeRes,
       afterBeforeRange,
       afterBeforeFetch,
+      repair,
       storedOk: storedRes.ok,
       storedIds: Array.isArray(storedRes.data) ? storedRes.data.map((m) => (m as { id?: string }).id) : [],
       badRes,
@@ -356,6 +378,15 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
       beforeRes: { ok: false, error: "沒有這個聊天室的游標" },
       afterBeforeRange: 0,
       afterBeforeFetch: 0,
+      repair: {
+        cached: ["99"],
+        before: 0,
+        after: 1,
+        result: ["99", "100"],
+        stored: "100",
+        noAnchor: false,
+        receipts: 0,
+      },
       storedOk: true,
       storedIds: ["101"],
       badRes: { ok: false, error: "不支援的聊天室" },

@@ -15,7 +15,7 @@
  *   enil-ctl.ts profiles [list|add <name>|remove <name> [--purge]|start <name>|stop <name>]
  *   enil-ctl.ts [--profile <name>] state | login
  *   enil-ctl.ts [--profile <name>] chats [--unread] [--query <text>] [--limit <N>]
- *   enil-ctl.ts [--profile <name>] history <chat> [--limit N] [--before ID]
+ *   enil-ctl.ts [--profile <name>] history <chat> [--limit N] [--before ID [--refresh]]
  *   enil-ctl.ts [--profile <name>] search [query] [--chat <mid>] [--from <mid>] [--type <TYPE>] [--since <ms>] [--before <ms>] [--media] [--limit <N>]
  *   enil-ctl.ts [--profile <name>] events [--since <seq>] [--chat <mid>] [--kinds <k1,k2>] [--limit <N>]
  *   enil-ctl.ts [--profile <name>] watch [--since <seq>] [--chat <mid>] [--kinds <k1,k2>] [--limit <N>] [--mention-only] [--include-chats] [--webhook <local-url>]
@@ -258,6 +258,8 @@ async function main(): Promise<void> {
         payload.count = Number(rest[++i]);
       } else if (rest[i] === "--before") {
         payload.before = rest[++i];
+      } else if (rest[i] === "--refresh") {
+        payload.refresh = true;
       }
     }
     await runSocket(sock, payload);

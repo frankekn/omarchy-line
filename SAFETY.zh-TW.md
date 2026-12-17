@@ -95,6 +95,12 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
 | 環境變數 | `HOME`、`PATH`、`XDG_STATE_HOME`、`ENIL_*` 變數、`Q_DEBUG` 和 `NODE_DEBUG` | daemon 的設定、子程序搜尋路徑，加上兩個相依套件啟動時會讀的名稱。 |
 | 系統資訊 | 無 | |
 
+用 `deno run` 啟動的子行程只能寫入自己的 profile 目錄。編譯版的子行程與主行程使用同一份權限，
+可以寫入整個狀態目錄。不同 profile 之間沒有獨立的檔案權限隔離。
+
+`enil-ctl history <chat> --before <id> --refresh` 即使已有快取，也會向 LINE 補查一頁舊訊息並更新本機紀錄。
+這項操作不會傳送已讀，也無法解除帳號限制。
+
 ## 其他網路請求
 
 - 貼圖、大頭貼和媒體來自 LINE 的主機，或 LINE 交給 daemon 的網址。
@@ -152,7 +158,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `messages/<你的-mid>/<聊天室-mid>.jsonl` | daemon 看過的每一則訊息，一個聊天室一個檔案。釋放記憶體索引會保留磁碟上的歷史紀錄，壓縮時也會保留有效訊息和刪除標記。 |
 | `index.db`（`index.db-wal`、`index.db-shm`） | 從 `messages/` 建立的 SQLite 歷史分頁與 FTS5 搜尋索引，可從 JSONL 重建。資料庫也保存完整訊息、表情回應、收回與刪除標記、二進位訊息欄位以及快取的 Letter Sealing 解密明文。權限為 `0600`，不另加密。 |
 | `eventlog.db`（`eventlog.db-wal`、`eventlog.db-shm`） | 持久化的單調遞增事件流（`seq` 水位線與近期事件），供各 Client 在 daemon 重啟後增量補齊，權限 `0600`。 |
-| `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音及 50 MB 以下的影片；可透過 `ENIL_MEDIA_AUTO_DOWNLOAD` 或設 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` 放寬為不限大小，並受 `ENIL_MEDIA_MAX_AGE_DAYS`／`ENIL_MEDIA_MAX_MB` 保留策略控管）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
+| `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音，以及標示大小大於零且不超過 50 MiB 的影片。大小未知或無效的影片仍可手動下載。`ENIL_MEDIA_AUTO_DOWNLOAD=all` 或 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` 可取消大小限制。`ENIL_MEDIA_MAX_AGE_DAYS` 和 `ENIL_MEDIA_MAX_MB` 控制保留期限與容量）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
 | `media/albums/` | 使用者檢視相簿或相簿預覽時透過 LINE Moa（`channelId: 1375220249`）即時下載的相簿照片／影片，以權限 `0600` 原子儲存在 `media/albums/<chatMid>/<albumId>/<oid>`，並受 `ENIL_MEDIA_MAX_AGE_DAYS`／`ENIL_MEDIA_MAX_MB` 保留策略控管（遇限流／封鎖訊號同規立即停止）。 |
 | `media/avatars/` | 大頭貼。 |
 | `media/web-uploads/` | 從網頁版上傳的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |

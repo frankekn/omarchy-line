@@ -17,7 +17,7 @@ const PUSH = new URL("./modules/push.ts", import.meta.url);
 const LOGIN = new URL("./modules/login.ts", import.meta.url);
 const CHATSUMMARY = new URL("./chatsummary.ts", import.meta.url);
 
-async function loadModule() {
+async function loadModule(withPush = false) {
   // runRefresh and the incremental round moved into modules/refresh.ts.
   const src = await Deno.readTextFile(
     new URL("./modules/refresh.ts", import.meta.url),
@@ -56,7 +56,7 @@ const calls = {
 };
 const recentCalls: string[] = [];
 const recentResults = new Map<string, unknown>();
-const decryptFailures = new Set<string>();
+const decryptFailures = new Map<string, string>();
 const timings = { record(key: string, elapsed: number) {
   if (elapsed >= 0) calls.timings.push(key);
 } };
@@ -79,7 +79,7 @@ const clientA = {
       decryptE2EEMessage: async (v: unknown) => {
         const id = (v as { id?: unknown }).id;
         if (typeof id === "string" && decryptFailures.has(id)) {
-          throw new Error("decrypt boom");
+          throw new Error(decryptFailures.get(id));
         }
         return v;
       },
@@ -316,7 +316,7 @@ export function seedRecent(mid: string, message: unknown) {
 export function failRecent(mid: string) {
   recentResults.set(mid, new Error("no box"));
 }
-export function failDecrypt(id: string) { decryptFailures.add(id); }
+export function failDecrypt(id: string, error = "decrypt boom") { decryptFailures.set(id, error); }
 export function recentCallsList() { return [...recentCalls]; }
 export function seedChats(rows: PluginChat[]) { chats = rows; }
 export function setSelf(mid: string) { selfMid = mid; }
@@ -330,13 +330,211 @@ export { calls };
 export function state() { return { chats, refreshing, chatsRevision, chatListHealth }; }
 `;
   const file = await Deno.makeTempFile({ suffix: ".ts" });
-  await Deno.writeTextFile(file, prelude + summaryBlock + block);
+  const push = withPush ? await pushHarness(src, pushSrc) : "";
+  await Deno.writeTextFile(file, prelude + summaryBlock + block + push);
   try {
     return await import("file://" + file + `?v=${crypto.randomUUID()}`);
   } finally {
     await Deno.remove(file).catch(() => {});
   }
 }
+
+// Run the real publication, refreshChat and markChatRead against the same
+// rows and dirty entries as the rounds. Only the transport and I/O are fake.
+async function pushHarness(refresh: string, push: string) {
+  return [
+    push.slice(
+      push.indexOf("async function prepareIncomingMessage("),
+      push.indexOf("// enil:readop-begin"),
+    ),
+    refresh.slice(
+      refresh.indexOf("export function setForceFullRefresh("),
+      refresh.lastIndexOf("export {"),
+    ),
+    await sliceBlock("readrange"),
+    await sliceBlock("markread"),
+    `
+const me = { mid: "me" };
+const readRanges = new Map();
+const unsentBeforePublication = new Map();
+const localDeletes = { isMessageHidden: () => false, reviveChat: () => false };
+const sentRequests = { claim() {} };
+const messageStore = { append() {} };
+const reactionsByMessage = new Map();
+function scheduleStateWrite() {}
+function finishIncomingMessage() {}
+function capUnsentBeforePublication() {}
+function enqueueAutoDownloads() {}
+function publishNotice() {}
+function finalizeMessageState() {}
+function hydrateLocalMediaState() {}
+function chatMidOf() { return "c"; }
+function pushedPreviewText(message) { return message.text; }
+function toPluginMessage(tm) {
+  if (tm.failure) throw tm.failure;
+  return tm.raw;
+}
+export let scheduled = 0;
+function scheduleRefresh() { scheduled++; }
+function pushEvent(event) {
+  if (event.message.text === "fail publication") throw new Error("publish");
+}
+clientA.base.getReqseq = async () => 1;
+clientA.base.talk.sendChatChecked = async () => {};
+export function read(id) { return markChatRead(clientA, 1, "c", id); }
+export function requestRemote() { refreshChat("c"); }
+export function incoming(id, time, text, failure?, edit = false) {
+  const prepared = prepareIncomingMessage({ raw: { id, time, text, from: "me" }, failure }, clientA, 1);
+  return edit ? onEditedMessage(prepared, clientA, 1) : onIncomingMessage(id, prepared, clientA, 1);
+}
+setSelf("me");
+clearForceFull();
+const row = { mid: "c", name: "c", lastTime: 10, lastText: "edited", lastFrom: "我", unread: 0 };
+seedChats([row]);
+seedSummaryId("c", "10");
+chatSummaryStore.summaryCache.set("c", { lastMessageId: "10", chat: row });
+`,
+  ].join("\n");
+}
+
+Deno.test("a stale own replay and its duplicate cannot cache the pre-edit preview", async () => {
+  const m = await loadModule(true);
+  await m.incoming("10", 10, "original");
+  await m.incoming("10", 10, "original");
+  assertEquals(m.summaryOf("c"), undefined);
+  m.seedRecent("c", [{
+    id: "10",
+    createdTime: 10,
+    from: "me",
+    text: "edited",
+  }]);
+  assert(await m.start());
+  assertEquals(m.recentCallsList(), ["c"]);
+  assertEquals(m.summaryOf("c").chat.lastText, "edited");
+});
+
+Deno.test("refreshChat survives a delayed own repaint and duplicate", async () => {
+  const m = await loadModule(true);
+  m.requestRemote();
+  await m.incoming("11", 11, "delayed");
+  assertEquals(m.dirtyEntry("c"), { reason: "message", pending: 0 });
+  await m.incoming("11", 11, "delayed");
+  m.seedRecent("c", [{
+    id: "12",
+    createdTime: 12,
+    from: "me",
+    text: "newest",
+  }]);
+  assert(await m.start());
+  assertEquals(m.recentCallsList(), ["c"]);
+  assertEquals(m.state().chats[0].lastText, "newest");
+});
+
+Deno.test("safe own pushes stay local, an id-less repaint drops the old identity", async () => {
+  const m = await loadModule(true);
+  await m.incoming("10", 10, "edited");
+  await m.incoming("11", 11, "next");
+  assertEquals(m.scheduled, 0);
+  assertEquals(m.summaryOf("c").lastMessageId, "11");
+  await m.incoming("", 12, "no id");
+  assertEquals(m.summaryMessageId("c"), undefined);
+  assertEquals(m.summaryOf("c"), undefined);
+  assertEquals(m.scheduled, 1);
+});
+
+Deno.test("push failures schedule recovery only for an unrestricted current session", async () => {
+  const m = await loadModule(true);
+  await m.incoming("10", 10, "edit", new Error("conversion"), true);
+  assertEquals(m.summaryOf("c"), undefined);
+  assert(m.forceFullValue());
+  assertEquals(m.scheduled, 1);
+  // A fresh cache lets the own push take the path with no normal refresh.
+  const publication = await loadModule(true);
+  await publication.incoming("11", 11, "fail publication");
+  assertEquals(publication.scheduled, 1);
+  assert(publication.forceFullValue());
+  assertEquals(publication.summaryOf("c"), undefined);
+  await m.incoming("12", 12, "", new Error("ABUSE_BLOCK"));
+  assertEquals(m.calls.halts, 1);
+  assertEquals(m.scheduled, 1);
+  const retired = await loadModule(true);
+  const work = retired.incoming("11", 11, "", new Error("conversion"));
+  retired.logout();
+  await work;
+  assertEquals(retired.scheduled, 0);
+});
+
+Deno.test("markChatRead sees in-flight debt and publication cannot restore it", async () => {
+  const m = await loadModule(true);
+  m.dirty("c", "message", 1);
+  const recent = Promise.withResolvers<unknown[]>();
+  m.seedRecent("c", recent.promise);
+  const round = m.start();
+  assertEquals(m.recentCallsList(), ["c"]);
+  assertEquals(await m.read("10"), true);
+  recent.resolve([{ id: "10", createdTime: 10, from: "peer", text: "read" }]);
+  assert(await round);
+  assertEquals(m.state().chats[0].unread, 0);
+  assertEquals(m.dirtySize(), 0);
+});
+
+Deno.test("a duplicate during a remote refresh cannot retire the next fetch", async () => {
+  const m = await loadModule(true);
+  m.requestRemote();
+  const recent = Promise.withResolvers<unknown[]>();
+  m.seedRecent("c", recent.promise);
+  const round = m.start();
+  await m.incoming("11", 11, "delayed");
+  await m.incoming("11", 11, "delayed");
+  recent.resolve([{ id: "10", createdTime: 10, from: "me", text: "old" }]);
+  assert(await round);
+  assertEquals(m.dirtyEntry("c"), { reason: "message", pending: 0 });
+  m.seedRecent("c", [{
+    id: "12",
+    createdTime: 12,
+    from: "me",
+    text: "latest",
+  }]);
+  assert(await m.start());
+  assertEquals(m.state().chats[0].lastText, "latest");
+  assertEquals(m.recentCallsList(), ["c", "c"]);
+});
+
+Deno.test("late incremental failures cannot reinsert debt after logout or retry a restriction", async () => {
+  const m = await loadModule(true);
+  m.dirty("c", "message", 1);
+  const recent = Promise.withResolvers<unknown[]>();
+  m.seedRecent("c", recent.promise);
+  const round = m.start();
+  m.logout();
+  recent.reject(new Error("network"));
+  assertEquals(await round, false);
+  assertEquals(m.dirtySize(), 0);
+  const blocked = await loadModule(true);
+  blocked.requestRemote();
+  blocked.seedRecent("c", new Error("EXCESSIVE_ACCESS"));
+  assertEquals(await blocked.start(), false);
+  assert(blocked.restricted());
+  assertEquals(blocked.retryArmed(), false);
+  const decrypt = await loadModule(true);
+  decrypt.requestRemote();
+  decrypt.seedRecent("c", [{ id: "11", createdTime: 11, from: "me" }]);
+  decrypt.failDecrypt("11", "BANNED");
+  assertEquals(await decrypt.start(), false);
+  assert(decrypt.restricted());
+  assertEquals(decrypt.retryArmed(), false);
+});
+
+Deno.test("a restriction during full summary decryption halts the session", async () => {
+  const m = await loadModule();
+  m.failDecrypt("m2", "ABUSE_BLOCK");
+  const round = m.start();
+  m.succeedWithNewerMessage();
+  assertEquals(await round, false);
+  assertEquals(m.calls.halts, 1);
+  assertEquals(m.calls.oks, 0);
+  assertEquals(m.retryArmed(), false);
+});
 
 Deno.test("a successful refresh that settles after logout cannot publish", async () => {
   const m = await loadModule();

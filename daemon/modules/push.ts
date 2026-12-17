@@ -185,13 +185,15 @@ async function prepareIncomingMessage(
     tm: TalkMsg;
   } | null;
   error?: unknown;
+  chat?: string;
 }> {
+  let chat = "";
   try {
     if (!owner || !sessionIsCurrent(owner, generation)) {
       return { prepared: null };
     }
     const raw = tm.raw;
-    const chat = chatMidOf(raw, String(me.mid ?? ""));
+    chat = chatMidOf(raw, String(me.mid ?? "")) ?? "";
     if (!chat) return { prepared: null };
     const message = await toPluginMessage(
       tm,
@@ -208,8 +210,31 @@ async function prepareIncomingMessage(
   } catch (error) {
     // Settle immediately so conversion work started behind an older message
     // can never become an unhandled rejection while publication waits.
-    return { prepared: null, error };
+    // Do not wait behind an earlier conversion to halt a restricted session.
+    if (
+      owner && sessionIsCurrent(owner, generation) && !restriction &&
+      classifyLoginError(error) === "restricted"
+    ) haltForRestriction(error);
+    return { prepared: null, error, chat };
   }
+}
+
+function recoverPush(
+  error: unknown,
+  owner: Client | null,
+  generation: number,
+  chat?: string,
+): void {
+  if (!owner || !sessionIsCurrent(owner, generation) || restriction) return;
+  if (classifyLoginError(error) === "restricted") {
+    haltForRestriction(error);
+    return;
+  }
+  // An edit can change the preview without changing its cache key.
+  if (chat) chatSummaryStore.summaryCache.delete(chat);
+  else chatSummaryStore.summaryCache.clear();
+  setForceFullRefresh(true);
+  scheduleRefresh();
 }
 
 async function onIncomingMessage(
@@ -218,9 +243,11 @@ async function onIncomingMessage(
   owner: Client | null = client,
   generation: number = sessionGeneration,
 ): Promise<void> {
+  let affectedChat: string | undefined;
   try {
     const result = await preparedWork;
-    if (result.error) throw result.error;
+    affectedChat = result.prepared?.chat ?? result.chat;
+    if ("error" in result) throw result.error;
     if (!result.prepared || !owner || !sessionIsCurrent(owner, generation)) {
       return;
     }
@@ -265,7 +292,7 @@ async function onIncomingMessage(
     // Leave unread untouched; the following full refresh remains the server
     // authority for counts and reconciles anything the operation omitted.
     const at = chats.findIndex((row) => row.mid === chat);
-    const hadCachedSummary = at >= 0 && chatSummaryStore.summaryCache.has(chat);
+    const cached = chatSummaryStore.summaryCache.get(chat);
     const lastText = pushedPreviewText(message, raw, isMe(message.from));
     const lastTime = message.time;
     const lastFrom = isMe(message.from) ? "我" : message.fromName;
@@ -326,8 +353,13 @@ async function onIncomingMessage(
         chatSummaryStore.chatSummaryMessageIds.delete(chat);
       }
     }
+    // A replay of the original send can follow a confirmed edit. Equal id
+    // and time do not tell us which version of the text is authoritative.
+    const conflictsWithCache = cached?.lastMessageId === message.id &&
+      cached.chat.lastTime === lastTime && cached.chat.lastText !== lastText;
     const canSettleLocally = Boolean(message.id) && repaintedChat !== null &&
-      hadCachedSummary && publishedSummary && !message.decryptFailed;
+      cached !== undefined && !conflictsWithCache && publishedSummary &&
+      !message.decryptFailed;
     const priorEntry = dirtyMids.get(chat);
     // Keep priorDebt -> owesOne -> dirtyMids.set ordering (pinned by tests).
     const priorDebt = dirtyMids.get(chat)?.pending ?? 0;
@@ -341,10 +373,9 @@ async function onIncomingMessage(
       if (repaintedRow) scheduleStateWrite();
     } else {
       chatSummaryStore.summaryCache.delete(chat);
-      const local = canSettleLocally &&
-        (!priorEntry ||
-          (priorEntry.reason === "message" &&
-            (repaintedRow || priorEntry.local === true)));
+      // A delayed push (even a complete repaint) cannot discharge a
+      // refreshChat request for the server's latest message.
+      const local = canSettleLocally && (!priorEntry || priorEntry.local);
       dirtyMids.set(chat, {
         reason: "message",
         pending: nextPending,
@@ -366,6 +397,7 @@ async function onIncomingMessage(
     });
     enqueueAutoDownloads(tm, message, raw, owner, generation);
   } catch (e) {
+    recoverPush(e, owner, generation, affectedChat);
     console.error("[event] message:", errorLine(e));
   } finally {
     finishIncomingMessage(incomingId, owner, generation);
@@ -387,9 +419,11 @@ async function onEditedMessage(
   owner: Client | null = client,
   generation: number = sessionGeneration,
 ): Promise<void> {
+  let affectedChat: string | undefined;
   try {
     const result = await preparedWork;
-    if (result.error) throw result.error;
+    affectedChat = result.prepared?.chat ?? result.chat;
+    if ("error" in result) throw result.error;
     if (!result.prepared || !owner || !sessionIsCurrent(owner, generation)) {
       return;
     }
@@ -432,6 +466,7 @@ async function onEditedMessage(
     }
     pushEvent({ kind: "edit", chat, message });
   } catch (e) {
+    recoverPush(e, owner, generation, affectedChat);
     console.error("[event] edit:", errorLine(e));
   }
 }
@@ -699,6 +734,12 @@ async function loadReadRange(
       }
     }
   } catch (e) {
+    if (
+      sessionIsCurrent(owner, generation) &&
+      classifyLoginError(e) === "restricted"
+    ) {
+      haltForRestriction(e);
+    }
     console.error("[read] range:", errorLine(e));
   }
 }
