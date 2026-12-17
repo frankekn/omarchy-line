@@ -223,6 +223,57 @@ Deno.test("v2 recall gaps are repaired despite current file stamps without dropp
   });
 });
 
+Deno.test("v2 compacted recalls retain the sole archived copy only for matching sealed records", async () => {
+  await withEnv(async (_dir, root, path) => {
+    // v2 compaction could discard the plaintext overlay when the same sealed
+    // message arrived after recall. Only the search DB still had its text.
+    const sealed = (id: number, byte: number) =>
+      msg(id, "", {
+        chunks: [new Uint8Array([byte])],
+        contentMetadata: { UNSENT: "true" },
+      });
+    const store = createMessageStore(root);
+    store.append(ME, A, [
+      sealed(1, 1),
+      sealed(2, 2),
+      sealed(3, 3),
+      sealed(4, 4),
+    ]);
+    await store.flush();
+    const original = createMessageIndex(path);
+    await original.syncAccount(ME, root);
+    original.close();
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec(
+        "PRAGMA user_version = 2; UPDATE messages SET recalled_text = 'saved' WHERE id IN ('1','2','3');",
+      );
+      legacy.prepare("UPDATE messages SET sealed_version = ? WHERE id = '2'")
+        .run(sealedVersion(sealed(2, 9)));
+      // A local deletion in the archive must win even over an old DB copy.
+      await Deno.writeTextFile(
+        `${root}/${ME}/${A}.jsonl`,
+        JSON.stringify({ chatMid: A, id: "3", _deleted: true }) + "\n",
+        { append: true },
+      );
+    } finally {
+      legacy.close();
+    }
+    const upgraded = createMessageIndex(path);
+    try {
+      await upgraded.syncAccountIfNeeded(ME, root);
+      assertEquals(
+        upgraded.listRecalled(ME).map((r) => [r.id, r.recalledText]),
+        [["1", "saved"]],
+      );
+      assertEquals(upgraded.getMessageRow(ME, A, "3"), null);
+      assertEquals(upgraded.search(ME, args("saved"), () => false).hits, []);
+    } finally {
+      upgraded.close();
+    }
+  });
+});
+
 Deno.test("a recall carrying new ciphertext rejects late plaintext for the previous version", async () => {
   await withEnv(async (_dir, root, path) => {
     const index = createMessageIndex(path);

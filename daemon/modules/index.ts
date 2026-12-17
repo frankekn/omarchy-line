@@ -1093,6 +1093,27 @@ export function createMessageIndex(
           if (idx) records.push(idx);
         }
         runInTransaction(database, () => {
+          // v2 compaction could drop the plaintext overlay on a duplicate
+          // sealed recall. Preserve its last copy only if JSONL still names
+          // the same recalled ciphertext. Never put it in pages or FTS.
+          const priorRecall = database.prepare(
+            `SELECT recalled_text FROM messages WHERE my_mid=? AND chat_mid=?
+             AND id=? AND unsent=1 AND sealed_version=? AND recalled_text != ''`,
+          );
+          for (const record of records) {
+            if (
+              !record.unsent || record.recalledText || !record.sealedVersion
+            ) continue;
+            const saved = priorRecall.get(
+              myMid,
+              chatMid,
+              record.id,
+              record.sealedVersion,
+            );
+            if (typeof saved?.recalled_text === "string") {
+              record.recalledText = saved.recalled_text;
+            }
+          }
           savePages(database, myMid, chatMid, info, batch, true);
           const deleted = database.prepare(
             "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? RETURNING rowid",

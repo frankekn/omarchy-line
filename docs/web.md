@@ -287,7 +287,8 @@ then waits 0.5, 1, 2 and at most 4 seconds between attempts. The immediate
 retry is limited to once every 4 seconds. Initial connection failures and
 hidden tabs start at 1 second. Hidden tabs back off to 15 seconds. Returning
 to the tab or regaining network can skip the wait. A visible tab probes a
-suspect live connection for up to 750 ms. A ping reply alone cannot keep the
+suspect live connection for up to 750 ms. After a timeout, it allows 2 seconds
+until a faster pong confirms the link has recovered. A ping reply alone cannot keep the
 page waiting indefinitely for the first chat snapshot.
 
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration

@@ -537,6 +537,8 @@ export async function handleHistoryCommand(
         // failure reporter, which acts on the currently logged-in account.
         if (!sessionIsCurrent(owner, generation)) return null;
         if (classifyLoginError(error) !== "restricted") throw error;
+        // Halt the current owner here, before another await can change it.
+        // Both transports still report the sanitized failure reply below.
         haltForRestriction(error);
         return null;
       });

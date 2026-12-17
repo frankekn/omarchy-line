@@ -4212,6 +4212,30 @@ Deno.test("resume probes keep a responsive socket and replace a silent one after
   f.conn.stop();
 });
 
+Deno.test("a slow live link gets a longer probe after replacement until pong is fast again", () => {
+  const f = reconnectFixture();
+  const wake = () => f.visibility.dispatchEvent(new Event("resume"));
+  const pong = () =>
+    f.sockets.at(-1)!.emit("message", JSON.stringify({ web: "pong" }));
+  wake();
+  f.advance(750);
+  assert(f.timers.fireByDelay(750));
+  f.sockets[1].open();
+  f.ready();
+  for (const rtt of [1000, 1000, 30]) {
+    wake();
+    assert(f.timers.hasDelay(2000));
+    assert(!f.timers.hasDelay(750));
+    f.advance(rtt);
+    pong();
+    assertEquals(f.sockets.length, 2);
+    assertEquals(f.timers.active.size, 0);
+  }
+  wake();
+  assert(f.timers.hasDelay(750));
+  f.conn.stop();
+});
+
 Deno.test("pong and control frames cannot cancel the first snapshot deadline", () => {
   const f = reconnectFixture();
   f.sockets[0].close();

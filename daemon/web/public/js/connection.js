@@ -117,6 +117,8 @@ export function createConnection(
   let lastFastRetryAt = -Infinity;
   let retryStarted = null;
   let probeStarted = null;
+  let probeSentAt = 0;
+  let slowProbe = false;
   let recoveryStarted = null;
   let lastSentFocus = null;
   let focusTimer = null;
@@ -348,12 +350,15 @@ export function createConnection(
     ) return;
     const probed = model.socket;
     const wasConnected = isTransportReady();
-    // Give slow networks the normal probe budget after a timeout.
-    const fast = model.everConnected &&
+    // Keep the slower budget across replacement and wake backoff resets
+    // until an actual pong confirms the faster deadline is safe again.
+    const fast = !slowProbe && model.everConnected &&
       currentConnectTimeoutMs === connectTimeoutMs &&
       visibility?.visibilityState === "visible";
     probeStarted = performance.now();
+    probeSentAt = now();
     function onProbeDead() {
+      slowProbe = true;
       measure("probe", probeStarted);
       recoveryStarted ??= probeStarted;
       probeStarted = null;
@@ -598,9 +603,12 @@ export function createConnection(
         return;
       }
       if (!frame || typeof frame !== "object") return;
+      lastFrameAt = now();
+      if (frame.web === "pong" && probeStarted != null) {
+        slowProbe = lastFrameAt - probeSentAt >= FOREGROUND_PROBE_MS;
+      }
       measure("probe", probeStarted);
       clearProbeTimer();
-      lastFrameAt = now();
       if (frame.web === "pong") return;
       if (frame.web === "version") {
         const version = typeof frame.version === "string" ? frame.version : "";
@@ -728,6 +736,7 @@ export function createConnection(
     retryStarted = null;
     recoveryStarted = null;
     lastFastRetryAt = -Infinity;
+    slowProbe = false;
     pendingFreezeResume = false;
     currentConnectTimeoutMs = connectTimeoutMs;
     listen(false);
