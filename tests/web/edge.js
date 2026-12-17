@@ -215,20 +215,28 @@ export async function edge(h) {
   );
   h.step("reconnect-backoff");
 
-  // `online` or a visible tab skips the first backoff wait, and several
-  // events at once open one socket.
+  // A live drop recovers without an online event. Hold the following
+  // outage open to test that wake events still skip a pending backoff.
   const quick = await context.newPage();
   const quickAttempts = [];
-  let firstRoute;
+  let liveRoute;
   await quick.routeWebSocket("**/api/ws", (socket) => {
     quickAttempts.push(Date.now());
-    firstRoute ??= socket;
+    liveRoute = socket;
     socket.connectToServer();
   });
   await quick.goto(h.base);
   await quick.locator("#connection.connected").waitFor();
+  const lost = Date.now();
+  await liveRoute.close({ code: 4001, reason: "daemon offline" });
+  await until(() => quickAttempts.length === 2, "immediate live reconnect");
+  await quick.locator("#connection.connected").waitFor();
+  const elapsed = Date.now() - lost;
+  assert.ok(elapsed < 800, `foreground reconnect took ${elapsed} ms`);
+  h.step("reconnect-live-foreground");
+
   const dropped = Date.now();
-  await firstRoute.close({ code: 4001, reason: "daemon offline" });
+  await liveRoute.close({ code: 4001, reason: "second drop" });
   await quick.locator("#connection:not(.connected)").waitFor();
   await quick.evaluate(() => {
     dispatchEvent(new Event("online"));
@@ -239,7 +247,7 @@ export async function edge(h) {
   const recovered = Date.now() - dropped;
   assert.ok(recovered < 800, `reconnect took ${recovered} ms`);
   await new Promise((resolve) => setTimeout(resolve, 1500));
-  assert.equal(quickAttempts.length, 2);
+  assert.equal(quickAttempts.length, 3);
   console.log(`  reconnect after online: ${recovered} ms`);
   await quick.close();
   h.step("reconnect-online-skips-backoff");

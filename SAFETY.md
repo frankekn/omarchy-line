@@ -30,6 +30,10 @@ of them must update this page in the same commit.
   to the latest messages. When the web page
   batches live updates, it rechecks the active chat, read policy and scroll
   position after updating the message list before acknowledging the batch.
+- A visible web page can retry a lost connection to the daemon immediately,
+  at most once every four seconds. Subsequent failures use exponential backoff.
+  Reconnection timings stay in the tab's Performance timeline. They contain
+  no account identifiers or message contents.
 - **Each signed-in session uses one push loop.** It cancels the previous
   request before retrying. Only incoming push data confirms that the link
   is live. Every five minutes the daemon writes process memory usage in
@@ -294,6 +298,9 @@ How messages are stored:
 - When someone unsends a message, the daemon marks it as unsent. The original
   content stays on disk (`index.db` keeps `recalled_text` out of normal search
   and history, accessible only through the explicit opt-in `recalled` query).
+  This also applies when decryption finishes after the recall. The upgrade from
+  index version 2 to 3 flags chats with missing recall content for a one-time
+  recheck against local JSONL. It does not request messages from LINE.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`

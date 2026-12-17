@@ -600,7 +600,7 @@ Deno.test("snapshot deltas do not roll back a newer live chat push", () => {
   assertEquals(model.chats[0].name, "live");
 });
 
-Deno.test("online or a visible tab skips one backoff wait per outage", () => {
+Deno.test("wake events coalesce with fast foreground retries and skip pending waits", () => {
   Socket.instances = [];
   const model = createModel(), pending = new Map<number, () => void>();
   const delays: number[] = [];
@@ -619,6 +619,7 @@ Deno.test("online or a visible tab skips one backoff wait per outage", () => {
       return timers;
     },
     cancel: (timer: number) => pending.delete(timer),
+    now: () => 100_000,
     network,
     visibility,
   });
@@ -650,8 +651,8 @@ Deno.test("online or a visible tab skips one backoff wait per outage", () => {
   pending.clear();
   assertEquals(Socket.instances.length, 3);
 
-  // A connection resets the allowance. A hidden tab does not reconnect
-  // early; becoming visible does.
+  // A second fast drop is rate limited. A hidden tab waits until it
+  // becomes visible before skipping that delay.
   Socket.instances[2].receive(state);
   Socket.instances[2].close();
   visibility.visibilityState = "hidden";
@@ -661,7 +662,7 @@ Deno.test("online or a visible tab skips one backoff wait per outage", () => {
   visibility.visibilityState = "visible";
   visibility.dispatchEvent(new Event("visibilitychange"));
   assertEquals(Socket.instances.length, 4);
-  assertEquals(delays, [1000, 2000, 1000]);
+  assertEquals(delays, [0, 500, 1000]);
 
   // After stop, the events do nothing.
   connection.stop();

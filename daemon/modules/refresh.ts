@@ -484,10 +484,9 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     // new session owns its retry timer; an old round must not clear it.
     if (!sessionIsCurrent(c, generation)) return false;
     chatSummaryStore.lastRefreshSummaryEpoch = summaryEpoch;
-    // This round just answered for the whole list from the server, so
-    // nothing is pending behind it and the next one may be incremental
-    // again.
-    forceFullRefresh = false;
+    // A metadata change or failed push during this round still needs a
+    // full fetch, even if a dirty chat arrives before the scheduled retry.
+    forceFullRefresh = metadataEpoch !== chatSummaryStore.chatMetadataEpoch;
     dirtyMids.clear();
     clearRefreshRetry();
     return true;
@@ -606,6 +605,7 @@ async function runIncrementalRefresh(
   // Reads settle pending in place. Pushes replace the entry and carry its
   // balance forward, so this round can only consume its original entries.
   const pending = [...dirtyMids];
+  const metadataEpoch = chatSummaryStore.chatMetadataEpoch;
   let fetched = 0;
   let perMidFailed = false;
   try {
@@ -637,7 +637,10 @@ async function runIncrementalRefresh(
           const standing = chats.find((row) => row.mid === mid);
           const standingId = chatSummaryStore.chatSummaryMessageIds.get(mid) ??
             "";
-          if (standing && standingId && dirtyMids.get(mid) === entry) {
+          if (
+            standing && standingId && dirtyMids.get(mid) === entry &&
+            metadataEpoch === chatSummaryStore.chatMetadataEpoch
+          ) {
             chatSummaryStore.summaryCache.set(mid, {
               lastMessageId: standingId,
               chat: standing,
@@ -736,7 +739,10 @@ async function runIncrementalRefresh(
       },
       () => sessionIsCurrent(c, generation) && !restriction,
     );
-    if (built === null || restriction || !sessionIsCurrent(c, generation)) {
+    if (
+      built === null || restriction || !sessionIsCurrent(c, generation) ||
+      metadataEpoch !== chatSummaryStore.chatMetadataEpoch
+    ) {
       return false;
     }
     const rows = chats.slice();

@@ -35,6 +35,9 @@ const STALE_CONNECT_MS = 2000;
 const RESUME_MIN_PROBE_MS = 1000;
 const RESUME_PROBE_MS = 5000;
 const PROBE_TIMEOUT_MS = 2000;
+const FOREGROUND_PROBE_MS = 750;
+const RECONNECT_FRAME_PROBE_MS = 1000;
+const FAST_RETRY_DELAY_MS = 500;
 const FOREGROUND_MAX_RETRY_DELAY_MS = 4000;
 const BACKGROUND_MAX_RETRY_DELAY_MS = 15000;
 const FOCUS_HEARTBEAT_MS = 20000;
@@ -106,8 +109,17 @@ export function createConnection(
   let lastWakeAt = -Infinity;
   let lastFrameAt = 0;
   let connectStartedAt = 0;
+  // A quiet resync keeps the UI connected while the new socket initializes.
+  let snapshotReady = false;
   let connectTimer = null;
+  let frameTimer = null;
   let probeTimer = null;
+  let lastFastRetryAt = -Infinity;
+  let retryStarted = null;
+  let probeStarted = null;
+  let probeSentAt = 0;
+  let slowProbe = false;
+  let recoveryStarted = null;
   let lastSentFocus = null;
   let focusTimer = null;
   let wasHidden = visibility?.visibilityState === "hidden";
@@ -119,7 +131,21 @@ export function createConnection(
   const netSignature = () =>
     `${netInfo?.type ?? ""}\0${netInfo?.effectiveType ?? ""}`;
   let lastNetSig = netSignature();
+  // Only the latest duration per stage is kept in this tab's Performance
+  // timeline. No URLs, identifiers, payloads, storage or network reporting.
+  function measure(stage, start) {
+    if (start == null) return;
+    const name = `enil.ws.${stage}`;
+    try {
+      performance.clearMeasures(name);
+      performance.measure(name, { start });
+    } catch { /* User Timing is optional */ }
+  }
   function clearConnectTimer() {
+    if (frameTimer != null) {
+      clearTimer(frameTimer);
+      frameTimer = null;
+    }
     if (connectTimer != null) {
       clearTimer(connectTimer);
       connectTimer = null;
@@ -129,6 +155,7 @@ export function createConnection(
     if (probeTimer != null) {
       clearTimer(probeTimer);
       probeTimer = null;
+      probeStarted = null;
     }
   }
   function clearFocusTimer() {
@@ -149,7 +176,7 @@ export function createConnection(
   }
   function reportFocus(force = false) {
     if (!focusSupported) return;
-    if (!model.connected || model.socket?.readyState !== WebSocketClass.OPEN) {
+    if (!isTransportReady()) {
       clearFocusTimer();
       return;
     }
@@ -180,9 +207,7 @@ export function createConnection(
   function clearFocusNow() {
     clearFocusTimer();
     if (!focusSupported) return;
-    if (!model.connected || model.socket?.readyState !== WebSocketClass.OPEN) {
-      return;
-    }
+    if (!isTransportReady()) return;
     const endpoint = typeof model.pushEndpoint === "string"
       ? model.pushEndpoint
       : "";
@@ -250,7 +275,8 @@ export function createConnection(
     }
   }
   function isTransportReady() {
-    return model.connected && model.socket?.readyState === WebSocketClass.OPEN;
+    return snapshotReady && model.connected &&
+      model.socket?.readyState === WebSocketClass.OPEN;
   }
   function resolveConnectedWaiters(connected) {
     for (const finish of [...connectedWaiters]) finish(connected);
@@ -288,16 +314,23 @@ export function createConnection(
       } catch { /* already closed */ }
     }
   }
-  function maxRetryDelay() {
-    return visibility?.visibilityState === "visible"
+  function scheduleReconnect(wasLive = false) {
+    const foreground = visibility?.visibilityState === "visible";
+    const cap = foreground
       ? FOREGROUND_MAX_RETRY_DELAY_MS
       : BACKGROUND_MAX_RETRY_DELAY_MS;
-  }
-  function scheduleReconnect() {
-    const cap = maxRetryDelay();
-    const delay = Math.min(model.retryDelay, cap);
+    // Retry a lost foreground connection on the next turn. Rate-limit this
+    // shortcut if a server keeps sending a snapshot and closing immediately.
+    const fast = wasLive && foreground &&
+      now() - lastFastRetryAt >= FOREGROUND_MAX_RETRY_DELAY_MS;
+    if (fast) lastFastRetryAt = now();
+    const delay = fast ? 0 : Math.min(
+      cap,
+      foreground ? model.retryDelay : Math.max(1000, model.retryDelay),
+    );
+    retryStarted = performance.now();
     model.retryTimer = schedule(() => connect(), delay);
-    model.retryDelay = Math.min(delay * 2, cap);
+    model.retryDelay = fast ? FAST_RETRY_DELAY_MS : Math.min(delay * 2, cap);
   }
   function escalateConnectTimeout() {
     if (connectTimeoutMs <= 0) return;
@@ -316,8 +349,19 @@ export function createConnection(
       !model.signedIn || model.socket?.readyState !== WebSocketClass.OPEN
     ) return;
     const probed = model.socket;
-    const wasConnected = model.connected;
+    const wasConnected = isTransportReady();
+    // Keep the slower budget across replacement and wake backoff resets
+    // until an actual pong confirms the faster deadline is safe again.
+    const fast = !slowProbe && model.everConnected &&
+      currentConnectTimeoutMs === connectTimeoutMs &&
+      visibility?.visibilityState === "visible";
+    probeStarted = performance.now();
+    probeSentAt = now();
     function onProbeDead() {
+      slowProbe = true;
+      measure("probe", probeStarted);
+      recoveryStarted ??= probeStarted;
+      probeStarted = null;
       if (wasConnected) {
         lastWakeAt = now();
         replaceLiveSocket(true);
@@ -343,7 +387,7 @@ export function createConnection(
       probeTimer = null;
       if (!model.signedIn || model.socket !== probed) return;
       onProbeDead();
-    }, probeTimeoutMs);
+    }, fast ? Math.min(probeTimeoutMs, FOREGROUND_PROBE_MS) : probeTimeoutMs);
   }
   function wake(networkChanged = false, resumed = false, forceProbe = false) {
     if (!model.signedIn) return;
@@ -427,7 +471,7 @@ export function createConnection(
    * or until reconnect/stop when `timeoutMs <= 0`).
    */
   function waitConnected(timeoutMs = 10000) {
-    if (model.connected && model.socket?.readyState === WebSocketClass.OPEN) {
+    if (isTransportReady()) {
       return Promise.resolve(true);
     }
     if (!model.signedIn) return Promise.resolve(false);
@@ -447,9 +491,7 @@ export function createConnection(
   }
   function command(cmd, args = {}) {
     return new Promise((resolve, reject) => {
-      if (
-        !model.connected || model.socket?.readyState !== WebSocketClass.OPEN
-      ) {
+      if (!isTransportReady()) {
         reject(Object.assign(new Error(offlineMessage()), { unsent: true }));
         return;
       }
@@ -492,6 +534,10 @@ export function createConnection(
           : "reconnecting",
       );
     }
+    measure("wait", retryStarted);
+    retryStarted = null;
+    const started = performance.now();
+    let opened = null;
     connectStartedAt = now();
     connectStartedWhileHidden = visibility?.visibilityState === "hidden";
     const attemptConnectTimeoutMs = currentConnectTimeoutMs;
@@ -500,39 +546,56 @@ export function createConnection(
     if (sp) protocols.push(sp);
     const socket = new WebSocketClass(url, protocols);
     const decodeState = makeStateDecoder();
-    let gotFrame = false, isResyncing = resyncing;
+    snapshotReady = false;
+    let isResyncing = resyncing;
     model.socket = socket;
     const reconnect = model.everConnected;
-    let beforeFirstFrame = true;
+    if (reconnect) recoveryStarted ??= started;
+    function timeoutAttempt() {
+      if (!model.signedIn || model.socket !== socket || snapshotReady) return;
+      teardownSocket(socket);
+      onStatus("reconnecting");
+      checkRejectedSession();
+      escalateConnectTimeout();
+      scheduleReconnect();
+    }
     socket.addEventListener("open", () => {
+      if (model.socket !== socket || snapshotReady) return;
       clearConnectTimer();
-      if (
-        !gotFrame && attemptConnectTimeoutMs > 0 && probeTimeoutMs > 0 &&
-        model.socket === socket
-      ) {
+      opened = performance.now();
+      measure("handshake", started);
+      if (attemptConnectTimeoutMs <= 0) return;
+      // A pong proves the transport is alive, not that the bridge supplied
+      // a usable frame. Control messages cannot extend this deadline.
+      const fast = reconnect && !connectStartedWhileHidden &&
+        attemptConnectTimeoutMs === connectTimeoutMs;
+      const probeAfter = fast
+        ? Math.min(RECONNECT_FRAME_PROBE_MS, attemptConnectTimeoutMs)
+        : attemptConnectTimeoutMs;
+      frameTimer = setTimer(
+        timeoutAttempt,
+        Math.max(
+          attemptConnectTimeoutMs,
+          probeAfter + probeTimeoutMs,
+        ),
+      );
+      if (probeTimeoutMs > 0) {
         connectTimer = setTimer(() => {
+          if (!model.signedIn || model.socket !== socket || snapshotReady) {
+            return;
+          }
           connectTimer = null;
-          if (!model.signedIn || model.socket !== socket || gotFrame) return;
           probeLiveSocket({ backoffOnTimeout: true });
-        }, attemptConnectTimeoutMs);
+        }, probeAfter);
       }
     });
     if (attemptConnectTimeoutMs > 0) {
       connectTimer = setTimer(() => {
-        connectTimer = null;
-        if (
-          !model.signedIn || model.socket !== socket || socket.readyState !== 0
-        ) return;
-        teardownSocket(socket, { resync: false, resetBackoff: false });
-        onStatus("reconnecting");
-        if (beforeFirstFrame) checkRejectedSession();
-        escalateConnectTimeout();
-        scheduleReconnect();
+        if (socket.readyState === 0) timeoutAttempt();
       }, attemptConnectTimeoutMs);
     }
     socket.addEventListener("message", (event) => {
       if (model.socket !== socket) return;
-      clearProbeTimer();
       let frame;
       try {
         frame = JSON.parse(event.data);
@@ -541,6 +604,11 @@ export function createConnection(
       }
       if (!frame || typeof frame !== "object") return;
       lastFrameAt = now();
+      if (frame.web === "pong" && probeStarted != null) {
+        slowProbe = lastFrameAt - probeSentAt >= FOREGROUND_PROBE_MS;
+      }
+      measure("probe", probeStarted);
+      clearProbeTimer();
       if (frame.web === "pong") return;
       if (frame.web === "version") {
         const version = typeof frame.version === "string" ? frame.version : "";
@@ -588,10 +656,15 @@ export function createConnection(
       }
       if (!decoded.frame) return;
       frame = decoded.frame;
-      const firstFrame = !gotFrame;
-      gotFrame = true;
+      // A queued event or reply can race the initial snapshot. Deliver it,
+      // but wait for state before enabling commands and cancelling the timer.
+      const firstFrame = !snapshotReady && frame.web === "state";
       if (frame.web === "state") isResyncing = false;
       if (firstFrame) {
+        snapshotReady = true;
+        measure("first-frame", opened);
+        measure("reconnect", recoveryStarted);
+        recoveryStarted = null;
         clearConnectTimer();
         cancelSessionCheck();
         model.connected = true;
@@ -621,7 +694,6 @@ export function createConnection(
         }
       } else onFrame(frame);
       if (firstFrame && reconnect) onReady();
-      beforeFirstFrame = false;
     });
     socket.addEventListener("close", () => {
       if (model.socket !== socket) return;
@@ -632,8 +704,9 @@ export function createConnection(
       });
       onStatus("reconnecting");
       if (model.signedIn) {
-        if (beforeFirstFrame) checkRejectedSession();
-        scheduleReconnect();
+        if (!snapshotReady) checkRejectedSession();
+        else recoveryStarted = performance.now();
+        scheduleReconnect(snapshotReady);
       }
     });
   }
@@ -660,6 +733,10 @@ export function createConnection(
   }
   function stop() {
     model.signedIn = false;
+    retryStarted = null;
+    recoveryStarted = null;
+    lastFastRetryAt = -Infinity;
+    slowProbe = false;
     pendingFreezeResume = false;
     currentConnectTimeoutMs = connectTimeoutMs;
     listen(false);

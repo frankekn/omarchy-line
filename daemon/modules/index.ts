@@ -51,7 +51,7 @@ import {
 } from "./historypages.ts";
 import type { Json } from "./types.ts";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const CHECKPOINT_EVERY_WRITES = 50;
 const INDEX_STAT_WIDTH = 16;
@@ -294,6 +294,14 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
     schemaSql: SCHEMA_SQL,
+    // v2 could certify a chat before a late original or its plaintext
+    // reached recalled_text. Replay only affected chats from JSONL once.
+    upgrade: {
+      from: 2,
+      sql: `DELETE FROM indexed_files WHERE (my_mid, chat_mid) IN (
+        SELECT my_mid, chat_mid FROM messages WHERE unsent = 1 AND recalled_text = ''
+      );`,
+    },
     pragmaSql: PRAGMA_SQL,
     busyTimeoutMs,
     validate: (db) => {
@@ -499,6 +507,15 @@ export function createMessageIndex(
       ).all(...params) as unknown as CjkFtsRow[];
       changed.push(...rows);
     }
+    // A recall can arrive while decryption is still running. Only fill
+    // the archive column for that exact ciphertext, never searchable text.
+    if (!changed.length && expectedSealedVersion) {
+      database.prepare(
+        `UPDATE messages SET recalled_text = ?
+         WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 1
+         AND recalled_text = '' AND sealed_version = ?`,
+      ).run(text || fileName, myMid, chatMid, id, expectedSealedVersion);
+    }
     syncCjkFtsRows(database, changed, true);
   }
 
@@ -524,6 +541,8 @@ export function createMessageIndex(
         recalled_text = CASE
           WHEN MAX(messages.unsent, excluded.unsent) = 1 THEN
             CASE
+              WHEN excluded.sealed_version != '' AND excluded.sealed_version != messages.sealed_version
+                THEN COALESCE(NULLIF(excluded.recalled_text, ''), NULLIF(excluded.text, ''), excluded.file_name)
               WHEN messages.recalled_text != '' THEN messages.recalled_text
               WHEN messages.text != '' THEN messages.text
               WHEN messages.file_name != '' THEN messages.file_name
@@ -546,7 +565,8 @@ export function createMessageIndex(
         file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE messages.file_size END,
         edited = MAX(messages.edited, excluded.edited),
         has_media = CASE WHEN excluded.unsent = 1 AND excluded.has_media = 0 THEN messages.has_media ELSE excluded.has_media END,
-        sealed_version = CASE WHEN excluded.unsent = 1 THEN messages.sealed_version ELSE excluded.sealed_version END
+        sealed_version = CASE WHEN excluded.unsent = 1 AND excluded.sealed_version = ''
+          THEN messages.sealed_version ELSE excluded.sealed_version END
       RETURNING rowid, text, file_name
     `);
 
@@ -1073,6 +1093,27 @@ export function createMessageIndex(
           if (idx) records.push(idx);
         }
         runInTransaction(database, () => {
+          // v2 compaction could drop the plaintext overlay on a duplicate
+          // sealed recall. Preserve its last copy only if JSONL still names
+          // the same recalled ciphertext. Never put it in pages or FTS.
+          const priorRecall = database.prepare(
+            `SELECT recalled_text FROM messages WHERE my_mid=? AND chat_mid=?
+             AND id=? AND unsent=1 AND sealed_version=? AND recalled_text != ''`,
+          );
+          for (const record of records) {
+            if (
+              !record.unsent || record.recalledText || !record.sealedVersion
+            ) continue;
+            const saved = priorRecall.get(
+              myMid,
+              chatMid,
+              record.id,
+              record.sealedVersion,
+            );
+            if (typeof saved?.recalled_text === "string") {
+              record.recalledText = saved.recalled_text;
+            }
+          }
           savePages(database, myMid, chatMid, info, batch, true);
           const deleted = database.prepare(
             "DELETE FROM messages WHERE my_mid = ? AND chat_mid = ? RETURNING rowid",

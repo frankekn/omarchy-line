@@ -133,7 +133,11 @@ let selfMid = "";
 function isMe(from: unknown) {
   return String(from ?? "") === selfMid;
 }
+const avatarTokens = new Map();
+export const resolving = Promise.withResolvers<void>();
+export const releaseName = Promise.withResolvers<void>();
 async function resolveName(v: string, _owner: typeof clientA, _generation: number) {
+  if (v === "hold-name") { resolving.resolve(); await releaseName.promise; }
   calls.names++;
   return v;
 }
@@ -383,6 +387,11 @@ clientA.base.getReqseq = async () => 1;
 clientA.base.talk.sendChatChecked = async () => {};
 export function read(id) { return markChatRead(clientA, 1, "c", id); }
 export function requestRemote() { refreshChat("c"); }
+export function answerWithEdit(hold = false) {
+  const messageBoxes = [{id:"c",lastMessages:[{id:"10",createdTime:10,from:"me",text:"confirmed edit"}]}];
+  if (hold) messageBoxes.push({id:"hold-name",lastMessages:[]});
+  resolveBoxes({messageBoxes});
+}
 export function incoming(id, time, text, failure?, edit = false) {
   const prepared = prepareIncomingMessage({ raw: { id, time, text, from: "me" }, failure }, clientA, 1);
   return edit ? onEditedMessage(prepared, clientA, 1) : onIncomingMessage(id, prepared, clientA, 1);
@@ -396,6 +405,40 @@ chatSummaryStore.summaryCache.set("c", { lastMessageId: "10", chat: row });
 `,
   ].join("\n");
 }
+
+Deno.test("a failed edit during a full round cannot reinstall the old preview", async () => {
+  const m = await loadModule(true);
+  const round = m.start();
+  m.answerWithEdit(true);
+  await m.resolving.promise;
+  await m.incoming("10", 10, "", new Error("conversion"), true);
+  m.releaseName.resolve();
+  await round;
+  assertEquals(m.summaryOf("c"), undefined);
+  assert(m.forceFullValue());
+  const retry = m.start();
+  m.answerWithEdit();
+  assert(await retry);
+  assertEquals(m.summaryOf("c").chat.lastText, "confirmed edit");
+});
+
+Deno.test("a failed edit also invalidates a pending incremental reply", async () => {
+  const m = await loadModule(true);
+  const recent = Promise.withResolvers<unknown[]>();
+  m.requestRemote();
+  m.seedRecent("c", recent.promise);
+  const round = m.start();
+  assertEquals(m.recentCallsList(), ["c"]);
+  await m.incoming("10", 10, "", new Error("conversion"), true);
+  recent.resolve([{ id: "10", createdTime: 10, from: "me", text: "stale" }]);
+  await round;
+  assertEquals(m.summaryOf("c"), undefined);
+  assert(m.forceFullValue());
+  const retry = m.start();
+  m.answerWithEdit();
+  assert(await retry);
+  assertEquals(m.summaryOf("c").chat.lastText, "confirmed edit");
+});
 
 Deno.test("a stale own replay and its duplicate cannot cache the pre-edit preview", async () => {
   const m = await loadModule(true);

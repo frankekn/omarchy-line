@@ -172,7 +172,12 @@ export function mergeJsonlRecord(
     };
     const isStub = line._unsent === true && !("createdTime" in line) &&
       !("from" in line);
-    recs.set(id, { ...base, ...line, contentMetadata: meta });
+    const merged: Json = { ...base, ...line, contentMetadata: meta };
+    if (merged._plain && merged._of !== sealedVersion(merged)) {
+      delete merged._plain;
+      delete merged._of;
+    }
+    recs.set(id, merged);
     return { id, full: !isStub };
   }
   if (Array.isArray(line._reactions)) {
@@ -190,22 +195,21 @@ export function mergeJsonlRecord(
     }
     return { id, full: false };
   }
+  // A cold append can repeat a sealed message even after recall. Keep its
+  // plaintext only for the same ciphertext, just like a new overlay.
+  const record = prior?._plain && prior._of && prior._of === sealedVersion(line)
+    ? { ...line, _plain: prior._plain, _of: prior._of }
+    : line;
   if (prior && isRecordUnsent(prior)) {
     const isStub = prior._unsent === true && !("createdTime" in prior) &&
       !("from" in prior);
     recs.set(id, {
-      ...line,
+      ...record,
       ...(prior._unsent === true ? { _unsent: true } : {}),
       contentMetadata: { ...lineMeta, UNSENT: "true" },
     });
     return { id, full: !isStub };
   }
-  // A cold append cannot deduplicate a re-fetched sealed record. Preserve
-  // its plaintext on replay under the same version rule as a new overlay.
-  if (prior?._plain && prior._of && prior._of === sealedVersion(line)) {
-    recs.set(id, { ...line, _plain: prior._plain, _of: prior._of });
-  } else {
-    recs.set(id, line);
-  }
+  recs.set(id, record);
   return { id, full: true };
 }
