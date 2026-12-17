@@ -175,7 +175,7 @@ async function readStateSnapshot(statePath: string): Promise<StateSnapshot> {
   }
 }
 
-/** Default child spawner: launches `daemon.ts` scoped strictly to the profile dir. */
+/** Source children have profile-scoped writes. Compiled children share the binary's permissions. */
 export function defaultProfileSpawner(
   baseStateDir: string,
   daemonEntry: string,
@@ -647,7 +647,7 @@ export class ProfileManager {
     for (const entry of this.#children.values()) {
       if (!entry.proc || entry.stopping) continue;
       try {
-        entry.proc.kill("SIGUSR1");
+        entry.proc.kill("SIGUSR2");
         notified++;
       } catch { /* already exited */ }
     }

@@ -773,7 +773,8 @@ Deno.test("daemon migrates legacy auto_vacuum=0 eventlog.db under production Den
 });
 
 Deno.test({
-  name: "child profile survives SIGUSR1 early at boot and in remote-proxy mode",
+  name:
+    "child wake signal keeps local and proxy profiles alive without starting the inspector",
   ignore: Deno.build.os !== "linux",
   async fn() {
     const reserve = Deno.listen({ hostname: "127.0.0.1", port: 0 });
@@ -781,7 +782,7 @@ Deno.test({
     reserve.close();
 
     for (const remote of [false, true]) {
-      const stateHome = await Deno.makeTempDir({ prefix: "enil-sigusr1-" });
+      const stateHome = await Deno.makeTempDir({ prefix: "enil-sigusr2-" });
       let child: Deno.ChildProcess | null = null;
       let out: ReturnType<typeof lineReader> | null = null;
       let stderr: Promise<string> | null = null;
@@ -818,7 +819,9 @@ Deno.test({
           if (line.startsWith(banner)) break;
         }
 
-        child.kill("SIGUSR1");
+        // Deno 2.9 installs its own inspector signal handler after 500 ms.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        child.kill("SIGUSR2");
         const earlyExit = await Promise.race([
           child.status.then((s) => s),
           new Promise<null>((r) => setTimeout(() => r(null), 200)),
@@ -826,7 +829,7 @@ Deno.test({
         assertEquals(
           earlyExit,
           null,
-          `SIGUSR1 must not terminate child (remote=${remote})`,
+          `SIGUSR2 must not terminate child (remote=${remote})`,
         );
 
         const status = await stopDaemon(child, 5_000);
@@ -838,6 +841,10 @@ Deno.test({
         );
         const errText = await stderr;
         assert(!/NotCapable/i.test(errText), errText);
+        assert(
+          !/Debugger listening|Cannot start inspector/i.test(errText),
+          errText,
+        );
       } finally {
         if (child) await stopDaemon(child, 3_000);
         if (out) {

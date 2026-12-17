@@ -113,12 +113,10 @@ let instanceLock: Deno.FsFile | null = null;
 async function main() {
   installRejectionGuard();
   let stopping = false;
-  // Child profiles receive parent wake notifications via SIGUSR1 instead of
-  // spawning their own dbus-monitor. Register before any await (including
-  // claimInstance, runRemoteProxy, and tryResume) so an early wake signal
-  // never terminates the child with Linux's default SIGUSR1 disposition.
+  // Deno reserves SIGUSR1 for the inspector. Register SIGUSR2 before any
+  // startup await, including the remote proxy's long-lived main loop.
   if (PROFILE !== DEFAULT_PROFILE && Deno.build.os === "linux") {
-    Deno.addSignalListener("SIGUSR1", () => {
+    Deno.addSignalListener("SIGUSR2", () => {
       if (!stopping) void reconnectPush("resume");
     });
   }
@@ -388,7 +386,7 @@ async function main() {
   setInterval(() => void pollBackstopRefresh(), POLL_MS);
   // logind exists only on Linux. Headless non-loopback servers without battery,
   // portable DMI chassis, or Wayland sessions skip dbus-monitor; child
-  // profiles receive parent wake notifications via SIGUSR1 (registered at the
+  // profiles receive parent wake notifications via SIGUSR2 (registered at the
   // top of main() before any await) instead of spawning their own monitor.
   if (PROFILE === DEFAULT_PROFILE) {
     onSleepResume(() => {

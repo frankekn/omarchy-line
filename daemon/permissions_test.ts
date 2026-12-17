@@ -133,7 +133,7 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   }
   assert(
     !runAllowedChild.has("dbus-monitor"),
-    "child profiles delegate sleep wake via SIGUSR1 and must not allow dbus-monitor",
+    "child profiles delegate sleep wake via SIGUSR2 and must not allow dbus-monitor",
   );
   const allowEnvBlock = profilesSrc.match(
     /const allowEnv = \[([\s\S]*?)\]\.join\(","\)/,

@@ -323,13 +323,15 @@ only the request that got them.
 ## Sleep and disconnects
 
 While a laptop sleeps, LINE's push connection half-opens: the kernel still
-sees ESTABLISHED, but the daemon stops receiving anything. So the primary
-daemon listens for logind's `PrepareForSleep` (reconnects 3 s after wake and
-forwards `SIGUSR1` to child profiles, so child profiles do not spawn extra
-`dbus-monitor` processes; headless non-loopback servers without battery,
-portable chassis, or a Wayland session skip `dbus-monitor` altogether) and checks
-once a minute whether the push has been quiet for over three minutes,
-rebuilding it on its own and retrying with a backoff that starts at 1 s and caps
+sees ESTABLISHED, but the daemon stops receiving anything. On Linux the primary
+daemon listens for logind's `PrepareForSleep`. Three seconds after wake it
+reconnects and sends `SIGUSR2` to child profiles. Deno reserves `SIGUSR1` for
+its inspector. Children share the primary's monitor. A server listening on a
+non-loopback address skips `dbus-monitor` if it has no battery, portable
+chassis or Wayland session.
+
+Every daemon checks once a minute for more than three minutes of silence on
+the push connection. It reconnects with a backoff starting at 1 s and capped
 at 60 s. When the chat list recovers from network failures, the network is
 back, so a push link that has been quiet for over 45 s is rebuilt right away
 instead of waiting for that check. A full chat-list refetch also runs as a backstop every 5 minutes when degraded or dirty, relaxing to 30 minutes while push and refresh stay healthy.
