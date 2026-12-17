@@ -53,7 +53,9 @@ export async function stateWire(h) {
   }
   await write(initial);
   const page = await context.newPage();
+  let offline = false;
   const tap = await tapSocket(page, {
+    refuse: () => offline,
     client(frame, channel) {
       if (!["history", "members", "markRead"].includes(frame.cmd)) return true;
       channel.socket.send(JSON.stringify({ id: frame.id, ok: true, data: [] }));
@@ -228,6 +230,8 @@ export async function stateWire(h) {
     globalThis.__legacySocket.readyState === 3
   );
   const reconnectAt = tap.received.length;
+  // Hold the outage until the offline account switch is actually on disk.
+  offline = true;
   await page.evaluate(() => globalThis.__wireTestModel.socket.close());
   await page.waitForFunction(() => !globalThis.__wireTestModel.connected);
   const offlineSwitch = structuredClone(switched);
@@ -235,6 +239,8 @@ export async function stateWire(h) {
   offlineSwitch.chatsRevision++;
   offlineSwitch.updatedAt++;
   await write(offlineSwitch);
+  offline = false;
+  await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
   await until(
     () =>
       tap.received.slice(reconnectAt).some((frame) => frame.web === "state"),

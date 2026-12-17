@@ -30,6 +30,10 @@ of them must update this page in the same commit.
   to the latest messages. When the web page
   batches live updates, it rechecks the active chat, read policy and scroll
   position after updating the message list before acknowledging the batch.
+- A visible web page can retry a lost connection to the daemon immediately,
+  at most once every four seconds. Subsequent failures use exponential backoff.
+  Reconnection timings stay in the tab's Performance timeline. They contain
+  no account identifiers or message contents.
 - **Each signed-in session uses one push loop.** It cancels the previous
   request before retrying. Only incoming push data confirms that the link
   is live. Every five minutes the daemon writes process memory usage in

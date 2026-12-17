@@ -282,9 +282,19 @@ and a notice offers a sign-in link. The page and composer stay in place so you
 can copy a draft before signing in. Drafts already saved in browser storage
 remain available after sign-in.
 
-After a dropped connection, the page retries after 1 s, and doubles the wait
-up to 15 s. When the network comes back or the tab becomes visible, it
-reconnects at once, one time per outage. The page's HTML, CSS and JavaScript
+When a visible tab loses a working connection, it retries immediately once,
+then waits 0.5, 1, 2 and at most 4 seconds between attempts. The immediate
+retry is limited to once every 4 seconds. Initial connection failures and
+hidden tabs start at 1 second. Hidden tabs back off to 15 seconds. Returning
+to the tab or regaining network can skip the wait. A visible tab probes a
+suspect live connection for up to 750 ms. A ping reply alone cannot keep the
+page waiting indefinitely for the first chat snapshot.
+
+The browser's Performance timeline keeps only the latest `enil.ws.*` duration
+for each stage (wait, handshake, first frame, probe and total reconnect).
+These measurements stay in the tab and contain no chat or account data.
+
+The page's HTML, CSS and JavaScript
 are sent with Brotli or gzip when the browser accepts it. Media from
 `/api/file` is already compressed and is sent as is. Signed-in initial page
 loads also preload `GET /api/bootstrap` and use read-only `GET /api/history`

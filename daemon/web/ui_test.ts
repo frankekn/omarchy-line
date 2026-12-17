@@ -4130,6 +4130,118 @@ function fakeTimers() {
   };
 }
 
+function reconnectFixture() {
+  const sockets: FakeConnectionSocket[] = [];
+  class Socket extends FakeConnectionSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+  }
+  let clock = 100_000;
+  const retry = fakeTimers(), timers = fakeTimers();
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "ws://test/api/ws",
+    WebSocketClass: Socket as unknown as typeof WebSocket,
+    schedule: retry.setTimer,
+    cancel: retry.clearTimer,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    network: new EventTarget(),
+    visibility,
+    now: () => clock,
+  });
+  function ready() {
+    sockets.at(-1)!.emit(
+      "message",
+      JSON.stringify({ web: "state", state: { updatedAt: clock } }),
+    );
+  }
+  conn.start();
+  sockets[0].open();
+  ready();
+  return {
+    sockets,
+    retry,
+    timers,
+    model,
+    conn,
+    visibility,
+    ready,
+    advance(ms: number) {
+      clock += ms;
+    },
+  };
+}
+
+Deno.test("a foreground drop retries once immediately, then backs off even on repeated failures", () => {
+  const f = reconnectFixture();
+  for (const delay of [0, 500, 1000, 2000, 4000, 4000]) {
+    f.sockets.at(-1)!.close();
+    assertEquals(f.retry.active.size, 1);
+    assert(f.retry.fireByDelay(delay));
+  }
+  f.ready();
+  f.sockets.at(-1)!.close();
+  assert(f.retry.fireByDelay(1000), "rapid open-close cycles must not spin");
+  f.advance(5000);
+  f.ready();
+  f.sockets.at(-1)!.close();
+  assert(f.retry.hasDelay(0));
+  f.conn.stop();
+  assertEquals(f.retry.active.size, 0);
+  assertEquals(f.timers.active.size, 0);
+});
+
+Deno.test("resume probes keep a responsive socket and replace a silent one after 750ms", () => {
+  const f = reconnectFixture();
+  f.visibility.dispatchEvent(new Event("resume"));
+  assert(f.timers.hasDelay(750));
+  f.sockets[0].emit("message", JSON.stringify({ web: "pong" }));
+  assertEquals(f.timers.active.size, 0);
+  f.visibility.dispatchEvent(new Event("resume"));
+  assert(f.timers.fireByDelay(750));
+  assertEquals(f.sockets.length, 2);
+  assertEquals(f.sockets[0].readyState, 3);
+  assertEquals(f.retry.active.size, 0);
+  f.conn.stop();
+});
+
+Deno.test("pong and control frames cannot cancel the first snapshot deadline", () => {
+  const f = reconnectFixture();
+  f.sockets[0].close();
+  assert(f.retry.fireByDelay(0));
+  const replacement = f.sockets[1];
+  replacement.open();
+  assert(f.timers.fireByDelay(1000));
+  assertEquals(replacement.sent, ['{"web":"ping"}']);
+  for (const web of ["pong", "version", "stream", "events"]) {
+    replacement.emit("message", JSON.stringify({ web }));
+  }
+  assertEquals(f.model.connected, false);
+  assert(!f.timers.hasDelay(750));
+  assert(f.timers.fireByDelay(4000));
+  assertEquals(replacement.readyState, 3);
+  assert(f.retry.fireByDelay(500));
+  // A late open from the retired transport must not clear the new deadline.
+  replacement.open();
+  assert(f.timers.hasDelay(8000));
+  f.sockets[2].open();
+  assert(f.timers.fireByDelay(8000));
+  assert(!f.timers.hasDelay(750));
+  assert(f.timers.hasDelay(2000), "let slow networks recover after a timeout");
+  f.sockets[2].emit("message", JSON.stringify({ web: "pong" }));
+  f.ready();
+  assert(f.model.connected);
+  assertEquals(f.timers.active.size, 0);
+  f.conn.stop();
+});
+
 Deno.test("connection aborts hung CONNECTING on timeout with onRejected, and post-open probes recover blackholes without killing slow snapshots", async () => {
   const sockets: FakeConnectionSocket[] = [];
   class TrackedSocket extends FakeConnectionSocket {
@@ -9443,7 +9555,7 @@ Deno.test("HTTP bootstrap + WS reconnect closes tail gap with follow-up WS histo
   );
 });
 
-Deno.test("quiet resync keeps connected UI while isTransportReady prevents immediate send and stickers", () => {
+Deno.test("quiet resync keeps connected UI while isTransportReady prevents immediate send and stickers", async () => {
   const model = createModel();
   model.account = "u-me";
   model.active = "u-1";
@@ -9510,6 +9622,11 @@ Deno.test("quiet resync keeps connected UI while isTransportReady prevents immed
   );
   assertEquals(model.connected, true);
   assertEquals(conn.isTransportReady(), false);
+  sockets[1].readyState = 1;
+  sockets[1].listeners.open?.forEach((fn) => fn());
+  assertEquals(conn.isTransportReady(), false, "open still needs its snapshot");
+  await assertRejects(() => conn.command("send"), Error, "Disconnected");
+  const ready = conn.waitConnected(0);
 
   const sent: string[] = [];
   const toasts: string[] = [];
@@ -9570,6 +9687,14 @@ Deno.test("quiet resync keeps connected UI while isTransportReady prevents immed
   stickerCtrl.selectSticker("1", "10", "");
   assertEquals(sent.length, 0);
   assertEquals(toasts.includes("offlineAction"), true);
+  sockets[1].listeners.message?.forEach((fn) =>
+    fn({
+      data: JSON.stringify({ web: "state", state: { updatedAt: fakeNow } }),
+    })
+  );
+  assert(await ready);
+  assert(conn.isTransportReady());
+  conn.stop();
 });
 
 Deno.test("offline requestPreview defers cleanly, scroll markCurrentRead respects isAtBottom, and accountSwitch cleans uploads/sending", async () => {
