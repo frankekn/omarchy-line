@@ -17,7 +17,12 @@ export class WorkLane {
   #preferPriority = true;
   #waiters: WorkWaiter[] = [];
 
-  constructor(limit: number, maxPending = 256, reservedForPriority = 0) {
+  constructor(
+    limit: number,
+    maxPending = 256,
+    reservedForPriority = 0,
+    private readonly handoff: "priority" | "alternate" = "priority",
+  ) {
     if (!Number.isInteger(limit) || limit < 1) {
       throw new RangeError("work lane limit must be a positive integer");
     }
@@ -148,7 +153,7 @@ export class WorkLane {
       }
       this.#active++;
       if (!next.priority) this.#ordinaryActive++;
-      this.#preferPriority = !next.priority;
+      if (this.handoff === "alternate") this.#preferPriority = !next.priority;
       next.resolve();
       return;
     }

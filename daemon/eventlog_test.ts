@@ -805,6 +805,29 @@ Deno.test("createEventLog preserves legacy auto_vacuum=0 DB on readonly, lock, a
       await Deno.chmod(dir, 0o700).catch(() => {});
     }
 
+    // A close can invalidate the source handle before reporting an error.
+    const close = DatabaseSync.prototype.close;
+    const interrupted = createEventLog(dbPath);
+    let injected = false;
+    try {
+      DatabaseSync.prototype.close = function () {
+        const source = !injected &&
+          this.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum === 0;
+        close.call(this);
+        if (source) {
+          injected = true;
+          throw new Error("source closed with an error");
+        }
+      };
+      assertEquals(interrupted.streamId(), "s-err");
+      assert(injected);
+      assertEquals(interrupted.lastSeq(), 5);
+      assertEquals(interrupted.since(0).events.length, 1);
+    } finally {
+      DatabaseSync.prototype.close = close;
+      interrupted.close();
+    }
+
     const leftovers: string[] = [];
     for await (const e of Deno.readDir(dir)) {
       if (e.name.includes(".migrate-")) leftovers.push(e.name);

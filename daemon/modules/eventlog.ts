@@ -132,7 +132,7 @@ function migrateAutoVacuum(
 
   const stagePath = `${dbPath}.migrate-${crypto.randomUUID()}.tmp`;
   let oldInTx = false;
-  let oldClosed = false;
+  let reopenSource = false;
   let stage: DatabaseSync | null = null;
   let phase = "source lock";
   try {
@@ -183,9 +183,11 @@ function migrateAutoVacuum(
     if (snapshot === undefined || version.get()?.data_version !== snapshot) {
       throw new Error("eventlog changed during migration");
     }
-    opened.close(); // Release the write lock and roll back the empty transaction.
+    // Once close starts, even a throwing close may have invalidated the
+    // handle. Never try to roll back or serve requests through it again.
+    reopenSource = true;
     oldInTx = false;
-    oldClosed = true;
+    opened.close(); // Release the write lock and roll back the empty transaction.
     // SQLite removes these on last close. Never unlink another handle's WAL.
     if (hasWalSidecars(dbPath)) throw new Error("source WAL still present");
     phase = "swap";
@@ -193,8 +195,15 @@ function migrateAutoVacuum(
   } catch {
     // SQLite and filesystem errors may include paths or event data.
     console.warn(`[eventlog] auto_vacuum migration deferred during ${phase}`);
-    if (oldInTx) opened.exec("ROLLBACK");
-    if (!oldClosed) return opened;
+    if (oldInTx) {
+      try {
+        opened.exec("ROLLBACK");
+      } catch {
+        reopenSource = true;
+      }
+    }
+    if (!reopenSource) return opened;
+    closeQuietly(opened);
   } finally {
     closeQuietly(stage); // Closing rolls back any uncommitted staging writes.
     removeDbFiles(stagePath);

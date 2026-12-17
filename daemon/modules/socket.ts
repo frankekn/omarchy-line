@@ -217,18 +217,22 @@ async function markChatRead(
   if (row && row.unread === 0 && (dirtyMids.get(chat)?.pending ?? 0) === 0) {
     return false;
   }
-  const seq = await owner.base.getReqseq();
-  if (!sessionIsCurrent(owner, generation)) return null;
-  const sent = await owner.base.talk.sendChatChecked({
-    chatMid: chat,
-    lastMessageId: upTo,
-    seq,
-  }).then(() => true, (e: unknown) => {
+  try {
+    const seq = await owner.base.getReqseq();
+    if (!sessionIsCurrent(owner, generation)) return null;
+    if (restriction) return false;
+    await owner.base.talk.sendChatChecked({
+      chatMid: chat,
+      lastMessageId: upTo,
+      seq,
+    });
+  } catch (e) {
+    if (!sessionIsCurrent(owner, generation)) return null;
+    if (classifyLoginError(e) === "restricted") haltForRestriction(e);
     console.error("[read]", errorLine(e));
     return false;
-  });
+  }
   if (!sessionIsCurrent(owner, generation)) return null;
-  if (!sent) return false;
   // Forward only, like applyReadOp: the op 40 echo can land before the send
   // resolves and may already have put a newer cursor here. readIndex needs no
   // reset -- readIndexOf leaves our own mid out of the index.

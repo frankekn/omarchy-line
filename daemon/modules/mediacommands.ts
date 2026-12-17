@@ -39,7 +39,7 @@ export interface MediaCommandDeps {
 const MEDIA_COMMANDS = new Set(["image", "download", "preview"]);
 // Keep the three-transfer ceiling, reserving one slot for previews even
 // when every original is a long-running download.
-const manualMediaLane = new WorkLane(3, 60, 1);
+const manualMediaLane = new WorkLane(3, 60, 1, "alternate");
 
 async function fetchManualMedia(
   deps: MediaCommandDeps,

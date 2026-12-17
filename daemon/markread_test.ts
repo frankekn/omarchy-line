@@ -48,7 +48,7 @@ interface MarkReadModule {
   seedRow(chat: string, unread: number): void;
   seedPending(chat: string, pending: number): void;
   seedSummaryId(chat: string, id: string): void;
-  failSend(): void;
+  failSend(message?: string): void;
   retireDuringSend(): void;
   echoDuringSend(): void;
   setRestriction(v: { code: string; since: number } | null): void;
@@ -71,7 +71,9 @@ export const calls = {
 function publishNotice(n: { kind: "clear"; chat: string; upTo: string }) {
   calls.cleared.push({ chat: n.chat, upTo: n.upTo });
 }
-let sendFails = false;
+let sendFailure = "";
+function classifyLoginError(e: Error) { return e.message === "BANNED" ? "restricted" : "unknown"; }
+function haltForRestriction(e: Error) { setRestriction({code: e.message, since: 1}); }
 let retire = false;
 let echo = false;
 let current = 1;
@@ -89,7 +91,7 @@ export const owner = {
         calls.sent.push(args);
         if (retire) current++;
         if (echo) seedOwnCursor(args.chatMid, BigInt(args.lastMessageId));
-        if (sendFails) throw new Error("boom");
+        if (sendFailure) throw new Error(sendFailure);
       },
     },
   },
@@ -138,7 +140,7 @@ export function rowUnread(chat: string) {
 export function pendingDebt(chat: string) {
   return dirtyMids.get(chat)?.pending ?? 0;
 }
-export function failSend() { sendFails = true; }
+export function failSend(message = "boom") { sendFailure = message; }
 export function retireDuringSend() { retire = true; }
 export function echoDuringSend() { echo = true; }
 export { markChatRead, markReadArgs };
@@ -329,6 +331,29 @@ Deno.test("markRead arguments: a chat id and a decimal message id string", async
       String(upTo),
     );
   }
+});
+
+Deno.test("a restriction while obtaining the sequence prevents a receipt", async () => {
+  const m = await load();
+  m.seedRow(PEER, 1);
+  const read = m.markChatRead(m.owner, 1, PEER, "10");
+  assertEquals(m.calls.reqseq, 1);
+  m.setRestriction({ code: "ABUSE_BLOCK", since: 1 });
+  assertEquals(await read, false);
+  assertEquals(m.calls.sent, []);
+  assertEquals(m.rowUnread(PEER), 1);
+});
+
+Deno.test("a refused receipt halts further reads without clearing unread debt", async () => {
+  const m = await load();
+  m.seedRow(PEER, 0);
+  m.seedPending(PEER, 1);
+  m.failSend("BANNED");
+  assertEquals(await m.markChatRead(m.owner, 1, PEER, "10"), false);
+  assertEquals(await m.markChatRead(m.owner, 1, PEER, "11"), false);
+  assertEquals(m.calls.sent.length, 1);
+  assertEquals(m.calls.reqseq, 1);
+  assertEquals(m.pendingDebt(PEER), 1);
 });
 
 Deno.test("restriction stops markChatRead before touching LINE", async () => {
