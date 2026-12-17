@@ -97,7 +97,7 @@ Deno.test("planAutoDownloads covers IMAGE, FILE, AUDIO, VIDEO, and mode switches
     { preview: false, original: true },
   );
 
-  // VIDEO respects 50 MB cap in default mode; missing size still downloads.
+  // VIDEO respects the 50 MB cap in default mode, including missing sizes.
   assertEquals(
     planAutoDownloads({
       id: "5",
@@ -128,8 +128,34 @@ Deno.test("planAutoDownloads covers IMAGE, FILE, AUDIO, VIDEO, and mode switches
       previewable: false,
       isE2ee: true,
     }, defaultPolicy),
-    { preview: false, original: true },
+    { preview: false, original: false },
   );
+
+  for (const fileSize of [undefined, NaN, Infinity, 0, -1, 50 * MB]) {
+    const video = {
+      id: "v",
+      contentType: "VIDEO",
+      mediaState: "ok",
+      previewable: true,
+      isE2ee: false,
+      fileSize,
+    };
+    assertEquals(planAutoDownloads(video, defaultPolicy), {
+      preview: true,
+      original: fileSize === 50 * MB,
+    });
+    for (
+      const policy of [{ ...defaultPolicy, videoMaxBytes: Infinity }, {
+        ...defaultPolicy,
+        mode: "all" as const,
+      }]
+    ) {
+      assertEquals(planAutoDownloads(video, policy), {
+        preview: true,
+        original: true,
+      });
+    }
+  }
 
   // Default unlimited videoMaxBytes (Infinity) downloads large videos too.
   assertEquals(

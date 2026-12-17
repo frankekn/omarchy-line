@@ -217,18 +217,22 @@ async function markChatRead(
   if (row && row.unread === 0 && (dirtyMids.get(chat)?.pending ?? 0) === 0) {
     return false;
   }
-  const seq = await owner.base.getReqseq();
-  if (!sessionIsCurrent(owner, generation)) return null;
-  const sent = await owner.base.talk.sendChatChecked({
-    chatMid: chat,
-    lastMessageId: upTo,
-    seq,
-  }).then(() => true, (e: unknown) => {
+  try {
+    const seq = await owner.base.getReqseq();
+    if (!sessionIsCurrent(owner, generation)) return null;
+    if (restriction) return false;
+    await owner.base.talk.sendChatChecked({
+      chatMid: chat,
+      lastMessageId: upTo,
+      seq,
+    });
+  } catch (e) {
+    if (!sessionIsCurrent(owner, generation)) return null;
+    if (classifyLoginError(e) === "restricted") haltForRestriction(e);
     console.error("[read]", errorLine(e));
     return false;
-  });
+  }
   if (!sessionIsCurrent(owner, generation)) return null;
-  if (!sent) return false;
   // Forward only, like applyReadOp: the op 40 echo can land before the send
   // resolves and may already have put a newer cursor here. readIndex needs no
   // reset -- readIndexOf leaves our own mid out of the index.
@@ -258,7 +262,9 @@ async function markChatRead(
     debt && debt.pending > 0 && id !== null && summary !== null &&
     summary <= id
   ) {
-    dirtyMids.set(chat, { ...debt, pending: 0 });
+    // An in-flight incremental round holds this same entry. Settle it
+    // in place so publication cannot add the debt back after this read.
+    debt.pending = 0;
     settledDebt = true;
   }
   if (chats[at].unread !== 0) {
@@ -833,7 +839,7 @@ async function servePanel(
         }),
       lane: panelMediaLane,
       backgroundCommands: PANEL_BACKGROUND_COMMANDS,
-      backgroundPriority: (cmd) => cmd === "image",
+      backgroundPriority: isVisibleMedia,
       messageCommands: PANEL_MESSAGE_COMMANDS,
       mustAdmitRequest: panelMustAdmitRequest,
       sessionIndependentCommands: PANEL_SESSION_INDEPENDENT_COMMANDS,
@@ -866,6 +872,10 @@ async function servePanel(
 }
 
 // enil:localbridge-begin
+function isVisibleMedia(cmd: string): boolean {
+  return cmd === "image" || cmd === "preview";
+}
+
 export function createLocalBridgeBus(): LocalBridgeBus {
   return {
     async dispatch(req, signal, requestValid) {
@@ -925,7 +935,7 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         const queued = panelMediaLane.tryRun(
           () => run(bgSignal),
           bgSignal,
-          cmd === "image",
+          isVisibleMedia(cmd),
         );
         if (queued === null) {
           return enrichWireError({

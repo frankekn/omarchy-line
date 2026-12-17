@@ -21,7 +21,8 @@ import { errorLine } from "./text.ts";
 export function createDaemonServices(paths: DaemonPaths) {
   const eventLog = createEventLog(paths.EVENT_LOG_PATH);
   const imageCache = new ImageCache(paths.IMAGE_DIR);
-  const panelMediaLane = new WorkLane(4, 60, 1);
+  // Downloads must get a turn here as well as in the inner transfer lane.
+  const panelMediaLane = new WorkLane(4, 60, 1, "alternate");
   const timings = new LatencyTracker();
   const stateWriteBytes = new SizeTracker();
   const clipboard = createClipboardStages({

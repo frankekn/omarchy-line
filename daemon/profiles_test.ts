@@ -1360,7 +1360,7 @@ Deno.test("an add whose registry write fails releases what the add exposed throu
   }
 });
 
-Deno.test("ProfileManager.notifyResume forwards SIGUSR1 only to active running children", async () => {
+Deno.test("ProfileManager.notifyResume forwards SIGUSR2 only to active running children", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-notify-resume-" });
   const sigs = new Map<string, Array<Deno.Signal | undefined>>();
   const mgr = new ProfileManager({
@@ -1386,7 +1386,7 @@ Deno.test("ProfileManager.notifyResume forwards SIGUSR1 only to active running c
     await mgr.add("paused");
     await mgr.stop("paused");
     assertEquals(mgr.notifyResume(), 1);
-    assertEquals(sigs.get("work"), ["SIGUSR1"]);
+    assertEquals(sigs.get("work"), ["SIGUSR2"]);
     assertEquals(sigs.get("paused"), ["SIGTERM"]);
   } finally {
     mgr.close();

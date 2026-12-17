@@ -593,7 +593,7 @@ Deno.test("enil-build.sh and enil-run.sh pass resolved ENIL_RUN_SELF in --allow-
     denoInHome: true,
   });
   const realDaemon = await Deno.realPath(`${f.plugin}/daemon`);
-  const build = await f.build();
+  const build = await f.build({ ENIL_RUN_SELF: "/stale/path/to/enil" });
   assertEquals(build.code, 0, build.err);
   assert(
     build.out.includes(`,enil,${realDaemon}/enil --allow-env=`),

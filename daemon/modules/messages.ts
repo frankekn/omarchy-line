@@ -26,20 +26,25 @@ import {
   REPLY_SOURCE_MAX,
   REPLY_TEXT_MAX,
   replySources,
+  unsentBeforePublication,
 } from "./caches.ts";
 import { isChatMid, me } from "./state.ts";
 import { downloadAlbumPhotoBytes } from "./albums.ts";
 import { resolveName } from "./names.ts";
 import { avatarNow } from "./avatars.ts";
 import {
+  classifyLoginError,
   errorLine,
   errorText,
   expiresAtOf,
   mediaStateOf,
+  RESTRICTED_TEXT,
+  UNSENT_ERROR,
   UNSENT_TEXT,
   unsentOf,
 } from "./text.ts";
 import { SEGMENT_RE } from "./jsonl.ts";
+import { haltForRestriction, restriction } from "./restriction.ts";
 import {
   albumPreviewSource,
   applyQueuedReactions,
@@ -53,7 +58,12 @@ import {
   readByAt,
   summariseReactions,
 } from "./protocol.ts";
-import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
+import {
+  client,
+  sessionGeneration,
+  sessionIsCurrent,
+  withAutomaticTrafficGuard,
+} from "./session.ts";
 import type { Client } from "@evex/linejs";
 import type {
   Json,
@@ -441,9 +451,24 @@ function downloadMedia(
   id: string,
   preview: boolean,
   path: string,
+  owner: Client | null,
+  generation: number,
   signal?: AbortSignal,
   removeOnFailure = false,
 ): Promise<{ path: string } | { error: Error }> {
+  // A stat or another download can separate cache admission from getData.
+  // Refusing here must not unlink a previously cached copy on invalidate.
+  if (signal?.aborted) return Promise.reject(abortedError(signal));
+  if (!owner || !sessionIsCurrent(owner, generation)) {
+    return Promise.resolve({ error: new Error("尚未登入") });
+  }
+  if (restriction) {
+    return Promise.resolve({ error: new Error(RESTRICTED_TEXT) });
+  }
+  const cursor = cursors.get(id);
+  if (cursor?.deleted || cursor?.unsent || unsentBeforePublication.has(id)) {
+    return Promise.resolve({ error: new Error(UNSENT_ERROR) });
+  }
   const temp = `${path}.tmp-${crypto.randomUUID()}`;
   return (async () => {
     try {
@@ -454,10 +479,13 @@ function downloadMedia(
         p: boolean,
         s?: AbortSignal,
       ) => Promise<Blob>;
-      const blob: Blob =
+      // A single getData may make several requests (keys, bytes, metadata).
+      // Apply the session fetch gate to each one, even outside the push loop.
+      const blob: Blob = await withAutomaticTrafficGuard(() =>
         preview && String(tm.raw?.contentType) === "POSTNOTIFICATION"
-          ? await postPreviewBlob(tm.raw, signal)
-          : await getData(preview, signal);
+          ? postPreviewBlob(tm.raw, signal)
+          : getData(preview, signal)
+      );
       if (blob.size === 0) throw new Error("empty media response");
       if (signal?.aborted) throw abortedError(signal);
       const handle = await Deno.open(temp, {
@@ -494,6 +522,14 @@ function downloadMedia(
       await Deno.rename(temp, path);
       return { path };
     } catch (e) {
+      // An aborted subscriber can mask the underlying failure. Halt before
+      // cleanup or any chained invalidation can start another request.
+      if (
+        sessionIsCurrent(owner, generation) &&
+        classifyLoginError(e) === "restricted"
+      ) {
+        haltForRestriction(e);
+      }
       await Deno.remove(temp).catch(() => {});
       if (removeOnFailure) await removeInvalidMedia(path);
       console.error(`[media] ${id}: ${errorLine(e)}`);
@@ -517,6 +553,8 @@ async function cacheMedia(
   invalidate = false,
   signal?: AbortSignal,
 ): Promise<{ path: string } | { error: Error }> {
+  const owner = client;
+  const generation = sessionGeneration;
   const path = `${MEDIA_DIR}/${id}${preview ? "-preview" : ""}`;
   const active = mediaPending.get(path);
   if (active) {
@@ -544,6 +582,8 @@ async function cacheMedia(
           id,
           preview,
           path,
+          owner,
+          generation,
           successor.controller.signal,
           invalidate,
         );
@@ -574,6 +614,8 @@ async function cacheMedia(
         id,
         preview,
         path,
+        owner,
+        generation,
         replacement.controller.signal,
         true,
       );
@@ -609,6 +651,8 @@ async function cacheMedia(
       id,
       preview,
       path,
+      owner,
+      generation,
       entry.controller.signal,
       invalidate,
     );
@@ -990,7 +1034,10 @@ async function e2eeFilePayload(
   const message = raw as { contentType?: unknown; chunks?: unknown };
   if (String(message.contentType ?? "") !== "FILE") return null;
   const chunks = Array.isArray(message.chunks) ? message.chunks : undefined;
-  if (!owner || !chunks?.length || !sessionIsCurrent(owner, generation)) {
+  if (
+    !owner || restriction || !chunks?.length ||
+    !sessionIsCurrent(owner, generation)
+  ) {
     return null;
   }
   try {
@@ -1006,6 +1053,12 @@ async function e2eeFilePayload(
     const fileName = fileNameOf({}, payload);
     return fileName ? { fileName } : null;
   } catch (e) {
+    if (
+      sessionIsCurrent(owner, generation) &&
+      classifyLoginError(e) === "restricted"
+    ) {
+      haltForRestriction(e);
+    }
     // A file we cannot name still renders as [檔案]; never fatal.
     console.error("[file] name:", errorLine(e));
     return null;

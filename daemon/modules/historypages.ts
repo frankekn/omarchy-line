@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS history_rows (
   PRIMARY KEY (my_mid, chat_mid, id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS history_page ON history_rows(my_mid, chat_mid, sort_id);
+`;
+
+// Matching schema versions skip DDL, but may still have lost their page rows.
+export const INVALIDATE_EMPTY_PAGES = `
 DELETE FROM history_sources WHERE usable = 1 AND size > 0 AND NOT EXISTS (
   SELECT 1 FROM history_rows r WHERE r.my_mid=history_sources.my_mid AND r.chat_mid=history_sources.chat_mid
 );

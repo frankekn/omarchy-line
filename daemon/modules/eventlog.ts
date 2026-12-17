@@ -94,12 +94,24 @@ function openEventDb(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   });
 }
 
-function removeWalSidecars(dbPath: string): void {
+function requireTruncatedWal(db: DatabaseSync): void {
+  // SQLite reports a blocked checkpoint in the result row, without throwing.
+  const result = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  if (result?.busy !== 0 || result.log !== 0 || result.checkpointed !== 0) {
+    throw new Error("incomplete WAL checkpoint");
+  }
+}
+
+function hasWalSidecars(dbPath: string): boolean {
   for (const suffix of ["-wal", "-shm"]) {
     try {
-      Deno.removeSync(`${dbPath}${suffix}`);
-    } catch { /* absent */ }
+      Deno.statSync(`${dbPath}${suffix}`);
+      return true;
+    } catch (err) {
+      if (!(err instanceof Deno.errors.NotFound)) throw err;
+    }
   }
+  return false;
 }
 
 /**
@@ -120,43 +132,36 @@ function migrateAutoVacuum(
 
   const stagePath = `${dbPath}.migrate-${crypto.randomUUID()}.tmp`;
   let oldInTx = false;
-  let oldClosed = false;
-  let migrated = false;
+  let reopenSource = false;
   let stage: DatabaseSync | null = null;
-  let stageInTx = false;
+  let phase = "source lock";
   try {
     opened.exec("BEGIN IMMEDIATE");
     oldInTx = true;
 
+    const version = opened.prepare("PRAGMA data_version");
+    const snapshot = version.get()?.data_version;
+    phase = "staging";
     stage = openEventDb(stagePath, busyTimeoutMs);
-    const metaRows = opened.prepare("SELECT key, value FROM event_meta")
-      .all() as unknown as Array<{ key: string; value: string }>;
-    const eventRows = opened.prepare(
-      "SELECT seq, at, kind, chat, payload FROM events ORDER BY seq ASC",
-    ).all() as unknown as Array<{
-      seq: number;
-      at: number;
-      kind: string;
-      chat: string;
-      payload: string;
-    }>;
-
     stage.exec("BEGIN");
-    stageInTx = true;
+    const metaRows = opened.prepare("SELECT key, value FROM event_meta");
     const insMeta = stage.prepare(
       "INSERT OR REPLACE INTO event_meta (key, value) VALUES (?, ?)",
     );
-    for (const row of metaRows) insMeta.run(row.key, row.value);
+    for (const row of metaRows.iterate()) insMeta.run(row.key, row.value);
+    const eventRows = opened.prepare(
+      "SELECT seq, at, kind, chat, payload FROM events ORDER BY seq ASC",
+    );
     const insEv = stage.prepare(
       "INSERT INTO events (seq, at, kind, chat, payload) VALUES (?, ?, ?, ?, ?)",
     );
-    for (const row of eventRows) {
+    for (const row of eventRows.iterate()) {
       insEv.run(row.seq, row.at, row.kind, row.chat, row.payload);
     }
     stage.exec("COMMIT");
-    stageInTx = false;
 
-    stage.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    phase = "stage checkpoint";
+    requireTruncatedWal(stage);
     const stageAv = stage.prepare("PRAGMA auto_vacuum").get() as
       | { auto_vacuum?: number }
       | undefined;
@@ -165,34 +170,45 @@ function migrateAutoVacuum(
     }
     stage.close();
     stage = null;
-    removeWalSidecars(stagePath);
 
+    phase = "source checkpoint";
     opened.exec("ROLLBACK");
     oldInTx = false;
-    try {
-      opened.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    } catch { /* best-effort */ }
-    opened.close();
-    oldClosed = true;
-    Deno.renameSync(stagePath, dbPath);
-    removeWalSidecars(dbPath);
-    migrated = true;
-  } catch {
-    if (stageInTx && stage) {
-      try {
-        stage.exec("ROLLBACK");
-      } catch { /* rolled back */ }
+    requireTruncatedWal(opened);
+    // Checkpointing requires releasing our write lock. Reject a stale copy if
+    // another connection committed while the lock was released.
+    phase = "source recheck";
+    opened.exec("BEGIN IMMEDIATE");
+    oldInTx = true;
+    if (snapshot === undefined || version.get()?.data_version !== snapshot) {
+      throw new Error("eventlog changed during migration");
     }
-    closeQuietly(stage);
-    removeDbFiles(stagePath);
-    if (oldInTx && !oldClosed) {
+    // Once close starts, even a throwing close may have invalidated the
+    // handle. Never try to roll back or serve requests through it again.
+    reopenSource = true;
+    oldInTx = false;
+    opened.close(); // Release the write lock and roll back the empty transaction.
+    // SQLite removes these on last close. Never unlink another handle's WAL.
+    if (hasWalSidecars(dbPath)) throw new Error("source WAL still present");
+    phase = "swap";
+    Deno.renameSync(stagePath, dbPath);
+  } catch {
+    // SQLite and filesystem errors may include paths or event data.
+    console.warn(`[eventlog] auto_vacuum migration deferred during ${phase}`);
+    if (oldInTx) {
       try {
         opened.exec("ROLLBACK");
-      } catch { /* rolled back */ }
+      } catch {
+        reopenSource = true;
+      }
     }
-    return oldClosed ? openEventDb(dbPath, busyTimeoutMs) : opened;
+    if (!reopenSource) return opened;
+    closeQuietly(opened);
+  } finally {
+    closeQuietly(stage); // Closing rolls back any uncommitted staging writes.
+    removeDbFiles(stagePath);
   }
-  return migrated ? openEventDb(dbPath, busyTimeoutMs) : opened;
+  return openEventDb(dbPath, busyTimeoutMs);
 }
 
 export function createEventLog(

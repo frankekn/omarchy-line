@@ -140,7 +140,9 @@ try {
     expected.set(url, { bytes, etag });
   }
   const env = {
-    ...Deno.env.toObject(),
+    ...Object.fromEntries(
+      Object.entries(Deno.env.toObject()).filter(([key]) => !key.startsWith("ENIL_")),
+    ),
     XDG_STATE_HOME: state,
     ENIL_WEB_ADDR: `127.0.0.1:${port}`,
     ENIL_WEB_KEY: "compiled-assets-test-0123456789",
@@ -149,7 +151,6 @@ try {
     DENO_FROZEN: "true",
     DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(temp, "no-system-bus")}`,
   };
-  delete env.ENIL_RUN_SELF;
   const build = start(
     "sh",
     [

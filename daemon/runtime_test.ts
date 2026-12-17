@@ -221,6 +221,41 @@ Deno.test("WorkLane reserves capacity and queue priority for visible images", as
   });
 });
 
+for (const mode of ["alternate", "priority"] as const) {
+  Deno.test(`WorkLane ${mode} handoff respects the reserved media slot`, async () => {
+    const lane = new WorkLane(2, 8, 1, mode === "alternate" ? mode : undefined);
+    const reserved = Promise.withResolvers<void>();
+    const busy = Promise.withResolvers<void>();
+    const preview = lane.run(() => reserved.promise, undefined, true);
+    const active = lane.run(() => busy.promise);
+    const starts: string[] = [];
+    const enqueue = (name: string, priority: boolean) =>
+      lane.run(
+        () => {
+          starts.push(name);
+          return Promise.resolve();
+        },
+        undefined,
+        priority,
+      );
+    const queued = [
+      enqueue("download", false),
+      enqueue("preview1", true),
+      enqueue("preview2", true),
+    ];
+    busy.resolve();
+    await Promise.all([active, ...queued]);
+    reserved.resolve();
+    await preview;
+    assertEquals(
+      starts,
+      mode === "alternate"
+        ? ["preview1", "download", "preview2"]
+        : ["preview1", "preview2", "download"],
+    );
+  });
+}
+
 Deno.test("LatencyTracker reports a bounded rolling percentile window", () => {
   const tracker = new LatencyTracker(4);
   for (const value of [1, 2, 3, 4, 100]) tracker.record("refresh", value);

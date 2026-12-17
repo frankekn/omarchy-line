@@ -8,6 +8,9 @@ interface CacheResult {
 
 interface MediaCacheModule {
   postCalls: unknown[];
+  retire(): void;
+  recalled: Set<string>;
+  restricted(): boolean;
   cacheMedia(
     message: {
       getData(preview: boolean, signal?: AbortSignal): Promise<Blob>;
@@ -28,6 +31,26 @@ type TalkMsg = {
   getData(preview: boolean, signal?: AbortSignal): Promise<Blob>;
   raw?: { contentType?: string };
 };
+import { withAutomaticTrafficGuard } from "${
+      new URL("./modules/session.ts", import.meta.url).href
+    }";
+type Client = object;
+const client = {};
+let sessionGeneration = 1;
+export function retire() { sessionGeneration++; }
+function sessionIsCurrent(owner: Client, generation: number) {
+  return owner === client && generation === sessionGeneration;
+}
+export const recalled = new Set<string>();
+const unsentBeforePublication = recalled;
+const cursors = new Map<string, { unsent?: boolean; deleted?: boolean }>();
+const RESTRICTED_TEXT = "restricted", UNSENT_ERROR = "unsent";
+let restriction = false;
+function haltForRestriction() { restriction = true; }
+export function restricted() { return restriction; }
+function classifyLoginError(e: unknown) {
+  return String(e).includes("BANNED") ? "restricted" : "other";
+}
 export const postCalls: unknown[] = [];
 async function postPreviewBlob(raw: unknown): Promise<Blob> {
   postCalls.push(raw);
@@ -41,6 +64,64 @@ export { cacheMedia };
 `,
   );
 }
+
+Deno.test("cache rechecks session and recall after stat before requesting media", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await moduleFor(dir);
+    let calls = 0;
+    const message = {
+      getData() {
+        calls++;
+        return Promise.resolve(new Blob(["x"]));
+      },
+    };
+    const stale = m.cacheMedia(message, "stale", false);
+    m.retire();
+    const removed = m.cacheMedia(message, "removed", true);
+    m.recalled.add("removed");
+    assertEquals((await stale).error?.message, "尚未登入");
+    assertEquals((await removed).error?.message, "unsent");
+    assertEquals(calls, 0);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a refused transfer halts chained invalidation even if the subscriber aborts", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const m = await moduleFor(dir);
+    const started = Promise.withResolvers<void>();
+    const transfer = Promise.withResolvers<Blob>();
+    let calls = 0;
+    const message = {
+      getData() {
+        calls++;
+        started.resolve();
+        return transfer.promise;
+      },
+    };
+    const controller = new AbortController();
+    const first = m.cacheMedia(
+      message,
+      "refused",
+      true,
+      false,
+      controller.signal,
+    );
+    await started.promise;
+    const retry = m.cacheMedia(message, "refused", true, true);
+    controller.abort();
+    transfer.reject(new Error("BANNED"));
+    await assertRejects(() => first, DOMException);
+    assertEquals((await retry).error?.message, "restricted");
+    assertEquals(m.restricted(), true);
+    assertEquals(calls, 1);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
 
 Deno.test("concurrent media misses share one download and publish atomically", async () => {
   const dir = await Deno.makeTempDir();

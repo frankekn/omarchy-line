@@ -1038,6 +1038,190 @@ Deno.test("flushFile calls onFileDirty after intervening sync and on write failu
   });
 });
 
+Deno.test("first flush after restart cannot certify orphan search rows", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const first = createMessageIndex(dbPath);
+    const store = createMessageStore(root, { onWrite: first.storeObserver });
+    const write = Deno.writeTextFile;
+    try {
+      store.append(ME, A, [msg(1, "ghost 新北")]);
+      Deno.writeTextFile = () => Promise.reject(new Error("disk full"));
+      await store.flush();
+      assert(first.getMessageRow(ME, A, "1"));
+    } finally {
+      Deno.writeTextFile = write;
+      first.close();
+    }
+    const index = createMessageIndex(dbPath);
+    try {
+      const next = createMessageStore(root, { onWrite: index.storeObserver });
+      next.append(ME, A, [msg(2, "durable")]);
+      await next.flush();
+      await index.syncAccountIfNeeded(ME, root);
+      assertEquals(index.getMessageRow(ME, A, "1"), null);
+      assertEquals(index.search(ME, args("新北"), () => false).hits, []);
+      assertEquals(index.getMessageRow(ME, A, "2")?.text, "durable");
+    } finally {
+      index.close();
+    }
+  });
+});
+
+Deno.test("a flush cannot certify a later append that fails under a database lock", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const index = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const write = Deno.writeTextFile;
+    const path = `${root}/${ME}/${A}.jsonl`;
+    try {
+      store.append(ME, A, [msg(1, "first")]);
+      const lock = new DatabaseSync(dbPath);
+      let appended = false;
+      Deno.writeTextFile = async (file, data, options) => {
+        if (file !== path) return write(file, data, options);
+        if (appended) {
+          lock.exec("BEGIN IMMEDIATE");
+          throw new Error("disk full");
+        }
+        await write(file, data, options);
+        appended = true;
+        store.append(ME, A, [msg(2, "ghost")]);
+      };
+      try {
+        await store.flush();
+        await store.flush();
+      } finally {
+        lock.close();
+      }
+      assert(index.getMessageRow(ME, A, "2"));
+    } finally {
+      Deno.writeTextFile = write;
+      index.close();
+    }
+    const reopened = createMessageIndex(dbPath);
+    try {
+      await reopened.syncAccountIfNeeded(ME, root);
+      assertEquals(reopened.getMessageRow(ME, A, "2"), null);
+      assertEquals(reopened.getMessageRow(ME, A, "1")?.text, "first");
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+Deno.test("locked invalidation forces replay despite matching stamps and a pending append", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const index = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    try {
+      store.append(ME, A, [msg(1, "original")]);
+      await store.flush();
+      await index.syncAccount(ME, root);
+      // Simulate a speculative write with the previous stamps still present.
+      index.storeObserver.onAppend!(ME, A, [msg(2, "ghost")]);
+      const lock = new DatabaseSync(dbPath);
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        index.storeObserver.onFileDirty!(ME, A);
+      } finally {
+        lock.close();
+      }
+      store.append(ME, B, [msg(3, "pending")]);
+      await index.syncAccountIfNeeded(ME, root);
+      assertEquals(index.getMessageRow(ME, A, "2"), null);
+      assertEquals(index.getMessageRow(ME, B, "3")?.text, "pending");
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+    } finally {
+      await store.flush();
+      index.close();
+    }
+  });
+});
+
+Deno.test("missing page rows on reopen and transient lstat failure both require replay", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const index = createMessageIndex(dbPath);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const path = `${root}/${ME}/${A}.jsonl`;
+    const lstat = Deno.lstat;
+    try {
+      store.append(ME, A, [msg(1, "original")]);
+      await store.flush();
+      index.close();
+      const partial = new DatabaseSync(dbPath);
+      partial.exec("DELETE FROM history_rows");
+      partial.close();
+      Deno.lstat = (file) =>
+        file === path
+          ? Promise.reject(new Deno.errors.PermissionDenied())
+          : lstat(file);
+      await index.syncAccountIfNeeded(ME, root);
+      Deno.lstat = lstat;
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      const info = stamp(await lstat(path));
+      assertEquals(
+        index.storeObserver.readPage!(ME, A, info, { count: 1 })?.[0].text,
+        "original",
+      );
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+    } finally {
+      Deno.lstat = lstat;
+      index.close();
+    }
+  });
+});
+
+Deno.test("compaction preserves an unordered late recall across JSONL and FTS rebuild", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const index = createMessageIndex(dbPath);
+    const store = createMessageStore(root, {
+      onWrite: index.storeObserver,
+      compactMinLines: 3,
+    });
+    try {
+      store.tombstone(ME, A, "1");
+      store.append(ME, A, [msg(1, "archived")]);
+      for (let i = 0; i < 5; i++) store.reactions(ME, A, "1", new Map());
+      await store.flush();
+      const expected = await store.get(ME, A, "1");
+      await store.flush();
+      const path = `${root}/${ME}/${A}.jsonl`;
+      assertEquals(
+        (await Deno.readTextFile(path)).trim().split("\n").length,
+        2,
+      );
+      const disk = createMessageStore(root);
+      assertEquals(await disk.get(ME, A, "1"), expected);
+      assertEquals(await disk.tail(ME, A, 1), null);
+      for (const current of [index, createMessageIndex(`${dbPath}.rebuilt`)]) {
+        try {
+          if (current !== index) await current.syncAccount(ME, root);
+          assertEquals(current.listRecalled(ME)[0]?.recalledText, "archived");
+          assertEquals(
+            current.search(ME, args("archived"), () => false).hits,
+            [],
+          );
+          const info = stamp(await Deno.stat(path));
+          assertEquals(
+            current.storeObserver.readPage!(ME, A, info, { id: "1" }),
+            [expected],
+          );
+          assertEquals(
+            current.storeObserver.readPage!(ME, A, info, { count: 1 }),
+            [],
+          );
+        } finally {
+          if (current !== index) current.close();
+        }
+      }
+    } finally {
+      index.close();
+    }
+  });
+});
+
 Deno.test("syncAccount prunes orphan messages when new chat fails first write or account dir disappears", async () => {
   await withEnv(async (_dir, messagesDir, dbPath) => {
     // 1. Missing account dir with no existing index.db must not create index.db.

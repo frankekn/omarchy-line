@@ -143,6 +143,14 @@ applies to `deno run` and to a compiled binary.
 | Environment variables | `HOME`, `PATH`, `XDG_STATE_HOME`, the `ENIL_*` variables, `Q_DEBUG`, and `NODE_DEBUG` | The daemon's settings, subprocess lookup, plus two names that dependencies read at startup. |
 | System information | None | |
 
+A child started with `deno run` can write only in its own profile directory.
+A compiled child has the same permissions as the primary binary, including
+write access to the base state directory. Profiles share that security boundary.
+
+`enil-ctl history <chat> --before <id> --refresh` requests one older page from
+LINE and updates the local archive even if that page is cached. It sends no
+read receipt and cannot lift an account restriction.
+
 ## Other network requests
 
 - Stickers, profile pictures, and media come from LINE's hosts or from
@@ -220,7 +228,7 @@ login.
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. Evicting the in-memory index leaves the archive on disk. Compaction preserves live history and deletion markers. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite history pages and FTS5 search index built from `messages/`. The database also holds full message records, reactions, recall and deletion markers, binary message fields and cached decrypted Letter Sealing text. It uses `0600` permissions and no additional encryption. JSONL remains the recovery source. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
-| `media/` | Archived images, files, audio, and videos (all incoming images, files, and audio plus videos up to 50 MB automatically downloaded by default; override with `ENIL_MEDIA_AUTO_DOWNLOAD` / `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` for unlimited; retention governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
+| `media/` | Archived images, files, audio, and videos (by default, all incoming images, files, and audio plus videos with a reported size above zero and at most 50 MiB. Videos with missing or invalid sizes remain available for manual download. `ENIL_MEDIA_AUTO_DOWNLOAD=all` or a video limit of `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` removes the size limit. `ENIL_MEDIA_MAX_AGE_DAYS` and `ENIL_MEDIA_MAX_MB` govern retention), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
 | `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600` and governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`. |
 | `media/avatars/` | Profile pictures. |
 | `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |

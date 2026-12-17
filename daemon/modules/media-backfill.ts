@@ -29,10 +29,16 @@ import {
 } from "./env.ts";
 import { JSONL_FILE_RE, SEGMENT_RE } from "./jsonl.ts";
 import { previewableMessage } from "./protocol.ts";
-import { restriction } from "./restriction.ts";
+import { haltForRestriction, restriction } from "./restriction.ts";
 import { sessionIsCurrent } from "./session.ts";
 import { chats, me } from "./state.ts";
-import { expiresAtOf, unsentOf } from "./text.ts";
+import {
+  classifyLoginError,
+  expiresAtOf,
+  RESTRICTED_TEXT,
+  UNSENT_ERROR,
+  unsentOf,
+} from "./text.ts";
 import type { Json, MessageCursor, PluginMessage, TalkMsg } from "./types.ts";
 
 export type HistoryPageConverter = (
@@ -181,12 +187,34 @@ export async function mediaSource(
     append(myMid: string, chat: string, raws: unknown[]): Json[];
   },
   wrapFn: MessageWrapper,
+  signal?: AbortSignal,
 ): Promise<{ tm: TalkMsg } | { error: string }> {
+  // Wrapping a raw message may itself fetch decryption keys. Check again
+  // after each await, before wrapping, touching shared state or asking LINE.
+  const blocked = () => {
+    signal?.throwIfAborted();
+    if (!sessionIsCurrent(owner, generation)) return "尚未登入";
+    if (restriction) return RESTRICTED_TEXT;
+    if (isRecalledOrDeleted(id)) return UNSENT_ERROR;
+    return null;
+  };
+  const before = blocked();
+  if (before) return { error: before };
   const cached = rawsById.get(id);
-  if (cached) return { tm: await wrapFn(cached, owner) };
+  if (cached) {
+    if (unsentOf((cached.contentMetadata ?? {}) as Json)) {
+      return { error: UNSENT_ERROR };
+    }
+    return { tm: await wrapFn(cached, owner) };
+  }
   const myMid = String(me.mid ?? "");
   const stored = await messageStore.get(myMid, cursor.chat, id);
+  const afterDisk = blocked();
+  if (afterDisk) return { error: afterDisk };
   if (stored) {
+    if (unsentOf((stored.contentMetadata ?? {}) as Json)) {
+      return { error: UNSENT_ERROR };
+    }
     const raw = stored as unknown as TalkMessage["raw"];
     rememberRaw(id, raw);
     return { tm: await wrapFn(raw, owner) };
@@ -201,8 +229,12 @@ export async function mediaSource(
       messagesCount: 1,
     },
   });
-  if (!sessionIsCurrent(owner, generation)) return { error: "尚未登入" };
-  if (!raws.length) return { error: "找不到訊息" };
+  const afterFetch = blocked();
+  if (afterFetch) return { error: afterFetch };
+  if (!raws.length || String(raws[0].id) !== id) return { error: "找不到訊息" };
+  if (unsentOf((raws[0].contentMetadata ?? {}) as Json)) {
+    return { error: UNSENT_ERROR };
+  }
   messageStore.append(myMid, cursor.chat, raws);
   return { tm: await wrapFn(raws[0], owner) };
 }
@@ -262,6 +294,7 @@ export function warmPagePreviews(
         if (!need || !sessionIsCurrent(owner, generation) || restriction) {
           continue;
         }
+        if (isRecalledOrDeleted(need.id)) continue;
         const tm = await wrapFn(raw, owner);
         if (!sessionIsCurrent(owner, generation) || restriction) return;
         if (isRecalledOrDeleted(need.id)) continue;
@@ -271,7 +304,15 @@ export function warmPagePreviews(
         if (need.needOriginal) {
           archiveQueue.enqueue(tm, need.id, false, owner, generation);
         }
-      } catch { /* warming is best-effort */ }
+      } catch (error) {
+        if (
+          sessionIsCurrent(owner, generation) &&
+          classifyLoginError(error) === "restricted"
+        ) {
+          haltForRestriction(error);
+          return;
+        }
+      }
     }
   })();
 }
@@ -424,7 +465,8 @@ export async function backfillArchivedMedia(
     if (!sessionIsCurrent(owner, generation) || restriction) return;
     try {
       const need = await resolveAutoDownloadNeed(item.raw, Date.now(), policy);
-      if (!need) continue;
+      if (!sessionIsCurrent(owner, generation) || restriction) return;
+      if (!need || isRecalledOrDeleted(need.id)) continue;
       const tm = await wrapFn(item.raw, owner);
       if (!sessionIsCurrent(owner, generation) || restriction) return;
       if (isRecalledOrDeleted(need.id)) continue;
@@ -434,7 +476,15 @@ export async function backfillArchivedMedia(
       if (need.needOriginal) {
         archiveQueue.enqueue(tm, need.id, false, owner, generation);
       }
-    } catch { /* best-effort backfill */ }
+    } catch (error) {
+      if (
+        sessionIsCurrent(owner, generation) &&
+        classifyLoginError(error) === "restricted"
+      ) {
+        haltForRestriction(error);
+        return;
+      }
+    }
     await new Promise((r) => setTimeout(r, MEDIA_BACKFILL_STEP_MS));
   }
 }

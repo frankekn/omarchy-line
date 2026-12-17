@@ -6,15 +6,15 @@
  * local cache hits, session currency guards, and account-restriction halts.
  */
 import type { Client, TalkMessage } from "@evex/linejs";
+import { WorkLane } from "../runtime.ts";
 import {
   cursors,
-  limiter,
   mediaStateFor,
   rememberGoneMedia,
   unsentBeforePublication,
 } from "./caches.ts";
 import { imageCache, messageStore } from "./env.ts";
-import { mediaSource } from "./media-backfill.ts";
+import { isRecalledOrDeleted, mediaSource } from "./media-backfill.ts";
 import { cachedMediaPath, cacheMedia } from "./messages.ts";
 import { previewableMessage } from "./protocol.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
@@ -27,7 +27,7 @@ import {
   RESTRICTED_TEXT,
   UNSENT_ERROR,
 } from "./text.ts";
-import type { Json, TalkMsg } from "./types.ts";
+import type { Json, MessageCursor, TalkMsg } from "./types.ts";
 
 export interface MediaCommandDeps {
   owner: Client;
@@ -37,7 +37,99 @@ export interface MediaCommandDeps {
 }
 
 const MEDIA_COMMANDS = new Set(["image", "download", "preview"]);
-const manualMediaLimit = limiter(3);
+// Keep the three-transfer ceiling, reserving one slot for previews even
+// when every original is a long-running download.
+const manualMediaLane = new WorkLane(3, 60, 1, "alternate");
+
+async function fetchManualMedia(
+  deps: MediaCommandDeps,
+  id: string,
+  cursor: MessageCursor,
+  preview: boolean,
+  invalidate = false,
+) {
+  const { owner, generation, signal, wrap } = deps;
+  const blocked = () => {
+    signal?.throwIfAborted();
+    if (!sessionIsCurrent(owner, generation)) return "尚未登入";
+    if (restriction) return RESTRICTED_TEXT;
+    const current = cursors.get(id) ?? cursor;
+    if (current.chat !== cursor.chat || current.deleted) {
+      return "訊息不在快取裡";
+    }
+    if (current.unsent || isRecalledOrDeleted(id)) {
+      return preview ? "縮圖不可用" : UNSENT_ERROR;
+    }
+    if (preview) {
+      if (mediaStateFor(id, false, current.expiresAt, Date.now()) !== "ok") {
+        return "縮圖不可用";
+      }
+    } else if (
+      mediaStateFrom(false, current.expiresAt, Date.now()) === "expired"
+    ) {
+      return EXPIRED_ERROR;
+    }
+    return null;
+  };
+  return await manualMediaLane.run(
+    async () => {
+      const before = blocked();
+      if (before) return { ok: false as const, error: before };
+      try {
+        const source = await mediaSource(
+          id,
+          cursor,
+          owner,
+          generation,
+          messageStore,
+          wrap,
+          signal,
+        );
+        const after = blocked();
+        if (after) return { ok: false as const, error: after };
+        if ("error" in source) {
+          return { ok: false as const, error: source.error };
+        }
+        if (preview && !previewableMessage(source.tm.raw)) {
+          return { ok: false as const, error: "縮圖不可用" };
+        }
+        const cached = await cacheMedia(
+          source.tm,
+          id,
+          preview,
+          invalidate,
+          signal,
+        );
+        if (
+          "error" in cached && classifyLoginError(cached.error) === "restricted"
+        ) {
+          throw cached.error;
+        }
+        if ("error" in cached && restriction) {
+          return {
+            ok: false as const,
+            error: RESTRICTED_TEXT,
+          };
+        }
+        return { ok: true as const, cached };
+      } catch (error) {
+        // Handle both source failures and transfer refusals before handing
+        // the slot to a waiter. Never halt a replacement account.
+        if (!sessionIsCurrent(owner, generation)) {
+          return {
+            ok: false as const,
+            error: "尚未登入",
+          };
+        }
+        if (classifyLoginError(error) !== "restricted") throw error;
+        if (!restriction) haltForRestriction(error);
+        return { ok: false as const, error: RESTRICTED_TEXT };
+      }
+    },
+    signal,
+    preview,
+  );
+}
 
 /** Returns null for commands outside the media fetch family. */
 export async function handleMediaCommand(
@@ -46,7 +138,7 @@ export async function handleMediaCommand(
 ): Promise<Json | null> {
   const cmd = String(req.cmd ?? "");
   if (!MEDIA_COMMANDS.has(cmd)) return null;
-  const { owner, generation, signal, wrap } = deps;
+  const { owner, generation, signal } = deps;
 
   if (cmd === "image") {
     try {
@@ -89,33 +181,12 @@ export async function handleMediaCommand(
       // three layers down that says nothing the user can act on.
       const state = mediaStateFrom(false, cursor.expiresAt, Date.now());
       if (state === "expired") return { ok: false, error: EXPIRED_ERROR };
-      const outcome = await manualMediaLimit(async () => {
-        const source = await mediaSource(
-          id,
-          cursor,
-          owner,
-          generation,
-          messageStore,
-          wrap,
-        );
-        if ("error" in source) {
-          return { ok: false as const, error: source.error };
-        }
-        return {
-          ok: true as const,
-          cached: await cacheMedia(source.tm, id, false, false, signal),
-        };
-      }, signal);
+      const outcome = await fetchManualMedia(deps, id, cursor, false);
       if (!outcome.ok) return outcome;
       cached = outcome.cached;
     }
     if (!sessionIsCurrent(owner, generation)) {
       return { ok: false, error: "尚未登入" };
-    }
-    if (
-      "error" in cached && classifyLoginError(cached.error) === "restricted"
-    ) {
-      haltForRestriction(cached.error);
     }
     const current = cursors.get(id) ?? cursor;
     if (current.deleted) return { ok: false, error: "訊息不在快取裡" };
@@ -158,45 +229,17 @@ export async function handleMediaCommand(
         Date.now(),
       );
       if (state !== "ok") return { ok: false, error: "縮圖不可用" };
-      const outcome = await manualMediaLimit(async () => {
-        const source = await mediaSource(
-          id,
-          cursor,
-          owner,
-          generation,
-          messageStore,
-          wrap,
-        );
-        if ("error" in source) {
-          return { ok: false as const, error: source.error };
-        }
-        const wrapped = source.tm;
-        const raw = wrapped.raw;
-        // An E2EE video has no cheap preview: asking for one downloads the whole
-        // clip. The panel keeps its attachment placeholder for those.
-        if (!previewableMessage(raw)) {
-          return { ok: false as const, error: "縮圖不可用" };
-        }
-        return {
-          ok: true as const,
-          cached: await cacheMedia(
-            wrapped,
-            id,
-            true,
-            req.invalidate === true,
-            signal,
-          ),
-        };
-      }, signal);
+      const outcome = await fetchManualMedia(
+        deps,
+        id,
+        cursor,
+        true,
+        req.invalidate === true,
+      );
       if (!outcome.ok) return outcome;
       cached = outcome.cached;
       if (!sessionIsCurrent(owner, generation)) {
         return { ok: false, error: "尚未登入" };
-      }
-      if (
-        "error" in cached && classifyLoginError(cached.error) === "restricted"
-      ) {
-        haltForRestriction(cached.error);
       }
       // The same 404 came back on every open of a chat whose thumbnail LINE
       // had deleted; remembered, the next ask stops at the check above.

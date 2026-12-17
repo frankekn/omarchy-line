@@ -255,7 +255,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 
 | cmd | 參數 | 成功時的 `data` |
 |---|---|---|
-| `history` | `chat`, `count`（1–200，超界夾住、非數字當 30）, `before?`（往前翻頁的訊息 id）, `markRead?` | 訊息陣列，舊的在前 |
+| `history` | `chat`, `count`（1–200，超界夾住、非數字當 30）, `before?`（往前翻頁的訊息 id）, `refresh?`, `markRead?` | 訊息陣列，舊的在前 |
 | `search` | `q`（1–100 個字）, `chat?`（一個聊天室 id）, `limit?`（1–100，預設 30）, `before?`（毫秒時間，只回比它舊的） | `{results, partial, more, scanned}`；見[搜尋](#搜尋) |
 | `markRead` | `chat`, `upTo`（已讀到最新訊息 id 的十進位字串） | `{ "marked": bool }`。若已讀位置已涵蓋 `upTo`、該列已是 0 未讀且沒有尚未計入的訊息，或 LINE 拒絕標記，就會是 `false` |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | 無 |
@@ -400,6 +400,10 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
 分類也算重複）。`setCategory` 的 `chat` 是空的或不是聊天室 id，回上面同樣的錯誤。拒絕時
 的錯誤訊息會用中文說明違反哪條規則（保留或過長的名稱、`最多 10 個分類`、分類已滿、名稱
 已被使用、`沒有這個分類`），直接顯示即可。`deleteChat` 也會把聊天室移出它的分類。
+
+若舊分頁有缺漏，可用 `enil-ctl history <chat> --before <id> --refresh` 補查。
+`refresh: true` 需要本次工作階段中同一聊天室的 `before` 游標。即使本機已有舊訊息，
+也會向 LINE 查一頁，仍遵守本機刪除設定與帳號限制，且不會傳送已讀。LINE 可能回傳少於要求的筆數。
 
 `history` 可以直接回傳非空的本機快取頁，即使筆數少於 `count`；短頁不能證明沒有更舊訊息。
 首頁的快取會由 daemon 在背景重新驗證。
