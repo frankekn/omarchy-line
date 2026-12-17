@@ -34,7 +34,13 @@ import {
   stateWriteOwed,
   writeState,
 } from "./state.ts";
-import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
+import {
+  automaticWorkSignal,
+  client,
+  sessionGeneration,
+  sessionIsCurrent,
+  withAutomaticTrafficGuard,
+} from "./session.ts";
 import { classifyLoginError, errorLine } from "./text.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import type { Client } from "@evex/linejs";
@@ -76,6 +82,10 @@ const refreshDebouncer = new RefreshDebouncer({
 });
 
 function scheduleRefresh(now: number = performance.now()): void {
+  if (!client || restriction) return;
+  const signal = automaticWorkSignal(client, sessionGeneration);
+  if (signal.aborted) return;
+  bindRefreshTimers(signal);
   refreshDebouncer.schedule(now);
 }
 
@@ -95,7 +105,7 @@ function scheduleRefresh(now: number = performance.now()): void {
  */
 async function refreshChats(waitForCurrent = false): Promise<boolean> {
   const c = client;
-  if (!c) return false;
+  if (!c || restriction) return false;
   const generation = sessionGeneration;
   if (refreshing && refreshGeneration === generation) { // coalesce bursts
     refreshAgain = true;
@@ -155,8 +165,11 @@ function isLocallyDeletedMessage(
  * One actual round: one getMessageBoxes, and one state.json write when the
  * round changed something the panel shows.
  */
-async function runRefresh(c: Client, generation: number): Promise<boolean> {
-  if (!sessionIsCurrent(c, generation)) return false;
+async function runRefresh(
+  c: Client,
+  generation: number,
+  live: () => boolean,
+): Promise<boolean> {
   const started = performance.now();
   const summaryEpoch = chatSummaryStore.chatSummaryEpoch;
   const summaryWindow = { epoch: summaryEpoch, generation };
@@ -173,6 +186,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
         activeOnly: true,
       },
     });
+    if (!live()) return false;
     const nextBoxCursors = new Set<string>();
     {
       // One line per refresh so "are 1:1 chats missing?" is answerable from
@@ -213,7 +227,6 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
       cacheable: boolean;
     }> = [];
     for (const box of boxes.messageBoxes ?? []) {
-      if (!sessionIsCurrent(c, generation)) return false;
       const last = box.lastMessages?.[0];
       const boxId = String(box.id);
       const lastMessageId = String(last?.id ?? "");
@@ -294,13 +307,14 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
               ? "我"
               : await resolveName(String(last.from ?? ""), c, generation);
             try {
-              if (restriction || !sessionIsCurrent(c, generation)) return null;
+              if (!live()) return null;
               const tm = await c.base.e2ee.decryptE2EEMessage(last)
                 .catch((error) => {
                   if (classifyLoginError(error) === "restricted") throw error;
                   decryptFailed = true;
                   return last;
                 });
+              if (!live()) return null;
               lastText = previewText(
                 tm.text ?? "",
                 last,
@@ -309,7 +323,8 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
               );
             } catch (error) {
               if (classifyLoginError(error) === "restricted") {
-                if (sessionIsCurrent(c, generation)) haltForRestriction(error);
+                if (live()) noteRefreshFailed("restricted");
+                haltIfCurrent(c, generation, error);
                 throw error;
               }
               decryptFailed = true;
@@ -317,7 +332,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
             }
           }
         }
-        if (restriction || !sessionIsCurrent(c, generation)) return null;
+        if (!live()) return null;
         const chat: PluginChat = {
           mid: boxId,
           name: await resolveName(boxId, c, generation),
@@ -328,13 +343,14 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
         };
         // resolveName() above is what fills the token, so this reads it
         // after.
+        if (!live()) return null;
         const avatar = avatarNow(boxId, c, generation);
         if (avatar) chat.avatarPath = avatar;
         return { chat, decryptFailed };
       },
-      () => sessionIsCurrent(c, generation) && !restriction,
+      live,
     );
-    if (built === null || restriction) {
+    if (built === null || !live()) {
       // The session retired mid-pool. The callers' generation checks make
       // this round a quiet no-answer, not a failure the health state would
       // count and the panel would banner.
@@ -365,9 +381,6 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
       }
     }
     const next = rows.filter((row): row is PluginChat => row !== undefined);
-    // Logout/new login may have happened while names and previews were being
-    // resolved. None of this round belongs to the current state in that case.
-    if (!sessionIsCurrent(c, generation)) return false;
     // A push can overtake this boxes snapshot while names and previews are
     // resolving. Merge only its summary fields into the fetched row: the
     // snapshot remains authoritative for unread counts and membership, while
@@ -482,7 +495,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     if (stateWriteOwed()) await writeState();
     // Logout/new login can land while the atomic state write is pending. The
     // new session owns its retry timer; an old round must not clear it.
-    if (!sessionIsCurrent(c, generation)) return false;
+    if (!live()) return false;
     chatSummaryStore.lastRefreshSummaryEpoch = summaryEpoch;
     // A metadata change or failed push during this round still needs a
     // full fetch, even if a dirty chat arrives before the scheduled retry.
@@ -491,7 +504,10 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     clearRefreshRetry();
     return true;
   } catch (e) {
-    if (!sessionIsCurrent(c, generation)) return false;
+    if (!live()) {
+      haltIfCurrent(c, generation, e);
+      return false;
+    }
     console.error("[chats] refresh failed:", errorLine(e));
     const kind = classifyLoginError(e);
     noteRefreshFailed(kind);
@@ -506,13 +522,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     // heals the list (09-11 that cadence is exactly what picked it back up).
     // Wanted: this timer guarantees the *first* retry, it does not cap the
     // chain; the cap is REQUEST_TIMEOUT_MS per round plus this delay.
-    if (kind === "network") {
-      clearRefreshRetry();
-      refreshRetryTimer = setTimeout(() => {
-        refreshRetryTimer = null;
-        if (sessionIsCurrent(c, generation)) void refreshChats();
-      }, REFRESH_RETRY_MS);
-    }
+    if (kind === "network") scheduleRefreshRetry(live);
     return false;
   } finally {
     if (chatSummaryStore.activeSummaryWindow === summaryWindow) {
@@ -524,7 +534,7 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
     // state after logout/login raced its completion.
     if (refreshGeneration === generation) {
       refreshing = false;
-      if (refreshAgain && sessionIsCurrent(c, generation)) {
+      if (refreshAgain && live()) {
         refreshAgain = false;
         // Start the coalesced round immediately, but let this round's caller
         // observe its completed snapshot even if pushes never stop arriving.
@@ -534,6 +544,37 @@ async function runRefresh(c: Client, generation: number): Promise<boolean> {
       }
     }
   }
+}
+
+// A refusal still applies to this account after a manual lift, even if
+// the round that received it can no longer publish a result.
+function haltIfCurrent(c: Client, generation: number, error: unknown): void {
+  if (
+    sessionIsCurrent(c, generation) && !restriction &&
+    classifyLoginError(error) === "restricted"
+  ) haltForRestriction(error);
+}
+
+// One listener per lifetime for the debounce and retry timers together.
+let timerSignal: AbortSignal | null = null;
+function bindRefreshTimers(signal: AbortSignal): void {
+  if (timerSignal === signal) return;
+  timerSignal = signal;
+  signal.addEventListener("abort", () => {
+    if (timerSignal !== signal) return;
+    timerSignal = null;
+    clearRefreshRetry();
+    refreshDebouncer.clear();
+    refreshAgain = false;
+  }, { once: true });
+}
+
+function scheduleRefreshRetry(live: () => boolean): void {
+  clearRefreshRetry();
+  refreshRetryTimer = setTimeout(() => {
+    refreshRetryTimer = null;
+    if (live()) void refreshChats();
+  }, REFRESH_RETRY_MS);
 }
 
 // The block between the enil:incremental markers is sliced out verbatim by
@@ -568,10 +609,18 @@ async function startRound(c: Client, generation: number): Promise<boolean> {
   // all with "not fresh" and no request. syncNow lifts the halt before it
   // asks, so the one round a user wanted still runs.
   if (restriction) return false;
-  if (forceFullRefresh || !incrementalRefreshDue()) {
-    return await runRefresh(c, generation);
-  }
-  return await runIncrementalRefresh(c, generation);
+  const signal = automaticWorkSignal(c, generation);
+  const live = () =>
+    !signal.aborted && !restriction && sessionIsCurrent(c, generation);
+  if (!live()) return false;
+  bindRefreshTimers(signal);
+  const run = forceFullRefresh || !incrementalRefreshDue()
+    ? runRefresh
+    : runIncrementalRefresh;
+  return await withAutomaticTrafficGuard(
+    () => run(c, generation, live),
+    signal,
+  );
 }
 
 /**
@@ -596,8 +645,8 @@ async function startRound(c: Client, generation: number): Promise<boolean> {
 async function runIncrementalRefresh(
   c: Client,
   generation: number,
+  live: () => boolean,
 ): Promise<boolean> {
-  if (!sessionIsCurrent(c, generation)) return false;
   const started = performance.now();
   refreshing = true;
   refreshGeneration = generation;
@@ -655,11 +704,8 @@ async function runIncrementalRefresh(
             messagesCount: 1,
           });
         } catch (e) {
-          if (!sessionIsCurrent(c, generation) || restriction) return null;
-          if (classifyLoginError(e) === "restricted") {
-            haltForRestriction(e);
-            return null;
-          }
+          haltIfCurrent(c, generation, e);
+          if (!live()) return null;
           // Keep the dirty entry for the repairing full round.
           console.error(
             "[chats] incremental fetch failed:",
@@ -669,7 +715,7 @@ async function runIncrementalRefresh(
           perMidFailed = true;
           return null;
         }
-        if (!sessionIsCurrent(c, generation) || restriction) return null;
+        if (!live()) return null;
         fetched++;
         const last = (Array.isArray(messages) ? messages : [])[0] ?? null;
         const lastId = String(last?.id ?? "");
@@ -693,8 +739,9 @@ async function runIncrementalRefresh(
               ? "我"
               : await resolveName(String(last.from ?? ""), c, generation);
             try {
-              if (!sessionIsCurrent(c, generation) || restriction) return null;
+              if (!live()) return null;
               const tm = await c.base.e2ee.decryptE2EEMessage(last);
+              if (!live()) return null;
               lastText = previewText(
                 tm.text ?? "",
                 last,
@@ -702,11 +749,8 @@ async function runIncrementalRefresh(
                 isMe(String(last.from ?? "")),
               );
             } catch (e) {
-              if (!sessionIsCurrent(c, generation) || restriction) return null;
-              if (classifyLoginError(e) === "restricted") {
-                haltForRestriction(e);
-                return null;
-              }
+              haltIfCurrent(c, generation, e);
+              if (!live()) return null;
               // Keep the row and its dirty entry for a full round instead
               // of caching a failed decrypt until a newer message arrives.
               forceFullRefresh = true;
@@ -715,7 +759,7 @@ async function runIncrementalRefresh(
             }
           }
         }
-        if (!sessionIsCurrent(c, generation) || restriction) return null;
+        if (!live()) return null;
         const existing = chats.find((row) => row.mid === mid);
         const chat: PluginChat = {
           mid,
@@ -727,6 +771,7 @@ async function runIncrementalRefresh(
         };
         // resolveName() above is what fills the token, so this reads it
         // after -- same order as the miss path.
+        if (!live()) return null;
         const avatar = avatarNow(mid, c, generation);
         if (avatar) chat.avatarPath = avatar;
         else if (existing?.avatarPath) chat.avatarPath = existing.avatarPath;
@@ -737,10 +782,10 @@ async function runIncrementalRefresh(
           fromPeer: !!last && !isMe(String(last.from ?? "")),
         };
       },
-      () => sessionIsCurrent(c, generation) && !restriction,
+      live,
     );
     if (
-      built === null || restriction || !sessionIsCurrent(c, generation) ||
+      built === null || !live() ||
       metadataEpoch !== chatSummaryStore.chatMetadataEpoch
     ) {
       return false;
@@ -825,7 +870,7 @@ async function runIncrementalRefresh(
     // make it.
     if (fetched > 0 && !perMidFailed) noteRefreshOk();
     if (changed > 0) await writeState();
-    if (!sessionIsCurrent(c, generation) || restriction) return false;
+    if (!live()) return false;
     if (perMidFailed) {
       // Every chat that failed kept its row and its dirty entry,
       // and forceFullRefresh already names the next round full -- but
@@ -835,15 +880,14 @@ async function runIncrementalRefresh(
       // network failure arms, so the repairing sweep runs in
       // REFRESH_RETRY_MS instead of waiting for the five-minute backstop
       // or the next push.
-      clearRefreshRetry();
-      refreshRetryTimer = setTimeout(() => {
-        refreshRetryTimer = null;
-        if (sessionIsCurrent(c, generation)) void refreshChats();
-      }, REFRESH_RETRY_MS);
+      scheduleRefreshRetry(live);
     }
     return true;
   } catch (e) {
-    if (!sessionIsCurrent(c, generation)) return false;
+    if (!live()) {
+      haltIfCurrent(c, generation, e);
+      return false;
+    }
     const kind = classifyLoginError(e);
     console.error("[chats] incremental refresh failed:", errorLine(e));
     noteRefreshFailed(kind);
@@ -851,13 +895,7 @@ async function runIncrementalRefresh(
     // The retry that follows must answer the whole list, not re-read the
     // same handful of chats that just failed.
     forceFullRefresh = true;
-    if (kind === "network") {
-      clearRefreshRetry();
-      refreshRetryTimer = setTimeout(() => {
-        refreshRetryTimer = null;
-        if (sessionIsCurrent(c, generation)) void refreshChats();
-      }, REFRESH_RETRY_MS);
-    }
+    if (kind === "network") scheduleRefreshRetry(live);
     return false;
   } finally {
     timings.record("chats.refresh", performance.now() - started);
@@ -865,7 +903,7 @@ async function runIncrementalRefresh(
     // the new session's state alone.
     if (refreshGeneration === generation) {
       refreshing = false;
-      if (refreshAgain && sessionIsCurrent(c, generation)) {
+      if (refreshAgain && live()) {
         refreshAgain = false;
         void refreshChats();
       } else {

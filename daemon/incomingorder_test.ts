@@ -392,6 +392,7 @@ Deno.test("incoming media background archival respects restriction state and hal
     limit: serialLimit,
     isRestricted: () => restriction !== null,
     isSessionCurrent: () => true,
+    workSignal: () => new AbortController().signal,
     fetchMedia: async (_tm, id) => {
       calls++;
       if (id === "m1") await firstPending;
@@ -442,6 +443,7 @@ Deno.test("incoming media background archival respects restriction state and hal
     limit: burstLimit,
     isRestricted: () => false,
     isSessionCurrent: () => true,
+    workSignal: () => new AbortController().signal,
     fetchMedia: (_tm, id) => {
       seenIds.push(id);
       return new Promise<{ path: string }>((resolve) =>

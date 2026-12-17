@@ -132,6 +132,50 @@ async function reconnect(options: {
   }
 }
 
+Deno.test("only an exact same-boot replay cursor confirms no missed events", async () => {
+  const data = { ...page, lastSeq: 5, events: [] };
+  const current = await reconnect({
+    boot: "new",
+    response: { ok: true, data },
+  });
+  assertEquals(current[0], {
+    web: "stream",
+    streamId: "stable",
+    current: true,
+  });
+  for (
+    const stale of [page, { ...data, truncated: true }, {
+      ...data,
+      streamId: "other",
+    }]
+  ) {
+    const frames = await reconnect({
+      boot: "new",
+      response: { ok: true, data: stale },
+    });
+    assertEquals(frames[0].current, undefined);
+  }
+});
+
+Deno.test("a malformed replay flag cannot confirm the cursor or publish unverified rows", async () => {
+  for (
+    const data of [
+      { ...page, lastSeq: 5, events: [], truncated: "true" },
+      { ...page, truncated: 1 },
+    ]
+  ) {
+    const frames = await reconnect({
+      boot: "new",
+      response: { ok: true, data },
+    });
+    assertEquals(frames[0].state, state);
+    assertEquals(frames[1], {
+      web: "events",
+      events: { bootId: "new", events: [], seq: 5, truncated: true },
+    });
+  }
+});
+
 Deno.test("socket v2 replays across boots before live events, chat pushes and browser replies", async () => {
   const live = [
     { event: { seq: 8 }, boot: "new", streamId: "stable" },
@@ -202,19 +246,37 @@ Deno.test("socket v2 flags retention gaps, internal holes and pages short of the
 });
 
 Deno.test("embedded replay also discards a partial prefix at the high watermark", async () => {
-  const mod = await loadBlock<{ createLocalBridgeBus(): LocalBridgeBus }>(
+  const mod = await loadBlock<
+    {
+      createLocalBridgeBus(): LocalBridgeBus;
+      missWrite(): void;
+      logout(): void;
+    }
+  >(
     "localbridge",
     `
     const BOOT_ID = "new";
+    let client = {};
+    const login = {status: "ok"};
+    export function logout() { client = null; }
+    let eventSeq = 1006;
+    export function missWrite() { eventSeq++; }
     function captureSessionValidity() {return () => true;}
     const eventLog = {
       lastSeq: () => 1006,
       streamId: () => "stable",
-      since: () => ({ events: Array.from({ length: 1000 }, (_, i) => ({seq: i + 6})), truncated: false }),
+      since: (seq) => ({ events: seq === 1006 ? [] : Array.from({ length: 1000 }, (_, i) => ({seq: i + 6})), truncated: false }),
     };
   `,
   );
-  const frame = mod.createLocalBridgeBus().eventsFrame({
+  const bus = mod.createLocalBridgeBus();
+  const cursor = { boot: "new", streamId: "stable", seq: 1006 };
+  assertEquals(bus.eventsCurrent?.(cursor), true);
+  assertEquals(bus.eventsCurrent?.({ ...cursor, boot: "old" }), false);
+  const current = bus.eventsFrame(cursor);
+  assert(current);
+  assertEquals(JSON.parse(current).events.truncated, undefined);
+  const frame = bus.eventsFrame({
     boot: "old",
     streamId: "stable",
     seq: 5,
@@ -227,6 +289,19 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
     events: [],
     truncated: true,
   });
+  mod.missWrite();
+  assertEquals(bus.eventsCurrent?.(cursor), false);
+  const missed = bus.eventsFrame(cursor);
+  assert(missed);
+  assertEquals(JSON.parse(missed).events, {
+    bootId: "new",
+    streamId: "stable",
+    seq: 1006,
+    events: [],
+    truncated: true,
+  });
+  mod.logout();
+  assertEquals(bus.eventsFrame(cursor), null);
 });
 
 const ring = { bootId: "new", events: [{ seq: 5 }, { seq: 6 }] };

@@ -1,0 +1,145 @@
+import { assert, assertEquals } from "@std/assert";
+import { createSyncEngine } from "./public/js/sync-engine.js";
+
+function fixture() {
+  let clock = 0;
+  const sync = createSyncEngine({ now: () => clock });
+  const state = {
+    bootId: "b",
+    chatsRevision: 2,
+    link: { push: "up" },
+    login: { status: "ok" },
+  };
+  const model = {
+    boot: "b",
+    streamId: "s",
+    nextStreamId: "s",
+    seq: 7,
+    eventsSeen: true,
+    connected: true,
+    everConnected: true,
+    hydrated: false,
+    state,
+    active: "c1",
+    chats: [{ mid: "c1", unread: 0 }],
+    messages: [{ pending: false }],
+    queued: new Set<string>(),
+  };
+  const snapshot = {
+    model,
+    state,
+    previousState: state,
+    account: "u1",
+    boot: "b",
+    bootstrap: false,
+    loggedIn: true,
+    loggedOut: false,
+    accountSwitch: false,
+    becameReady: false,
+    sameList: true,
+    changedBoot: false,
+    recovery: { current: true },
+  };
+  sync.onHistoryLoaded(true);
+  sync.onDraftsLoaded("u1");
+  return {
+    sync,
+    model,
+    state,
+    snapshot,
+    advance(ms: number) {
+      clock += ms;
+    },
+  };
+}
+
+Deno.test("only the current socket's first snapshot can confirm its offered cursor", () => {
+  const { sync, model, state } = fixture();
+  const stream = { streamId: "s", current: true };
+  const old = sync.beginAttempt(model);
+  const next = sync.beginAttempt(model);
+  sync.confirmStream(old.attemptId, stream, model);
+  assertEquals(sync.onStateFrame(old.attemptId, { state }, model), null);
+  assert(!sync.isSnapshotReady());
+  assertEquals(sync.onStateFrame(next.attemptId, { state }, model)?.recovery, {
+    current: false,
+  });
+  assert(sync.isSnapshotReady());
+  assertEquals(sync.onStateFrame(next.attemptId, { state }, model), null);
+  for (const mode of ["normal", "quiet", "advanced", "restart"]) {
+    const { attemptId } = sync.beginAttempt(model, { quiet: mode === "quiet" });
+    sync.confirmStream(attemptId, stream, model);
+    if (mode === "advanced") model.seq++;
+    const frame = {
+      state: mode === "restart" ? { ...state, bootId: "new" } : state,
+    };
+    assertEquals(sync.onStateFrame(attemptId, frame, model)?.recovery, {
+      current: mode === "normal",
+    });
+  }
+});
+
+Deno.test("unsettled login defers recovery once and stopping discards it", () => {
+  const { sync, state } = fixture();
+  const starting = { login: { status: "starting" } };
+  sync.receiveStateFrame(starting, { current: true });
+  assertEquals(sync.receiveStateFrame(state, undefined), { current: false });
+  assertEquals(sync.receiveStateFrame(state, undefined), undefined);
+  sync.receiveStateFrame(starting, { current: true });
+  sync.onStopped();
+  assertEquals(sync.receiveStateFrame(state, undefined), undefined);
+});
+
+Deno.test("reconciliation retries interrupted members independently and expires local reads", () => {
+  const { sync, snapshot, model, advance } = fixture();
+  const plan = () => sync.planReconciliation(snapshot);
+  sync.onMembersLoading();
+  sync.onDisconnect();
+  assert(plan().reloadMembers && !plan().reloadHistory && plan().reuseDrafts);
+  sync.onMembersFinished();
+  assert(!plan().reloadMembers);
+  model.queued.add("pending");
+  assert(plan().reloadHistory);
+  model.queued.clear();
+  advance(29_999);
+  assert(!plan().reloadHistory && plan().reuseDrafts);
+  advance(1);
+  assert(plan().reloadHistory && !plan().reuseDrafts);
+  sync.onHistoryLoaded(true);
+  sync.onDraftsLoaded("u1");
+  sync.onAccountReset();
+  assert(plan().reloadHistory && !plan().reuseDrafts);
+});
+
+Deno.test("a malformed event cannot retain the previous stream's cursor", () => {
+  const { sync, model } = fixture();
+  const event = { seq: NaN };
+  assert(!sync.applyEventCursor(model, event, "other").accepted);
+  assertEquals(model.seq, 7);
+  assertEquals(model.boot, "b");
+  const result = sync.applyEventCursor(model, event, "b2", "s2");
+  assert(!result.accepted && result.needsReload);
+  assertEquals(model.seq, 0);
+  assertEquals(model.streamId, "s2");
+  assert(!model.eventsSeen);
+});
+
+Deno.test("durable restart keeps the cursor, stream switch resets it and a hydrated gap forces reload", () => {
+  const { sync, snapshot, model } = fixture();
+  assert(!sync.applyStateCursor(model, "b2"));
+  assertEquals(model.seq, 7);
+  model.hydrated = true;
+  const batch = sync.applyEventsBatchCursor(model, {
+    bootId: "b2",
+    streamId: "s",
+    events: [{ seq: 10 }],
+  });
+  assert(!batch.needsReload);
+  model.hydrated = false;
+  const plan = sync.planReconciliation({ ...snapshot, becameReady: true });
+  assert(plan.clearHistoryCache && plan.reloadHistory && !plan.reuseDrafts);
+  model.nextStreamId = "new";
+  assert(sync.applyStateCursor(model, "b3"));
+  assertEquals(model.seq, 0);
+  assert(!model.eventsSeen);
+});

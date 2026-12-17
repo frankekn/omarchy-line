@@ -211,6 +211,41 @@ function migrateAutoVacuum(
   return openEventDb(dbPath, busyTimeoutMs);
 }
 
+// Find the last missing sequence in the retained interval, before applying
+// client filters. Run only on first replay, external changes or gap repair.
+function findHighestGap(
+  database: DatabaseSync,
+  oldest: number,
+  last: number,
+): number {
+  if (
+    !oldest ||
+    Number(database.prepare("SELECT MAX(seq) AS n FROM events").get()?.n) < last
+  ) return last;
+  if (
+    Number(database.prepare("SELECT COUNT(*) AS n FROM events").get()?.n) ===
+      last - oldest + 1
+  ) return oldest - 1;
+  const row = database.prepare(
+    `SELECT e.seq - 1 AS gap FROM events e WHERE e.seq > ?
+     AND NOT EXISTS (SELECT 1 FROM events p WHERE p.seq = e.seq - 1)
+     ORDER BY e.seq DESC LIMIT 1`,
+  ).get(oldest);
+  return Number(row?.gap ?? oldest - 1);
+}
+
+function parseEventRow(seq: unknown, payload: unknown): PluginEvent | null {
+  if (typeof payload !== "string" || !Number.isSafeInteger(seq)) return null;
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (
+      parsed && typeof parsed === "object" && "seq" in parsed &&
+      parsed.seq === seq
+    ) return parsed as PluginEvent;
+  } catch { /* malformed payloads require reconciliation */ }
+  return null;
+}
+
 export function createEventLog(
   dbPath: string,
   opts: { maxEvents?: number; busyTimeoutMs?: number } = {},
@@ -227,6 +262,8 @@ export function createEventLog(
   let db: DatabaseSync | null = null;
   let cachedStreamId = "";
   let cachedLastSeq = 0;
+  let cachedGapSeq: number | undefined;
+  let cachedDataVersion = -1;
   let insertsSincePrune = 0;
   let writesSinceCheckpoint = 0;
 
@@ -268,6 +305,7 @@ export function createEventLog(
         ).run(String(cachedLastSeq));
       }
 
+      cachedGapSeq = undefined;
       db = opened;
       return opened;
     } catch (err) {
@@ -328,6 +366,9 @@ export function createEventLog(
           }
           pruned = pruneIfNeeded(database);
           database.exec("COMMIT");
+          // A failed insert must not advance either in-memory watermark.
+          if (ev.seq > cachedLastSeq + 1) cachedGapSeq = ev.seq - 1;
+          else if (ev.seq === cachedGapSeq) cachedGapSeq = undefined;
           cachedLastSeq = nextLastSeq;
         } catch (e) {
           try {
@@ -372,6 +413,13 @@ export function createEventLog(
         Math.min(MAX_SINCE_LIMIT, Math.trunc(rawLimit)),
       );
       const oldest = oldestSeqOf(database);
+      const version = Number(
+        database.prepare("PRAGMA data_version").get()?.data_version,
+      );
+      if (cachedGapSeq === undefined || cachedDataVersion !== version) {
+        cachedGapSeq = findHighestGap(database, oldest, cachedLastSeq);
+        cachedDataVersion = version;
+      }
 
       const conds: string[] = ["seq > ?"];
       const params: SQLInputValue[] = [cursor];
@@ -388,20 +436,22 @@ export function createEventLog(
       params.push(limit);
 
       const rows = database.prepare(
-        `SELECT payload FROM events WHERE ${
+        `SELECT seq, payload FROM events WHERE ${
           conds.join(" AND ")
         } ORDER BY seq ASC LIMIT ?`,
-      ).all(...params) as unknown as { payload: string }[];
+      ).all(...params);
 
+      // A zero cursor starts at the oldest retained row. Pruning alone does
+      // not truncate a bootstrap. Missing rows inside the interval still do.
+      const boundary = oldest ? oldest - 1 : cachedLastSeq;
+      let truncated = Math.max(boundary, cachedGapSeq) > (cursor || boundary);
       const events: PluginEvent[] = [];
       for (const row of rows) {
-        try {
-          const parsed = JSON.parse(row.payload) as PluginEvent;
-          if (parsed && typeof parsed === "object") events.push(parsed);
-        } catch { /* skip malformed payload */ }
+        const event = parseEventRow(row.seq, row.payload);
+        if (event) events.push(event);
+        else truncated = true;
       }
 
-      const truncated = cursor > 0 && oldest > 0 && oldest > cursor + 1;
       return {
         streamId: cachedStreamId,
         lastSeq: cachedLastSeq,
@@ -412,8 +462,15 @@ export function createEventLog(
     },
     clear(): void {
       const database = ensureDb();
-      database.exec("DELETE FROM events");
-      insertsSincePrune = 0;
+      // The logout marker can be unlinked only after the WAL commit is durable.
+      database.exec("PRAGMA synchronous = FULL");
+      try {
+        database.exec("DELETE FROM events");
+        cachedGapSeq = cachedLastSeq;
+        insertsSincePrune = 0;
+      } finally {
+        database.exec("PRAGMA synchronous = NORMAL");
+      }
       try {
         database.exec("PRAGMA incremental_vacuum;");
       } catch { /* best-effort */ }

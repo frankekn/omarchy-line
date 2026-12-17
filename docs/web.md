@@ -287,9 +287,15 @@ then waits 0.5, 1, 2 and at most 4 seconds between attempts. The immediate
 retry is limited to once every 4 seconds. Initial connection failures and
 hidden tabs start at 1 second. Hidden tabs back off to 15 seconds. Returning
 to the tab or regaining network can skip the wait. A visible tab probes a
-suspect live connection for up to 750 ms. After a timeout, it allows 2 seconds
-until a faster pong confirms the link has recovered. A ping reply alone cannot keep the
-page waiting indefinitely for the first chat snapshot.
+suspect live connection for 300 ms to 2 seconds based on the last measured
+round trip. After receiving the first snapshot, the page sends one numbered
+ping to the web bridge to measure the new connection. A pong alone cannot
+keep the page waiting indefinitely for the first chat snapshot.
+
+On a brief reconnect, the page can reuse recently loaded history and drafts
+for up to 30 seconds if the daemon confirms the same event position and the
+account and chat list still match. Pending edits, unread messages and missing
+members still trigger the relevant refresh.
 
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration
 for each stage (wait, handshake, first frame, probe and total reconnect).

@@ -1,29 +1,13 @@
 // WebSocket lifecycle, request correlation and reconnect backoff. The socket
 // and clock are injectable.
 import { makeStateDecoder } from "./state-wire.js";
+import {
+  createSyncEngine,
+  eventsProtocol,
+  streamProtocol,
+} from "./sync-engine.js";
 
-/**
- * The page's event position, offered as a second subprotocol that the
- * server reads but never selects: the server then sends only the events
- * after it. A page that has seen no events asks for the tail (watermark only).
- * @param {{boot?: string, seq?: number, eventsSeen?: boolean}} model
- */
-export function eventsProtocol(model) {
-  const boot = String(model.boot || ""), seq = Number(model.seq);
-  return model.eventsSeen && /^[A-Za-z0-9_-]{1,128}$/.test(boot) &&
-      Number.isSafeInteger(seq) && seq >= 0
-    ? `enil-events-v1.${boot}.${seq}`
-    : "enil-events-v1.tail";
-}
-
-/** Durable SQLite event-stream cursor, surviving daemon restarts when known. */
-export function streamProtocol(model) {
-  const streamId = String(model.streamId || ""), seq = Number(model.seq);
-  return model.eventsSeen && /^[A-Za-z0-9_-]{1,128}$/.test(streamId) &&
-      Number.isSafeInteger(seq) && seq >= 0
-    ? `enil-events-v2.${streamId}.${seq}`
-    : "";
-}
+export { eventsProtocol, streamProtocol };
 
 const WAKE_COOLDOWN_MS = 3000;
 const NETWORK_WAKE_COOLDOWN_MS = 1000;
@@ -36,6 +20,7 @@ const RESUME_MIN_PROBE_MS = 1000;
 const RESUME_PROBE_MS = 5000;
 const PROBE_TIMEOUT_MS = 2000;
 const FOREGROUND_PROBE_MS = 750;
+const MIN_PROBE_MS = 300;
 const RECONNECT_FRAME_PROBE_MS = 1000;
 const FAST_RETRY_DELAY_MS = 500;
 const FOREGROUND_MAX_RETRY_DELAY_MS = 4000;
@@ -51,6 +36,7 @@ const FOCUS_HEARTBEAT_MS = 20000;
  * @typedef {{new(url: string, protocols?: string | string[]): Socket, OPEN: number}} SocketFactory
  * @param {object} options
  * @param {ReturnType<typeof import("./model.js").createModel>} options.model
+ * @param {ReturnType<typeof import("./sync-engine.js").createSyncEngine>} [options.sync]
  * @param {string} options.url
  * @param {SocketFactory} [options.WebSocketClass]
  * @param {(callback: () => void, delay: number) => number} [options.schedule]
@@ -58,7 +44,7 @@ const FOCUS_HEARTBEAT_MS = 20000;
  * @param {(callback: () => void, delay: number) => number} [options.setTimer]
  * @param {(timer: number) => void} [options.clearTimer]
  * @param {() => number} [options.now]
- * @param {(frame: object) => void} [options.onFrame]
+ * @param {(frame: object, recovery?: {current: boolean}) => void} [options.onFrame]
  * @param {(status: string) => void} [options.onStatus]
  * @param {() => void} [options.onReady]
  * @param {(signal: AbortSignal) => Promise<boolean>} [options.onRejected]
@@ -78,6 +64,7 @@ const FOCUS_HEARTBEAT_MS = 20000;
 export function createConnection(
   {
     model,
+    sync,
     url,
     WebSocketClass = globalThis.WebSocket,
     schedule = globalThis.setTimeout,
@@ -103,14 +90,13 @@ export function createConnection(
     probeTimeoutMs = PROBE_TIMEOUT_MS,
   },
 ) {
+  const syncEngine = sync ?? createSyncEngine();
   // Returning to the tab or regaining network skips backoff (throttled so a
   // burst of events opens only one socket) and replaces zombie half-open or
   // hung CONNECTING sockets left behind after mobile sleep or VPN restarts.
   let lastWakeAt = -Infinity;
   let lastFrameAt = 0;
   let connectStartedAt = 0;
-  // A quiet resync keeps the UI connected while the new socket initializes.
-  let snapshotReady = false;
   let connectTimer = null;
   let frameTimer = null;
   let probeTimer = null;
@@ -118,7 +104,10 @@ export function createConnection(
   let retryStarted = null;
   let probeStarted = null;
   let probeSentAt = 0;
-  let slowProbe = false;
+  let probeBudget = FOREGROUND_PROBE_MS;
+  let numberedProbes = false;
+  let nextProbeId = 0;
+  let pendingProbeId = 0;
   let recoveryStarted = null;
   let lastSentFocus = null;
   let focusTimer = null;
@@ -155,8 +144,9 @@ export function createConnection(
     if (probeTimer != null) {
       clearTimer(probeTimer);
       probeTimer = null;
-      probeStarted = null;
     }
+    probeStarted = null;
+    pendingProbeId = 0;
   }
   function clearFocusTimer() {
     if (focusTimer != null) {
@@ -275,7 +265,7 @@ export function createConnection(
     }
   }
   function isTransportReady() {
-    return snapshotReady && model.connected &&
+    return syncEngine.isSnapshotReady() && model.connected &&
       model.socket?.readyState === WebSocketClass.OPEN;
   }
   function resolveConnectedWaiters(connected) {
@@ -301,7 +291,9 @@ export function createConnection(
     clearConnectTimer();
     clearProbeTimer();
     clearFocusTimer();
+    const isActiveSocket = !socket || model.socket === socket;
     if (socket && model.socket === socket) model.socket = null;
+    if (isActiveSocket) syncEngine.onDisconnect();
     if (!preserveConnected) model.connected = false;
     rejectPending(resync);
     if (resetBackoff) {
@@ -343,22 +335,29 @@ export function createConnection(
     teardownSocket(model.socket, { resync, resetBackoff: true });
     connect({ quiet: false, connectingStatus: true, resyncing: resync });
   }
-  function probeLiveSocket({ backoffOnTimeout = false } = {}) {
+  function probeLiveSocket({ backoffOnTimeout = false, sample = false } = {}) {
     if (
       probeTimer != null || probeTimeoutMs <= 0 ||
       !model.signedIn || model.socket?.readyState !== WebSocketClass.OPEN
     ) return;
     const probed = model.socket;
     const wasConnected = isTransportReady();
-    // Keep the slower budget across replacement and wake backoff resets
-    // until an actual pong confirms the faster deadline is safe again.
-    const fast = !slowProbe && model.everConnected &&
+    // Only shorten the live probe once this link has answered a timed ping.
+    // Pre-snapshot probes must still allow for a slow bridge or event replay.
+    const foreground = model.everConnected &&
       currentConnectTimeoutMs === connectTimeoutMs &&
       visibility?.visibilityState === "visible";
+    const budget = wasConnected
+      ? probeBudget
+      : Math.max(probeBudget, FOREGROUND_PROBE_MS);
+    const timeout = foreground
+      ? Math.min(probeTimeoutMs, budget)
+      : probeTimeoutMs;
     probeStarted = performance.now();
     probeSentAt = now();
+    pendingProbeId = numberedProbes ? ++nextProbeId : 0;
     function onProbeDead() {
-      slowProbe = true;
+      probeBudget = probeTimeoutMs;
       measure("probe", probeStarted);
       recoveryStarted ??= probeStarted;
       probeStarted = null;
@@ -378,16 +377,26 @@ export function createConnection(
       }
     }
     try {
-      probed.send(JSON.stringify({ web: "ping" }));
+      probed.send(
+        JSON.stringify(
+          pendingProbeId
+            ? { web: "ping", probe: pendingProbeId }
+            : { web: "ping" },
+        ),
+      );
     } catch {
-      onProbeDead();
+      if (sample) clearProbeTimer();
+      else onProbeDead();
       return;
     }
+    // A one-shot measurement never tears down a working socket. A wake
+    // supersedes it with a new id and its own liveness deadline.
+    if (sample) return;
     probeTimer = setTimer(() => {
-      probeTimer = null;
       if (!model.signedIn || model.socket !== probed) return;
+      probeTimer = null;
       onProbeDead();
-    }, fast ? Math.min(probeTimeoutMs, FOREGROUND_PROBE_MS) : probeTimeoutMs);
+    }, timeout);
   }
   function wake(networkChanged = false, resumed = false, forceProbe = false) {
     if (!model.signedIn) return;
@@ -541,18 +550,23 @@ export function createConnection(
     connectStartedAt = now();
     connectStartedWhileHidden = visibility?.visibilityState === "hidden";
     const attemptConnectTimeoutMs = currentConnectTimeoutMs;
-    const protocols = ["enil-state-delta-v1", eventsProtocol(model)];
-    const sp = streamProtocol(model);
-    if (sp) protocols.push(sp);
+    const { attemptId, protocols, reconnect } = syncEngine.beginAttempt(
+      model,
+      { quiet, resyncing },
+    );
     const socket = new WebSocketClass(url, protocols);
     const decodeState = makeStateDecoder();
-    snapshotReady = false;
-    let isResyncing = resyncing;
+    numberedProbes = false;
+    // A new route may be slower. Retain a conservative budget until its
+    // own numbered probe comes back, even if the old route was very fast.
+    probeBudget = Math.max(FOREGROUND_PROBE_MS, probeBudget);
     model.socket = socket;
-    const reconnect = model.everConnected;
     if (reconnect) recoveryStarted ??= started;
     function timeoutAttempt() {
-      if (!model.signedIn || model.socket !== socket || snapshotReady) return;
+      if (
+        !model.signedIn || model.socket !== socket ||
+        syncEngine.isSnapshotReady()
+      ) return;
       teardownSocket(socket);
       onStatus("reconnecting");
       checkRejectedSession();
@@ -560,7 +574,7 @@ export function createConnection(
       scheduleReconnect();
     }
     socket.addEventListener("open", () => {
-      if (model.socket !== socket || snapshotReady) return;
+      if (model.socket !== socket || syncEngine.isSnapshotReady()) return;
       clearConnectTimer();
       opened = performance.now();
       measure("handshake", started);
@@ -581,7 +595,10 @@ export function createConnection(
       );
       if (probeTimeoutMs > 0) {
         connectTimer = setTimer(() => {
-          if (!model.signedIn || model.socket !== socket || snapshotReady) {
+          if (
+            !model.signedIn || model.socket !== socket ||
+            syncEngine.isSnapshotReady()
+          ) {
             return;
           }
           connectTimer = null;
@@ -603,14 +620,30 @@ export function createConnection(
         return;
       }
       if (!frame || typeof frame !== "object") return;
+      const pong = frame.web === "pong";
+      if (
+        pong &&
+        (probeStarted == null ||
+          (pendingProbeId && frame.probe !== pendingProbeId))
+      ) return;
       lastFrameAt = now();
-      if (frame.web === "pong" && probeStarted != null) {
-        slowProbe = lastFrameAt - probeSentAt >= FOREGROUND_PROBE_MS;
+      if (pong) {
+        const rtt = lastFrameAt - probeSentAt;
+        // Leave room for jitter. Untagged legacy pongs prove liveness but
+        // cannot safely identify a particular RTT sample.
+        probeBudget = pendingProbeId && rtt >= 0
+          ? Math.min(probeTimeoutMs, Math.max(MIN_PROBE_MS, 4 * rtt + 100))
+          : rtt >= FOREGROUND_PROBE_MS
+          ? probeTimeoutMs
+          : FOREGROUND_PROBE_MS;
+        measure("probe", probeStarted);
+        clearProbeTimer();
+        return;
       }
-      measure("probe", probeStarted);
-      clearProbeTimer();
-      if (frame.web === "pong") return;
+      // Other traffic proves liveness, but must not be timed as a pong.
+      if (probeTimer != null) clearProbeTimer();
       if (frame.web === "version") {
+        numberedProbes = frame.probeIds === true;
         const version = typeof frame.version === "string" ? frame.version : "";
         if (version) {
           if (!model.assetsVersion) {
@@ -631,19 +664,19 @@ export function createConnection(
         return;
       }
       if (frame.web === "stream") {
-        if (typeof frame.streamId === "string" && frame.streamId) {
-          model.nextStreamId = frame.streamId;
-        }
+        syncEngine.confirmStream(attemptId, frame, model);
         return;
       }
       const decoded = decodeState(frame);
       if (decoded.resync) {
         // One immediate, quiet reconnect recovers the missing snapshot. If
         // that connection also desynchronizes, use ordinary backoff.
-        if (isResyncing) {
+        const decision = syncEngine.onStateResync(attemptId);
+        if (decision === "close") {
           socket.close();
           return;
         }
+        if (decision !== "quiet-resync") return;
         // Keep the visible status while the new socket connects. Commands
         // still check its readyState; a failed reconnect goes offline normally.
         teardownSocket(socket, {
@@ -658,10 +691,11 @@ export function createConnection(
       frame = decoded.frame;
       // A queued event or reply can race the initial snapshot. Deliver it,
       // but wait for state before enabling commands and cancelling the timer.
-      const firstFrame = !snapshotReady && frame.web === "state";
-      if (frame.web === "state") isResyncing = false;
+      const stateTransition = frame.web === "state"
+        ? syncEngine.onStateFrame(attemptId, frame, model)
+        : null;
+      const firstFrame = Boolean(stateTransition);
       if (firstFrame) {
-        snapshotReady = true;
         measure("first-frame", opened);
         measure("reconnect", recoveryStarted);
         recoveryStarted = null;
@@ -676,6 +710,9 @@ export function createConnection(
         onStatus("connected");
         reportFocus();
         resolveConnectedWaiters(true);
+        if (numberedProbes && visibility?.visibilityState === "visible") {
+          probeLiveSocket({ sample: true });
+        }
       }
       if (typeof frame.id === "number" && model.requests.has(frame.id)) {
         const request = model.requests.get(frame.id);
@@ -692,11 +729,14 @@ export function createConnection(
             }),
           );
         }
+      } else if (stateTransition?.recovery) {
+        onFrame(frame, stateTransition.recovery);
       } else onFrame(frame);
-      if (firstFrame && reconnect) onReady();
+      if (firstFrame && stateTransition?.reconnect) onReady();
     });
     socket.addEventListener("close", () => {
       if (model.socket !== socket) return;
+      const wasReady = syncEngine.isSnapshotReady();
       teardownSocket(socket, {
         resync: false,
         resetBackoff: false,
@@ -704,9 +744,9 @@ export function createConnection(
       });
       onStatus("reconnecting");
       if (model.signedIn) {
-        if (!snapshotReady) checkRejectedSession();
+        if (!wasReady) checkRejectedSession();
         else recoveryStarted = performance.now();
-        scheduleReconnect(snapshotReady);
+        scheduleReconnect(wasReady);
       }
     });
   }
@@ -736,7 +776,7 @@ export function createConnection(
     retryStarted = null;
     recoveryStarted = null;
     lastFastRetryAt = -Infinity;
-    slowProbe = false;
+    probeBudget = FOREGROUND_PROBE_MS;
     pendingFreezeResume = false;
     currentConnectTimeoutMs = connectTimeoutMs;
     listen(false);
@@ -745,6 +785,7 @@ export function createConnection(
     model.retryTimer = null;
     resolveConnectedWaiters(false);
     teardownSocket(model.socket, { resync: false, resetBackoff: false });
+    syncEngine.onStopped();
   }
   function start() {
     cancelSessionCheck();

@@ -519,6 +519,7 @@ function downloadMedia(
         handle.close();
       }
       if (total === 0) throw new Error("empty media response");
+      if (signal?.aborted) throw abortedError(signal);
       if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
       await Deno.rename(temp, path);
       return { path };

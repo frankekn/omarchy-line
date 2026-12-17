@@ -369,6 +369,19 @@ key. POST and WebSocket requests with an `Origin` must also match the page
 origin. Signing in needs the web key; protected API routes need a valid cookie
 even without these headers.
 
+When the `version` frame advertises `probeIds: true`, the bridge echoes a
+positive safe integer `probe` from a `ping` in its `pong`. Use the compact
+form `{"web":"ping","probe":23}` or `{"web":"ping"}` to bypass the command
+queue. Other JSON layouts go through the regular queue. The optional
+`current: true` on the `stream` frame confirms the same boot, durable stream
+and event sequence as the offered cursor. Missing confirmation requires
+normal reconciliation. If the live event sequence differs from SQLite's
+watermark, `events` and `subscribe` report `truncated: true`. The same flag
+covers missing sequences after the cursor, even across a restart or with
+filters, and malformed or mismatched payloads in the returned page. A zero
+cursor starts at the earliest retained event. Filtering or reaching the page
+limit alone does not signal a gap.
+
 The web bridge carries one command per WebSocket text frame and forwards
 daemon replies and pushes. After an atomic `state.json` write, the daemon
 notifies the shared feed of its built-in web server. While pages are connected,

@@ -30,7 +30,8 @@ network loss. The exact file formats and socket commands are in
   (`proxy.ts`, `proxy-config.ts`, `proxy-media.ts`, `proxy-mirror.ts`,
   `proxy-commands.ts`); and `daemon/web/`
   is a self-contained Web adapter (`server.ts`, `assets.ts`, `https.ts`,
-  `bridge.ts`, `files.ts`, `media-sniff.ts`, `transcode.ts`, `uploads.ts`,
+  `bridge.ts`, `state-feed.ts`, `event-replay.ts`, `files.ts`, `media-sniff.ts`,
+  `transcode.ts`, `uploads.ts`,
   `push.ts`, `push-store.ts`, `push-watchers.ts`, `auth.ts`, `tailscale.ts`,
   `tls.ts`, `notices.ts`, `http.ts`, `shared.ts`, plus `public/js/*` including
   `message-node.js` and `view-messages.js`).
@@ -53,6 +54,33 @@ The name `enil` is "LINE" spelled backwards.
 The daemon talks to LINE through [linejs](https://github.com/evex-dev/linejs),
 vendored as a git submodule. [vendoring.md](vendoring.md) explains the fork.
 
+## Import boundaries
+
+Arrows show selected production imports. `daemon.ts` assembles both sides.
+The socket and Web adapters share two dependency-free modules for admission,
+wire types and error handling. Browser code has its own module graph.
+
+```mermaid
+flowchart LR
+  root[daemon.ts] --> socket[modules/socket.ts]
+  root --> server[web/server.ts]
+  server --> bridge[web/bridge.ts]
+  socket --> contract[bridge-contract.ts]
+  bridge --> contract
+  socket --> errors[wire-errors.ts]
+  bridge --> errors
+  bridge --> feed[web/state-feed.ts]
+  bridge --> replay[web/event-replay.ts]
+  replay --> contract
+  services[modules/services.ts] --> store[modules/store.ts]
+  services --> index[modules/index.ts]
+  index --> lifecycle[modules/index-lifecycle.ts]
+```
+
+Run `deno task lint:architecture` in `daemon/` after changing these boundaries.
+The [development guide](development.md) lists the failure cases that require
+runtime tests.
+
 ## How the halves talk
 
 The daemon stores four state artifacts in `~/.local/state/enil/` (or
@@ -73,6 +101,16 @@ The daemon stores four state artifacts in `~/.local/state/enil/` (or
   pushes each new event over the socket, so new messages appear within a
   second. `events.json` is the catch-up path after the socket drops.
 
+`eventlog-clear.ts` protects replay across account changes. It creates an
+empty `eventlog.db.clear-pending` marker before clearing SQLite with full WAL
+synchronization. It removes the marker and syncs the directory before accepting
+new events. If cleanup fails, the next access retries it. A new QR login
+checks cleanup again before committing credentials, including after a restart
+where storage had prevented both the marker and the database write. If startup
+cannot read the sequence, live events can still reach clients. Once the log is
+available the daemon leaves a gap for those events and resumes above the last
+durable sequence.
+
 The daemon uses SQLite for cold history pages and single-message lookups.
 `history_rows` stores merged messages with a decimal sort key. `history_sources`
 records the size, timestamp and inode of each source file. A successful JSONL
@@ -84,6 +122,13 @@ Reconciliation skips a chat with pending writes to avoid restoring an older
 version over a live recall. Each profile retains at most two recent SQLite
 pages with at most 100 rows and 128 Ki UTF-16 code units per page. Index
 writes invalidate both pages.
+
+`index-lifecycle.ts` tracks pending writes and repairs separately for each
+account and chat. A rolled-back search update cannot advance the archive
+stamp. A failed JSONL append invalidates the loaded cache and hides the affected
+search rows until reconciliation. The store keeps minimal recall and deletion
+markers in memory for the next append or explicit flush. Other failed writes
+require a fresh fetch. An interrupted read stays eligible for a retry.
 
 JSONL remains the recovery archive. Pending writes, a stale or unavailable
 index, unsupported ids or a local visibility filter can require file replay.
@@ -122,6 +167,28 @@ older pages continue to get full snapshots. Each connection starts with a
 full snapshot and reconnects if a patch has no matching base. The bridge
 applies Web-specific allowlists, upload ownership, and clipboard restrictions
 before forwarding allowed commands.
+`bridge.ts` manages sockets, command admission and upload ownership.
+`state-feed.ts` shares snapshot reads across subscribers, tracks the delta
+base and verifies that the account is still current before replay.
+`event-replay.ts` parses offered cursors and validates the returned sequence
+before building the frames. An invalid replay triggers reconciliation.
+
+Each Web page shares one `sync-engine.js` instance across the connection and
+controllers. It tracks the first snapshot for each socket, validates the event
+cursor and decides which reads to repeat after recovery. A confirmed cursor
+can save a history or draft read for up to 30 seconds. An interrupted member
+lookup can resume independently. `connection.js` owns timers, probes and
+pending commands. The controllers apply the decisions and check for local
+edits before reusing drafts.
+
+`draft-sync.js` owns pending writes, echo suppression and reconciliation of
+shared drafts. A local write uses the same dispatch path whether triggered by
+a timer, a hidden page or a reconnect. Live suggestion changes are applied in
+order over a delayed list response. `controller-composer.js` owns the editor,
+mentions and suggestion actions. `preview-loader.js` handles preview requests,
+cache invalidation and retries. It discards callbacks from retired chats and
+keeps deferred invalidations until the transport is ready.
+
 The bridge caps concurrent WebSockets at 32, refuses the daemon host's
 clipboard commands, and accepts `sendFile` paths only from web uploads.
 Each browser keeps its own drafts and unconfirmed sends in local storage.
@@ -264,6 +331,16 @@ refresh retry, the watchdog reconnect, the reconnect after wake, and the push
 loop. It writes one journal line and publishes the link in `state.json` as
 `push: "down"` with `reason: "restricted"` and the code (see
 [protocol.md](protocol.md)).
+
+`session.ts` gives automatic work a shared `AbortSignal` for the current
+client and generation. A restriction cancels that signal synchronously. A
+manual lift lets new work acquire a fresh signal, so a pending refresh cannot
+publish its old snapshot or start another key lookup. Refresh timers and push
+reconnect waits use the same signal. Media backfill stops scanning and drops
+its download subscriptions. A shared download stops when its last subscriber
+leaves. A late refusal still applies to the same account, even after a lift.
+Changing the client or generation cancels prior work. Shutdown also prevents
+new work from acquiring a live signal.
 
 The panel shows the link as its notice line, which you can tap:
 

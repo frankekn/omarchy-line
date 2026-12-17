@@ -1,15 +1,14 @@
 // Apply server frames to the shared model and notify views; depends on pure
 // protocol helpers.
 import {
-  acceptEvent,
   applyChatPush,
   applyChatState,
   applyEvent as projectEvent,
   reconcilePending as reconcileRows,
-  resetBoot,
 } from "./protocol.js";
 import { profileApiBase } from "./dom.js";
 import { isRestricted } from "./model.js";
+import { createSyncEngine } from "./sync-engine.js";
 
 // A heartbeat can be a full legacy snapshot or a delta that reuses row
 // objects. Compare all fields: a pin, mute or avatar may change without a
@@ -24,11 +23,10 @@ function sameFields(a, b) {
 
 export function createStateController(ctx, { fetchBootstrap } = {}) {
   const model = ctx.model;
+  const sync = ctx.sync ?? createSyncEngine();
   const scheduleFrame = globalThis.requestAnimationFrame?.bind(globalThis);
   let hydrateEpoch = 0;
-  let resyncAfterHydration = false;
   let hydratedLinkChat = "";
-  let draftsLoadedFor = "";
   let sweptFor = "";
   let liveStateReceived = false;
   let bootstrapController = null;
@@ -114,9 +112,6 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       if (pendingPaint.messages !== "history") pendingPaint.messages = mode;
     }
   }
-  function isSameStream(incoming) {
-    return Boolean(model.streamId && incoming && model.streamId === incoming);
-  }
   function handOffLocalPreview(requestId, message) {
     const reqId = String(requestId || "");
     const url = model.localPreviews.get(reqId);
@@ -140,15 +135,6 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       URL.revokeObjectURL(url);
     } catch { /* ignore */ }
   }
-  function changeBoot(boot) {
-    const result = resetBoot({
-      boot: model.boot,
-      seq: model.seq,
-      eventsSeen: model.eventsSeen,
-    }, boot);
-    Object.assign(model, result.watermark);
-    return result.changed;
-  }
   async function hydrateFromCache() {
     const capturedEpoch = hydrateEpoch;
     const cached = await ctx.loadCachedSnapshot();
@@ -161,7 +147,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     model.chatList = cached.chatList || null;
     model.account = cachedAccount;
     model.hydrated = true;
-    resyncAfterHydration = false;
+    sync.onHydrated();
     ctx.renderLogin({ login: { status: "ok" } });
     ctx.renderAccount(cached.me, model.account);
     ctx.renderChats();
@@ -210,7 +196,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   }
   function applyState(
     state,
-    { bootstrap = false, fromBootstrap = false } = {},
+    { bootstrap = false, fromBootstrap = false, recovery } = {},
   ) {
     if (!state || typeof state !== "object") return;
     const account = String(state.me?.mid || "");
@@ -239,28 +225,15 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       hydratedLinkChat = "";
     }
     const boot = String(state.bootId || "");
-    const streamSwitched = Boolean(
-      model.nextStreamId && model.streamId &&
-        model.nextStreamId !== model.streamId,
-    );
-    const changedBoot = streamSwitched
-      ? ((model.streamId = model.nextStreamId),
-        model.boot = boot,
-        model.seq = 0,
-        model.eventsSeen = false,
-        true)
-      : isSameStream(model.nextStreamId) && boot &&
-          boot !== model.boot
-      ? ((model.boot = boot), false)
-      : changeBoot(boot);
-    if (model.hydrated && changedBoot) resyncAfterHydration = true;
+    const changedBoot = sync.applyStateCursor(model, boot);
+    if (model.hydrated && changedBoot) sync.markResyncAfterHydration();
     const keepHydrated = (model.hydrated || fromBootstrap) &&
       state.login?.status === "starting" &&
       Boolean(previousAccount) &&
       (!account || account === previousAccount);
     if (keepHydrated) {
       model.hydrated = true;
-      if (changedBoot) resyncAfterHydration = true;
+      if (changedBoot) sync.markResyncAfterHydration();
     }
     const previousState = model.state;
     let sameList = false;
@@ -280,7 +253,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     model.state = state;
     if (account) {
       if (accountSwitch) {
-        draftsLoadedFor = "";
+        sync.onAccountReset();
         model.suggestions?.clear?.();
         ctx.renderSuggestions?.();
         ctx.saveComposer({ allowComposing: true });
@@ -335,7 +308,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       ctx.abortUploads?.();
       ctx.resetComposerSync?.();
       model.account = "";
-      draftsLoadedFor = "";
+      sync.onAccountReset();
       model.suggestions?.clear?.();
       ctx.renderSuggestions?.();
       ctx.closeChat();
@@ -375,26 +348,38 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (Array.isArray(state.events)) {
       consumeEvents({ bootId: boot, events: state.events });
     }
-    if (loggedIn && model.connected && draftsLoadedFor !== account) {
-      Promise.resolve(ctx.refreshDaemonDrafts?.()).then((ok) => {
+    const plan = sync.planReconciliation({
+      model,
+      previousState,
+      state,
+      account,
+      boot,
+      bootstrap,
+      loggedIn,
+      loggedOut,
+      accountSwitch,
+      becameReady,
+      sameList,
+      changedBoot,
+      recovery,
+    });
+    if (plan.refreshDrafts) {
+      Promise.resolve(
+        ctx.refreshDaemonDrafts?.(plan.reuseDrafts),
+      ).then((ok) => {
         if (ok !== false && model.account === account) {
-          draftsLoadedFor = account;
+          sync.markDraftsAccountLoaded(account);
         }
       }).catch(() => {});
     }
-    const clearCached = changedBoot || (becameReady && resyncAfterHydration);
-    if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
-      resyncAfterHydration = false;
-    }
-    if (
-      !model.hydrated &&
-      (clearCached || (becameReady && model.active && model.connected))
-    ) {
-      if (clearCached) ctx.clearHistoryCache();
-      if (model.active && model.connected && !isRestricted(model.state)) {
-        ctx.loadHistory(model.active, ctx.isViewingChat(), clearCached);
-      }
-    }
+    if (plan.clearHistoryCache) ctx.clearHistoryCache();
+    if (plan.reloadHistory) {
+      ctx.loadHistory(
+        model.active,
+        ctx.isViewingChat(),
+        plan.replaceLoading,
+      );
+    } else if (plan.reloadMembers) ctx.reloadMembers();
   }
   function saveCurrentList() {
     if (model.account && model.state?.login?.status === "ok") {
@@ -417,51 +402,19 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   }
   function consumeEvents(payload) {
     if (!payload || typeof payload !== "object") return;
-    const boot = String(payload.bootId || "");
-    const incomingStream = typeof payload.streamId === "string"
-      ? payload.streamId
-      : "";
-    const streamChanged = Boolean(
-      incomingStream && model.streamId && incomingStream !== model.streamId,
-    );
-    const sameStreamRestart = isSameStream(incomingStream) && boot &&
-      boot !== model.boot;
-    if (streamChanged) {
-      model.boot = "";
-      model.seq = 0;
-      model.eventsSeen = false;
-    }
-    const changed = sameStreamRestart
-      ? ((model.boot = boot), false)
-      : (changeBoot(boot) || streamChanged);
-    if (incomingStream) {
-      model.streamId = incomingStream;
-      model.nextStreamId = incomingStream;
-    }
-    const events = Array.isArray(payload.events)
-      ? payload.events.filter((event) => Number.isFinite(event?.seq)).sort((
-        a,
-        b,
-      ) => a.seq - b.seq)
-      : [];
-    const gap = (model.eventsSeen && model.seq > 0 && events.length > 0 &&
-      events[0].seq > model.seq + 1) || payload.truncated === true;
-    if (changed || gap) {
-      if (model.hydrated) {
-        resyncAfterHydration = true;
-      } else {
-        ctx.clearHistoryCache();
-        if (model.active && model.connected && !isRestricted(model.state)) {
-          ctx.loadHistory(model.active, ctx.isViewingChat(), true);
-        }
+    const batch = sync.applyEventsBatchCursor(model, payload);
+    if (batch.needsReload) {
+      ctx.clearHistoryCache();
+      if (model.active && model.connected && !isRestricted(model.state)) {
+        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
       }
     }
-    for (const event of events) consumeEvent(event, boot, incomingStream);
+    for (const event of batch.events) {
+      consumeEvent(event, batch.boot, batch.streamId);
+    }
     // An incremental frame carries the ring's last seq. A first page gets
     // no events, only this watermark; a page ahead of the file keeps its own.
-    const last = Number(payload.seq);
-    if (Number.isSafeInteger(last) && last > model.seq) model.seq = last;
-    model.eventsSeen = true;
+    sync.advanceEventsWatermark(model, payload.seq);
   }
   function reconcilePending(chat, rows) {
     for (const row of rows) {
@@ -485,37 +438,14 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (remaining !== pending) ctx.writePending(chat, remaining);
   }
   function consumeEvent(event, boot, streamId = "") {
-    const streamChanged = Boolean(
-      streamId && model.streamId && streamId !== model.streamId,
-    );
-    if (streamChanged) {
-      model.boot = "";
-      model.seq = 0;
-      model.eventsSeen = false;
-    } else if (isSameStream(streamId) && boot && boot !== model.boot) {
-      model.boot = boot;
-    }
-    if (streamId) {
-      model.streamId = streamId;
-      model.nextStreamId = streamId;
-    }
-    const result = acceptEvent(
-      { boot: model.boot, seq: model.seq, eventsSeen: model.eventsSeen },
-      event,
-      boot,
-    );
-    Object.assign(model, result.watermark);
-    if (result.changed || streamChanged) {
-      if (model.hydrated) {
-        resyncAfterHydration = true;
-      } else {
-        ctx.clearHistoryCache();
-        if (model.active && model.connected && !isRestricted(model.state)) {
-          ctx.loadHistory(model.active, ctx.isViewingChat(), true);
-        }
+    const cursor = sync.applyEventCursor(model, event, boot, streamId);
+    if (cursor.needsReload) {
+      ctx.clearHistoryCache();
+      if (model.active && model.connected && !isRestricted(model.state)) {
+        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
       }
     }
-    if (!result.accepted) return;
+    if (!cursor.accepted) return;
     if (event.kind === "draft") {
       ctx.applyDraftEvent?.(event);
       return;
@@ -601,14 +531,18 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       else acknowledge(receipt);
     }
   }
-  function onFrame(frame) {
+  function onFrame(frame, recovery) {
     if (frame.web === "state") {
       liveStateReceived = true;
       const fromBootstrap = model.bootstrapState;
       model.bootstrapState = false;
       bootstrapController?.abort();
       bootstrapController = null;
-      applyState(frame.state, { fromBootstrap });
+      if (recovery) ctx.clearComposerOwnEchoes?.();
+      applyState(frame.state, {
+        fromBootstrap,
+        recovery: sync.receiveStateFrame(frame.state, recovery),
+      });
     } else if (frame.web === "events") consumeEvents(frame.events);
     else if (frame.event) consumeEvent(frame.event, frame.boot, frame.streamId);
     else if (frame.chat) {

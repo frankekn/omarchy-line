@@ -49,6 +49,7 @@ interface StopLoginModule {
   stored: Map<string, string>;
   failDelete: { on: boolean };
   failTeardown: { on: boolean };
+  failReplayClear: { on: boolean };
   stateWrites: { blocked: boolean };
   nextDelete(key: string): Promise<void>;
   statuses: string[];
@@ -66,6 +67,7 @@ interface StopLoginModule {
   refreshLands(token: string): void;
   setLoginState(next: { status: string; reason?: string }): void;
   failAuth: { on: boolean };
+  failProfile: { on: boolean };
   failKind: { value: string };
   failListen: { on: boolean };
   restrictionLog: string[];
@@ -215,7 +217,7 @@ export function getClient() { return client; }
 export function setClient(c) { client = c; }
 function bumpSessionGeneration() { sessionGeneration++; }
 function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g; }
-import { inPushWork, listenForPush } from "${
+import { automaticWorkCancelled, inPushWork, listenForPush } from "${
     new URL("./modules/session.ts", import.meta.url).href
   }";
 function setListenAbort(a) { return a; }
@@ -306,6 +308,7 @@ export const fakeClient = {
   },
   async getMyProfile() {
     calls.profile++;
+    if (failProfile.on) throw new Error("synthetic profile failure");
     return { mid: "u-self", displayName: "self" };
   },
 };
@@ -461,7 +464,9 @@ const sentRequests = { forgetInFlight() {} };
 function clearSessionCaches() {}
 function resetStickerCache() {}
 function clearAlbumCache() {}
-function clearEvents() {
+export const failReplayClear = { on: false };
+function clearEvents(required = false) {
+  if (required && failReplayClear.on) throw new Error("event storage unavailable");
   if (failTeardown.on) throw new Error("synthetic teardown failure");
 }
 export const logoutCleanupHooks = new Set();
@@ -480,6 +485,7 @@ function setForceFullRefresh() {}
 function refreshChats() { calls.refresh++; }
 function backoffDelay() { return 1; }
 export const failKind = { value: "network" };
+export const failProfile = { on: false };
 function classifyLoginError() { return failKind.value; }
 function qrLoginReason() { return "unknown"; }
 const RESTRICTED_TEXT = "synthetic restricted text";
@@ -665,6 +671,39 @@ Deno.test("a resume LINE refuses for a restriction is held before its cleanup, w
   assertEquals(m.restrictionLog, ["hold", "cleanup"]);
   assertEquals(m.calls.cleared, [], "the stored session is kept");
   assertEquals(m.getLogin().reason, "restricted");
+});
+
+for (const path of ["resume", "qr"]) {
+  Deno.test(`${path} holds a profile refusal before push, refresh or automatic revoke`, async () => {
+    const m = await load();
+    m.fakeClient.base.profile = undefined;
+    m.failProfile.on = true;
+    m.failKind.value = "restricted";
+    if (path === "resume") assertEquals(await m.tryResume(), "error");
+    else assert(await m.startLogin());
+    assertEquals(m.calls.profile, 1);
+    assertEquals(m.getLogin().settled, false);
+    assert(!m.statuses.includes("idle"));
+    assertEquals(m.restrictionLog.slice(-2), ["hold", "cleanup"]);
+    assertEquals(m.calls.listen, 0);
+    assertEquals(m.calls.refresh, 0);
+    assertEquals(m.calls.revoked, []);
+    assertEquals(m.calls.cleared, []);
+    assertEquals(m.getClient(), null);
+  });
+}
+
+Deno.test("QR cannot commit another account until previous events have been cleared", async () => {
+  const m = await load();
+  m.failReplayClear.on = true;
+  assert(await m.startLogin());
+  assertEquals(m.calls.commit, 0);
+  assertEquals(m.calls.listen, 0);
+  assertEquals(m.getClient(), null);
+  assertEquals(m.getLogin().status, "error");
+  m.failReplayClear.on = false;
+  assert(await m.startLogin());
+  assertEquals(m.calls.commit, 1);
 });
 
 Deno.test("a QR login that fails while a restriction is held keeps it", async () => {
@@ -1506,6 +1545,22 @@ const LEGY = "https://legy.invalid";
 async function passes(f: (url: string) => Promise<Response>, path: string) {
   return await f(LEGY + path).then(() => true, () => false);
 }
+
+Deno.test("a retired refresh cannot make a nested key lookup after the halt was lifted", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  const work = new AbortController();
+  const pending = withAutomaticTrafficGuard(async () => {
+    await Promise.resolve();
+    return await withAutomaticTrafficGuard(() => passes(send, "/S4"));
+  }, work.signal);
+  m.setRestriction({ code: "BANNED", since: 1 });
+  work.abort();
+  m.setRestriction(null);
+  assertEquals(await pending, false);
+  assert(await passes(send, "/S4"));
+});
 
 Deno.test("a restriction after media bytes blocks the follow-up metadata request", async () => {
   const m = await load();

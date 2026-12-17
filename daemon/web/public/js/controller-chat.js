@@ -1,37 +1,37 @@
 // Chat navigation and history requests. Uses protocol projections and injected
 // view actions.
 import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
-import { PREVIEW_CACHE_MAX, putPreview } from "./preview-cache.js";
+import { makePreviewLoader } from "./preview-loader.js";
 import { makeHistoryStore } from "./history-store.js";
 import { currentProfile, profileApiBase } from "./dom.js";
 import { isRestricted } from "./model.js";
+import { createSyncEngine, isGroupChat } from "./sync-engine.js";
 export function createChatController(ctx, { fetchHistory } = {}) {
   const model = ctx.model;
+  const sync = ctx.sync ?? createSyncEngine();
   const historyStore = makeHistoryStore({
     loadCachedHistory: (account, chat) => ctx.loadCachedHistory(account, chat),
     saveCachedHistory: (account, chat, rows) =>
       ctx.saveCachedHistory(account, chat, rows),
   });
-  const previewRetries = new Set();
-  // The daemon returns the same preview failure for inaccessible and missing
-  // notes. Avoid requesting the same picture on every quick chat switch.
-  const noteFailures = new Map();
-  const NOTE_RETRY_MS = 5 * 60_000;
+  const previewLoader = makePreviewLoader({
+    model,
+    command: (cmd, args) => ctx.command(cmd, args),
+    isTransportReady: () => ctx.isTransportReady?.(),
+    visiblePreviewIds: () => ctx.visiblePreviewIds(),
+    updatePreviewRow: (id) => ctx.updatePreviewRow?.(id),
+    deferPreview: (id, chat) => ctx.deferPreview?.(id, chat),
+    clearMediaPath: (account, chat, id, stalePath) =>
+      historyStore.clearMediaPath(account, chat, id, stalePath),
+  });
   let membersGeneration = 0;
-  let previewGeneration = 0;
   let stoppedBefore = null;
   let cachedIds = new Set();
-  let historyLiveLoaded = false;
-  let needsMembers = false;
   let httpHistoryAbort = null;
   let httpHistoryChat = "";
   let revalidateAfterHttp = false;
   function clearTransientMediaState() {
-    previewGeneration++;
-    previewRetries.clear();
-    noteFailures.clear();
-    model.previews.clear();
-    model.previewPending.clear();
+    previewLoader.reset();
     for (const url of model.localPreviews.values()) {
       try {
         URL.revokeObjectURL(url);
@@ -66,7 +66,8 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   }
   function syncHydratedMessages(account, chat, rows) {
     if (
-      model.account !== account || model.active !== chat || historyLiveLoaded
+      model.account !== account || model.active !== chat ||
+      sync.isHistoryLiveLoaded()
     ) return;
     const pending = model.messages.filter((m) => m?.pending);
     model.messages = mergeHistory(rows, pending, model.account);
@@ -164,8 +165,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     revalidateAfterHttp = false;
     stoppedBefore = null;
     cachedIds = new Set();
-    historyLiveLoaded = false;
-    needsMembers = false;
+    sync.resetChat();
     clearHistoryCache();
     model.historyGeneration++;
     model.active = "";
@@ -192,27 +192,41 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.renderMessages("preserve");
   }
   function loadMembers(chat, account, generation) {
-    if (!(chat.startsWith("c") || chat.startsWith("r"))) return;
+    if (!isGroupChat(chat)) return;
+    sync.onMembersLoading();
     ctx.command("members", { chat }).then((members) => {
       if (
         generation === membersGeneration && model.account === account &&
-        model.active === chat && Array.isArray(members)
+        model.active === chat
       ) {
-        model.readerCount = members.length;
-        historyStore.setReaderCount(account, chat, members.length);
-        model.members = members;
-        model.membersError = "";
-        ctx.updateMentionPicker();
+        sync.onMembersFinished();
+        if (Array.isArray(members)) {
+          model.readerCount = members.length;
+          historyStore.setReaderCount(account, chat, members.length);
+          model.members = members;
+          model.membersError = "";
+          ctx.updateMentionPicker();
+        }
       }
     }).catch((error) => {
       if (
         generation !== membersGeneration || model.account !== account ||
         model.active !== chat
       ) return;
-      if (!model.connected) needsMembers = true;
+      sync.onMembersFinished(
+        !model.connected || Boolean(error?.unsent || error?.ambiguous),
+      );
       model.membersError = error?.message || ctx.t("membersUnavailable");
       ctx.updateMentionPicker();
     });
+  }
+  function reloadMembers() {
+    const chat = model.active;
+    if (
+      !chat || !model.connected || isRestricted(model.state) ||
+      !sync.needsMembers()
+    ) return;
+    loadMembers(chat, model.account, ++membersGeneration);
   }
   function openChat(chat) {
     const generation = ++membersGeneration, account = model.account;
@@ -228,8 +242,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       revalidateAfterHttp = false;
     }
     stoppedBefore = null;
-    historyLiveLoaded = false;
-    needsMembers = false;
+    sync.resetChat();
     if (model.newChat?.mid !== chat) model.newChat = null;
     if (model.active) {
       snapshotActiveHistory();
@@ -281,7 +294,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       historyStore.hydrate(account, chat, (rows) => {
         if (
           model.account !== account || model.active !== chat ||
-          historyLiveLoaded
+          sync.isHistoryLiveLoaded()
         ) return;
         cachedIds = new Set(
           rows.map((m) => String(m.id || "")).filter(Boolean),
@@ -293,13 +306,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     model.loadingOlder = false;
     model.noOlder = false;
     model.historyEvents = [];
-    const now = Date.now();
-    for (const [id, path] of model.previews) {
-      if (!path && (noteFailures.get(id) ?? 0) <= now) {
-        model.previews.delete(id);
-        noteFailures.delete(id);
-      }
-    }
+    previewLoader.pruneFailures();
     model.members = [];
     model.membersError = "";
     const cachedReaders = account
@@ -317,9 +324,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.renderSuggestions?.();
     ctx.renderActiveHeader();
     ctx.renderChats(true);
-    if (model.hydrated) {
+    if (
+      model.hydrated || (model.connected && ctx.isTransportReady?.() === false)
+    ) {
       ctx.renderMessages("bottom");
-      needsMembers = chat.startsWith("c") || chat.startsWith("r");
+      sync.markMembersNeeded(chat);
     } else {
       loadHistory(
         chat,
@@ -333,7 +342,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       if (!model.bootstrapState || model.connected) {
         loadMembers(chat, account, generation);
       } else {
-        needsMembers = chat.startsWith("c") || chat.startsWith("r");
+        sync.markMembersNeeded(chat);
       }
     }
     ctx.focusComposer(true);
@@ -390,6 +399,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     httpHistoryChat = "";
     stoppedBefore = null;
     const generation = ++model.historyGeneration;
+    sync.onHistoryLoading();
     model.loading = true;
     model.loadingOlder = false;
     model.noOlder = false;
@@ -435,10 +445,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         count: 50,
         markRead: Boolean(markRead) && !isRestricted(model.state),
       });
-    if (needsMembers && model.active === chat && model.connected) {
-      needsMembers = false;
-      loadMembers(chat, model.account, ++membersGeneration);
-    }
+    if (model.active === chat) reloadMembers();
     let httpSucceeded = false;
     try {
       const rows = await historyReq;
@@ -450,7 +457,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         return;
       }
       httpSucceeded = useHttpBootstrap;
-      historyLiveLoaded = true;
+      sync.onHistoryLoaded(!useHttpBootstrap);
       const fresh = Array.isArray(rows) ? rows : [];
       ctx.reconcilePending(chat, fresh);
       const base = model.messages.filter((m) =>
@@ -489,10 +496,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       }
       if (useHttpBootstrap && model.connected) {
         if (markRead && ctx.isViewingChat()) markCurrentRead();
-        if (needsMembers && model.active === chat) {
-          needsMembers = false;
-          loadMembers(chat, model.account, ++membersGeneration);
-        }
+        if (model.active === chat) reloadMembers();
       }
     } catch (error) {
       if (httpAbort && httpHistoryAbort === httpAbort) {
@@ -612,109 +616,12 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       }
     }
   }
-  function clearStaleMediaPath(account, chat, id, stalePath) {
-    historyStore.clearMediaPath(account, chat, id, stalePath);
-    if (model.active === chat && Array.isArray(model.messages)) {
-      model.messages = model.messages.map((message) =>
-        message && String(message.id || "") === id &&
-          message.mediaPath === stalePath
-          ? { ...message, mediaPath: "" }
-          : message
-      );
-    }
-  }
-  function rememberPreviewRetry(retryKey) {
-    previewRetries.delete(retryKey);
-    previewRetries.add(retryKey);
-    while (previewRetries.size > PREVIEW_CACHE_MAX) {
-      const oldest = previewRetries.keys().next().value;
-      if (oldest === undefined) break;
-      previewRetries.delete(oldest);
-    }
-  }
-  function requestPreview(id, chat, stalePath = "") {
-    if (!id || model.previewPending.has(id) || isRestricted(model.state)) {
-      return;
-    }
-    if ((model.bootstrapState || model.everConnected) && !model.connected) {
-      if (model.active === chat) ctx.deferPreview?.(id, chat);
-      return;
-    }
-    if (!stalePath && model.previews.has(id)) return;
-    const generation = previewGeneration, account = model.account;
-    const retryKey = `${account}\0${id}`;
-    const invalidate = Boolean(stalePath);
-    if (invalidate) {
-      if (model.previews.get(id) === stalePath) model.previews.delete(id);
-      clearStaleMediaPath(account, chat, id, stalePath);
-      if (previewRetries.has(retryKey)) {
-        if (!model.previews.has(id)) model.previews.set(id, "");
-        if (model.active === chat) ctx.updatePreviewRow(id);
-        return;
-      }
-      rememberPreviewRetry(retryKey);
-    }
-    const note = model.active === chat &&
-      model.messages.some((row) =>
-        String(row.id) === id && row.postEvent?.kind === "note" && !row.unsent
-      );
-    model.previewPending.add(id);
-    if (invalidate && model.active === chat) ctx.updatePreviewRow(id);
-    function remember(path) {
-      if (generation !== previewGeneration || model.account !== account) {
-        return;
-      }
-      const inActiveChat = model.active === chat;
-      const visible = model.previews.size >= PREVIEW_CACHE_MAX
-        ? ctx.visiblePreviewIds()
-        : new Set();
-      const evicted = [];
-      if (!putPreview(model.previews, id, path, visible, evicted)) {
-        if (inActiveChat) ctx.deferPreview(id, chat);
-        return;
-      }
-      for (const victim of evicted) ctx.updatePreviewRow(victim);
-      if (inActiveChat) ctx.updatePreviewRow(id);
-    }
-    const args = invalidate
-      ? { chat, messageId: id, invalidate: true }
-      : { chat, messageId: id };
-    ctx.command("preview", args).then((data) => {
-      if (generation === previewGeneration) model.previewPending.delete(id);
-      if (generation === previewGeneration) noteFailures.delete(id);
-      remember(data?.path ? String(data.path) : "");
-    }).catch((error) => {
-      if (generation === previewGeneration) model.previewPending.delete(id);
-      const offlineOrResync = Boolean(
-        error?.offline || error?.resync ||
-          ((model.bootstrapState || model.everConnected) && !model.connected),
-      );
-      if (offlineOrResync) {
-        if (invalidate) previewRetries.delete(retryKey);
-        if (
-          generation === previewGeneration && model.account === account &&
-          model.active === chat
-        ) {
-          ctx.deferPreview?.(id, chat);
-          ctx.updatePreviewRow(id);
-        }
-        return;
-      }
-      if (
-        note && generation === previewGeneration && model.account === account
-      ) {
-        noteFailures.set(id, Date.now() + NOTE_RETRY_MS);
-        if (noteFailures.size > PREVIEW_CACHE_MAX) {
-          noteFailures.delete(noteFailures.keys().next().value);
-        }
-      }
-      remember("");
-    });
-  }
   function removeChatCache(chat) {
     return historyStore.removeChat(model.account, chat);
   }
+  const { requestPreview } = previewLoader;
   return {
+    reloadMembers,
     markCurrentRead,
     closeChat,
     openChat,

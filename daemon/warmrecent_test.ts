@@ -18,6 +18,7 @@ interface Module {
   store(mid: string): void;
   restrict(): void;
   retireAfter(n: number): void;
+  cancelDuringRead(): void;
 }
 
 const PRELUDE = `
@@ -33,16 +34,25 @@ export function restrict() { restriction = { code: "ABUSE_BLOCK" }; }
 let current = 1;
 let retireAt = Infinity;
 export function retireAfter(n: number) { retireAt = n; }
-function sessionIsCurrent(c: unknown, g: number) { return c === owner && g === current; }
+let work = new AbortController();
+function automaticWorkSignal(c: unknown, g: number) {
+  return c === owner && g === current ? work.signal : AbortSignal.abort();
+}
+let cancelOnRead = false;
+export function cancelDuringRead() { cancelOnRead = true; }
 const me = { mid: "ME" };
 const messageStore = {
   async tail(_me: string, mid: string, n: number) {
+    if (cancelOnRead) {
+      work.abort();
+      work = new AbortController();
+    }
     return stored.has(mid) ? Array.from({ length: Math.min(n, 3) }, (_, i) => ({ id: mid + i })) : null;
   },
 };
 async function convertHistoryPage(_raws: unknown[], mid: string) {
   converted.push(mid);
-  if (converted.length >= retireAt) current++;
+  if (converted.length >= retireAt) { current++; work.abort(); }
   return [];
 }
 export { warmRecentChats };
@@ -71,6 +81,15 @@ Deno.test("the most recent stored chats are warmed, newest first", async () => {
     "c9",
     "c8",
   ]);
+});
+
+Deno.test("a cancelled warm-up skips conversion even if the session resumed during disk I/O", async () => {
+  const m = await load();
+  m.setChats(rows(1));
+  m.store("c0");
+  m.cancelDuringRead();
+  await m.warmRecentChats(m.owner, 1);
+  assertEquals(m.converted, []);
 });
 
 Deno.test("once per session", async () => {

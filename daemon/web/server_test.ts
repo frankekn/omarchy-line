@@ -3428,6 +3428,12 @@ Deno.test("bridge ping bypasses inbound queue without head-of-line blocking", as
     }
     ws.send('{"web":"ping"}');
     assertEquals(await pong, '{"web":"pong"}');
+    const numbered = Promise.withResolvers<string>();
+    ws.addEventListener("message", (ev) => numbered.resolve(String(ev.data)), {
+      once: true,
+    });
+    ws.send('{"web":"ping","probe":23}');
+    assertEquals(await numbered.promise, '{"web":"pong","probe":23}');
   } finally {
     release();
     Object.defineProperty(Deno, "connect", {

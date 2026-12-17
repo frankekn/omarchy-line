@@ -140,10 +140,10 @@ export function createComposerView(ctx) {
   $("message-input").addEventListener("compositionstart", () => {
     composing = true;
   });
-  $("message-input").addEventListener("compositionend", () => {
+  $("message-input").addEventListener("compositionend", (event) => {
     if (!composing) return;
     composing = false;
-    ctx.composerInput();
+    ctx.composerInput({ compositionCancelled: event.data === "" });
   });
   $("message-input").addEventListener("input", () => {
     selectionBeforeKey = null;

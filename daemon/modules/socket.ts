@@ -98,6 +98,7 @@ import {
   chats,
   chatSummaryStore,
   dirtyMids,
+  eventSeq,
   isChatMid,
   isHidden,
   login,
@@ -422,6 +423,7 @@ async function handle(
 
   const eventReply = handleEventCommand(req, {
     eventLog,
+    liveSeq: eventSeq,
     bootId: BOOT_ID,
     isChatMid,
     setFilter,
@@ -976,7 +978,22 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         return "";
       }
     },
+    eventsCurrent(cursor) {
+      if (
+        !client || login.status !== "ok" || !cursor || cursor === "tail" ||
+        cursor.boot !== BOOT_ID ||
+        !cursor.streamId
+      ) return false;
+      try {
+        return cursor.seq === eventSeq &&
+          cursor.streamId === eventLog.streamId() &&
+          cursor.seq === eventLog.lastSeq();
+      } catch {
+        return false;
+      }
+    },
     eventsFrame(cursor: EventsCursor | null): string | null {
+      if (!client || login.status !== "ok") return null;
       try {
         const lastSeq = eventLog.lastSeq();
         const streamId = eventLog.streamId();
@@ -991,7 +1008,11 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         let truncated = false;
         if (cursor === "tail") {
           eventsOut = [];
-        } else if (cursor && cursor.streamId && !sameStream) {
+        } else if (
+          cursor && (lastSeq !== eventSeq || (cursor.streamId && !sameStream))
+        ) {
+          // A failed final insert has no later row to reveal the gap. The
+          // socket events command also treats a live/durable mismatch as incomplete.
           eventsOut = [];
           truncated = true;
         } else if (cursor && (sameStream || sameBoot)) {

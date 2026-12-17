@@ -89,11 +89,13 @@ export interface MediaArchiveQueueDeps<TOwner, TMsg> {
   limit: <T>(fn: () => Promise<T>) => Promise<T>;
   isRestricted: () => boolean;
   isSessionCurrent: (owner: TOwner, generation: number) => boolean;
+  workSignal: (owner: TOwner, generation: number) => AbortSignal;
   isRecalled?: (id: string) => boolean;
   fetchMedia: (
     tm: TMsg,
     id: string,
     preview: boolean,
+    signal: AbortSignal,
   ) => Promise<{ path: string } | { error: Error }>;
   classifyError: (error: unknown) => string;
   onRestricted: (error: unknown) => void;
@@ -115,7 +117,7 @@ export function createMediaArchiveQueue<TOwner, TMsg>(
   deps: MediaArchiveQueueDeps<TOwner, TMsg>,
 ): MediaArchiveQueue<TOwner, TMsg> {
   const maxQueued = deps.maxQueued ?? INCOMING_MEDIA_QUEUE_MAX;
-  const activeKeys = new Set<string>();
+  const activeKeys = new Map<string, AbortSignal>();
   let queued = 0;
 
   function enqueue(
@@ -134,40 +136,32 @@ export function createMediaArchiveQueue<TOwner, TMsg>(
     }
     if (queued >= maxQueued) return false;
     const key = `${id}:${preview ? "p" : "o"}`;
-    if (activeKeys.has(key)) return false;
-
-    activeKeys.add(key);
+    const signal = deps.workSignal(owner, generation);
+    if (
+      signal.aborted || activeKeys.has(key) && !activeKeys.get(key)?.aborted
+    ) return false;
+    const live = () =>
+      !signal.aborted && !deps.isRestricted() &&
+      deps.isSessionCurrent(owner, generation);
+    function failed(error: unknown) {
+      if (
+        deps.isSessionCurrent(owner, generation) &&
+        deps.classifyError(error) === "restricted"
+      ) {
+        deps.onRestricted(error);
+      } else if (live() && error instanceof Error) deps.onGone?.(id, error);
+    }
+    activeKeys.set(key, signal);
     queued++;
     void deps.limit(async () => {
       try {
-        if (
-          !deps.isSessionCurrent(owner, generation) || deps.isRestricted() ||
-          deps.isRecalled?.(id)
-        ) {
-          return;
-        }
-        const cached = await deps.fetchMedia(tm, id, preview);
-        if ("error" in cached) {
-          if (
-            deps.isSessionCurrent(owner, generation) &&
-            deps.classifyError(cached.error) === "restricted"
-          ) {
-            deps.onRestricted(cached.error);
-          } else if (deps.onGone) {
-            deps.onGone(id, cached.error);
-          }
-        }
+        if (!live() || deps.isRecalled?.(id)) return;
+        const cached = await deps.fetchMedia(tm, id, preview, signal);
+        if ("error" in cached) failed(cached.error);
       } catch (error) {
-        if (
-          deps.isSessionCurrent(owner, generation) &&
-          deps.classifyError(error) === "restricted"
-        ) {
-          deps.onRestricted(error);
-        } else if (error instanceof Error && deps.onGone) {
-          deps.onGone(id, error);
-        }
+        failed(error);
       } finally {
-        activeKeys.delete(key);
+        if (activeKeys.get(key) === signal) activeKeys.delete(key);
         queued = Math.max(0, queued - 1);
       }
     }).catch(() => {});

@@ -18,7 +18,7 @@ import { BaseClient, InternalError } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
 import type { Operation } from "@evex/linejs-types";
 import { TCompactProtocol } from "thrift";
-import { loadBlocks } from "./slice_helper.ts";
+import { loadBlocks, watchdogSession } from "./slice_helper.ts";
 
 interface Module {
   calls: { listen: number };
@@ -50,7 +50,6 @@ export const RECONNECT_BASE_MS = 1_000;
 export const RECONNECT_CAP_MS = 60_000;
 export const PUSH_REINIT_GRACE_MS = 5;
 export let lastPushAt = 0;
-let reconnecting = false;
 let lastReconnectAt = 0;
 let reconnectAttempts = 0;
 let nextReconnectAt = 0;
@@ -66,9 +65,7 @@ function setLink(next: LinkState | null) {
   if (next) linkEdges.push(next.push);
   link = next;
 }
-import { listenForPush } from "${
-    new URL("./modules/session.ts", import.meta.url).href
-  }";
+${watchdogSession}
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 export function startListen() {
@@ -288,6 +285,7 @@ for (const lift of [false, true]) {
     );
     await started.promise;
     const reconnect = m.reconnectPush("manual");
+    let resumed: Promise<void> | undefined;
     assertEquals(
       reader.signal.aborted,
       false,
@@ -297,7 +295,7 @@ for (const lift of [false, true]) {
       m.haltForRestriction(refused("ABUSE_BLOCK"));
       assertEquals(reader.signal.aborted, true);
       m.liftRestriction();
-      void m.reconnectPush("manual");
+      resumed = m.reconnectPush("manual");
     }
     base.push.opStream.enqueue(
       { type: "NOTIFIED_EDIT_MESSAGE", message } as Operation,
@@ -305,6 +303,7 @@ for (const lift of [false, true]) {
     // End the fake producer after its first attempt, without waiting for retry.
     base.authToken = undefined;
     await reconnect;
+    await resumed;
     assertEquals(delivered, []);
     release.resolve();
     await edited.promise;

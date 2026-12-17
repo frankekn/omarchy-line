@@ -8,6 +8,20 @@
  */
 import { assert } from "@std/assert";
 
+/** Each watchdog slice has its own fake client and cancellation lifetime. */
+export const watchdogSession = `
+import { listenForPush, waitForAutomaticWork } from "${
+  new URL("./modules/session.ts", import.meta.url).href
+}";
+let sessionGeneration = 0;
+let automaticWork = new AbortController();
+function automaticWorkSignal() { return automaticWork.signal; }
+function cancelAutomaticWork() {
+  automaticWork.abort();
+  automaticWork = new AbortController();
+}
+`;
+
 /** Files the slicer scans for markers, in order. */
 export async function markerSources(): Promise<URL[]> {
   const sources = [new URL("./daemon.ts", import.meta.url)];

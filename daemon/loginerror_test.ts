@@ -213,18 +213,19 @@ Deno.test("post-login teardown distinguishes committed credentials from candidat
   );
   const start = source.indexOf("    await onLoggedIn(c);");
   const branch = source.slice(start, source.indexOf("  } finally {", start));
-  assertEquals(branch.includes("const terminal = committed;"), true);
   assertEquals(
-    branch.includes(
-      "await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));",
-    ),
+    branch.includes("const terminal = committed && !restricted;"),
     true,
   );
   assertEquals(
-    branch.indexOf(
-      "await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));",
-    ) <
-      branch.indexOf('await setLogin("error"'),
+    branch.includes("const revoke = candidate !== null && !restricted;"),
+    true,
+  );
+  const cleanup = branch.indexOf(
+    "await trackLogout(logoutClaimed(revoke, terminal, candidate));",
+  );
+  assertEquals(
+    cleanup >= 0 && cleanup < branch.indexOf('await setLogin("error"'),
     true,
   );
   assertEquals(branch.includes('attempt: "manual"'), true);
@@ -240,12 +241,15 @@ Deno.test("a failed QR attempt preserves the stored resumable session", async ()
     start,
     source.indexOf("async function onLoggedIn", start),
   );
-  assertEquals(branch.includes("const terminal = committed;"), true);
+  assertEquals(
+    branch.includes("const terminal = committed && !restricted;"),
+    true,
+  );
   assertEquals(branch.includes(".stageLogin()"), true);
   assertEquals(branch.includes("await storage.commit(c.authToken);"), true);
   assertEquals(
     branch.includes(
-      "await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));",
+      "await trackLogout(logoutClaimed(revoke, terminal, candidate));",
     ),
     true,
   );

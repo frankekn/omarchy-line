@@ -40,6 +40,7 @@ import { type FileStamp, type PageQuery, stamp } from "./historypages.ts";
 import {
   comparableLine,
   idCompare,
+  isRecordUnsent,
   mergeJsonlRecord,
   messageIdOf,
   parseJsonlLine,
@@ -91,7 +92,17 @@ interface MessageIndex {
   recs: Map<string, Json>;
 }
 
-interface ChatFile extends MessageIndex {
+interface IndexedState extends MessageIndex {
+  /** Estimated live lines outside the capped index, for compaction only. */
+  droppedLines: number;
+  droppedMin?: string;
+  droppedMax?: string;
+  /** Live sizes only. Replacing or dropping an id refunds its old charge. */
+  sizes: Map<string, number>;
+  bytes: number;
+}
+
+interface ChatFile extends IndexedState {
   path: string;
   /** `${myMid}/${chat}` -- the live-entry check for a deferred rewrite. */
   key: string;
@@ -102,15 +113,10 @@ interface ChatFile extends MessageIndex {
   nextCompactCheck?: number;
   /** Unknown until the first read or append, including after LRU eviction. */
   needsSeparator?: boolean;
-  /** Estimated live lines outside the capped index, for compaction only. */
-  droppedLines: number;
-  droppedMin?: string;
-  droppedMax?: string;
-  /** Live sizes only. Replacing or dropping an id refunds its old charge. */
-  sizes: Map<string, number>;
-  bytes: number;
   /** serialized lines awaiting the next flush. */
   pending: string[];
+  /** Failed privacy markers must also suppress a cold, synchronous re-fetch. */
+  hiddenUntilReload?: Set<string>;
   /** A rewrite is in flight -- eviction must skip this file (see compact). */
   compacting: boolean;
   /** Queued or running disk work; eviction must keep its file owner. */
@@ -123,7 +129,7 @@ interface ChatFile extends MessageIndex {
 
 /** Compaction uses an uncapped scratch index. Only cached files track bytes. */
 function applyLine(
-  index: MessageIndex | ChatFile,
+  index: MessageIndex | IndexedState,
   line: Json,
   raw: string,
 ): void {
@@ -240,36 +246,64 @@ async function needsSeparator(path: string): Promise<boolean> {
   }
 }
 
+function createIndexedState(): IndexedState {
+  return {
+    order: [],
+    seen: new Set(),
+    recs: new Map(),
+    sizes: new Map(),
+    bytes: 0,
+    droppedLines: 0,
+    droppedMin: undefined,
+    droppedMax: undefined,
+  };
+}
+
 function clearIndex(f: ChatFile): void {
-  f.order = [];
-  f.seen.clear();
-  f.recs.clear();
-  f.sizes.clear();
-  f.bytes = 0;
-  f.droppedLines = 0;
-  f.droppedMin = f.droppedMax = undefined;
+  Object.assign(f, createIndexedState());
+}
+
+function invalidateCache(f: ChatFile): void {
+  clearIndex(f);
+  f.loaded = false;
+  f.diskLines = 0;
+  f.nextCompactCheck = undefined;
+  f.needsSeparator = undefined;
 }
 
 async function loadFile(f: ChatFile): Promise<void> {
+  const stage = createIndexedState();
+  let diskLines = 0;
+  let sep: boolean | undefined;
+  let sawDiskLine = false;
   try {
     // Replace the count: lines flushed before this load are already on disk.
-    const snapshot = await scanJsonl(
-      f.path,
-      (line, raw) => applyLine(f, line, raw),
-    );
-    f.diskLines = snapshot.lines;
-    f.needsSeparator = snapshot.needsSeparator;
-  } catch {
-    // A partial snapshot could be missing later recalls or deletions.
-    clearIndex(f);
-    f.diskLines = 0;
+    const snapshot = await scanJsonl(f.path, (line, raw) => {
+      sawDiskLine = true;
+      applyLine(stage, line, raw);
+    });
+    diskLines = snapshot.lines;
+    sep = snapshot.needsSeparator;
+  } catch (error) {
+    // A partial snapshot could be missing later recalls or deletions. Only a
+    // missing file is known empty; keep read errors cold so later reads retry.
+    if (!(error instanceof Deno.errors.NotFound) || sawDiskLine) {
+      invalidateCache(f);
+      return;
+    }
   }
   // The writing chain prevents a flush from moving these lines to disk while
   // the snapshot is read. No append can interleave with this synchronous loop.
   for (const raw of f.pending) {
     const parsed = parseJsonlLine(raw);
-    if (parsed) applyLine(f, parsed, raw.trimEnd());
+    if (parsed) applyLine(stage, parsed, raw.trimEnd());
   }
+  Object.assign(f, stage);
+  f.diskLines = diskLines;
+  f.needsSeparator = sep;
+  f.nextCompactCheck = undefined;
+  // A successful flush alone does not repopulate the cold in-memory index.
+  f.hiddenUntilReload = undefined;
   f.loaded = true;
 }
 
@@ -361,7 +395,11 @@ export interface MessageStoreObserver {
     before: FileStamp,
     after: FileStamp,
   ): void;
-  onFileDirty?(myMid: string, chat: string): void;
+  onFileDirty?(
+    myMid: string,
+    chat: string,
+    failedIds?: ReadonlySet<string>,
+  ): void;
 }
 
 export interface MessageStoreOptions {
@@ -382,6 +420,7 @@ export function createMessageStore(
   opts: MessageStoreOptions = {},
 ): MessageStore {
   const files = new Map<string, ChatFile>();
+  const uncommittedPages = new WeakSet<Json[]>();
   const maxIndexBytes = opts.maxIndexBytes ?? STORE_INDEX_BYTES;
   const compactMinLines = opts.compactMinLines ?? COMPACT_MIN_LINES;
   const compactRatio = opts.compactRatio ?? COMPACT_RATIO;
@@ -422,12 +461,35 @@ export function createMessageStore(
     }
   }
 
+  function notifyFileDirty(f: ChatFile, failedIds?: ReadonlySet<string>): void {
+    const sep = f.key.indexOf("/");
+    if (sep <= 0) return;
+    try {
+      opts.onWrite?.onFileDirty?.(
+        f.key.slice(0, sep),
+        f.key.slice(sep + 1),
+        failedIds,
+      );
+    } catch {
+      f.observerDirty = true;
+    }
+  }
+
+  function callSetPending(f: ChatFile, pending: boolean): void {
+    try {
+      opts.onWrite?.setPending?.(f.key, pending);
+    } catch {
+      f.observerDirty = true;
+      if (!pending) notifyFileDirty(f);
+    }
+  }
+
   function queueWork(f: ChatFile, work: () => Promise<void>): Promise<void> {
     f.busy++;
     f.writing = f.writing.then(work).finally(() => {
       f.busy--;
       if (!f.busy && !f.pending.length) {
-        opts.onWrite?.setPending?.(f.key, false);
+        callSetPending(f, false);
       }
       if (!f.loading) trimFiles();
     });
@@ -444,12 +506,7 @@ export function createMessageStore(
         loaded: false,
         loading: null,
         diskLines: 0,
-        droppedLines: 0,
-        order: [],
-        seen: new Set(),
-        recs: new Map(),
-        sizes: new Map(),
-        bytes: 0,
+        ...createIndexedState(),
         pending: [],
         compacting: false,
         busy: 0,
@@ -551,12 +608,20 @@ export function createMessageStore(
           const after = await Deno.lstat(f.path).catch(() => null);
           const sep = f.key.indexOf("/");
           if (after?.isFile && sep > 0) {
-            fileCompacted(
-              f.key.slice(0, sep),
-              f.key.slice(sep + 1),
-              stamp(before),
-              stamp(after),
-            );
+            try {
+              fileCompacted(
+                f.key.slice(0, sep),
+                f.key.slice(sep + 1),
+                stamp(before),
+                stamp(after),
+              );
+            } catch {
+              f.observerDirty = true;
+              notifyFileDirty(f);
+            }
+          } else {
+            f.observerDirty = true;
+            notifyFileDirty(f);
           }
         }
       }
@@ -581,16 +646,6 @@ export function createMessageStore(
     // A kept plaintext is a live line of its own, not a dead one.
     for (const rec of f.recs.values()) if (rec._plain) live++;
     return f.diskLines > live * compactRatio;
-  }
-
-  function notifyFileDirty(f: ChatFile): void {
-    const sep = f.key.indexOf("/");
-    if (sep > 0) {
-      opts.onWrite?.onFileDirty?.(
-        f.key.slice(0, sep),
-        f.key.slice(sep + 1),
-      );
-    }
   }
 
   async function flushFile(f: ChatFile): Promise<void> {
@@ -622,9 +677,37 @@ export function createMessageStore(
       });
       f.needsSeparator = false;
     } catch {
-      f.needsSeparator = undefined; // a partial write may have left a torn line
+      // Discard speculative messages, but never reveal a row hidden by a
+      // failed recall or delete. Keep only a minimal marker per id ahead of
+      // later appends. Retry on the next write or flush, without a timer loop.
+      const hidden = new Map<string, string>();
+      const failedIds = new Set<string>();
+      for (const raw of lines) {
+        const line = parseJsonlLine(raw);
+        if (!line) continue;
+        const id = messageIdOf(line);
+        if (!id) continue;
+        failedIds.add(id);
+        if (line._deleted === true) {
+          hidden.set(
+            id,
+            safeLine({ chatMid: line.chatMid, id, _deleted: true }) + "\n",
+          );
+        } else if (!hidden.has(id) && isRecordUnsent(line)) {
+          hidden.set(
+            id,
+            safeLine({ chatMid: line.chatMid, id, _unsent: true }) + "\n",
+          );
+        }
+      }
+      if (hidden.size) {
+        f.hiddenUntilReload ??= new Set();
+        for (const id of hidden.keys()) f.hiddenUntilReload.add(id);
+        f.pending = [...hidden.values(), ...f.pending];
+      }
+      invalidateCache(f);
       f.observerDirty = true;
-      notifyFileDirty(f);
+      notifyFileDirty(f, failedIds);
       return;
     }
     if (dirty) {
@@ -637,17 +720,22 @@ export function createMessageStore(
         after?.isFile && after.size - prevSize === Buffer.byteLength(body) &&
         sep > 0
       ) {
-        fileSynced(
-          f.key.slice(0, sep),
-          f.key.slice(sep + 1),
-          prevSize,
-          stamp(after),
-          {
-            before: before?.isFile ? stamp(before) : null,
-            lines,
-            hasPending: f.pending.length > 0,
-          },
-        );
+        try {
+          fileSynced(
+            f.key.slice(0, sep),
+            f.key.slice(sep + 1),
+            prevSize,
+            stamp(after),
+            {
+              before: before?.isFile ? stamp(before) : null,
+              lines,
+              hasPending: f.pending.length > 0,
+            },
+          );
+        } catch {
+          f.observerDirty = true;
+          notifyFileDirty(f);
+        }
       } else {
         f.observerDirty = true;
         notifyFileDirty(f);
@@ -682,7 +770,7 @@ export function createMessageStore(
   function enqueue(f: ChatFile, line: Json): void {
     const raw = safeLine(line);
     if (f.loaded) applyLine(f, line, raw);
-    if (!f.pending.length) opts.onWrite?.setPending?.(f.key, true);
+    if (!f.pending.length) callSetPending(f, true);
     f.pending.push(raw + "\n");
     if (f.timer !== null) return;
     f.timer = setTimeout(() => {
@@ -738,7 +826,8 @@ export function createMessageStore(
       const f = validTarget ? fileFor(myMid, chat) : null;
       // A large chat may leave the LRU before its revalidation returns.
       // Reuse only exact matches from the page this request already holds.
-      const served = f && !f.loaded && servedPage?.length
+      const served = f && !f.loaded && servedPage?.length &&
+          !uncommittedPages.has(servedPage)
         ? new Map(servedPage.map((row) => [messageIdOf(row), row]))
         : undefined;
       const out: Json[] = [];
@@ -747,6 +836,7 @@ export function createMessageStore(
         const line: Json = { chatMid: chat, ...(raw as Json) };
         if (opts.shouldKeep && !opts.shouldKeep(myMid, chat, line)) continue;
         const id = messageIdOf(line);
+        if (id && f?.hiddenUntilReload?.has(id)) continue;
         const loadedRec = id
           ? (f?.loaded ? f.recs.get(id) : served?.get(id))
           : undefined;
@@ -818,6 +908,7 @@ export function createMessageStore(
       const page = indexed(f, myMid, chat, { id });
       if (page) return page[0] ?? null;
       await openFile(f);
+      if (!f.loaded) return null;
       const rec = f.recs.get(id);
       return visibleRecord(myMid, chat, rec) ? rec! : null;
     },
@@ -827,7 +918,7 @@ export function createMessageStore(
       const page = indexed(f, myMid, chat, { count });
       if (page) return page.length ? page : null;
       await openFile(f);
-      if (!f.order.length) return null;
+      if (!f.loaded || !f.order.length) return null;
       const want = Math.max(1, count);
       const picked: Json[] = [];
       for (let i = f.order.length - 1; i >= 0 && picked.length < want; i--) {
@@ -835,7 +926,9 @@ export function createMessageStore(
         if (visibleRecord(myMid, chat, rec)) picked.push(rec!);
       }
       if (!picked.length) return null;
-      return picked.reverse();
+      const out = picked.reverse();
+      if (f.pending.length || f.busy) uncommittedPages.add(out);
+      return out;
     },
     async pageBefore(myMid, chat, anchorId, count) {
       if (!storable(myMid, chat)) return null;
@@ -843,6 +936,7 @@ export function createMessageStore(
       const page = indexed(f, myMid, chat, { count, before: anchorId });
       if (page) return page;
       await openFile(f);
+      if (!f.loaded) return null;
       let at = f.order.lastIndexOf(anchorId);
       let deletedAnchor = false;
       if (at < 0) {
@@ -896,8 +990,9 @@ export function createMessageStore(
         const id = parsed ? messageIdOf(parsed) : "";
         if (id) ids.add(id);
       }
-      opts.onWrite?.setPending?.(f.key, true);
+      callSetPending(f, true);
       f.pending = [];
+      f.hiddenUntilReload = undefined;
       clearIndex(f);
       f.loaded = true;
       await queueWork(f, async () => {
@@ -907,10 +1002,21 @@ export function createMessageStore(
             if (id) ids.add(id);
           });
         } catch { /* file may not exist yet */ }
-        await Deno.remove(f.path).catch(() => {});
+        let removed = true;
+        try {
+          await Deno.remove(f.path);
+        } catch (error) {
+          if (!(error instanceof Deno.errors.NotFound)) removed = false;
+        }
         await Deno.remove(`${f.path}.tmp`).catch(() => {});
-        f.diskLines = 0;
-        f.needsSeparator = undefined;
+        if (removed) {
+          f.diskLines = 0;
+          f.needsSeparator = undefined;
+        } else {
+          invalidateCache(f);
+          f.observerDirty = true;
+          notifyFileDirty(f);
+        }
       });
       if (files.get(f.key) === f && idle(f)) files.delete(f.key);
       if (opts.onWrite?.onDeleteChat) {
@@ -921,9 +1027,11 @@ export function createMessageStore(
       return [...ids];
     },
     async flush() {
-      for (const f of files.values()) {
-        if (f.timer !== null) {
-          clearTimeout(f.timer);
+      // Snapshot the LRU. An append during an await moves its file to the
+      // end of the map and must not make this pass visit it twice.
+      for (const f of [...files.values()]) {
+        if (f.timer !== null || f.pending.length) {
+          if (f.timer !== null) clearTimeout(f.timer);
           f.timer = null;
           void queueWork(f, () => flushFile(f));
         }

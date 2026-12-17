@@ -146,6 +146,7 @@ const STATE_DIR = "synthetic-unused-state";
 const guardedFetch = () => { throw new Error("unexpected network access"); };
 const QRCode = { async toFile() {} };
 async function setLogin(status, extra = {}) { states.push({ status, ...extra }); }
+async function clearEvents() {}
 function errorText(error) { return error.message; }
 function errorLine(error) { return error.message; }
 function trackLogout(run) { return run; }

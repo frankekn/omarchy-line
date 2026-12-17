@@ -27,6 +27,7 @@ export interface LocalBridgeBus {
   subscribe(send: (line: string) => void): () => void;
   eventsFrame(cursor: EventsCursor | null): string | null;
   streamId?(): string;
+  eventsCurrent?(cursor: EventsCursor | null): boolean;
   onConnect?(): () => void;
 }
 

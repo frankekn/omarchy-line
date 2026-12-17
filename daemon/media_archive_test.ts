@@ -373,6 +373,64 @@ Deno.test("socket download and preview check local disk before expiry", async ()
   assert(pvLocal > 0 && pvLocal < pvState);
 });
 
+Deno.test("cancelling an active archive subscription releases the worker without marking the file gone", async () => {
+  const work = new AbortController();
+  let gone = 0;
+  const finished = Promise.withResolvers<void>();
+  const queue = createMediaArchiveQueue<string, string>({
+    workSignal: () => work.signal,
+    isRestricted: () => false,
+    isSessionCurrent: () => true,
+    limit: (fn) => fn().finally(() => finished.resolve()),
+    fetchMedia: (_msg, _id, _preview, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      }),
+    classifyError: () => "unknown",
+    onRestricted: () => {},
+    onGone: () => gone++,
+  });
+  assert(queue.enqueue("test", "1", false, "user", 1));
+  assertEquals(queue.pendingCount(), 1);
+  work.abort();
+  await finished.promise;
+  assertEquals(queue.pendingCount(), 0);
+  assertEquals(gone, 0);
+});
+
+Deno.test("a lift cannot revive queued downloads or let old cleanup drop a new reservation", async () => {
+  let work = new AbortController();
+  const jobs: Array<() => Promise<void>> = [];
+  const fetched: string[] = [];
+  const queue = createMediaArchiveQueue<string, string>({
+    limit: <T>(fn: () => Promise<T>) =>
+      new Promise<T>((resolve) => {
+        jobs.push(async () => resolve(await fn()));
+      }),
+    isRestricted: () => false,
+    isSessionCurrent: () => true,
+    workSignal: () => work.signal,
+    fetchMedia: (msg) => {
+      fetched.push(msg);
+      return Promise.resolve({ path: "fixture" });
+    },
+    classifyError: () => "unknown",
+    onRestricted: () => {},
+  });
+  const enqueue = (msg: string) => queue.enqueue(msg, "1", true, "user", 1);
+  assert(enqueue("old"));
+  work.abort();
+  work = new AbortController();
+  assert(enqueue("new"));
+  await jobs[0]();
+  assert(!enqueue("duplicate"));
+  await jobs[1]();
+  assertEquals(fetched, ["new"]);
+  assertEquals(queue.pendingCount(), 0);
+});
+
 Deno.test("createMediaArchiveQueue skips recalled messages both on enqueue and in worker", async () => {
   const recalled = new Set<string>();
   const fetched: string[] = [];
@@ -386,6 +444,7 @@ Deno.test("createMediaArchiveQueue skips recalled messages both on enqueue and i
     limit: async <T>(fn: () => Promise<T>) => await fn(),
     isRestricted: () => false,
     isSessionCurrent: () => true,
+    workSignal: () => new AbortController().signal,
     isRecalled: (id) => recalled.has(id),
     fetchMedia: async (_tm, id) => {
       fetched.push(id);

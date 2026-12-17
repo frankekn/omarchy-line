@@ -8,7 +8,7 @@
  *   deno test -A watchdog_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock } from "./slice_helper.ts";
+import { loadBlock, watchdogSession } from "./slice_helper.ts";
 import {
   isNonLoopbackWebAddr,
   shouldRunSleepMonitor,
@@ -61,7 +61,6 @@ export const RECONNECT_BASE_MS = 1_000;
 export const RECONNECT_CAP_MS = 60_000;
 export const PUSH_REINIT_GRACE_MS = ${opts.grace ?? 20};
 export let lastPushAt = Date.now();
-export let reconnecting = false;
 let lastReconnectAt = 0;
 export let reconnectAttempts = 0;
 export let nextReconnectAt = 0;
@@ -81,20 +80,22 @@ export let listenAbort: AbortController | null = null;
 export let restriction: { code: string; since: number } | null = null;
 export function setRestriction(r: { code: string; since: number } | null) {
   restriction = r;
+  if (r) cancelAutomaticWork();
 }
-import { listenForPush } from "${
-    new URL("./modules/session.ts", import.meta.url).href
-  }";
+${watchdogSession}
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 function haltForRestriction() { calls.halt++; }
 export let client: FakeClient | null = null;
-export function setClient(c: FakeClient | null) { client = c; }
+export function setClient(c: FakeClient | null) {
+  if (c !== client) cancelAutomaticWork();
+  client = c;
+}
 export function setLogin(l: LoginState) { login = l; }
 export function setLastPushAt(t: number) { lastPushAt = t; }
 export function setLastReconnectAt(t: number) { lastReconnectAt = t; }
 export function state() {
-  return { lastPushAt, reconnecting, reconnectAttempts, nextReconnectAt };
+  return { lastPushAt, reconnecting: Boolean(reconnecting), reconnectAttempts, nextReconnectAt };
 }
 export function makeClient(): FakeClient {
   const conn = { close() { calls.close++; } };
@@ -271,6 +272,20 @@ Deno.test("a reconnect leaves the producer running even between attempts", async
   clearTimeout(t);
   assertEquals(c.base.poll.islisten, true);
   assertEquals(alive.calls.listen, 1);
+});
+
+Deno.test("a retired grace wait cannot consume or release a new session's reconnect", async () => {
+  const m = await loadModule({ grace: 20 });
+  m.setClient(m.makeClient());
+  const retired = m.reconnectPush("manual");
+  m.setClient(m.makeClient());
+  const current = m.reconnectPush("manual");
+  await retired;
+  assert(m.state().reconnecting);
+  assertEquals(m.calls.close, 2);
+  await current;
+  assertEquals(m.calls.refresh, 1);
+  assert(!m.state().reconnecting);
 });
 
 Deno.test("a restriction during the grace wait stops both listen and refresh", async () => {

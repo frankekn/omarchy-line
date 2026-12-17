@@ -1,6 +1,6 @@
 // Incremental event catch-up: a first page gets only the ring's watermark,
 // and a reconnecting page gets only the events after its position.
-import { assert, tapSocket, until } from "./harness.js";
+import { assert, CHAT, tapSocket, until } from "./harness.js";
 
 export async function eventsCatchup(h) {
   const { bootId } = await h.state();
@@ -62,5 +62,70 @@ export async function eventsCatchup(h) {
   assert.deepEqual(seqs(events()[2]), [1, 2]);
   assert.equal(events()[2].events.bootId, "stub-restarted");
   h.step("events-restart-whole-ring");
+  await page.close();
+
+  // Only a matching durable cursor permits reuse. The stub normally offers
+  // legacy replay, so model an embedded bridge with an explicit watermark.
+  const fast = await context.newPage();
+  const state = await h.state();
+  state.link = { push: "up" };
+  state.chats.find((row) => row.mid === CHAT).unread = 0;
+  delete state.events;
+  const requests = [];
+  let connection;
+  let attempt = 0;
+  await fast.routeWebSocket("**/api/ws", (ws) => {
+    connection = ws;
+    const round = ++attempt;
+    ws.onMessage((raw) => {
+      const req = JSON.parse(raw);
+      if (req.web === "ping") {
+        ws.send(JSON.stringify({ web: "pong", probe: req.probe }));
+        return;
+      }
+      if (!req.cmd) return;
+      requests.push({ round, cmd: req.cmd });
+      const data = req.cmd === "history"
+        ? [{
+          id: "77",
+          chat: CHAT,
+          time: 1,
+          text: "Fresh history",
+          contentType: "NONE",
+          from: "u-peer",
+        }]
+        : req.cmd === "draftsList"
+        ? { drafts: [], suggestions: [] }
+        : [];
+      ws.send(JSON.stringify({ id: req.id, ok: true, data }));
+    });
+    ws.send(
+      JSON.stringify({ web: "stream", streamId: "same", current: round === 2 }),
+    );
+    ws.send(JSON.stringify({ web: "state", state }));
+    ws.send(
+      JSON.stringify({
+        web: "events",
+        events: { bootId: state.bootId, streamId: "same", seq: 9, events: [] },
+      }),
+    );
+  });
+  await fast.goto(h.base);
+  await fast.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await fast.getByRole("log").getByText("Fresh history").waitFor();
+  const reads = (round) =>
+    requests.filter((r) =>
+      r.round === round && ["history", "draftsList"].includes(r.cmd)
+    ).map((r) => r.cmd).sort();
+  assert.deepEqual(reads(1), ["draftsList", "history"]);
+  await connection.close();
+  await until(() => attempt === 2, "unchanged reconnect");
+  await fast.locator("#connection.connected").waitFor();
+  await fast.waitForTimeout(100);
+  assert.deepEqual(reads(2), []);
+  await connection.close();
+  await until(() => reads(3).length >= 2, "unconfirmed cursor refresh");
+  assert.deepEqual(reads(3), ["draftsList", "history"]);
+  h.step("reuse-only-confirmed-recent-history-and-drafts");
   await context.close();
 }

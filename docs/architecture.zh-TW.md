@@ -24,7 +24,8 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
   （`wire-errors.ts`）、Agent 工具函式庫（`ctl-core.ts`）與遠端 proxy
   （`proxy.ts`、`proxy-config.ts`、`proxy-media.ts`、`proxy-mirror.ts`、
   `proxy-commands.ts`）；而 `daemon/web/` 是自成一體的 Web adapter（`server.ts`、
-  `assets.ts`、`https.ts`、`bridge.ts`、`files.ts`、`media-sniff.ts`、
+  `assets.ts`、`https.ts`、`bridge.ts`、`state-feed.ts`、`event-replay.ts`、
+  `files.ts`、`media-sniff.ts`、
   `transcode.ts`、`uploads.ts`、`push.ts`、`push-store.ts`、`push-watchers.ts`、
   `auth.ts`、`tailscale.ts`、`tls.ts`、`notices.ts`、`http.ts`、`shared.ts`，
   以及包含 `message-node.js` 與 `view-messages.js` 的 `public/js/*`）。
@@ -45,6 +46,31 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
 daemon 透過 [linejs](https://github.com/evex-dev/linejs) 跟 LINE 溝通，linejs 以
 git submodule 的方式放在本專案裡。[vendoring.zh-TW.md](vendoring.zh-TW.md) 說明這個
 fork。
+
+## 模組依賴邊界
+
+箭頭表示部分正式程式的匯入方向。`daemon.ts` 負責組裝兩端。Socket 和 Web 介面共用
+兩個無依賴模組，處理指令准入、通訊型別與錯誤。瀏覽器程式有自己的模組依賴圖。
+
+```mermaid
+flowchart LR
+  root[daemon.ts] --> socket[modules/socket.ts]
+  root --> server[web/server.ts]
+  server --> bridge[web/bridge.ts]
+  socket --> contract[bridge-contract.ts]
+  bridge --> contract
+  socket --> errors[wire-errors.ts]
+  bridge --> errors
+  bridge --> feed[web/state-feed.ts]
+  bridge --> replay[web/event-replay.ts]
+  replay --> contract
+  services[modules/services.ts] --> store[modules/store.ts]
+  services --> index[modules/index.ts]
+  index --> lifecycle[modules/index-lifecycle.ts]
+```
+
+修改這些邊界後，在 `daemon/` 執行 `deno task lint:architecture`。
+需要實際執行的故障案例見[開發文件](development.zh-TW.md)。
 
 ## 兩半怎麼溝通
 
@@ -74,6 +100,17 @@ daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）保存四項 s
   的時候，daemon 也會把每一筆新事件直接推過 socket，所以新訊息一秒內就會出現。
   socket 斷掉之後，面板靠 `events.json` 補齊。
 
+`eventlog-clear.ts` 在切換帳號時保護事件回放。清除前先建立空白的
+`eventlog.db.clear-pending` 標記檔，清除交易使用 SQLite 的 `FULL` 同步模式。
+移除標記並同步目錄後，才接受新事件。若失敗，下次存取時重試。即使上次磁碟故障使標記和
+資料庫都無法寫入，重啟後的新 QR 登入也會在儲存憑證前再次確認已清除舊事件。啟動時若讀不到
+序號，仍可即時傳遞事件。資料庫恢復後，daemon 從原本持久化的序號往後保留缺口，再繼續寫入。
+
+`index-lifecycle.ts` 依帳號和聊天室追蹤待寫資料與修復進度。搜尋索引的交易回滾時，
+不會推進檔案進度。JSONL 追加失敗會使記憶體快取失效，搜尋也會暫時隱藏受影響的資料，
+直到重新核對完成。記憶體只保留必要的收回與刪除標記，等下次追加或明確要求寫入時重試。
+其他寫入失敗的訊息需要重新取得。讀取中斷時，下次仍會再讀取檔案。
+
 主程序共用 Web gateway 和瀏覽器推播服務。各帳號的 LINE 連線、金鑰、限制狀態、事件序號、
 媒體與訊息快取仍各自使用獨立程序與狀態目錄。合併程序需要先隔離所有模組層級快取，也會
 擴大程序崩潰時的影響範圍。變更這些邊界前，先比較各帳號的 `[resources]` 取樣與快取未命中次數。
@@ -91,6 +128,20 @@ default profile 使用 in-process bridge bus；獨立 server 和 named child pro
 子協定的網頁，對大型聊天清單會在 patch 較小時使用帶版本的聊天列差異；舊版網頁
 仍收到完整快照。每條連線先收到完整快照，patch 沒有對應基礎時重新連線。bridge
 會在轉送前套用 Web 自己的 allowlist、上傳 ownership 和剪貼簿限制。
+`bridge.ts` 管理連線、指令准入與上傳檔案的歸屬。`state-feed.ts` 讓訂閱者共用快照讀取結果，
+追蹤增量更新的基準版本，並在回放前重新確認帳號。`event-replay.ts` 解析客戶端提供的游標，
+先驗證回傳的事件序號再建立資料幀。回放資料無效時，客戶端會重新同步。
+
+每個網頁的連線和控制器共用一個 `sync-engine.js` 實例。它追蹤每條連線的首份快照、
+驗證事件游標，並決定恢復連線後要重新查詢哪些資料。游標確認一致時，歷史與草稿最長可沿用
+30 秒。中斷的群組成員查詢可以單獨補載。`connection.js` 管理計時器、探測與等待回覆的指令。
+控制器執行同步決策，並在沿用草稿前檢查本機是否還有待同步的編輯。
+
+`draft-sync.js` 管理待寫入的草稿、辨認自己送出的更新，並核對共用草稿。計時器到期、
+分頁隱藏與重連都使用相同的寫入流程。若建議清單延遲送達，會依序套用期間收到的即時變更。
+`controller-composer.js` 負責編輯器、提及與建議操作。`preview-loader.js` 負責預覽請求、
+快取失效與重試。它會忽略聊天室關閉前發出的舊請求回覆，並保留待重新下載的預覽，直到連線就緒。
+
 bridge 最多同時接受 32 條 WebSocket，拒絕 daemon 主機的剪貼簿指令，`sendFile`
 也只接受網頁上傳的路徑。每個瀏覽器把自己的草稿和未確認傳送存在 local storage。
 網頁用 key 對齊聊天列和訊息列，更新時保留沒有變動的 DOM 節點。
@@ -203,6 +254,13 @@ state 與執行檔路徑可以包含空格，但不能包含換行或逗號：sh
 睡醒後的重連，以及 push 迴圈。它在 journal 寫一行，並把 `state.json` 裡的 link
 寫成 `push: "down"`，帶上 `reason: "restricted"` 和代碼（見
 [protocol.zh-TW.md](protocol.zh-TW.md)）。
+
+`session.ts` 讓目前 client 和登入代次的背景工作共用一個 `AbortSignal`。帳號受限時，
+daemon 會同步取消訊號。手動解除限制後，新工作可取得新訊號，先前的刷新無法再發布舊快照
+或發起金鑰查詢。刷新計時器和推播重連等待共用這個訊號。媒體補載會停止掃描並取消下載訂閱。
+同一份下載的最後一個訂閱者離開時，傳輸才會停止。即使已手動解除限制，同一帳號稍後收到的
+限制回覆仍會生效。更換 client 或登入代次也會取消舊工作。daemon 開始關閉後，新工作無法
+再取得有效訊號。
 
 面板把 link 顯示成提示列，這一行可以點：
 

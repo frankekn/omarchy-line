@@ -11,7 +11,7 @@
  *   deno test -A unhandled_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlock, sliceBlock } from "./slice_helper.ts";
+import { loadBlock, sliceBlock, watchdogSession } from "./slice_helper.ts";
 
 interface RejectClient {
   base: {
@@ -56,7 +56,6 @@ export const RECONNECT_BASE_MS = 1_000;
 export const RECONNECT_CAP_MS = 60_000;
 export const PUSH_REINIT_GRACE_MS = 5;
 export let lastPushAt = Date.now();
-export let reconnecting = false;
 let lastReconnectAt = 0;
 export let reconnectAttempts = 0;
 export let nextReconnectAt = 0;
@@ -74,9 +73,7 @@ export let restriction: { code: string; since: number } | null = null;
 export function setRestriction(r: { code: string; since: number } | null) {
   restriction = r;
 }
-import { listenForPush } from "${
-    new URL("./modules/session.ts", import.meta.url).href
-  }";
+${watchdogSession}
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 function haltForRestriction() { calls.halt++; }

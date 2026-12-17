@@ -77,6 +77,7 @@ function setForceFullRefresh(value: boolean) {
 // The shared vocabulary from the errortext block; the strings are repeated
 // here on purpose, so a drift in daemon.ts fails the assertions below.
 const NET_DOWN_TEXT = "連不上 LINE，稍後重試";
+const RESTRICTED_TEXT = "LINE 限制了這個帳號，已暫停連線";
 const TOKEN_EXPIRED_TEXT = "登入已過期，請重新掃描";
 let refreshResult = true;
 let refreshDelayMs = 0;
@@ -232,6 +233,13 @@ Deno.test("a failed refresh becomes advice, never a raw error", async () => {
     assertEquals(m.refreshErrorHint(), hint);
     m.finishReconnect();
   }
+});
+
+Deno.test("an active restriction takes precedence over older network advice", async () => {
+  const m = await loadModule();
+  m.setRefreshHealth({ at: 0, failures: 1, reason: "network" });
+  m.setRestriction({ code: "BANNED", since: 1 });
+  assertEquals(m.refreshErrorHint(), "LINE 限制了這個帳號，已暫停連線");
 });
 
 Deno.test("the 8s push reconnect is fired, not awaited", async () => {

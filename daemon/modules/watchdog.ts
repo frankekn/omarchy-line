@@ -15,10 +15,13 @@ import { link, login, setLink, writeState } from "./state.ts";
 import { refreshChats, setForceFullRefresh } from "./refresh.ts";
 import {
   abortListen,
+  automaticWorkSignal,
   client,
   listenAbort,
   listenForPush,
+  sessionGeneration,
   setListenAbort,
+  waitForAutomaticWork,
 } from "./session.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { classifyLoginError, errorLine } from "./text.ts";
@@ -36,7 +39,6 @@ import type { Json } from "./types.ts";
 
 /** Last moment any push traffic was seen; the watchdog below reads it. */
 let lastPushAt = Date.now();
-let reconnecting = false;
 /** When reconnectPush last began a rebuild; its first ping is still to come. */
 let lastReconnectAt = 0;
 let reconnectAttempts = 0;
@@ -158,9 +160,8 @@ function shouldRunSleepMonitor(opts: {
 // unit test harness and evaluated against stubs, so it must not reach for
 // anything but the module state declared above.
 // enil:watchdog-begin
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+// A retired grace wait may finish after another account started its own.
+let reconnecting: AbortSignal | null = null;
 
 /**
  * Exponential backoff, 1s doubling to a 60s ceiling, plus up to 25% jitter so
@@ -215,21 +216,22 @@ async function reconnectPush(
   const c = client;
   if (!c || login.status !== "ok") return; // no session to repair
   if (restriction) return; // halted: only syncNow or a login may reconnect
+  const signal = automaticWorkSignal(c, sessionGeneration);
+  if (signal.aborted) return;
   const subscribe = () => {
     abortListen();
     const abort = setListenAbort(new AbortController());
     listenForPush(c, abort.signal);
   };
-  // A manual lift can arrive inside an earlier reconnect's grace period.
-  // Restore a missing reader even when the connection work coalesces.
-  if (reconnecting) {
+  // Only coalesce reconnects within the same automatic work lifetime.
+  if (reconnecting === signal) {
     if (c.base.poll.islisten && !listenAbort) subscribe();
     return;
   }
   // A reconnect that is about to happen is already a broken link, whatever the
   // reason -- the resume path gets here before the watchdog ever sees a gap.
   setLinkState("down");
-  reconnecting = true;
+  reconnecting = signal;
   lastReconnectAt = Date.now();
   // The counter and the gate are the *watchdog's* pacing: they exist so an
   // automatic retry that keeps failing backs off instead of hammering LINE.
@@ -252,8 +254,10 @@ async function reconnectPush(
     // Keep the same reader across retries. It may still be decrypting an
     // earlier event, which must finish before the next event is delivered.
     if (c.base.poll.islisten && !listenAbort) subscribe();
-    await delay(PUSH_REINIT_GRACE_MS);
-    if (client !== c || restriction || login.status !== "ok") return;
+    if (!await waitForAutomaticWork(signal, PUSH_REINIT_GRACE_MS)) return;
+    if (
+      signal.aborted || client !== c || restriction || login.status !== "ok"
+    ) return;
     if (!c.base.poll.islisten || !listenAbort) subscribe();
     // The link just came back from the dead -- anything could have happened on
     // the server while it was down, so the first round answers for the whole
@@ -263,7 +267,7 @@ async function reconnectPush(
   } catch (e) {
     console.error("[push] reconnect failed:", errorLine(e));
   } finally {
-    reconnecting = false;
+    if (reconnecting === signal) reconnecting = null;
   }
 }
 
@@ -292,7 +296,9 @@ function reconnectAfterOutage(lastFailureAt: number): void {
   // The round that ended the outage may be the one a reconnect itself just
   // started: a link rebuilt after the last failed round is young, not dead.
   // One rebuilt before it was made while the network was down; redo it.
-  if (reconnecting || lastReconnectAt > lastFailureAt) return;
+  if (
+    (reconnecting && !reconnecting.aborted) || lastReconnectAt > lastFailureAt
+  ) return;
   void reconnectPush("outage");
 }
 // enil:watchdog-end
@@ -498,8 +504,13 @@ function startSleepMonitor(): void {
         console.log("[push] suspending");
       } else if (line.includes("boolean false")) {
         console.log("[push] resumed");
+        // The profile fan-out belongs to the process. Only this profile's
+        // delayed reconnect belongs to the session that saw the wake.
+        const signal = client && !restriction
+          ? automaticWorkSignal(client, sessionGeneration)
+          : null;
         setTimeout(() => {
-          void reconnectPush("resume");
+          if (signal && !signal.aborted) void reconnectPush("resume");
           sleepResumeListener?.();
         }, RESUME_DELAY_MS);
       }

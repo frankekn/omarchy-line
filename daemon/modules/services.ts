@@ -13,13 +13,17 @@ import type { DaemonPaths } from "./config.ts";
 import { createLocalDeletes } from "./deletes.ts";
 import { createDraftStore } from "./drafts.ts";
 import { createEventLog } from "./eventlog.ts";
+import { wrapEventLogClearRecovery } from "./eventlog-clear.ts";
 import { createMessageIndex } from "./index.ts";
 import { createSentRequests } from "./sentrequests.ts";
 import { createMessageStore } from "./store.ts";
 import { errorLine } from "./text.ts";
 
 export function createDaemonServices(paths: DaemonPaths) {
-  const eventLog = createEventLog(paths.EVENT_LOG_PATH);
+  const eventLog = wrapEventLogClearRecovery(
+    createEventLog(paths.EVENT_LOG_PATH),
+    paths.EVENT_LOG_PATH,
+  );
   const imageCache = new ImageCache(paths.IMAGE_DIR);
   // Downloads must get a turn here as well as in the inner transfer lane.
   const panelMediaLane = new WorkLane(4, 60, 1, "alternate");
