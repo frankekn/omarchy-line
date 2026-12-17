@@ -16,7 +16,7 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
 import type { Operation } from "@evex/linejs-types";
-import { listenForPush } from "./modules/session.ts";
+import { listenForPush, withAutomaticTrafficGuard } from "./modules/session.ts";
 import { MemoryStorage } from "@evex/linejs/storage";
 import { CREDENTIAL_KEYS } from "./sessionstore.ts";
 import {
@@ -1506,6 +1506,22 @@ const LEGY = "https://legy.invalid";
 async function passes(f: (url: string) => Promise<Response>, path: string) {
   return await f(LEGY + path).then(() => true, () => false);
 }
+
+Deno.test("a restriction after media bytes blocks the follow-up metadata request", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  const bytes = Promise.withResolvers<void>();
+  const transfer = withAutomaticTrafficGuard(async () => {
+    assert(await passes(send, "/r/talk/m/1"));
+    m.setRestriction({ code: "EXCESSIVE_ACCESS", since: Date.now() });
+    await bytes.promise;
+    return await passes(send, "/r/talk/m/1/object_info.obs");
+  });
+  bytes.resolve();
+  assertEquals(await transfer, false);
+  assert(await passes(send, "/S4"));
+});
 
 Deno.test("a restriction blocks a queued push key lookup but leaves manual requests alone", async () => {
   const m = await load();

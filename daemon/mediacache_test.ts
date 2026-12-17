@@ -31,6 +31,9 @@ type TalkMsg = {
   getData(preview: boolean, signal?: AbortSignal): Promise<Blob>;
   raw?: { contentType?: string };
 };
+import { withAutomaticTrafficGuard } from "${
+      new URL("./modules/session.ts", import.meta.url).href
+    }";
 type Client = object;
 const client = {};
 let sessionGeneration = 1;

@@ -25,8 +25,14 @@ const pushWork = new AsyncLocalStorage<boolean>();
  * event handlers, refresh timers and notification callbacks. Leave it in
  * place for automatic work. Only an explicit user action may exit it.
  */
+export function withAutomaticTrafficGuard<T>(work: () => T): T {
+  return pushWork.run(true, work);
+}
+
 export function listenForPush(c: Client, signal: AbortSignal): void {
-  pushWork.run(true, () => c.listen({ talk: true, square: false, signal }));
+  withAutomaticTrafficGuard(() =>
+    c.listen({ talk: true, square: false, signal })
+  );
 }
 
 /** Keep a user action and its continuations separate from the originating push. */

@@ -58,7 +58,12 @@ import {
   readByAt,
   summariseReactions,
 } from "./protocol.ts";
-import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
+import {
+  client,
+  sessionGeneration,
+  sessionIsCurrent,
+  withAutomaticTrafficGuard,
+} from "./session.ts";
 import type { Client } from "@evex/linejs";
 import type {
   Json,
@@ -474,10 +479,13 @@ function downloadMedia(
         p: boolean,
         s?: AbortSignal,
       ) => Promise<Blob>;
-      const blob: Blob =
+      // A single getData may make several requests (keys, bytes, metadata).
+      // Apply the session fetch gate to each one, even outside the push loop.
+      const blob: Blob = await withAutomaticTrafficGuard(() =>
         preview && String(tm.raw?.contentType) === "POSTNOTIFICATION"
-          ? await postPreviewBlob(tm.raw, signal)
-          : await getData(preview, signal);
+          ? postPreviewBlob(tm.raw, signal)
+          : getData(preview, signal)
+      );
       if (blob.size === 0) throw new Error("empty media response");
       if (signal?.aborted) throw abortedError(signal);
       const handle = await Deno.open(temp, {

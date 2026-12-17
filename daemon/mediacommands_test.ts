@@ -11,6 +11,7 @@ import { handleMediaCommand } from "./modules/mediacommands.ts";
 import { liftRestriction, restriction } from "./modules/restriction.ts";
 import {
   bumpSessionGeneration,
+  inPushWork,
   sessionGeneration,
   setClient,
 } from "./modules/session.ts";
@@ -89,6 +90,10 @@ if (import.meta.main) {
           raw,
           async getData() {
             if (id !== "4") await gate.promise;
+            assert(
+              inPushWork(),
+              "metadata fetch must inherit the restriction guard",
+            );
             if (id === "20") throw new Error("EXCESSIVE_ACCESS");
             return new Blob(["x"]);
           },
