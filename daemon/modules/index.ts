@@ -41,6 +41,7 @@ import { type MessageStoreObserver, scanJsonl } from "./store.ts";
 import {
   appendPages,
   forgetPages,
+  INVALIDATE_EMPTY_PAGES,
   matchesSource,
   PAGE_SCHEMA,
   pageBatch,
@@ -314,6 +315,7 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
       db.prepare(
         "SELECT rowid FROM messages_cjk_fts LIMIT 1",
       ).get();
+      db.exec(INVALIDATE_EMPTY_PAGES);
     },
   });
 }
@@ -365,6 +367,8 @@ export function createMessageIndex(
   let writesSinceCheckpoint = 0;
   const recentPages = new Map<string, Json[]>();
   const pendingFiles = new Set<string>();
+  const pendingSizes = new Map<string, number>();
+  const dirtyFiles = new Set<string>();
   const syncedAccounts = new Set<string>();
   const syncInFlight = new Map<string, Promise<void>>();
   const accountEpochs = new Map<string, number>();
@@ -523,7 +527,9 @@ export function createMessageIndex(
               WHEN messages.recalled_text != '' THEN messages.recalled_text
               WHEN messages.text != '' THEN messages.text
               WHEN messages.file_name != '' THEN messages.file_name
-              ELSE excluded.recalled_text
+              WHEN excluded.recalled_text != '' THEN excluded.recalled_text
+              WHEN excluded.text != '' THEN excluded.text
+              ELSE excluded.file_name
             END
           ELSE messages.recalled_text
         END,
@@ -582,10 +588,29 @@ export function createMessageIndex(
     }
   }
 
+  // Withdraw the durable stamp atomically with the first speculative search
+  // update. Even a crash or a locked DB during onFileDirty must leave a miss.
+  function beginPending(database: DatabaseSync, me: string, chat: string) {
+    const key = `${me}/${chat}`;
+    if (!pendingFiles.has(key) || pendingSizes.has(key)) return;
+    const row = database.prepare(
+      "DELETE FROM indexed_files WHERE my_mid=? AND chat_mid=? RETURNING size",
+    ).get(me, chat);
+    // Missing stamps can hide orphaned rows from a failed first write.
+    const size = Number(row?.size ?? 0);
+    const orphan = !size && database.prepare(
+      "SELECT 1 FROM messages WHERE my_mid=? AND chat_mid=? LIMIT 1",
+    ).get(me, chat);
+    pendingSizes.set(key, orphan ? -1 : size);
+  }
+
   const storeObserver: MessageStoreObserver = {
     setPending(key, pending) {
       if (pending) pendingFiles.add(key);
-      else pendingFiles.delete(key);
+      else {
+        pendingFiles.delete(key);
+        pendingSizes.delete(key);
+      }
     },
     pageCount(me, chat) {
       if (!db) return 0;
@@ -595,7 +620,7 @@ export function createMessageIndex(
       return Number(row?.n ?? 0);
     },
     readPage(me, chat, file, query) {
-      if (!db) return undefined;
+      if (!db || dirtyFiles.has(`${me}/${chat}`)) return undefined;
       return readPage(db, me, chat, file, query, recentPages);
     },
     onAppend(myMid, chat, records) {
@@ -607,6 +632,7 @@ export function createMessageIndex(
       observeAccountWrite(myMid, () => {
         const database = ensureDb();
         runInTransaction(database, () => {
+          beginPending(database, myMid, chat);
           upsertRecords(database, myMid, chat, indexed);
         });
         noteWriteForCheckpoint(database);
@@ -626,6 +652,7 @@ export function createMessageIndex(
       observeAccountWrite(myMid, () => {
         const database = ensureDb();
         runInTransaction(database, () => {
+          beginPending(database, myMid, chat);
           applyPlainUpdate(database, myMid, chat, id, text, fileName, of);
         });
         noteWriteForCheckpoint(database);
@@ -651,6 +678,7 @@ export function createMessageIndex(
       observeAccountWrite(myMid, () => {
         const database = ensureDb();
         runInTransaction(database, () => {
+          beginPending(database, myMid, chat);
           upsertRecords(database, myMid, chat, [stub]);
         });
         noteWriteForCheckpoint(database);
@@ -664,7 +692,12 @@ export function createMessageIndex(
     },
     onFileSynced(myMid, chat, prevSize, stat, batch) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
-      if (stat.size <= prevSize) {
+      const key = `${myMid}/${chat}`;
+      const pendingSize = pendingSizes.get(key);
+      if (
+        stat.size <= prevSize || dirtyFiles.has(key) ||
+        (pendingSize !== undefined && pendingSize !== prevSize)
+      ) {
         markAccountDirty(myMid);
         return;
       }
@@ -675,8 +708,15 @@ export function createMessageIndex(
         // advance its page and search watermarks in one transaction.
         runInTransaction(database, () => {
           if (batch) {
-            if (prevSize === 0) forgetPages(database, myMid, chat);
-            else if (
+            if (prevSize === 0) {
+              // A reactions-only batch has no speculative search write.
+              if (
+                pendingSize === undefined && database.prepare(
+                  "SELECT 1 FROM messages WHERE my_mid=? AND chat_mid=? LIMIT 1",
+                ).get(myMid, chat)
+              ) return;
+              forgetPages(database, myMid, chat);
+            } else if (
               !batch.before || batch.before.ino !== stat.ino ||
               !matchesSource(database, myMid, chat, batch.before)
             ) return;
@@ -693,7 +733,10 @@ export function createMessageIndex(
               }
             }
           }
-          if (prevSize === 0) {
+          if (pendingSize !== undefined && batch?.hasPending) {
+            // The next batch is already visible to search. Keep its stamp private.
+            syncedCleanly = true;
+          } else if (prevSize === 0 || pendingSize !== undefined) {
             const res = database.prepare(
               `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
              VALUES (?, ?, ?, ?, ?)
@@ -714,6 +757,9 @@ export function createMessageIndex(
           }
         });
         if (!syncedCleanly) markAccountDirty(myMid);
+        else if (batch?.hasPending && pendingSize !== undefined) {
+          pendingSizes.set(key, stat.size);
+        } else pendingSizes.delete(key);
       } catch {
         markAccountDirty(myMid);
         // Non-fatal: syncAccount reconciles against disk on its next pass.
@@ -721,6 +767,7 @@ export function createMessageIndex(
     },
     onFileCompacted(myMid, chat, before, after) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
+      if (dirtyFiles.has(`${myMid}/${chat}`)) return;
       try {
         const database = ensureDb();
         let updatedIndex = false;
@@ -764,6 +811,7 @@ export function createMessageIndex(
       if (!SEGMENT_RE.test(myMid)) return;
       markAccountDirty(myMid);
       if (!SEGMENT_RE.test(chat)) return;
+      dirtyFiles.add(`${myMid}/${chat}`);
       try {
         const database = ensureDb();
         runInTransaction(database, () => {
@@ -772,9 +820,8 @@ export function createMessageIndex(
             "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
           ).run(myMid, chat);
         });
-        markAccountDirty(myMid);
       } catch {
-        // Non-fatal: markAccountDirty ensures next sync checks disk.
+        // The in-memory dirty flag also overrides matching stamps.
       }
     },
   };
@@ -796,6 +843,7 @@ export function createMessageIndex(
     try {
       const database = ensureDb();
       runInTransaction(database, () => {
+        beginPending(database, myMid, chatMid);
         removeSearchRow(database, myMid, chatMid, id);
         database.prepare(
           `UPDATE history_rows SET payload=?, sort_id=NULL WHERE my_mid=? AND chat_mid=? AND id=?`,
@@ -846,7 +894,8 @@ export function createMessageIndex(
     const epoch = accountEpochs.get(myMid) ?? 0;
     accountEpochs.set(myMid, epoch);
     const globalEpoch = globalDirtyEpoch;
-    let skippedPending = false;
+    syncedAccounts.delete(myMid);
+    let incomplete = false;
     const dir = `${messagesRoot}/${myMid}`;
     const diskFiles = new Map<
       string,
@@ -865,7 +914,10 @@ export function createMessageIndex(
         entries,
         INDEX_STAT_WIDTH,
         async ([chatMid, path]) => {
-          const st = await Deno.lstat(path).catch(() => null);
+          const st = await Deno.lstat(path).catch(() => {
+            incomplete = true;
+            return null;
+          });
           if (!st?.isFile) return null;
           return {
             chatMid,
@@ -929,20 +981,28 @@ export function createMessageIndex(
         knownChats.add(r.chat_mid);
       }
 
+      for (const key of dirtyFiles) {
+        if (key.startsWith(`${myMid}/`)) {
+          knownChats.add(key.slice(myMid.length + 1));
+        }
+      }
+
       // Prune chats whose files are absent on disk.
       const removedChats = [...knownChats]
         .filter((chatMid) => {
           if (pendingFiles.has(`${myMid}/${chatMid}`)) {
-            skippedPending = true;
+            incomplete = true;
             return false;
           }
           if (diskFiles.has(chatMid)) return false;
           // A new file may have landed while the directory was being scanned.
           try {
-            return !Deno.lstatSync(`${dir}/${chatMid}.jsonl`).isFile;
+            if (!Deno.lstatSync(`${dir}/${chatMid}.jsonl`).isFile) return true;
           } catch (error) {
-            return error instanceof Deno.errors.NotFound;
+            if (error instanceof Deno.errors.NotFound) return true;
           }
+          incomplete = true;
+          return false;
         });
       if (removedChats.length) {
         runInTransaction(database, () => {
@@ -963,18 +1023,20 @@ export function createMessageIndex(
           }
           deleteCjkFtsRowids(database, delRowids);
         });
+        for (const chat of removedChats) dirtyFiles.delete(`${myMid}/${chat}`);
         reclaimFreelist(database);
       }
 
       for (const [chatMid, info] of diskFiles) {
         const key = `${myMid}/${chatMid}`;
         if (pendingFiles.has(key)) {
-          skippedPending = true;
+          incomplete = true;
           continue;
         }
         const prev = indexedByChat.get(chatMid);
         if (
-          prev && prev.pages >= 0 && prev.size === info.size &&
+          !dirtyFiles.has(key) && prev && prev.pages >= 0 &&
+          prev.size === info.size &&
           prev.mtimeMs === info.mtimeMs && prev.ino === info.ino
         ) {
           continue;
@@ -987,21 +1049,21 @@ export function createMessageIndex(
           // No await between the final checks and the transaction. A pending
           // recall is already in FTS but may still be waiting for JSONL flush.
           if (pendingFiles.has(key)) {
-            skippedPending = true;
+            incomplete = true;
             continue;
           }
           const current = Deno.lstatSync(info.path);
-          if (!current.isFile) continue;
           const after = stamp(current);
           if (
-            info.size !== after.size || info.ino !== after.ino ||
+            !current.isFile || info.size !== after.size ||
+            info.ino !== after.ino ||
             info.mtimeMs !== after.mtimeMs
           ) {
-            skippedPending = true;
+            incomplete = true;
             continue;
           }
         } catch {
-          skippedPending = true;
+          incomplete = true;
           continue;
         }
         const records: IndexedRecord[] = [];
@@ -1028,9 +1090,10 @@ export function createMessageIndex(
                ino = excluded.ino`,
           ).run(myMid, chatMid, info.size, info.mtimeMs, info.ino);
         });
+        dirtyFiles.delete(key);
       }
       if (
-        !skippedPending &&
+        !incomplete &&
         globalDirtyEpoch === globalEpoch &&
         (accountEpochs.get(myMid) ?? 0) === epoch
       ) {

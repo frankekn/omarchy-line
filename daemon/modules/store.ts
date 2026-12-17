@@ -349,7 +349,11 @@ export interface MessageStoreObserver {
     chat: string,
     prevSize: number,
     stat: FileStamp,
-    batch?: { before: FileStamp | null; lines: readonly string[] },
+    batch?: {
+      before: FileStamp | null;
+      lines: readonly string[];
+      hasPending?: boolean;
+    },
   ): void;
   onFileCompacted?(
     myMid: string,
@@ -493,9 +497,8 @@ export function createMessageStore(
       await scanJsonl(f.path, (line, raw) => applyLine(index, line, raw));
       const { recs, order, seen } = index;
       const body: string[] = [];
-      for (const id of order) {
-        const rec = recs.get(id)!;
-        body.push(safeLine(stripped(rec)) + "\n");
+      const writeRecord = (id: string, rec: Json, base: Json) => {
+        body.push(safeLine(base) + "\n");
         // The kept plaintext is an overlay, so it is written back as one.
         if (rec._plain && typeof rec._plain === "object") {
           body.push(
@@ -507,6 +510,10 @@ export function createMessageStore(
             }) + "\n",
           );
         }
+      };
+      for (const id of order) {
+        const rec = recs.get(id)!;
+        writeRecord(id, rec, stripped(rec));
       }
       for (const id of recs.keys()) {
         if (seen.has(id)) continue;
@@ -518,6 +525,18 @@ export function createMessageStore(
             ...(rec._deleted === true ? { _deleted: true } : { _unsent: true }),
           }) + "\n",
         );
+        // A full message fetched after a stub is archived but unordered.
+        // Replay in that order: a full UNSENT line alone would join the tail.
+        if (rec._unsent === true) {
+          const base = stripped(rec);
+          const meta = { ...base.contentMetadata as Json };
+          delete meta.UNSENT;
+          delete base.contentMetadata;
+          if (Object.keys(meta).length) base.contentMetadata = meta;
+          if (Object.keys(base).some((k) => k !== "id" && k !== "chatMid")) {
+            writeRecord(id, rec, base);
+          }
+        }
       }
       const wrote = await writeAtomicIf(
         f.path,
@@ -623,7 +642,11 @@ export function createMessageStore(
           f.key.slice(sep + 1),
           prevSize,
           stamp(after),
-          { before: before?.isFile ? stamp(before) : null, lines },
+          {
+            before: before?.isFile ? stamp(before) : null,
+            lines,
+            hasPending: f.pending.length > 0,
+          },
         );
       } else {
         f.observerDirty = true;

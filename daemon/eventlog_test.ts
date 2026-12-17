@@ -664,6 +664,77 @@ Deno.test("createEventLog configures incremental auto_vacuum, migrates legacy DB
   }
 });
 
+Deno.test("createEventLog defers migration on a busy WAL checkpoint and retries after the reader closes", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "enil-eventlog-busy-" });
+  const dbPath = `${dir}/eventlog.db`;
+  try {
+    const writer = new DatabaseSync(dbPath);
+    const reader = new DatabaseSync(dbPath);
+    const log = createEventLog(dbPath, { busyTimeoutMs: 10 });
+    try {
+      writer.exec(`
+        PRAGMA auto_vacuum = NONE;
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE events (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+          kind TEXT NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL);
+        INSERT INTO event_meta VALUES ('stream_id', 's-busy'), ('last_seq', '1');
+        INSERT INTO events VALUES (1, 1, 'read', 'c1', '{"seq":1}');
+        PRAGMA user_version = 1;
+      `);
+      // Pin an older WAL snapshot before committing a newer event.
+      reader.exec("BEGIN");
+      const latest = reader.prepare("SELECT MAX(seq) AS seq FROM events");
+      assertEquals(latest.get()?.seq, 1);
+      writer.exec(`
+        BEGIN;
+        INSERT INTO events VALUES (2, 2, 'read', 'c1', '{"seq":2}');
+        UPDATE event_meta SET value = '2' WHERE key = 'last_seq';
+        COMMIT;
+      `);
+      writer.exec("PRAGMA busy_timeout = 0");
+      const checkpoint = writer.prepare("PRAGMA wal_checkpoint(TRUNCATE)")
+        .get();
+      assertEquals(checkpoint?.busy, 1);
+      const inode = Deno.statSync(dbPath).ino;
+      assertEquals(log.streamId(), "s-busy");
+      assertEquals(log.lastSeq(), 2);
+      assertEquals(log.since(0).events.map((e) => e.seq), [1, 2]);
+      assertEquals(Deno.statSync(dbPath).ino, inode);
+      assert(Deno.statSync(`${dbPath}-wal`).size > 0);
+      assert(Deno.statSync(`${dbPath}-shm`).isFile);
+      assertEquals(latest.get()?.seq, 1);
+      reader.exec("ROLLBACK");
+      assertEquals(latest.get()?.seq, 2);
+      assertEquals(reader.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum, 0);
+      assert(
+        ![...Deno.readDirSync(dir)].some((e) => e.name.includes(".migrate-")),
+      );
+    } finally {
+      log.close();
+      reader.close();
+      writer.close();
+    }
+
+    const retry = createEventLog(dbPath);
+    try {
+      assertEquals(retry.streamId(), "s-busy");
+      assertEquals(retry.lastSeq(), 2);
+      assertEquals(retry.since(0).events.map((e) => e.seq), [1, 2]);
+    } finally {
+      retry.close();
+    }
+    const inspect = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assertEquals(inspect.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum, 2);
+    } finally {
+      inspect.close();
+    }
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
 Deno.test("createEventLog preserves legacy auto_vacuum=0 DB on readonly, lock, and unwritable staging dir", async () => {
   const dir = await Deno.makeTempDir({ prefix: "enil-eventlog-legacy-err-" });
   const dbPath = `${dir}/eventlog.db`;
