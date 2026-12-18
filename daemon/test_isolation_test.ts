@@ -6,14 +6,18 @@ const helper = new URL("statehome_helper.ts", daemon).href;
 const writers = new Map([
   [
     "state",
-    "writeState writeStateHeartbeat scheduleStateWrite flushStateFiles pushEvent clearEvents setLogin saveHidden pinnedChats mutedChats categoryStore noteRefreshOk noteRefreshFailed",
+    "writeState writeStateHeartbeat scheduleStateWrite flushStateFiles pushEvent clearEvents setLogin saveHidden pinnedChats mutedChats categoryStore noteRefreshOk noteRefreshFailed setOfficial refreshHealthState",
   ],
   ["restriction", "haltForRestriction liftRestriction holdRestriction"],
   [
     "env",
     "eventLog imageCache messageIndex messageStore draftStore localDeletes sentRequests",
   ],
-  ["login", "startLogin logout tryResume syncNow removeQrImages"],
+  ["login", "startLogin logout logoutClaimed tryResume syncNow removeQrImages"],
+  ["caches", "sweepMedia"],
+  ["avatars", "sweepAvatars"],
+  ["names", "rememberName"],
+  ["messages", "cacheMedia"],
   ["albums", "cacheAlbumPhoto sweepAlbumMedia"],
   ["mediacommands", "handleMediaCommand"],
   ["media-backfill", "backfillArchivedMedia mediaSource"],
@@ -253,6 +257,24 @@ Deno.test("isolation checks distinguish aliases, types and comments", () => {
   } finally {
     writers.delete(fixture.href);
   }
+  for (
+    const [module, name] of [
+      ["state", "setOfficial"],
+      ["caches", "sweepMedia"],
+      ["avatars", "sweepAvatars"],
+      ["names", "rememberName"],
+      ["messages", "cacheMedia"],
+    ]
+  ) {
+    const importWriter =
+      `import { ${name} as run } from "./modules/${module}.ts";`;
+    assertEquals(isolatedTest(file, importWriter), [name]);
+    assertEquals(isolatedTest(file, isolate + importWriter), []);
+  }
+  assertEquals(
+    isolatedTest(file, 'import { nameCache } from "./modules/caches.ts";'),
+    [],
+  );
   assert(parallelTests("  run: >-\n    deno test -A\n    --parallel\n"));
   assert(parallelTests("deno test -A --parallel"));
   assert(parallelTests("cd daemon && deno task test --parallel"));

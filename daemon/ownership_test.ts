@@ -414,6 +414,19 @@ function lint(file: string, source: string): Deno.lint.Diagnostic[] {
   return Deno.lint.runPlugin(PLUGIN, file, source);
 }
 
+// Only test harness files that need non-production patterns (dynamic import of
+// sliced test blocks) are excluded; production *_helper.ts files stay scanned.
+const TEST_HARNESS = new Set(["slice_helper.ts"]);
+
+function shouldLint(rel: string): boolean {
+  const file = norm(rel);
+  if (/\.[cm]?tsx?$/.test(file)) {
+    return !/_test\.[cm]?tsx?$/.test(file) && !TEST_HARNESS.has(file);
+  }
+  return file.startsWith("web/public/") && /\.[cm]?js$/.test(file) &&
+    file !== "web/public/js/app-bundle.js";
+}
+
 async function collectFiles(dir: URL, rel = ""): Promise<string[]> {
   const out: string[] = [];
   for await (const e of Deno.readDir(dir)) {
@@ -425,12 +438,7 @@ async function collectFiles(dir: URL, rel = ""): Promise<string[]> {
       }
       continue;
     }
-    if (!e.isFile) continue;
-    if (/\.[cm]?tsx?$/.test(next)) {
-      if (!/_(test|helper)\.[cm]?tsx?$/.test(next)) out.push(next);
-    } else if (next.startsWith("web/public/") && /\.[cm]?js$/.test(next)) {
-      if (next !== "web/public/js/app-bundle.js") out.push(next);
-    }
+    if (e.isFile && shouldLint(next)) out.push(next);
   }
   return out.sort();
 }
@@ -522,6 +530,7 @@ el.classList.add("preview"); ctx.command("draftApprove", {}); void s;`,
     [RESTR, "function retry() { liftRestriction(); }"],
     [js, "void import(url);"],
     ["modules/other.ts", 'import { setClient } from "./session.ts";'],
+    ["modules/session_helper.ts", 'import { setClient } from "./session.ts";'],
     ["modules/other.ts", 'import { setClient as sc } from "./session.ts";'],
     [
       "modules/other.ts",
@@ -573,6 +582,11 @@ function startLogin() { r["liftRestriction"](); }`,
     [PREVIEW_JS, 'command("draftSet", {});'],
   ];
   for (const [file, src] of denied) {
+    assert(shouldLint(file), `expected scanned: ${file}`);
     assert(lint(file, src).length > 0, `expected violation: ${file}: ${src}`);
   }
+  assert(shouldLint("modules/session_helper.ts"));
+  assert(shouldLint("modules/slice_helper.ts"));
+  assert(!shouldLint("slice_helper.ts"));
+  assert(!shouldLint("modules/session_test.ts"));
 });

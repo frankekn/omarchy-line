@@ -1,14 +1,9 @@
 name: tui
 # The terminal client is a second consumer of the daemon's socket protocol.
-# Run it whenever the client, the daemon or the protocol doc changes, so a
-# protocol change that breaks it turns red here (tests/stub_protocol.rs runs
-# the client against daemon/stub.py).
+# The required gate in ci.yml consumes this result for every PR and main push.
+# tests/stub_protocol.rs runs the client against daemon/stub.py.
 on:
-  push:
-    branches: [main]
-    paths: ["tui/**", "daemon/**", "docs/protocol.md", ".github/workflows/tui.yml"]
-  pull_request:
-    paths: ["tui/**", "daemon/**", "docs/protocol.md", ".github/workflows/tui.yml"]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -19,6 +14,7 @@ jobs:
     # Checklane hosted runner. 4 vCPU: clippy and tests keep every core busy,
     # so it costs about the same as 2 vCPU and finishes sooner.
     runs-on: checklane-4vcpu
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: tui

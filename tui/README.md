@@ -306,7 +306,7 @@ cargo test --locked
 不連 LINE），用 TUI 的 `client` 對它送 `subscribe`、`send`、`history`、`pin`、`sync`、`albumsList`、
 `deleteMessage`、`deleteChat`、`logout` 等指令，確認
 `requestId` 帶得回來、拒絕與斷線分得開。CI 的 `tui` workflow（`.github/workflows/tui.yml`）
-在 `tui/`、`daemon/` 或 `docs/protocol.md` 改動時跑這些，用的是 `Cargo.toml` 的 `rust-version`（1.90）。
+由 `ci.yml` 在每個 PR 和每次推送到 `main` 時呼叫。測試使用 `Cargo.toml` 的 `rust-version`（1.90），結果納入合併必要的 `checks`。
 
 ## 設計筆記
 

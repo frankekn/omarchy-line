@@ -355,13 +355,23 @@ dispatcher。另外還需要 `omarchy-shell`、`quickshell`、`grim`、`hyprctl`
 ## CI
 
 `.github/workflows/ci.yml` 的對象是推到 `main` 的 commit，以及每一個 pull request。
-兩個 job 分別使用 Checklane 代管的全新 Ubuntu amd64 機器（`checklane-2vcpu`）。
-對 repo 只有唯讀權限，workflow 不能放 secret。`checks` 先檢查架構與文件，再跑 daemon 套件。
-缺少 Quickshell 時，CI 會明列略過 supervisor 測試。修改 QML 時應在有 Quickshell 的主機補跑。
-`omarchy plugin validate` 和 `qmllint` 需要本機 Omarchy shell。CI 會跑 Chromium 瀏覽器測試、真
-daemon smoke test、啟動、compiled-assets、state-notify 和描述符耗盡測試。另一個 job
-會跑 WebKit 瀏覽器測試和啟動測試。另外還跑 `sh -n daemon/enil-run.sh`，以及
-檢查 `manifest.json` 有沒有 `id`、`name` 和 `version`。
+每個 job 都在 Checklane 的全新機器執行。對 repo 只開放唯讀權限，workflow 不放 secret。
+PR 更新會取消舊版的執行。每次推送到 `main` 都會獨立執行。
+
+`guardrails` 逐檔檢查 Shell 語法、驗證 manifest，再執行架構、文件、型別、lint 與格式檢查。
+通過後平行執行五個 job。
+
+| Job | 驗證範圍 |
+|---|---|
+| `daemon` | 依序執行 daemon 測試，包含儲存與工作階段故障案例 |
+| `panel` | 在 Arch Linux 容器跑 Node 測試、Quickshell supervisor、Qt 鍵盤與 Python stub 測試。缺少測試工具即失敗。 |
+| `chromium` | 瀏覽器套件、真實 daemon 啟動、啟動延遲、編譯資源、狀態通知與描述符耗盡測試 |
+| `webkit` | 瀏覽器套件與啟動測試 |
+| `tui` | 呼叫共用的 `tui.yml`，用最低支援的 Rust 版本及鎖定的依賴執行 Clippy 與 Cargo 測試 |
+
+合併必要的 `checks` 會核對包含 `guardrails` 在內的六項結果。失敗、取消、跳過或缺少任何結果
+都無法通過。修改時請同步維護 `needs` 和必要 job 名稱。`omarchy plugin validate` 和 `qmllint`
+仍需本機 Omarchy shell。
 
 ## 調校用的環境變數
 

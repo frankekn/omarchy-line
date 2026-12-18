@@ -45,8 +45,9 @@ python3 daemon/stub_test.py
 ## Pull request
 
 - 一個 pull request 只做一件事。
-- CI 使用 Checklane runner。若 CI 缺少 Quickshell，修改 QML 時請在本機跑 supervisor 測試。
-  外掛驗證需要本機 Omarchy shell。Web 套件與故障測試請見[開發文件](docs/development.zh-TW.md)。
+- 每個 PR 的必要檢查 `checks` 會核對 guardrails、daemon、面板、Chromium、WebKit 與 Cargo
+  的結果。CI 使用 Quickshell 執行 supervisor 測試。外掛驗證仍需本機 Omarchy shell。
+  各套件與故障測試請見[開發文件](docs/development.zh-TW.md)。
 - 英文和繁體中文文件一起更新。`lint:docs` 檢查根目錄及 `docs/` 下的 Markdown 文件，
   新增、搬移及刪除也須成對。`AGENTS.md`、`CHANGELOG.md` 和 `docs/agent-skill/SKILL.md`
   是單語文件。GitHub 範本和 `tui/` 在檢查範圍外。工具只比對路徑，兩種語言的內容仍須人工核對。
