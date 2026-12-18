@@ -383,8 +383,9 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     // no events, only this watermark; a page ahead of the file keeps its own.
     if (batch.seq !== undefined) sync.advanceEventsWatermark(model, batch.seq);
   }
-  function reconcilePending(chat, rows) {
+  function reconcilePending(chat, rows, replay = false) {
     reconcileOwnHistory(model, chat, rows, {
+      replay,
       pendingFor: (c) => ctx.pendingFor(c),
       writePending: (c, remaining) => ctx.writePending(c, remaining),
     });
@@ -422,12 +423,13 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (event.kind === "message") {
       ctx.messageSound(chat, event.message);
       reconcileOwnMessage(model, chat, event.message, {
+        replay,
         pendingFor: (c) => ctx.pendingFor?.(c),
         forgetPending: (c, id) => ctx.forgetPending(c, id),
       });
     }
     if (event.kind === "history" && Array.isArray(event.messages)) {
-      reconcilePending(chat, event.messages);
+      reconcilePending(chat, event.messages, replay);
     }
     if (chat !== model.active) {
       if (chat && model.account) ctx.cacheHistoryEvent(chat, event);

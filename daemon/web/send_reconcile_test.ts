@@ -495,6 +495,44 @@ Deno.test("reconcilePending separates in-flight sends from settled uncertain sen
   assertEquals(h.model.sent.size, 0);
 });
 
+Deno.test("replaying a tentative echo cannot confirm delivery after a lost reply", async () => {
+  for (const kind of ["message", "history"]) {
+    const h = makeHarness();
+    const pending = h.send.optimistic("chat-1", "send", { text: "test" }, {
+      text: "test",
+    });
+    const operation = h.send.sendOptimistic("chat-1", pending);
+    const row = {
+      id: "101",
+      chat: "chat-1",
+      from: "me",
+      text: "test",
+      requestId: pending.requestId,
+    };
+    h.rejectCommand({ ambiguous: true });
+    await operation;
+    h.state.onFrame({
+      web: "events",
+      events: {
+        bootId: "boot-1",
+        seq: 1,
+        events: [{
+          seq: 1,
+          kind,
+          chat: "chat-1",
+          message: row,
+          messages: [row],
+        }],
+      },
+    });
+    assertEquals(h.store.pendingFor("chat-1", "me")[0]?.status, "uncertain");
+    h.state.reconcilePending("chat-1", [{ ...row, requestId: undefined }]);
+    assertEquals(h.store.pendingFor("chat-1", "me").length, 1);
+    h.state.reconcilePending("chat-1", [row]);
+    assertEquals(h.store.pendingFor("chat-1", "me").length, 0);
+  }
+});
+
 Deno.test("account switch and logout during in-flight early claim isolate state and suppress cross-account leakage", async () => {
   // 1. Account switch A -> B while A's send has an early echo, then A's send succeeds.
   {
