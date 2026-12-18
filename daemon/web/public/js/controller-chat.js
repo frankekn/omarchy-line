@@ -654,7 +654,13 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     }
   }
   function removeChatCache(chat) {
-    return historyStore.removeChat(model.account, chat);
+    // The versioned redaction transaction owns the disk delete. A second
+    // unconditional empty snapshot could erase a subsequently revived chat.
+    return historyStore.removeChat(
+      model.account,
+      chat,
+      !ctx.redactCachedHistory,
+    );
   }
   const { requestPreview } = previewLoader;
   return {

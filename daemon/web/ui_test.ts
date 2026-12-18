@@ -5522,6 +5522,174 @@ Deno.test("a failed first history write can retry without a phantom version", as
   assertEquals(await cache.loadCachedHistory("a", "one"), [{ id: "fresh" }]);
 });
 
+Deno.test("an unavailable first open cannot grant a later tab's history version", async () => {
+  const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+  let unavailable = true;
+  const a = createLocalCache("default", {
+    open() {
+      if (unavailable) throw new Error("temporarily unavailable");
+      return idb.open();
+    },
+  } as never, markers as never);
+  const b = createLocalCache("default", idb as never, markers as never);
+  const stale = [{ id: "1", text: "old" }];
+  await a.saveCachedHistory("a", "one", stale);
+  unavailable = false;
+  await b.saveCachedHistory("a", "one", stale);
+  await b.redactCachedHistory(
+    "a",
+    { kind: "deleteChat", chat: "one", seq: 1 },
+    "b",
+    "s",
+  );
+  await a.saveCachedHistory("a", "one", stale);
+  assertEquals(await b.loadCachedHistory("a", "one"), null);
+});
+
+for (const kind of ["unsend", "deleteMessage", "deleteChat"]) {
+  Deno.test(`failed first write cannot overwrite another tab's ${kind}`, async () => {
+    let fail = true;
+    const idb = makeFakeIndexedDb(() => {
+      if (fail) throw new Error("quota");
+    });
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open();
+    const stale = [{ id: "1", text: "removed" }];
+    await a.saveCachedHistory("a", "one", stale);
+    fail = false;
+    await b.clearCachedHistories("a", { boot: "b", streamId: "s", seq: 10 });
+    await b.saveCachedHistory("a", "one", stale);
+    await b.redactCachedHistory(
+      "a",
+      { kind, chat: "one", messageId: "1", seq: 11 },
+      "b",
+      "s",
+    );
+    await a.saveCachedHistory("a", "one", stale);
+    const rows = await open().loadCachedHistory("a", "one");
+    if (kind === "unsend") {
+      assertEquals(rows?.[0]?.unsent, true);
+      assertEquals(rows?.[0]?.text, "");
+    } else assertEquals(rows, null);
+  });
+}
+
+for (
+  const order of ["interleaved", "sequential", "no-boot", "legacy", "restart"]
+) {
+  Deno.test(`two tabs can save after the same redaction batch (${order})`, async () => {
+    const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open();
+    const stale = [{ id: "1", text: "old" }, { id: "2", text: "old" }];
+    await a.saveCachedHistory("a", "one", stale);
+    await b.loadCachedHistory("a", "one");
+    const redact = (tab: typeof a, seq: number) =>
+      tab.redactCachedHistory(
+        "a",
+        {
+          kind: "unsend",
+          chat: "one",
+          messageId: String(seq - 10),
+          seq,
+          at: 1000 + seq,
+        },
+        order === "no-boot" || order === "legacy"
+          ? ""
+          : order === "restart" && tab === b
+          ? "next"
+          : "b",
+        order === "legacy" ? "" : "s",
+      );
+    await redact(a, 11);
+    if (order === "interleaved") await redact(b, 11);
+    await redact(a, 12);
+    if (order !== "interleaved") await redact(b, 11);
+    await b.saveCachedHistory("a", "one", stale);
+    assertEquals(
+      (await open().loadCachedHistory("a", "one"))?.map((
+        row: { text: string },
+      ) => row.text),
+      ["", ""],
+    );
+    await redact(b, 12);
+    await a.saveCachedHistory("a", "two", [{ id: "A" }]);
+    await b.saveCachedHistory("a", "three", [{ id: "B" }]);
+    const reader = open();
+    assertEquals(await reader.loadCachedHistory("a", "two"), [{ id: "A" }]);
+    assertEquals(await reader.loadCachedHistory("a", "three"), [{ id: "B" }]);
+  });
+}
+
+Deno.test("a tab missing the first redaction cannot skip ahead by repeating the second", async () => {
+  const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open(), b = open();
+  const stale = [{ id: "1", text: "old" }, { id: "2", text: "old" }];
+  await a.saveCachedHistory("a", "one", stale);
+  await b.loadCachedHistory("a", "one");
+  const redact = (tab: typeof a, id: string, seq: number) =>
+    tab.redactCachedHistory(
+      "a",
+      { kind: "deleteMessage", chat: "one", messageId: id, seq },
+      "b",
+      "s",
+    );
+  await redact(a, "1", 1);
+  await redact(a, "2", 2);
+  await redact(b, "2", 2);
+  await b.saveCachedHistory("a", "one", stale);
+  assertEquals(await open().loadCachedHistory("a", "one"), null);
+});
+
+Deno.test("a delayed duplicate chat deletion cannot remove history added after revival", async () => {
+  for (const laterEvent of [false, true]) {
+    const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open();
+    await a.saveCachedHistory("a", "one", [{ id: "1" }]);
+    await b.loadCachedHistory("a", "one");
+    const deletion = { kind: "deleteChat", chat: "one", seq: 20 };
+    await a.redactCachedHistory("a", deletion, "b", "s");
+    await a.saveCachedHistory("a", "one", [{ id: "new" }]);
+    if (laterEvent) {
+      await a.redactCachedHistory(
+        "a",
+        { kind: "unsend", chat: "two", messageId: "2", seq: 21 },
+        "b",
+        "s",
+      );
+    }
+    const model = createModel();
+    Object.assign(model, {
+      account: "a",
+      boot: "b",
+      streamId: "s",
+      eventsSeen: true,
+      seq: 19,
+    });
+    const chat = createChatController({ model, ...b });
+    let removal = Promise.resolve();
+    const state = createStateController({
+      model,
+      ...b,
+      renderChats() {},
+      removeChatCache(id: string) {
+        removal = chat.removeChatCache(id);
+      },
+    });
+    state.onFrame({ boot: "b", streamId: "s", event: deletion });
+    await removal;
+    await b.saveCachedHistory("a", "other", [{ id: "catching-up" }]);
+    assertEquals(await open().loadCachedHistory("a", "one"), [{ id: "new" }]);
+  }
+});
+
 Deno.test("a stale tab may redact the current history without republishing its snapshot", async () => {
   const idb = makeFakeIndexedDb();
   const storage = new MemoryStorage();

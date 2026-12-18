@@ -248,7 +248,7 @@ export function makeHistoryStore({
     );
   }
 
-  function removeChat(account, chat) {
+  function removeChat(account, chat, persist = true) {
     if (!account || !chat) return Promise.resolve();
     const key = keyFor(account, chat);
     bumpChatEpoch(key);
@@ -256,6 +256,7 @@ export function makeHistoryStore({
     pendingProjections.delete(key);
     readerCounts.delete(key);
     cache.set(account, chat, []);
+    if (!persist) return Promise.resolve();
     return enqueueWrite(account, chat, key, globalEpoch, chatEpoch(key), []);
   }
 

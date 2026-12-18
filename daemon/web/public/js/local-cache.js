@@ -11,6 +11,8 @@ const MEDIA_CACHE_NAME = "enil-media-v1";
 
 export const MAX_CACHED_CHATS = 20;
 export const MAX_CACHED_MESSAGES = 50;
+// At most one bridge replay page of version transitions, never bodies.
+const MAX_REDACTIONS = 1_000;
 
 function idbRequest(request) {
   return new Promise((resolve, reject) => {
@@ -69,6 +71,7 @@ export function createLocalCache(
   // A tab may adopt a different version only if it retired its own rows
   // at exactly the same durable replay position.
   const nonce = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const unobserved = Symbol("history metadata unavailable");
   const historyVersions = new Map();
 
   function forgetMarkers(matches, allProfiles = false) {
@@ -353,7 +356,7 @@ export function createLocalCache(
         return null;
       }
       if ((lru || rec) && !historyVersions.has(acct)) {
-        historyVersions.set(acct, lru?.version ?? "");
+        historyVersions.set(acct, diskVersion(lru));
       }
       return Array.isArray(rec?.messages) ? rec.messages.slice() : null;
     } catch {
@@ -361,11 +364,18 @@ export function createLocalCache(
     }
   }
 
+  // A missing metadata row is itself a baseline, distinct from a legacy
+  // row with an empty version and from a version minted by a failed put.
+  function diskVersion(lru) {
+    return lru ? lru.version ?? "" : null;
+  }
+
   function ownsVersion(acct, gap, version) {
-    return !historyVersions.has(acct) ||
-      historyVersions.get(acct) === version ||
-      (gap?.prefix && typeof version === "string" &&
-        version.startsWith(gap.prefix));
+    const owned = historyVersions.get(acct);
+    return !historyVersions.has(acct) || owned === version ||
+      (gap?.prefix && typeof owned === "string" &&
+        owned.startsWith(gap.prefix) &&
+        typeof version === "string" && version.startsWith(gap.prefix));
   }
 
   function saveCachedHistory(account, chat, messages) {
@@ -385,9 +395,12 @@ export function createLocalCache(
       `history:${acct}\0${chatId}`,
       () =>
         withAccountTx(acct, async () => {
-          if (isStale(acct, captured) || gap !== historyClears.get(acct)) {
-            return;
-          }
+          if (isStale(acct, captured)) return;
+          // A failed first write must not leave the next attempt free to
+          // adopt a version created by another tab in the meantime.
+          const firstWrite = !historyVersions.has(acct);
+          if (firstWrite) historyVersions.set(acct, unobserved);
+          if (gap !== historyClears.get(acct)) return;
           if (gap?.pending) await sweepHistories(acct, gap);
           const db = await openDb();
           if (
@@ -401,8 +414,18 @@ export function createLocalCache(
           const lruRecord = await idbRequest(metaStore.get(lruKey(acct)));
           // Check under the same write lock as the put. A different tab may
           // have completed a sweep since this tab loaded the visible rows.
-          const version = lruRecord ? lruRecord.version ?? "" : nonce();
-          if (!ownsVersion(acct, gap, version)) return;
+          if (isStale(acct, captured) || gap !== historyClears.get(acct)) {
+            return;
+          }
+          const observed = diskVersion(lruRecord);
+          if (
+            firstWrite ||
+            (observed === null && historyVersions.get(acct) === unobserved)
+          ) {
+            historyVersions.set(acct, observed);
+          }
+          if (!ownsVersion(acct, gap, observed)) return;
+          const version = observed ?? nonce();
           const rememberVersion = () => {
             if (
               !isStale(acct, captured) && historyClears.get(acct) === gap
@@ -427,7 +450,7 @@ export function createLocalCache(
               ops.push(
                 idbRequest(metaStore.put({
                   key: lruKey(acct),
-                  redaction: lruRecord?.redaction,
+                  redactions: redactionLog(lruRecord),
                   version,
                   profile: scope,
                   account: acct,
@@ -465,7 +488,7 @@ export function createLocalCache(
           ops.push(
             idbRequest(metaStore.put({
               key: lruKey(acct),
-              redaction: lruRecord?.redaction,
+              redactions: redactionLog(lruRecord),
               version,
               profile: scope,
               account: acct,
@@ -479,6 +502,32 @@ export function createLocalCache(
     );
   }
 
+  function redactionLog(lru) {
+    if (Array.isArray(lru?.redactions)) return lru.redactions;
+    // Upgrade the single [boot, stream, seq] position stored by older pages.
+    const last = lru?.redaction;
+    if (!last?.position) return [];
+    try {
+      const [boot, stream, seq] = JSON.parse(last.position);
+      const position = redactionPosition({ seq }, boot, stream);
+      if (position) {
+        return [{ position, previous: last.previous, version: lru.version }];
+      }
+    } catch { /* An invalid legacy position cannot grant write access. */ }
+    return [];
+  }
+
+  // Durable events can be replayed under a later boot. Live-only events
+  // have no durable stream and may reuse a sequence after a restart.
+  function redactionPosition(event, boot, stream) {
+    if (!Number.isSafeInteger(event.seq) || event.seq <= 0) return null;
+    if (stream) return JSON.stringify(["stream", stream, event.seq]);
+    if (boot) return JSON.stringify(["boot", boot, event.seq]);
+    return Number.isSafeInteger(event.at)
+      ? JSON.stringify(["legacy", event.at, event.seq])
+      : null;
+  }
+
   // A page barred from replacing a newer snapshot still has to remove
   // recalled/deleted content. Project only that operation onto the row
   // currently on disk, under the write lock, without adopting its version.
@@ -490,6 +539,10 @@ export function createLocalCache(
       !["unsend", "deleteMessage", "deleteChat"].includes(event.kind)
     ) return Promise.resolve();
     const key = historyKey(acct, chat);
+    // The active transaction is already ahead of this redaction. Drop any
+    // snapshot it would otherwise enqueue after the redaction commits.
+    const waiting = activeWrites.get(`history:${acct}\0${chat}`);
+    if (waiting) waiting.next = null;
     const captured = captureEpoch(acct);
     const gap = historyGap(acct);
     return withAccountTx(acct, async () => {
@@ -503,21 +556,31 @@ export function createLocalCache(
         idbRequest(store.get(key)),
         idbRequest(meta.get(lruKey(acct))),
       ]);
+      const position = redactionPosition(event, boot, stream);
+      const log = redactionLog(lru);
+      const duplicate = position &&
+        log.find((entry) => entry.position === position);
+      if (duplicate) {
+        // A peer may already have applied the entire batch. Advance exactly
+        // one link, without re-deleting a chat that has since been revived.
+        await done;
+        if (
+          !isStale(acct, captured) && historyClears.get(acct) === gap &&
+          historyVersions.has(acct) &&
+          ownsVersion(acct, gap, duplicate.previous)
+        ) {
+          historyVersions.set(acct, duplicate.version);
+        }
+        return;
+      }
       const messages = Array.isArray(row?.messages)
         ? applyEvent(row.messages, event, acct)
         : [];
-      // A later deletion supersedes any grant to share a prior replay gap.
-      // Never give a stale writer the new version just because it redacted.
-      const position = boot && Number.isSafeInteger(event.seq)
-        ? JSON.stringify([boot, stream, event.seq])
-        : null;
-      const duplicate = position && lru?.redaction?.position === position;
-      const redaction = duplicate
-        ? lru.redaction
-        : { position, previous: lru?.version ?? "" };
-      const owned = ownsVersion(acct, gap, redaction.previous) ||
-        historyVersions.get(acct) === lru?.version;
-      const version = duplicate ? lru.version : nonce();
+      const previous = diskVersion(lru);
+      const owned = ownsVersion(acct, gap, previous);
+      const version = nonce();
+      const redactions = position ? log.slice(1 - MAX_REDACTIONS) : log;
+      if (position) redactions.push({ position, previous, version });
       const chats = (lru?.chats ?? []).filter((id) =>
         messages.length || id !== chat
       );
@@ -532,7 +595,7 @@ export function createLocalCache(
             account: acct,
             chats,
             version,
-            redaction,
+            redactions,
           }),
         ),
         done,

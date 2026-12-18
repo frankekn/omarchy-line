@@ -310,6 +310,10 @@ across page reloads when browser storage is available. A tab that loaded
 history before another tab cleared it can still read new data. Its history
 snapshot writes are suspended until it reloads or processes its own gap.
 Recalls and deletions still apply directly to the latest cached history.
+A failed initial write can retry against the same version. If another tab
+advanced the version, an old snapshot cannot overwrite it. Tabs processing a
+batch at different times follow the same version changes in order. A repeated
+chat deletion leaves messages received after the chat reopened intact.
 Tabs that cleared the exact same boot, stream and head sequence can both
 save fresh history even if they reconnected at different times. Different
 head sequences remain isolated. Other profiles and accounts are unaffected.
