@@ -274,8 +274,10 @@ cached histories for that account in the current profile, including closed chats
 If clearing fails, the page blocks stale history reads and retries on the
 next cache access. A `localStorage` key identifies the profile and account and
 holds a random pending marker until the IndexedDB transaction succeeds. It
-contains no messages. If the browser also blocks this marker, the guard lasts
-only for the current page. Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local
+contains no messages. A successful cache clear also removes matching markers.
+IndexedDB keeps the last sweep version with the account's history metadata so
+older tabs cannot restore stale rows. If the browser also blocks the marker,
+the retry guard lasts only for the current page. Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local
 storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition
 finishes. It can

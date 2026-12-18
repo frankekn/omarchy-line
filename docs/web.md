@@ -306,8 +306,10 @@ If replay reports a gap, the page discards earlier history even when an account
 restriction prevents an immediate reload. Pending sends and new events remain.
 If clearing IndexedDB fails, the page retries before using that account's
 history cache again. A pending marker in `localStorage` carries this retry
-across page reloads when browser storage is available. Other profiles and
-accounts are unaffected.
+across page reloads when browser storage is available. A tab that loaded
+history before another tab cleared it can still read new data. Its history
+cache writes are suspended until it reloads or processes its own gap. Other
+profiles and accounts are unaffected.
 
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration
 for each stage (wait, handshake, first frame, probe and total reconnect).

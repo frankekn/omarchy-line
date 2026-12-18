@@ -5417,6 +5417,56 @@ Deno.test("a pending sweep survives a reload and another tab cannot repeat a com
   assertEquals(markers.length, 0);
 });
 
+Deno.test("a pre-gap tab cannot restore invalid rows by saving a stale snapshot", async () => {
+  for (const interrupted of [false, true]) {
+    let abort = false;
+    const idb = makeFakeIndexedDb(() => {
+      if (abort) throw new Error("abort");
+    });
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const first = open(), oldTab = open();
+    await first.saveCachedHistory("a", "one", [{ id: "old" }]);
+    const stale = await oldTab.loadCachedHistory("a", "one");
+    assertEquals(stale, [{ id: "old" }]);
+    abort = interrupted;
+    await first.clearCachedHistories("a");
+    abort = false;
+    await oldTab.saveCachedHistory("a", "one", stale);
+    assertEquals(await open().loadCachedHistory("a", "one"), null);
+    await first.saveCachedHistory("a", "one", [{ id: "fresh" }]);
+    await oldTab.saveCachedHistory("a", "one", stale);
+    assertEquals(await open().loadCachedHistory("a", "one"), [{ id: "fresh" }]);
+  }
+});
+
+Deno.test("successful account and profile clearing removes only the matching pending markers", async () => {
+  let abort = true;
+  const idb = makeFakeIndexedDb(() => {
+    if (abort) throw new Error("abort");
+  });
+  const markers = new MemoryStorage();
+  const open = (scope: string) =>
+    createLocalCache(scope, idb as never, markers as never);
+  const first = open("default"), other = open("work");
+  for (const account of ["a", "b", "c"]) {
+    await first.clearCachedHistories(account);
+  }
+  await other.clearCachedHistories("a");
+  assertEquals(markers.length, 4);
+  abort = false;
+  const fresh = open("default");
+  await fresh.clearAccountCache("b");
+  assertEquals(markers.length, 3);
+  await fresh.clearOtherAccountCaches("a");
+  assertEquals(markers.length, 2);
+  await fresh.clearAllLocalCache();
+  assertEquals(markers.length, 1);
+  await fresh.clearAllProfilesLocalCache();
+  assertEquals(markers.length, 0);
+});
+
 Deno.test("a failed history sweep blocks stale reads until a serialized retry succeeds", async () => {
   let failures = 0;
   const idb = makeFakeIndexedDb(() => {

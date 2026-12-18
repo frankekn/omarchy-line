@@ -62,7 +62,42 @@ export function createLocalCache(
   const activeWrites = new Map();
   const accountTxQueues = new Map();
   const historyClears = new Map();
-  const markerKey = (acct) => `enil.historyClear.v1:${scopePrefix}${acct}`;
+  const markerPrefix = "enil.historyClear.v1:";
+  const markerKey = (acct) => `${markerPrefix}${scopePrefix}${acct}`;
+  // A tab's in-memory histories belong to the generation it first read.
+  // Only its own clear (which also retires the in-memory rows) can rebind it.
+  const historyVersions = new Map();
+
+  function forgetMarkers(matches, allProfiles = false) {
+    const prefix = allProfiles ? markerPrefix : markerKey("");
+    const pending = new Map();
+    try {
+      const storage = markerStorage ?? globalThis.localStorage;
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key?.startsWith(prefix) && matches(key.slice(prefix.length))) {
+          pending.set(key, storage.getItem(key));
+        }
+      }
+    } catch { /* In-memory protection still applies. */ }
+    const captured = new Map(historyClears);
+    return () => {
+      for (const [acct, gap] of captured) {
+        if (matches(acct) && historyClears.get(acct) === gap) {
+          historyClears.delete(acct);
+        }
+      }
+      for (const acct of historyVersions.keys()) {
+        if (matches(acct)) historyVersions.delete(acct);
+      }
+      try {
+        const storage = markerStorage ?? globalThis.localStorage;
+        for (const [key, token] of pending) {
+          if (storage.getItem(key) === token) storage.removeItem(key);
+        }
+      } catch { /* Another sweep is safe on the next load. */ }
+    };
+  }
 
   // IndexedDB itself may be unavailable when a gap is detected. Keep a
   // separate, content-free marker until the history transaction commits.
@@ -293,14 +328,20 @@ export function createLocalCache(
       ) return null;
       const db = await openDb();
       if (!db) return null;
-      const tx = db.transaction([STORE_HISTORIES], "readonly");
+      const tx = db.transaction([STORE_META, STORE_HISTORIES], "readonly");
       const done = txDone(tx);
-      const rec = await idbRequest(
-        tx.objectStore(STORE_HISTORIES).get(historyKey(acct, chatId)),
-      );
+      const [rec, lru] = await Promise.all([
+        idbRequest(
+          tx.objectStore(STORE_HISTORIES).get(historyKey(acct, chatId)),
+        ),
+        idbRequest(tx.objectStore(STORE_META).get(lruKey(acct))),
+      ]);
       await done;
       if (gap !== historyGap(acct) || isStale(acct, captured)) {
         return null;
+      }
+      if (!historyVersions.has(acct)) {
+        historyVersions.set(acct, lru?.version ?? "");
       }
       return Array.isArray(rec?.messages) ? rec.messages.slice() : null;
     } catch {
@@ -339,6 +380,13 @@ export function createLocalCache(
           const metaStore = tx.objectStore(STORE_META);
           const histStore = tx.objectStore(STORE_HISTORIES);
           const lruRecord = await idbRequest(metaStore.get(lruKey(acct)));
+          // Check under the same write lock as the put. A different tab may
+          // have completed a sweep since this tab loaded the visible rows.
+          const version = lruRecord?.version ?? "";
+          if (
+            historyVersions.has(acct) && historyVersions.get(acct) !== version
+          ) return;
+          historyVersions.set(acct, version);
           let chats;
           if (Array.isArray(lruRecord?.chats)) {
             chats = lruRecord.chats.map((id) => String(id));
@@ -354,10 +402,11 @@ export function createLocalCache(
           const ops = [];
           if (!confirmed.length) {
             ops.push(idbRequest(histStore.delete(key)));
-            if (chats.length) {
+            if (chats.length || version) {
               ops.push(
                 idbRequest(metaStore.put({
                   key: lruKey(acct),
+                  version,
                   profile: scope,
                   account: acct,
                   chats,
@@ -393,6 +442,7 @@ export function createLocalCache(
           ops.push(
             idbRequest(metaStore.put({
               key: lruKey(acct),
+              version,
               profile: scope,
               account: acct,
               chats,
@@ -409,8 +459,9 @@ export function createLocalCache(
     if (!acct) return Promise.resolve();
     // The token also invalidates reads and writes started before this gap.
     const gap = { pending: true, token: "" };
+    const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    historyVersions.set(acct, token);
     try {
-      const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
       (markerStorage ?? globalThis.localStorage).setItem(
         markerKey(acct),
         token,
@@ -436,7 +487,15 @@ export function createLocalCache(
     // The transaction may have queued behind a sweep in another tab.
     if (historyGap(acct) !== gap || !gap.pending) return;
     const removals = [
-      idbRequest(tx.objectStore(STORE_META).delete(lruKey(acct))),
+      idbRequest(
+        tx.objectStore(STORE_META).put({
+          key: lruKey(acct),
+          profile: scope,
+          account: acct,
+          chats: [],
+          version: gap.token || historyVersions.get(acct),
+        }),
+      ),
     ];
     for (const key of keys) {
       if (typeof key === "string" && key.startsWith(prefix)) {
@@ -459,6 +518,7 @@ export function createLocalCache(
   async function clearAccountCache(account) {
     const acct = String(account || "");
     if (!acct) return;
+    const forget = forgetMarkers((id) => id === acct);
     accountEpochs.set(acct, accountEpoch(acct) + 1);
     await settlePendingWrites(`snapshot:${acct}\0`, acct);
     await settlePendingWrites(`history:${acct}\0`, acct);
@@ -490,6 +550,7 @@ export function createLocalCache(
       }
       if (deletions.length) await Promise.all(deletions);
       await done;
+      forget();
     } catch { /* ignore storage errors */ }
   }
 
@@ -531,6 +592,7 @@ export function createLocalCache(
   async function clearOtherAccountCaches(account) {
     const current = String(account || "");
     if (!current) return false;
+    const forget = forgetMarkers((id) => id !== current);
     const stores = (tx) => [
       tx.objectStore(STORE_META),
       tx.objectStore(STORE_SNAPSHOTS),
@@ -545,7 +607,10 @@ export function createLocalCache(
     const readDone = txDone(readTx);
     const { accounts } = await otherAccounts(stores(readTx), current);
     await readDone;
-    if (!accounts.size) return false;
+    if (!accounts.size) {
+      forget();
+      return false;
+    }
     for (const acct of accounts) {
       await settlePendingWrites(`snapshot:${acct}\0`, acct);
       await settlePendingWrites(`history:${acct}\0`, acct);
@@ -574,10 +639,12 @@ export function createLocalCache(
     sweep(histStore, seen.histKeys, scopePrefix);
     await Promise.all(deletions);
     await done;
+    forget();
     return true;
   }
 
   async function clearAllLocalCache() {
+    const forget = forgetMarkers(() => true);
     globalEpoch++;
     accountEpochs.clear();
     await settlePendingWrites();
@@ -615,10 +682,12 @@ export function createLocalCache(
       }
       await Promise.all(deletions);
       await done;
+      forget();
     } catch { /* ignore storage errors */ }
   }
 
   async function clearAllProfilesLocalCache() {
+    const forget = forgetMarkers(() => true, true);
     globalEpoch++;
     accountEpochs.clear();
     await settlePendingWrites();
@@ -646,6 +715,7 @@ export function createLocalCache(
       }
       await Promise.all(deletions);
       await done;
+      forget();
     } catch { /* ignore storage errors */ }
   }
 
