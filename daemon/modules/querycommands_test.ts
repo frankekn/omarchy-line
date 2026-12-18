@@ -126,6 +126,40 @@ Deno.test("recalled validates request fields and shapes local rows", async () =>
   );
 });
 
+Deno.test("a deletion during a sibling scan cannot strand the next search page", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${root}/me`);
+    for (const [chat, id] of [["u1", "2"], ["u2", "1"]]) {
+      await Deno.writeTextFile(
+        `${root}/me/${chat}.jsonl`,
+        JSON.stringify({
+          id,
+          from: "u2",
+          createdTime: Number(id),
+          text: "hit",
+        }) + "\n",
+      );
+    }
+    const target = deps();
+    target.messagesRoot = root;
+    target.chatOrder = () => ["u1", "u2"];
+    target.messageIndex.syncAccount = () =>
+      Promise.reject(new Error("index unavailable"));
+    let deleted = false;
+    target.isMessageHidden = (_, chat) => {
+      if (chat === "u2") deleted = true;
+      return deleted && chat === "u1";
+    };
+    const reply = await dispatch({ cmd: "search", q: "hit", limit: 1 }, target);
+    const data = reply.data as { results: { id: string }[]; more: boolean };
+    assertEquals(data.results.map((row) => row.id), ["1"]);
+    assertEquals(data.more, false);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
 Deno.test("search fallback still scans the configured local message root", async () => {
   const calls: string[] = [];
   const target = deps({

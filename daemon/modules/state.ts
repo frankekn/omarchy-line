@@ -125,6 +125,11 @@ setEventSink((ev) => {
   liveEventSink?.(ev, streamId);
 });
 
+// Temporary sequence numbers can coincide with an unread startup watermark.
+export function liveEventHead(): number | null {
+  return recoverSequence ? null : eventSeq;
+}
+
 /** Seeds eventSeq and the in-memory ring from the durable event log on boot. */
 export function hydrateEventLog(log: EventLog): void {
   attachedEventLog = log;

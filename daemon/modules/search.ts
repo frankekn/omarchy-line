@@ -475,6 +475,10 @@ export async function searchMessages(
   const needle = args.q.toLowerCase();
   const escaped = escapedNeedle(needle);
   let all: SearchHit[] = [];
+  // Recheck earlier files after asynchronous reads, before each page cut.
+  function visible(hit: SearchHit) {
+    return !deps.isMessageHidden?.(deps.myMid, hit.chat, hit.id, hit.time);
+  }
   for (const chat of chats) {
     if (now() > deadline) {
       result.partial = true;
@@ -502,17 +506,20 @@ export async function searchMessages(
     }
     result.scanned++;
     for (const hit of scanned.hits) {
-      if (!deps.isMessageHidden?.(deps.myMid, hit.chat, hit.id, hit.time)) {
+      if (visible(hit)) {
         all.push(hit);
       }
     }
     // Keep memory bounded on a query that matches nearly everything.
     if (all.length > args.limit * 4) {
+      all = all.filter(visible);
+      if (all.length <= args.limit) continue;
       all.sort(newerFirst);
       result.more = true;
       all = all.slice(0, args.limit);
     }
   }
+  all = all.filter(visible);
   all.sort(newerFirst);
   if (all.length > args.limit) result.more = true;
   result.hits = all.slice(0, args.limit);

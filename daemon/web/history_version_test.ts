@@ -64,6 +64,26 @@ Deno.test("history-version pure helpers normalize versions, positions, gaps and 
   );
 });
 
+Deno.test("chat eviction preserves the account sweep until the account retires", () => {
+  const tracker = makeHistoryVersionTracker(1);
+  tracker.recordGap(
+    "a",
+    gapPrefix({ boot: "b", streamId: "s", seq: 10 }) + "token",
+  );
+  for (const seq of [11, 12]) {
+    tracker.commitDecision(
+      "a",
+      { action: "apply", hasOwnedUpdate: true, nextOwned: `v${seq}` },
+      { kind: "deleteChat", chat: `c${seq}`, seq },
+      "b",
+      "s",
+    );
+  }
+  assertEquals(tracker.nextRowFloor("a", "c11", null), [["stream", "s", 10]]);
+  tracker.forget(() => true);
+  assertEquals(tracker.nextRowFloor("a", "c12", null), undefined);
+});
+
 Deno.test("matchesOwnedVersion and makeHistoryVersionTracker enforce single-owner baselines", () => {
   const prefix = gapPrefix({ boot: "b", streamId: "s", seq: 10 });
   assertEquals(matchesOwnedVersion("v1", "", "v1"), true);

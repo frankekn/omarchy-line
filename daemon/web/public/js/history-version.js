@@ -294,13 +294,20 @@ export function makeHistoryVersionTracker(maxRedactions = MAX_REDACTIONS) {
   }
 
   function commitDecision(acct, decision, event, boot, stream) {
-    if (decision.action === "apply" && event?.kind === "deleteChat") {
+    // A peer advancing through the exact committed transition has the same
+    // evidence as its writer. An unobserved or lagging tab does not.
+    const advanced = decision.hasOwnedUpdate &&
+      decision.nextOwned !== UNOBSERVED;
+    if (advanced && event?.kind === "deleteChat") {
       const positions = clearedAt.get(acct) ?? new Map();
       positions.delete(event.chat);
       const position = parsePosition(redactionPosition(event, boot, stream));
       if (position) positions.set(event.chat, position);
-      if (positions.size > maxRedactions) {
-        positions.delete(positions.keys().next().value);
+      const sweep = positions.has("");
+      if (positions.size > maxRedactions + Number(sweep)) {
+        const keys = positions.keys();
+        if (sweep) keys.next(); // recordGap always installs the sweep first.
+        positions.delete(keys.next().value);
       }
       clearedAt.set(acct, positions);
     }

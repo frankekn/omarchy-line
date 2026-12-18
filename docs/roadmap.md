@@ -57,7 +57,7 @@ indexes and client protocols. Deployment is tracked separately.
 | 2 | Outgoing message confirmation and refusal handling | Implemented |
 | 3 | Durable event publication and replay gaps | Implemented |
 | 4 | Web history cache version ownership | Implemented |
-| 5 | Systematic race and fault testing | Planned |
+| 5 | Systematic race and fault testing | Implemented |
 
 [Interrupted deletion](https://github.com/frankekn/omarchy-line/pull/211) needs
 account-scoped cleanup. Search and recalled queries now respect persisted

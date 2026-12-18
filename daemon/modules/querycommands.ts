@@ -101,6 +101,11 @@ async function runSearch(
   result.hits = result.hits.filter((row) =>
     !deps.isMessageHidden(myMid, row.chat, row.id, row.time)
   );
+  // A deletion after a bounded scan can remove even the last cursor.
+  if (!result.hits.length && result.more) {
+    result.more = false;
+    result.partial = true;
+  }
   return searchReply(result, deps.nameOf);
 }
 

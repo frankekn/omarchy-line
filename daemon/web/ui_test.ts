@@ -12046,7 +12046,8 @@ Deno.test("an unrelated redaction cannot establish the age of a newly cached cha
 });
 
 Deno.test("evicted deleteChat (>1000 redactions old) preserves revived cache and leading tab across revival timings", async () => {
-  for (const reviveAfterEviction of [false, true]) {
+  for (const writer of ["leader", "peer", "late"]) {
+    const reviveAfterEviction = writer === "late";
     const idb = makeFakeIndexedDb();
     const markers = new MemoryStorage();
     const open = () =>
@@ -12056,6 +12057,11 @@ Deno.test("evicted deleteChat (>1000 redactions old) preserves revived cache and
     await a.saveCachedHistory("a", "one", [{ id: "old", text: "old" }]);
     await b.loadCachedHistory("a", "one");
     const deletion = { kind: "deleteChat", chat: "one", seq: 20 };
+    if (writer === "peer") {
+      const leader = open();
+      await leader.loadCachedHistory("a", "one");
+      await leader.redactCachedHistory("a", deletion, "b", "s");
+    }
     await a.redactCachedHistory("a", deletion, "b", "s");
     if (!reviveAfterEviction) {
       await a.saveCachedHistory("a", "one", [{ id: "revived", text: "new" }]);

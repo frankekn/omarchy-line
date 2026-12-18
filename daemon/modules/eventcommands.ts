@@ -17,7 +17,7 @@ export interface EventPushFilter {
 
 export interface EventCommandDeps {
   eventLog: Pick<EventLog, "since">;
-  liveSeq?: number;
+  liveSeq?: number | null;
   bootId: string;
   isChatMid: (mid: string) => boolean;
   setFilter?: (filter: EventPushFilter | null) => void;
