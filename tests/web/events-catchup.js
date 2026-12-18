@@ -240,6 +240,11 @@ export async function eventsCatchup(h) {
   );
   assert.equal(await pendingClear(), false);
   h.step("restricted-gap-retires-stale-history-without-a-read");
+  connection.send(JSON.stringify({ web: "state", state }));
+  await log.getByText("Fresh history").waitFor();
+  assert.deepEqual(reads(3), [...beforeGap, "history"].sort());
+  assert.equal(attempt, 3);
+  h.step("restriction-lift-reloads-on-the-existing-socket");
   await fast.close();
 
   // Failed final event insert on boot-a then restart into boot-b on the same

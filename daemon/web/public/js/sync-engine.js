@@ -65,6 +65,7 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
   let attempt = null;
   let recoveryPending = false;
   let resyncAfterHydration = false;
+  let historyOwed = false;
   let volatileTail = null;
   let historyLiveLoaded = false;
   let historyCheckedAt = -Infinity;
@@ -135,6 +136,7 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
   }
 
   function resetChat() {
+    historyOwed = false;
     historyLiveLoaded = false;
     historyCheckedAt = -Infinity;
     members = "idle";
@@ -163,6 +165,8 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
 
   function needsReload(model, discontinuity) {
     if (!discontinuity) return false;
+    // A different client can lift the restriction without reconnecting us.
+    if (model.active && isRestricted(model.state)) historyOwed = true;
     historyCheckedAt = draftsCheckedAt = -Infinity;
     if (model.hydrated || isUnsettledLogin(model.state)) {
       resyncAfterHydration = true;
@@ -331,12 +335,15 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
     const canLoad = !model.hydrated && model.active && model.connected &&
       !isRestricted(model.state);
     const recovering = recovery && loggedIn && !accountSwitch;
+    const resumeHistory = historyOwed && canLoad && loggedIn && !bootstrap &&
+      !accountSwitch;
+    if (resumeHistory || accountSwitch || loggedOut) historyOwed = false;
     const reload = canLoad &&
-      (clearCached || becameReady ||
+      (clearCached || becameReady || resumeHistory ||
         (recovering && !(unchanged && canReuseHistory(model))));
     return {
       clearHistoryCache: !model.hydrated && clearCached,
-      replaceLoading: Boolean(clearCached || recovery),
+      replaceLoading: Boolean(clearCached || recovery || resumeHistory),
       reloadHistory: Boolean(reload),
       reloadMembers: Boolean(
         canLoad && recovering && !reload && members === "needed",

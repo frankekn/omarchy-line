@@ -205,6 +205,46 @@ export async function phase2Cache(h) {
   await family.click();
   await page.getByRole("log").getByText("晚上回來吃飯嗎？").waitFor();
   await waitIndexedDbSeeded(page, CHAT);
+  // A browser restart loses the live command. Its persisted 'sending' row
+  // must stay visible even if the offline page contains a tentative echo.
+  await page.evaluate(async ({ chat, account }) => {
+    const requestId = "early-cache-fixture";
+    const row = {
+      id: "early-id",
+      chat,
+      from: account,
+      text: "provisional",
+      time: Date.now(),
+      contentType: "NONE",
+      requestId,
+    };
+    localStorage.setItem(
+      `enil.web.draft.v2:${account}:${chat}:${requestId}`,
+      JSON.stringify({
+        ...row,
+        id: `pending-${requestId}`,
+        pending: true,
+        status: "sending",
+        cmd: "send",
+        payload: { text: row.text },
+      }),
+    );
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("enil-cache-v1", 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction("histories", "readwrite"),
+      store = tx.objectStore("histories");
+    const read = store.get(`default\0${account}\0${chat}`);
+    read.onsuccess = () =>
+      store.put({ ...read.result, messages: [...read.result.messages, row] });
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  }, { chat: CHAT, account: (await h.state()).me.mid });
 
   // 2. Reload behind a held "starting" WS frame -> instant hydration after /api/session.
   heldSocket = null;
@@ -241,6 +281,9 @@ export async function phase2Cache(h) {
   await family.click();
   await page.getByRole("log").getByText("晚上回來吃飯嗎？").waitFor();
   assert.equal(historyRequestsDuringHold.length, 0);
+  await page.getByRole("log").getByText("Delivery unconfirmed", { exact: true })
+    .waitFor({ timeout: 4000 });
+  h.step("cached-claim-cannot-hide-reloaded-send");
 
   // Releasing live "ok" replaces the cached view with live state.
   const afterOkStart = sentFrames.length;

@@ -281,7 +281,9 @@ older tabs cannot replace new history with stale rows. Those tabs can still
 apply recalls and deletions directly to the stored records. The same transaction
 updates the cache version and keeps up to 1,000 recent recall and deletion
 positions with their previous and resulting versions per account and profile.
-These entries contain no message bodies. A tab that missed an event cannot
+These entries contain no message bodies. A new history row can also record
+the event position of a committed deletion for that chat or an account sweep.
+These positions distinguish a reopened chat from an older offline copy. A tab that missed an event cannot
 skip it by processing a later event. Before the first history write, a separate
 transaction reserves a version even for an empty cache. Failed recalls and
 local deletions in IndexedDB are retried once. A second failure marks the

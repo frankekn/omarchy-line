@@ -1,3 +1,10 @@
+import {
+  diskVersion,
+  gapPrefix,
+  isRedactionKind,
+  makeHistoryVersionTracker,
+  redactionLog,
+} from "./history-version.js";
 import { applyEvent } from "./protocol.js";
 
 // Persistent IndexedDB cache for last signed-in snapshot and recent chat
@@ -11,8 +18,6 @@ const MEDIA_CACHE_NAME = "enil-media-v1";
 
 export const MAX_CACHED_CHATS = 20;
 export const MAX_CACHED_MESSAGES = 50;
-// At most one bridge replay page of version transitions, never bodies.
-const MAX_REDACTIONS = 1_000;
 
 function idbRequest(request) {
   return new Promise((resolve, reject) => {
@@ -71,8 +76,7 @@ export function createLocalCache(
   // A tab may adopt a different version only if it retired its own rows
   // at exactly the same durable replay position.
   const nonce = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
-  const unobserved = Symbol("history metadata unavailable");
-  const historyVersions = new Map();
+  const versions = makeHistoryVersionTracker();
 
   function forgetMarkers(matches, allProfiles = false) {
     const prefix = allProfiles ? markerPrefix : markerKey("");
@@ -93,9 +97,7 @@ export function createLocalCache(
           historyClears.delete(acct);
         }
       }
-      for (const acct of historyVersions.keys()) {
-        if (matches(acct)) historyVersions.delete(acct);
-      }
+      versions.forget(matches);
       try {
         const storage = markerStorage ?? globalThis.localStorage;
         for (const [key, token] of pending) {
@@ -359,27 +361,11 @@ export function createLocalCache(
       if (gap !== historyGap(acct) || isStale(acct, captured)) {
         return null;
       }
-      if ((lru || rec) && !historyVersions.has(acct)) {
-        historyVersions.set(acct, diskVersion(lru) ?? unobserved);
-      }
+      versions.observeRead(acct, lru, rec);
       return Array.isArray(rec?.messages) ? rec.messages.slice() : null;
     } catch {
       return null;
     }
-  }
-
-  // A missing metadata row is itself a baseline, distinct from a legacy
-  // row with an empty version and from a version minted by a failed put.
-  function diskVersion(lru) {
-    return lru ? lru.version ?? "" : null;
-  }
-
-  function ownsVersion(acct, gap, version) {
-    const owned = historyVersions.get(acct);
-    return !historyVersions.has(acct) || owned === version ||
-      (gap?.prefix && typeof owned === "string" &&
-        owned.startsWith(gap.prefix) &&
-        typeof version === "string" && version.startsWith(gap.prefix));
   }
 
   // Reserve an identity before the first snapshot. Otherwise an absent
@@ -421,8 +407,7 @@ export function createLocalCache(
           if (isStale(acct, captured)) return;
           // A failed first write must not leave the next attempt free to
           // adopt a version created by another tab in the meantime.
-          const firstWrite = !historyVersions.has(acct);
-          if (firstWrite) historyVersions.set(acct, unobserved);
+          const firstWrite = versions.beginFirstWrite(acct);
           if (gap !== historyClears.get(acct)) return;
           if (gap?.pending) await sweepHistories(acct, gap);
           const db = await openDb();
@@ -433,25 +418,29 @@ export function createLocalCache(
           if (firstWrite) {
             const baseline = await reserveHistoryVersion(db, acct);
             if (isStale(acct, captured) || gap !== historyGap(acct)) return;
-            historyVersions.set(acct, baseline);
+            versions.adopt(acct, baseline);
           }
           const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
           const done = txDone(tx);
           const metaStore = tx.objectStore(STORE_META);
           const histStore = tx.objectStore(STORE_HISTORIES);
-          const lruRecord = await idbRequest(metaStore.get(lruKey(acct)));
+          const [lruRecord, existingRow] = await Promise.all([
+            idbRequest(metaStore.get(lruKey(acct))),
+            confirmed.length
+              ? idbRequest(histStore.get(key))
+              : Promise.resolve(undefined),
+          ]);
           // Check under the same write lock as the put. A different tab may
           // have completed a sweep since this tab loaded the visible rows.
           if (isStale(acct, captured) || gap !== historyClears.get(acct)) {
             return;
           }
-          const version = diskVersion(lruRecord);
-          if (version === null || !ownsVersion(acct, gap, version)) return;
-          const rememberVersion = () => {
-            if (
-              !isStale(acct, captured) && historyClears.get(acct) === gap
-            ) historyVersions.set(acct, version);
-          };
+          const version = versions.writableVersion(
+            acct,
+            gap?.prefix,
+            lruRecord,
+          );
+          if (version === null) return;
           let chats;
           if (Array.isArray(lruRecord?.chats)) {
             chats = lruRecord.chats.map((id) => String(id));
@@ -465,88 +454,55 @@ export function createLocalCache(
           }
           chats = chats.filter((id) => id && id !== chatId);
           const ops = [];
-          if (!confirmed.length) {
+          if (confirmed.length) {
+            const floor = versions.nextRowFloor(acct, chatId, existingRow);
+            ops.push(
+              idbRequest(
+                histStore.put({
+                  key,
+                  profile: scope,
+                  account: acct,
+                  chat: chatId,
+                  messages: confirmed,
+                  updatedAt: now,
+                  seq,
+                  ...(floor ? { floor } : {}),
+                }),
+              ),
+            );
+            chats.push(chatId);
+            while (chats.length > MAX_CACHED_CHATS) {
+              const evicted = chats.shift();
+              if (evicted) {
+                ops.push(
+                  idbRequest(histStore.delete(historyKey(acct, evicted))),
+                );
+              }
+            }
+          } else {
             ops.push(idbRequest(histStore.delete(key)));
-            if (chats.length || version) {
-              ops.push(
-                idbRequest(metaStore.put({
+          }
+          ops.push(
+            idbRequest(
+              chats.length || version
+                ? metaStore.put({
                   key: lruKey(acct),
                   redactions: redactionLog(lruRecord),
                   version,
                   profile: scope,
                   account: acct,
                   chats,
-                })),
-              );
-            } else {
-              ops.push(idbRequest(metaStore.delete(lruKey(acct))));
-            }
-            await Promise.all(ops);
-            await done;
-            rememberVersion();
-            return;
-          }
-          ops.push(
-            idbRequest(
-              histStore.put({
-                key,
-                profile: scope,
-                account: acct,
-                chat: chatId,
-                messages: confirmed,
-                updatedAt: now,
-                seq,
-              }),
+                })
+                : metaStore.delete(lruKey(acct)),
             ),
-          );
-          chats.push(chatId);
-          while (chats.length > MAX_CACHED_CHATS) {
-            const evicted = chats.shift();
-            if (evicted) {
-              ops.push(idbRequest(histStore.delete(historyKey(acct, evicted))));
-            }
-          }
-          ops.push(
-            idbRequest(metaStore.put({
-              key: lruKey(acct),
-              redactions: redactionLog(lruRecord),
-              version,
-              profile: scope,
-              account: acct,
-              chats,
-            })),
           );
           await Promise.all(ops);
           await done;
-          rememberVersion();
+          if (!isStale(acct, captured) && historyClears.get(acct) === gap) {
+            versions.adopt(acct, version);
+          }
         }),
     );
-  }
-
-  function redactionLog(lru) {
-    if (Array.isArray(lru?.redactions)) return lru.redactions;
-    // Upgrade the single [boot, stream, seq] position stored by older pages.
-    const last = lru?.redaction;
-    if (!last?.position) return [];
-    try {
-      const [boot, stream, seq] = JSON.parse(last.position);
-      const position = redactionPosition({ seq }, boot, stream);
-      if (position) {
-        return [{ position, previous: last.previous, version: lru.version }];
-      }
-    } catch { /* An invalid legacy position cannot grant write access. */ }
-    return [];
-  }
-
-  // Durable events can be replayed under a later boot. Live-only events
-  // have no durable stream and may reuse a sequence after a restart.
-  function redactionPosition(event, boot, stream) {
-    if (!Number.isSafeInteger(event.seq) || event.seq <= 0) return null;
-    if (stream) return JSON.stringify(["stream", stream, event.seq]);
-    if (boot) return JSON.stringify(["boot", boot, event.seq]);
-    return Number.isSafeInteger(event.at)
-      ? JSON.stringify(["legacy", event.at, event.seq])
-      : null;
   }
 
   // A page barred from replacing a newer snapshot still has to remove
@@ -555,10 +511,9 @@ export function createLocalCache(
   function redactCachedHistory(account, event, boot = "", stream = "") {
     const acct = String(account || "");
     const chat = String(event?.chat || "");
-    if (
-      !acct || !chat ||
-      !["unsend", "deleteMessage", "deleteChat"].includes(event.kind)
-    ) return Promise.resolve();
+    if (!acct || !chat || !isRedactionKind(event?.kind)) {
+      return Promise.resolve();
+    }
     const key = historyKey(acct, chat);
     // The active transaction is already ahead of this redaction. Drop any
     // snapshot it would otherwise enqueue after the redaction commits.
@@ -578,59 +533,24 @@ export function createLocalCache(
         idbRequest(store.get(key)),
         idbRequest(meta.get(lruKey(acct))),
       ]);
-      const position = redactionPosition(event, boot, stream);
-      const log = redactionLog(lru);
-      const duplicate = position &&
-        log.find((entry) => entry.position === position);
-      if (duplicate) {
-        // A peer may already have applied the entire batch. Advance exactly
-        // one link, without re-deleting a chat that has since been revived.
+      const decision = versions.planRedaction(acct, gap?.prefix, {
+        lru,
+        row,
+        event,
+        boot,
+        stream,
+        mintVersion: nonce,
+      });
+      if (decision.action === "skip") {
         await done;
-        if (
-          !isStale(acct, captured) && historyClears.get(acct) === gap &&
-          historyVersions.has(acct) &&
-          ownsVersion(acct, gap, duplicate.previous)
-        ) {
-          historyVersions.set(acct, duplicate.version);
-        }
-        if (
-          !historyVersions.has(acct) && !isStale(acct, captured) &&
-          historyClears.get(acct) === gap
-        ) {
-          // With no prior baseline, seeing one duplicate proves nothing
-          // about which other redactions this page has already applied.
-          historyVersions.set(acct, unobserved);
+        if (!isStale(acct, captured) && historyClears.get(acct) === gap) {
+          versions.commitDecision(acct, decision, event, boot, stream);
         }
         return;
-      }
-      // An older page can lag beyond our bounded replay window. An already
-      // removed target must not revoke the leading page's write permission.
-      if (
-        position && log.length >= MAX_REDACTIONS &&
-        !ownsVersion(acct, gap, diskVersion(lru))
-      ) {
-        const [source, scopeId, seq] = JSON.parse(position);
-        const [oldSource, oldScope, oldest] = JSON.parse(log[0].position);
-        if (
-          source === oldSource && scopeId === oldScope && seq < oldest &&
-          !row?.messages?.some((m) =>
-            event.kind === "deleteChat" ||
-            (String(m.id) === String(event.messageId) &&
-              (event.kind !== "unsend" || !m.unsent))
-          )
-        ) {
-          await done;
-          return;
-        }
       }
       const messages = Array.isArray(row?.messages)
         ? applyEvent(row.messages, event, acct)
         : [];
-      const previous = diskVersion(lru);
-      const owned = ownsVersion(acct, gap, previous);
-      const version = nonce();
-      const redactions = position ? log.slice(1 - MAX_REDACTIONS) : log;
-      if (position) redactions.push({ position, previous, version });
       const chats = (lru?.chats ?? []).filter((id) =>
         messages.length || id !== chat
       );
@@ -644,15 +564,15 @@ export function createLocalCache(
             profile: scope,
             account: acct,
             chats,
-            version,
-            redactions,
+            version: decision.version,
+            redactions: decision.redactions,
           }),
         ),
         done,
       ]);
-      if (
-        owned && !isStale(acct, captured) && historyClears.get(acct) === gap
-      ) historyVersions.set(acct, version);
+      if (!isStale(acct, captured) && historyClears.get(acct) === gap) {
+        versions.commitDecision(acct, decision, event, boot, stream);
+      }
     }
     return withAccountTx(acct, async () => {
       try {
@@ -675,10 +595,7 @@ export function createLocalCache(
 
   function markHistoryGap(acct, position, retired) {
     // The token also invalidates reads and writes started before this gap.
-    const prefix =
-      position?.boot && position.streamId && Number.isSafeInteger(position.seq)
-        ? JSON.stringify([position.boot, position.streamId, position.seq]) + ":"
-        : "";
+    const prefix = gapPrefix(position);
     const token = prefix + nonce();
     const gap = { pending: true, token: "", prefix, version: token };
     try {
@@ -691,7 +608,7 @@ export function createLocalCache(
         gap.token = token;
       }
     } catch { /* Storage denied: still invalidate this page. */ }
-    historyVersions.set(acct, retired ? gap.token || token : unobserved);
+    versions.recordGap(acct, retired ? gap.token || token : null);
     historyClears.set(acct, gap);
     return gap;
   }

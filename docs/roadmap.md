@@ -56,7 +56,7 @@ indexes and client protocols. Deployment is tracked separately.
 | 1 | Captured session ownership for command publication | Implemented |
 | 2 | Outgoing message confirmation and refusal handling | Implemented |
 | 3 | Durable event publication and replay gaps | Implemented |
-| 4 | Web history cache version ownership | Planned |
+| 4 | Web history cache version ownership | Implemented |
 | 5 | Systematic race and fault testing | Planned |
 
 [Interrupted deletion](https://github.com/frankekn/omarchy-line/pull/211) needs

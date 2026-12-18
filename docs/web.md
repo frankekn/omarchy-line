@@ -315,7 +315,11 @@ advanced the version, an old snapshot cannot overwrite it. Tabs processing a
 batch at different times follow the same version changes in order. A repeated
 chat deletion within the retained batch leaves messages received after the
 chat reopened intact. The browser tracks the last 1,000 recall and deletion
-positions. An older tab that falls outside this window may need to reload to
+positions. Beyond that window, a matching deletion or sweep position on a new
+history row can still prove that the chat reopened after the old deletion.
+Without that evidence the browser removes the offline copy. If a restriction
+delayed a history reload after a gap, lifting it from another client resumes
+the reload on the existing connection. An older tab that falls outside this window may need to reload to
 resume saving history.
 Tabs that cleared the exact same boot, stream and head sequence can both
 save fresh history even if they reconnected at different times. Different
