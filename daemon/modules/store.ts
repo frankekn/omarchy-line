@@ -544,8 +544,9 @@ export function createMessageStore(
    * new file). The `compacting` flag keeps LRU eviction from swapping the
    * file object out from under the rename.
    */
-  async function compactFile(f: ChatFile): Promise<void> {
-    if (files.get(f.key) !== f) return;
+  async function compactFile(f: ChatFile, gen: number): Promise<void> {
+    const current = () => files.get(f.key) === f && f.deleteGen === gen;
+    if (!current()) return;
     f.compacting = true;
     const fileCompacted = f.observerDirty
       ? undefined
@@ -554,6 +555,7 @@ export function createMessageStore(
       ? await Deno.lstat(f.path).catch(() => null)
       : null;
     try {
+      if (!current()) return;
       // Replay without the cache caps: a rewrite must retain older rows too.
       const index: MessageIndex = {
         recs: new Map(),
@@ -561,6 +563,7 @@ export function createMessageStore(
         seen: new Set(),
       };
       await scanJsonl(f.path, (line, raw) => applyLine(index, line, raw));
+      if (!current()) return;
       const { recs, order, seen } = index;
       const body: string[] = [];
       const writeRecord = (id: string, rec: Json, base: Json) => {
@@ -608,13 +611,14 @@ export function createMessageStore(
         f.path,
         body.join(""),
         0o600,
-        () => files.get(f.key) === f,
+        current,
       );
-      if (wrote) {
+      if (wrote && current()) {
         f.diskLines = body.length;
         f.needsSeparator = false;
         if (fileCompacted && before?.isFile) {
           const after = await Deno.lstat(f.path).catch(() => null);
+          if (!current()) return;
           const sep = f.key.indexOf("/");
           if (after?.isFile && sep > 0) {
             try {
@@ -781,7 +785,7 @@ export function createMessageStore(
       }
     }
     f.diskLines += lines.length;
-    if (maybeCompact(f)) await compactFile(f);
+    if (maybeCompact(f)) await compactFile(f, gen);
   }
 
   /**
@@ -792,16 +796,16 @@ export function createMessageStore(
   async function openFile(f: ChatFile): Promise<void> {
     // Only loading or flushing changes diskLines. Both check compaction.
     if (f.loaded) return;
+    const gen = f.deleteGen;
     if (!f.loading) {
-      const gen = f.deleteGen;
       f.loading = queueWork(f, () => loadFile(f, gen)).finally(() => {
         f.loading = null;
       });
     }
     await f.loading;
-    if (maybeCompact(f)) {
+    if (gen === f.deleteGen && maybeCompact(f)) {
       void queueWork(f, async () => {
-        if (maybeCompact(f)) await compactFile(f);
+        if (maybeCompact(f)) await compactFile(f, gen);
       });
     }
     trimFiles();
@@ -1037,6 +1041,14 @@ export function createMessageStore(
       clearIndex(f);
       f.diskLines = 0;
       f.loaded = true;
+      // Retire search rows before yielding. onAppend already indexes any
+      // messages that arrive while the old archive is being unlinked.
+      try {
+        opts.onWrite?.onDeleteChat?.(myMid, chat);
+      } catch {
+        f.observerDirty = true;
+        notifyFileDirty(f, ids);
+      }
       await queueWork(f, async () => {
         try {
           await scanJsonl(f.path, (line) => {
@@ -1066,11 +1078,6 @@ export function createMessageStore(
         }
       });
       if (files.get(f.key) === f && idle(f)) files.delete(f.key);
-      if (opts.onWrite?.onDeleteChat) {
-        try {
-          opts.onWrite.onDeleteChat(myMid, chat);
-        } catch { /* index failures never break local deletes */ }
-      }
       return [...ids];
     },
     async flush() {
