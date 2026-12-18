@@ -120,7 +120,7 @@ export function settleSendFailure(
   if (model.sending?.get(id) === flight) model.sending.delete(id);
   if (model.queued?.get(id)?.from === account) model.queued.delete(id);
   const uncertain = error?.ambiguous || error?.code === "LINE_UNREACHABLE" ||
-    error?.code === "SEND_FAILED";
+    error?.code === "SEND_FAILED" || !(error?.refused || error?.unsent);
   const status = uncertain ? "uncertain" : "failed";
   const rows = pendingFor(chat, account);
   const pendingRow = rows.find((m) => m.requestId === id);
@@ -130,7 +130,7 @@ export function settleSendFailure(
   const updated = {
     ...pendingRow,
     status,
-    refused: Boolean(!uncertain && (error?.refused || error?.unsent)),
+    refused: !uncertain,
   };
   writePending(
     chat,

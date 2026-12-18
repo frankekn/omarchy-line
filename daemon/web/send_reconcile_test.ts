@@ -166,13 +166,13 @@ async function flushMicrotasks() {
 }
 
 Deno.test("transport failures reported by the daemon keep the outcome uncertain", async () => {
-  for (const code of ["LINE_UNREACHABLE", "SEND_FAILED"]) {
+  for (const code of ["LINE_UNREACHABLE", "SEND_FAILED", null]) {
     const h = makeHarness();
     const message = h.send.optimistic("chat-1", "send", { text: "test" }, {
       text: "test",
     });
     const operation = h.send.sendOptimistic("chat-1", message);
-    h.rejectCommand({ code, refused: true });
+    h.rejectCommand(code ? { code, refused: true } : new Error("unknown"));
     await operation;
     assertEquals(h.store.pendingFor("chat-1", "me")[0].status, "uncertain");
   }

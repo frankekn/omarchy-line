@@ -75,13 +75,16 @@ async function readingDuringHistory(h) {
   h.step("reconnection and unsolicited history retain the visible message");
 }
 
-async function earlyEchoRefusal(h) {
+async function earlyEchoRefusal(h, uncertain) {
   const context = await h.context({ locale: "en-US" });
   try {
     const page = await context.newPage();
     let held;
     const tap = await tapSocket(page, {
       client(frame) {
+        if (
+          uncertain && held && frame.cmd === "history" && frame.chat === CHAT
+        ) return false;
         if (frame.cmd !== "send") return;
         held = frame;
         return false;
@@ -117,15 +120,27 @@ async function earlyEchoRefusal(h) {
       timeout: 4000,
     });
     tap.socket.send(
-      JSON.stringify({ id: held.id, ok: false, error: "synthetic refusal" }),
+      JSON.stringify({
+        id: held.id,
+        ok: false,
+        error: "synthetic refusal",
+        ...(uncertain ? { code: "SEND_FAILED" } : {}),
+      }),
     );
-    await log.locator(".message-state.failed").waitFor({ timeout: 4000 });
-    echo(900002);
+    const status = uncertain
+      ? log.getByText("Delivery unconfirmed", { exact: true })
+      : log.locator(".message-state.failed");
+    await status.waitFor({ timeout: 4000 });
+    if (!uncertain) echo(900002);
     await page.getByRole("button", { name: /STUB Alice/ }).click();
     await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
-    await log.locator(".message-state.failed").waitFor({ timeout: 4000 });
+    await status.waitFor({ timeout: 4000 });
     assert.equal(tap.sent.filter((frame) => frame.cmd === "send").length, 1);
-    h.step("early-echo-cannot-hide-a-refused-send");
+    h.step(
+      uncertain
+        ? "cached-echo-cannot-hide-unconfirmed-delivery"
+        : "early-echo-cannot-hide-a-refused-send",
+    );
   } finally {
     await context.close();
   }
@@ -140,7 +155,8 @@ export async function sendScroll(h) {
       text: `Scroll row ${i}`,
     });
   }
-  await earlyEchoRefusal(h);
+  await earlyEchoRefusal(h, false);
+  await earlyEchoRefusal(h, true);
   await readingDuringHistory(h);
   const image = Buffer.from(
     await Deno.readFile(
