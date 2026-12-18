@@ -5417,6 +5417,29 @@ Deno.test("a pending sweep survives a reload and another tab cannot repeat a com
   assertEquals(markers.length, 0);
 });
 
+Deno.test("tabs clearing the same replay position can both persist new histories", async () => {
+  const idb = makeFakeIndexedDb();
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open(), b = open(), reader = open();
+  const position = { boot: "b", streamId: "s", seq: 10 };
+  await Promise.all([
+    a.clearCachedHistories("a", position),
+    b.clearCachedHistories("a", position),
+  ]);
+  await a.saveCachedHistory("a", "one", [{ id: "1" }]);
+  await b.saveCachedHistory("a", "two", [{ id: "2" }]);
+  assertEquals(await reader.loadCachedHistory("a", "one"), [{ id: "1" }]);
+  assertEquals(await reader.loadCachedHistory("a", "two"), [{ id: "2" }]);
+  await Promise.all([
+    a.clearCachedHistories("a", position),
+    b.clearCachedHistories("a", { ...position, seq: 11 }),
+  ]);
+  await a.saveCachedHistory("a", "one", [{ id: "stale" }]);
+  assertEquals(await reader.loadCachedHistory("a", "one"), null);
+});
+
 Deno.test("a pre-gap tab cannot restore invalid rows by saving a stale snapshot", async () => {
   for (const interrupted of [false, true]) {
     let abort = false;

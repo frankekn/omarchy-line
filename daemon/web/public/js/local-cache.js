@@ -108,8 +108,18 @@ export function createLocalCache(
         markerKey(acct),
       );
       if (token && token !== gap?.token) {
-        gap = { pending: true, token };
-        historyClears.set(acct, gap);
+        // Concurrent tabs may both start a sweep before either observes
+        // the other's marker. Only join a matching, locally retired gap.
+        if (
+          gap?.pending && gap.prefix && token.startsWith(gap.prefix) &&
+          historyVersions.get(acct) === gap.token
+        ) {
+          historyVersions.set(acct, token);
+          gap.token = token;
+        } else {
+          gap = { pending: true, token };
+          historyClears.set(acct, gap);
+        }
       } else if (!token && gap?.token) {
         // Another page finished the same sweep. Do not delete its fresh rows.
         gap.pending = false;
@@ -454,20 +464,28 @@ export function createLocalCache(
     );
   }
 
-  function clearCachedHistories(account) {
+  /** @param {{boot: string, streamId: string, seq: number}} [position] */
+  function clearCachedHistories(account, position) {
     const acct = String(account || "");
     if (!acct) return Promise.resolve();
     // The token also invalidates reads and writes started before this gap.
-    const gap = { pending: true, token: "" };
-    const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
-    historyVersions.set(acct, token);
+    const prefix =
+      position?.boot && position.streamId && Number.isSafeInteger(position.seq)
+        ? JSON.stringify([position.boot, position.streamId, position.seq]) + ":"
+        : "";
+    const gap = { pending: true, token: "", prefix };
+    const token = prefix + crypto.getRandomValues(new Uint32Array(4)).join("-");
     try {
-      (markerStorage ?? globalThis.localStorage).setItem(
-        markerKey(acct),
-        token,
-      );
-      gap.token = token;
+      const storage = markerStorage ?? globalThis.localStorage;
+      const existing = storage.getItem(markerKey(acct));
+      if (prefix && existing?.startsWith(prefix)) {
+        gap.token = existing;
+      } else {
+        storage.setItem(markerKey(acct), token);
+        gap.token = token;
+      }
     } catch { /* Storage denied: still invalidate this page. */ }
+    historyVersions.set(acct, gap.token || token);
     historyClears.set(acct, gap);
     void settlePendingWrites(`history:${acct}\0`, acct);
     return withAccountTx(acct, () => sweepHistories(acct, gap)).catch(() => {});

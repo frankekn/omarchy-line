@@ -273,8 +273,9 @@ in its media cache. When a durable replay gap is confirmed, the browser clears
 cached histories for that account in the current profile, including closed chats.
 If clearing fails, the page blocks stale history reads and retries on the
 next cache access. A `localStorage` key identifies the profile and account and
-holds a random pending marker until the IndexedDB transaction succeeds. It
-contains no messages. A successful cache clear also removes matching markers.
+holds a pending marker until the IndexedDB transaction succeeds. It includes
+a random value and, when known, the boot ID, event stream ID and sequence so
+concurrent tabs can identify the same gap. It contains no messages. A successful cache clear also removes matching markers.
 IndexedDB keeps the last sweep version with the account's history metadata so
 older tabs cannot restore stale rows. If the browser also blocks the marker,
 the retry guard lasts only for the current page. Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local

@@ -89,11 +89,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     });
   }
   let replaceHistory = false;
-  function clearHistoryCache(replace = false, reloading = false) {
+  function clearHistoryCache(replace = false, reloading = false, position) {
     historyStore.clear();
     if (!replace) return;
     // A replay gap applies to every chat in the account, including closed ones.
-    if (model.account) ctx.clearCachedHistories(model.account);
+    if (model.account) ctx.clearCachedHistories(model.account, position);
     if (!model.active) return;
     replaceHistory = true;
     // A restricted account may never issue a replacement read. Retire

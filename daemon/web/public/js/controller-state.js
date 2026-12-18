@@ -408,7 +408,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         model.connected && !isRestricted(model.state),
     );
     if (batch.needsReload || batch.replaceHistory) {
-      ctx.clearHistoryCache(batch.replaceHistory, reload);
+      ctx.clearHistoryCache(batch.replaceHistory, reload, batch);
     }
     if (reload) ctx.loadHistory(model.active, ctx.isViewingChat(), true);
     for (const event of batch.events) {
