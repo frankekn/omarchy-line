@@ -2,7 +2,7 @@ import QtQuick
 import QtTest
 
 Item {
-  id: root
+  id: host
   width: 300; height: 300
   property bool opened: true
   property bool canLogin: true
@@ -14,50 +14,52 @@ Item {
   property var heard: []
   function trErr(s) { return s }
 
+  QtObject {
+    id: loginPane
+    readonly property var panel: host
+  }
+
   Column {
+    id: logoutKeptBox
     width: parent.width
-    Column {
-      id: logoutKeptBox
+    visible: loginPane.panel.canLogin && loginPane.panel.logoutKeptError.length > 0
+
+    function announce(line) {
+      line.Accessible.announce(line.text)
+      loginPane.panel.heard = loginPane.panel.heard.concat([(line === logoutKeptReasonText ? "reason " : "note ") + line.text])
+    }
+
+    Text {
+      id: logoutKeptReasonText
       width: parent.width
-      visible: root.canLogin && root.logoutKeptError.length > 0
+      text: loginPane.panel.trErr(loginPane.panel.logoutKeptError)
+      color: loginPane.panel.urgent
+      font.family: loginPane.panel.fontFamily
+      font.pixelSize: loginPane.panel.fontBody
+      wrapMode: Text.Wrap
 
-      function announce(line) {
-        line.Accessible.announce(line.text)
-        root.heard = root.heard.concat([(line === logoutKeptReasonText ? "reason " : "note ") + line.text])
+      Accessible.role: Accessible.StaticText
+      Accessible.name: text
+      readonly property bool shown: loginPane.panel.opened && visible
+      onShownChanged: if (shown) {
+        logoutKeptBox.announce(logoutKeptReasonText)
+        if (loginPane.panel.logoutRetryNote.length > 0) logoutKeptBox.announce(logoutRetryNoteText)
       }
+    }
 
-          Text {
-            id: logoutKeptReasonText
-            width: parent.width
-            text: root.trErr(root.logoutKeptError)
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-            wrapMode: Text.Wrap
+    Text {
+      id: logoutRetryNoteText
+      width: parent.width
+      visible: loginPane.panel.logoutRetryNote.length > 0
+      text: loginPane.panel.logoutRetryNote
+      color: loginPane.panel.urgent
+      font.family: loginPane.panel.fontFamily
+      font.pixelSize: loginPane.panel.fontBody
+      wrapMode: Text.Wrap
 
-            Accessible.role: Accessible.StaticText
-            Accessible.name: text
-            readonly property bool shown: root.opened && visible
-            onShownChanged: if (shown) {
-              logoutKeptBox.announce(logoutKeptReasonText)
-              if (root.logoutRetryNote.length > 0) logoutKeptBox.announce(logoutRetryNoteText)
-            }
-          }
-
-          Text {
-            id: logoutRetryNoteText
-            width: parent.width
-            visible: root.logoutRetryNote.length > 0
-            text: root.logoutRetryNote
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-            wrapMode: Text.Wrap
-
-            Accessible.role: Accessible.StaticText
-            Accessible.name: text
-            onTextChanged: if (root.logoutRetryNote.length > 0 && logoutKeptReasonText.shown) logoutKeptBox.announce(logoutRetryNoteText)
-          }
+      Accessible.role: Accessible.StaticText
+      Accessible.name: text
+      onTextChanged: if (loginPane.panel.logoutRetryNote.length > 0 && logoutKeptReasonText.shown) logoutKeptBox.announce(logoutRetryNoteText)
     }
   }
 
@@ -66,60 +68,60 @@ Item {
     when: windowShown
 
     function init() {
-      root.opened = true
-      root.canLogin = true
-      root.logoutKeptError = ""
-      root.logoutRetryNote = ""
-      root.heard = []
+      host.opened = true
+      host.canLogin = true
+      host.logoutKeptError = ""
+      host.logoutRetryNote = ""
+      host.heard = []
     }
 
     function test_lineShowingInOpenPanel() {
-      root.logoutKeptError = "kept"
-      compare(root.heard, ["reason kept"])
+      host.logoutKeptError = "kept"
+      compare(host.heard, ["reason kept"])
     }
 
     function test_reopenWithLineUp() {
-      root.logoutKeptError = "kept"
-      root.opened = false
-      compare(root.heard, ["reason kept"])
-      root.opened = true
-      compare(root.heard, ["reason kept", "reason kept"])
+      host.logoutKeptError = "kept"
+      host.opened = false
+      compare(host.heard, ["reason kept"])
+      host.opened = true
+      compare(host.heard, ["reason kept", "reason kept"])
     }
 
     function test_reopenWithNoteUp() {
-      root.logoutKeptError = "kept"
-      root.logoutRetryNote = "boom"
-      root.opened = false
-      root.opened = true
-      compare(root.heard, ["reason kept", "note boom", "reason kept", "note boom"])
+      host.logoutKeptError = "kept"
+      host.logoutRetryNote = "boom"
+      host.opened = false
+      host.opened = true
+      compare(host.heard, ["reason kept", "note boom", "reason kept", "note boom"])
     }
 
     function test_flipWhileClosed() {
-      root.opened = false
-      root.logoutKeptError = "kept"
-      root.canLogin = false
-      root.canLogin = true
-      root.logoutRetryNote = "boom"
-      compare(root.heard, [])
-      root.opened = true
-      compare(root.heard, ["reason kept", "note boom"])
+      host.opened = false
+      host.logoutKeptError = "kept"
+      host.canLogin = false
+      host.canLogin = true
+      host.logoutRetryNote = "boom"
+      compare(host.heard, [])
+      host.opened = true
+      compare(host.heard, ["reason kept", "note boom"])
     }
 
     function test_noteLandsOnShownLine() {
-      root.logoutKeptError = "kept"
-      root.logoutRetryNote = "boom"
-      root.logoutRetryNote = ""
-      root.logoutRetryNote = "boom"
-      compare(root.heard, ["reason kept", "note boom", "note boom"])
+      host.logoutKeptError = "kept"
+      host.logoutRetryNote = "boom"
+      host.logoutRetryNote = ""
+      host.logoutRetryNote = "boom"
+      compare(host.heard, ["reason kept", "note boom", "note boom"])
     }
 
     function test_noteOnHiddenLine() {
-      root.logoutKeptError = "kept"
-      root.canLogin = false
-      root.logoutRetryNote = "boom"
-      compare(root.heard, ["reason kept"])
-      root.canLogin = true
-      compare(root.heard, ["reason kept", "reason kept", "note boom"])
+      host.logoutKeptError = "kept"
+      host.canLogin = false
+      host.logoutRetryNote = "boom"
+      compare(host.heard, ["reason kept"])
+      host.canLogin = true
+      compare(host.heard, ["reason kept", "reason kept", "note boom"])
     }
   }
 }

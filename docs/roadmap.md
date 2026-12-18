@@ -43,7 +43,7 @@ this tree. Deployment is tracked separately.
 | 3 | JSONL, SQLite, cache and event replay consistency | Implemented |
 | 4 | Web controllers, state feed and bridge replay | Implemented |
 | 4.5 | Architecture checks, test isolation and paired documentation | Implemented |
-| 5 | Split `Panel.qml` while preserving keyboard and window behavior | Planned |
+| 5 | Extract login, message, sticker, lightbox and shared components from `Panel.qml` while preserving keyboard and window behavior | Implemented |
 
 ## Phases
 

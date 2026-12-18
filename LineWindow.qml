@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import qs.Commons
+import qs.Commons as Commons
 
 // App window 模式的宿主：一個真正的 toplevel 視窗，Hyprland 當成一般應用程式管
 // （照使用者的規則平鋪或浮動、alt-tab 切得到、有自己的焦點），class 是
@@ -33,7 +34,7 @@ FloatingWindow {
   signal sizeSettled(int w, int h)
 
   title: "LINE"
-  color: Color.popups.background
+  color: Commons.Color.popups.background
   minimumSize: Qt.size(560, 480)
   visible: wanted
 
