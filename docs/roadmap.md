@@ -59,6 +59,10 @@ indexes and client protocols. Deployment is tracked separately.
 | 4 | Web history cache version ownership | Planned |
 | 5 | Systematic race and fault testing | Planned |
 
+[Interrupted deletion](https://github.com/frankekn/omarchy-line/pull/211) needs
+account-scoped cleanup. Respect persisted markers in search, and distinguish
+pre-deletion data from new arrivals before resuming physical removal.
+
 ## Phases
 
 The following phases track product capabilities.

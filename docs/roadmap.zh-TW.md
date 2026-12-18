@@ -53,6 +53,9 @@ Omarchy Quickshell 面板、網頁版、手機 PWA，以及 AI Agent（`daemon/e
 | 4 | Web 歷史快取版本管理 | 規劃中 |
 | 5 | 系統化競態與故障測試 | 規劃中 |
 
+[中斷的刪除操作](https://github.com/frankekn/omarchy-line/pull/211) 需要按帳號補完清理。
+搜尋須遵守已儲存的刪除標記。恢復實體清理前，須先區分刪除前的資料與後來的新訊息。
+
 ## 分期規劃
 
 以下階段追蹤產品功能。

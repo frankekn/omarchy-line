@@ -106,8 +106,17 @@ function fakeDeps(
 for (const cmd of ["deleteChat", "deleteMessage"]) {
   for (
     const stage of cmd === "deleteChat"
-      ? ["marker", "draft", "state"]
-      : ["marker", "state"]
+      ? [
+        "marker",
+        "identity",
+        "draft",
+        "hidden",
+        "pinned",
+        "muted",
+        "category",
+        "state",
+      ]
+      : ["marker", "identity", "state"]
   ) {
     Deno.test(`${cmd} stops when account changes during ${stage} persistence`, async () => {
       const entered = Promise.withResolvers<void>();
@@ -117,8 +126,18 @@ for (const cmd of ["deleteChat", "deleteMessage"]) {
         return resume.promise;
       };
       let current = true;
-      const deps = fakeDeps({ sessionIsCurrent: () => current });
+      const deps = fakeDeps({
+        sessionIsCurrent: () => stage === "identity" || current,
+        myMid: () =>
+          stage === "identity" && !current ? "replacement" : "original",
+      });
       const writes: string[] = [];
+      const touch = (name: string) => {
+        if (!current) writes.push(name);
+        return true;
+      };
+      const persist = (name: string) => () =>
+        name === stage ? pause() : Promise.resolve();
       deps.messageStore.deleteChat = () => {
         if (!current) writes.push("archive");
         return Promise.resolve([]);
@@ -126,14 +145,21 @@ for (const cmd of ["deleteChat", "deleteMessage"]) {
       deps.messageStore.deleteMessage = () => {
         if (!current) writes.push("archive");
       };
-      deps.setHidden = () => {
-        if (!current) writes.push("preferences");
-        return false;
+      deps.setHidden = () => touch("hidden");
+      deps.saveHidden = persist("hidden");
+      deps.draftStore.clearDraft = () => touch("draft");
+      deps.draftStore.save = persist("draft");
+      deps.pinnedChats = {
+        set: () => touch("pinned"),
+        save: persist("pinned"),
       };
-      if (stage === "marker") deps.localDeletes.save = pause;
-      if (stage === "draft") {
-        deps.draftStore.clearDraft = () => true;
-        deps.draftStore.save = pause;
+      deps.mutedChats = { set: () => touch("muted"), save: persist("muted") };
+      deps.categoryStore = {
+        forget: () => touch("category"),
+        save: persist("category"),
+      };
+      if (stage === "marker" || stage === "identity") {
+        deps.localDeletes.save = pause;
       }
       if (stage === "state") deps.writeState = pause;
       const result = handleDeleteCommand(
@@ -151,11 +177,21 @@ for (const cmd of ["deleteChat", "deleteMessage"]) {
         lastFrom: "peer",
       };
       deps.setChats([replacement]);
+      deps.cursors.set("10", {
+        chat: CHAT,
+        messageId: 10n,
+        deliveredTime: 2000n,
+      });
       deps.chatSummaryStore.summaryCache.set(CHAT, replacement);
       resume.resolve();
       const reply = await result;
       assertEquals(writes, []);
       assertEquals(deps.chats(), [replacement]);
+      assertEquals(deps.cursors.get("10"), {
+        chat: CHAT,
+        messageId: 10n,
+        deliveredTime: 2000n,
+      });
       assertEquals(deps.chatSummaryStore.summaryCache.get(CHAT), replacement);
       assertEquals(deps.events, []);
       assertEquals(reply?.ok, false);
