@@ -282,7 +282,10 @@ apply recalls and deletions directly to the stored records. The same transaction
 updates the cache version and keeps up to 1,000 recent recall and deletion
 positions with their previous and resulting versions per account and profile.
 These entries contain no message bodies. A tab that missed an event cannot
-skip it by processing a later event. If the browser also blocks the marker,
+skip it by processing a later event. Before the first history write, a separate
+transaction reserves a version even for an empty cache. Failed recalls and
+local deletions in IndexedDB are retried once. A second failure marks the
+account's offline history for clearing. If the browser also blocks the marker,
 the retry guard lasts only for the current page. Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local
 storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition

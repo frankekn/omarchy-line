@@ -313,7 +313,10 @@ Recalls and deletions still apply directly to the latest cached history.
 A failed initial write can retry against the same version. If another tab
 advanced the version, an old snapshot cannot overwrite it. Tabs processing a
 batch at different times follow the same version changes in order. A repeated
-chat deletion leaves messages received after the chat reopened intact.
+chat deletion within the retained batch leaves messages received after the
+chat reopened intact. The browser tracks the last 1,000 recall and deletion
+positions. An older tab that falls outside this window may need to reload to
+resume saving history.
 Tabs that cleared the exact same boot, stream and head sequence can both
 save fresh history even if they reconnected at different times. Different
 head sequences remain isolated. Other profiles and accounts are unaffected.

@@ -333,6 +333,10 @@ export function createLocalCache(
     if (!acct || !chatId) return null;
     try {
       const captured = captureEpoch(acct);
+      // A message following deleteChat in one replay must not project onto
+      // the pre-delete row while the deletion is still waiting for IndexedDB.
+      const preceding = accountTxQueues.get(acct);
+      if (preceding) await preceding.catch(() => {});
       const gap = historyGap(acct);
       if (gap?.pending) {
         await withAccountTx(acct, () => sweepHistories(acct, gap));
@@ -356,7 +360,7 @@ export function createLocalCache(
         return null;
       }
       if ((lru || rec) && !historyVersions.has(acct)) {
-        historyVersions.set(acct, diskVersion(lru));
+        historyVersions.set(acct, diskVersion(lru) ?? unobserved);
       }
       return Array.isArray(rec?.messages) ? rec.messages.slice() : null;
     } catch {
@@ -376,6 +380,25 @@ export function createLocalCache(
       (gap?.prefix && typeof owned === "string" &&
         owned.startsWith(gap.prefix) &&
         typeof version === "string" && version.startsWith(gap.prefix));
+  }
+
+  // Reserve an identity before the first snapshot. Otherwise an absent
+  // metadata row after logout is indistinguishable from the original empty
+  // database after an aborted put. No history is written in this transaction.
+  async function reserveHistoryVersion(db, acct) {
+    const tx = db.transaction([STORE_META], "readwrite");
+    const done = txDone(tx);
+    const meta = tx.objectStore(STORE_META);
+    const key = lruKey(acct);
+    const record = await idbRequest(meta.get(key));
+    const version = diskVersion(record) ?? nonce();
+    if (!record) {
+      await idbRequest(
+        meta.put({ key, account: acct, profile: scope, version }),
+      );
+    }
+    await done;
+    return version;
   }
 
   function saveCachedHistory(account, chat, messages) {
@@ -407,6 +430,11 @@ export function createLocalCache(
             !db || gap?.pending || gap !== historyGap(acct) ||
             isStale(acct, captured)
           ) return;
+          if (firstWrite) {
+            const baseline = await reserveHistoryVersion(db, acct);
+            if (isStale(acct, captured) || gap !== historyGap(acct)) return;
+            historyVersions.set(acct, baseline);
+          }
           const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
           const done = txDone(tx);
           const metaStore = tx.objectStore(STORE_META);
@@ -417,15 +445,8 @@ export function createLocalCache(
           if (isStale(acct, captured) || gap !== historyClears.get(acct)) {
             return;
           }
-          const observed = diskVersion(lruRecord);
-          if (
-            firstWrite ||
-            (observed === null && historyVersions.get(acct) === unobserved)
-          ) {
-            historyVersions.set(acct, observed);
-          }
-          if (!ownsVersion(acct, gap, observed)) return;
-          const version = observed ?? nonce();
+          const version = diskVersion(lruRecord);
+          if (version === null || !ownsVersion(acct, gap, version)) return;
           const rememberVersion = () => {
             if (
               !isStale(acct, captured) && historyClears.get(acct) === gap
@@ -545,9 +566,10 @@ export function createLocalCache(
     if (waiting) waiting.next = null;
     const captured = captureEpoch(acct);
     const gap = historyGap(acct);
-    return withAccountTx(acct, async () => {
+    async function redact() {
       const db = await openDb();
-      if (!db || isStale(acct, captured)) return;
+      if (isStale(acct, captured)) return;
+      if (!db) throw new Error("History storage unavailable");
       const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
       const done = txDone(tx);
       const store = tx.objectStore(STORE_HISTORIES);
@@ -571,7 +593,35 @@ export function createLocalCache(
         ) {
           historyVersions.set(acct, duplicate.version);
         }
+        if (
+          !historyVersions.has(acct) && !isStale(acct, captured) &&
+          historyClears.get(acct) === gap
+        ) {
+          // With no prior baseline, seeing one duplicate proves nothing
+          // about which other redactions this page has already applied.
+          historyVersions.set(acct, unobserved);
+        }
         return;
+      }
+      // An older page can lag beyond our bounded replay window. An already
+      // removed target must not revoke the leading page's write permission.
+      if (
+        position && log.length >= MAX_REDACTIONS &&
+        !ownsVersion(acct, gap, diskVersion(lru))
+      ) {
+        const [source, scopeId, seq] = JSON.parse(position);
+        const [oldSource, oldScope, oldest] = JSON.parse(log[0].position);
+        if (
+          source === oldSource && scopeId === oldScope && seq < oldest &&
+          !row?.messages?.some((m) =>
+            event.kind === "deleteChat" ||
+            (String(m.id) === String(event.messageId) &&
+              (event.kind !== "unsend" || !m.unsent))
+          )
+        ) {
+          await done;
+          return;
+        }
       }
       const messages = Array.isArray(row?.messages)
         ? applyEvent(row.messages, event, acct)
@@ -603,20 +653,34 @@ export function createLocalCache(
       if (
         owned && !isStale(acct, captured) && historyClears.get(acct) === gap
       ) historyVersions.set(acct, version);
+    }
+    return withAccountTx(acct, async () => {
+      try {
+        await redact();
+      } catch {
+        if (isStale(acct, captured) || historyClears.get(acct) !== gap) return;
+        // Retry once in the same queue. If storage is still unavailable,
+        // require a sweep before the next read without granting this stale
+        // tab permission to write snapshots from before the deletion.
+        try {
+          await redact();
+        } catch {
+          if (!isStale(acct, captured) && historyClears.get(acct) === gap) {
+            markHistoryGap(acct, null, false);
+          }
+        }
+      }
     }).catch(() => {});
   }
 
-  /** @param {{boot: string, streamId: string, seq: number}} [position] */
-  function clearCachedHistories(account, position) {
-    const acct = String(account || "");
-    if (!acct) return Promise.resolve();
+  function markHistoryGap(acct, position, retired) {
     // The token also invalidates reads and writes started before this gap.
     const prefix =
       position?.boot && position.streamId && Number.isSafeInteger(position.seq)
         ? JSON.stringify([position.boot, position.streamId, position.seq]) + ":"
         : "";
-    const gap = { pending: true, token: "", prefix };
     const token = prefix + nonce();
+    const gap = { pending: true, token: "", prefix, version: token };
     try {
       const storage = markerStorage ?? globalThis.localStorage;
       const existing = storage.getItem(markerKey(acct));
@@ -627,8 +691,16 @@ export function createLocalCache(
         gap.token = token;
       }
     } catch { /* Storage denied: still invalidate this page. */ }
-    historyVersions.set(acct, gap.token || token);
+    historyVersions.set(acct, retired ? gap.token || token : unobserved);
     historyClears.set(acct, gap);
+    return gap;
+  }
+
+  /** @param {{boot: string, streamId: string, seq: number}} [position] */
+  function clearCachedHistories(account, position) {
+    const acct = String(account || "");
+    if (!acct) return Promise.resolve();
+    const gap = markHistoryGap(acct, position, true);
     void settlePendingWrites(`history:${acct}\0`, acct);
     return withAccountTx(acct, () => sweepHistories(acct, gap)).catch(() => {});
   }
@@ -653,7 +725,7 @@ export function createLocalCache(
           profile: scope,
           account: acct,
           chats: [],
-          version: gap.token || historyVersions.get(acct),
+          version: gap.token || gap.version,
         }),
       ),
     ];
