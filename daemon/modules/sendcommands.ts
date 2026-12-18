@@ -6,6 +6,7 @@
  * its source-pinned module-scope lock contract.
  */
 import type { Client } from "@evex/linejs";
+import type { CommandSession } from "./session.ts";
 import type { SentRequestStore } from "./sentrequests.ts";
 import type { Json, MessageCursor, PluginMember } from "./types.ts";
 
@@ -15,6 +16,7 @@ export interface SendCommandDeps {
   owner: Client;
   generation: number;
   requestId: string;
+  commit: CommandSession["commit"];
   myMid(): string;
   sessionIsCurrent(owner: Client, generation: number): boolean;
   midKind(mid: string): "user" | "chat";
@@ -109,13 +111,19 @@ export function sentMessageId(message: unknown): string | undefined {
   return id === undefined || id === null ? undefined : String(id);
 }
 
-function reviveAndRefresh(deps: SendCommandDeps, chat: string): void {
-  if (deps.localDeletes.reviveChat(deps.myMid(), chat)) {
-    void deps.localDeletes.save();
-  }
-  if (deps.sessionIsCurrent(deps.owner, deps.generation)) {
-    deps.refreshChat(chat);
-  }
+// A send can succeed after logout. Keep its outcome, but never revive a
+// chat or schedule refresh work for the session that replaced it.
+function publishSend(
+  deps: SendCommandDeps,
+  chat: string,
+  refresh = true,
+): void {
+  deps.commit(() => {
+    if (deps.localDeletes.reviveChat(deps.myMid(), chat)) {
+      void deps.localDeletes.save();
+    }
+    if (refresh) deps.refreshChat(chat);
+  });
 }
 
 /** Returns null for commands outside the send/interact family. */
@@ -162,7 +170,7 @@ async function runSendCommand(
       () => owner.base.talk.sendMessage(deps.sendArgs(to, text, meta, replyTo)),
       sentMessageId,
     );
-    reviveAndRefresh(deps, to);
+    publishSend(deps, to);
     return { ok: true };
   }
 
@@ -193,7 +201,7 @@ async function runSendCommand(
     });
     if (res.ok) {
       const to = String(req.chat ?? "");
-      if (to) reviveAndRefresh(deps, to);
+      if (to) publishSend(deps, to);
     }
     return res;
   }
@@ -208,9 +216,7 @@ async function runSendCommand(
     if (id === null) return { ok: false, error: "訊息 id 不對" };
     type Reaction = Parameters<typeof owner.base.talk.react>[0]["reaction"];
     await owner.base.talk.react({ id, reaction: type as Reaction });
-    if (deps.sessionIsCurrent(owner, generation)) {
-      deps.refreshChat(String(req.chat ?? ""));
-    }
+    deps.commit(() => deps.refreshChat(String(req.chat ?? "")));
     return { ok: true };
   }
 
@@ -228,9 +234,7 @@ async function runSendCommand(
       return { ok: false, error: "尚未登入" };
     }
     await owner.base.talk.unsendMessage({ seq, messageId });
-    if (deps.sessionIsCurrent(owner, generation)) {
-      deps.refreshChat(String(cursor.chat ?? ""), "unsend");
-    }
+    deps.commit(() => deps.refreshChat(String(cursor.chat ?? ""), "unsend"));
     return { ok: true };
   }
 
@@ -245,9 +249,7 @@ async function runSendCommand(
       "",
       req.original === true,
     );
-    if (res.ok && deps.localDeletes.reviveChat(deps.myMid(), to)) {
-      void deps.localDeletes.save();
-    }
+    if (res.ok) publishSend(deps, to, false);
     return res;
   }
 
@@ -279,8 +281,6 @@ async function runSendCommand(
         filename,
       ),
   });
-  if (res.ok && deps.localDeletes.reviveChat(deps.myMid(), to)) {
-    void deps.localDeletes.save();
-  }
+  if (res.ok) publishSend(deps, to, false);
   return res;
 }

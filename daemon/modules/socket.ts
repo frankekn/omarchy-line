@@ -133,7 +133,13 @@ import type { Json, PluginMember } from "./types.ts";
 import { resolveName, warmNames } from "./names.ts";
 import { publishNotice } from "./notices.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
-import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
+import {
+  captureSession,
+  client,
+  type CommandSession,
+  sessionGeneration,
+  sessionIsCurrent,
+} from "./session.ts";
 import {
   asMessageId,
   buildMentionMeta,
@@ -424,8 +430,9 @@ async function handle(
   if (preLoginClipboardReply) return await preLoginClipboardReply;
 
   if (!client) return { ok: false, error: "尚未登入" };
-  const owner = client;
-  const generation = sessionGeneration;
+  const session = captureSession(client);
+  const { owner, generation } = session;
+  const account = String(me.mid ?? "");
 
   const eventReply = handleEventCommand(req, {
     eventLog,
@@ -460,7 +467,8 @@ async function handle(
     messageStore,
     messageIndex,
     messagesRoot: `${STATE_DIR}/messages`,
-    myMid: () => String(me.mid ?? ""),
+    isCurrent: session.isCurrent,
+    myMid: () => account,
     chatOrder: () => chats.map((c) => c.mid),
     isChatMid,
     isHidden,
@@ -502,7 +510,7 @@ async function handle(
     const chat = String(req.chat ?? "");
     if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
     const draftId = String(req.draftId ?? "");
-    const approvalKey = `${chat}\0${draftId}`;
+    const approvalKey = `${generation}\0${account}\0${chat}\0${draftId}`;
     if (approvingDrafts.has(approvalKey)) {
       return { ok: false, error: "建議草稿正在送出中" };
     }
@@ -531,16 +539,24 @@ async function handle(
           ),
         sentMessageId,
       );
-      draftStore.dismiss(chat, draftId);
-      await draftStore.save();
+      // LINE has accepted the send. A retired command keeps that outcome,
+      // but must not remove or publish a successor's draft.
+      if (session.commit(() => draftStore.dismiss(chat, draftId))) {
+        await draftStore.save();
+      }
+    } catch (error) {
+      // A late transport failure cannot prove that LINE rejected the send.
+      // Do not attribute the old account's failure to its replacement.
+      if (!session.isCurrent()) return { ok: false, error: "傳送失敗" };
+      throw error;
     } finally {
       approvingDrafts.delete(approvalKey);
     }
-    pushEvent({ kind: "draft", chat, draftAction: "approve", draftId });
-    if (localDeletes.reviveChat(String(me.mid ?? ""), chat)) {
-      void localDeletes.save();
-    }
-    if (sessionIsCurrent(owner, generation)) refreshChat(chat);
+    session.commit(() => {
+      pushEvent({ kind: "draft", chat, draftAction: "approve", draftId });
+      if (localDeletes.reviveChat(account, chat)) void localDeletes.save();
+      refreshChat(chat);
+    });
     return {
       ok: true,
       data: {
@@ -558,7 +574,8 @@ async function handle(
     owner,
     generation,
     requestId,
-    myMid: () => String(me.mid ?? ""),
+    commit: session.commit,
+    myMid: () => account,
     sessionIsCurrent,
     midKind,
     isMe,
@@ -566,11 +583,10 @@ async function handle(
       memberCache.get(chatMid, {
         owner,
         generation,
-        isCurrent: () => sessionIsCurrent(owner, generation),
+        isCurrent: session.isCurrent,
         sessionSignal: panelMediaRetirementSignal(),
         signal,
-        load: (loadSignal) =>
-          fetchMembers(chatMid, owner, generation, loadSignal),
+        load: (loadSignal) => fetchMembers(chatMid, session, loadSignal),
       }),
     buildMentionMeta,
     sendArgs,
@@ -647,19 +663,18 @@ async function handle(
 // enil:members-fetch-begin
 async function fetchMembers(
   chatMid: string,
-  owner: Client,
-  generation: number,
+  session: CommandSession,
   signal: AbortSignal,
 ): Promise<PluginMember[]> {
   const check = () => {
     signal.throwIfAborted();
-    if (!sessionIsCurrent(owner, generation)) throw new Error("尚未登入");
+    if (!session.isCurrent()) throw new Error("尚未登入");
     if (restriction) throw new Error(RESTRICTED_TEXT);
   };
   try {
     check();
     // getChat asks withMembers; rooms may omit groupExtra entirely.
-    const chat = await owner.getChat(chatMid);
+    const chat = await session.owner.getChat(chatMid);
     check();
     const group = chat?.raw?.extra?.groupExtra;
     const mids = group?.memberMids ? Object.keys(group.memberMids) : [];
@@ -675,16 +690,21 @@ async function fetchMembers(
     const list: PluginMember[] = [];
     for (const mid of mids) {
       if (isMe(mid)) continue;
-      list.push({ mid, name: await resolveName(mid, owner, generation) });
+      list.push({
+        mid,
+        name: await resolveName(mid, session.owner, session.generation),
+      });
       check();
     }
     list.sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
     return list;
   } catch (error) {
-    if (!sessionIsCurrent(owner, generation)) {
+    if (!session.isCurrent()) {
       throw new DOMException("Aborted", "AbortError");
     }
-    if (classifyLoginError(error) === "restricted") haltForRestriction(error);
+    if (classifyLoginError(error) === "restricted") {
+      session.commit(() => haltForRestriction(error));
+    }
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     throw error;
   }
@@ -790,10 +810,9 @@ setChatSink((row, revision) => {
 });
 
 function captureSessionValidity(): () => boolean {
-  const acceptedClient = client;
-  const acceptedGeneration = sessionGeneration;
-  return () =>
-    acceptedClient === client && acceptedGeneration === sessionGeneration;
+  if (client) return captureSession(client).isCurrent;
+  const generation = sessionGeneration;
+  return () => client === null && generation === sessionGeneration;
 }
 
 function reportCommandFailure(
@@ -926,7 +945,7 @@ export function createLocalBridgeBus(): LocalBridgeBus {
               error: valid() ? "已取消" : "尚未登入",
             });
           }
-          reportCommandFailure(cmd, error, isBg);
+          if (valid()) reportCommandFailure(cmd, error, isBg);
           return enrichWireError({
             id: req.id,
             ok: false,

@@ -106,6 +106,13 @@ The daemon stores four state artifacts in `~/.local/state/enil/` (or
   pushes each new event over the socket, so new messages appear within a
   second. `events.json` is the catch-up path after the socket drops.
 
+`captureSession()` binds a command to its original client and generation.
+Its `commit` callback publishes synchronous changes only while that pair is
+current. Recheck before the next publication after any await. A completed
+send keeps its outcome after logout, but cannot revive a chat or approve a
+draft on the next account. Queries also check ownership before looking up
+names. Automatic work must additionally retain its original abort signal.
+
 `eventlog-clear.ts` protects replay across account changes. It creates an
 empty `eventlog.db.clear-pending` marker before clearing SQLite with full WAL
 synchronization. It removes the marker and syncs the directory before accepting

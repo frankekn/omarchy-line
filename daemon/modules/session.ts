@@ -114,6 +114,21 @@ function sessionIsCurrent(c: Client, generation: number): boolean {
   return client === c && sessionGeneration === generation;
 }
 
+/** Manual commands retain their original owner across every suspension.
+ * Publication must be synchronous. Automatic work additionally needs its
+ * original cancellation signal, even after a same-client restriction lift. */
+export function captureSession(owner: Client, generation = sessionGeneration) {
+  const isCurrent = () => sessionIsCurrent(owner, generation);
+  function commit<T>(
+    publish: () => T extends PromiseLike<unknown> ? never : T,
+  ): T | undefined {
+    if (isCurrent()) return publish();
+  }
+  return { owner, generation, isCurrent, commit } as const;
+}
+
+export type CommandSession = ReturnType<typeof captureSession>;
+
 let shuttingDown = false;
 let automaticWorkAbort: {
   owner: Client;

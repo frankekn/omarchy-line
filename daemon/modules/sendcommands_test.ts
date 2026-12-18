@@ -24,6 +24,9 @@ function fakeDeps(
     } as unknown as Client,
     generation: 1,
     requestId: "req-1",
+    commit(publish) {
+      if (this.sessionIsCurrent(this.owner, this.generation)) return publish();
+    },
     myMid: () => "u" + "0".repeat(32),
     sessionIsCurrent: () => true,
     midKind: (mid) => mid.startsWith("u") ? "user" : "chat",
@@ -49,6 +52,45 @@ function fakeDeps(
     },
     ...overrides,
   };
+}
+
+for (
+  const cmd of [
+    "send",
+    "reply",
+    "sendSticker",
+    "sendFile",
+    "sendClipboardImage",
+  ]
+) {
+  Deno.test(`${cmd} keeps the send result but cannot revive a chat for another session`, async () => {
+    let current = true;
+    const writes: string[] = [];
+    const deps = fakeDeps({
+      sessionIsCurrent: () => current,
+      localDeletes: {
+        reviveChat: () => {
+          writes.push("revive");
+          return true;
+        },
+        save: () => {
+          writes.push("save");
+          return Promise.resolve();
+        },
+      },
+      refreshChat: () => writes.push("refresh"),
+    });
+    const reply = handleSendCommand({
+      cmd,
+      chat: "c1",
+      replyTo: "10",
+      text: "synthetic",
+      path: "file",
+    }, deps);
+    current = false;
+    assertEquals((await reply)?.ok, true);
+    assertEquals(writes, []);
+  });
 }
 
 Deno.test("members command returns the shared lookup and refuses a retired session", async () => {

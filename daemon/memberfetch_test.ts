@@ -8,13 +8,20 @@ interface FakeOwner {
   getChat(chat: string): Promise<unknown>;
 }
 
+interface FakeSession {
+  readonly owner: FakeOwner;
+  readonly generation: number;
+  isCurrent(): boolean;
+  commit<T>(apply: () => T): T | undefined;
+}
+
 interface FetchModule {
   owner: FakeOwner;
+  session(generation?: number): FakeSession;
   calls: { chat: number; warm: number; names: number; halted: number };
   fetchMembers(
     chat: string,
-    owner: FakeOwner,
-    generation: number,
+    session: FakeSession,
     signal: AbortSignal,
   ): Promise<PluginMember[]>;
   fail(code: string, beforeFailure?: () => void): void;
@@ -42,8 +49,24 @@ export const owner = {
   },
 };
 type Client = typeof owner;
+interface CommandSession {
+  readonly owner: Client;
+  readonly generation: number;
+  isCurrent(): boolean;
+  commit<T>(apply: () => T): T | undefined;
+}
 function sessionIsCurrent(client: Client, generation: number) {
   return client === owner && generation === current;
+}
+export function session(generation = 1): CommandSession {
+  return {
+    owner,
+    generation,
+    isCurrent: () => sessionIsCurrent(owner, generation),
+    commit<T>(apply: () => T) {
+      if (sessionIsCurrent(owner, generation)) return apply();
+    },
+  };
 }
 function isMe(mid: string) { return mid === "ustub-me"; }
 async function warmNames(_mids: string[]) { calls.warm++; }
@@ -70,8 +93,7 @@ Deno.test("members fetch batches names, excludes self, and sorts the result", as
   assertEquals(
     await m.fetchMembers(
       "cstub-group",
-      m.owner,
-      1,
+      m.session(1),
       new AbortController().signal,
     ),
     [
@@ -93,12 +115,12 @@ Deno.test("a members restriction halts before the next queued lookup can contact
       sessionSignal: new AbortController().signal,
       isCurrent: () => true,
       load: (signal: AbortSignal) =>
-        m.fetchMembers("cstub-one", m.owner, 1, signal),
+        m.fetchMembers("cstub-one", m.session(1), signal),
     };
     const first = members.get("cstub-one", request);
     const second = members.get("cstub-two", {
       ...request,
-      load: (signal) => m.fetchMembers("cstub-two", m.owner, 1, signal),
+      load: (signal) => m.fetchMembers("cstub-two", m.session(1), signal),
     });
     await Promise.allSettled([first, second]);
     assertEquals(m.calls.chat, 1, code);
@@ -112,7 +134,7 @@ Deno.test("a restriction still halts when the requesting client has disconnected
   const signal = new AbortController();
   m.fail("BANNED", () => signal.abort());
   await assertRejects(() =>
-    m.fetchMembers("cstub-group", m.owner, 1, signal.signal)
+    m.fetchMembers("cstub-group", m.session(1), signal.signal)
   );
   assertEquals(m.calls.halted, 1);
 });
@@ -122,7 +144,7 @@ Deno.test("a retired session cannot halt its replacement after an old lookup fai
   m.fail("BANNED", () => m.retire());
   await assertRejects(
     () =>
-      m.fetchMembers("cstub-group", m.owner, 1, new AbortController().signal),
+      m.fetchMembers("cstub-group", m.session(1), new AbortController().signal),
     DOMException,
     "Aborted",
   );
@@ -134,7 +156,7 @@ Deno.test("a room without members retains its existing refusal", async () => {
   m.empty();
   await assertRejects(
     () =>
-      m.fetchMembers("rstub-room", m.owner, 1, new AbortController().signal),
+      m.fetchMembers("rstub-room", m.session(1), new AbortController().signal),
     Error,
     "多人聊天室（room）拿不到成員名單",
   );

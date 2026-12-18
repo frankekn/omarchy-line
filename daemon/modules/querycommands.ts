@@ -33,6 +33,7 @@ export interface QueryCommandDeps {
   messageStore: Pick<MessageStore, "flush">;
   messageIndex: QueryIndex;
   messagesRoot: string;
+  isCurrent: () => boolean;
   myMid: () => string;
   chatOrder: () => string[];
   isChatMid: (mid: string) => boolean;
@@ -68,11 +69,15 @@ async function runSearch(
   if ("error" in args) return { ok: false, error: args.error };
   const myMid = deps.myMid();
   const run = queryQueue.then(async () => {
+    if (!deps.isCurrent()) return null;
     await deps.messageStore.flush();
+    if (!deps.isCurrent()) return null;
     try {
       await deps.messageIndex.syncAccount(myMid, deps.messagesRoot);
+      if (!deps.isCurrent()) return null;
       return deps.messageIndex.search(myMid, args, deps.isHidden);
     } catch (error) {
+      if (!deps.isCurrent()) return null;
       console.error("[index] search fallback:", errorLine(error));
       return await searchMessages({
         root: deps.messagesRoot,
@@ -83,7 +88,9 @@ async function runSearch(
     }
   });
   queryQueue = run.catch(() => {});
-  return searchReply(await run, deps.nameOf);
+  const result = await run;
+  if (!result || !deps.isCurrent()) return { ok: false, error: "尚未登入" };
+  return searchReply(result, deps.nameOf);
 }
 
 async function runRecalled(
@@ -114,12 +121,16 @@ async function runRecalled(
   const limit = Math.max(1, Math.min(100, limitNum));
   const myMid = deps.myMid();
   const run = queryQueue.then(async () => {
+    if (!deps.isCurrent()) return null;
     await deps.messageStore.flush();
+    if (!deps.isCurrent()) return null;
     await deps.messageIndex.syncAccount(myMid, deps.messagesRoot);
+    if (!deps.isCurrent()) return null;
     return deps.messageIndex.listRecalled(myMid, { chat, messageId, limit });
   });
   queryQueue = run.catch(() => {});
   const rows = await run;
+  if (!rows || !deps.isCurrent()) return { ok: false, error: "尚未登入" };
   return {
     ok: true,
     data: {
