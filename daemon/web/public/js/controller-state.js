@@ -4,10 +4,14 @@ import {
   applyChatPush,
   applyChatState,
   applyEvent as projectEvent,
-  reconcilePending as reconcileRows,
 } from "./protocol.js";
 import { profileApiBase } from "./dom.js";
 import { isRestricted } from "./model.js";
+import {
+  clearAccountSends,
+  reconcileOwnHistory,
+  reconcileOwnMessage,
+} from "./send-reconcile.js";
 import { createSyncEngine } from "./sync-engine.js";
 
 // A heartbeat can be a full legacy snapshot or a delta that reuses row
@@ -111,29 +115,6 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       // A history correction in a burst may have inserted rows above the reader.
       if (pendingPaint.messages !== "history") pendingPaint.messages = mode;
     }
-  }
-  function handOffLocalPreview(requestId, message) {
-    const reqId = String(requestId || "");
-    const url = model.localPreviews.get(reqId);
-    if (!url) return;
-    model.localPreviews.delete(reqId);
-    if (
-      message?.contentType === "IMAGE" && !message.mediaPath && message.id
-    ) {
-      const msgId = String(message.id);
-      const old = model.localPreviews.get(msgId);
-      if (old && old !== url) {
-        try {
-          URL.revokeObjectURL(old);
-        } catch { /* ignore */ }
-      }
-      model.localPreviews.delete(msgId);
-      model.localPreviews.set(msgId, url);
-      return;
-    }
-    try {
-      URL.revokeObjectURL(url);
-    } catch { /* ignore */ }
   }
   async function hydrateFromCache() {
     const capturedEpoch = hydrateEpoch;
@@ -265,15 +246,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         model.stickerPacks = null;
         ctx.clearAccountCache(previousAccount);
         ctx.clearMediaCache();
-        for (const [id, message] of model.sent) {
-          if (message.from === previousAccount) model.sent.delete(id);
-        }
-        for (const [id, entry] of model.sending ?? []) {
-          if (entry?.account === previousAccount) model.sending.delete(id);
-        }
-        for (const [id, message] of model.queued) {
-          if (message.from === previousAccount) model.queued.delete(id);
-        }
+        clearAccountSends(model, previousAccount);
       }
       if (account !== sweptFor) {
         // A switch seen above clears the account this page knew. Copies of
@@ -294,15 +267,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       if (previousAccount) ctx.clearAccountCache(previousAccount);
       else ctx.clearAllLocalCache();
       ctx.clearMediaCache();
-      for (const [id, message] of model.sent) {
-        if (message.from === previousAccount) model.sent.delete(id);
-      }
-      for (const [id, entry] of model.sending ?? []) {
-        if (entry?.account === previousAccount) model.sending.delete(id);
-      }
-      for (const [id, message] of model.queued) {
-        if (message.from === previousAccount) model.queued.delete(id);
-      }
+      clearAccountSends(model, previousAccount);
       model.files?.clear();
       model.retryFile = null;
       ctx.abortUploads?.();
@@ -419,25 +384,10 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (batch.seq !== undefined) sync.advanceEventsWatermark(model, batch.seq);
   }
   function reconcilePending(chat, rows) {
-    for (const row of rows) {
-      if (row?.from !== model.account || !row.requestId) continue;
-      const id = String(row.requestId), sent = model.sent.get(id);
-      if (sent?.from === model.account && sent.chat === chat) {
-        model.sent.delete(id);
-      }
-      const queued = model.queued.get(id);
-      if (queued?.from === model.account && queued.chat === chat) {
-        model.queued.delete(id);
-      }
-      const sending = model.sending?.get(id);
-      if (sending?.account === model.account && sending.chat === chat) {
-        model.sending.delete(id);
-      }
-      handOffLocalPreview(id, row);
-    }
-    const pending = ctx.pendingFor(chat);
-    const remaining = reconcileRows(pending, rows, model.account);
-    if (remaining !== pending) ctx.writePending(chat, remaining);
+    reconcileOwnHistory(model, chat, rows, {
+      pendingFor: (c) => ctx.pendingFor(c),
+      writePending: (c, remaining) => ctx.writePending(c, remaining),
+    });
   }
   function consumeEvent(event, boot, streamId = "", replay = false) {
     const cursor = sync.applyEventCursor(model, event, boot, streamId);
@@ -469,25 +419,12 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       if (model.active === chat) ctx.closeChat();
       return;
     }
-    if (event.kind === "message") ctx.messageSound(chat, event.message);
-    if (
-      event.kind === "message" && event.message?.requestId &&
-      event.message.from === model.account
-    ) {
-      const id = String(event.message.requestId), sent = model.sent.get(id);
-      if (sent?.from === model.account && sent.chat === chat) {
-        model.sent.delete(id);
-      }
-      const queued = model.queued.get(id);
-      if (queued?.from === model.account && queued.chat === chat) {
-        model.queued.delete(id);
-      }
-      const sending = model.sending?.get(id);
-      if (sending?.account === model.account && sending.chat === chat) {
-        model.sending.delete(id);
-      }
-      handOffLocalPreview(id, event.message);
-      ctx.forgetPending(chat, id);
+    if (event.kind === "message") {
+      ctx.messageSound(chat, event.message);
+      reconcileOwnMessage(model, chat, event.message, {
+        pendingFor: (c) => ctx.pendingFor?.(c),
+        forgetPending: (c, id) => ctx.forgetPending(c, id),
+      });
     }
     if (event.kind === "history" && Array.isArray(event.messages)) {
       reconcilePending(chat, event.messages);

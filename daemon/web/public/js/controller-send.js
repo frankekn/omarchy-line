@@ -2,6 +2,11 @@
 // views.
 import { uuid } from "./ids.js";
 import { mergeMessage } from "./protocol.js";
+import {
+  beginSend,
+  settleSendFailure,
+  settleSendSuccess,
+} from "./send-reconcile.js";
 export function createSendController(ctx) {
   const model = ctx.model, t = ctx.t;
   const writePending = (...args) => ctx.writePending(...args);
@@ -71,74 +76,24 @@ export function createSendController(ctx) {
   }
   function dispatchOptimistic(chat, message) {
     const account = message.from;
-    model.sending.set(message.requestId, {
-      chat,
-      account,
-      message: { ...message, status: "sending" },
-    });
+    const flight = beginSend(model, chat, account, message);
     return command(message.cmd, {
       chat,
       ...message.payload,
       requestId: message.requestId,
     }).then(() => {
-      model.sending.delete(message.requestId);
-      model.queued.delete(message.requestId);
-      // Like the panel, a success spends the durable draft immediately, but
-      // its bubble remains visible until LINE's echo or refreshed history.
-      // An echo may already have removed the pending row before this reply.
-      const wasPending = pendingFor(chat, account).some((m) =>
-        m.requestId === message.requestId
-      );
-      if (wasPending) {
-        model.sent.set(message.requestId, { ...message, status: "sent" });
-        if (model.sent.size > 500) {
-          model.sent.delete(model.sent.keys().next().value);
-        }
-      }
-      forgetPending(chat, message.requestId, account);
-      if (model.account === account && model.active === chat) {
-        let found = false;
-        const nextMessages = model.messages.map((m) => {
-          if (m.pending && m.requestId === message.requestId) {
-            found = true;
-            return { ...m, status: "sent" };
-          }
-          return m;
-        });
-        if (
-          !found && wasPending &&
-          !nextMessages.some((m) =>
-            m.requestId && m.requestId === message.requestId
-          )
-        ) {
-          nextMessages.push({ ...message, status: "sent" });
-        }
-        model.messages = nextMessages;
-        renderMessages("preserve");
-      }
+      settleSendSuccess(model, flight, {
+        pendingFor,
+        forgetPending,
+        renderMessages,
+      });
     }).catch((error) => {
-      model.sending.delete(message.requestId);
-      model.queued.delete(message.requestId);
-      const status = error.ambiguous ? "uncertain" : "failed";
-      const rows = pendingFor(chat, account);
-      // An echo can prove delivery before a failed socket reply arrives.
-      if (!rows.some((m) => m.requestId === message.requestId)) return;
-      writePending(
-        chat,
-        rows.map((m) =>
-          m.requestId === message.requestId ? { ...m, status } : m
-        ),
-        account,
-      );
-      if (model.account === account && model.active === chat) {
-        model.messages = model.messages.map((m) =>
-          m.pending && m.requestId === message.requestId ? { ...m, status } : m
-        );
-        renderMessages("preserve");
-      }
-      if (model.account === account && (error.refused || error.unsent)) {
-        displayError(error);
-      }
+      settleSendFailure(model, flight, error, {
+        pendingFor,
+        writePending,
+        renderMessages,
+        displayError,
+      });
     });
   }
   function sendOptimistic(chat, message) {

@@ -710,7 +710,10 @@ export function createMessagesView(ctx) {
       );
       for (const pending of pendingRows) {
         if (
-          !requestIds.has(pending.requestId) &&
+          (!requestIds.has(pending.requestId) || (pending.refused &&
+            !rows.some((row) =>
+              row.pending && row.requestId === pending.requestId
+            ))) &&
           !supersededUploads.has(pending.requestId)
         ) {
           rows.push({

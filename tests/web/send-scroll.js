@@ -75,6 +75,62 @@ async function readingDuringHistory(h) {
   h.step("reconnection and unsolicited history retain the visible message");
 }
 
+async function earlyEchoRefusal(h) {
+  const context = await h.context({ locale: "en-US" });
+  try {
+    const page = await context.newPage();
+    let held;
+    const tap = await tapSocket(page, {
+      client(frame) {
+        if (frame.cmd !== "send") return;
+        held = frame;
+        return false;
+      },
+    });
+    await h.signIn(page);
+    await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+    const log = page.getByRole("log");
+    await log.getByText("Scroll row 39", { exact: true }).waitFor();
+    await page.getByLabel("Message", { exact: true }).fill("early claim");
+    await page.locator("#send").click();
+    await until(() => !!held, "outgoing send held");
+    const state = await h.state();
+    const message = {
+      id: "99000001",
+      chat: CHAT,
+      from: state.me.mid,
+      contentType: "NONE",
+      text: "early claim",
+      time: Date.now(),
+      requestId: held.requestId,
+    };
+    const echo = (seq) =>
+      tap.socket.send(
+        JSON.stringify({
+          boot: state.bootId,
+          event: { seq, kind: "message", chat: CHAT, message },
+        }),
+      );
+    echo(900001);
+    await page.locator('[data-message-id="99000001"]').first().waitFor({
+      state: "attached",
+      timeout: 4000,
+    });
+    tap.socket.send(
+      JSON.stringify({ id: held.id, ok: false, error: "synthetic refusal" }),
+    );
+    await log.locator(".message-state.failed").waitFor({ timeout: 4000 });
+    echo(900002);
+    await page.getByRole("button", { name: /STUB Alice/ }).click();
+    await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+    await log.locator(".message-state.failed").waitFor({ timeout: 4000 });
+    assert.equal(tap.sent.filter((frame) => frame.cmd === "send").length, 1);
+    h.step("early-echo-cannot-hide-a-refused-send");
+  } finally {
+    await context.close();
+  }
+}
+
 export async function sendScroll(h) {
   for (let i = 0; i < 40; i++) {
     await h.request({
@@ -84,6 +140,7 @@ export async function sendScroll(h) {
       text: `Scroll row ${i}`,
     });
   }
+  await earlyEchoRefusal(h);
   await readingDuringHistory(h);
   const image = Buffer.from(
     await Deno.readFile(
