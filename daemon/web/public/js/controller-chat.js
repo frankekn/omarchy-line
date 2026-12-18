@@ -88,8 +88,24 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       syncHydratedMessages(account, chat, rows);
     });
   }
-  function clearHistoryCache() {
+  let replaceHistory = false;
+  function clearHistoryCache(replace = false) {
     historyStore.clear();
+    if (!replace || !model.active) return;
+    replaceHistory = true;
+    // A missing delete may invalidate even a previously live row. Treat rows
+    // as cached until the replacement page arrives. Preserve local sends
+    // and let only events received after rollback overlay the fresh page.
+    cachedIds = new Set(
+      model.messages.filter((row) => !row.pending).map(
+        (row) => String(row.id),
+      ),
+    );
+    model.historyEvents = [];
+    httpHistoryAbort?.abort();
+    httpHistoryAbort = null;
+    httpHistoryChat = "";
+    revalidateAfterHttp = false;
   }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own
@@ -166,6 +182,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     stoppedBefore = null;
     cachedIds = new Set();
     sync.resetChat();
+    replaceHistory = false;
     clearHistoryCache();
     model.historyGeneration++;
     model.active = "";
@@ -285,6 +302,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       }
     }
     const sent = [...optimisticByKey.values()];
+    replaceHistory = false;
     const cached = historyStore.getSync(account, chat);
     cachedIds = cached
       ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
@@ -467,6 +485,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
             (model.queued.has(m.requestId) || model.sending?.has(m.requestId))))
       );
       cachedIds = new Set();
+      replaceHistory = false;
       model.messages = mergeHistory(base, fresh, model.account);
       if (model.unreadMarkCount > 0) {
         const newIds = new Set(
@@ -513,7 +532,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         return;
       }
       if (generation === model.historyGeneration && model.active === chat) {
-        cachedIds = new Set();
+        if (!replaceHistory) cachedIds = new Set();
         const events = model.historyEvents.slice();
         const hydratingSame = Boolean(
           model.account && historyStore.isHydrating(model.account, chat),
