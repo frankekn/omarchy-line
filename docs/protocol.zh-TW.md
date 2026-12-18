@@ -124,7 +124,8 @@ durable 草稿；可重試的暫態失敗（`network`／未分類，或還沒建
 `chatsRevision` 只在 `chats` 內容或清單完整性改變時遞增，90 秒心跳不會動它。
 `chatList.complete === false` 代表 LINE 回覆 `hasNext`，但目前版本尚未確認
 `minChatId`／`maxChatId` 的安全翻頁語意；面板會明確說明只顯示及搜尋已載入的
-`loaded` 間聊天室，不會把一次成功刷新誤報成完整清單。
+`loaded` 間聊天室。清單尚未完整載入時，`loaded` 會隨本機刪除及新聊天室加入而更新。
+只有完整刷新才能確認清單已載入完畢。
 
 `timings` 是 daemon 記憶體裡的滾動診斷資料，每個項目最多保留最近 64 次，單位都是
 毫秒。`chats.refresh` 是完整聊天室刷新，`state.write` 是 state.json 的原子寫入，

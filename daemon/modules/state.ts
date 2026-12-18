@@ -884,6 +884,13 @@ export function setLink(next: Json | null): void {
 /** Publishes a rebuilt chat list. */
 export function setChats(next: PluginChat[]): void {
   chats = next;
+  // Full refresh owns completeness. The partial-list notice counts the
+  // rows currently available, including local deletions and new pushes.
+  if (
+    chatListHealth?.complete === false && chatListHealth.loaded !== next.length
+  ) {
+    chatListHealth = { ...chatListHealth, loaded: next.length };
+  }
 }
 
 /**

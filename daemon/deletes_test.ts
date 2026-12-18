@@ -271,7 +271,7 @@ Deno.test("deletes: socket history paginates past deleted message cursor while d
     import { cursors } from "./modules/caches.ts";
     import { eventLog, messageIndex, messageStore, STATE_DIR } from "./modules/env.ts";
     import { setClient } from "./modules/session.ts";
-    import { setMe } from "./modules/state.ts";
+    import { chatListHealth, setChatListHealth, setChats, setMe } from "./modules/state.ts";
     import { handle } from "./modules/socket.ts";
 
     await Deno.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
@@ -360,7 +360,13 @@ Deno.test("deletes: socket history paginates past deleted message cursor while d
     const fetchesAfterLine = fetchCalls;
 
     // Deleting the whole chat installs a chat cutoff that short-circuits history before 100.
+    const row = { mid: "${CHAT_A}", name: "chat", unread: 0, lastText: "", lastFrom: "", lastTime: 1100 };
+    setChats([row]);
+    setChatListHealth({ complete: false, loaded: 1 });
     await handle({ cmd: "deleteChat", chat: "${CHAT_A}" });
+    const afterDelete = chatListHealth;
+    setChats([{ ...row, lastTime: 1200 }]);
+    const afterInsert = chatListHealth;
     const histAfterChatDelete = await handle({ cmd: "history", chat: "${CHAT_A}", before: "99" });
     const fetchesAfterChatDelete = fetchCalls;
 
@@ -382,6 +388,8 @@ Deno.test("deletes: socket history paginates past deleted message cursor while d
         : [],
       fetchesAfterLine,
       lastEndId,
+      afterDelete,
+      afterInsert,
       histAfterChatDelete,
       fetchesAfterChatDelete,
     }));
@@ -408,6 +416,8 @@ Deno.test("deletes: socket history paginates past deleted message cursor while d
       histBefore100Ids: ["99"],
       fetchesAfterLine: 1,
       lastEndId: "100",
+      afterDelete: { complete: false, loaded: 0 },
+      afterInsert: { complete: false, loaded: 1 },
       histAfterChatDelete: { ok: true, data: [] },
       fetchesAfterChatDelete: 1,
     });

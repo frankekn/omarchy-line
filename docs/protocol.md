@@ -148,8 +148,9 @@ a real outage.
 The 90 s heartbeat never moves it. `chatList.complete === false` means LINE
 answered `hasNext`, but the safe pagination semantics of
 `minChatId`/`maxChatId` aren't confirmed in this version. The panel clearly
-states it only shows and searches the `loaded` chats rather than misreporting
-one successful refresh as a complete list.
+states it only shows and searches the `loaded` chats. For a partial list,
+`loaded` tracks the current row count after local deletions and incoming chats.
+Only a full refresh can confirm that the list is complete.
 
 `timings` is the daemon's in-memory rolling diagnostics, at most the last 64
 per entry, all in milliseconds. `chats.refresh` is a full chat-list refresh,
