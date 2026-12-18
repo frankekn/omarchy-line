@@ -5,7 +5,13 @@ import { resolveStatePaths } from "./config.ts";
 import { createEventLog } from "./eventlog.ts";
 import { wrapEventLogClearRecovery } from "./eventlog-clear.ts";
 import { createDaemonServices } from "./services.ts";
-import { flushStateFiles, hydrateEventLog, pushEvent } from "./state.ts";
+import {
+  flushStateFiles,
+  hydrateEventLog,
+  liveEventHead,
+  pushEvent,
+} from "./state.ts";
+import { handleEventCommand } from "./eventcommands.ts";
 
 const event = (seq: number) => ({
   seq,
@@ -43,19 +49,36 @@ Deno.test("a locked logout blocks replay and appends across restart, preserving 
       log.close();
       log = open(path);
       assertThrows(() => hydrateEventLog(log));
-      pushEvent({ kind: "read", chat: "c2", by: "u2", upTo: "3" });
+      pushEvent({ kind: "read", chat: "c2", by: "u2", upTo: "2" });
+      const temporary = pushEvent({
+        kind: "read",
+        chat: "c2",
+        by: "u2",
+        upTo: "3",
+      });
+      assertEquals(temporary.seq, 2);
     } finally {
       lock.close();
     }
+    const reply = await handleEventCommand({ cmd: "subscribe", sinceSeq: 2 }, {
+      eventLog: log,
+      liveSeq: liveEventHead(),
+      bootId: "test",
+      isChatMid: () => true,
+      setFilter: () => {},
+    });
+    assertEquals((reply?.data as { truncated: boolean }).truncated, true);
     const next = pushEvent({ kind: "read", chat: "c2", by: "u2", upTo: "4" });
-    assertEquals(next.seq, 4);
+    assertEquals(liveEventHead(), next.seq);
+    assertEquals(next.seq, 5);
     assertEquals(log.streamId(), stream);
     assertThrows(() => Deno.lstatSync(marker), Deno.errors.NotFound);
     log.close();
     log = open(path);
-    assertEquals(log.since(0).events.map((e) => e.seq), [4]);
+    assertEquals(log.since(0).events.map((e) => e.seq), [5]);
     assert(log.since(2).truncated);
-    assert(!log.since(3).truncated);
+    assert(log.since(3).truncated);
+    assert(!log.since(4).truncated);
   } finally {
     await flushStateFiles();
     log.close();

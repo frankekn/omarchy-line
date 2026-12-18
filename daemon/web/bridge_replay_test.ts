@@ -287,6 +287,7 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
     const login = {status: "ok"};
     export function logout() { client = null; }
     let eventSeq = 1006;
+    function liveEventHead() { return eventSeq; }
     export function missWrite() { eventSeq++; }
     export function failPage() { eventLog.since = () => { throw new Error("busy"); }; }
     export function failQuery() { eventLog.lastSeq = () => { throw new Error("busy"); }; }
