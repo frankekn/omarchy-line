@@ -1235,35 +1235,32 @@ export function createMessageIndex(
           // v2 compaction could drop the plaintext overlay on a duplicate
           // sealed recall. Preserve its last copy only if JSONL still names
           // the same recalled ciphertext. Never put it in pages or FTS.
-          const priorRecall = database.prepare(
-            `SELECT recalled_text FROM messages WHERE my_mid=? AND chat_mid=?
-             AND id=? AND unsent=1 AND sealed_version=? AND recalled_text != ''`,
-          );
           const unverified = new Map<string, string>();
           const priorBody = database.prepare(
-            `SELECT COALESCE(NULLIF(recalled_text,''), body) AS body
+            `SELECT recalled_text, sealed_version, body
             FROM messages LEFT JOIN unverified_recalls USING(my_mid,chat_mid,id)
             WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1`,
           );
           for (const record of records) {
-            if (
-              !record.unsent || record.recalledText || replaced.has(record.id)
-            ) continue;
-            if (!record.sealedVersion) {
-              const body = priorBody.get(myMid, chatMid, record.id)?.body;
-              if (typeof body === "string" && body) {
-                unverified.set(record.id, body);
-              }
-              continue;
+            if (!record.unsent) continue;
+            const saved = priorBody.get(myMid, chatMid, record.id);
+            // Rebuilding deletes the old message and its private copy. Carry
+            // that copy forward even when a later fetch contains ciphertext.
+            if (typeof saved?.body === "string") {
+              unverified.set(record.id, saved.body);
             }
-            const saved = priorRecall.get(
-              myMid,
-              chatMid,
-              record.id,
-              record.sealedVersion,
-            );
-            if (typeof saved?.recalled_text === "string") {
+            if (
+              record.recalledText || typeof saved?.recalled_text !== "string" ||
+              !saved.recalled_text
+            ) continue;
+            if (
+              record.sealedVersion &&
+              saved.sealed_version === record.sealedVersion &&
+              !replaced.has(record.id)
+            ) {
               record.recalledText = saved.recalled_text;
+            } else if (!unverified.has(record.id)) {
+              unverified.set(record.id, saved.recalled_text);
             }
           }
           savePages(database, myMid, chatMid, info, batch, true);

@@ -309,8 +309,9 @@ How messages are stored:
   indexes, the daemon flags chats with recalls for a one-time check against
   local JSONL, including entries with stale text. It retains the index's only
   copy of plaintext for matching compacted ciphertext and records completion
-  in `index_repairs`. If compaction erased the body and ciphertext, the
-  unverified copy stays in `index.db` (`unverified_recalls`), outside search,
+  in `index_repairs`. If JSONL has no body and the ciphertext
+  is missing or cannot be matched, the unverified copy stays in `index.db`
+  (`unverified_recalls`) across reindexing, outside search,
   history and recall queries. Deleting the message or chat removes that copy.
   The repair does not request messages from LINE.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:

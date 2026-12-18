@@ -182,6 +182,8 @@ export function mergeJsonlRecord(
     if (!Array.isArray(line.chunks) || !line.chunks.length) {
       if (Array.isArray(base.chunks) && base.chunks.length) {
         merged.chunks = base.chunks;
+        // The version binds the chunks and their original content type.
+        merged.contentType = base.contentType;
       }
       if (!line.text && base.text) merged.text = base.text;
     } else if (sealedVersion(line) !== sealedVersion(base)) {

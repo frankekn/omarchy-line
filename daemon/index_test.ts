@@ -427,9 +427,10 @@ Deno.test("legacy compaction without a body preserves unverifiable text privatel
             "SELECT COUNT(*) AS n FROM unverified_recalls WHERE body='only copy'",
           ).get()?.n;
         assertEquals(count(), 2);
-        await Deno.writeTextFile(`${root}/${ME}/${A}.jsonl`, "\n", {
-          append: true,
-        });
+        // A sealed re-fetch cannot verify the old copy. Rebuilding must
+        // keep it isolated, never silently delete it or attach it to this body.
+        store.append(ME, A, [msg(2, "", { chunks: [new Uint8Array([5])] })]);
+        await store.flush();
         await upgraded.syncAccount(ME, root);
         assertEquals(count(), 2);
         assertEquals(upgraded.listRecalled(ME), []);
@@ -449,6 +450,23 @@ Deno.test("legacy compaction without a body preserves unverifiable text privatel
 
 Deno.test("a changed sealed recall drops inherited text and sparse fetches do not order a bare tombstone", () => {
   const rows = new Map();
+  const original = msg(3, "", {
+    contentType: "FILE",
+    chunks: [new Uint8Array([1])],
+  });
+  mergeJsonlRecord(rows, original);
+  mergeJsonlRecord(rows, {
+    id: "3",
+    _of: sealedVersion(original),
+    _plain: { text: "only" },
+  });
+  mergeJsonlRecord(rows, {
+    id: "3",
+    _unsent: true,
+    contentType: "NONE",
+    chunks: [],
+  });
+  assertEquals(rows.get("3")._plain?.text, "only");
   mergeJsonlRecord(rows, msg(1, "old"));
   mergeJsonlRecord(rows, {
     id: "1",
