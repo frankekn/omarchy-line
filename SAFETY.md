@@ -47,8 +47,10 @@ of them must update this page in the same commit.
   LINE request on its own until you act. It ends the push loop and blocks
   further frames on open push uploads and key lookups from queued push
   events. It cancels pending refresh retries, push reconnect waits, background
-  name confirmations and automatic media downloads. A shared transfer continues if another caller
-  still needs it. Lifting the pause does not restart cancelled work. A refusal
+  name confirmations and automatic media downloads. A shared transfer continues
+  if another caller still needs it. Lifting the pause does not restart cancelled
+  work. A saved name whose lookup was interrupted can be checked again when it
+  is next displayed. A refusal
   during profile setup keeps the saved credentials behind the same pause and
   skips automatic logout. The panel shows `LINE restricted this account
   (<code>); connection paused — tap to retry`. Automatic traffic starts again

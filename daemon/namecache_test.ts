@@ -27,6 +27,7 @@ const nameCache = new Map<string, string>();
 const nameCacheEpoch = new Map<string, number>();
 const CONTACT_BATCH = 100;
 function isMe(_mid: string) { return false; }
+function automaticWorkCancelled() { return false; }
 function sessionIsCurrent(value: Client, generation: number) {
   return value === client && generation === sessionGeneration;
 }
@@ -81,6 +82,7 @@ function noteAvatar() {}
 function noteNameFailure() {}
 function rememberName(mid: string, name: string) { nameCache.set(mid, name); }
 function noteKeptNameUsed(_mid: string) {}
+function automaticWorkCancelled() { return false; }
 let restriction: unknown = null;
 function capMap<V>(_map: Map<string, V>, _max: number) {}
 function resolveUserName(_mid: string, _owner: Client, _generation: number) {
