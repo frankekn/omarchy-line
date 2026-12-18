@@ -127,6 +127,109 @@ export async function eventsCatchup(h) {
   await until(() => reads(3).length >= 2, "unconfirmed cursor refresh");
   assert.deepEqual(reads(3), ["draftsList", "history"]);
   h.step("reuse-only-confirmed-recent-history-and-drafts");
+
+  // While restricted a gap cannot trigger a recovery read. It must still
+  // retire the old rows before a new live event can save them again.
+  connection.send(JSON.stringify({
+    web: "state",
+    state: {
+      ...state,
+      link: { push: "down", reason: "restricted", code: "BANNED" },
+    },
+  }));
+  await fast.getByText(/account is restricted/).waitFor();
+  const beforeGap = reads(3);
+  // Abort the first real history sweep after its requests have been queued.
+  // A second chat exposes orphaned rows even if the open chat is overwritten.
+  await fast.evaluate(async (account) => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("enil-cache-v1", 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction("histories", "readwrite");
+    tx.objectStore("histories").put({
+      key: `default\0${account}\0inactive`,
+      profile: "default",
+      account,
+      chat: "inactive",
+      messages: [{ id: "pre-gap" }],
+    });
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    const original = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      const request = original.call(this, key);
+      if (
+        this.name === "histories" && key === `default\0${account}\0inactive`
+      ) {
+        IDBObjectStore.prototype.delete = original;
+        request.addEventListener("success", () => {
+          this.transaction.abort();
+          window.sweepAborted = true;
+        });
+      }
+      return request;
+    };
+  }, state.me.mid);
+  connection.send(JSON.stringify({
+    web: "events",
+    events: {
+      bootId: state.bootId,
+      streamId: "same",
+      seq: 11,
+      events: [],
+      truncated: true,
+      reason: "gap",
+    },
+  }));
+  await fast.waitForFunction(() => window.sweepAborted);
+  connection.send(JSON.stringify({
+    boot: state.bootId,
+    streamId: "same",
+    event: {
+      seq: 12,
+      kind: "message",
+      chat: CHAT,
+      message: {
+        id: "78",
+        chat: CHAT,
+        time: 2,
+        text: "After restricted gap",
+        contentType: "NONE",
+        from: "u-peer",
+      },
+    },
+  }));
+  const log = fast.getByRole("log");
+  await log.getByText("After restricted gap").waitFor();
+  assert.equal(await log.getByText("Fresh history").count(), 0);
+  assert.deepEqual(reads(3), beforeGap);
+  await until(
+    () =>
+      fast.evaluate(async ({ account, chat }) => {
+        const db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open("enil-cache-v1", 1);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        const store = db.transaction("histories").objectStore("histories");
+        const current = store.get(`default\0${account}\0${chat}`);
+        const inactive = store.get(`default\0${account}\0inactive`);
+        await new Promise((resolve, reject) => {
+          store.transaction.oncomplete = resolve;
+          store.transaction.onabort = () => reject(store.transaction.error);
+        });
+        db.close();
+        return !inactive.result && current.result?.messages?.length === 1 &&
+          current.result.messages[0].id === "78";
+      }, { account: state.me.mid, chat: CHAT }),
+    "aborted sweep recovers before saving post-gap messages",
+  );
+  h.step("restricted-gap-retires-stale-history-without-a-read");
   await fast.close();
 
   // Failed final event insert on boot-a then restart into boot-b on the same

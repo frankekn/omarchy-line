@@ -271,7 +271,8 @@ targets, mentions and unconfirmed sends, keeps offline copies of recent
 chats and history in IndexedDB, and may keep thumbnails and profile pictures
 in its media cache. When a durable replay gap is confirmed, the browser clears
 cached histories for that account in the current profile, including closed chats.
-Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local
+If clearing fails, the open page blocks stale history reads and retries on the
+next cache access. Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local
 storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition
 finishes. It can

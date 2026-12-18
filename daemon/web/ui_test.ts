@@ -3237,13 +3237,38 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   await Promise.resolve();
   chat.openChat("u1");
   assertEquals(model.messages.map((m) => m.id), ["12"]);
-  pendingHistory.shift()!.resolve([]);
+  pendingHistory.shift()!.resolve(model.messages.slice());
   await Promise.resolve();
 
-  // Switching before recovery finishes must seed this chat from the new
-  // events only, even if re-opening the other chat fails offline.
+  // A restriction defers recovery, but pre-gap older pages are already stale.
+  const older = chat.loadOlder();
+  assertEquals(model.loadingOlder, true);
+  const pending = {
+    id: "local",
+    from: "me",
+    time: 12,
+    text: "unsent",
+    chat: "u1",
+    pending: true,
+    requestId: "r1",
+    status: "queued",
+  };
+  model.queued.set("r1", pending);
+  model.messages.push(pending);
+  Object.assign(model, {
+    state: { link: { reason: "restricted" } },
+    connected: true,
+  });
   chat.clearHistoryCache(true);
-  const delayed = chat.loadHistory("u1", false);
+  assertEquals(model.loadingOlder, false);
+  pendingHistory.shift()!.resolve([{
+    id: "0",
+    from: "peer",
+    time: 0,
+    text: "too late",
+  }]);
+  await older;
+  assertEquals(model.messages.map((m) => m.id), ["local"]);
   state.onFrame({
     boot: "boot",
     event: {
@@ -3253,6 +3278,18 @@ Deno.test("failed cached history preserves live messages across a short reconnec
       message: { id: "13", from: "peer", time: 13, text: "after second gap" },
     },
   });
+  // Switching during recovery keeps both visible and buffered post-gap rows.
+  Object.assign(model, { state: { link: { push: "up" } } });
+  const delayed = chat.loadHistory("u1", false);
+  state.onFrame({
+    boot: "boot",
+    event: {
+      seq: 5,
+      kind: "message",
+      chat: "u1",
+      message: { id: "14", from: "peer", time: 14, text: "buffered" },
+    },
+  });
   chat.openChat("u2");
   pendingHistory.shift()!.resolve([]);
   await delayed;
@@ -3260,8 +3297,16 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   await Promise.resolve();
   assertEquals(model.messages, []);
   chat.openChat("u1");
-  assertEquals(model.messages.map((m) => m.id), ["13"]);
-  pendingHistory.shift()!.resolve([]);
+  assertEquals(model.messages.map((m) => m.id), ["local", "13", "14"]);
+  chat.clearHistoryCache(true);
+  pendingHistory.shift()!.resolve([{
+    id: "11",
+    from: "peer",
+    time: 11,
+    text: "retired",
+  }]);
+  await Promise.resolve();
+  assertEquals(model.messages.map((m) => m.id), ["local"]);
 });
 
 Deno.test("visibleChats unreadOnly filter keeps unread chats in priority order and retains active chat", () => {
@@ -5008,7 +5053,7 @@ Deno.test("connecting screen retries on a backoff timer, keeps caches on 503, an
   }
 });
 
-function makeFakeIndexedDb() {
+function makeFakeIndexedDb(beforeHistorySweep?: () => void) {
   const stores = new Map<string, Map<string, Record<string, unknown>>>();
   let getAllCalls = 0;
   const objectStoreNames = {
@@ -5076,7 +5121,10 @@ function makeFakeIndexedDb() {
               store.delete(key);
               return finishReq(undefined);
             },
-            getAllKeys: () => finishReq([...store.keys()]),
+            getAllKeys: () => {
+              if (name === "histories") beforeHistorySweep?.();
+              return finishReq([...store.keys()]);
+            },
             getAll: () => {
               getAllCalls++;
               return finishReq(
@@ -5322,6 +5370,60 @@ Deno.test("local-cache persists snapshot and history, enforces caps/isolation, a
   } finally {
     globalThis.removeEventListener("unhandledrejection", onUnhandled);
   }
+});
+
+Deno.test("a failed history sweep blocks stale reads until a serialized retry succeeds", async () => {
+  let failures = 0;
+  const idb = makeFakeIndexedDb(() => {
+    if (failures > 0) {
+      failures--;
+      throw new Error("sweep interrupted");
+    }
+  });
+  const cache = createLocalCache("default", idb as never);
+  const other = createLocalCache("work", idb as never);
+  const seed = async () => {
+    await cache.saveCachedHistory("a", "one", [{ id: "old" }]);
+    await cache.saveCachedHistory("a", "two", [{ id: "hidden" }]);
+  };
+  await seed();
+  await cache.saveCachedHistory("b", "one", [{ id: "other-account" }]);
+  await other.saveCachedHistory("a", "one", [{ id: "other-profile" }]);
+  failures = 2;
+  await cache.clearCachedHistories("a");
+  assertEquals(await cache.loadCachedHistory("a", "one"), null);
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), true);
+  assertEquals(await cache.loadCachedHistory("a", "two"), null);
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), false);
+  await seed();
+  failures = 1;
+  const clear = cache.clearCachedHistories("a");
+  const write = cache.saveCachedHistory("a", "one", [{ id: "after" }]);
+  const read = cache.loadCachedHistory("a", "one");
+  await Promise.all([clear, write]);
+  assertEquals(await read, [{ id: "after" }]);
+  assertEquals(await cache.loadCachedHistory("a", "two"), null);
+  assertEquals(await cache.loadCachedHistory("b", "one"), [{
+    id: "other-account",
+  }]);
+  assertEquals(await other.loadCachedHistory("a", "one"), [{
+    id: "other-profile",
+  }]);
+
+  let first = true;
+  const reopened = createLocalCache("default", {
+    open() {
+      if (first) {
+        first = false;
+        throw new Error("storage temporarily unavailable");
+      }
+      return idb.open();
+    },
+  } as never);
+  await reopened.clearCachedHistories("a");
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), true);
+  assertEquals(await reopened.loadCachedHistory("a", "one"), null);
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), false);
 });
 
 Deno.test("a page that learns its account clears other accounts' offline copies once, whether or not it hydrated first", async () => {

@@ -96,19 +96,25 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     if (model.account) ctx.clearCachedHistories(model.account);
     if (!model.active) return;
     replaceHistory = true;
-    // A missing delete may invalidate even a previously live row. Treat rows
-    // as cached until the replacement page arrives. Preserve local sends
-    // and let only events received after rollback overlay the fresh page.
-    cachedIds = new Set(
-      model.messages.filter((row) => !row.pending).map(
-        (row) => String(row.id),
-      ),
-    );
+    // A restricted account may never issue a replacement read. Retire
+    // pre-gap requests and rows now, before any snapshot or live event.
+    sync.onHistoryLoading();
+    model.historyGeneration++;
+    model.loading = false;
+    model.loadingOlder = false;
+    model.noOlder = false;
+    model.unreadMarkId = "";
+    stoppedBefore = null;
+    model.messages = model.messages.filter((row) => row.pending);
+    cachedIds = new Set();
     model.historyEvents = [];
     httpHistoryAbort?.abort();
     httpHistoryAbort = null;
     httpHistoryChat = "";
     revalidateAfterHttp = false;
+    if (isRestricted(model.state) || !model.connected) {
+      ctx.renderMessages("history");
+    }
   }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own
@@ -267,10 +273,13 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     if (model.active) {
       snapshotActiveHistory();
       if (replaceHistory && model.loading && model.historyEvents.length) {
-        // Only the buffered post-gap events can seed this chat on a switch.
-        let rows = [];
-        for (const { event } of model.historyEvents) {
-          rows = applyEvent(rows, event, account, model.readerCount);
+        // Some post-gap events may already be visible if a restriction
+        // delayed the reload. Merge only events not yet applied.
+        let rows = model.messages.filter((row) => !row.pending);
+        for (const { event, applied } of model.historyEvents) {
+          if (!applied) {
+            rows = applyEvent(rows, event, account, model.readerCount);
+          }
         }
         historyStore.replace(account, model.active, rows);
       } else if (model.loading && model.historyEvents.length) {
@@ -542,14 +551,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         return;
       }
       if (generation === model.historyGeneration && model.active === chat) {
-        if (replaceHistory) {
-          // The pre-gap rows are invalid even if revalidation failed. Retire
-          // them before replaying buffered events or saving a new snapshot.
-          model.messages = model.messages.filter((row) =>
-            row.pending || !cachedIds.has(String(row.id))
-          );
-          replaceHistory = false;
-        }
+        replaceHistory = false;
         cachedIds = new Set();
         const events = model.historyEvents.slice();
         const hydratingSame = Boolean(

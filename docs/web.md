@@ -302,6 +302,11 @@ flushing pending writes. Local edits and events received after the list request
 keep priority over its reply. If the list confirms a draft was cleared while
 offline, cancelling input composition will not restore the old text.
 
+If replay reports a gap, the page discards earlier history even when an account
+restriction prevents an immediate reload. Pending sends and new events remain.
+If clearing IndexedDB fails, the open page retries before using that account's
+history cache again. Other profiles and accounts are unaffected.
+
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration
 for each stage (wait, handshake, first frame, probe and total reconnect).
 These measurements stay in the tab and contain no chat or account data.

@@ -78,53 +78,54 @@ export function createLocalCache(
   function openDb() {
     if (!idb || typeof idb.open !== "function") return Promise.resolve(null);
     if (dbPromise) return dbPromise;
+    let req;
+    try {
+      req = idb.open(DB_NAME, DB_VERSION);
+    } catch {
+      // A synchronous open failure must not cache a permanently null DB.
+      return Promise.resolve(null);
+    }
     dbPromise = new Promise((resolve) => {
-      try {
-        const req = idb.open(DB_NAME, DB_VERSION);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          for (
-            const name of [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES]
-          ) {
-            if (!db.objectStoreNames.contains(name)) {
-              db.createObjectStore(name, { keyPath: "key" });
-            }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        for (
+          const name of [STORE_META, STORE_SNAPSHOTS, STORE_HISTORIES]
+        ) {
+          if (!db.objectStoreNames.contains(name)) {
+            db.createObjectStore(name, { keyPath: "key" });
           }
-        };
-        req.onsuccess = () => {
-          const db = req.result;
-          if (typeof db.addEventListener === "function") {
-            db.addEventListener("versionchange", () => {
-              try {
-                db.close();
-              } catch { /* ignore */ }
-              dbPromise = null;
-            });
-            db.addEventListener("close", () => {
-              dbPromise = null;
-            });
-          } else {
-            db.onversionchange = () => {
-              try {
-                db.close();
-              } catch { /* ignore */ }
-              dbPromise = null;
-            };
-          }
-          resolve(db);
-        };
-        req.onerror = () => {
-          dbPromise = null;
-          resolve(null);
-        };
-        req.onblocked = () => {
-          dbPromise = null;
-          resolve(null);
-        };
-      } catch {
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (typeof db.addEventListener === "function") {
+          db.addEventListener("versionchange", () => {
+            try {
+              db.close();
+            } catch { /* ignore */ }
+            dbPromise = null;
+          });
+          db.addEventListener("close", () => {
+            dbPromise = null;
+          });
+        } else {
+          db.onversionchange = () => {
+            try {
+              db.close();
+            } catch { /* ignore */ }
+            dbPromise = null;
+          };
+        }
+        resolve(db);
+      };
+      req.onerror = () => {
         dbPromise = null;
         resolve(null);
-      }
+      };
+      req.onblocked = () => {
+        dbPromise = null;
+        resolve(null);
+      };
     });
     return dbPromise;
   }
@@ -260,7 +261,15 @@ export function createLocalCache(
     const chatId = String(chat || "");
     if (!acct || !chatId) return null;
     try {
-      if (historyClears.has(acct)) await historyClears.get(acct);
+      const captured = captureEpoch(acct);
+      const gap = historyClears.get(acct);
+      if (gap?.pending) {
+        await withAccountTx(acct, () => sweepHistories(acct, gap));
+      }
+      if (
+        gap?.pending || gap !== historyClears.get(acct) ||
+        isStale(acct, captured)
+      ) return null;
       const db = await openDb();
       if (!db) return null;
       const tx = db.transaction([STORE_HISTORIES], "readonly");
@@ -269,6 +278,9 @@ export function createLocalCache(
         tx.objectStore(STORE_HISTORIES).get(historyKey(acct, chatId)),
       );
       await done;
+      if (gap !== historyClears.get(acct) || isStale(acct, captured)) {
+        return null;
+      }
       return Array.isArray(rec?.messages) ? rec.messages.slice() : null;
     } catch {
       return null;
@@ -285,15 +297,22 @@ export function createLocalCache(
     const key = historyKey(acct, chatId);
     const acctHistPrefix = `${scopePrefix}${acct}\0`;
     const captured = captureEpoch(acct);
+    const gap = historyClears.get(acct);
     const seq = ++writeSeq;
     const now = Date.now();
     return runCoalesced(
       `history:${acct}\0${chatId}`,
       () =>
         withAccountTx(acct, async () => {
-          if (isStale(acct, captured)) return;
+          if (isStale(acct, captured) || gap !== historyClears.get(acct)) {
+            return;
+          }
+          if (gap?.pending) await sweepHistories(acct, gap);
           const db = await openDb();
-          if (!db || isStale(acct, captured)) return;
+          if (
+            !db || gap?.pending || gap !== historyClears.get(acct) ||
+            isStale(acct, captured)
+          ) return;
           const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
           const done = txDone(tx);
           const metaStore = tx.objectStore(STORE_META);
@@ -367,32 +386,35 @@ export function createLocalCache(
   function clearCachedHistories(account) {
     const acct = String(account || "");
     if (!acct) return Promise.resolve();
-    // Cancel queued pre-gap snapshots and serialize the sweep between the
-    // in-flight write and all new writes for this account.
+    // The token also invalidates reads and writes started before this gap.
+    const gap = { pending: true };
+    historyClears.set(acct, gap);
     void settlePendingWrites(`history:${acct}\0`, acct);
-    const clear = withAccountTx(acct, async () => {
-      const db = await openDb();
-      if (!db) return;
-      const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
-      const done = txDone(tx);
-      const histories = tx.objectStore(STORE_HISTORIES);
-      const prefix = `${scopePrefix}${acct}\0`;
-      const keys = await storeKeys(histories);
-      const removals = [
-        idbRequest(tx.objectStore(STORE_META).delete(lruKey(acct))),
-      ];
-      for (const key of keys) {
-        if (typeof key === "string" && key.startsWith(prefix)) {
-          removals.push(idbRequest(histories.delete(key)));
-        }
+    return withAccountTx(acct, () => sweepHistories(acct, gap)).catch(() => {});
+  }
+
+  // Run only inside the account queue. A failed attempt leaves the token
+  // pending, so the next read or write retries before touching stale rows.
+  async function sweepHistories(acct, gap) {
+    if (!gap.pending || historyClears.get(acct) !== gap) return;
+    const db = await openDb();
+    if (!db) return;
+    const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
+    const done = txDone(tx);
+    const histories = tx.objectStore(STORE_HISTORIES);
+    const prefix = `${scopePrefix}${acct}\0`;
+    const keys = await storeKeys(histories);
+    const removals = [
+      idbRequest(tx.objectStore(STORE_META).delete(lruKey(acct))),
+    ];
+    for (const key of keys) {
+      if (typeof key === "string" && key.startsWith(prefix)) {
+        removals.push(idbRequest(histories.delete(key)));
       }
-      await Promise.all(removals);
-      await done;
-    }).finally(() => {
-      if (historyClears.get(acct) === clear) historyClears.delete(acct);
-    });
-    historyClears.set(acct, clear);
-    return clear.catch(() => {});
+    }
+    await Promise.all(removals);
+    await done;
+    gap.pending = false;
   }
 
   async function clearAccountCache(account) {
