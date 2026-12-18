@@ -377,7 +377,12 @@ queue. Other JSON layouts go through the regular queue. The optional
 `current: true` on the `stream` frame confirms the same boot, durable stream
 and event sequence as the offered cursor. Missing confirmation requires
 normal reconciliation. If the live event sequence differs from SQLite's
-watermark, `events` and `subscribe` report `truncated: true`. The same flag
+watermark, `events` and `subscribe` report `truncated: true`. A cursor ahead
+of the durable head also requires reconciliation. Only a committed SQLite
+insert grants a durable `(streamId, seq)` identity. A failed write may still
+be delivered live with a boot-scoped sequence and no stream ID. That number
+can be reused after restart. Existing durable rows cannot be replaced, and
+only gaps within the retained range may be filled. The same flag
 covers missing sequences after the cursor, even across a restart or with
 filters, and malformed or mismatched payloads in the returned page. Replay
 checks the sequence, timestamp, event kind and chat against the SQLite row.

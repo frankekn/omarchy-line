@@ -92,7 +92,7 @@ export function wrapEventLogClearRecovery(
     },
     record(event) {
       recover();
-      inner.record(event);
+      return inner.record(event);
     },
     since(seq, options) {
       recover();

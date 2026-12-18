@@ -75,7 +75,8 @@ export interface EventLog {
   streamId(): string;
   lastSeq(): number;
   oldestSeq(): number;
-  record(ev: PluginEvent): void;
+  /** Returns the stream and sequence certified by this commit only. */
+  record(ev: PluginEvent): { streamId: string; seq: number };
   since(afterSeq: number, opts?: EventLogSinceOptions): EventLogPage;
   clear(): void;
   close(): void;
@@ -256,6 +257,16 @@ export function createEventLog(
   let insertsSincePrune = 0;
   let writesSinceCheckpoint = 0;
 
+  function resetState(): void {
+    db = null;
+    cachedStreamId = "";
+    cachedLastSeq = 0;
+    cachedGapSeq = undefined;
+    cachedDataVersion = -1;
+    insertsSincePrune = 0;
+    writesSinceCheckpoint = 0;
+  }
+
   function ensureDb(): DatabaseSync {
     if (db) return db;
     let opened = openEventDb(dbPath, busyTimeoutMs);
@@ -295,6 +306,7 @@ export function createEventLog(
       }
 
       cachedGapSeq = undefined;
+      cachedDataVersion = -1;
       db = opened;
       return opened;
     } catch (err) {
@@ -311,10 +323,7 @@ export function createEventLog(
     return Number.isSafeInteger(val) && val > 0 ? val : 0;
   }
 
-  function pruneIfNeeded(database: DatabaseSync): boolean {
-    insertsSincePrune++;
-    if (insertsSincePrune < pruneThreshold) return false;
-    insertsSincePrune = 0;
+  function pruneExcess(database: DatabaseSync): boolean {
     const res = database.prepare(
       `DELETE FROM events WHERE seq <= (
          SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?
@@ -335,17 +344,32 @@ export function createEventLog(
     oldestSeq(): number {
       return oldestSeqOf(ensureDb());
     },
-    record(ev: PluginEvent): void {
-      if (!Number.isSafeInteger(ev.seq) || ev.seq <= 0) return;
+    record(ev: PluginEvent) {
+      if (!Number.isSafeInteger(ev.seq) || ev.seq <= 0) {
+        throw new RangeError("Event sequence must be a positive safe integer");
+      }
       const payload = JSON.stringify(ev);
       const writeOnce = (database: DatabaseSync) => {
         let pruned = false;
-        database.exec("BEGIN");
+        let inTx = false;
+        const nextInsertsSincePrune = insertsSincePrune + 1;
+        const shouldPrune = nextInsertsSincePrune >= pruneThreshold;
         try {
-          database.prepare(
-            `INSERT OR REPLACE INTO events (seq, at, kind, chat, payload)
+          database.exec("BEGIN IMMEDIATE");
+          inTx = true;
+          // Only a hole inside the retained range may be backfilled. Never
+          // replace an existing identity or revive events retired at logout.
+          if (ev.seq <= cachedLastSeq) {
+            const oldest = oldestSeqOf(database);
+            if (!oldest || ev.seq < oldest) {
+              throw new Error("Retired event sequence");
+            }
+          }
+          const inserted = database.prepare(
+            `INSERT INTO events (seq, at, kind, chat, payload)
              VALUES (?, ?, ?, ?, ?)`,
           ).run(ev.seq, ev.at, ev.kind, ev.chat, payload);
+          if (!inserted.changes) throw new Error("Event insert did not commit");
           const nextLastSeq = Math.max(cachedLastSeq, ev.seq);
           if (nextLastSeq > cachedLastSeq) {
             database.prepare(
@@ -353,16 +377,20 @@ export function createEventLog(
                ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
             ).run(String(nextLastSeq));
           }
-          pruned = pruneIfNeeded(database);
+          if (shouldPrune) pruned = pruneExcess(database);
           database.exec("COMMIT");
-          // A failed insert must not advance either in-memory watermark.
+          inTx = false;
+          // A failed insert must not advance any in-memory watermark or prune counter.
           if (ev.seq > cachedLastSeq + 1) cachedGapSeq = ev.seq - 1;
           else if (ev.seq === cachedGapSeq) cachedGapSeq = undefined;
           cachedLastSeq = nextLastSeq;
+          insertsSincePrune = shouldPrune ? 0 : nextInsertsSincePrune;
         } catch (e) {
-          try {
-            database.exec("ROLLBACK");
-          } catch { /* rolled back */ }
+          if (inTx) {
+            try {
+              database.exec("ROLLBACK");
+            } catch { /* rolled back */ }
+          }
           throw e;
         }
         if (pruned) {
@@ -381,12 +409,11 @@ export function createEventLog(
       } catch (err) {
         if (!isRecoverableDbCorruption(err)) throw err;
         closeQuietly(db);
-        db = null;
-        insertsSincePrune = 0;
-        writesSinceCheckpoint = 0;
+        resetState();
         removeDbFiles(dbPath);
         writeOnce(ensureDb());
       }
+      return { streamId: cachedStreamId, seq: ev.seq };
     },
     since(
       afterSeq: number,
@@ -433,7 +460,8 @@ export function createEventLog(
       // A zero cursor starts at the oldest retained row. Pruning alone does
       // not truncate a bootstrap. Missing rows inside the interval still do.
       const boundary = oldest ? oldest - 1 : cachedLastSeq;
-      let truncated = Math.max(boundary, cachedGapSeq) > (cursor || boundary);
+      let truncated = cursor > cachedLastSeq ||
+        Math.max(boundary, cachedGapSeq) > (cursor || boundary);
       const events: PluginEvent[] = [];
       for (const row of rows) {
         const event = parseEventRow(row);
@@ -468,7 +496,7 @@ export function createEventLog(
       if (db) {
         checkpointWalIfLarge(db, dbPath);
         closeQuietly(db);
-        db = null;
+        resetState();
       }
     },
   };
