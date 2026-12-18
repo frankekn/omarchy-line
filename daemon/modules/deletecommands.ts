@@ -135,14 +135,16 @@ async function runDeleteCommand(
   if (!chat) return { ok: false, error: "沒有指定是哪一間聊天室" };
   if (!deps.isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
   const myMid = deps.myMid();
-  if (!myMid) return { ok: false, error: "尚未登入" };
+  const current = () =>
+    deps.sessionIsCurrent(deps.owner, deps.generation) &&
+    deps.myMid() === myMid;
+  const retired = { ok: false, error: "尚未登入" };
+  if (!myMid || !current()) return retired;
 
   if (cmd === "deleteChat") {
     const existingRow = deps.chats().find((r) => r.mid === chat);
     const tailRows = await deps.messageStore.tail(myMid, chat, 1);
-    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
+    if (!current()) return retired;
     const candidates = [
       deps.chatSummaryStore.chatSummaryMessageIds.get(chat),
       deps.cursors.get(`box:${chat}`)?.messageId.toString(),
@@ -155,27 +157,34 @@ async function runDeleteCommand(
     const deletedAt = Math.max(Date.now(), Number(existingRow?.lastTime ?? 0));
     deps.localDeletes.deleteChat(myMid, chat, { deletedAt, lastId });
     await deps.localDeletes.save();
+    if (!current()) return retired;
     const deletedIds = await deps.messageStore.deleteChat(myMid, chat);
-    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
+    if (!current()) return retired;
     await pooledMap(
       deletedIds,
       8,
       (id) => removeCachedMessageMedia(deps.mediaDir, id),
+      current,
     );
+    if (!current()) return retired;
     await Deno.remove(`${deps.mediaDir}/albums/${chat}`, { recursive: true })
       .catch(() => {});
+    if (!current()) return retired;
     const chatDrafts = deps.draftStore.list(chat);
     let draftDirty = deps.draftStore.clearDraft(chat);
     for (const s of chatDrafts.suggestions) {
       if (deps.draftStore.dismiss(chat, s.id)) draftDirty = true;
     }
     if (draftDirty) await deps.draftStore.save();
+    if (!current()) return retired;
     if (deps.setHidden(chat, false)) await deps.saveHidden();
+    if (!current()) return retired;
     if (deps.pinnedChats.set(chat, false)) await deps.pinnedChats.save();
+    if (!current()) return retired;
     if (deps.mutedChats.set(chat, false)) await deps.mutedChats.save();
+    if (!current()) return retired;
     if (deps.categoryStore.forget(chat)) await deps.categoryStore.save();
+    if (!current()) return retired;
     for (const [k, v] of deps.cursors) {
       if (k === `box:${chat}` || v.chat === chat) deps.cursors.delete(k);
     }
@@ -192,6 +201,7 @@ async function runDeleteCommand(
     deps.setChats(deps.chats().filter((r) => r.mid !== chat));
     deps.bumpChatsRevision();
     await deps.writeState();
+    if (!current()) return retired;
     deps.pushEvent({ kind: "deleteChat", chat });
     return { ok: true };
   }
@@ -205,8 +215,10 @@ async function runDeleteCommand(
   );
   deps.localDeletes.deleteMessage(myMid, chat, messageId);
   await deps.localDeletes.save();
+  if (!current()) return retired;
   deps.messageStore.deleteMessage(myMid, chat, messageId);
   await removeCachedMessageMedia(deps.mediaDir, messageId);
+  if (!current()) return retired;
   const prevCursor = deps.cursors.get(messageId);
   if (prevCursor && prevCursor.chat === chat) {
     deps.cursors.set(messageId, { ...prevCursor, deleted: true });
@@ -221,9 +233,7 @@ async function runDeleteCommand(
     (!currentSummaryId || currentSummaryId === messageId)
   ) {
     const prevRows = await deps.messageStore.tail(myMid, chat, 1);
-    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
+    if (!current()) return retired;
     const prev = prevRows && prevRows.length ? prevRows[0] : null;
     const prevId = prev ? String(prev.id ?? "") : "";
     let lastText = "";
@@ -240,9 +250,7 @@ async function runDeleteCommand(
           prev as unknown as TalkMsg["raw"],
           deps.owner,
         );
-        if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
-          return { ok: false, error: "尚未登入" };
-        }
+        if (!current()) return retired;
         const pm = await deps.toPluginMessage(
           tm,
           chat,
@@ -251,9 +259,7 @@ async function runDeleteCommand(
           deps.generation,
           true,
         );
-        if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
-          return { ok: false, error: "尚未登入" };
-        }
+        if (!current()) return retired;
         lastText = deps.pushedPreviewText(
           pm,
           prev as unknown as TalkMsg["raw"],
@@ -276,9 +282,7 @@ async function runDeleteCommand(
         release();
       }
     }
-    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
-      return { ok: false, error: "尚未登入" };
-    }
+    if (!current()) return retired;
     // A refresh may inspect this pair during conversion. Publish ID, time
     // and preview together, and leave a newer push untouched.
     const liveAt = deps.chats().findIndex((r) => r.mid === chat);
@@ -315,6 +319,7 @@ async function runDeleteCommand(
       await deps.writeState();
     }
   }
+  if (!current()) return retired;
   deps.pushEvent({ kind: "deleteMessage", chat, messageId });
   return { ok: true };
 }

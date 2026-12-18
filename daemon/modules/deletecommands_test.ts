@@ -103,6 +103,66 @@ function fakeDeps(
   };
 }
 
+for (const cmd of ["deleteChat", "deleteMessage"]) {
+  for (
+    const stage of cmd === "deleteChat"
+      ? ["marker", "draft", "state"]
+      : ["marker", "state"]
+  ) {
+    Deno.test(`${cmd} stops when account changes during ${stage} persistence`, async () => {
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pause = () => {
+        entered.resolve();
+        return resume.promise;
+      };
+      let current = true;
+      const deps = fakeDeps({ sessionIsCurrent: () => current });
+      const writes: string[] = [];
+      deps.messageStore.deleteChat = () => {
+        if (!current) writes.push("archive");
+        return Promise.resolve([]);
+      };
+      deps.messageStore.deleteMessage = () => {
+        if (!current) writes.push("archive");
+      };
+      deps.setHidden = () => {
+        if (!current) writes.push("preferences");
+        return false;
+      };
+      if (stage === "marker") deps.localDeletes.save = pause;
+      if (stage === "draft") {
+        deps.draftStore.clearDraft = () => true;
+        deps.draftStore.save = pause;
+      }
+      if (stage === "state") deps.writeState = pause;
+      const result = handleDeleteCommand(
+        { cmd, chat: CHAT, messageId: "10" },
+        deps,
+      );
+      await entered.promise;
+      current = false;
+      const replacement = {
+        mid: CHAT,
+        name: "replacement",
+        lastTime: 2000,
+        unread: 1,
+        lastText: "new",
+        lastFrom: "peer",
+      };
+      deps.setChats([replacement]);
+      deps.chatSummaryStore.summaryCache.set(CHAT, replacement);
+      resume.resolve();
+      const reply = await result;
+      assertEquals(writes, []);
+      assertEquals(deps.chats(), [replacement]);
+      assertEquals(deps.chatSummaryStore.summaryCache.get(CHAT), replacement);
+      assertEquals(deps.events, []);
+      assertEquals(reply?.ok, false);
+    });
+  }
+}
+
 Deno.test("delete handler ignores unrelated commands and validates chat/messageId", async () => {
   const deps = fakeDeps();
   assertEquals(await handleDeleteCommand({ cmd: "ping" }, deps), null);

@@ -45,6 +45,20 @@ this tree. Deployment is tracked separately.
 | 4.5 | Architecture checks, test isolation and paired documentation | Implemented |
 | 5 | Extract login, message, sticker, lightbox and shared components from `Panel.qml` while preserving keyboard and window behavior | Implemented |
 
+## Architecture Reset 2.0
+
+This work keeps the existing per-account processes, JSONL archive, SQLite
+indexes and client protocols. Deployment is tracked separately.
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Account replacement during deletion and race regressions | Implemented |
+| 1 | Captured session ownership for command publication | Planned |
+| 2 | Outgoing message confirmation and refusal handling | Planned |
+| 3 | Durable event publication and replay gaps | Planned |
+| 4 | Web history cache version ownership | Planned |
+| 5 | Systematic race and fault testing | Planned |
+
 ## Phases
 
 The following phases track product capabilities.
