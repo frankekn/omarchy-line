@@ -16,6 +16,20 @@ export type EventsCursor = "tail" | {
   streamId?: string;
 };
 
+/** Only a new boot on the same durable stream can confirm a rollback. */
+export function replayGap(
+  cursor: EventsCursor | null,
+  boot: string,
+  streamId: string,
+  head: number,
+) {
+  const regressed = cursor && cursor !== "tail" && cursor.boot &&
+    cursor.boot !== boot && cursor.streamId === streamId && head < cursor.seq;
+  return regressed
+    ? { truncated: true, reason: "head-regressed" } as const
+    : { truncated: true, reason: "gap" } as const;
+}
+
 /** The in-process bus exposed by the daemon to the embedded Web adapter. */
 export interface LocalBridgeBus {
   dispatch(

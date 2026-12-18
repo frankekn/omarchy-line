@@ -144,6 +144,24 @@ Deno.test("durable restart keeps the cursor, stream switch resets it and a hydra
   assert(!model.eventsSeen);
 });
 
+Deno.test("replay failure never certifies a head even when an envelope includes stream metadata", () => {
+  for (const reason of ["query-failed", "future-failure"]) {
+    const { model, sync } = fixture();
+    const result = sync.applyEventsBatchCursor(model, {
+      bootId: "new",
+      streamId: "s",
+      seq: 1,
+      truncated: true,
+      reason,
+      events: [],
+    });
+    assert(result.needsReload);
+    assertEquals(model.seq, 7);
+    assertEquals(model.boot, "b");
+    assertEquals(result.events, []);
+  }
+});
+
 Deno.test("a complete empty replay acknowledges the offered durable cursor before reuse", () => {
   const { model, sync } = fixture();
   assert(sync.applyEventCursor(model, { seq: 8 }, "b", "").accepted);

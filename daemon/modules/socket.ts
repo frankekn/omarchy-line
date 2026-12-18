@@ -32,7 +32,11 @@ import {
   panelMustAdmitRequest,
   servePanelConnection,
 } from "../panelserver.ts";
-import type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
+import {
+  type EventsCursor,
+  type LocalBridgeBus,
+  replayGap,
+} from "../bridge-contract.ts";
 import { enrichWireError } from "../wire-errors.ts";
 import { handleCategoryCommand } from "./categories.ts";
 import { handleDraftCommand } from "./draftcommands.ts";
@@ -1032,11 +1036,21 @@ export function createLocalBridgeBus(): LocalBridgeBus {
             streamId,
             events: eventsOut,
             seq: lastSeq,
-            ...(truncated ? { truncated: true } : {}),
+            ...(truncated ? replayGap(cursor, BOOT_ID, streamId, lastSeq) : {}),
           },
         });
       } catch {
-        return null;
+        if (!cursor || cursor === "tail" || !cursor.streamId) return null;
+        return JSON.stringify({
+          web: "events",
+          events: {
+            bootId: BOOT_ID,
+            seq: cursor.seq,
+            events: [],
+            truncated: true,
+            reason: "query-failed",
+          },
+        });
       }
     },
     onConnect() {

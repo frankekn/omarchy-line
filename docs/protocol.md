@@ -448,9 +448,14 @@ head in an empty truncated replay for the same durable stream, the Web client
 adopts that head and refreshes history. A complete empty reply confirming the
 offered durable cursor also retires the old live tail after restart.
 
-For compatibility with current bridges, an empty truncated reply without a
-stream ID temporarily denotes a failed replay query. Neither this placeholder
-nor a same-boot snapshot can lower the cursor.
+Both bridges include `events.reason` on truncated durable replay. `query-failed`
+means there is no trusted head. The browser reloads without adopting any boot,
+stream or sequence from that reply. `head-regressed` identifies a new boot
+on the same stream whose head is below the offered cursor. `gap` covers an
+incomplete page or a stream change. A same-boot reply cannot lower the cursor.
+Older bridges omit `reason`, so an empty truncated reply without a stream ID
+still indicates a failed query. Unknown reasons trigger reconciliation without
+advancing the cursor.
 
 Clients without a durable cursor can still use the following v1 positions.
 The bridge reads these offered subprotocols without selecting them.

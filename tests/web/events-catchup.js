@@ -134,6 +134,20 @@ export async function eventsCatchup(h) {
   // replay at seq 1, the page reconciles and accepts boot-b's live seq 2.
   for (const scenario of ["empty", "reused", "truncated"]) {
     const reused = scenario === "reused";
+    const removed = {
+      id: "78",
+      chat: CHAT,
+      time: 2,
+      text: "Unpersisted seq 2",
+      contentType: "NONE",
+      from: "u-peer",
+    };
+    const deletion = {
+      seq: 2,
+      kind: "deleteMessage",
+      chat: CHAT,
+      messageId: removed.id,
+    };
     const rollback = await context.newPage();
     const rollbackRequests = [];
     let rollbackWs;
@@ -161,6 +175,8 @@ export async function eventsCatchup(h) {
           : req.cmd === "draftsList"
           ? { drafts: [], suggestions: [] }
           : [];
+        // Force the replayed delete to win over a stale history reply.
+        if (reused && round === 3 && req.cmd === "history") data.push(removed);
         ws.send(JSON.stringify({ id: req.id, ok: true, data }));
       });
       if (round === 1) {
@@ -199,8 +215,10 @@ export async function eventsCatchup(h) {
           bootId: "boot-b",
           streamId: "same",
           seq: reused ? 2 : 1,
-          events: [],
-          truncated: scenario === "truncated",
+          events: reused ? [deletion] : [],
+          ...(scenario === "truncated"
+            ? { truncated: true, reason: "gap" }
+            : {}),
         },
       }));
       if (reused) {
@@ -208,12 +226,7 @@ export async function eventsCatchup(h) {
           JSON.stringify({
             boot: "boot-b",
             streamId: "same",
-            event: {
-              seq: 2,
-              kind: "deleteMessage",
-              chat: CHAT,
-              messageId: "78",
-            },
+            event: deletion,
           }),
         );
       }
@@ -228,14 +241,7 @@ export async function eventsCatchup(h) {
         at: Date.now(),
         kind: "message",
         chat: CHAT,
-        message: {
-          id: "78",
-          chat: CHAT,
-          time: 2,
-          text: "Unpersisted seq 2",
-          contentType: "NONE",
-          from: "u-peer",
-        },
+        message: removed,
       },
     }));
     await rollback.getByRole("log").getByText("Unpersisted seq 2").waitFor();

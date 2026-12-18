@@ -3210,6 +3210,29 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   ]);
   await resync;
   assertEquals(model.messages.map((m) => m.id), ["1", "10", "11"]);
+
+  // A confirmed replay gap invalidates all pre-gap rows. A failed reload
+  // must not re-cache them alongside the next live message.
+  chat.clearHistoryCache(true);
+  const recovery = chat.loadHistory("u1", false);
+  state.onFrame({
+    boot: "boot",
+    event: {
+      seq: 3,
+      kind: "message",
+      chat: "u1",
+      message: { id: "12", from: "peer", time: 12, text: "after gap" },
+    },
+  });
+  pendingHistory.shift()!.reject(new Error("offline"));
+  await recovery;
+  assertEquals(model.messages.map((m) => m.id), ["12"]);
+  chat.openChat("u2");
+  pendingHistory.shift()!.resolve([]);
+  await Promise.resolve();
+  chat.openChat("u1");
+  assertEquals(model.messages.map((m) => m.id), ["12"]);
+  pendingHistory.shift()!.resolve([]);
 });
 
 Deno.test("visibleChats unreadOnly filter keeps unread chats in priority order and retains active chat", () => {

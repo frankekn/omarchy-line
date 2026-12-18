@@ -416,7 +416,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     }
     // An incremental frame carries the ring's last seq. A first page gets
     // no events, only this watermark; a page ahead of the file keeps its own.
-    sync.advanceEventsWatermark(model, payload.seq);
+    if (batch.seq !== undefined) sync.advanceEventsWatermark(model, batch.seq);
   }
   function reconcilePending(chat, rows) {
     for (const row of rows) {

@@ -532,7 +532,15 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         return;
       }
       if (generation === model.historyGeneration && model.active === chat) {
-        if (!replaceHistory) cachedIds = new Set();
+        if (replaceHistory) {
+          // The pre-gap rows are invalid even if revalidation failed. Retire
+          // them before replaying buffered events or saving a new snapshot.
+          model.messages = model.messages.filter((row) =>
+            row.pending || !cachedIds.has(String(row.id))
+          );
+          replaceHistory = false;
+        }
+        cachedIds = new Set();
         const events = model.historyEvents.slice();
         const hydratingSame = Boolean(
           model.account && historyStore.isHydrating(model.account, chat),
