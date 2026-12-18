@@ -111,6 +111,23 @@ function capUnsentBeforePublication(): void {
   }
 }
 
+function protectUnsentBeforePublication(
+  id: string,
+  owner: Client | null,
+  generation: number,
+): () => void {
+  if (!id || !owner || !sessionIsCurrent(owner, generation)) return () => {};
+  trackIncomingMessage(id);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (!sessionIsCurrent(owner, generation)) return;
+    finishIncomingMessage(id, owner, generation);
+    capUnsentBeforePublication();
+  };
+}
+
 const READ_RANGE_CACHE_MAX = 200;
 
 /** Fixed-capacity LRU Map that refreshes recency on reads and writes. */
@@ -450,6 +467,7 @@ export {
   nameCacheEpoch,
   paginationCursors,
   pendingIncomingMessages,
+  protectUnsentBeforePublication,
   RAW_CACHE_MAX,
   rawsById,
   REACTION_CACHE_MAX,

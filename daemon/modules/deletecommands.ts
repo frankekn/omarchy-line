@@ -66,6 +66,11 @@ export interface DeleteCommandDeps {
   categoryStore: { forget(chat: string): boolean; save(): Promise<void> };
   cursors: Map<string, MessageCursor>;
   unsentBeforePublication: ReadonlyMap<string, boolean>;
+  protectUnsentBeforePublication(
+    id: string,
+    owner: Client,
+    generation: number,
+  ): () => void;
   readRanges: Map<string, unknown>;
   chatSummaryStore: {
     summaryCache: Map<string, unknown>;
@@ -225,6 +230,11 @@ async function runDeleteCommand(
     let lastFrom = "";
     let lastTime: number | null = null;
     if (prev) {
+      const release = deps.protectUnsentBeforePublication(
+        prevId,
+        deps.owner,
+        deps.generation,
+      );
       try {
         const tm = await deps.wrap(
           prev as unknown as TalkMsg["raw"],
@@ -254,6 +264,16 @@ async function runDeleteCommand(
       } catch {
         lastText = "";
         lastFrom = "";
+      } finally {
+        // Consume the marker while it is still protected. Releasing can
+        // immediately evict it if other conversions also hold markers.
+        if (
+          deps.unsentBeforePublication.has(prevId) ||
+          deps.cursors.get(prevId)?.unsent
+        ) {
+          lastText = UNSENT_TEXT;
+        }
+        release();
       }
     }
     if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
@@ -274,13 +294,6 @@ async function runDeleteCommand(
           lastTime ?? Number(prev?.createdTime ?? 0),
         )
       ) {
-        // A recall can arrive while the previous message is being wrapped.
-        if (
-          deps.unsentBeforePublication.has(prevId) ||
-          deps.cursors.get(prevId)?.unsent
-        ) {
-          lastText = UNSENT_TEXT;
-        }
         lastTime ??= Number(prev?.createdTime ?? 0);
         ids.set(chat, prevId);
       } else {
