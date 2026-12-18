@@ -314,7 +314,9 @@ How messages are stored:
   and sets the `index_repairs` marker in the same transaction. Search, history
   and recall queries cannot read these copies. Reconciliation removes each
   copy once JSONL supplies the body or matching ciphertext verifies the indexed
-  text. Unresolved copies survive reindexing until the message or chat is deleted.
+  text. A late decryption retires the copy only after the matching plaintext
+  reaches JSONL. Unresolved copies survive reindexing until the message or
+  chat is deleted.
   If repair fails after schema validation, SQLite rolls back the transaction
   and the daemon retries on the next open. The repair does not request messages
   from LINE.

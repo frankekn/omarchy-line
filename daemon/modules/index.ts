@@ -544,7 +544,9 @@ export function createMessageIndex(
       database.prepare(
         `UPDATE messages SET recalled_text = ?
          WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 1
-         AND recalled_text = '' AND sealed_version = ?`,
+         AND recalled_text = '' AND sealed_version = ?
+         AND NOT EXISTS (SELECT 1 FROM unverified_recalls u
+           WHERE u.my_mid=messages.my_mid AND u.chat_mid=messages.chat_mid AND u.id=messages.id)`,
       ).run(text || fileName, myMid, chatMid, id, expectedSealedVersion);
     }
     syncCjkFtsRows(database, changed, true);
@@ -567,7 +569,13 @@ export function createMessageIndex(
         id_sort = excluded.id_sort,
         sender_mid = CASE WHEN excluded.sender_mid != '' THEN excluded.sender_mid ELSE messages.sender_mid END,
         created_time = CASE WHEN excluded.created_time > 0 THEN excluded.created_time ELSE messages.created_time END,
-        content_type = CASE WHEN excluded.unsent = 1 AND excluded.content_type = 'NONE' AND messages.content_type != 'NONE' THEN messages.content_type ELSE excluded.content_type END,
+        content_type = CASE
+          WHEN excluded.sealed_version = '' AND (
+            (excluded.unsent = 1 AND (messages.sealed_version != '' OR (excluded.content_type = 'NONE' AND messages.content_type != 'NONE')))
+            OR (messages.unsent = 1 AND messages.sealed_version != '' AND excluded.text = '' AND excluded.file_name = '')
+          ) THEN messages.content_type
+          ELSE excluded.content_type
+        END,
         unsent = MAX(messages.unsent, excluded.unsent),
         recalled_text = CASE
           WHEN MAX(messages.unsent, excluded.unsent) = 1 THEN
@@ -597,7 +605,13 @@ export function createMessageIndex(
         END,
         file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE messages.file_size END,
         edited = MAX(messages.edited, excluded.edited),
-        has_media = CASE WHEN excluded.unsent = 1 AND excluded.has_media = 0 THEN messages.has_media ELSE excluded.has_media END,
+        has_media = CASE
+          WHEN excluded.sealed_version = '' AND (
+            (excluded.unsent = 1 AND (messages.sealed_version != '' OR excluded.has_media = 0))
+            OR (messages.unsent = 1 AND messages.sealed_version != '' AND excluded.text = '' AND excluded.file_name = '')
+          ) THEN messages.has_media
+          ELSE excluded.has_media
+        END,
         sealed_version = CASE WHEN excluded.sealed_version = '' AND (excluded.unsent = 1 OR
             (messages.unsent = 1 AND excluded.text = '' AND excluded.file_name = ''))
           THEN messages.sealed_version ELSE excluded.sealed_version END
@@ -903,6 +917,23 @@ export function createMessageIndex(
               // A cold re-fetch may have reached FTS before its deletion marker was loaded.
               if (rec._deleted === true) {
                 removeSearchRow(database, myMid, chat, id);
+                continue;
+              }
+              // Only a durable fold can distinguish matching plaintext from
+              // a speculative overlay that never reached the archive.
+              if (!isRecordUnsent(rec)) continue;
+              const idx = toIndexedRecord(rec);
+              if (!idx?.recalledText) continue;
+              const verified = database.prepare(
+                `UPDATE messages SET recalled_text = ?
+                 WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1 AND sealed_version=?
+                 AND EXISTS (SELECT 1 FROM unverified_recalls u
+                   WHERE u.my_mid=messages.my_mid AND u.chat_mid=messages.chat_mid AND u.id=messages.id)`,
+              ).run(idx.recalledText, myMid, chat, id, idx.sealedVersion);
+              if (verified.changes) {
+                database.prepare(
+                  "DELETE FROM unverified_recalls WHERE my_mid=? AND chat_mid=? AND id=?",
+                ).run(myMid, chat, id);
               }
             }
           }
@@ -1253,11 +1284,18 @@ export function createMessageIndex(
             if (!record.unsent || record.recalledText) continue;
             const saved = priorBody.get(myMid, chatMid, record.id);
             if (!saved) continue;
+            const uncommitted = lifecycle.isUncommitted(
+              myMid,
+              chatMid,
+              record.id,
+            );
             if (
+              !uncommitted &&
               record.sealedVersion &&
               saved.sealed_version === record.sealedVersion &&
               !replaced.has(record.id) &&
-              typeof saved.recalled_text === "string" && saved.recalled_text
+              typeof saved.recalled_text === "string" && saved.recalled_text &&
+              (!saved.body || saved.body === saved.recalled_text)
             ) {
               record.recalledText = saved.recalled_text;
               continue;

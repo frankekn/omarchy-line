@@ -223,7 +223,8 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
   接受新寫入前，daemon 會在同一筆交易中先把既有收回原文暫存到 `index.db` 的
   `unverified_recalls`，並在 `index_repairs` 記錄修復標記。搜尋、歷史與收回查詢都不會讀取
   暫存副本。核對時若 JSONL 提供原文，或密文版本與索引原文相符，就會移除副本。
-  無法核對的副本會跨重建保留，刪除訊息或聊天室時一併移除。若結構驗證通過後修復失敗，
+  若稍後才完成解密，必須等版本相符的明文寫入 JSONL 後才移除副本。無法核對的副本會
+  跨重建保留，刪除訊息或聊天室時一併移除。若結構驗證通過後修復失敗，
   SQLite 會回滾交易，daemon 在下次開啟時重試。過程不會向 LINE 補抓。
 - Agent 介面（`enil-ctl`、`enil-mcp`）提供 fail-closed 護欄：
   `ENIL_LOCK_PROFILE`、`ENIL_READONLY=1`、`ENIL_AGENT_DRAFT_ONLY=1`、
