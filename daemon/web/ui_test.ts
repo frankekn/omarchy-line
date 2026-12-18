@@ -5440,6 +5440,96 @@ Deno.test("tabs clearing the same replay position can both persist new histories
   assertEquals(await reader.loadCachedHistory("a", "one"), null);
 });
 
+Deno.test("a completed sweep and a missed marker still let tabs at the same position write", async () => {
+  for (const order of ["first", "second", "missed"]) {
+    const idb = makeFakeIndexedDb(), storage = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, storage as never);
+    const a = open(), b = open(), reader = open();
+    const pos = { boot: "b", streamId: "s", seq: 10 };
+    const clearA = () => a.clearCachedHistories("a", pos);
+    const clearB = () => b.clearCachedHistories("a", pos);
+    if (order === "missed") {
+      const pending = clearA();
+      storage.values.clear();
+      await Promise.all([pending, clearB()]);
+    } else if (order === "first") {
+      await clearA();
+      await clearB();
+    } else {
+      await clearB();
+      await clearA();
+    }
+    await a.saveCachedHistory("a", "one", [{ id: "one" }]);
+    await b.saveCachedHistory("a", "two", [{ id: "two" }]);
+    assertEquals(
+      await reader.loadCachedHistory("a", "one"),
+      [{ id: "one" }],
+      order,
+    );
+    assertEquals(
+      await reader.loadCachedHistory("a", "two"),
+      [{ id: "two" }],
+      order,
+    );
+    await reader.clearAccountCache("a");
+    await reader.saveCachedHistory("a", "one", [{ id: "new" }]);
+    await a.saveCachedHistory("a", "one", [{ id: "stale" }]);
+    assertEquals(await reader.loadCachedHistory("a", "one"), [{ id: "new" }]);
+  }
+});
+
+Deno.test("a stale tab may redact the current history without republishing its snapshot", async () => {
+  const idb = makeFakeIndexedDb();
+  const storage = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, storage as never);
+  const oldTab = open(), current = open();
+  const old = [{ id: "1", text: "old" }];
+  await oldTab.saveCachedHistory("a", "one", old);
+  await current.clearCachedHistories("a", { boot: "b", streamId: "s", seq: 9 });
+  await current.saveCachedHistory("a", "one", [...old, {
+    id: "2",
+    text: "new",
+  }]);
+  const model = createModel();
+  Object.assign(model, {
+    account: "a",
+    boot: "b",
+    streamId: "s",
+    eventsSeen: true,
+    seq: 9,
+  });
+  let pending = Promise.resolve();
+  const controller = createStateController({
+    model,
+    cacheHistoryEvent() {},
+    renderChats() {},
+    saveCachedSnapshot() {},
+    redactCachedHistory(account: string, event: object) {
+      pending = oldTab.redactCachedHistory(account, event);
+    },
+  });
+  let seq = 9;
+  for (const kind of ["unsend", "deleteMessage", "deleteChat"]) {
+    controller.onFrame({
+      boot: "b",
+      streamId: "s",
+      event: { kind, chat: "one", messageId: "1", seq: ++seq },
+    });
+    await pending;
+    await oldTab.saveCachedHistory("a", "one", old);
+    const rows = await open().loadCachedHistory("a", "one");
+    if (kind === "unsend") {
+      assertEquals(rows?.[0]?.unsent, true);
+      assertEquals(rows?.[0]?.text, "");
+      assertEquals(rows?.[1]?.text, "new");
+    } else if (kind === "deleteMessage") {
+      assertEquals(rows, [{ id: "2", text: "new" }]);
+    } else assertEquals(rows, null);
+  }
+});
+
 Deno.test("a pre-gap tab cannot restore invalid rows by saving a stale snapshot", async () => {
   for (const interrupted of [false, true]) {
     let abort = false;

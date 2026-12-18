@@ -1,3 +1,5 @@
+import { applyEvent } from "./protocol.js";
+
 // Persistent IndexedDB cache for last signed-in snapshot and recent chat
 // histories, plus bounded media CacheStorage clearing helpers.
 const DB_NAME = "enil-cache-v1";
@@ -64,8 +66,9 @@ export function createLocalCache(
   const historyClears = new Map();
   const markerPrefix = "enil.historyClear.v1:";
   const markerKey = (acct) => `${markerPrefix}${scopePrefix}${acct}`;
-  // A tab's in-memory histories belong to the generation it first read.
-  // Only its own clear (which also retires the in-memory rows) can rebind it.
+  // A tab may adopt a different version only if it retired its own rows
+  // at exactly the same durable replay position.
+  const nonce = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
   const historyVersions = new Map();
 
   function forgetMarkers(matches, allProfiles = false) {
@@ -350,7 +353,7 @@ export function createLocalCache(
       if (gap !== historyGap(acct) || isStale(acct, captured)) {
         return null;
       }
-      if (!historyVersions.has(acct)) {
+      if ((lru || rec) && !historyVersions.has(acct)) {
         historyVersions.set(acct, lru?.version ?? "");
       }
       return Array.isArray(rec?.messages) ? rec.messages.slice() : null;
@@ -392,9 +395,12 @@ export function createLocalCache(
           const lruRecord = await idbRequest(metaStore.get(lruKey(acct)));
           // Check under the same write lock as the put. A different tab may
           // have completed a sweep since this tab loaded the visible rows.
-          const version = lruRecord?.version ?? "";
+          const version = lruRecord ? lruRecord.version ?? "" : nonce();
           if (
-            historyVersions.has(acct) && historyVersions.get(acct) !== version
+            historyVersions.has(acct) &&
+            historyVersions.get(acct) !== version &&
+            !(gap?.prefix && typeof version === "string" &&
+              version.startsWith(gap.prefix))
           ) return;
           historyVersions.set(acct, version);
           let chats;
@@ -464,6 +470,35 @@ export function createLocalCache(
     );
   }
 
+  // A page barred from replacing a newer snapshot still has to remove
+  // recalled/deleted content. Project only that operation onto the row
+  // currently on disk, under the write lock, without adopting its version.
+  function redactCachedHistory(account, event) {
+    const acct = String(account || "");
+    const chat = String(event?.chat || "");
+    if (
+      !acct || !chat ||
+      !["unsend", "deleteMessage", "deleteChat"].includes(event.kind)
+    ) return Promise.resolve();
+    const key = historyKey(acct, chat);
+    const captured = captureEpoch(acct);
+    return withAccountTx(acct, async () => {
+      const db = await openDb();
+      if (!db || isStale(acct, captured)) return;
+      const tx = db.transaction([STORE_HISTORIES], "readwrite");
+      const done = txDone(tx);
+      const store = tx.objectStore(STORE_HISTORIES);
+      const row = await idbRequest(store.get(key));
+      if (Array.isArray(row?.messages)) {
+        const messages = applyEvent(row.messages, event, acct);
+        await idbRequest(
+          messages.length ? store.put({ ...row, messages }) : store.delete(key),
+        );
+      }
+      await done;
+    }).catch(() => {});
+  }
+
   /** @param {{boot: string, streamId: string, seq: number}} [position] */
   function clearCachedHistories(account, position) {
     const acct = String(account || "");
@@ -474,7 +509,7 @@ export function createLocalCache(
         ? JSON.stringify([position.boot, position.streamId, position.seq]) + ":"
         : "";
     const gap = { pending: true, token: "", prefix };
-    const token = prefix + crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const token = prefix + nonce();
     try {
       const storage = markerStorage ?? globalThis.localStorage;
       const existing = storage.getItem(markerKey(acct));
@@ -758,6 +793,7 @@ export function createLocalCache(
     saveCachedSnapshot,
     loadCachedHistory,
     saveCachedHistory,
+    redactCachedHistory,
     clearCachedHistories,
     clearAccountCache,
     clearOtherAccountCaches,

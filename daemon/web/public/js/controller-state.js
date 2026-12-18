@@ -453,6 +453,13 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       return;
     }
     const chat = String(event.chat || "");
+    if (
+      chat && model.account &&
+      (event.kind === "unsend" || event.kind === "deleteMessage" ||
+        event.kind === "deleteChat")
+    ) {
+      ctx.redactCachedHistory?.(model.account, event);
+    }
     if (event.kind === "deleteChat" && chat) {
       ctx.abortUploads?.({ chat });
       ctx.removeChatCache?.(chat);

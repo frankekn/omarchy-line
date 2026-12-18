@@ -308,9 +308,11 @@ If clearing IndexedDB fails, the page retries before using that account's
 history cache again. A pending marker in `localStorage` carries this retry
 across page reloads when browser storage is available. A tab that loaded
 history before another tab cleared it can still read new data. Its history
-cache writes are suspended until it reloads or processes its own gap. Tabs
-clearing the same replay position concurrently share the pending marker and
-can both save fresh history. Other profiles and accounts are unaffected.
+snapshot writes are suspended until it reloads or processes its own gap.
+Recalls and deletions still apply directly to the latest cached history.
+Tabs that cleared the exact same boot, stream and head sequence can both
+save fresh history even if they reconnected at different times. Different
+head sequences remain isolated. Other profiles and accounts are unaffected.
 
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration
 for each stage (wait, handshake, first frame, probe and total reconnect).
