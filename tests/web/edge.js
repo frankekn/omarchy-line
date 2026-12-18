@@ -301,4 +301,156 @@ export async function edge(h) {
     await blockedContext.close();
   }
   h.step("blocked-link-keeps-manual-signin-available");
+  await groupKeyWarning(h);
+}
+
+async function groupKeyWarning(h) {
+  const expected = {
+    "en-US": {
+      legacy: "Legacy group key detected",
+      mixed: "Two encryption methods",
+      missing: "Group key unavailable",
+      retry: "Retry",
+    },
+    "zh-TW": {
+      legacy: "偵測到舊版群組金鑰",
+      mixed: "同一把群組金鑰出現兩種加密方式",
+      missing: "無法取得群組金鑰",
+      retry: "重送",
+    },
+  };
+  for (const locale of ["en-US", "zh-TW"]) {
+    const copy = expected[locale];
+    const context = await h.context({ locale });
+    try {
+      const page = await context.newPage();
+      let observedBoot = "";
+      let suppressServerState = false;
+      let sendAttempts = 0;
+      const tap = await tapSocket(page, {
+        client(frame, channel) {
+          if (frame.cmd === "send" && frame.text === "Recheck send") {
+            sendAttempts++;
+            channel.socket.send(JSON.stringify({
+              id: frame.id,
+              ok: false,
+              code: "GROUP_KEY_UNSAFE",
+              error: "群組加密金鑰無法安全使用，未送出。請改用官方 LINE 確認。",
+            }));
+            return false;
+          }
+          return true;
+        },
+        server(frame) {
+          if (frame.web === "state") {
+            observedBoot = String(frame.state.bootId || "");
+            if (suppressServerState) return false;
+          }
+          if (
+            suppressServerState && (frame.web === "state-delta" || frame.chat)
+          ) {
+            return false;
+          }
+          return true;
+        },
+      });
+      await h.signIn(page);
+      const state = await h.state();
+      await until(() => observedBoot === state.bootId, "group key boot ID");
+      suppressServerState = true;
+      let revision = Number(state.chatsRevision || 0);
+      const withChats = (mutate, extra = {}) => {
+        revision++;
+        tap.socket.send(JSON.stringify({
+          web: "state",
+          state: {
+            ...state,
+            ...extra,
+            chatsRevision: revision,
+            chats: state.chats.map((row) => mutate(row)),
+          },
+        }));
+      };
+      const warning = page.locator("#group-key-warning");
+      await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+      await page.getByRole("log").getByText("晚上回來吃飯嗎？").waitFor();
+      assert.equal(await warning.getAttribute("role"), "status");
+      assert.equal(await warning.textContent(), "");
+      assert.equal(await warning.isVisible(), false);
+
+      withChats((row) =>
+        row.mid === CHAT || row.mid === "ustub-alice"
+          ? { ...row, groupKeyWarning: "legacy" }
+          : row
+      );
+      await warning.filter({ hasText: copy.legacy }).waitFor();
+      assert.equal(await warning.isVisible(), true);
+      assert.equal(await page.locator("#message-input").isDisabled(), false);
+      assert.equal(await page.locator("#send").isDisabled(), false);
+
+      await page.locator("#message-input").fill("Recheck send");
+      await page.locator("#send").click();
+      await page.getByRole("button", { name: copy.retry, exact: true })
+        .waitFor();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.equal(sendAttempts, 1);
+      assert((await warning.textContent()).includes(copy.legacy));
+      assert.equal(await warning.isVisible(), true);
+
+      withChats((row) =>
+        row.mid === CHAT
+          ? { ...row, groupKeyWarning: "mixed" }
+          : row.mid === "ustub-alice"
+          ? { ...row, groupKeyWarning: "legacy" }
+          : row
+      );
+      await warning.filter({ hasText: copy.mixed }).waitFor();
+
+      const groupRow = state.chats.find((row) => row.mid === CHAT);
+      revision++;
+      tap.socket.send(JSON.stringify({
+        chat: { ...groupRow, groupKeyWarning: "missing" },
+        chatsRevision: revision,
+        boot: state.bootId,
+      }));
+      await warning.filter({ hasText: copy.missing }).waitFor();
+
+      await page.getByRole("button", { name: /STUB 工作 \/ Deploy/ }).click();
+      await page.locator("#active-name", { hasText: "STUB 工作 / Deploy" })
+        .waitFor();
+      assert.equal(await warning.textContent(), "");
+      assert.equal(await warning.isVisible(), false);
+
+      await page.getByRole("button", { name: /STUB Alice/ }).click();
+      await page.locator("#active-name", { hasText: "STUB Alice" }).waitFor();
+      assert.equal(await warning.textContent(), "");
+      assert.equal(await warning.isVisible(), false);
+
+      await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+      await warning.filter({ hasText: copy.missing }).waitFor();
+
+      withChats((row) => row);
+      await until(
+        async () => (await warning.textContent()) === "",
+        "warning cleared by updated state",
+      );
+      assert.equal(await warning.isVisible(), false);
+
+      withChats((row) =>
+        row.mid === CHAT ? { ...row, groupKeyWarning: "legacy" } : row
+      );
+      await warning.filter({ hasText: copy.legacy }).waitFor();
+      withChats(
+        (row) => row.mid === CHAT ? { ...row, groupKeyWarning: "legacy" } : row,
+        { me: { mid: "u-other-account", displayName: "Other" } },
+      );
+      await page.locator("#account-name").getByText("Other", { exact: true })
+        .waitFor();
+      assert.equal(await warning.textContent(), "");
+      assert.equal(await warning.isVisible(), false);
+      h.step(`group-key-warning-${locale}`);
+    } finally {
+      await context.close();
+    }
+  }
 }

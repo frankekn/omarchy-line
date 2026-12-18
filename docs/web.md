@@ -336,6 +336,14 @@ loads also preload `GET /api/bootstrap` and use read-only `GET /api/history`
 over HTTP while the WebSocket handshake completes, compressing JSON payloads of
 512 bytes or more.
 
+### Group encryption warnings
+
+A warning below the chat header means enil saw an older group key, two
+incompatible encryption methods, or a missing key. Check the conversation in
+the official LINE app. You can still read history and edit drafts. A manual
+send checks the current key again and can succeed after a rotation. enil
+cannot change how another device reads messages already sent.
+
 ### Settings
 
 The page has no top bar. The gear button at the bottom left, next to your

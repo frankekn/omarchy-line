@@ -861,6 +861,21 @@ textarea::placeholder {
   background: var(--panel);
   flex: none;
 }
+.chat-warning {
+  flex: none;
+  margin: 0;
+  padding: 8px var(--conversation-gutter);
+  background: var(--panel2);
+  color: var(--warn);
+  font-size: calc(14rem / 14);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.chat-warning:empty {
+  padding: 0;
+  height: 0;
+  overflow: hidden;
+}
 #reading-day {
   display: block;
   flex: none;

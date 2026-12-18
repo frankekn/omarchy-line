@@ -17,6 +17,7 @@ type Json = Record<string, unknown>;
 
 interface PluginChat {
   mid: string;
+  groupKeyWarning?: "legacy" | "mixed" | "missing";
   name: string;
   unread: number;
   lastText: string;

@@ -667,16 +667,18 @@ a failed fetch answers `{ok:false, error:"圖片下載失敗"}`. The panel does
 not fall back to fetching HTTPS itself, which is exactly the path this
 command exists to avoid.
 
-`send`/`reply` don't pick a cipher. linejs picks it from what it knows about
-the chat, as SAFETY.md describes: a chat recorded as using Letter Sealing, a
-contact without a record, or a group whose key the daemon holds gets the
-first attempt encrypted; a group with no record and no key is first asked
-for its current key and goes encrypted if it has one; a chat recorded as
-plain, a group LINE says has no key, or an older multi-person room with no
-record and no key gets it plain. When LINE refuses with an E2EE code, linejs sends
-again in the mode LINE asks for (`mentions` and the quote ride along). Forcing E2EE instead makes the key exchange answer
-`E2EE_RETRY_PLAIN` when the peer has Letter Sealing off, and the message
-can't be sent at all.
+`send` and `reply` use the group key policy in SAFETY.md. For groups and
+known sealed rooms, the daemon checks the current key on each send and
+refuses incompatible keys without automatic plaintext retry. The same check
+covers approved drafts, stickers and media. `GROUP_KEY_UNSAFE` indicates
+that the message did not reach the chat. Direct contacts and older unsealed
+rooms retain their negotiation and retry rules.
+
+A chat may carry `groupKeyWarning` with `legacy` for a key with incompatible
+implementations, `mixed` for two authenticated conventions under one generation,
+or `missing` after a failed lookup with `NOT_FOUND`. This is a session-local
+observation. Its absence does not certify compatibility. The send path checks
+independently, even when a client has cached an older snapshot.
 
 `reply` is a `send` with a quote: same `mentions` validation, same cipher,
 same refusals, one extra `replyTo`. Missing it answers

@@ -384,6 +384,7 @@ function fmt(key, lang) {
 // Structured wire error codes returned alongside `reply.error` on `{ ok: false }`.
 var WIRE_CODE_EN = {
   SEND_FAILED: "Send failed",
+  GROUP_KEY_UNSAFE: "Not sent. The group encryption key may be incompatible. Check in the official LINE app.",
   CLIPBOARD_STAGE_EXPIRED: "Clipboard staging expired",
   CLIPBOARD_NO_IMAGE: "No image on the clipboard",
   CLIPBOARD_IMAGE_TOO_LARGE: "Clipboard image too large (over {limit})",

@@ -132,20 +132,41 @@ export async function uploadMedia(
   isCurrent: () => boolean,
 ): Promise<{ sent: boolean; messageId?: string; previewError?: unknown }> {
   let encrypted = true;
+  const e2ee = owner.base.e2ee;
+  const requiresKey = () =>
+    e2ee.guardGroupSends &&
+    e2ee.requiresGroupKey(args.to).catch((error: unknown) => {
+      throw notSent(error);
+    });
+  const guarded = await requiresKey();
+  if (!isCurrent()) return { sent: false };
   try {
-    // The preflight is the send's one key negotiation (a user's key is asked
-    // of LINE every time; the encrypted upload then uses the key it stored),
-    // so LINE's plain refusal is known before uploading a potentially large
-    // encrypted object.
-    await owner.base.e2ee.getE2EELocalPublicKey(args.to);
+    // Reject unsafe groups before staging bytes. Encryption rechecks after
+    // upload because group membership can change in the meantime.
+    if (guarded || (e2ee.guardGroupSends && args.to.startsWith("r"))) {
+      await e2ee.groupSendKey(args.to);
+    } else {
+      await owner.base.e2ee.getE2EELocalPublicKey(args.to);
+    }
   } catch (error) {
-    if (!allowsPlainMedia(error, args.to)) throw notSent(error);
+    if (
+      guarded ||
+      !allowsPlainMedia(error, args.to)
+    ) throw notSent(error);
     encrypted = false;
   }
   if (!isCurrent()) return { sent: false };
   if (encrypted) {
     // Errors from this point onward are never a reason to send again.
-    const message = await owner.base.obs.uploadMediaByE2EE(args);
+    const message = await owner.base.obs.uploadMediaByE2EE(args).catch(
+      (error: unknown) => {
+        // A key change can still stop the chat send after staging the encrypted blob.
+        if (error instanceof Error && error.name === "GroupKeyUnsafe") {
+          throw notSent(error);
+        }
+        throw error;
+      },
+    );
     const id = message?.id;
     return {
       sent: true,
@@ -156,6 +177,15 @@ export async function uploadMedia(
   const reqseq = await owner.base.getReqseq("talk").catch((error) => {
     throw notSent(error);
   });
+  if (
+    await requiresKey() || (e2ee.guardGroupSends && e2ee.sealingKnown(args.to))
+  ) {
+    throw notSent(
+      Object.assign(new Error("Room encryption changed"), {
+        name: "GroupKeyUnsafe",
+      }),
+    );
+  }
   if (!isCurrent()) return { sent: false };
   const filename = args.filename ?? "file";
   const metadata: Record<string, string> = {
