@@ -3,6 +3,10 @@
 export type SpeculativeBaseline = { kind: "baseline"; size: number } | {
   kind: "orphan";
 };
+interface ChatReconcileToken {
+  version: number;
+  deleteEpoch: number;
+}
 interface ChatState {
   pending: boolean;
   pendingSize?: number;
@@ -16,8 +20,13 @@ export function createIndexLifecycle(invalidatePages: () => void) {
   const chats = new Map<string, ChatState>();
   const syncedAccounts = new Set<string>();
   const accountEpochs = new Map<string, number>();
+  const deleteEpochs = new Map<string, number>();
   let globalEpoch = 0;
   let version = 0;
+
+  function bumpAccountEpoch(me: string) {
+    accountEpochs.set(me, (accountEpochs.get(me) ?? 0) + 1);
+  }
 
   function touch(key: string): ChatState {
     let state = chats.get(key);
@@ -41,7 +50,7 @@ export function createIndexLifecycle(invalidatePages: () => void) {
       syncedAccounts.clear();
     } else {
       syncedAccounts.delete(me);
-      accountEpochs.set(me, (accountEpochs.get(me) ?? 0) + 1);
+      bumpAccountEpoch(me);
     }
   }
 
@@ -57,9 +66,15 @@ export function createIndexLifecycle(invalidatePages: () => void) {
     return !chats.has(`${me}/${chat}`);
   }
 
-  function canCommitChatReconcile(me: string, chat: string, token: number) {
+  function canCommitChatReconcile(
+    me: string,
+    chat: string,
+    token: ChatReconcileToken,
+  ) {
     const state = chats.get(`${me}/${chat}`);
-    return !state?.pending && (state?.version ?? 0) === token;
+    return !state?.pending &&
+      (state?.version ?? 0) === token.version &&
+      (deleteEpochs.get(me) ?? 0) === token.deleteEpoch;
   }
 
   function rejectStamp(me: string, chat: string, state?: ChatState) {
@@ -152,8 +167,14 @@ export function createIndexLifecycle(invalidatePages: () => void) {
     },
     onChatDeleted(me: string, chat: string) {
       const key = `${me}/${chat}`;
+      // Invalidate scans already in flight without forcing a new scan on a
+      // previously synchronized account. Unlink failures mark it dirty later.
+      deleteEpochs.set(me, (deleteEpochs.get(me) ?? 0) + 1);
       if (chats.get(key)?.pending) markChatDirty(me, chat, true);
-      else chats.delete(key);
+      else {
+        bumpAccountEpoch(me);
+        chats.delete(key);
+      }
     },
     beginAccountSync(me: string) {
       syncedAccounts.delete(me);
@@ -164,9 +185,13 @@ export function createIndexLifecycle(invalidatePages: () => void) {
         if (key.startsWith(`${me}/`)) yield key.slice(me.length + 1);
       }
     },
-    beginChatReconcile: (me: string, chat: string) =>
-      chats.get(`${me}/${chat}`)?.version ?? 0,
-    commitChatReconcile(me: string, chat: string, token: number) {
+    beginChatReconcile(me: string, chat: string): ChatReconcileToken {
+      return {
+        version: chats.get(`${me}/${chat}`)?.version ?? 0,
+        deleteEpoch: deleteEpochs.get(me) ?? 0,
+      };
+    },
+    commitChatReconcile(me: string, chat: string, token: ChatReconcileToken) {
       if (canCommitChatReconcile(me, chat, token)) {
         chats.delete(`${me}/${chat}`);
       }

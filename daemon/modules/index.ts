@@ -69,6 +69,18 @@ PRAGMA cache_size = -16384;
 PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT};
 `;
 
+// Old compactors could erase both the ciphertext and its overlay. Keep
+// unverifiable copies outside search, history and the recalled query. Their
+// lifetime follows the message even when an older binary deletes it.
+const UNVERIFIED_RECALLS = `
+CREATE TABLE IF NOT EXISTS unverified_recalls (
+  my_mid TEXT NOT NULL, chat_mid TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
+  PRIMARY KEY (my_mid, chat_mid, id)
+);
+CREATE TRIGGER IF NOT EXISTS remove_unverified_recall AFTER DELETE ON messages BEGIN
+  DELETE FROM unverified_recalls WHERE my_mid=old.my_mid AND chat_mid=old.chat_mid AND id=old.id;
+END;`;
+
 const SCHEMA_SQL = `
 PRAGMA auto_vacuum = INCREMENTAL;
 
@@ -102,6 +114,7 @@ CREATE TABLE IF NOT EXISTS messages (
   UNIQUE (my_mid, chat_mid, id)
 );
 
+${UNVERIFIED_RECALLS}
 CREATE INDEX IF NOT EXISTS idx_messages_account_time
   ON messages (my_mid, unsent, created_time DESC, id_sort DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_time
@@ -310,23 +323,26 @@ function lineAffectsSearch(line: Json): boolean {
   return true;
 }
 
+// Keep v3 readable by older releases, which rebuild unknown schemas. The
+// marker and stamp removal commit together. Failed replays stay unstamped.
+const REPAIR_RECALLS = `
+${UNVERIFIED_RECALLS}
+CREATE TABLE IF NOT EXISTS index_repairs (name TEXT PRIMARY KEY);
+INSERT OR IGNORE INTO index_repairs(name) VALUES ('recall-bodies');
+DELETE FROM indexed_files WHERE (my_mid, chat_mid) IN (
+  SELECT my_mid, chat_mid FROM messages WHERE unsent = 1 OR recalled_text != ''
+);`;
+
 function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
     schemaSql: SCHEMA_SQL,
-    // v2 could certify a chat before a late original or its plaintext
-    // reached recalled_text. Replay only affected chats from JSONL once.
-    upgrade: {
-      from: 2,
-      sql: `DELETE FROM indexed_files WHERE (my_mid, chat_mid) IN (
-        SELECT my_mid, chat_mid FROM messages WHERE unsent = 1 AND recalled_text = ''
-      );`,
-    },
+    upgrade: { from: 2, sql: REPAIR_RECALLS },
     pragmaSql: PRAGMA_SQL,
     busyTimeoutMs,
     validate: (db) => {
       db.prepare(
-        "SELECT my_mid, chat_mid, id, recalled_text FROM messages LIMIT 1",
+        "SELECT my_mid, chat_mid, id, recalled_text, sealed_version FROM messages LIMIT 1",
       ).get();
       db.prepare(
         "SELECT my_mid, chat_mid, size, mtime_ms, ino FROM indexed_files LIMIT 1",
@@ -343,6 +359,17 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
       db.prepare(
         "SELECT rowid FROM messages_cjk_fts LIMIT 1",
       ).get();
+      // Previous v3 releases repaired only empty recalled_text. A nonempty
+      // value can also be stale after a late edit or ciphertext replacement.
+      if (
+        !db.prepare(
+          "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='index_repairs'",
+        ).get() ||
+        !db.prepare("SELECT 1 FROM index_repairs WHERE name='recall-bodies'")
+          .get()
+      ) {
+        db.exec(`BEGIN IMMEDIATE; ${REPAIR_RECALLS} COMMIT;`);
+      }
       db.exec(INVALIDATE_EMPTY_PAGES);
     },
   });
@@ -539,6 +566,8 @@ export function createMessageIndex(
             CASE
               WHEN excluded.sealed_version != '' AND excluded.sealed_version != messages.sealed_version
                 THEN COALESCE(NULLIF(excluded.recalled_text, ''), NULLIF(excluded.text, ''), excluded.file_name)
+              WHEN excluded.unsent = 0 AND excluded.sealed_version = '' AND (excluded.text != '' OR excluded.file_name != '')
+                THEN COALESCE(NULLIF(excluded.text, ''), excluded.file_name)
               WHEN messages.recalled_text != '' THEN messages.recalled_text
               WHEN messages.text != '' THEN messages.text
               WHEN messages.file_name != '' THEN messages.file_name
@@ -561,7 +590,8 @@ export function createMessageIndex(
         file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE messages.file_size END,
         edited = MAX(messages.edited, excluded.edited),
         has_media = CASE WHEN excluded.unsent = 1 AND excluded.has_media = 0 THEN messages.has_media ELSE excluded.has_media END,
-        sealed_version = CASE WHEN excluded.unsent = 1 AND excluded.sealed_version = ''
+        sealed_version = CASE WHEN excluded.sealed_version = '' AND (excluded.unsent = 1 OR
+            (messages.unsent = 1 AND excluded.text = '' AND excluded.file_name = ''))
           THEN messages.sealed_version ELSE excluded.sealed_version END
       RETURNING rowid, text, file_name
     `);
@@ -1159,8 +1189,22 @@ export function createMessageIndex(
         // changes can rewrite the prefix without replacing the inode.
         const token = lifecycle.beginChatReconcile(myMid, chatMid);
         const batch = pageBatch();
+        // An old index could keep the previous body's text but stamp it
+        // with the replacement ciphertext. Don't import such a mixed row.
+        const replaced = new Set<string>();
         try {
-          await scanJsonl(info.path, batch.add);
+          await scanJsonl(info.path, (line) => {
+            const id = messageIdOf(line);
+            const prior = batch.records.get(id);
+            batch.add(line);
+            if (!prior || !Array.isArray(line.chunks) || !line.chunks.length) {
+              return;
+            }
+            const previous = sealedVersion(prior);
+            if ((previous || prior.text) && previous !== sealedVersion(line)) {
+              replaced.add(id);
+            }
+          });
           // No await between the final checks and the transaction. A pending
           // recall is already in FTS but may still be waiting for JSONL flush.
           if (!lifecycle.canCommitChatReconcile(myMid, chatMid, token)) {
@@ -1195,10 +1239,23 @@ export function createMessageIndex(
             `SELECT recalled_text FROM messages WHERE my_mid=? AND chat_mid=?
              AND id=? AND unsent=1 AND sealed_version=? AND recalled_text != ''`,
           );
+          const unverified = new Map<string, string>();
+          const priorBody = database.prepare(
+            `SELECT COALESCE(NULLIF(recalled_text,''), body) AS body
+            FROM messages LEFT JOIN unverified_recalls USING(my_mid,chat_mid,id)
+            WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1`,
+          );
           for (const record of records) {
             if (
-              !record.unsent || record.recalledText || !record.sealedVersion
+              !record.unsent || record.recalledText || replaced.has(record.id)
             ) continue;
+            if (!record.sealedVersion) {
+              const body = priorBody.get(myMid, chatMid, record.id)?.body;
+              if (typeof body === "string" && body) {
+                unverified.set(record.id, body);
+              }
+              continue;
+            }
             const saved = priorRecall.get(
               myMid,
               chatMid,
@@ -1216,6 +1273,14 @@ export function createMessageIndex(
           deleteCjkFtsRowids(database, deleted.map((r) => r.rowid));
           if (records.length) {
             upsertRecords(database, myMid, chatMid, records, false);
+          }
+          if (unverified.size) {
+            const keep = database.prepare(
+              "INSERT INTO unverified_recalls(my_mid,chat_mid,id,body) VALUES(?,?,?,?)",
+            );
+            for (const [id, body] of unverified) {
+              keep.run(myMid, chatMid, id, body);
+            }
           }
           database.prepare(
             `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)

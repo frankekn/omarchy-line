@@ -305,9 +305,14 @@ How messages are stored:
 - When someone unsends a message, the daemon marks it as unsent. The original
   content stays on disk (`index.db` keeps `recalled_text` out of normal search
   and history, accessible only through the explicit opt-in `recalled` query).
-  This also applies when decryption finishes after the recall. The upgrade from
-  index version 2 to 3 flags chats with missing recall content for a one-time
-  recheck against local JSONL. It does not request messages from LINE.
+  This also applies when decryption finishes after the recall. For existing v2 and v3
+  indexes, the daemon flags chats with recalls for a one-time check against
+  local JSONL, including entries with stale text. It retains the index's only
+  copy of plaintext for matching compacted ciphertext and records completion
+  in `index_repairs`. If compaction erased the body and ciphertext, the
+  unverified copy stays in `index.db` (`unverified_recalls`), outside search,
+  history and recall queries. Deleting the message or chat removes that copy.
+  The repair does not request messages from LINE.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`
