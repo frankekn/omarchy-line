@@ -164,11 +164,18 @@ export function settleSendFailure(
   }
 }
 
+// Replay preserves the historical claim even if LINE later refused it.
+// Fresh history reads the daemon's current request binding instead.
+function protectedPending(row, replay) {
+  return row.refused ||
+    (replay && (row.status === "uncertain" || row.status === "sending"));
+}
+
 export function reconcileOwnMessage(
   model,
   chat,
   message,
-  { forgetPending, pendingFor },
+  { forgetPending, pendingFor, replay = false },
 ) {
   const account = model.account;
   if (!account || !message?.requestId || message.from !== account) return;
@@ -178,7 +185,11 @@ export function reconcileOwnMessage(
     flight.earlyMessage = message;
     return;
   }
-  if (pendingFor?.(chat)?.some((row) => row.requestId === id && row.refused)) {
+  if (
+    pendingFor?.(chat)?.some((row) =>
+      row.requestId === id && protectedPending(row, replay)
+    )
+  ) {
     return;
   }
   const sent = model.sent.get(id);
@@ -197,12 +208,14 @@ export function reconcileOwnHistory(
   model,
   chat,
   rows,
-  { pendingFor, writePending },
+  { pendingFor, writePending, replay = false },
 ) {
   const account = model.account;
   const pending = pendingFor(chat);
   const protectedIds = new Set(
-    pending.filter((row) => row.refused).map((row) => row.requestId),
+    pending.filter((row) => protectedPending(row, replay)).map((row) =>
+      row.requestId
+    ),
   );
   if (account) {
     for (const row of rows) {
