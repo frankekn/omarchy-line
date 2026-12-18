@@ -144,6 +144,19 @@ Deno.test("durable restart keeps the cursor, stream switch resets it and a hydra
   assert(!model.eventsSeen);
 });
 
+Deno.test("a complete empty replay acknowledges the offered durable cursor before reuse", () => {
+  const { model, sync } = fixture();
+  assert(sync.applyEventCursor(model, { seq: 8 }, "b", "").accepted);
+  assert(sync.beginAttempt(model).protocols.includes("enil-events-v2.s.7"));
+  const page = { bootId: "new", streamId: "s", seq: 7, events: [] };
+  assert(sync.applyEventsBatchCursor(model, page).needsReload);
+  sync.advanceEventsWatermark(model, page.seq);
+  assert(
+    sync.applyEventCursor(model, { kind: "deleteMessage", seq: 8 }, "new", "s")
+      .accepted,
+  );
+});
+
 Deno.test("a new boot can replay deletes that already reused the live-only tail", () => {
   const { model, sync } = fixture();
   for (const seq of [8, 9]) {

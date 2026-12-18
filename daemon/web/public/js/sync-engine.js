@@ -207,8 +207,8 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
       volatileTail?.boot === priorBoot && volatileTail.stream === streamId;
     if (
       reused && !rollback && payload.truncated !== true &&
-      events[0]?.seq === volatileTail.seq + 1 &&
-      events.at(-1).seq === payload.seq
+      payload.seq === volatileTail.seq + events.length &&
+      events.every((event, index) => event.seq === volatileTail.seq + index + 1)
     ) {
       model.seq = volatileTail.seq;
     }

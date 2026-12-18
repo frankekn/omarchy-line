@@ -132,7 +132,8 @@ export async function eventsCatchup(h) {
   // Failed final event insert on boot-a then restart into boot-b on the same
   // durable stream: after a starting snapshot and an authoritative truncated
   // replay at seq 1, the page reconciles and accepts boot-b's live seq 2.
-  for (const reused of [true, false]) {
+  for (const scenario of ["empty", "reused", "truncated"]) {
+    const reused = scenario === "reused";
     const rollback = await context.newPage();
     const rollbackRequests = [];
     let rollbackWs;
@@ -199,7 +200,7 @@ export async function eventsCatchup(h) {
           streamId: "same",
           seq: reused ? 2 : 1,
           events: [],
-          truncated: !reused,
+          truncated: scenario === "truncated",
         },
       }));
       if (reused) {
@@ -282,7 +283,7 @@ export async function eventsCatchup(h) {
       },
     }));
     await rollback.getByRole("log").getByText("Boot B live seq 2").waitFor();
-    h.step("rollback-truncated-replay-accepts-live-seq");
+    h.step(`rollback-${scenario}-replay-accepts-live-seq`);
     await rollback.close();
   }
   await context.close();
