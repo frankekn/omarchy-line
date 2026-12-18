@@ -15,6 +15,13 @@ const REPO = path.resolve(__dirname, "..", "..");
 const PANEL = path.join(REPO, "Panel.qml");
 
 const src = fs.readFileSync(PANEL, "utf8");
+function componentSource(name) {
+  return fs.readFileSync(path.join(REPO, "qml", name + ".qml"), "utf8");
+}
+const msgRows = componentSource("MessageDelegate");
+const views = [src, ...fs.readdirSync(path.join(REPO, "qml"))
+  .filter((name) => name.endsWith(".qml"))
+  .map((name) => componentSource(path.parse(name).name))].join("\n");
 // EventLog.js is a real .pragma library the panel imports; the harness loads the
 // real file so the sliced delegates exercise the same code that ships.
 // Every top-level function is exported, the way the .pragma library exposes
@@ -533,7 +540,7 @@ const ARGS = [
   // colour the link markup carries (TextEdit has no linkColor)
   "clipWriter",
   "msgMenu",
-  "Color",
+  "Commons",
   // U48: setMessages() measures the viewport in Style.space() units
   "Style",
   // U49: scrollToMessage() asks the view to centre a row
@@ -1632,7 +1639,7 @@ function makeEnv(opts) {
       settingWriter,
       clipWriter,
       msgMenu,
-      Color,
+      { Color },
       Style,
       ListView,
       stickerFile,
@@ -2307,8 +2314,8 @@ ok(
   "A remains surfaced as a failed selectable bubble",
 );
 ok(
-  src.includes('text: tr("send.failedKept")') &&
-    src.includes("visible: modelData.failed === true"),
+  msgRows.includes('text: msgDelegate.panel.tr("send.failedKept")') &&
+    msgRows.includes("visible: msgDelegate.modelData.failed === true"),
   "the failed bubble is visibly distinguished from a delivered message",
 );
 e.request("sync", {});
@@ -3252,22 +3259,23 @@ ok(
       .test(src),
   "logout is sent only through requestLogout(), one at a time",
 );
-const keptBox = src.slice(
-  src.indexOf("          id: logoutKeptBox"),
-  src.indexOf("        Image {\n          id: qrImage"),
+const loginPane = componentSource("LoginPane");
+const keptBox = loginPane.slice(
+  loginPane.indexOf("id: logoutKeptBox"),
+  loginPane.indexOf("id: qrImage"),
 );
 ok(
-  /visible: root\.canLogin && root\.logoutKeptError\.length > 0/.test(keptBox) &&
-    /text: root\.trErr\(root\.logoutKeptError\)/.test(keptBox),
+  /visible: loginPane\.panel\.canLogin && loginPane\.panel\.logoutKeptError\.length > 0/.test(keptBox) &&
+    /text: loginPane\.panel\.trErr\(loginPane\.panel\.logoutKeptError\)/.test(keptBox),
   "the line shows the reason while idle or failed",
 );
 ok(
-  /id: logoutRetryHover[\s\S]*?onClicked: root\.requestLogout\(\)/.test(keptBox) &&
-    /Keys\.onReturnPressed: root\.requestLogout\(\)/.test(keptBox) &&
-    /id: logoutDismissHover[\s\S]*?onClicked: root\.dismissLogoutKept\(\)/.test(keptBox) &&
-    /text: root\.logoutRetryPending \? tr\("logout\.againBusy"\) : tr\("logout\.again"\)/
+  /id: logoutRetryHover[\s\S]*?onClicked: loginPane\.panel\.requestLogout\(\)/.test(keptBox) &&
+    /Keys\.onReturnPressed: loginPane\.panel\.requestLogout\(\)/.test(keptBox) &&
+    /id: logoutDismissHover[\s\S]*?onClicked: loginPane\.panel\.dismissLogoutKept\(\)/.test(keptBox) &&
+    /text: loginPane\.panel\.logoutRetryPending \? loginPane\.panel\.tr\("logout\.againBusy"\) : loginPane\.panel\.tr\("logout\.again"\)/
       .test(keptBox) &&
-    /id: logoutRetryNoteText[\s\S]*?text: root\.logoutRetryNote/.test(keptBox),
+    /id: logoutRetryNoteText[\s\S]*?text: loginPane\.panel\.logoutRetryNote/.test(keptBox),
   "retry sends logout, shows it is busy, shows its answer, and dismiss clears the line",
 );
 ok(
@@ -3353,9 +3361,9 @@ ok(
   );
   const dismissBlock = keptBox.slice(keptBox.indexOf("id: logoutDismissLabel"));
   ok(
-    /color: logoutDismissHover\.containsMouse && !root\.logoutRetryPending\s*\? Color\.accent : root\.dim/
+    /color: logoutDismissHover\.containsMouse && !loginPane\.panel\.logoutRetryPending\s*\? Commons\.Color\.accent : loginPane\.panel\.dim/
       .test(dismissBlock) &&
-      /cursorShape: root\.logoutRetryPending \? Qt\.ArrowCursor : Qt\.PointingHandCursor/
+      /cursorShape: loginPane\.panel\.logoutRetryPending \? Qt\.ArrowCursor : Qt\.PointingHandCursor/
         .test(dismissBlock),
     "Close looks inactive while a retry is in flight",
   );
@@ -3374,34 +3382,36 @@ ok(
   );
   ok(
     named.test(reasonText) &&
-      /text: root\.trErr\(root\.logoutKeptError\)/.test(reasonText) &&
-      /readonly property bool shown: root\.opened && visible\n\s+onShownChanged: if \(shown\) \{\n\s+logoutKeptBox\.announce\(logoutKeptReasonText\)\n\s+if \(root\.logoutRetryNote\.length > 0\) logoutKeptBox\.announce\(logoutRetryNoteText\)\n\s+\}\n/
+      /text: loginPane\.panel\.trErr\(loginPane\.panel\.logoutKeptError\)/.test(reasonText) &&
+      /readonly property bool shown: loginPane\.panel\.opened && visible\n\s+onShownChanged: if \(shown\) \{\n\s+logoutKeptBox\.announce\(logoutKeptReasonText\)\n\s+if \(loginPane\.panel\.logoutRetryNote\.length > 0\) logoutKeptBox\.announce\(logoutRetryNoteText\)\n\s+\}\n/
         .test(reasonText),
     "the kept line's reason is in the accessibility tree and announced, then any answer, when the line shows in the open panel",
   );
   ok(
     named.test(noteText) &&
-      /visible: root\.logoutRetryNote\.length > 0\n/.test(noteText) &&
-      /onTextChanged: if \(root\.logoutRetryNote\.length > 0 && logoutKeptReasonText\.shown\) logoutKeptBox\.announce\(logoutRetryNoteText\)\n/
+      /visible: loginPane\.panel\.logoutRetryNote\.length > 0\n/.test(noteText) &&
+      /onTextChanged: if \(loginPane\.panel\.logoutRetryNote\.length > 0 && logoutKeptReasonText\.shown\) logoutKeptBox\.announce\(logoutRetryNoteText\)\n/
         .test(noteText) &&
       !/onShownChanged/.test(noteText),
     "the retry's answer is in the accessibility tree and announced on its own only when it lands on the shown line",
   );
   const block = (id) => {
-    const at = src.indexOf(`          Text {\n            id: ${id}\n`);
-    return src.slice(at, src.indexOf("\n          }\n", at) + 13);
+    const at = loginPane.indexOf(`    Text {\n      id: ${id}\n`);
+    const end = loginPane.indexOf("\n    }\n", at);
+    if (at < 0 || end < 0) throw new Error(`Missing login text ${id}`);
+    return loginPane.slice(at, end + 7);
   };
   const announceCopy = fs.readFileSync(
     path.join(REPO, "tests/qml/keytest/tst_kept_announce.qml"), "utf8");
   ok(
     announceCopy.includes(block("logoutKeptReasonText")) &&
       announceCopy.includes(block("logoutRetryNoteText")) &&
-      [src.slice(src.indexOf("          id: logoutKeptBox")), announceCopy].every(
+      [keptBox, announceCopy].every(
         (text) =>
-          /id: logoutKeptBox\n\s+width: parent\.width\n(\s+spacing: .*\n)?\s+visible: root\.canLogin && root\.logoutKeptError\.length > 0\n/
+          /id: logoutKeptBox\n\s+width: parent\.width\n(\s+spacing: .*\n)?\s+visible: loginPane\.panel\.canLogin && loginPane\.panel\.logoutKeptError\.length > 0\n/
             .test(text),
       ),
-    "the keytest runs both kept-line texts and the line's visibility verbatim from Panel.qml",
+    "the keytest runs both kept-line texts and the line's visibility verbatim from LoginPane.qml",
   );
   ok(
     /\bfor t in [^\n]*\btst_kept_announce\.qml\b/.test(
@@ -3410,7 +3420,7 @@ ok(
     "tests/qml/keytest/run.sh runs the kept-line announce keytest",
   );
   ok(
-    /\n\s+enabled: !root\.logoutRetryPending\n/.test(
+    /\n\s+enabled: !loginPane\.panel\.logoutRetryPending\n/.test(
       dismissBlock.slice(0, dismissBlock.indexOf("MouseArea {")),
     ),
     "Close is disabled while a retry is in flight, so assistive tech reads it as unavailable",
@@ -3432,15 +3442,22 @@ const handlerIn = (anchor, prefix) => {
   return src.slice(from + prefix.length, src.indexOf("\n", from));
 };
 const keyHandlerSrc = nested("      onTextKey: function(t) {", "      }");
+ok(/LoginPane \{\s+id: loginColumn\s+width: parent\.width\s+panel: root\s+onReturnFocusRequested: keyCatcher\.forceActiveFocus\(\)/.test(src) &&
+    /readonly property alias logoutKeptVisible: logoutKeptBox\.visible/.test(loginPane) &&
+    (loginPane.match(/Keys\.onEscapePressed: loginPane\.returnFocusRequested\(\)/g) || []).length === 2,
+  "the login retry and remote editor both hand Escape back to the key catcher");
 const focusCalls = [];
 const focusable = (name) => ({ forceActiveFocus: () => focusCalls.push(name) });
 const runKeyHandler = (key, root, kept) => {
   focusCalls.length = 0;
-  new Function(
-    "t", "root", "logoutLabel", "logoutKeptBox", "logoutRetryLabel",
-    "keyCatcher", keyHandlerSrc,
-  )(key, root, focusable("logoutLabel"), kept, focusable("logoutRetryLabel"),
-    focusable("keyCatcher"));
+  const loginColumn = {
+    logoutKeptVisible: kept.visible,
+    focusLogoutRetry: new Function("logoutRetryLabel",
+      blocks(loginPane, "function focusLogoutRetry() {")[0]
+    ).bind(null, focusable("logoutRetryLabel")),
+  };
+  new Function("t", "root", "logoutLabel", "loginColumn", "keyCatcher", keyHandlerSrc)(
+    key, root, focusable("logoutLabel"), loginColumn, focusable("keyCatcher"));
   return focusCalls.slice();
 };
 ok(
@@ -3543,7 +3560,7 @@ const settle = (held, land, placed) => {
   ok(/function onVisibleChanged\(\) \{\n\s+if \(root\.focusHolder && !root\.focusHolder\.visible\) Qt\.callLater\(root\.settleFocus\)\n/.test(rule) &&
     /target: root\.focusHolder\n/.test(rule),
     "the holder going hidden runs the rule a turn later");
-  ok(!/onVisibleChanged: .*forceActiveFocus/.test(src.slice(src.indexOf("          id: logoutKeptBox"), src.indexOf("          id: logoutKeptBox") + 600)),
+  ok(!/onVisibleChanged: .*forceActiveFocus/.test(keptBox),
     "the kept line no longer moves focus itself; the rule does");
   const copy = fs.readFileSync(path.join(REPO, "tests/qml/keytest/tst_focus_rule.qml"), "utf8");
   ok(copy.includes(rule), "the keytest runs the rule verbatim from Panel.qml");
@@ -4711,14 +4728,13 @@ ok(e.zoomAt(1, 0, 0, 0, 0, 0.5).scale === 1, "1x is the floor");
 
 group("(l5b) nothing under the lightbox reacts to the pointer");
 {
-  // The backdrop from its comment to the end of its MouseArea. The keytest
-  // tst_lightbox_input.qml runs this text over a thumbnail, a message body's
-  // HoverHandler and WheelSpeed, and checks that none of them reacts.
-  const layerAt = src.indexOf("        id: lightboxLayer");
-  const backAt = src.indexOf("        // 燈箱蓋住整張卡片", layerAt);
-  const backdrop = src.slice(backAt, src.indexOf("\n        }\n", backAt) + 11);
+  // The offscreen test drives the real Lightbox, including its image layer.
+  const lightbox = componentSource("Lightbox");
+  const layerAt = lightbox.indexOf("id: lightboxLayer");
+  const backAt = lightbox.indexOf("MouseArea {", layerAt);
+  const backdrop = lightbox.slice(backAt, lightbox.indexOf("\n  }", backAt));
   ok(
-    layerAt > 0 && backAt > layerAt && backAt < src.indexOf("id: lightStage", layerAt),
+    layerAt > 0 && backAt > layerAt && backAt < lightbox.indexOf("id: lightStage", layerAt),
     "the backdrop sits in the lightbox layer, under the picture",
   );
   ok(
@@ -4726,7 +4742,7 @@ group("(l5b) nothing under the lightbox reacts to the pointer");
     "the backdrop takes every button, so a right click opens no menu under it",
   );
   ok(
-    /onClicked: function\(mouse\) \{ if \(mouse\.button === Qt\.LeftButton\) root\.closeLightbox\(\) \}/
+    /onClicked: function\(mouse\) \{ if \(mouse\.button === Qt\.LeftButton\) lightboxLayer\.panel\.closeLightbox\(\) \}/
       .test(backdrop),
     "only a left click on the backdrop closes the lightbox",
   );
@@ -4742,16 +4758,13 @@ group("(l5b) nothing under the lightbox reacts to the pointer");
     /onWheel: function\(wheel\) \{ wheel\.accepted = true \}/.test(backdrop),
     "the backdrop takes the wheel, so the list under it does not scroll",
   );
-  const area = src.slice(src.indexOf("            id: lightArea"),
-                         src.indexOf("            id: lightArea") + 400);
+  const area = lightbox.slice(lightbox.indexOf("id: lightArea"), lightbox.indexOf("id: lightCaption"));
   ok(
-    /acceptedButtons: Qt\.LeftButton\n/.test(area) && /onWheel: function/.test(src.slice(
-      src.indexOf("            id: lightArea"), src.indexOf("        Text {\n          id: lightCaption"))),
-    "lightArea takes only the left button and the wheel, as the keytest's picture does",
+    /acceptedButtons: Qt\.LeftButton\n/.test(area) && /onWheel: function/.test(area),
+    "the image takes only the left button and the wheel",
   );
-  const copy = fs.readFileSync(
-    path.join(REPO, "tests/qml/keytest/tst_lightbox_input.qml"), "utf8");
-  ok(copy.includes(backdrop), "the keytest runs the backdrop verbatim from Panel.qml");
+  ok(/Lightbox \{ panel: root; stageMargin: Style\.space\(6\) \}/.test(src),
+    "the panel mounts the same lightbox tested offscreen");
   const keyRunner = fs.readFileSync(path.join(REPO, "tests/qml/keytest/run.sh"), "utf8");
   ok(/\bfor t in [^\n]*\btst_lightbox_input\.qml\b/.test(keyRunner),
     "tests/qml/keytest/run.sh runs the lightbox keytest");
@@ -5630,7 +5643,7 @@ ok(
     "\n",
   );
   ok(
-    !/"file:\/\/"\s*\+/.test(src) && !/"file:\/\/"\s*\+/.test(kitNoFileUrl),
+    !/"file:\/\/"\s*\+/.test(views) && !/"file:\/\/"\s*\+/.test(kitNoFileUrl),
     "no raw \"file://\" + path is left in Panel.qml or PanelKit.js outside fileUrl",
   );
   ok(
@@ -5972,10 +5985,6 @@ ok(
 
 group("(o4) the rows: no dead clicks, and a recall reads as a recall");
 // The delegate is declarations, not functions, so it is asserted against source.
-const msgRows = src.slice(
-  src.indexOf("            id: msgDelegate"),
-  src.indexOf("          id: attachButton"),
-);
 // A media MouseArea is one whose click acts on this message's own attachment;
 // the FLEX one loads a public CDN url and has nothing to expire or recall.
 // Brace-matched: U49 gave two of them an onClicked with a body of its own, so
@@ -5997,8 +6006,8 @@ function blocks(text, opener) {
 }
 const areas = blocks(msgRows, "MouseArea {");
 const mediaAreas = areas.filter((b) =>
-  b.includes("root.openMedia(modelData.id") ||
-  b.includes("root.showPicture(modelData.id")
+  b.includes("panel.openMedia(msgDelegate.modelData.id") ||
+  b.includes("panel.showPicture(msgDelegate.modelData.id")
 );
 ok(
   mediaAreas.length === 2,
@@ -6017,7 +6026,7 @@ ok(
   "and every one of them is gated on mediaOk -- a dead click is worse than a greyed line",
 );
 ok(
-  mediaAreas.every((b) => /root\.openMessageMenu\(/.test(b)),
+  mediaAreas.every((b) => /panel\.openMessageMenu\(/.test(b)),
   "while the right button opens the menu on both: a photo-only chat would " +
     "otherwise have no reply, no reaction and no recall at all",
 );
@@ -6026,7 +6035,7 @@ ok(
 // openMedia nor showPicture. Named here, or dropping it would break nothing.
 ok(
   /id: stickerMenu/.test(msgRows) &&
-    /root\.openMessageMenu\(stickerMenu/.test(msgRows) &&
+    /panel\.openMessageMenu\(stickerMenu/.test(msgRows) &&
     /acceptedButtons: Qt\.RightButton/.test(msgRows),
   "and the sticker answers the right button too -- once it loads, the text line " +
     "under it is hidden, so there is nothing else left to click",
@@ -6037,31 +6046,31 @@ ok(
 // bubble would be repainted with a several-hundred-KB APNG that Qt shows as its
 // first frame anyway. stickerStill is the one place that rule lives.
 ok(
-  /remoteSource: msgDelegate\.sticker\n\s+\? root\.stickerStill\(msgDelegate\.modelData\.stickerUrl\) : ""/
+  /remoteSource: msgDelegate\.sticker\n\s+\? msgDelegate\.panel\.stickerStill\(msgDelegate\.modelData\.stickerUrl\) : ""/
     .test(msgRows),
-  "the bubble's picture goes through root.stickerStill, like every cell in the " +
+  "the bubble's picture goes through panel.stickerStill, like every cell in the " +
     "picker -- an APNG only ever paints its first frame here, and it is the " +
     "download that is hundreds of KB",
 );
 ok(
-  /readonly property bool mediaOk: root\.mediaUsable\(modelData\)$/m.test(
+  /readonly property bool mediaOk: panel\.mediaUsable\(modelData\)$/m.test(
     msgRows,
   ),
-  "which is root.mediaUsable(), asked once per row rather than four times",
+  "which is panel.mediaUsable(), asked once per row rather than four times",
 );
 ok(
-  !/enabled: modelData\.hasMedia/.test(src),
+  !/enabled: (?:msgDelegate\.)?modelData\.hasMedia/.test(views),
   "hasMedia alone no longer decides a click -- it is true for an expired file",
 );
 ok(
   /readonly property bool openable:\s*msgDelegate\.mediaOk/.test(msgRows) &&
-    /modelData\.contentType === "IMAGE"[\s\S]*root\.retryPreview\(modelData\.id, false\)/
+    /msgDelegate\.modelData\.contentType === "IMAGE"[\s\S]*msgDelegate\.panel\.retryPreview\(msgDelegate\.modelData\.id, false\)/
       .test(msgRows),
   "the 📎 line retries a failed image instead of handing it to xdg-open",
 );
 ok(
   /source: msgDelegate\.mediaOk && msgDelegate\.thumbPath/.test(msgRows) &&
-    /readonly property string thumbPath: root\.thumbPath\(modelData\)/.test(msgRows),
+    /readonly property string thumbPath: panel\.thumbPath\(modelData\)/.test(msgRows),
   "and an unusable attachment draws no thumbnail either, so the strip and the rows agree",
 );
 ok(
@@ -6070,12 +6079,12 @@ ok(
 );
 ok(
   /readonly property bool sticker: !recalled/.test(msgRows) &&
-    /visible: !msgDelegate\.recalled\s*\n\s*&& modelData\.flexImages !== undefined/
+    /visible: !msgDelegate\.recalled\s*\n\s*&& msgDelegate\.modelData\.flexImages !== undefined/
       .test(msgRows),
   "a recalled sticker or FLEX bubble is not drawn: the daemon leaves those URLs behind",
 );
 ok(
-  /color: \(modelData\.decryptFailed \|\| modelData\.pending \|\| msgDelegate\.recalled\)/
+  /color: \(msgDelegate\.modelData\.decryptFailed \|\| msgDelegate\.modelData\.pending \|\| msgDelegate\.recalled\)/
     .test(msgRows) &&
     /font\.italic: msgDelegate\.recalled/.test(msgRows),
   "and the 已收回訊息 line is dim and italic -- LINE said it, not the sender",
@@ -7677,17 +7686,12 @@ ok(e.clipWriter.writes.length === 2, "an empty queue flushes to nothing");
 group(
   "(p4) the delegate: a readOnly selectable body, and no shell anywhere near it",
 );
-const rows = src.slice(
-  src.indexOf("            id: msgBody"),
-  src.indexOf("            // 貼圖是 stickershop"),
+const rows = msgRows.slice(
+  msgRows.indexOf("id: msgBody"),
+  msgRows.indexOf("// 貼圖是 stickershop"),
 );
 ok(
-  rows.length > 0 && /^            TextEdit \{$/m.test(
-    src.slice(
-      src.indexOf("            // 本文要能拖曳選字"),
-      src.indexOf("            id: msgBody"),
-    ),
-  ),
+  rows.length > 0 && /TextEdit \{\s+id: msgBody/.test(msgRows),
   "the body is a TextEdit, not a Text",
 );
 ok(
@@ -7696,7 +7700,7 @@ ok(
 );
 ok(
   /textFormat: TextEdit\.RichText/.test(rows) &&
-    /text: root\.bodyHtml\(modelData\)/.test(rows),
+    /text: msgDelegate\.panel\.bodyHtml\(msgDelegate\.modelData\)/.test(rows),
   "it renders bodyHtml as RichText, which is why escaping is not optional",
 );
 ok(
@@ -7704,16 +7708,16 @@ ok(
   "the selection dies with the focus, or several bubbles stay highlighted at once",
 );
 ok(
-  /onLinkActivated: function\(link\) \{ root\.openLink\(link\) \}/.test(rows),
+  /onLinkActivated: function\(link\) \{ msgDelegate\.panel\.openLink\(link\) \}/.test(rows),
   "a click on a link goes through the allow-list, never straight to xdg-open",
 );
 ok(
-  /Keys\.onEscapePressed: root\.dropBodyFocus\(\)/.test(rows),
+  /Keys\.onEscapePressed: msgDelegate\.panel\.dropBodyFocus\(\)/.test(rows),
   "Esc hands the focus back instead of bubbling up and closing the conversation",
 );
 ok(
   /acceptedButtons: Qt\.RightButton/.test(rows) &&
-    /root\.openMessageMenu\(msgBody/.test(rows),
+    /panel\.openMessageMenu\(msgBody/.test(rows),
   "right-click opens the menu, and only right-click -- the left button still selects",
 );
 ok(
@@ -7721,11 +7725,11 @@ ok(
   "a link reads as a link under the pointer",
 );
 ok(
-  !/linkColor:/.test(src),
+  !/linkColor:/.test(views),
   "TextEdit has no linkColor; the colour is in the markup",
 );
 // Nothing that carries message text may ever be assembled into a command line.
-const shellArgv = src.match(/\["(?:ba)?sh", "-c",[\s\S]*?\n[^\n]*\]/g) || [];
+const shellArgv = views.match(/\["(?:ba)?sh", "-c",[\s\S]*?\n[^\n]*\]/g) || [];
 ok(
   shellArgv.length === 1,
   "the only sh -c call is the file picker -- settings go through argv now (" +
@@ -7744,7 +7748,7 @@ ok(
   "wl-copy is spawned by argv with a constant command",
 );
 ok(
-  !/console\.log/.test(src),
+  !/console\.log/.test(views),
   "nothing in the panel logs -- message text and urls are user data",
 );
 ok(
@@ -8911,7 +8915,8 @@ ok(
 // Everything the rows did before still has to be wired to the same intents.
 ok(
   /required property string rowKey/.test(msgRows) &&
-    /readonly property var modelData: messageModel\.byKey\[rowKey\]/.test(msgRows),
+    /delegate: MessageDelegate \{\s+panel: root\s+rowModel: messageModel\s+width: msgList\.width/.test(src) &&
+    /readonly property var modelData: rowModel\.byKey\[rowKey\]/.test(msgRows),
   "the delegate reads the original message object by its stable key",
 );
 // U51 gave the index back: which message in a run wears a face is a question
@@ -8919,28 +8924,28 @@ ok(
 // holds -- the day is a section, not something a row works out for itself.
 ok(
   /required property int index/.test(msgRows) &&
-    /root\.showAvatarAt\(root\.messages, msgDelegate\.index\)/.test(msgRows) &&
-    !/root\.messages\[/.test(msgRows),
+    /panel\.showAvatarAt\(panel\.messages, msgDelegate\.index\)/.test(msgRows) &&
+    !/panel\.messages\[/.test(msgRows),
   "and an index used for the avatar run only: no row reaches into " +
     "root.messages[index - 1] to find out whether the day changed",
 );
 ok(
-  /root\.bodyHtml\(modelData\)/.test(msgRows) &&
-    /root\.mediaUsable\(modelData\)/.test(msgRows) &&
+  /msgDelegate\.panel\.bodyHtml\(msgDelegate\.modelData\)/.test(msgRows) &&
+    /panel\.mediaUsable\(modelData\)/.test(msgRows) &&
     /modelData\.unsent === true/.test(msgRows),
   "and still asks the same root functions about markup, media and recalls",
 );
 ok(
-  /root\.openMedia\(modelData\.id, "external"\)/.test(msgRows) &&
-    /root\.showPicture\(modelData\.id/.test(msgRows),
+  /msgDelegate\.panel\.openMedia\(msgDelegate\.modelData\.id, "external"\)/.test(msgRows) &&
+    /msgDelegate\.panel\.showPicture\(msgDelegate\.modelData\.id/.test(msgRows),
   "the 📎 and the thumbnail still route through openMedia/showPicture",
 );
 ok(
-  /root\.unreadMarkId/.test(msgRows) && /tr\("chat\.unreadDivider"\)/.test(msgRows),
+  /panel\.unreadMarkId/.test(msgRows) && /tr\("chat\.unreadDivider"\)/.test(msgRows),
   "and the unread separator is a row of the delegate -- it appears once, it is not a group",
 );
 ok(
-  /readonly property bool firstUnread: root\.unreadMarkId\.length > 0/.test(
+  /readonly property bool firstUnread: panel\.unreadMarkId\.length > 0/.test(
     msgRows,
   ),
   "keyed on the id, so prepending an older page does not move the line",
@@ -10828,11 +10833,11 @@ ok(
 );
 ok(
   /id: quoteBlock/.test(msgRows) &&
-    /root\.quoteText\(msgDelegate\.modelData\.replyTo\)/.test(msgRows),
+    /panel\.quoteText\(msgDelegate\.modelData\.replyTo\)/.test(msgRows),
   "a bubble with replyTo draws the quote above its body",
 );
 ok(
-  /root\.scrollToMessage\(msgDelegate\.modelData\.replyTo\.id\)/.test(msgRows),
+  /panel\.scrollToMessage\(msgDelegate\.modelData\.replyTo\.id\)/.test(msgRows),
   "and the quote is clickable, back to the original",
 );
 ok(
@@ -10846,22 +10851,22 @@ ok(
   "the reaction bar is a Repeater over the contract's own array",
 );
 ok(
-  /root\.reactionEmoji\(reactionPill\.modelData\.type\)/.test(msgRows) &&
+  /panel\.reactionEmoji\(reactionPill\.modelData\.type\)/.test(msgRows) &&
     /Number\(reactionPill\.modelData\.count \|\| 0\)/.test(msgRows),
   "each pill is the emoji and the count",
 );
 ok(
-  /borderSpec: Border\.flat\(reactionPill\.mine \? Color\.accent : root\.dim, 1\)/
+  /borderSpec: Border\.flat\(reactionPill\.mine \? Commons\.Color\.accent : msgDelegate\.panel\.dim, 1\)/
     .test(msgRows),
   "ours is outlined in the accent",
 );
 ok(
-  /onClicked: root\.toggleReaction\(msgDelegate\.modelData,\n\s*reactionPill\.modelData\.type\)/
+  /onClicked: msgDelegate\.panel\.toggleReaction\(msgDelegate\.modelData,\n\s*reactionPill\.modelData\.type\)/
     .test(msgRows),
   "and clicking a pill goes through the same toggle as the menu",
 );
 ok(
-  /text: root\.readText\(msgDelegate\.modelData\)/.test(msgRows) &&
+  /text: msgDelegate\.panel\.readText\(msgDelegate\.modelData\)/.test(msgRows) &&
     /horizontalAlignment: Text\.AlignRight/.test(msgRows),
   "已讀 is a right-aligned line under the bubble",
 );
@@ -11196,13 +11201,10 @@ ok(
 group(
   "(u5) both delegates draw the same badge, and pay for a mask only when there is a picture",
 );
-const badgeBlock = src.slice(
-  src.indexOf("  component AvatarBadge: Item {"),
-  src.indexOf("  // 這一則屬於哪一天"),
-);
+const badgeBlock = componentSource("AvatarBadge");
 ok(
-  badgeBlock.length > 0 && /component AvatarBadge: Item/.test(badgeBlock),
-  "the badge is one inline component, so the list and the bubbles cannot drift apart",
+  /AvatarBadge \{/.test(src) && /AvatarBadge \{/.test(msgRows),
+  "the chat list and message bubbles share the same badge",
 );
 ok(
   /radius: width \/ 2/.test(badgeBlock) &&
@@ -11224,7 +11226,7 @@ ok(
   "a path that no longer resolves falls back to the initial instead of a hole",
 );
 ok(
-  /color: root\.avatarColor\(badge\.seed\)/.test(badgeBlock) &&
+  /color: badge\.panel\.avatarColor\(badge\.seed\)/.test(badgeBlock) &&
     /color: "#ffffff"/.test(badgeBlock),
   "the fallback colour comes from the mid, and the initial is white on it by " +
     "construction, not by theme",
@@ -11269,8 +11271,8 @@ ok(
   "sized in Style units and the text scale, like the row it sits in",
 );
 ok(
-  /picture: modelData\.fromAvatar \|\| ""/.test(msgRows) &&
-    /seed: modelData\.from \|\| ""/.test(msgRows),
+  /picture: msgDelegate\.modelData\.fromAvatar \|\| ""/.test(msgRows) &&
+    /seed: msgDelegate\.modelData\.from \|\| ""/.test(msgRows),
   "a bubble's face is the sender's own field from the message",
 );
 ok(
@@ -11278,7 +11280,7 @@ ok(
   "drawn on the first message of a run only",
 );
 ok(
-  /readonly property bool withAvatar:\n\s+root\.showAvatarAt\(root\.messages, msgDelegate\.index\)/
+  /readonly property bool withAvatar:\n\s+panel\.showAvatarAt\(panel\.messages, msgDelegate\.index\)/
     .test(msgRows),
   "by the rule the tests above drive, not a second copy of it inside the delegate",
 );
@@ -11890,11 +11892,11 @@ ok(
 group(
   "(u6) the picker is drawn the way the @ picker is, and pays for one grid",
 );
-const stickerPickerBlock = src.slice(
-  src.indexOf("        MouseArea {\n          id: stickerScrim"),
-  src.indexOf("      Item {\n        id: lightboxLayer"),
-);
-ok(stickerPickerBlock.length > 0, "the picker block was found in Panel.qml");
+const stickerPickerBlock = componentSource("StickerPicker");
+const stickerMount = src.slice(src.indexOf("id: stickerScrim"), src.indexOf("Lightbox {"));
+ok(/StickerPicker \{\s+id: stickerPicker\s+panel: root/.test(stickerMount) &&
+    /visible: stickerPicker\.panel\.stickerOpen/.test(stickerPickerBlock),
+  "the mounted picker follows the panel's open state");
 ok(
   !/\bPopup\s*\{/.test(stickerPickerBlock),
   "not a Popup: a Popup has no anchors, so its position would have to be computed " +
@@ -11909,13 +11911,13 @@ ok(
 const stickerChain = "anchors.bottom: quoteStrip.visible ? quoteStrip.top\n" +
   "            : (noticeLine.visible ? noticeLine.top : replyBox.top)";
 ok(
-  stickerPickerBlock.indexOf(stickerChain) > 0,
+  stickerMount.indexOf(stickerChain) > 0,
   "it stacks on the same chain as the @ picker: the quote strip, then the banner, " +
     "then the reply box",
 );
 ok(
   (stickerPickerBlock.match(/GridView \{/g) || []).length === 1 &&
-    /model: root\.stickerGridModel/.test(stickerPickerBlock),
+    /model: stickerPicker\.panel\.stickerGridModel/.test(stickerPickerBlock),
   "one grid, whose model is the selected package -- 54 packages are never on the " +
     "scene at once",
 );
@@ -11924,34 +11926,28 @@ ok(
   "and it caches one row past the edge: every cell is a CDN download",
 );
 ok(
-  src.indexOf("id: stickerScrim") < src.indexOf("id: stickerPicker"),
+  stickerMount.indexOf("id: stickerScrim") === 0 && stickerMount.indexOf("StickerPicker {") > 0,
   "the click-outside catcher is declared first, so the picker sits on top of it",
 );
 ok(
-  /visible: root\.stickerOpen/.test(stickerPickerBlock) &&
-    /onClicked: root\.setStickerOpen\(false\)/.test(stickerPickerBlock),
+  /visible: root\.stickerOpen/.test(stickerMount) &&
+    /onClicked: root\.setStickerOpen\(false\)/.test(stickerMount),
   "clicking anywhere else closes it, through the one function the 😊 and Esc use",
 );
-const stickerImgBlock = src.slice(
-  src.indexOf("              id: stickerImg"),
-  src.indexOf(
-    "            Row {\n              visible: !msgDelegate.recalled",
-  ),
+const stickerImgBlock = msgRows.slice(
+  msgRows.indexOf("id: stickerImg"),
+  msgRows.indexOf("Row {\n    visible: !msgDelegate.recalled"),
 );
 ok(
   stickerImgBlock.length > 0 &&
-    /remoteSource: msgDelegate\.sticker\n\s+\? root\.stickerStill\(/.test(
+    /remoteSource: msgDelegate\.sticker\n\s+\? msgDelegate\.panel\.stickerStill\(/.test(
       stickerImgBlock,
     ),
   "the bubble's picture is normalised the same way the picker's cells are -- one " +
     "sticker is one url everywhere the panel draws it, whatever STKOPT the message " +
     "carried",
 );
-const stickerCellAt = src.indexOf("  component StickerCell: Item {");
-const stickerCellBlock = src.slice(
-  stickerCellAt,
-  src.indexOf("  Timer {", stickerCellAt),
-);
+const stickerCellBlock = componentSource("StickerCell");
 ok(
   /sourceSize\.width: Math\.round\(width \* Screen\.devicePixelRatio\)/.test(
     stickerCellBlock,
@@ -11971,7 +11967,7 @@ ok(
     "missing sticker: the number is still good and it still sends",
 );
 ok(
-  /onClicked: root\.sendSticker\(stickerCell\.modelData\)/.test(
+  /onClicked: stickerCell\.panel\.sendSticker\(stickerCell\.modelData\)/.test(
     stickerCellBlock,
   ),
   "and one component draws both the recently used row and the grid, so the two " +
@@ -12171,13 +12167,13 @@ ok(
 group(
   "(u63) the row is wheelable, says there is more, and never resizes itself",
 );
-const tabStripBlock = src.slice(
-  src.indexOf("            Item {\n              id: stickerTabStrip"),
-  src.indexOf("            // 讀不到、還在讀、這個帳號沒有貼圖包"),
+const tabStripBlock = stickerPickerBlock.slice(
+  stickerPickerBlock.indexOf("id: stickerTabStrip"),
+  stickerPickerBlock.indexOf("// 讀不到、還在讀、這個帳號沒有貼圖包"),
 );
-ok(tabStripBlock.length > 0, "the package row was found in Panel.qml");
+ok(tabStripBlock.length > 0, "the package row was found in StickerPicker.qml");
 ok(
-  /WheelHandler \{\n\s+onWheel: function\(event\) \{\n\s+stickerTabs\.contentX = root\.stickerTabScroll\(\n\s+stickerTabs\.contentX, event\.angleDelta\.y, event\.pixelDelta\.y,/
+  /WheelHandler \{\n\s+onWheel: function\(event\) \{\n\s+stickerTabs\.contentX = stickerPicker\.panel\.stickerTabScroll\(\n\s+stickerTabs\.contentX, event\.angleDelta\.y, event\.pixelDelta\.y,/
     .test(tabStripBlock),
   "a vertical wheel over the row scrolls it sideways: a horizontal Flickable eats " +
     "no wheel at all (measured on Qt 6.11, both axes), so without this a mouse " +
@@ -12189,12 +12185,12 @@ ok(
     "property puts what you declare inside it next to contentItem, where a handler " +
     "is attached to nothing",
 );
-const recentStripBlock = src.slice(
-  src.indexOf("            // 最近用過的排最上面"),
-  src.indexOf("            // 分頁列：貼圖包的名字"),
+const recentStripBlock = stickerPickerBlock.slice(
+  stickerPickerBlock.indexOf("// 最近用過的排最上面"),
+  stickerPickerBlock.indexOf("// 分頁列：貼圖包的名字"),
 );
 ok(
-  /WheelHandler \{[\s\S]*recentStickerFlick\.contentX = root\.stickerTabScroll\(\n\s+recentStickerFlick\.contentX, event\.angleDelta\.y, event\.pixelDelta\.y,/
+  /WheelHandler \{[\s\S]*recentStickerFlick\.contentX = stickerPicker\.panel\.stickerTabScroll\(\n\s+recentStickerFlick\.contentX, event\.angleDelta\.y, event\.pixelDelta\.y,/
     .test(recentStripBlock),
   "the recently used row is the same kind of strip and gets the same wheel -- " +
     "sixteen stickers do not fit either",
@@ -12214,7 +12210,7 @@ ok(
     "wheel is not stuck",
 );
 ok(
-  /function scrollTabs\(notches\) \{\n\s+stickerTabs\.contentX = root\.stickerTabScroll\(\n\s+stickerTabs\.contentX, notches \* 120, 0, stickerTabStrip\.tabStep,/
+  /function scrollTabs\(notches\) \{\n\s+stickerTabs\.contentX = stickerPicker\.panel\.stickerTabScroll\(\n\s+stickerTabs\.contentX, notches \* 120, 0, stickerTabStrip\.tabStep,/
     .test(tabStripBlock),
   "through the strip's own one-liner rather than four copies of the same call: the " +
     "two arrows are pressed by the mouse and by assistive tech, and a fifth argument " +
@@ -12236,24 +12232,24 @@ ok(
 group("(u67) and the two arrows say what they are to assistive tech");
 const arrowLeft = tabStripBlock.slice(
   tabStripBlock.indexOf(
-    "              Rectangle {\n                id: stickerTabLeft",
+    "      Rectangle {\n        id: stickerTabLeft",
   ),
   tabStripBlock.indexOf(
-    "              Rectangle {\n                id: stickerTabRight",
+    "      Rectangle {\n        id: stickerTabRight",
   ),
 );
 const arrowRight = tabStripBlock.slice(
   tabStripBlock.indexOf(
-    "              Rectangle {\n                id: stickerTabRight",
+    "      Rectangle {\n        id: stickerTabRight",
   ),
   tabStripBlock.indexOf(
-    "              Text {\n                id: stickerRefresh",
+    "      Text {\n        id: stickerRefresh",
   ),
 );
 for (
   const [glyph, block, label, notches] of [
-    ["\u2039", arrowLeft, 'tr("sticker.scrollL")', "1"],
-    ["\u203a", arrowRight, 'tr("sticker.scrollR")', "-1"],
+    ["\u2039", arrowLeft, 'stickerPicker.panel.tr("sticker.scrollL")', "1"],
+    ["\u203a", arrowRight, 'stickerPicker.panel.tr("sticker.scrollR")', "-1"],
   ]
 ) {
   ok(block.length > 0, glyph + " was found in the package row");
@@ -12281,10 +12277,10 @@ ok(
     "yet on the frame the list arrives",
 );
 ok(
-  /stickerTabRepeat\.itemAt\(root\.stickerTabIndex\(root\.stickerTab\)\)/.test(
+  /stickerTabRepeat\.itemAt\(\s*stickerPicker\.panel\.stickerTabIndex\(stickerPicker\.panel\.stickerTab\)\)/.test(
     tabStripBlock,
   ) &&
-    /root\.stickerTabInView\(/.test(tabStripBlock),
+    /panel\.stickerTabInView\(/.test(tabStripBlock),
   "and it asks the tab itself where it is rather than guessing from an index and a " +
     "width -- the names are all different lengths",
 );
@@ -12905,14 +12901,11 @@ group("public images use daemon paths and recover after disconnect");
       ),
     "an offline preview timer leaves queued invalidation for reconnect",
   );
-  const cachedBlock = src.slice(
-    src.indexOf("  component CachedImage: Image {"),
-    src.indexOf("  moduleName:"),
-  );
+  const cachedBlock = componentSource("CachedImage");
   ok(
     /cachedImage\.status !== Image\.Error/.test(cachedBlock) &&
-      /root\.forgetImage\(cachedImage\.remoteSource\)/.test(cachedBlock) &&
-      /root\.fetchImage\(cachedImage\.remoteSource\)/.test(cachedBlock),
+      /panel\.forgetImage\(cachedImage\.remoteSource\)/.test(cachedBlock) &&
+      /panel\.fetchImage\(cachedImage\.remoteSource\)/.test(cachedBlock),
     "and it is a picture failing to draw that starts that off, which is the only " +
       "moment the panel learns the file is gone",
   );
@@ -13206,21 +13199,15 @@ ok(
 );
 
 group("(w4) all three scrolling views hand their wheel to that one path");
-ok(
-  (src.match(/component WheelSpeed: MouseArea \{/g) || []).length === 1,
-  "there is exactly one wheel implementation in the file",
-);
-const wheelBlock = src.slice(
-  src.indexOf("  component WheelSpeed: MouseArea {"),
-  src.indexOf("  readonly property string stateDir:"),
-);
-ok(wheelBlock.length > 0, "the WheelSpeed block was found");
+const wheelBlock = componentSource("WheelSpeed");
+ok((wheelBlock.match(/onWheel: function/g) || []).length === 1,
+  "the shared MouseArea has one wheel handler");
 ok(
   /acceptedButtons: Qt\.NoButton/.test(wheelBlock),
   "it takes the wheel and nothing else -- press, drag and click still reach the rows below",
 );
 ok(
-  /root\.wheelScroll\(wheelSpeed\.view, wheel\.angleDelta\.y, wheel\.pixelDelta\.y\)/
+  /panel\.wheelScroll\(wheelSpeed\.view, wheel\.angleDelta\.y, wheel\.pixelDelta\.y\)/
     .test(wheelBlock),
   "and both deltas go to the shared function instead of being re-derived per view",
 );
@@ -13232,13 +13219,13 @@ ok(
     "out from under the pointer",
 );
 ok(
-  src.includes("WheelSpeed { view: msgList }") &&
-    src.includes("WheelSpeed { view: listFlick }") &&
-    src.includes("WheelSpeed { view: stickerGrid }"),
+  src.includes("WheelSpeed { panel: root; view: msgList }") &&
+    src.includes("WheelSpeed { panel: root; view: listFlick }") &&
+    /WheelSpeed \{[^}]*view: stickerGrid/.test(stickerPickerBlock),
   "the conversation, the chat list and the sticker grid all use it",
 );
 ok(
-  (src.match(/WheelSpeed \{ view: /g) || []).length === 3,
+  (views.match(/WheelSpeed \{/g) || []).length === 3,
   "and nothing else does -- three scrolling views, three instances",
 );
 const listBlock64 = src.slice(
@@ -17562,13 +17549,13 @@ ok(
   "cursor-only edits advance the composer generation and schedule persistence",
 );
 ok(
-  /visible: modelData\.hasMedia[\s\S]*?thumb\.status === Image\.Error/.test(
-    src,
+  /visible: msgDelegate\.modelData\.hasMedia[\s\S]*?thumb\.status === Image\.Error/.test(
+    msgRows,
   ),
   "a second thumbnail decode failure leaves a visible fallback label",
 );
 ok(
-  /onModelDataChanged: root\.fetchPreview\(modelData\)/.test(src),
+  /onModelDataChanged: panel\.fetchPreview\(modelData\)/.test(msgRows),
   "a recycled message delegate requests its new row's preview",
 );
 ok(
@@ -17981,7 +17968,7 @@ ok(
 );
 ok(
   /property var previewDecodeRetries/.test(src) &&
-    /retryPreview\(messageId, true\)/.test(src) &&
+    /retryPreview\(messageId, true\)/.test(msgRows) &&
     /if \(decodeRetries\[retryId\]\) return/.test(retryBlock),
   "automatic decode retry ownership survives delegate recreation",
 );
@@ -18020,8 +18007,8 @@ ok(
   "a second decode failure stays bounded while manual retry remains available",
 );
 ok(
-  /mediaLoading:[\s\S]*previewRequests/.test(src) &&
-    /mediaLoading \? tr\("loading"\)/.test(src),
+  /mediaLoading:[\s\S]*previewRequests/.test(msgRows) &&
+    /mediaLoading \? msgDelegate\.panel\.tr\("loading"\)/.test(msgRows),
   "an in-flight thumbnail is labelled as loading rather than failed",
 );
 ok(
@@ -18805,7 +18792,7 @@ ok(
 new Function("root", "id", B.finishPreviewDecode)(retryRoot, "m1");
 ok(
   !retryRoot.previewDecodeRetries.m1 &&
-    /status === Image\.Ready[\s\S]*finishPreviewDecode\(messageId\)/.test(src),
+    /status === Image\.Ready[\s\S]*finishPreviewDecode\(messageId\)/.test(msgRows),
   "successful Qt decoding releases automatic retry ownership",
 );
 const queuedPreviewRequests = [];

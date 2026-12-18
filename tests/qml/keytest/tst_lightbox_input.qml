@@ -1,19 +1,30 @@
-// Nothing under the lightbox reacts to the pointer. The chat under it has the
-// same kinds of handlers as Panel.qml's: a thumbnail MouseArea that hovers and
-// opens the message menu on a right click, a message body's HoverHandler, and
-// WheelSpeed (a MouseArea that takes only the wheel) in the message list. The
-// lightbox on top is the backdrop MouseArea verbatim from Panel.qml (run.js
-// checks it) and, for the picture, a MouseArea that takes only the left
-// button and the wheel, as lightArea does.
-//
-//   QT_QPA_PLATFORM=offscreen qmltestrunner -input tst_lightbox_input.qml
+// Drive the production lightbox over a thumbnail, message body and list wheel.
 import QtQuick
 import QtTest
+import "../../../qml"
 
 Item {
   id: root
   width: 300; height: 300
-  property var lightbox: ({ s: 1 })
+  property var lightbox: ({ source: "" })
+  property real lightScale: 1
+  property real lightX: 0
+  property real lightY: 0
+  property bool sockConnected: false
+  property var imagePaths: ({})
+  property color foreground: "white"
+  property color dim: "gray"
+  property string fontFamily: "sans-serif"
+  property int fontBody: 14
+  function lightboxCaption() { return "Picture" }
+  function tr(key) { return key }
+  function fetchImage(url) {}
+  function releaseImage(url) {}
+  function zoomAt(scale, x, y, cx, cy, factor) {
+    root.pictureWheels++
+    return { scale: scale * factor, x: x, y: y }
+  }
+  function clampPan(x, y) { return { x: x, y: y } }
   property int closed: 0
   property int menus: 0
   property int listWheels: 0
@@ -45,38 +56,7 @@ Item {
     }
   }
 
-  Item {
-    id: lightboxLayer
-    anchors.fill: parent
-    visible: !!root.lightbox
-
-    // Verbatim from Panel.qml (the backdrop).
-        // 燈箱蓋住整張卡片，底下的清單／輸入框不該還點得到；點空白處等於關掉。
-        // Every button, the hover and the wheel stop here. A right click let
-        // through opened the message menu on a thumbnail under the lightbox,
-        // and closing that menu focused the reply box under it; the wheel
-        // scrolled the list and the hover lit thumbnails. Qt takes the cursor
-        // from the topmost item that sets one, so this one sets the arrow, or
-        // a thumbnail's hand shows through. lightArea above takes only the
-        // left button and the wheel, so the rest over the picture also ends
-        // here. Only a left click closes.
-        MouseArea {
-          anchors.fill: parent
-          acceptedButtons: Qt.AllButtons
-          hoverEnabled: true
-          cursorShape: Qt.ArrowCursor
-          onClicked: function(mouse) { if (mouse.button === Qt.LeftButton) root.closeLightbox() }
-          onWheel: function(wheel) { wheel.accepted = true }
-        }
-
-    // The picture: the top 200px, as lightStage sits above the caption.
-    MouseArea {
-      id: lightArea
-      x: 0; y: 0; width: parent.width; height: 200
-      acceptedButtons: Qt.LeftButton
-      onWheel: function(wheel) { root.pictureWheels++ }
-    }
-  }
+  Lightbox { panel: root; stageMargin: 70 }
 
   TestCase {
     name: "LightboxInput"

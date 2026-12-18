@@ -17,7 +17,12 @@ network loss. The exact file formats and socket commands are in
   events and messages, `PanelKit.js` holds pure UI helpers, `DraftStore.js`
   keeps drafts, `DraftController.js` reconciles persisted ambiguous sends, and
   `Strings.js` holds the UI text in both languages. `Panel.qml` holds the
-  state machine, the socket and `FileView` wiring, and the view.
+  state machine, socket, `FileView` wiring, drafts and focus management.
+  It moves one content tree between `LinePanel` and `LineWindow` to preserve
+  the editor and scroll positions. `qml/` contains `LoginPane`,
+  `MessageDelegate`, `StickerPicker`, `StickerCell`, `Lightbox` and shared
+  avatar, image and wheel components. Each gets the panel explicitly.
+  Message delegates use a stable row key to read the current `RowModel`.
 - **The daemon**, `enil`, is the half that logs in to LINE. It is a Deno
   program. `daemon/daemon.ts` is the composition root; `daemon/modules/`
   contains the application and domain modules (including pure DI config and

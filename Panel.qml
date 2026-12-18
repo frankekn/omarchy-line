@@ -1,9 +1,9 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "DraftController.js" as DraftController
 import "qml"
@@ -107,59 +107,13 @@ Panel {
     root.finishImageRetry(key)
   }
 
-  component CachedImage: Image {
-    id: cachedImage
-    property string remoteSource: ""
-    property string registeredSource: ""
-    property bool downloadFailed: root.imagePaths[remoteSource] === ""
-    // 重抓只補一次：檔案還在、內容卻壞掉的時候，daemon 只 stat 大小，第二次回的
-    // 還是同一條路徑 —— 不擋就是一個畫不出來、又一直重抓的迴圈。
-    property bool refetched: false
-    source: remoteSource.indexOf("file://") === 0 ? remoteSource
-      : (root.imagePaths[remoteSource] || "")
-    function syncConsumer() {
-      if (cachedImage.registeredSource === cachedImage.remoteSource) return
-      if (cachedImage.registeredSource) root.releaseImage(cachedImage.registeredSource)
-      cachedImage.registeredSource = cachedImage.remoteSource
-      if (cachedImage.registeredSource) root.retainImage(cachedImage.registeredSource)
-    }
-    onRemoteSourceChanged: {
-      cachedImage.refetched = false
-      cachedImage.syncConsumer()
-      root.fetchImage(remoteSource)
-    }
-    Component.onCompleted: {
-      cachedImage.syncConsumer()
-      root.fetchImage(remoteSource)
-    }
-    Component.onDestruction: root.releaseImage(cachedImage.registeredSource)
-    onStatusChanged: {
-      // remoteSource 本身就是 file:// 的那幾個是下載好的原檔，不歸這個快取管，
-      // 忘掉也問不回來。抓失敗那一筆存的是空字串，source 是空的畫不出 Error，
-      // 破圖的標記照舊由 downloadFailed 出面。
-      if (cachedImage.status !== Image.Error || cachedImage.refetched) return
-      if (cachedImage.remoteSource.indexOf("file://") === 0) return
-      cachedImage.refetched = true
-      root.forgetImage(cachedImage.remoteSource)
-      root.fetchImage(cachedImage.remoteSource, true)
-    }
-    // socket 物件是會被重造的（sockLoader），訊號掛在 root 的衍生值上，
-    // 不掛在那顆命比 binding 還短的物件上。
-    Connections {
-      target: root
-      function onSockConnectedChanged() {
-        if (root.sockConnected) root.fetchImage(cachedImage.remoteSource)
-      }
-    }
-  }
-
   moduleName: "io.github.frankekn.line"
   ipcTarget: "io.github.frankekn.line"
 
   // bar.foreground 才跟隨主題；bar.barForeground 在透明 bar 下會換成
   // 為桌布可讀性挑的顏色，切主題不會變。面板內容要用前者。
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -236,27 +190,6 @@ Panel {
                                   view.contentY, angleDeltaY, pixelDeltaY,
                                   Style.space(60), root.scrollSpeed)
     if (y !== null) view.contentY = y
-  }
-
-  // 三個捲動區各掛一顆，實作只有這一份。只吃滾輪：acceptedButtons 是 NoButton，
-  // 按下、拖曳、點擊照樣穿過去給下面的 delegate（滾輪的送達不看 acceptedButtons，
-  // 這一層還是收得到），interactive 也就原封不動，觸控和拖曳仍歸 Flickable。
-  // ListView／GridView 會把宣告在裡面的 Item 收進 contentItem，座標是內容座標，
-  // 所以貼著整份內容鋪，y 跟著 originY（虛擬化之後內容頂端不一定是 0）——
-  // 捲到哪裡滑鼠都還在這一層上面。它疊在 delegate 底下沒關係：delegate 沒有人接
-  // 滾輪，事件會一路往下找到這裡才被吃掉，Flickable 自己那套步距就輪不到。
-  component WheelSpeed: MouseArea {
-    id: wheelSpeed
-
-    required property Flickable view
-
-    y: wheelSpeed.view.originY
-    width: wheelSpeed.view.width
-    height: Math.max(wheelSpeed.view.height, wheelSpeed.view.contentHeight)
-    acceptedButtons: Qt.NoButton
-    onWheel: function(wheel) {
-      root.wheelScroll(wheelSpeed.view, wheel.angleDelta.y, wheel.pixelDelta.y)
-    }
   }
 
   // 一次跟 daemon 要幾則（設定裡的 historyPage）。開聊天室的第一頁和往上翻的每一頁
@@ -4526,74 +4459,6 @@ Panel {
     return EventLog.showAvatarAt(list, i, group, root.myMid)
   }
 
-  // 圓形大頭貼。圓角遮罩要一張材質，材質要一個 FBO —— 沒有圖的那幾列不該付這個錢，
-  // 所以 hasPicture 是 false 時整組圖層都不開，看得見的就是底下那顆縮寫圓；圖載不到
-  // （檔案被清掉了）也是退回同一顆，不會留一個空洞。
-  // Quickshell.Widgets 的 ClippingRectangle 也做得到，但那個模組的外掛只註冊在
-  // quickshell 執行檔裡（qmldir 是 optional plugin + prefer :/qt/qml/…），qmllint
-  // 和純 qml 都吃不到；MultiEffect 是 shell 自己在用的那一套（Tray、image-picker）。
-  component AvatarBadge: Item {
-    id: badge
-
-    // 本機絕對路徑，空字串代表沒有大頭貼
-    property string picture: ""
-    // 沒有大頭貼時畫的縮寫
-    property string label: ""
-    // 配色用的 mid
-    property string seed: ""
-    readonly property bool hasPicture: badge.picture.length > 0
-
-    Rectangle {
-      anchors.fill: parent
-      radius: width / 2
-      color: root.avatarColor(badge.seed)
-
-      Text {
-        anchors.centerIn: parent
-        text: badge.label
-        // 底色是固定的深色，白字才一定讀得到 —— 跟著主題走會在淺色主題上消失。
-        color: "#ffffff"
-        font.family: root.fontFamily
-        font.pixelSize: Math.max(1, Math.round(parent.width * 0.5))
-      }
-    }
-
-    Item {
-      id: circleMask
-      anchors.fill: parent
-      visible: false
-      layer.enabled: badge.hasPicture
-
-      Rectangle {
-        anchors.fill: parent
-        radius: width / 2
-        color: "white"
-      }
-    }
-
-    Image {
-      id: badgePicture
-      anchors.fill: parent
-      // 載入中、或路徑指到一個已經不在的檔案時，看得見的是底下那顆縮寫圓。
-      visible: badge.hasPicture && badgePicture.status === Image.Ready
-      source: badge.hasPicture ? PanelKit.fileUrl(badge.picture) : ""
-      fillMode: Image.PreserveAspectCrop
-      asynchronous: true
-      cache: true
-      // 用邏輯像素解碼在 HiDPI 上是糊的（跟 shell 的 Tray 同一個理由）。
-      sourceSize.width: Math.round(width * Screen.devicePixelRatio)
-      sourceSize.height: Math.round(height * Screen.devicePixelRatio)
-      layer.enabled: badgePicture.visible
-      layer.smooth: true
-      layer.effect: MultiEffect {
-        maskEnabled: true
-        maskSource: circleMask
-        maskThresholdMin: 0.5
-        maskSpreadAtMin: 0.1
-      }
-    }
-  }
-
   // 這一則屬於哪一天：當天凌晨的毫秒。日期分隔線是 ListView 的 section，
   // 同一天的訊息要算出同一個值才會歸在同一段。
   function dayStart(ms) {
@@ -4631,7 +4496,7 @@ Panel {
 
   // 顏色去掉 alpha 再轉字串：帶 alpha 的 QML 顏色會變成 #AARRGGBB，CSS 讀不懂。
   function bodyHtml(m) {
-    var accent = String(Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 1))
+    var accent = String(Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 1))
     return PanelKit.bodyHtml(m, accent, tr)
   }
 
@@ -5223,57 +5088,6 @@ Panel {
     stickerFile.setText(JSON.stringify({ version: 1, recent: next }) + "\n")
   }
 
-  // 選單裡的一格。最近用過那一排和格子共用這一個 —— 兩份的話「點下去會送出」
-  // 遲早只剩一邊還對。modelData 是 required：GridView 和 Repeater 都會自己填。
-  component StickerCell: Item {
-    id: stickerCell
-    required property var modelData
-    property int side: Style.space(64)
-
-    width: stickerCell.side
-    height: stickerCell.side
-
-    Rectangle {
-      anchors.fill: parent
-      anchors.margins: Style.space(2)
-      radius: Style.cornerRadius
-      color: stickerCellHover.containsMouse
-        ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
-    }
-
-    CachedImage {
-      id: stickerCellImage
-      anchors.fill: parent
-      anchors.margins: Style.space(6)
-      remoteSource: stickerCell.modelData ? String(stickerCell.modelData.url || "") : ""
-      asynchronous: true
-      fillMode: Image.PreserveAspectFit
-      // 一格 64px 卻去解一張 370px 的原圖，一包幾百張就是幾百 MB 的貼圖記憶體。
-      // 跟大頭貼同一個理由用實體像素，不然 HiDPI 上是糊的。
-      sourceSize.width: Math.round(width * Screen.devicePixelRatio)
-      sourceSize.height: Math.round(height * Screen.devicePixelRatio)
-    }
-
-    // 圖載不到（離線、CDN 404）時這一格不能是一片空白 —— 那看起來像少了一張，
-    // 其實編號還在、按下去照樣送得出去。
-    Text {
-      anchors.centerIn: parent
-      visible: stickerCellImage.downloadFailed || stickerCellImage.status === Image.Error
-      text: "?"
-      color: root.dim
-      font.family: root.fontFamily
-      font.pixelSize: root.fontBody
-    }
-
-    MouseArea {
-      id: stickerCellHover
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: root.sendSticker(stickerCell.modelData)
-    }
-  }
-
   // 閒置時快照每 90 秒才更新。沿用面板時鐘補抓首次載入失敗的對話，
   // 舊版 daemon 仍由原本的 30 秒快照處理。
   function retryMissingHistory() {
@@ -5496,7 +5310,7 @@ Panel {
         // 第一下只給焦點（焦點框會亮），真的登出要再按 Enter／空白，避免手滑。
         if (t === "L") {
           if (root.loggedIn && root.view === "list") logoutLabel.forceActiveFocus()
-          else if (logoutKeptBox.visible) logoutRetryLabel.forceActiveFocus()
+          else if (loginColumn.logoutKeptVisible) loginColumn.focusLogoutRetry()
           return
         }
         // r 立刻同步，清單和對話都算。這裡不照 L 那套「先給焦點再確認」——
@@ -5516,281 +5330,11 @@ Panel {
 
       // ----------------------------------------------------- login (QR)
 
-      Column {
+      LoginPane {
         id: loginColumn
         width: parent.width
-        visible: root.needsLogin
-        spacing: Style.space(10)
-
-        PanelHero {
-          width: parent.width
-          title: "LINE"
-          meta: root.loginStatus === "qr" ? tr("login.qr")
-            : (root.loginStatus === "pin" ? tr("login.pin")
-            : (root.loginStatus === "error" ? tr("login.error")
-            : (root.loginStatus === "idle" ? tr("login.idle") : tr("login.starting"))))
-          detail: root.loginStatus === "qr" ? tr("login.qr.detail")
-            : (root.loginStatus === "pin" ? tr("login.pin.detail")
-            : (root.loginStatus === "error" ? root.loginErrorDetail()
-            : (root.loginStatus === "idle" ? tr("login.idle.detail")
-            : tr("login.starting.detail"))))
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          iconComponent: Component {
-            Text {
-              text: "󰭹"
-              color: Color.accent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.display
-            }
-          }
-        }
-
-        // 只有按下去才產生 QR。
-        Rectangle {
-          anchors.horizontalCenter: parent.horizontalCenter
-          visible: root.canLogin
-          width: Math.min(parent.width, Style.space(200))
-          height: Math.round(Style.space(34) * root.fontScale)
-          radius: Style.space(6)
-          color: loginHover.containsMouse
-            ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.28)
-            : Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
-
-          Text {
-            anchors.centerIn: parent
-            text: tr(root.loginStatus === "error" ? "login.retry" : "login.line")
-            color: root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-          }
-
-          MouseArea {
-            id: loginHover
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.request("login", {})
-          }
-        }
-
-        // A logout that left its token in storage.json. The state is idle by
-        // now and the list's 登出 is gone with it, so the reason and the way to
-        // try again live here. Hidden during a QR/PIN login: the daemon
-        // refuses a logout then.
-        Column {
-          id: logoutKeptBox
-          width: parent.width
-          spacing: Style.space(6)
-          visible: root.canLogin && root.logoutKeptError.length > 0
-          // A retry that succeeds hides the button that has the focus;
-          // settleFocus() hands the keys on to the catcher.
-
-          function announce(line) { line.Accessible.announce(line.text) }
-
-          // A Text without a role is not in the accessibility tree at all, so
-          // both lines name themselves. The line comes up after the list's 登出
-          // is gone, and the retry's answer lands away from where focus is: when
-          // the line shows in the open panel the reason is announced, then the
-          // answer if one is up, and an answer that lands on the shown line is
-          // announced on its own.
-          Text {
-            id: logoutKeptReasonText
-            width: parent.width
-            text: root.trErr(root.logoutKeptError)
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-            wrapMode: Text.Wrap
-
-            Accessible.role: Accessible.StaticText
-            Accessible.name: text
-            readonly property bool shown: root.opened && visible
-            onShownChanged: if (shown) {
-              logoutKeptBox.announce(logoutKeptReasonText)
-              if (root.logoutRetryNote.length > 0) logoutKeptBox.announce(logoutRetryNoteText)
-            }
-          }
-
-          // The answer to the last retry when it did not succeed. Its own line,
-          // so the reason above stays true. Every send clears it first, so the
-          // same answer twice is still a change.
-          Text {
-            id: logoutRetryNoteText
-            width: parent.width
-            visible: root.logoutRetryNote.length > 0
-            text: root.logoutRetryNote
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-            wrapMode: Text.Wrap
-
-            Accessible.role: Accessible.StaticText
-            Accessible.name: text
-            onTextChanged: if (root.logoutRetryNote.length > 0 && logoutKeptReasonText.shown) logoutKeptBox.announce(logoutRetryNoteText)
-          }
-
-          Row {
-            spacing: Style.space(12)
-
-            // Same controls as the list's 登出: hover and focus turn it to the
-            // accent, Enter/Space press it, Esc hands focus back. While the
-            // retry is in flight the label says so; a click then does nothing.
-            Text {
-              id: logoutRetryLabel
-              text: root.logoutRetryPending ? tr("logout.againBusy") : tr("logout.again")
-              color: (logoutRetryHover.containsMouse || logoutRetryLabel.activeFocus)
-                ? Color.accent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: root.fontBody
-
-              Accessible.role: Accessible.Button
-              Accessible.name: text
-              Accessible.onPressAction: root.requestLogout()
-              Keys.onReturnPressed: root.requestLogout()
-              Keys.onEnterPressed: root.requestLogout()
-              Keys.onSpacePressed: root.requestLogout()
-              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
-
-              Rectangle {
-                z: -1
-                anchors.fill: parent
-                anchors.margins: -Style.space(3)
-                visible: logoutRetryLabel.activeFocus
-                radius: Style.space(3)
-                color: "transparent"
-                border.width: 1
-                border.color: Color.accent
-              }
-
-              MouseArea {
-                id: logoutRetryHover
-                anchors.fill: parent
-                anchors.margins: -Style.space(4)
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.requestLogout()
-              }
-            }
-
-            Text {
-              id: logoutDismissLabel
-              text: tr("logout.dismiss")
-              // Dim and no hand while a retry is in flight: Close waits for it.
-              // Disabled too, so assistive tech reads it as unavailable.
-              enabled: !root.logoutRetryPending
-              color: logoutDismissHover.containsMouse && !root.logoutRetryPending
-                ? Color.accent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: root.fontBody
-
-              Accessible.role: Accessible.Button
-              Accessible.name: tr("logout.dismiss")
-              Accessible.onPressAction: root.dismissLogoutKept()
-
-              MouseArea {
-                id: logoutDismissHover
-                anchors.fill: parent
-                anchors.margins: -Style.space(4)
-                hoverEnabled: true
-                cursorShape: root.logoutRetryPending ? Qt.ArrowCursor : Qt.PointingHandCursor
-                onClicked: root.dismissLogoutKept()
-              }
-            }
-          }
-        }
-
-        Image {
-          id: qrImage
-          anchors.horizontalCenter: parent.horizontalCenter
-          visible: root.loginStatus === "qr" && status === Image.Ready
-          source: root.qrSource
-          cache: false
-          asynchronous: true
-          fillMode: Image.PreserveAspectFit
-          width: Math.min(parent.width, Style.space(260))
-          height: width
-        }
-
-        Text {
-          anchors.horizontalCenter: parent.horizontalCenter
-          visible: root.loginStatus === "pin"
-          text: root.loginInfo ? String(root.loginInfo.pin || "") : ""
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.display
-        }
-
-        Text {
-          width: parent.width
-          visible: root.loginStatus === "qr"
-          text: tr("login.qr.note")
-          color: root.dim
-          font.family: root.fontFamily
-          font.pixelSize: root.fontBody
-          wrapMode: Text.Wrap
-        }
-
-        // 未登入本機時也可以直接填入遠端 Tailscale Host 連結，改以純代理連遠端 daemon。
-        Column {
-          width: parent.width
-          spacing: Style.space(6)
-          visible: root.loginStatus !== "qr" && root.loginStatus !== "pin"
-
-          Text {
-            width: parent.width
-            text: tr("remote.loginHint")
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-            wrapMode: Text.Wrap
-          }
-
-          Row {
-            width: parent.width
-            spacing: Style.space(6)
-
-            TextField {
-              id: loginRemoteField
-              width: Math.max(Style.space(120), parent.width - loginRemoteBtn.width - Style.space(6))
-              text: root.activeRemoteUrl
-              placeholderText: tr("remote.placeholder")
-              foreground: root.foreground
-              accent: Color.accent
-              font.family: root.fontFamily
-              font.pixelSize: root.fontBody
-              onAccepted: root.applyRemoteHost(text)
-              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
-            }
-
-            Rectangle {
-              id: loginRemoteBtn
-              width: Math.max(Style.space(56), loginRemoteBtnLabel.implicitWidth + Style.space(16))
-              height: loginRemoteField.height
-              radius: Style.space(6)
-              color: loginRemoteHover.containsMouse
-                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.28)
-                : Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
-
-              Text {
-                id: loginRemoteBtnLabel
-                anchors.centerIn: parent
-                text: tr("remote.apply")
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: root.fontBody
-              }
-
-              MouseArea {
-                id: loginRemoteHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.applyRemoteHost(loginRemoteField.text)
-              }
-            }
-          }
-        }
+        panel: root
+        onReturnFocusRequested: keyCatcher.forceActiveFocus()
       }
 
       // ------------------------------------------------------- chat list
@@ -5832,7 +5376,7 @@ Panel {
               visible: !root.sockConnected
               text: root.tr("daemon.startBtn")
               color: (startDaemonHover.containsMouse || startDaemonBtn.activeFocus)
-                     ? Color.accent : root.dim
+                     ? Commons.Color.accent : root.dim
               font.family: root.fontFamily
               font.pixelSize: root.fontBody
               font.bold: true
@@ -5853,7 +5397,7 @@ Panel {
                 visible: startDaemonBtn.activeFocus
                 radius: Style.cornerRadius
                 border.width: 1
-                border.color: Color.accent
+                border.color: Commons.Color.accent
                 color: "transparent"
               }
 
@@ -5907,7 +5451,7 @@ Panel {
             // 顏色跟著現在顯示的是哪一種：提示用醒目色（跟對話那邊的 noticeLine 同一套），
             // 連線那句是可點的連結色。提示後面可能接著清單不完整警告，所以比對開頭。
             color: (root.notice.length > 0 && text.indexOf(root.notice) === 0) ? root.urgent
-              : (linkHover.containsMouse ? Color.accent : root.dim)
+              : (linkHover.containsMouse ? Commons.Color.accent : root.dim)
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             elide: Text.ElideRight
@@ -5956,7 +5500,7 @@ Panel {
           // （理由見 placementLabel）。
           Text {
             text: root.placementLabel(root.placement)
-            color: placeHover.containsMouse ? Color.accent : root.dim
+            color: placeHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
 
@@ -5982,7 +5526,7 @@ Panel {
             Text {
               required property var modelData
               text: modelData.label
-              color: scaleHover.containsMouse ? Color.accent : root.dim
+              color: scaleHover.containsMouse ? Commons.Color.accent : root.dim
               font.family: root.fontFamily
               font.pixelSize: root.fontBody
 
@@ -6002,7 +5546,7 @@ Panel {
           // 看得出來，捲動速度不捲一下根本不知道自己在第幾段。
           Text {
             text: tr("label.scroll", root.scrollLabel(root.scrollPercent))
-            color: speedHover.containsMouse ? Color.accent : root.dim
+            color: speedHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
 
@@ -6025,7 +5569,7 @@ Panel {
           // 和往上翻的每一頁都是這個數字。
           Text {
             text: tr("label.history", root.historyLabel(root.historyPage))
-            color: pageHover.containsMouse ? Color.accent : root.dim
+            color: pageHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
 
@@ -6050,7 +5594,7 @@ Panel {
             id: syncLabel
             visible: root.loggedIn
             text: root.syncing ? tr("syncing") : tr("sync")
-            color: (syncHover.containsMouse || syncLabel.activeFocus) ? Color.accent : root.dim
+            color: (syncHover.containsMouse || syncLabel.activeFocus) ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             activeFocusOnTab: true
@@ -6072,7 +5616,7 @@ Panel {
               radius: Style.space(3)
               color: "transparent"
               border.width: 1
-              border.color: Color.accent
+              border.color: Commons.Color.accent
             }
 
             MouseArea {
@@ -6089,7 +5633,7 @@ Panel {
             id: remoteLabel
             text: root.activeRemoteUrl ? tr("remote.btnOn") : tr("remote.btn")
             color: (remoteHover.containsMouse || remoteLabel.activeFocus || root.remoteEditorOpen)
-              ? Color.accent : root.dim
+              ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             activeFocusOnTab: true
@@ -6120,7 +5664,7 @@ Panel {
             id: logoutLabel
             visible: root.loggedIn
             text: tr("logout")
-            color: (logoutHover.containsMouse || logoutLabel.activeFocus) ? Color.accent : root.dim
+            color: (logoutHover.containsMouse || logoutLabel.activeFocus) ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
 
@@ -6143,7 +5687,7 @@ Panel {
               radius: Style.space(3)
               color: "transparent"
               border.width: 1
-              border.color: Color.accent
+              border.color: Commons.Color.accent
             }
 
             MouseArea {
@@ -6167,7 +5711,7 @@ Panel {
           anchors.rightMargin: listPane.stackedTools ? 0 : Style.space(10)
           placeholderText: tr("search.placeholder")
           foreground: root.foreground
-          accent: Color.accent
+          accent: Commons.Color.accent
           font.family: root.fontFamily
           font.pixelSize: root.fontBody
 
@@ -6205,7 +5749,7 @@ Panel {
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         // 跟訊息清單同一顆；列只接點擊和 hover，滾輪會穿過去。
-        WheelSpeed { view: listFlick }
+        WheelSpeed { panel: root; view: listFlick }
 
         // 分類標題。section 讀的是 chatRows 蓋上去的 section 欄位。分類的列帶分類名稱；
         // 沒分類的列在有分類標題或「官方帳號」標題時帶 PanelKit.LOOSE_SECTION，畫成「未分類」；
@@ -6231,7 +5775,7 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             text: catHeader.loose ? root.tr("cat.uncategorized")
                 : catHeader.official ? root.tr("cat.official") : root.oneLine(catHeader.section)
-            color: !catHeader.automatic && catHover.containsMouse ? Color.accent : root.dim
+            color: !catHeader.automatic && catHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             font.bold: true
@@ -6283,6 +5827,7 @@ Panel {
 
               AvatarBadge {
                 id: rowAvatar
+                panel: root
                 anchors.left: parent.left
                 anchors.leftMargin: Style.space(10)
                 anchors.verticalCenter: parent.verticalCenter
@@ -6353,7 +5898,7 @@ Panel {
             text: root.activeRemoteUrl
             placeholderText: tr("remote.placeholder")
             foreground: root.foreground
-            accent: Color.accent
+            accent: Commons.Color.accent
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
             onAccepted: root.applyRemoteHost(text)
@@ -6369,8 +5914,8 @@ Panel {
             height: remoteUrlField.height
             radius: Style.space(6)
             color: remoteApplyHover.containsMouse
-              ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.28)
-              : Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.28)
+              : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
 
             Text {
               id: remoteApplyText
@@ -6397,7 +5942,7 @@ Panel {
             height: remoteUrlField.height
             radius: Style.space(6)
             color: remoteLocalHover.containsMouse
-              ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.22)
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
               : "transparent"
             border.width: 1
             border.color: root.dim
@@ -6592,7 +6137,7 @@ Panel {
 
           // 滾輪一格走多遠由設定決定。掛在上面那一層之後：它只接 NoButton，
           // 按下去照樣落到下面那顆去收焦點。
-          WheelSpeed { view: msgList }
+          WheelSpeed { panel: root; view: msgList }
 
           // 日期分隔線。section 讀的是 withDay() 蓋上去的 day 欄位（當天凌晨的
           // 毫秒，存成字串）—— section 只給得到字串，數字大到一定程度轉回來
@@ -6611,418 +6156,10 @@ Panel {
             font.pixelSize: Math.max(1, root.fontBody - 1)
           }
 
-          delegate: Column {
-            id: msgDelegate
-            required property string rowKey
-            readonly property var modelData: messageModel.byKey[rowKey] || ({})
-            // 大頭貼掛在一串連續發言的第一則，而「上一則是誰講的」只有索引問得到。
-            required property int index
-            readonly property bool withAvatar:
-              root.showAvatarAt(root.messages, msgDelegate.index)
-            readonly property bool systemEvent: root.isSystemEvent(modelData)
-            // 收回的訊息 LINE 照樣送過來，daemon 只清掉 hasMedia、把 text 換成
-            // 「已收回訊息」；stickerUrl／flexImages 還在，不擋的話畫面上會是
-            // 一張照常顯示的貼圖，旁邊一句訊息說它已經被收回。
-            readonly property bool recalled: modelData.unsent === true
-            // 縮圖、點擊、燈箱三處要問的是同一句話，問一次就好。
-            readonly property bool mediaOk: root.mediaUsable(modelData)
-            readonly property string thumbPath: root.thumbPath(modelData)
-            readonly property bool mediaLoading:
-              !!root.previewRequests[String(modelData.id || "")]
-            readonly property bool sticker: !recalled
-              && modelData.stickerUrl !== undefined
-              && modelData.stickerUrl.length > 0
-            // 上次離開之後進來的第一則就是這一則嗎（開聊天室時算一次，記的是 id ——
-            // 前置舊訊息之後索引會整批位移）。
-            readonly property bool firstUnread: root.unreadMarkId.length > 0
-              && String(modelData.id || "") === root.unreadMarkId
+          delegate: MessageDelegate {
+            panel: root
+            rowModel: messageModel
             width: msgList.width
-            spacing: Style.space(1)
-            Component.onCompleted: root.fetchPreview(modelData)
-            onModelDataChanged: root.fetchPreview(modelData)
-
-            // 未讀分隔線。日期分隔線是 section 畫的，這一條不是 —— 它只出現一次，
-            // 不是「同一天的訊息歸成一段」那種分組。
-            Item {
-              width: parent.width
-              height: unreadLabel.implicitHeight + Style.space(6)
-              visible: msgDelegate.firstUnread
-
-              Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.left: parent.left
-                anchors.right: unreadLabel.left
-                anchors.rightMargin: Style.space(6)
-                height: 1
-                color: root.urgent
-                opacity: 0.5
-              }
-
-              Text {
-                id: unreadLabel
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.right: parent.right
-                text: tr("chat.unreadDivider")
-                color: root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Math.max(1, root.fontBody - 1)
-              }
-            }
-
-            // 系統事件沒有「誰說的」可言，給一行置中灰字就好。
-            Text {
-              width: parent.width
-              visible: msgDelegate.systemEvent
-              text: root.systemEventText(msgDelegate.modelData)
-              horizontalAlignment: Text.AlignHCenter
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Math.max(1, root.fontBody - 1)
-              wrapMode: Text.Wrap
-            }
-
-            // 誰、什麼時候。群組裡同一個人連著講的那幾則只有第一則掛大頭貼 ——
-            // 每一則都掛的話，一長串下來就是一排一模一樣的圓圈。
-            Row {
-              width: parent.width
-              visible: !msgDelegate.systemEvent
-              spacing: Style.space(6)
-
-              AvatarBadge {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: msgDelegate.withAvatar
-                width: Math.round(Style.space(20) * root.fontScale)
-                height: width
-                picture: modelData.fromAvatar || ""
-                label: root.avatarInitial(modelData.fromName || modelData.from)
-                seed: modelData.from || ""
-              }
-
-              Text {
-                // Row 只管 x，寬度要自己扣掉左邊那顆臉，不然長名字會超出去。
-                width: Math.max(0, parent.width - x)
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.clockText(modelData.time) + "  "
-                  + (modelData.from === root.myMid ? tr("me") : (modelData.fromName || "?"))
-                  + (modelData.edited === true ? "  " + tr("msg.edited") : "")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: root.fontBody
-                elide: Text.ElideRight
-              }
-            }
-
-            // 引言。daemon 只給 { id, fromName?, text? }，查不到原文時只有 id ——
-            // 那也要畫得出來（退成一行「訊息」），不能整塊消失。
-            Item {
-              id: quoteBlock
-              width: parent.width
-              height: quoteLabel.implicitHeight + Style.space(4)
-              visible: !msgDelegate.systemEvent && !msgDelegate.recalled
-                && msgDelegate.modelData.replyTo !== undefined
-
-              Rectangle {
-                id: quoteRule
-                width: Math.max(1, Style.space(2))
-                height: parent.height
-                color: root.dim
-                opacity: 0.6
-              }
-
-              Text {
-                id: quoteLabel
-                anchors.left: quoteRule.right
-                anchors.leftMargin: Style.space(6)
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.quoteText(msgDelegate.modelData.replyTo)
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Math.max(1, root.fontBody - 1)
-                // elide 只處理單行，而引言的原文可能是好幾行（quoteText 已經先壓成
-                // 一行了，這兩行是保險）—— 撐開的話這一列會疊到別人身上。
-                maximumLineCount: 1
-                elide: Text.ElideRight
-              }
-
-              MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.scrollToMessage(msgDelegate.modelData.replyTo.id)
-              }
-            }
-
-            // 本文要能拖曳選字、Ctrl+C 複製、連結能點，所以是 TextEdit 不是
-            // Text。readOnly 擋掉編輯；在 Qt 6.11 量過：TextEdit 會抓住滑鼠，
-            // 在會捲動的列表裡往下拖是選字不是捲動，而唯讀狀態的 Ctrl+C
-            // 照樣進得了剪貼簿。
-            TextEdit {
-              id: msgBody
-              width: parent.width
-              // 貼圖載入中或載不到（404／離線）時圖都是 0 高，這行要回來頂位子。
-              visible: !modelData.hasMedia && !msgDelegate.systemEvent
-                && (!msgDelegate.sticker || stickerImg.status !== Image.Ready)
-              readOnly: true
-              selectByMouse: true
-              // 焦點一走就把反白收掉，不然畫面上會同時留著好幾段選取。
-              persistentSelection: false
-              activeFocusOnPress: true
-              textFormat: TextEdit.RichText
-              text: root.bodyHtml(modelData)
-              color: (modelData.decryptFailed || modelData.pending || msgDelegate.recalled)
-                ? root.dim : root.foreground
-              // 收回的那一句是 LINE 代說的，不是對方打的字，斜體才分得出來。
-              font.italic: msgDelegate.recalled
-              font.family: root.fontFamily
-              font.pixelSize: root.fontBody
-              selectionColor: Style.selectionFillFor(root.foreground, Color.accent)
-              selectedTextColor: root.foreground
-              wrapMode: TextEdit.Wrap
-              onLinkActivated: function(link) { root.openLink(link) }
-              // 不接下 Esc 的話它會冒到 keyCatcher，變成直接退出對話；
-              // 跟回覆框同一套（Esc 離開這裡，再 Esc 才退出）。
-              Keys.onEscapePressed: root.dropBodyFocus()
-              Keys.onPressed: function(event) {
-                // 整段複製的鍵盤入口，跟右鍵選單的「複製訊息」同一件事。
-                // TextEdit 自己沒有用到這個組合（量過）。
-                if (event.key === Qt.Key_C && (event.modifiers & Qt.ControlModifier)
-                    && (event.modifiers & Qt.ShiftModifier)) {
-                  root.copyText(root.bodyText(msgDelegate.modelData))
-                  event.accepted = true
-                }
-              }
-
-              // 沒有這個 handler，TextEdit 根本收不到 hover 事件，
-              // hoveredLink 永遠是空的（量過）；游標形狀也是它帶的。
-              HoverHandler {
-                cursorShape: msgBody.hoveredLink.length > 0
-                  ? Qt.PointingHandCursor : Qt.IBeamCursor
-              }
-
-              // 右鍵開選單。只收右鍵，左鍵照樣落到底下的 TextEdit 去選字。
-              MouseArea {
-                anchors.fill: parent
-                acceptedButtons: Qt.RightButton
-                onClicked: function(mouse) {
-                  root.openMessageMenu(msgBody, mouse.x, mouse.y, msgDelegate.modelData)
-                }
-              }
-            }
-
-            Text {
-              width: parent.width
-              visible: modelData.failed === true
-              text: tr("send.failedKept")
-              color: root.urgent
-              font.family: root.fontFamily
-              font.pixelSize: Math.max(1, root.fontBody - 1)
-              wrapMode: Text.Wrap
-            }
-
-            // 貼圖與 FLEX 圖由 daemon 下載，再讀取本機快取，
-            // 不走 hasMedia／download 那條路（getData() 對貼圖會丟例外）。
-            // 網址過 stickerStill 才畫：動態貼圖的網址指向 APNG，Qt 只畫得出第一格
-            // 卻要抓幾百 KB。別人送來的動態貼圖一直是這條路，自己送出的那則從
-            // 2.4.0 起也是（daemon 帶 STKOPT，LINE 推回來的就是動態網址）。
-            CachedImage {
-              id: stickerImg
-              visible: msgDelegate.sticker && status === Image.Ready
-              remoteSource: msgDelegate.sticker
-                ? root.stickerStill(msgDelegate.modelData.stickerUrl) : ""
-              asynchronous: true
-              fillMode: Image.PreserveAspectFit
-              width: Style.space(120)
-              height: Math.min(implicitHeight * (width / Math.max(1, implicitWidth)), Style.space(160))
-
-              // 貼圖一載進來本文那一行就收起來了，右鍵沒有別的地方可按 ——
-              // 沒有這一塊，貼圖訊息就等於沒有回覆、表情、收回。左鍵不收
-              //（貼圖沒有原檔可以開），照舊落到底下去。
-              MouseArea {
-                id: stickerMenu
-                anchors.fill: parent
-                acceptedButtons: Qt.RightButton
-                onClicked: function(mouse) {
-                  root.openMessageMenu(stickerMenu, mouse.x, mouse.y, msgDelegate.modelData)
-                }
-              }
-            }
-
-            // 圖片直接顯示縮圖；還沒抓到就先留一行字，不要跳版。
-            // FLEX 的內容多半就在圖裡（carousel 每個 bubble 一張），
-            // 所以不做完整版面引擎，把圖排成一列就是 carousel 本身。
-            // 公開 CDN 圖片透過 daemon 快取，避免 shell 內的 HTTPS。
-            Row {
-              visible: !msgDelegate.recalled
-                && modelData.flexImages !== undefined && modelData.flexImages.length > 0
-              spacing: Style.space(6)
-
-              Repeater {
-                model: modelData.flexImages ?? []
-
-                CachedImage {
-                  id: flexImg
-                  required property string modelData
-                  remoteSource: modelData
-                  asynchronous: true
-                  fillMode: Image.PreserveAspectFit
-                  width: Style.space(120)
-                  height: Math.min(implicitHeight * (width / Math.max(1, implicitWidth)), Style.space(160))
-                  opacity: flexHover.containsMouse ? 0.85 : 1.0
-
-                  // 點下去直接把同一個 CDN 網址丟進燈箱：沒有原檔可以 download，
-                  // 燈箱也使用同一份本機快取。
-                  MouseArea {
-                    id: flexHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.showPicture("", flexImg.modelData, tr("image"))
-                  }
-                }
-              }
-            }
-
-            // 顯示的是縮圖；圖片點下去在面板裡放大，影片點下去才交給外部程式。
-            Image {
-              id: thumb
-              readonly property string messageId: String(modelData.id || "")
-              onStatusChanged: {
-                if (status === Image.Ready) {
-                  root.finishPreviewDecode(messageId)
-                  return
-                }
-                var failed = String(source || "")
-                if (status !== Image.Error || !failed) return
-                root.retryPreview(messageId, true)
-              }
-              visible: status === Image.Ready
-              // 打不開的附件連縮圖都不畫，跟 pictureList 同一條規則 ——
-              // 兩邊要是各判各的，就會出現一張看得到、←/→ 卻走不到的圖。
-              source: msgDelegate.mediaOk && msgDelegate.thumbPath
-                ? PanelKit.fileUrl(msgDelegate.thumbPath) : ""
-              asynchronous: true
-              sourceSize.width: Math.round(Style.space(220) * Screen.devicePixelRatio)
-              sourceSize.height: Math.round(Style.space(220) * Screen.devicePixelRatio)
-              fillMode: Image.PreserveAspectFit
-              width: Math.min(parent.width, Style.space(220))
-              height: Math.min(implicitHeight * (width / Math.max(1, implicitWidth)), Style.space(220))
-              opacity: thumbHover.containsMouse ? 0.85 : 1.0
-
-              MouseArea {
-                id: thumbHover
-                anchors.fill: parent
-                enabled: msgDelegate.mediaOk
-                hoverEnabled: true
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                cursorShape: Qt.PointingHandCursor
-                onClicked: function(mouse) {
-                  // 圖片訊息沒有文字泡泡，右鍵只能按在縮圖上；不收的話一整串照片
-                  // 就等於沒有回覆、表情、收回。
-                  if (mouse.button === Qt.RightButton) {
-                    root.openMessageMenu(thumb, mouse.x, mouse.y, msgDelegate.modelData)
-                    return
-                  }
-                  if (modelData.contentType === "IMAGE")
-                    root.showPicture(modelData.id, PanelKit.fileUrl(msgDelegate.thumbPath),
-                                     modelData.fileName || tr("image"))
-                  else root.openMedia(modelData.id, "external")
-                }
-              }
-            }
-
-            Text {
-              width: parent.width
-              visible: modelData.hasMedia === true
-                && (!msgDelegate.thumbPath || thumb.status === Image.Error)
-              // 過期的圖片沒有縮圖可看，但那不是「載入失敗」—— 那句話正是
-              // U39 要拿掉的謊。過不了 mediaUsable 就一律走 📎 那條，
-              // 名字後面自己會帶（已過期）。
-              text: msgDelegate.mediaLoading ? tr("loading")
-                : modelData.contentType === "IMAGE" && msgDelegate.mediaOk
-                  ? tr("image.retry") : "📎 " + root.mediaLabel(modelData)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: root.fontBody
-              wrapMode: Text.Wrap
-
-              MouseArea {
-                id: attachClick
-                anchors.fill: parent
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                // 左鍵只有真的開得起來的附件才有意義，右鍵一律要開得了選單 ——
-                // 所以條件從 enabled 搬進來，不然過期／收回的附件連右鍵都沒有。
-                readonly property bool openable:
-                  msgDelegate.mediaOk
-                cursorShape: attachClick.openable ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: function(mouse) {
-                  if (mouse.button === Qt.RightButton)
-                    root.openMessageMenu(attachClick, mouse.x, mouse.y, msgDelegate.modelData)
-                  else if (attachClick.openable) {
-                    if (modelData.contentType === "IMAGE") {
-                      root.finishPreviewRetry(modelData.id)
-                      root.retryPreview(modelData.id, false)
-                    } else root.openMedia(modelData.id, "external")
-                  }
-                }
-              }
-            }
-
-            // 表情列。契約給的是整串（不是差異），照著畫就是。自己選的那個描邊，
-            // 再點一次就是收回 —— LINE 一個人在同一則上只有一個表情，沒有別的入口。
-            Row {
-              id: reactionBar
-              spacing: Style.space(4)
-              visible: !msgDelegate.recalled
-                && msgDelegate.modelData.reactions !== undefined
-                && msgDelegate.modelData.reactions.length > 0
-
-              Repeater {
-                model: msgDelegate.modelData.reactions ?? []
-
-                BorderSurface {
-                  id: reactionPill
-                  required property var modelData
-                  readonly property bool mine: modelData.mine === true
-                  width: Math.round(pillLabel.implicitWidth + Style.space(10))
-                  height: Math.round(pillLabel.implicitHeight + Style.space(4))
-                  radius: Style.cornerRadius
-                  color: pillHover.containsMouse
-                    ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
-                  borderSpec: Border.flat(reactionPill.mine ? Color.accent : root.dim, 1)
-
-                  Text {
-                    id: pillLabel
-                    anchors.centerIn: parent
-                    text: root.reactionEmoji(reactionPill.modelData.type)
-                      + " " + Number(reactionPill.modelData.count || 0)
-                    color: reactionPill.mine ? Color.accent : root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Math.max(1, root.fontBody - 1)
-                  }
-
-                  MouseArea {
-                    id: pillHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.toggleReaction(msgDelegate.modelData,
-                                                   reactionPill.modelData.type)
-                  }
-                }
-              }
-            }
-
-            // 已讀。只有自己傳的訊息才有 —— LINE 回報的是「誰讀了我送的」，
-            // 不是反過來。什麼都不知道的時候 readText 回空字串，這一列就不存在。
-            Text {
-              width: parent.width
-              horizontalAlignment: Text.AlignRight
-              visible: text.length > 0
-              text: root.readText(msgDelegate.modelData)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Math.max(1, root.fontBody - 1)
-            }
           }
         }
 
@@ -7050,7 +6187,7 @@ Panel {
           height: replyBox.height
           verticalAlignment: Text.AlignVCenter
           text: "📎"
-          color: attachHover.containsMouse ? Color.accent : root.dim
+          color: attachHover.containsMouse ? Commons.Color.accent : root.dim
           font.family: root.fontFamily
           font.pixelSize: root.fontBody
 
@@ -7075,7 +6212,7 @@ Panel {
           height: replyBox.height
           verticalAlignment: Text.AlignVCenter
           text: "😊"
-          color: (root.stickerOpen || stickerHover.containsMouse) ? Color.accent : root.dim
+          color: (root.stickerOpen || stickerHover.containsMouse) ? Commons.Color.accent : root.dim
           font.family: root.fontFamily
           font.pixelSize: root.fontBody
 
@@ -7111,7 +6248,7 @@ Panel {
           BorderSurface {
             anchors.fill: parent
             color: Style.controlFill(replyField.activeFocus, replyField.hovered,
-              root.foreground, Color.accent)
+              root.foreground, Commons.Color.accent)
             borderSpec: replyField._borderSpec
             radius: Style.cornerRadius
           }
@@ -7137,7 +6274,7 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: root.fontBody
               color: root.foreground
-              selectionColor: Style.selectionFillFor(root.foreground, Color.accent)
+              selectionColor: Style.selectionFillFor(root.foreground, Commons.Color.accent)
               selectedTextColor: root.foreground
               placeholderTextColor: root.dim
               onTextChanged: {
@@ -7151,7 +6288,7 @@ Panel {
 
               readonly property var _borderSpec: Border.controlSpec(
                 activeFocus ? "focus" : (hovered ? "hover-cursor" : "normal"),
-                root.foreground, Color.accent)
+                root.foreground, Commons.Color.accent)
 
               leftPadding: Style.spacing.controlPaddingX + Border.left(_borderSpec)
               rightPadding: Style.spacing.controlPaddingX + Border.right(_borderSpec)
@@ -7275,7 +6412,7 @@ Panel {
             id: quoteStripRule
             width: Math.max(1, Style.space(2))
             height: parent.height
-            color: Color.accent
+            color: Commons.Color.accent
           }
 
           Text {
@@ -7298,7 +6435,7 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: "✕"
-            color: closeHover.containsMouse ? Color.accent : root.dim
+            color: closeHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Math.max(1, root.fontBody - 1)
 
@@ -7332,7 +6469,7 @@ Panel {
 
           BorderSurface {
             anchors.fill: parent
-            color: Color.background
+            color: Commons.Color.background
             borderSpec: Border.flat(root.dim, 1)
             radius: Style.cornerRadius
           }
@@ -7369,7 +6506,7 @@ Panel {
                 width: mentionColumn.width
                 height: Style.spacing.popupRowHeight
                 color: (index === root.mentionSelected || mentionRowHover.containsMouse)
-                  ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
+                  ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
 
                 Text {
                   anchors.fill: parent
@@ -7379,7 +6516,7 @@ Panel {
                   textFormat: Text.PlainText
                   // 「全部」上強調色：它會敲醒整個群組，跟點一個人不是同一件事。
                   text: "@" + modelData.name
-                  color: modelData.all ? Color.accent : root.foreground
+                  color: modelData.all ? Commons.Color.accent : root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: root.fontBody
                   elide: Text.ElideRight
@@ -7411,310 +6548,15 @@ Panel {
         // 自己 mapToItem 算完再夾回卡片裡），而且自始至終不搶焦點 —— 打到一半
         // 的字還在輸入框裡，Esc 也還是輸入框收的。寫在最後 = 疊在訊息列表上面，
         // 不會把對話往上頂。
-        Item {
+        StickerPicker {
           id: stickerPicker
-          visible: root.stickerOpen
+          panel: root
           anchors.left: replyBox.left
           anchors.right: replyBox.right
           // 由下往上疊：輸入框、橫幅、引言條 —— 跟 @選單同一條鏈。
           anchors.bottom: quoteStrip.visible ? quoteStrip.top
             : (noticeLine.visible ? noticeLine.top : replyBox.top)
           anchors.bottomMargin: Style.space(4)
-          height: stickerColumn.implicitHeight
-
-          // 一格的邊長；四格高就是格子的高度上限。
-          readonly property int cell: Style.space(64)
-
-          BorderSurface {
-            anchors.fill: parent
-            color: Color.background
-            borderSpec: Border.flat(root.dim, 1)
-            radius: Style.cornerRadius
-          }
-
-          Column {
-            id: stickerColumn
-            width: parent.width
-
-            // 最近用過的排最上面：真正常按的就是這幾張，不該每次都先翻分頁。
-            // 一排放不下就橫著捲。
-            Item {
-              width: stickerColumn.width
-              height: stickerPicker.cell
-              visible: root.recentStickers.length > 0
-
-              // 分頁列那顆滾輪的同一件事：十六張排一列多半放不下，而滑鼠只有
-              // 垂直滾輪，橫向的 Flickable 收不到。
-              WheelHandler {
-                onWheel: function(event) {
-                  recentStickerFlick.contentX = root.stickerTabScroll(
-                    recentStickerFlick.contentX, event.angleDelta.y, event.pixelDelta.y,
-                    stickerPicker.cell, recentStickerFlick.width,
-                    recentStickerFlick.contentWidth)
-                }
-              }
-
-              Flickable {
-                id: recentStickerFlick
-                anchors.fill: parent
-                clip: true
-                contentWidth: recentStickerRow.width
-                flickableDirection: Flickable.HorizontalFlick
-                boundsBehavior: Flickable.StopAtBounds
-
-                Row {
-                  id: recentStickerRow
-                  height: stickerPicker.cell
-
-                  Repeater {
-                    model: root.recentStickers
-
-                    StickerCell { side: stickerPicker.cell }
-                  }
-                }
-              }
-            }
-
-            Rectangle {
-              width: stickerColumn.width
-              height: 1
-              visible: root.recentStickers.length > 0
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
-            }
-
-            // 分頁列：貼圖包的名字，照小舖給的順序，橫著捲。⟳ 釘在右邊不跟著
-            // 捲走 —— 清單讀壞的時候要按的正是那一顆。
-            Item {
-              id: stickerTabStrip
-              width: stickerColumn.width
-              height: Style.spacing.popupRowHeight
-
-              // 滾輪一刻度走的距離：約兩格分頁，捲個幾下就換一屏，又不會一下飛到底。
-              readonly property int tabStep: Style.space(96)
-
-              // ‹ 和 › 按一下走一刻度滾輪那麼遠（120 就是一刻度的 angleDelta，
-              // 單位 1/8 度）。滑鼠點的和輔助技術按的都走這裡，同一段運算不會
-              // 各抄一份、日後只改到其中一份。
-              function scrollTabs(notches) {
-                stickerTabs.contentX = root.stickerTabScroll(
-                  stickerTabs.contentX, notches * 120, 0, stickerTabStrip.tabStep,
-                  stickerTabs.width, stickerTabs.contentWidth)
-              }
-
-              // 滑鼠的垂直滾輪捲這一列。掛在外層而不是 Flickable 裡面：Flickable
-              // 的預設屬性會把子物件塞進 contentItem，handler 就沒掛在誰身上了。
-              // 橫向的 Flickable 自己不吃滾輪，事件才冒得上來給這一個。
-              WheelHandler {
-                onWheel: function(event) {
-                  stickerTabs.contentX = root.stickerTabScroll(
-                    stickerTabs.contentX, event.angleDelta.y, event.pixelDelta.y,
-                    stickerTabStrip.tabStep, stickerTabs.width, stickerTabs.contentWidth)
-                }
-              }
-
-              // 換包的路有三條（點分頁、←/→、清單剛回來自動選第一包），全部
-              // 落在 stickerTab 這一個屬性上，所以捲動也只掛在它身上。
-              Connections {
-                target: root
-                function onStickerTabChanged() { Qt.callLater(stickerTabs.showSelected) }
-                function onStickerOpenChanged() { Qt.callLater(stickerTabs.showSelected) }
-              }
-
-              Flickable {
-                id: stickerTabs
-                anchors.left: parent.left
-                anchors.right: stickerRefresh.left
-                anchors.rightMargin: Style.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                height: parent.height
-                clip: true
-                contentWidth: stickerTabRow.width
-                flickableDirection: Flickable.HorizontalFlick
-                boundsBehavior: Flickable.StopAtBounds
-
-                // 捲到底還差多少。兩顆箭頭要不要出現看的是這個。
-                readonly property real maxX: Math.max(0, contentWidth - width)
-
-                // 把選到的那一包捲進畫面。方向鍵換包時非有不可（選中的那一格
-                // 本來就在畫面外），用點的則是把貼在邊上的那半格補齊。
-                // 排到這一輪的最後才算：清單剛回來時 Repeater 還沒把格子生出來。
-                function showSelected() {
-                  var tab = stickerTabRepeat.itemAt(root.stickerTabIndex(root.stickerTab))
-                  if (!tab) return
-                  stickerTabs.contentX = root.stickerTabInView(
-                    stickerTabs.contentX, tab.x, tab.width,
-                    stickerTabs.width, stickerTabs.contentWidth)
-                }
-
-                Row {
-                  id: stickerTabRow
-                  height: stickerTabs.height
-
-                  Repeater {
-                    id: stickerTabRepeat
-                    model: root.stickerPacks
-
-                    Rectangle {
-                      id: stickerTab
-                      required property var modelData
-                      height: stickerTabRow.height
-                      width: stickerTabLabel.width + Style.spacing.controlPaddingX * 2
-                      color: String(stickerTab.modelData.id || "") === root.stickerTab
-                        ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
-
-                      Text {
-                        id: stickerTabLabel
-                        anchors.centerIn: parent
-                        // 名字長的貼圖包不能把整列撐成一條，認得出來就夠了。
-                        width: Math.min(implicitWidth, Style.space(120))
-                        text: root.stickerPackName(stickerTab.modelData)
-                        color: String(stickerTab.modelData.id || "") === root.stickerTab
-                          ? root.foreground : root.dim
-                        font.family: root.fontFamily
-                        font.pixelSize: root.fontBody
-                        elide: Text.ElideRight
-                      }
-
-                      MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.stickerTab = String(stickerTab.modelData.id || "")
-                      }
-                    }
-                  }
-                }
-              }
-
-              // 「這一邊還有」得看得見，不然沒人知道要捲；按下去也是捲，
-              // 沒有滾輪的觸控裝置就只剩這條路。疊在列上面而不是把列擠窄：
-              // 擠窄會改掉捲到底的位置，箭頭會在自己出現和消失之間來回跳。
-              // 底色跟選單同一個，蓋掉的是被邊界切一半的那個名字。
-              Rectangle {
-                id: stickerTabLeft
-                anchors.left: stickerTabs.left
-                anchors.top: stickerTabs.top
-                anchors.bottom: stickerTabs.bottom
-                width: Style.space(20)
-                visible: stickerTabs.contentX > 0.5
-                color: Color.background
-
-                // 按得下去就得報得出名字：這一列在沒有滾輪的機器上只剩這兩顆，
-                // 而讀螢幕的人聽到的本來只有一個「‹」。
-                Accessible.role: Accessible.Button
-                Accessible.name: tr("sticker.scrollL")
-                Accessible.onPressAction: stickerTabStrip.scrollTabs(1)
-
-                Text {
-                  anchors.centerIn: parent
-                  text: "‹"
-                  color: stickerTabLeftHover.containsMouse ? Color.accent : root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: root.fontBody
-                }
-
-                MouseArea {
-                  id: stickerTabLeftHover
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: stickerTabStrip.scrollTabs(1)
-                }
-              }
-
-              Rectangle {
-                id: stickerTabRight
-                anchors.right: stickerTabs.right
-                anchors.top: stickerTabs.top
-                anchors.bottom: stickerTabs.bottom
-                width: Style.space(20)
-                visible: stickerTabs.contentX < stickerTabs.maxX - 0.5
-                color: Color.background
-
-                Accessible.role: Accessible.Button
-                Accessible.name: tr("sticker.scrollR")
-                Accessible.onPressAction: stickerTabStrip.scrollTabs(-1)
-
-                Text {
-                  anchors.centerIn: parent
-                  text: "›"
-                  color: stickerTabRightHover.containsMouse ? Color.accent : root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: root.fontBody
-                }
-
-                MouseArea {
-                  id: stickerTabRightHover
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: stickerTabStrip.scrollTabs(-1)
-                }
-              }
-
-              Text {
-                id: stickerRefresh
-                anchors.right: parent.right
-                anchors.rightMargin: Style.spacing.controlPaddingX
-                anchors.verticalCenter: parent.verticalCenter
-                // 清單在 daemon 那邊快取一小時：買了新貼圖包不必等它過期，
-                // 也不必重開面板。
-                text: root.stickerLoading ? "…" : "⟳"
-                color: stickerRefreshHover.containsMouse ? Color.accent : root.dim
-                font.family: root.fontFamily
-                font.pixelSize: root.fontBody
-
-                MouseArea {
-                  id: stickerRefreshHover
-                  anchors.fill: parent
-                  anchors.margins: -Style.space(4)
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.loadStickers(true)
-                }
-              }
-            }
-
-            // 讀不到、還在讀、這個帳號沒有貼圖包 —— 三種都要說出來，
-            // 不然選單就是一片空白，看不出是壞了還是本來就沒有。
-            Text {
-              id: stickerStatus
-              width: stickerColumn.width
-              visible: text.length > 0
-              leftPadding: Style.spacing.controlPaddingX
-              rightPadding: Style.spacing.controlPaddingX
-              topPadding: Style.space(6)
-              bottomPadding: Style.space(6)
-              textFormat: Text.PlainText
-              text: root.stickerStatusText()
-              color: root.stickerError.length > 0 ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: root.fontBody
-              elide: Text.ElideRight
-            }
-
-            // 只有選到的那一包會生成 delegate：model 就是那一包攤出來的格子，
-            // 54 包不會同時掛在場景上。
-            GridView {
-              id: stickerGrid
-              width: stickerColumn.width
-              height: root.stickerGridHeight(root.stickerGridModel.length,
-                                             stickerGrid.width, stickerPicker.cell, 4)
-              cellWidth: stickerPicker.cell
-              cellHeight: stickerPicker.cell
-              clip: true
-              // 每一格都是一次 CDN 下載，只多快取一列：捲動時不必邊捲邊抓，
-              // 也不會為了看不見的幾百張把記憶體吃光。
-              cacheBuffer: stickerPicker.cell
-              boundsBehavior: Flickable.StopAtBounds
-              model: root.stickerGridModel
-              ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-              delegate: StickerCell { side: stickerGrid.cellWidth }
-
-              // 貼圖格也是同一顆：一包幾百張，最看得出滾輪一格走多遠。
-              WheelSpeed { view: stickerGrid }
-            }
-          }
         }
       }
 
@@ -7723,149 +6565,7 @@ Panel {
       // 排在最後 = 疊在對話上面。面板是整片的 WlrLayer.Overlay，外部看圖程式
       // 起來也會被蓋在下面，所以圖片改成在面板裡放大；影片跟檔案才把面板收掉
       // 再交給 xdg-open（deliverMedia）。
-      Item {
-        id: lightboxLayer
-        anchors.fill: parent
-        visible: !!root.lightbox
-
-        Rectangle {
-          anchors.fill: parent
-          color: Qt.rgba(0, 0, 0, 0.93)
-        }
-
-        // 燈箱蓋住整張卡片，底下的清單／輸入框不該還點得到；點空白處等於關掉。
-        // Every button, the hover and the wheel stop here. A right click let
-        // through opened the message menu on a thumbnail under the lightbox,
-        // and closing that menu focused the reply box under it; the wheel
-        // scrolled the list and the hover lit thumbnails. Qt takes the cursor
-        // from the topmost item that sets one, so this one sets the arrow, or
-        // a thumbnail's hand shows through. lightArea above takes only the
-        // left button and the wheel, so the rest over the picture also ends
-        // here. Only a left click closes.
-        MouseArea {
-          anchors.fill: parent
-          acceptedButtons: Qt.AllButtons
-          hoverEnabled: true
-          cursorShape: Qt.ArrowCursor
-          onClicked: function(mouse) { if (mouse.button === Qt.LeftButton) root.closeLightbox() }
-          onWheel: function(wheel) { wheel.accepted = true }
-        }
-
-        Item {
-          id: lightStage
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.bottom: lightCaption.top
-          anchors.bottomMargin: Style.space(6)
-          clip: true
-
-          CachedImage {
-            id: lightImg
-            anchors.fill: parent
-            remoteSource: root.lightbox ? root.lightbox.source : ""
-            asynchronous: true
-            cache: false
-            fillMode: Image.PreserveAspectFit
-            transform: [
-              Scale {
-                origin.x: lightImg.width / 2
-                origin.y: lightImg.height / 2
-                xScale: root.lightScale
-                yScale: root.lightScale
-              },
-              Translate { x: root.lightX; y: root.lightY }
-            ]
-          }
-
-          MouseArea {
-            id: lightArea
-            anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
-            cursorShape: root.lightScale > 1 ? Qt.OpenHandCursor : Qt.ArrowCursor
-
-            // grabX/grabY 是上一格的位置（平移用增量），pressX/pressY 是按下的那一點
-            // （判斷有沒有拖曳用總位移）—— 兩者不能共用，邊拖邊更新就永遠不會超過門檻。
-            property real grabX: 0
-            property real grabY: 0
-            property real pressX: 0
-            property real pressY: 0
-            property bool dragged: false
-
-            function applyPan(x, y) {
-              var c = root.clampPan(x, y, root.lightScale,
-                                    lightImg.paintedWidth, lightImg.paintedHeight, width, height)
-              root.lightX = c.x
-              root.lightY = c.y
-            }
-
-            onPressed: function(mouse) {
-              lightArea.grabX = mouse.x
-              lightArea.grabY = mouse.y
-              lightArea.pressX = mouse.x
-              lightArea.pressY = mouse.y
-              lightArea.dragged = false
-            }
-            onPositionChanged: function(mouse) {
-              if (root.isDrag(mouse.x - lightArea.pressX, mouse.y - lightArea.pressY))
-                lightArea.dragged = true
-              if (root.lightScale <= 1) return
-              lightArea.applyPan(root.lightX + mouse.x - lightArea.grabX,
-                                 root.lightY + mouse.y - lightArea.grabY)
-              lightArea.grabX = mouse.x
-              lightArea.grabY = mouse.y
-            }
-            // 只有點在圖外面（背景）才關；拖完放開的那一下也不算點擊，
-            // 否則平移一次圖就不見了。
-            onClicked: function(mouse) {
-              if (lightArea.dragged) return
-              if (root.outsidePicture(mouse.x, mouse.y, width, height, root.lightX, root.lightY,
-                                      root.lightScale, lightImg.paintedWidth, lightImg.paintedHeight))
-                root.closeLightbox()
-            }
-            onDoubleClicked: function(mouse) {
-              // 已經放大就一次縮回 1×（zoomAt 會夾到下限並歸零平移）。
-              var z = root.zoomAt(root.lightScale, root.lightX, root.lightY,
-                                  mouse.x - width / 2, mouse.y - height / 2,
-                                  root.lightScale > 1 ? 0.01 : 2)
-              root.lightScale = z.scale
-              lightArea.applyPan(z.x, z.y)
-            }
-            onWheel: function(wheel) {
-              var z = root.zoomAt(root.lightScale, root.lightX, root.lightY,
-                                  wheel.x - width / 2, wheel.y - height / 2,
-                                  wheel.angleDelta.y > 0 ? 1.2 : 1 / 1.2)
-              root.lightScale = z.scale
-              lightArea.applyPan(z.x, z.y)
-            }
-          }
-        }
-
-        Text {
-          id: lightCaption
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.bottom: lightHint.top
-          horizontalAlignment: Text.AlignHCenter
-          elide: Text.ElideMiddle
-          text: root.lightboxCaption()
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: root.fontBody
-        }
-
-        Text {
-          id: lightHint
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.bottom: parent.bottom
-          horizontalAlignment: Text.AlignHCenter
-          text: tr("lightbox.hint")
-          color: root.dim
-          font.family: root.fontFamily
-          font.pixelSize: Math.max(1, root.fontBody - 1)
-        }
-      }
+      Lightbox { panel: root; stageMargin: Style.space(6) }
 
       // --------------------------------------------------------- 右鍵選單
 
@@ -7950,7 +6650,7 @@ Panel {
         onOpenedChanged: if (!opened && root.opened) root.dropBodyFocus()
 
         background: BorderSurface {
-          color: Color.background
+          color: Commons.Color.background
           borderSpec: Border.flat(root.dim, 1)
           radius: Style.cornerRadius
         }
@@ -7980,8 +6680,8 @@ Panel {
                 height: reactionRow.height
                 radius: Style.cornerRadius
                 color: emojiHover.containsMouse
-                  ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
-                borderSpec: emojiCell.mine ? Border.flat(Color.accent, 1) : Border.none()
+                  ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
+                borderSpec: emojiCell.mine ? Border.flat(Commons.Color.accent, 1) : Border.none()
 
                 Text {
                   id: emojiLabel
@@ -8015,7 +6715,7 @@ Panel {
               width: msgMenu.availableWidth
               height: Style.spacing.popupRowHeight
               color: menuRowHover.containsMouse
-                ? Style.hoverFillFor(root.foreground, Color.accent) : "transparent"
+                ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
 
               Text {
                 anchors.fill: parent
@@ -8065,7 +6765,7 @@ Panel {
               verticalPadding: Style.space(3)
               placeholderText: tr("cat.placeholder")
               foreground: root.foreground
-              accent: Color.accent
+              accent: Commons.Color.accent
               font.family: root.fontFamily
               font.pixelSize: root.fontBody
 

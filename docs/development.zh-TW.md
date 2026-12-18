@@ -32,7 +32,7 @@ python3 daemon/stub_test.py
 omarchy plugin validate .
 qml_imports="$(mktemp -d)"
 ln -s /usr/share/omarchy/shell "$qml_imports/qs"
-qmllint -I "$qml_imports" Panel.qml LinePanel.qml LineWindow.qml
+qmllint -I "$qml_imports" Panel.qml LinePanel.qml LineWindow.qml qml/*.qml
 rm -rf -- "$qml_imports"
 ```
 
@@ -51,13 +51,14 @@ rm -rf -- "$qml_imports"
   `deno task lint:docs "$(git merge-base HEAD origin/main)"`。CI 會比對 PR 合併結果與基底提交，
   或比對推送前後的提交。找不到基底時檢查會失敗。手動執行及初次推送會檢查現有文件配對。範圍見
   [CONTRIBUTING.zh-TW.md](../CONTRIBUTING.zh-TW.md)。
-- `node tests/qml/run.js` 從 `Panel.qml` 切出函式本體來跑，不需要 daemon、socket 或
-  state 目錄。
+- `node tests/qml/run.js` 從 `Panel.qml` 切出函式本體來跑，也檢查 `qml/` 的綁定。
+  不需要 daemon、socket 或 state 目錄。
 - `python3 tests/qml/supervisor_test.py` 用離屏 Quickshell、假的 systemctl、socket 與
   state 測試恢復流程；沒裝 Quickshell 就略過，不會操作真實服務或 LINE 帳號。
 - `tests/qml/keytest/run.sh` 在 offscreen 的 `qmltestrunner` 下跑面板的 QML 測試：
   登出按鍵路徑、連結提示的 binding loop、工具列塞得進窗格、分類區段、row model、
-  焦點規則、lightbox 保留滑鼠指標。
+  焦點規則、燈箱攔截滑鼠事件、圖片註冊與滾輪事件轉送。最後三項直接載入外掛的
+  QML 元件。
 - `python3 daemon/stub_test.py` 拿 stub 對照協定，在自己的暫存 `XDG_STATE_HOME` 裡跑。
 - `omarchy plugin validate .` 和 `qmllint` 需要本機的 Omarchy shell。暫時建立的
   `qs` 連結讓 `qmllint` 能找到 QML import 的正確根目錄。

@@ -14,7 +14,11 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
   unix socket。`EventLog.js` 合併事件與訊息，`PanelKit.js` 放純 UI 輔助函式，
   `DraftStore.js` 管草稿，`DraftController.js` 負責不確定送出的持久對帳，
   `Strings.js` 放兩種語言的介面文字。`Panel.qml` 負責狀態機、socket 與
-  `FileView` 的接線，以及畫面。
+  `FileView` 的接線，也管理草稿與焦點。切換視窗時，`LinePanel` 和 `LineWindow`
+  共用同一棵內容樹，保留輸入框和捲動位置。`qml/` 包含 `LoginPane`、
+  `MessageDelegate`、`StickerPicker`、`StickerCell`、`Lightbox`，以及大頭貼、
+  圖片和滾輪共用元件。面板會把自己明確傳給各元件。訊息列透過固定的列鍵，
+  從 `RowModel` 取得最新訊息。
 - **daemon**（`enil`）是真正登入 LINE 的那一半。它是 Deno 程式：
   `daemon/daemon.ts` 是組裝根，`daemon/modules/` 放應用程式與領域模組（含純組態與
   服務組裝 `config.ts` / `services.ts`、正規化儲存基礎 `jsonl.ts` / `sqlite.ts`、
