@@ -8,6 +8,7 @@
 import type { Client } from "@evex/linejs";
 import { pooledMap } from "../pool.ts";
 import { idCompare, SEGMENT_RE } from "./jsonl.ts";
+import { UNSENT_TEXT } from "./text.ts";
 import type {
   Json,
   MessageCursor,
@@ -64,6 +65,7 @@ export interface DeleteCommandDeps {
   mutedChats: { set(mid: string, on: boolean): boolean; save(): Promise<void> };
   categoryStore: { forget(chat: string): boolean; save(): Promise<void> };
   cursors: Map<string, MessageCursor>;
+  unsentBeforePublication: ReadonlyMap<string, boolean>;
   readRanges: Map<string, unknown>;
   chatSummaryStore: {
     summaryCache: Map<string, unknown>;
@@ -272,10 +274,19 @@ async function runDeleteCommand(
           lastTime ?? Number(prev?.createdTime ?? 0),
         )
       ) {
+        // A recall can arrive while the previous message is being wrapped.
+        if (
+          deps.unsentBeforePublication.has(prevId) ||
+          deps.cursors.get(prevId)?.unsent
+        ) {
+          lastText = UNSENT_TEXT;
+        }
+        lastTime ??= Number(prev?.createdTime ?? 0);
         ids.set(chat, prevId);
       } else {
         ids.delete(chat);
         lastFrom = lastText = "";
+        // With no visible predecessor, preserve the chat's list position.
         lastTime = null;
       }
       const rows = deps.chats().slice();

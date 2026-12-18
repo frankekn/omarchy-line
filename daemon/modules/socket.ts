@@ -87,6 +87,7 @@ import {
   reactionsByMessage,
   readRanges,
   replySources,
+  unsentBeforePublication,
 } from "./caches.ts";
 import { pushedPreviewText, toPluginMessage } from "./messages.ts";
 import {
@@ -623,6 +624,7 @@ async function handle(
     mutedChats,
     categoryStore,
     cursors,
+    unsentBeforePublication,
     readRanges,
     chatSummaryStore,
     dirtyMids,

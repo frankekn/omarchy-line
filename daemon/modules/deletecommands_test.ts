@@ -66,6 +66,7 @@ function fakeDeps(
     mutedChats: { set: () => false, save: () => Promise.resolve() },
     categoryStore: { forget: () => false, save: () => Promise.resolve() },
     cursors: new Map(),
+    unsentBeforePublication: new Map(),
     readRanges: new Map(),
     chatSummaryStore: {
       summaryCache: new Map(),
@@ -139,6 +140,55 @@ Deno.test("deleteMessage publishes the previous ID and preview together, without
       deps.chats()[0].lastTime,
     ], pushed ? ["11", "new", 1100] : ["9", "previous", 900]);
   }
+});
+
+Deno.test("a hidden predecessor clears the preview but preserves chat order", async () => {
+  const deps = fakeDeps();
+  const ids = deps.chatSummaryStore.chatSummaryMessageIds;
+  ids.set(CHAT, "10");
+  deps.messageStore.tail = () =>
+    Promise.resolve([{ id: "9", createdTime: 900 }]);
+  deps.localDeletes.isMessageHidden = () => true;
+  await handleDeleteCommand({
+    cmd: "deleteMessage",
+    chat: CHAT,
+    messageId: "10",
+  }, deps);
+  const row = deps.chats()[0];
+  assertEquals([ids.get(CHAT), row.lastTime, row.lastText, row.lastFrom], [
+    undefined,
+    1000,
+    "",
+    "",
+  ]);
+});
+
+Deno.test("a previous message recalled during conversion cannot republish its body", async () => {
+  const deps = fakeDeps();
+  const ids = deps.chatSummaryStore.chatSummaryMessageIds;
+  ids.set(CHAT, "10");
+  deps.messageStore.tail = () =>
+    Promise.resolve([{ id: "9", createdTime: 900 }]);
+  deps.wrap = () => {
+    deps.cursors.set("9", {
+      chat: CHAT,
+      unsent: true,
+      messageId: 9n,
+      deliveredTime: 900n,
+    });
+    return Promise.resolve({} as TalkMsg);
+  };
+  deps.toPluginMessage = () =>
+    Promise.resolve(
+      { time: 900, from: "peer", fromName: "peer" } as PluginMessage,
+    );
+  deps.pushedPreviewText = () => "removed";
+  await handleDeleteCommand({
+    cmd: "deleteMessage",
+    chat: CHAT,
+    messageId: "10",
+  }, deps);
+  assertEquals(deps.chats()[0].lastText, "已收回訊息");
 });
 
 Deno.test("deleteChat removes chat row, clears caches, and emits deleteChat event", async () => {
