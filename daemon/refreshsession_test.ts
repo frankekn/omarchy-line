@@ -17,7 +17,7 @@ const PUSH = new URL("./modules/push.ts", import.meta.url);
 const LOGIN = new URL("./modules/login.ts", import.meta.url);
 const CHATSUMMARY = new URL("./chatsummary.ts", import.meta.url);
 
-async function loadModule(withPush = false) {
+async function loadModule(withPush = false, realCoalescing = false) {
   // runRefresh and the incremental round moved into modules/refresh.ts.
   const src = await Deno.readTextFile(
     new URL("./modules/refresh.ts", import.meta.url),
@@ -36,6 +36,10 @@ async function loadModule(withPush = false) {
   }
   const summaryBlock = pushSrc.slice(summaryBegin, summaryEnd);
   const block = src.slice(begin, end);
+  const entry = src.slice(
+    src.indexOf("async function refreshChats("),
+    src.indexOf("function isLocallyDeletedChat("),
+  );
   const prelude = `
 import { createChatSummaryStore, summaryMessageIsCurrent } from "${CHATSUMMARY.href}";
 import { withAutomaticTrafficGuard } from "${
@@ -97,6 +101,7 @@ function sessionIsCurrent(c: typeof clientA, generation: number) {
 let refreshing = false;
 let refreshAgain = false;
 let refreshGeneration = 0;
+let refreshInFlight: Promise<boolean> | null = null;
 let refreshRetryTimer: number | null = null;
 const REFRESH_RETRY_MS = 1;
 const CHAT_LIMIT = 500;
@@ -216,7 +221,14 @@ async function writeState() {
   if (holdWrite) await new Promise<void>((resolve) => releaseWrite = resolve);
   publishedRevision = revision;
 }
-async function refreshChats() { calls.retries++; return replacementResult; }
+${
+    realCoalescing
+      ? entry
+      : "async function refreshChats() { calls.retries++; return replacementResult; }"
+  }
+export function refresh(wait = false) { return refreshChats(wait); }
+export function hasCurrentRound() { return refreshing && refreshInFlight !== null; }
+export function saveBoxesReply() { const reply = resolveBoxes; return () => reply({messageBoxes: [], hasNext: false}); }
 // Incremental-round state; the daemon declares these beside the summary
 // store and the test toggles them the way the panel and the env would.
 let INCREMENTAL_REFRESH = true;
@@ -308,6 +320,8 @@ export function armRetry() {
 }
 export function setIncremental(value: boolean) { INCREMENTAL_REFRESH = value; }
 export function clearForceFull() { forceFullRefresh = false; }
+export function forceFull() { forceFullRefresh = true; }
+export function currentRound() { return refreshInFlight; }
 export function forceFullValue() { return forceFullRefresh; }
 export function dirty(
   mid: string,
@@ -556,6 +570,41 @@ Deno.test("a duplicate during a remote refresh cannot retire the next fetch", as
   assertEquals(m.state().chats[0].lastText, "latest");
   assertEquals(m.recentCallsList(), ["c", "c"]);
 });
+
+for (const incremental of [false, true]) {
+  Deno.test(`manual lift starts a fresh round before a retired ${incremental ? "incremental" : "full"} round settles`, async () => {
+    const m = await loadModule(false, true);
+    if (incremental) {
+      m.clearForceFull();
+      m.dirty("c1", "message");
+    }
+    const old = m.refresh();
+    const finishOld = m.saveBoxesReply();
+    assert(m.hasCurrentRound());
+    m.haltAndLift();
+    assert(!m.hasCurrentRound(), "manual sync must not await retired work");
+    m.forceFull();
+    const before = m.boxesCalled();
+    const current = m.refresh(true);
+    assertEquals(m.boxesCalled(), before + 1);
+    const joined = m.refresh(true);
+    assertEquals(m.boxesCalled(), before + 1);
+    if (!incremental) finishOld();
+    assertEquals(await old, false);
+    assert(
+      m.hasCurrentRound(),
+      "retired cleanup must leave the new round intact",
+    );
+    m.succeed();
+    assert(await current);
+    assert(await joined);
+    assertEquals(m.boxesCalled(), before + 2, "one queued refresh survives");
+    const last = m.currentRound();
+    m.succeed();
+    assert(await last);
+    assert(!m.hasCurrentRound());
+  });
+}
 
 Deno.test("a manual lift cannot revive an old refresh or its timers", async () => {
   const m = await loadModule();

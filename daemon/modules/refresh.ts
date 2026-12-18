@@ -85,7 +85,7 @@ function scheduleRefresh(now: number = performance.now()): void {
   if (!client || restriction) return;
   const signal = automaticWorkSignal(client, sessionGeneration);
   if (signal.aborted) return;
-  bindRefreshTimers(signal);
+  bindRefreshLifetime(signal);
   refreshDebouncer.schedule(now);
 }
 
@@ -107,7 +107,11 @@ async function refreshChats(waitForCurrent = false): Promise<boolean> {
   const c = client;
   if (!c || restriction) return false;
   const generation = sessionGeneration;
-  if (refreshing && refreshGeneration === generation) { // coalesce bursts
+  const signal = automaticWorkSignal(c, generation);
+  if (signal.aborted) return false;
+  if (
+    refreshing && refreshGeneration === generation && refreshSignal === signal
+  ) {
     refreshAgain = true;
     // Not a failure: a refresh is already on the wire and refreshAgain queues
     // one more behind it, so the list does get fresh within the same seconds.
@@ -117,15 +121,12 @@ async function refreshChats(waitForCurrent = false): Promise<boolean> {
     if (waitForCurrent && refreshInFlight) return await refreshInFlight;
     return true;
   }
-  // A stale round from a session that just logged out must not hold the new
-  // session behind its socket timeout.
-  if (refreshing && refreshGeneration !== generation) refreshing = false;
-  const round = startRound(c, generation);
-  refreshInFlight = round;
+  const round = startRound(c, generation, signal);
+  if (refreshSignal === signal) refreshInFlight = round;
   try {
     return await round;
   } finally {
-    // A queued re-run inside runRefresh()'s own finally has already published
+    // A queued re-run inside startRound()'s own finally has already published
     // itself here by now, and it is the one still on the wire -- so only clear
     // the handle if it is still pointing at this round.
     if (refreshInFlight === round) refreshInFlight = null;
@@ -175,8 +176,6 @@ async function runRefresh(
   const summaryWindow = { epoch: summaryEpoch, generation };
   chatSummaryStore.activeSummaryWindow = summaryWindow;
   const metadataEpoch = chatSummaryStore.chatMetadataEpoch;
-  refreshing = true;
-  refreshGeneration = generation;
   try {
     const boxes = await c.base.talk.getMessageBoxes({
       messageBoxListRequest: {
@@ -530,19 +529,6 @@ async function runRefresh(
       chatSummaryStore.capChatSummaryVersions();
     }
     timings.record("chats.refresh", performance.now() - started);
-    // An old round must not clear or consume the new session's coalescing
-    // state after logout/login raced its completion.
-    if (refreshGeneration === generation) {
-      refreshing = false;
-      if (refreshAgain && live()) {
-        refreshAgain = false;
-        // Start the coalesced round immediately, but let this round's caller
-        // observe its completed snapshot even if pushes never stop arriving.
-        void refreshChats();
-      } else {
-        refreshAgain = false;
-      }
-    }
   }
 }
 
@@ -555,14 +541,17 @@ function haltIfCurrent(c: Client, generation: number, error: unknown): void {
   ) haltForRestriction(error);
 }
 
-// One listener per lifetime for the debounce and retry timers together.
-let timerSignal: AbortSignal | null = null;
-function bindRefreshTimers(signal: AbortSignal): void {
-  if (timerSignal === signal) return;
-  timerSignal = signal;
+// A manual lift keeps the client and generation but replaces the signal.
+// Detach the cancelled promise immediately so syncNow never waits for it.
+let refreshSignal: AbortSignal | null = null;
+function bindRefreshLifetime(signal: AbortSignal): void {
+  if (refreshSignal === signal) return;
+  refreshSignal = signal;
   signal.addEventListener("abort", () => {
-    if (timerSignal !== signal) return;
-    timerSignal = null;
+    if (refreshSignal !== signal) return;
+    refreshSignal = null;
+    refreshing = false;
+    refreshInFlight = null;
     clearRefreshRetry();
     refreshDebouncer.clear();
     refreshAgain = false;
@@ -603,24 +592,39 @@ function incrementalRefreshDue(): boolean {
  * Picks the round kind for one refresh. Kept next to runRefresh so the tests
  * that drive the full round drive this decision with it.
  */
-async function startRound(c: Client, generation: number): Promise<boolean> {
+async function startRound(
+  c: Client,
+  generation: number,
+  signal = automaticWorkSignal(c, generation),
+): Promise<boolean> {
   // Every automatic caller (the poll, the debouncer, the retry timer, the
   // refreshAgain chain) funnels through here; a halted account answers them
   // all with "not fresh" and no request. syncNow lifts the halt before it
   // asks, so the one round a user wanted still runs.
   if (restriction) return false;
-  const signal = automaticWorkSignal(c, generation);
   const live = () =>
     !signal.aborted && !restriction && sessionIsCurrent(c, generation);
   if (!live()) return false;
-  bindRefreshTimers(signal);
+  bindRefreshLifetime(signal);
+  refreshing = true;
+  refreshGeneration = generation;
   const run = forceFullRefresh || !incrementalRefreshDue()
     ? runRefresh
     : runIncrementalRefresh;
-  return await withAutomaticTrafficGuard(
-    () => run(c, generation, live),
-    signal,
-  );
+  try {
+    return await withAutomaticTrafficGuard(
+      () => run(c, generation, live),
+      signal,
+    );
+  } finally {
+    // A late result must never consume a newer lifetime's queued refresh.
+    if (refreshSignal === signal && refreshGeneration === generation) {
+      refreshing = false;
+      const rerun = refreshAgain && live();
+      refreshAgain = false;
+      if (rerun) void refreshChats();
+    }
+  }
 }
 
 /**
@@ -648,8 +652,6 @@ async function runIncrementalRefresh(
   live: () => boolean,
 ): Promise<boolean> {
   const started = performance.now();
-  refreshing = true;
-  refreshGeneration = generation;
   // Keep the entries visible to markChatRead while requests are in flight.
   // Reads settle pending in place. Pushes replace the entry and carry its
   // balance forward, so this round can only consume its original entries.
@@ -899,17 +901,6 @@ async function runIncrementalRefresh(
     return false;
   } finally {
     timings.record("chats.refresh", performance.now() - started);
-    // Same coalescing contract as the full round: an old generation leaves
-    // the new session's state alone.
-    if (refreshGeneration === generation) {
-      refreshing = false;
-      if (refreshAgain && live()) {
-        refreshAgain = false;
-        void refreshChats();
-      } else {
-        refreshAgain = false;
-      }
-    }
   }
 }
 // enil:incremental-end
@@ -937,6 +928,7 @@ export function onFullRound(
 
 /** Login resets the round bookkeeping it retires; see logoutClaimed. */
 export function resetRefreshRound(generation: number): void {
+  refreshSignal = null;
   refreshing = false;
   refreshAgain = false;
   refreshGeneration = generation;
