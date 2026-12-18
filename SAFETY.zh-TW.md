@@ -225,7 +225,8 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
   暫存副本。核對時若 JSONL 提供原文，或密文版本與索引原文相符，就會移除副本。
   若稍後才完成解密，必須等版本相符的明文寫入 JSONL 後才移除副本。無法核對的副本會
   跨重建保留，刪除訊息或聊天室時一併移除。若結構驗證通過後修復失敗，
-  SQLite 會回滾交易，daemon 在下次開啟時重試。過程不會向 LINE 補抓。
+  SQLite 會回滾交易，daemon 在下次開啟時重試。若 SQLite 確認資料庫損壞或格式無效，仍會
+  重建索引。索引在替換密文前保留原本已核對的原文與版本，供追加失敗時復原。修復只用本機資料。
 - Agent 介面（`enil-ctl`、`enil-mcp`）提供 fail-closed 護欄：
   `ENIL_LOCK_PROFILE`、`ENIL_READONLY=1`、`ENIL_AGENT_DRAFT_ONLY=1`、
   `ENIL_ALLOW_CHATS`、`ENIL_AGENT_RATE_LIMIT`，以及僅限本機迴路的 `--webhook`

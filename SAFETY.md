@@ -318,8 +318,10 @@ How messages are stored:
   reaches JSONL. Unresolved copies survive reindexing until the message or
   chat is deleted.
   If repair fails after schema validation, SQLite rolls back the transaction
-  and the daemon retries on the next open. The repair does not request messages
-  from LINE.
+  and the daemon retries on the next open. A confirmed SQLite corruption or
+  invalid database error still triggers an index rebuild. Before a speculative
+  ciphertext replacement, the index preserves the previous verified body and
+  version so a failed append can recover it. Repair uses local data only.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`

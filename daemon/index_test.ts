@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 import { stamp } from "./modules/historypages.ts";
+import { openVersionedDatabase } from "./modules/sqlite.ts";
 import { mergeJsonlRecord, sealedVersion } from "./modules/jsonl.ts";
 import { createMessageIndex } from "./modules/index.ts";
 import { type SearchArgs, searchArgs } from "./modules/search.ts";
@@ -398,6 +399,35 @@ Deno.test("stale nonempty recalled_text is reconciled once from v2 and v3 withou
   }
 });
 
+Deno.test("confirmed SQLite corruption during repair still rebuilds the cache", async () => {
+  for (const errcode of [11, 26, 11 | (1 << 8)]) {
+    await withEnv((_dir, _root, path) => {
+      const opts = {
+        schemaVersion: 1,
+        schemaSql: "CREATE TABLE sample (id INTEGER); PRAGMA user_version=1;",
+        busyTimeoutMs: 0,
+      };
+      const seed = openVersionedDatabase(path, opts);
+      seed.exec("INSERT INTO sample VALUES (1)");
+      seed.close();
+      const db = openVersionedDatabase(path, {
+        ...opts,
+        repair(_db, version) {
+          if (version === 1) {
+            throw Object.assign(new Error("damaged page"), { errcode });
+          }
+        },
+      });
+      try {
+        assertEquals(db.prepare("SELECT * FROM sample").all(), []);
+      } finally {
+        db.close();
+      }
+      return Promise.resolve();
+    });
+  }
+});
+
 Deno.test("repair SQL failure preserves a validated index and retries the migration", async () => {
   for (const version of [2, 3]) {
     await withEnv(async (_dir, root, path) => {
@@ -557,6 +587,41 @@ Deno.test("a sealed append before first reconciliation preserves the only legacy
       }
     });
   }
+});
+
+Deno.test("failed ciphertext replacements cannot erase a compacted recall's only verified body", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const store = createMessageStore(root);
+    const sealed = (id: number, byte: number) =>
+      msg(id, "", {
+        chunks: [new Uint8Array([byte])],
+        contentMetadata: { UNSENT: "true" },
+      });
+    store.append(ME, A, [sealed(1, 1), sealed(2, 2)]);
+    await store.flush();
+    const initial = createMessageIndex(path);
+    await initial.syncAccount(ME, root);
+    initial.close();
+    const db = new DatabaseSync(path);
+    db.exec("UPDATE messages SET recalled_text='sole verified body'");
+    db.close();
+    const index = createMessageIndex(path);
+    const live = createMessageStore(root, { onWrite: index.storeObserver });
+    const write = Deno.writeTextFile;
+    try {
+      Deno.writeTextFile = () => Promise.reject(new Error("disk full"));
+      live.append(ME, A, [sealed(1, 9), sealed(2, 2)]);
+      await live.flush();
+      Deno.writeTextFile = write;
+      // Release the retained privacy markers before asking for reconciliation.
+      await live.flush();
+      await index.syncAccount(ME, root);
+      assertEquals(index.listRecalled(ME).map((r) => r.id), ["2", "1"]);
+    } finally {
+      Deno.writeTextFile = write;
+      index.close();
+    }
+  });
 });
 
 Deno.test("failed late plaintext flush preserves unverified_recalls across restart until durable flush", async () => {

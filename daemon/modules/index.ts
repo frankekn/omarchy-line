@@ -378,6 +378,27 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
       ) {
         db.exec(REPAIR_RECALLS);
       }
+      // A speculative replacement can erase the sole copy of a compacted
+      // recall. Remember its verified version until JSONL settles the write.
+      if (
+        !db.prepare(
+          "SELECT 1 FROM pragma_table_info('unverified_recalls') WHERE name='verified_version'",
+        ).get()
+      ) {
+        db.exec(
+          "ALTER TABLE unverified_recalls ADD COLUMN verified_version TEXT NOT NULL DEFAULT ''",
+        );
+      }
+      db.exec(`CREATE TEMP TRIGGER stage_replaced_recall
+        BEFORE UPDATE OF recalled_text ON main.messages
+        WHEN old.unsent=1 AND old.recalled_text!='' AND old.sealed_version!=''
+          AND old.sealed_version!=new.sealed_version
+          AND NOT EXISTS (SELECT 1 FROM unverified_recalls u WHERE
+            u.my_mid=old.my_mid AND u.chat_mid=old.chat_mid AND u.id=old.id)
+        BEGIN
+          INSERT OR IGNORE INTO unverified_recalls(my_mid,chat_mid,id,body,verified_version)
+            VALUES(old.my_mid,old.chat_mid,old.id,old.recalled_text,old.sealed_version);
+        END;`);
       db.exec(INVALIDATE_EMPTY_PAGES);
     },
   });
@@ -538,17 +559,8 @@ export function createMessageIndex(
       ).all(...params) as unknown as CjkFtsRow[];
       changed.push(...rows);
     }
-    // A recall can arrive while decryption is still running. Only fill
-    // the archive column for that exact ciphertext, never searchable text.
-    if (!changed.length && expectedSealedVersion) {
-      database.prepare(
-        `UPDATE messages SET recalled_text = ?
-         WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 1
-         AND recalled_text = '' AND sealed_version = ?
-         AND NOT EXISTS (SELECT 1 FROM unverified_recalls u
-           WHERE u.my_mid=messages.my_mid AND u.chat_mid=messages.chat_mid AND u.id=messages.id)`,
-      ).run(text || fileName, myMid, chatMid, id, expectedSealedVersion);
-    }
+    // Recalled overlays become visible only when onFileSynced verifies the
+    // matching ciphertext against the durable batch.
     syncCjkFtsRows(database, changed, true);
   }
 
@@ -927,8 +939,8 @@ export function createMessageIndex(
               const verified = database.prepare(
                 `UPDATE messages SET recalled_text = ?
                  WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1 AND sealed_version=?
-                 AND EXISTS (SELECT 1 FROM unverified_recalls u
-                   WHERE u.my_mid=messages.my_mid AND u.chat_mid=messages.chat_mid AND u.id=messages.id)`,
+                 AND (recalled_text='' OR EXISTS (SELECT 1 FROM unverified_recalls u
+                   WHERE u.my_mid=messages.my_mid AND u.chat_mid=messages.chat_mid AND u.id=messages.id))`,
               ).run(idx.recalledText, myMid, chat, id, idx.sealedVersion);
               if (verified.changes) {
                 database.prepare(
@@ -1276,7 +1288,7 @@ export function createMessageIndex(
           // the same recalled ciphertext. Never put it in pages or FTS.
           const unverified = new Map<string, string>();
           const priorBody = database.prepare(
-            `SELECT recalled_text, sealed_version, body
+            `SELECT recalled_text, sealed_version, body, verified_version
             FROM messages LEFT JOIN unverified_recalls USING(my_mid,chat_mid,id)
             WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1`,
           );
@@ -1284,13 +1296,15 @@ export function createMessageIndex(
             if (!record.unsent || record.recalledText) continue;
             const saved = priorBody.get(myMid, chatMid, record.id);
             if (!saved) continue;
-            const uncommitted = lifecycle.isUncommitted(
-              myMid,
-              chatMid,
-              record.id,
-            );
             if (
-              !uncommitted &&
+              record.sealedVersion && !replaced.has(record.id) &&
+              record.sealedVersion === saved.verified_version &&
+              typeof saved.body === "string" && saved.body
+            ) {
+              record.recalledText = saved.body;
+              continue;
+            }
+            if (
               record.sealedVersion &&
               saved.sealed_version === record.sealedVersion &&
               !replaced.has(record.id) &&

@@ -102,6 +102,15 @@ export function openVersionedDatabase(
     } catch (cause) {
       // Closing rolls back the transaction. A missing table in a repair
       // statement must never authorize deleting an already validated DB.
+      const code = cause && typeof cause === "object" && "errcode" in cause
+        ? cause.errcode
+        : undefined;
+      // Preserve SQLite's positive CORRUPT and NOTADB diagnoses, including
+      // extended codes. SQL errors in the repair itself are not evidence.
+      if (
+        typeof code === "number" && Number.isSafeInteger(code) && code > 0 &&
+        ((code & 0xff) === 11 || (code & 0xff) === 26)
+      ) throw cause;
       throw new Error("SQLite repair failed", { cause });
     }
   }
