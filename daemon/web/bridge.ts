@@ -71,6 +71,8 @@ const MAX_INBOUND_BYTES = 4 * 1024 * 1024;
 const MAX_INBOUND_QUEUE = BRIDGE_ORDINARY_QUEUE_MAX +
   BRIDGE_MEDIA_QUEUE_MAX + BRIDGE_MEMBERS_QUEUE_MAX;
 const MAX_PENDING_COMMANDS = MAX_INBOUND_QUEUE;
+const MAX_LOCAL_LIVE_QUEUE = REPLAY_LIMIT;
+const MAX_LOCAL_LIVE_BYTES = MAX_INBOUND_BYTES;
 export const CLOSE_DAEMON_OFFLINE = 4001;
 const CLOSE_TOO_SLOW = 4002;
 const CLOSE_BAD_FRAME = 4003;
@@ -377,6 +379,9 @@ export function bridge(
   let conn: Deno.UnixConn | null = null;
   let localUnsub: (() => void) | null = null;
   let localRelease: (() => void) | null = null;
+  let bufferingLocal = false;
+  let pendingLive: string[] = [];
+  let pendingLiveBytes = 0;
   const localAbort = new AbortController();
   let closed = false;
   const close = () => shut(1001, "server stopped");
@@ -399,6 +404,9 @@ export function bridge(
   const shut = (code: number, reason: string) => {
     if (closed) return;
     closed = true;
+    bufferingLocal = false;
+    pendingLive = [];
+    pendingLiveBytes = 0;
     localAbort.abort();
     deps.onFocus?.("", "");
     ready();
@@ -636,22 +644,121 @@ export function bridge(
   };
   ws.onopen = async () => {
     if (deps.localBus) {
+      const bus = deps.localBus;
       if (closed) return;
-      localRelease = deps.localBus.onConnect?.() ?? null;
-      localUnsub = deps.localBus.subscribe(send);
-      announceVersion();
-      const sid = deps.localBus.streamId?.();
-      if (sid) {
-        send(streamFrame(sid, deps.localBus.eventsCurrent?.(cursor)));
-      }
-      await deps.feed.add(send, delta);
-      if (closed) {
+      try {
+        const release = bus.onConnect?.() ?? null;
+        if (closed) {
+          try {
+            release?.();
+          } catch { /* closed */ }
+          return;
+        }
+        localRelease = release;
+        announceVersion();
+        if (closed) return;
+        const initialValid = bus.captureValidity?.();
+        const feedSession = initialValid
+          ? null
+          : await deps.feed.captureReplaySession();
+        if (closed) return;
+        const initialStreamId = bus.streamId?.() ?? "";
+        bufferingLocal = true;
+        const onLocalLine = (line: string) => {
+          if (closed) return;
+          if (!bufferingLocal) {
+            send(line);
+            return;
+          }
+          if (initialValid && !initialValid()) {
+            shut(CLOSE_DAEMON_OFFLINE, "daemon session changed");
+            return;
+          }
+          const bytes = line.length > MAX_LOCAL_LIVE_BYTES
+            ? MAX_LOCAL_LIVE_BYTES + 1
+            : encoder.encode(line).length;
+          if (
+            pendingLive.length >= MAX_LOCAL_LIVE_QUEUE ||
+            pendingLiveBytes + bytes > MAX_LOCAL_LIVE_BYTES
+          ) {
+            shut(CLOSE_TOO_SLOW, "too slow");
+            return;
+          }
+          pendingLive.push(line);
+          pendingLiveBytes += bytes;
+        };
+        const unsub = bus.subscribe(onLocalLine);
+        if (closed) {
+          try {
+            unsub();
+          } catch { /* closed */ }
+          return;
+        }
+        localUnsub = unsub;
+        const localSessionChanged = (sid: string): boolean => {
+          if (initialValid && !initialValid()) return true;
+          if (
+            feedSession !== null &&
+            (feedSession.boot !== undefined ||
+              feedSession.status !== undefined ||
+              pendingLive.length > 0) &&
+            !feedSession.valid()
+          ) return true;
+          return (initialStreamId !== "" || pendingLive.length > 0) &&
+            sid !== initialStreamId;
+        };
+        let replayEvents: string | null = null;
+        let seeded = false;
+        await deps.feed.add(send, delta, () => {
+          if (closed) return false;
+          const sid = bus.streamId?.() ?? "";
+          if (localSessionChanged(sid)) {
+            shut(CLOSE_DAEMON_OFFLINE, "daemon session changed");
+            return false;
+          }
+          replayEvents = bus.eventsFrame(cursor);
+          if (sid) {
+            send(
+              streamFrame(
+                sid,
+                replayEvents !== null &&
+                  pendingLive.length === 0 &&
+                  Boolean(bus.eventsCurrent?.(cursor)),
+              ),
+            );
+          }
+          seeded = true;
+          return !closed;
+        });
+        if (closed) return;
+        const sidAfter = bus.streamId?.() ?? "";
+        if (localSessionChanged(sidAfter)) {
+          shut(CLOSE_DAEMON_OFFLINE, "daemon session changed");
+          return;
+        }
+        if (!seeded) {
+          replayEvents = bus.eventsFrame(cursor);
+        }
+        if (replayEvents) send(replayEvents);
+        while (!closed && pendingLive.length > 0) {
+          if (localSessionChanged(bus.streamId?.() ?? "")) {
+            shut(CLOSE_DAEMON_OFFLINE, "daemon session changed");
+            return;
+          }
+          const batch = pendingLive;
+          pendingLive = [];
+          pendingLiveBytes = 0;
+          for (const line of batch) {
+            if (closed) return;
+            send(line);
+          }
+        }
+        if (closed) return;
+        bufferingLocal = false;
         ready();
-        return;
+      } catch {
+        shut(CLOSE_DAEMON_OFFLINE, "daemon offline");
       }
-      const events = deps.localBus.eventsFrame(cursor);
-      if (events) send(events);
-      ready();
       return;
     }
     try {

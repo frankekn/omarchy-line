@@ -46,8 +46,8 @@ of them must update this page in the same commit.
   with `ABUSE_BLOCK`, `BANNED`, or `EXCESSIVE_ACCESS`, the daemon makes no
   LINE request on its own until you act. It ends the push loop and blocks
   further frames on open push uploads and key lookups from queued push
-  events. It cancels pending refresh retries, push reconnect waits and
-  automatic media downloads. A shared transfer continues if another caller
+  events. It cancels pending refresh retries, push reconnect waits, background
+  name confirmations and automatic media downloads. A shared transfer continues if another caller
   still needs it. Lifting the pause does not restart cancelled work. A refusal
   during profile setup keeps the saved credentials behind the same pause and
   skips automatic logout. The panel shows `LINE restricted this account
@@ -305,9 +305,11 @@ How messages are stored:
 - When someone unsends a message, the daemon marks it as unsent. The original
   content stays on disk (`index.db` keeps `recalled_text` out of normal search
   and history, accessible only through the explicit opt-in `recalled` query).
-  This also applies when decryption finishes after the recall. The upgrade from
-  index version 2 to 3 flags chats with missing recall content for a one-time
-  recheck against local JSONL. It does not request messages from LINE.
+  This also applies when decryption finishes after the recall. For existing v2 and v3
+  indexes, the daemon flags chats with recalls for a one-time check against
+  local JSONL, including entries with stale text. It retains the index's only
+  copy of plaintext for matching compacted ciphertext and records completion
+  in `index_repairs`. It does not request messages from LINE.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`

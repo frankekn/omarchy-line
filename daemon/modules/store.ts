@@ -483,12 +483,14 @@ export function createMessageStore(
     }
   }
 
-  function callSetPending(f: ChatFile, pending: boolean): void {
+  function callSetPending(f: ChatFile, pending: boolean): boolean {
     try {
       opts.onWrite?.setPending?.(f.key, pending);
+      return true;
     } catch {
       f.observerDirty = true;
       if (!pending) notifyFileDirty(f);
+      return false;
     }
   }
 
@@ -1035,20 +1037,23 @@ export function createMessageStore(
       }
       f.flushing = undefined;
       const gen = ++f.deleteGen;
-      callSetPending(f, true);
       f.pending = [];
       f.hiddenUntilReload = undefined;
       clearIndex(f);
       f.diskLines = 0;
       f.loaded = true;
-      // Retire search rows before yielding. onAppend already indexes any
-      // messages that arrive while the old archive is being unlinked.
+      // Retire search rows before marking the unlink pending so a clean delete
+      // does not look like a delete racing an active write. onAppend already
+      // indexes any messages that arrive while the old archive is being unlinked.
+      let observerFailed = false;
       try {
         opts.onWrite?.onDeleteChat?.(myMid, chat);
       } catch {
         f.observerDirty = true;
-        notifyFileDirty(f, ids);
+        observerFailed = true;
       }
+      if (!callSetPending(f, true)) observerFailed = true;
+      if (observerFailed) notifyFileDirty(f, ids);
       await queueWork(f, async () => {
         try {
           await scanJsonl(f.path, (line) => {

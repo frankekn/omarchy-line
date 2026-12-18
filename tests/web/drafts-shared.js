@@ -222,4 +222,54 @@ export async function sharedDrafts(h) {
   await until(() => sharedText === "newer in first tab", "first-tab re-edit");
   await context.close();
   h.step("shared-drafts-revert-composition-suggestion-and-remote-events");
+  await draftDuringFlush(h);
+}
+
+async function draftDuringFlush(h) {
+  const context = await h.context({ locale: "en-US" });
+  const page = await context.newPage();
+  const { bootId } = await h.state();
+  let writes = 0;
+  const tap = await tapSocket(page, {
+    client(frame, { socket }) {
+      const reply = (data) =>
+        socket.send(JSON.stringify({ id: frame.id, ok: true, data }));
+      if (frame.cmd === "draftSet") {
+        // Drop the first acknowledgement. On reconnect, the old event
+        // arrives before the pending write in a different chat completes.
+        if (++writes === 1) return false;
+        socket.send(JSON.stringify({
+          boot: bootId,
+          event: {
+            kind: "draft",
+            chat: CHAT,
+            seq: 100001,
+            draftAction: "set",
+            draft: { chat: CHAT, text: "old replay" },
+          },
+        }));
+        reply({});
+        return false;
+      }
+      if (frame.cmd !== "draftsList") return true;
+      const drafts = writes >= 2 ? [{ chat: CHAT, text: "new snapshot" }] : [];
+      reply({ drafts, suggestions: [] });
+      return false;
+    },
+  });
+  await h.signIn(page);
+  const input = page.locator("#message-input");
+  await page.getByRole("button", { name: /STUB Alice/ }).click();
+  await input.fill("pending in other chat");
+  await until(() => writes === 1, "pending write");
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await page.getByRole("log").getByText("晚上回來吃飯嗎？").waitFor();
+  await tap.socket.close({ code: 4001, reason: "offline" });
+  await until(
+    async () => await input.inputValue() === "new snapshot",
+    "draft list supersedes the event received during flush",
+  );
+  assert.equal(writes, 2);
+  await context.close();
+  h.step("draft-list-supersedes-event-during-flush");
 }

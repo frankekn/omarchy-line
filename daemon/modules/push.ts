@@ -467,6 +467,9 @@ async function onEditedMessage(
         setChats(rows);
         bumpChatsRevision(rows[at]);
       }
+      if (message.id && !chatSummaryStore.chatSummaryMessageIds.get(chat)) {
+        chatSummaryStore.chatSummaryMessageIds.set(chat, message.id);
+      }
       chatSummaryStore.summaryCache.delete(chat);
       chatSummaryStore.chatSummaryEpoch++;
       chatSummaryVersions.delete(chat);

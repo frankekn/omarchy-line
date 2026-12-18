@@ -181,9 +181,35 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
         assertEquals(page.events.map((e) => e.seq), [1, 3]);
         assert(!log.since(2).truncated);
       }
+      const message = ev(2, "message").message!;
+      const reaction = { type: "LOVE", count: 1, mine: true };
+      const partial = { chat: "c1", id: "2" };
       for (
         const patch of [
           { kind: "bad-kind" },
+          { kind: "edit", message: partial },
+          { kind: "history", messages: [message, partial] },
+          { kind: "reaction", messageId: "2", reactions: [null] },
+          { kind: "draft", draftAction: "suggest", suggestion: partial },
+          ...[
+            { mediaState: "invalid" },
+            { time: "2" },
+            { reactions: [null] },
+            { reactions: [{ ...reaction, count: -1 }] },
+            { mentions: [{ start: 2, end: 2, all: true, name: "all" }] },
+            { sticons: [{ start: 0, end: 3, url: "" }] },
+            { replyTo: {} },
+            { readBy: { count: -1, all: false } },
+            { postEvent: { kind: "album", album: "", count: 1 } },
+            { chatEvent: { kind: "unknown", actor: "" } },
+            { flexImages: [null] },
+            {
+              location: { title: "", address: "", latitude: 91, longitude: 0 },
+            },
+          ].map((fields) => ({
+            kind: "message",
+            message: { ...message, ...fields },
+          })),
           { kind: "message" },
           { kind: "history", messages: [{ chat: "other", id: "1" }] },
           {
@@ -201,6 +227,30 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
         );
         assert(log.since(1, { limit: 1 }).truncated);
         assertEquals(log.since(1, { limit: 1 }).events, []);
+      }
+      // Sparse optional metadata and removing the last reaction are valid.
+      for (
+        const event of [
+          { kind: "edit", message: { ...message, replyTo: { id: "1" } } },
+          { kind: "reaction", messageId: "2", reactions: [] },
+          {
+            kind: "history",
+            messages: [{ ...message, reactions: [reaction] }],
+          },
+          {
+            kind: "draft",
+            draftAction: "suggest",
+            suggestion: { ...partial, text: "ok", createdAt: 0 },
+          },
+        ]
+      ) {
+        db.prepare("UPDATE events SET kind=?, payload=? WHERE seq=2").run(
+          event.kind,
+          JSON.stringify({ ...valid, ...event }),
+        );
+        const page = log.since(1);
+        assert(!page.truncated);
+        assertEquals(page.events.map((row) => row.seq), [2, 3]);
       }
     } finally {
       db.close();

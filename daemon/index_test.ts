@@ -274,6 +274,293 @@ Deno.test("v2 compacted recalls retain the sole archived copy only for matching 
   });
 });
 
+Deno.test("stale nonempty recalled_text is reconciled once from v2 and v3 without rescanning unrelated chats or subsequent launches", async () => {
+  for (const legacyVersion of [2, 3]) {
+    await withEnv(async (_dir, root, path) => {
+      const sealed = (
+        id: number,
+        byte: number,
+        extra: Record<string, unknown> = {},
+      ) =>
+        msg(id, "", {
+          chunks: [new Uint8Array([byte])],
+          contentMetadata: { UNSENT: "true" },
+          ...extra,
+        });
+      const original3 = msg(3, "", { chunks: [new Uint8Array([3])] });
+      const replaced3 = sealed(3, 30);
+      const store = createMessageStore(root);
+      store.append(ME, A, [sealed(1, 1), sealed(2, 2), original3]);
+      store.plain(ME, A, original3, { text: "stale-replaced" });
+      store.append(ME, A, [
+        replaced3,
+        msg(4, "", { contentMetadata: { UNSENT: "true" } }),
+        msg(5, "actual-text", { contentMetadata: { UNSENT: "true" } }),
+      ]);
+      store.append(ME, B, [msg(10, "unrelated-b", { to: B })]);
+      await store.flush();
+
+      const initial = createMessageIndex(path);
+      try {
+        await initial.syncAccount(ME, root);
+      } finally {
+        initial.close();
+      }
+
+      const legacy = new DatabaseSync(path);
+      try {
+        legacy.exec(
+          `DROP TABLE IF EXISTS index_repairs; PRAGMA user_version = ${legacyVersion};
+           UPDATE messages SET recalled_text = 'saved' WHERE id = '1';
+           UPDATE messages SET recalled_text = 'stale-mismatch' WHERE id = '2';
+           UPDATE messages SET recalled_text = 'stale-replaced' WHERE id = '3';
+           UPDATE messages SET recalled_text = 'stale-unsealed' WHERE id = '4';
+           UPDATE messages SET recalled_text = 'stale-old' WHERE id = '5';`,
+        );
+        legacy.prepare("UPDATE messages SET sealed_version = ? WHERE id = '2'")
+          .run(sealedVersion(sealed(2, 9)));
+        assertEquals(
+          legacy.prepare(
+            "SELECT count(*) AS n FROM messages WHERE unsent = 1 AND recalled_text = ''",
+          ).get()?.n,
+          0,
+        );
+        assertEquals(
+          legacy.prepare("SELECT count(*) AS n FROM indexed_files").get()?.n,
+          2,
+        );
+      } finally {
+        legacy.close();
+      }
+
+      const pathA = `${root}/${ME}/${A}.jsonl`;
+      const pathB = `${root}/${ME}/${B}.jsonl`;
+      const origReadText = Deno.readTextFile;
+      let readsA = 0;
+      let readsB = 0;
+      Deno.readTextFile = ((
+        file: string | URL,
+        options?: Deno.ReadFileOptions,
+      ) => {
+        if (file === pathA) readsA++;
+        if (file === pathB) readsB++;
+        return origReadText(file, options);
+      }) as typeof Deno.readTextFile;
+      try {
+        const upgraded = createMessageIndex(path);
+        try {
+          await upgraded.syncAccountIfNeeded(ME, root);
+          assertEquals(readsA, 1);
+          assertEquals(readsB, 0);
+          assertEquals(
+            upgraded.listRecalled(ME).map((r) => [r.id, r.recalledText]),
+            [["5", "actual-text"], ["1", "saved"]],
+          );
+          assertEquals(upgraded.getMessageRow(ME, A, "2")?.recalled_text, "");
+          assertEquals(upgraded.getMessageRow(ME, A, "3")?.recalled_text, "");
+          assertEquals(upgraded.getMessageRow(ME, A, "4")?.recalled_text, "");
+          assertEquals(
+            upgraded.getMessageRow(ME, B, "10")?.text,
+            "unrelated-b",
+          );
+          for (const q of ["saved", "stale", "actual"]) {
+            assertEquals(upgraded.search(ME, args(q), () => false).hits, []);
+          }
+        } finally {
+          upgraded.close();
+        }
+
+        const reopened = createMessageIndex(path);
+        try {
+          await reopened.syncAccountIfNeeded(ME, root);
+          assertEquals(readsA, 1);
+          assertEquals(readsB, 0);
+          assertEquals(
+            reopened.listRecalled(ME).map((r) => [r.id, r.recalledText]),
+            [["5", "actual-text"], ["1", "saved"]],
+          );
+          const inspect = new DatabaseSync(path, { readOnly: true });
+          try {
+            assertEquals(
+              inspect.prepare("PRAGMA user_version").get()?.user_version,
+              3,
+            );
+          } finally {
+            inspect.close();
+          }
+        } finally {
+          reopened.close();
+        }
+      } finally {
+        Deno.readTextFile = origReadText;
+      }
+    });
+  }
+});
+
+Deno.test("explicit empty chunks matches omitted chunks on recalled ciphertext originals", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const replay = createMessageIndex(`${path}.replay`);
+    const compactedReplay = createMessageIndex(`${path}.compacted`);
+    const store = createMessageStore(root, {
+      onWrite: index.storeObserver,
+      compactMinLines: 4,
+    });
+    try {
+      const orig1 = msg(1, "", { chunks: [new Uint8Array([1])] });
+      const orig2 = msg(2, "", { chunks: [new Uint8Array([2])] });
+      const orig3 = msg(3, "", { chunks: [new Uint8Array([3])] });
+      const orig4 = msg(4, "", { chunks: [new Uint8Array([4])] });
+      const orig5 = msg(5, "", { chunks: [new Uint8Array([5])] });
+      const orig6 = msg(6, "", { chunks: [new Uint8Array([6])] });
+      const orig7 = msg(7, "", { chunks: [new Uint8Array([7])] });
+      const orig8 = msg(8, "", { chunks: [new Uint8Array([8])] });
+
+      // 1-2: prior plaintext, then recall with chunks omitted vs chunks:[].
+      store.append(ME, A, [orig1, orig2]);
+      store.plain(ME, A, orig1, { text: "kept-omitted" });
+      store.plain(ME, A, orig2, { text: "kept-empty" });
+      store.append(ME, A, [
+        msg(1, "", { contentMetadata: { UNSENT: "true" } }),
+        msg(2, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
+      ]);
+
+      // 3-4: recall with chunks omitted vs chunks:[], then late plaintext.
+      store.append(ME, A, [orig3, orig4]);
+      store.append(ME, A, [
+        msg(3, "", { contentMetadata: { UNSENT: "true" } }),
+        msg(4, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
+      ]);
+      store.plain(ME, A, { ...orig4, chunks: [new Uint8Array([99])] }, {
+        text: "wrong-version",
+      });
+      store.plain(ME, A, orig3, { text: "late-omitted" });
+      store.plain(ME, A, orig4, { text: "late-empty" });
+
+      // 5-6: tombstone then recall with chunks omitted vs chunks:[].
+      store.append(ME, A, [orig5, orig6]);
+      store.plain(ME, A, orig5, { text: "tomb-omitted" });
+      store.plain(ME, A, orig6, { text: "tomb-empty" });
+      store.tombstone(ME, A, "5");
+      store.tombstone(ME, A, "6");
+      store.append(ME, A, [
+        msg(5, "", { contentMetadata: { UNSENT: "true" } }),
+        msg(6, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
+      ]);
+
+      // 7-8: recall arrives before original ciphertext, omitted vs chunks:[].
+      store.append(ME, A, [
+        msg(7, "", { contentMetadata: { UNSENT: "true" } }),
+        msg(8, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
+      ]);
+      store.append(ME, A, [orig7, orig8]);
+      store.plain(ME, A, orig7, { text: "before-omitted" });
+      store.plain(ME, A, orig8, { text: "before-empty" });
+
+      await store.flush();
+      await replay.syncAccount(ME, root);
+
+      const expected = [
+        ["8", "before-empty"],
+        ["7", "before-omitted"],
+        ["6", "tomb-empty"],
+        ["5", "tomb-omitted"],
+        ["4", "late-empty"],
+        ["3", "late-omitted"],
+        ["2", "kept-empty"],
+        ["1", "kept-omitted"],
+      ];
+      assertEquals(
+        index.listRecalled(ME).map((r) => [r.id, r.recalledText]),
+        expected,
+      );
+      assertEquals(
+        replay.listRecalled(ME).map((r) => [r.id, r.recalledText]),
+        expected,
+      );
+      for (
+        const [id, orig] of [
+          ["1", orig1],
+          ["2", orig2],
+          ["3", orig3],
+          ["4", orig4],
+          ["5", orig5],
+          ["6", orig6],
+          ["7", orig7],
+          ["8", orig8],
+        ] as const
+      ) {
+        assertEquals(
+          replay.getMessageRow(ME, A, id)?.sealed_version,
+          sealedVersion(orig),
+        );
+      }
+      for (const q of ["kept", "late", "tomb", "before", "wrong"]) {
+        assertEquals(index.search(ME, args(q), () => false).hits, []);
+        assertEquals(replay.search(ME, args(q), () => false).hits, []);
+      }
+
+      // Compaction must keep the preserved ciphertext and plaintext overlays.
+      for (let i = 0; i < 32; i++) store.reactions(ME, A, "1", new Map());
+      await store.flush();
+      const pathA = `${root}/${ME}/${A}.jsonl`;
+      const beforeLines = (await Deno.readTextFile(pathA)).trim().split("\n")
+        .length;
+      await store.tail(ME, A, 20);
+      await store.flush();
+      const afterLines = (await Deno.readTextFile(pathA)).trim().split("\n")
+        .length;
+      assert(afterLines < beforeLines);
+      await compactedReplay.syncAccount(ME, root);
+      assertEquals(
+        compactedReplay.listRecalled(ME).map((r) => [r.id, r.recalledText]),
+        expected,
+      );
+    } finally {
+      await store.flush().catch(() => {});
+      index.close();
+      replay.close();
+      compactedReplay.close();
+    }
+  });
+});
+
+Deno.test("sparse originals after recall keep the archive until a replacement body arrives", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const rebuilt = createMessageIndex(`${path}.rebuilt`);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    try {
+      for (const id of [1, 2, 3, 4]) {
+        const original = msg(id, "", { chunks: [new Uint8Array([id])] });
+        store.append(ME, A, [original]);
+        store.plain(ME, A, original, { text: `kept-${id}` });
+        store.tombstone(ME, A, String(id));
+      }
+      store.append(ME, A, [
+        msg(1, ""),
+        msg(2, "", { chunks: [] }),
+        msg(3, "edited"),
+        msg(4, "", { chunks: [new Uint8Array([9])] }),
+      ]);
+      await store.flush();
+      await rebuilt.syncAccount(ME, root);
+      for (const db of [index, rebuilt]) {
+        assertEquals(db.listRecalled(ME).map((r) => r.recalledText), [
+          "edited",
+          "kept-2",
+          "kept-1",
+        ]);
+        assertEquals(db.search(ME, args("edited"), () => false).hits, []);
+      }
+    } finally {
+      index.close();
+      rebuilt.close();
+    }
+  });
+});
+
 Deno.test("a recall carrying new ciphertext rejects late plaintext for the previous version", async () => {
   await withEnv(async (_dir, root, path) => {
     const index = createMessageIndex(path);
@@ -2106,6 +2393,44 @@ Deno.test("failed recall observer recovers recalled text and failed delete flush
       );
     } finally {
       reopened.close();
+    }
+  });
+});
+
+Deno.test("a clean chat deletion keeps the account synced, while failed unlink needs repair", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const remove = Deno.remove;
+    try {
+      store.append(ME, A, [msg(1, "before")]);
+      await store.flush();
+      await index.syncAccount(ME, root);
+      await store.deleteChat(ME, A);
+      assertEquals(index.getMessageRow(ME, A, "1"), null);
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+
+      store.append(ME, A, [msg(2, "again")]);
+      await store.flush();
+      const deleting = store.deleteChat(ME, A);
+      store.append(ME, A, [msg(3, "new")]);
+      await deleting;
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+      assertEquals(index.getMessageRow(ME, A, "2"), null);
+      assertEquals(index.getMessageRow(ME, A, "3")?.text, "new");
+
+      Deno.remove = (file, opts) =>
+        file === `${root}/${ME}/${A}.jsonl`
+          ? Promise.reject(new Deno.errors.PermissionDenied())
+          : remove(file, opts);
+      await store.deleteChat(ME, A);
+      assert(await index.syncAccountIfNeeded(ME, root));
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+    } finally {
+      Deno.remove = remove;
+      await store.flush();
+      index.close();
     }
   });
 });

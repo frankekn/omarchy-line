@@ -127,5 +127,141 @@ export async function eventsCatchup(h) {
   await until(() => reads(3).length >= 2, "unconfirmed cursor refresh");
   assert.deepEqual(reads(3), ["draftsList", "history"]);
   h.step("reuse-only-confirmed-recent-history-and-drafts");
+  await fast.close();
+
+  // Failed final event insert on boot-a then restart into boot-b on the same
+  // durable stream: after a starting snapshot and an authoritative truncated
+  // replay at seq 1, the page reconciles and accepts boot-b's live seq 2.
+  const rollback = await context.newPage();
+  const rollbackRequests = [];
+  let rollbackWs;
+  let rollbackAttempt = 0;
+  await rollback.routeWebSocket("**/api/ws", (ws) => {
+    rollbackWs = ws;
+    const round = ++rollbackAttempt;
+    ws.onMessage((raw) => {
+      const req = JSON.parse(raw);
+      if (req.web === "ping") {
+        ws.send(JSON.stringify({ web: "pong", probe: req.probe }));
+        return;
+      }
+      if (!req.cmd) return;
+      rollbackRequests.push({ round, cmd: req.cmd });
+      const data = req.cmd === "history"
+        ? [{
+          id: "77",
+          chat: CHAT,
+          time: 1,
+          text: round === 1 ? "Boot A history" : "Boot B reconciled history",
+          contentType: "NONE",
+          from: "u-peer",
+        }]
+        : req.cmd === "draftsList"
+        ? { drafts: [], suggestions: [] }
+        : [];
+      ws.send(JSON.stringify({ id: req.id, ok: true, data }));
+    });
+    if (round === 1) {
+      ws.send(JSON.stringify({ web: "stream", streamId: "same" }));
+      ws.send(JSON.stringify({
+        web: "state",
+        state: { ...state, bootId: "boot-a" },
+      }));
+      ws.send(JSON.stringify({
+        web: "events",
+        events: { bootId: "boot-a", streamId: "same", seq: 1, events: [] },
+      }));
+      return;
+    }
+    if (round === 2) {
+      const startingState = {
+        ...state,
+        bootId: "boot-b",
+        login: { status: "starting" },
+        me: null,
+        chats: [],
+      };
+      delete startingState.chatsRevision;
+      ws.send(JSON.stringify({ web: "stream", streamId: "same" }));
+      ws.send(JSON.stringify({ web: "state", state: startingState }));
+      return;
+    }
+    ws.send(JSON.stringify({ web: "stream", streamId: "same" }));
+    ws.send(JSON.stringify({
+      web: "state",
+      state: { ...state, bootId: "boot-b" },
+    }));
+    ws.send(JSON.stringify({
+      web: "events",
+      events: {
+        bootId: "boot-b",
+        streamId: "same",
+        seq: 1,
+        events: [],
+        truncated: true,
+      },
+    }));
+  });
+  await rollback.goto(h.base);
+  await rollback.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await rollback.getByRole("log").getByText("Boot A history").waitFor();
+  rollbackWs.send(JSON.stringify({
+    boot: "boot-a",
+    streamId: "same",
+    event: {
+      seq: 2,
+      at: Date.now(),
+      kind: "message",
+      chat: CHAT,
+      message: {
+        id: "78",
+        chat: CHAT,
+        time: 2,
+        text: "Unpersisted seq 2",
+        contentType: "NONE",
+        from: "u-peer",
+      },
+    },
+  }));
+  await rollback.getByRole("log").getByText("Unpersisted seq 2").waitFor();
+
+  await rollbackWs.close();
+  await until(() => rollbackAttempt === 2, "starting snapshot reconnect");
+  await rollback.locator("#line-login").waitFor();
+  await rollbackWs.close();
+  await until(() => rollbackAttempt === 3, "truncated rollback reconnect");
+  await rollback.getByRole("log").getByText("Boot B reconciled history")
+    .waitFor();
+  await until(
+    () =>
+      rollbackRequests.filter((r) => r.round === 3 && r.cmd === "history")
+        .length >= 2,
+    "truncated rollback history reload",
+  );
+  assert.equal(
+    await rollback.getByRole("log").getByText("Unpersisted seq 2").count(),
+    0,
+  );
+  rollbackWs.send(JSON.stringify({
+    boot: "boot-b",
+    streamId: "same",
+    event: {
+      seq: 2,
+      at: Date.now(),
+      kind: "message",
+      chat: CHAT,
+      message: {
+        id: "79",
+        chat: CHAT,
+        time: 3,
+        text: "Boot B live seq 2",
+        contentType: "NONE",
+        from: "u-peer",
+      },
+    },
+  }));
+  await rollback.getByRole("log").getByText("Boot B live seq 2").waitFor();
+  h.step("rollback-truncated-replay-accepts-live-seq");
+  await rollback.close();
   await context.close();
 }

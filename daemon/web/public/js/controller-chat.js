@@ -88,8 +88,22 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       syncHydratedMessages(account, chat, rows);
     });
   }
-  function clearHistoryCache() {
+  function clearHistoryCache(rollback = false) {
     historyStore.clear();
+    if (!rollback || !model.active) return;
+    // The old boot published rows past its durable head. Treat those rows
+    // as cached until the replacement page arrives. Preserve local sends
+    // and let only events received after rollback overlay the fresh page.
+    cachedIds = new Set(
+      model.messages.filter((row) => !row.pending).map(
+        (row) => String(row.id),
+      ),
+    );
+    model.historyEvents = [];
+    httpHistoryAbort?.abort();
+    httpHistoryAbort = null;
+    httpHistoryChat = "";
+    revalidateAfterHttp = false;
   }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own

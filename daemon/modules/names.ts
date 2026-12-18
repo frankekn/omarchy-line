@@ -24,7 +24,13 @@ import {
 } from "./caches.ts";
 import { avatarTokens, noteAvatar } from "./avatars.ts";
 import { clearOfficial, me, officialMids, setOfficial } from "./state.ts";
-import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
+import {
+  automaticWorkSignal,
+  client,
+  sessionGeneration,
+  sessionIsCurrent,
+  withAutomaticTrafficGuard,
+} from "./session.ts";
 import type { Client } from "@evex/linejs";
 
 // The block between the enil:keptnames markers is sliced out verbatim by
@@ -123,10 +129,7 @@ export function forgetNames(): void {
   nameSavedAt.clear();
   unconfirmed.clear();
   toConfirm.clear();
-  if (confirmTimer !== null) {
-    clearTimeout(confirmTimer);
-    confirmTimer = null;
-  }
+  clearConfirmTimer();
   namesOwner = "";
   clearOfficial();
 }
@@ -149,7 +152,21 @@ const unconfirmed = new Set<string>();
 const toConfirm = new Set<string>();
 const CONFIRM_MS = 1_500;
 let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+let confirmSignal: AbortSignal | null = null;
+let confirmAbort: (() => void) | null = null;
 let nameChangedListener: ((mids: string[]) => void) | null = null;
+
+function clearConfirmTimer(): void {
+  if (confirmTimer !== null) {
+    clearTimeout(confirmTimer);
+    confirmTimer = null;
+  }
+  if (confirmSignal && confirmAbort) {
+    confirmSignal.removeEventListener("abort", confirmAbort);
+  }
+  confirmSignal = null;
+  confirmAbort = null;
+}
 
 /** push.ts refreshes the chat list when a confirmation finds a change. */
 export function onNameChanged(listener: (mids: string[]) => void): void {
@@ -158,24 +175,46 @@ export function onNameChanged(listener: (mids: string[]) => void): void {
 
 /** A name from names.json was just shown: have LINE confirm it soon. */
 export function noteKeptNameUsed(mid: string): void {
-  if (!unconfirmed.delete(mid)) return;
+  const owner = client;
+  if (!owner || !namesOwner || restriction) return;
+  const generation = sessionGeneration;
+  const signal = automaticWorkSignal(owner, generation);
+  if (signal.aborted) return;
+  if (!unconfirmed.has(mid)) return;
+  if (confirmSignal !== null && confirmSignal !== signal) {
+    clearConfirmTimer();
+    toConfirm.clear();
+  }
   toConfirm.add(mid);
   if (confirmTimer !== null) return;
+  const onAbort = () => {
+    if (confirmSignal !== signal) return;
+    clearConfirmTimer();
+    toConfirm.clear();
+  };
+  confirmSignal = signal;
+  confirmAbort = onAbort;
+  signal.addEventListener("abort", onAbort, { once: true });
   confirmTimer = setTimeout(() => {
-    confirmTimer = null;
-    void confirmKeptNames().catch((e) =>
+    clearConfirmTimer();
+    if (signal.aborted) return;
+    void confirmKeptNames(owner, generation, signal).catch((e) =>
       console.error("[name] confirm:", errorLine(e))
     );
   }, CONFIRM_MS);
 }
 
-async function confirmKeptNames(): Promise<void> {
-  const owner = client;
-  const generation = sessionGeneration;
-  const mids = [...toConfirm];
+async function confirmKeptNames(
+  owner: Client,
+  generation: number,
+  signal: AbortSignal,
+): Promise<void> {
+  const live = () =>
+    !signal.aborted && !restriction && sessionIsCurrent(owner, generation);
+  if (!namesOwner || !live()) return;
+  const mids = [...toConfirm].filter((mid) => unconfirmed.delete(mid));
   toConfirm.clear();
-  if (!owner || !namesOwner || restriction || !mids.length) return;
-  const live = () => sessionIsCurrent(owner, generation) && !restriction;
+  if (!mids.length) return;
   const changed: string[] = [];
   const settle = (mid: string, name: string, src: unknown, epoch: number) => {
     // A rename operation that landed meanwhile owns this mid now.
@@ -190,54 +229,61 @@ async function confirmKeptNames(): Promise<void> {
   };
   const users = mids.filter((m) => midKind(m) === "user" && !isMe(m));
   const chats = mids.filter((m) => midKind(m) !== "user");
-  for (let i = 0; i < users.length && live(); i += CONTACT_BATCH) {
-    const batch = users.slice(i, i + CONTACT_BATCH);
-    const epochs = batch.map((mid) => nameCacheEpoch.get(mid) ?? 0);
-    try {
-      const res = await owner.base.talk.getContactsV2({ mids: batch });
-      if (!live()) return;
-      batch.forEach((mid, j) => {
-        const entry = res?.contacts?.[mid];
-        const names: {
-          contact?: { displayNameOverridden?: unknown; displayName?: unknown };
-          displayName?: unknown;
-        } | undefined = entry;
-        const name = names?.contact?.displayNameOverridden ||
-          names?.contact?.displayName || names?.displayName;
-        if (name) settle(mid, String(name), entry?.contact, epochs[j]);
-        if ((nameCacheEpoch.get(mid) ?? 0) === epochs[j]) {
-          noteOfficial(mid, entry?.contact);
-        }
-      });
-    } catch (e) {
-      console.error("[name] confirm:", errorLine(e));
-      noteNameFailure(e, owner, generation);
-    }
-  }
-  for (let i = 0; i < chats.length && live(); i += CONTACT_BATCH) {
-    const batch = chats.slice(i, i + CONTACT_BATCH);
-    const epochs = new Map(
-      batch.map((mid) => [mid, nameCacheEpoch.get(mid) ?? 0]),
-    );
-    try {
-      const res = await owner.base.talk.getChats({
-        chatMids: batch,
-        withMembers: false,
-        withInvitees: false,
-      });
-      if (!live()) return;
-      for (const chat of res?.chats ?? []) {
-        const mid = String(chat?.chatMid ?? "");
-        // An unnamed room is labelled elsewhere; nothing here to confirm.
-        if (!epochs.has(mid) || !chat.chatName) continue;
-        settle(mid, String(chat.chatName), chat, epochs.get(mid)!);
+  await withAutomaticTrafficGuard(async () => {
+    for (let i = 0; i < users.length && live(); i += CONTACT_BATCH) {
+      const batch = users.slice(i, i + CONTACT_BATCH);
+      const epochs = batch.map((mid) => nameCacheEpoch.get(mid) ?? 0);
+      try {
+        const res = await owner.base.talk.getContactsV2({ mids: batch });
+        if (!live()) return;
+        batch.forEach((mid, j) => {
+          const entry = res?.contacts?.[mid];
+          const names: {
+            contact?: {
+              displayNameOverridden?: unknown;
+              displayName?: unknown;
+            };
+            displayName?: unknown;
+          } | undefined = entry;
+          const name = names?.contact?.displayNameOverridden ||
+            names?.contact?.displayName || names?.displayName;
+          if (name) settle(mid, String(name), entry?.contact, epochs[j]);
+          if ((nameCacheEpoch.get(mid) ?? 0) === epochs[j]) {
+            noteOfficial(mid, entry?.contact);
+          }
+        });
+      } catch (e) {
+        console.error("[name] confirm:", errorLine(e));
+        noteNameFailure(e, owner, generation);
+        if (!live()) return;
       }
-    } catch (e) {
-      console.error("[name] confirm:", errorLine(e));
-      noteNameFailure(e, owner, generation);
     }
-  }
-  if (changed.length && live()) nameChangedListener?.(changed);
+    for (let i = 0; i < chats.length && live(); i += CONTACT_BATCH) {
+      const batch = chats.slice(i, i + CONTACT_BATCH);
+      const epochs = new Map(
+        batch.map((mid) => [mid, nameCacheEpoch.get(mid) ?? 0]),
+      );
+      try {
+        const res = await owner.base.talk.getChats({
+          chatMids: batch,
+          withMembers: false,
+          withInvitees: false,
+        });
+        if (!live()) return;
+        for (const chat of res?.chats ?? []) {
+          const mid = String(chat?.chatMid ?? "");
+          // An unnamed room is labelled elsewhere; nothing here to confirm.
+          if (!epochs.has(mid) || !chat.chatName) continue;
+          settle(mid, String(chat.chatName), chat, epochs.get(mid)!);
+        }
+      } catch (e) {
+        console.error("[name] confirm:", errorLine(e));
+        noteNameFailure(e, owner, generation);
+        if (!live()) return;
+      }
+    }
+    if (changed.length && live()) nameChangedListener?.(changed);
+  }, signal);
 }
 // enil:keptnames-end
 

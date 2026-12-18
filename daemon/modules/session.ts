@@ -38,9 +38,35 @@ export function automaticWorkCancelled(): boolean {
   return guard !== undefined && guard !== true && guard.aborted;
 }
 
+/**
+ * linejs starts its persistent pusher loop synchronously inside
+ * `poll.listenTalkEvents()` during `c.listen()`. Keep that loop tagged with
+ * `true` instead of a single automatic-work signal so an aborted pre-lift
+ * signal retires only the old reader's async descendants and never poisons a
+ * pusher loop that survives an immediate restriction lift.
+ */
+function runWithPersistentPusherGuard<T>(c: Client, run: () => T): T {
+  const poll = c.base?.poll;
+  if (!poll || typeof poll.listenTalkEvents !== "function") return run();
+  const own = Object.prototype.hasOwnProperty.call(poll, "listenTalkEvents");
+  const previous = poll.listenTalkEvents;
+  poll.listenTalkEvents = () => pushWork.run(true, () => previous.call(poll));
+  try {
+    return run();
+  } finally {
+    if (own) poll.listenTalkEvents = previous;
+    else Reflect.deleteProperty(poll, "listenTalkEvents");
+  }
+}
+
 export function listenForPush(c: Client, signal: AbortSignal): void {
-  withAutomaticTrafficGuard(() =>
-    c.listen({ talk: true, square: false, signal })
+  withAutomaticTrafficGuard(
+    () =>
+      runWithPersistentPusherGuard(
+        c,
+        () => c.listen({ talk: true, square: false, signal }),
+      ),
+    automaticWorkSignal(c, sessionGeneration),
   );
 }
 

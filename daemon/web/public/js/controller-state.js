@@ -403,8 +403,10 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   function consumeEvents(payload) {
     if (!payload || typeof payload !== "object") return;
     const batch = sync.applyEventsBatchCursor(model, payload);
+    if (batch.needsReload || batch.rollback) {
+      ctx.clearHistoryCache(batch.rollback);
+    }
     if (batch.needsReload) {
-      ctx.clearHistoryCache();
       if (model.active && model.connected && !isRestricted(model.state)) {
         ctx.loadHistory(model.active, ctx.isViewingChat(), true);
       }

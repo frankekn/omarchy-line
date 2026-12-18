@@ -440,6 +440,12 @@ and sends an empty list so the client reloads history. A socket replay query
 has a two-second deadline. On timeout the client reloads instead of replaying
 an unverified file. A session change during the query closes the connection.
 
+The embedded bridge buffers live events until it sends the initial snapshot
+and replay. If a new boot reports a lower head in an empty truncated replay
+for the same durable stream, the Web client adopts that head and refreshes
+history. This lets the daemon reuse a sequence published before a failed
+write. Same-boot snapshots and streamless query failures cannot lower it.
+
 Clients without a durable cursor can still use the following v1 positions.
 The bridge reads these offered subprotocols without selecting them.
 

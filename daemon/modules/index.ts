@@ -310,23 +310,25 @@ function lineAffectsSearch(line: Json): boolean {
   return true;
 }
 
+// Keep v3 readable by older releases, which rebuild unknown schemas. The
+// marker and stamp removal commit together. Failed replays stay unstamped.
+const REPAIR_RECALLS = `
+CREATE TABLE IF NOT EXISTS index_repairs (name TEXT PRIMARY KEY);
+INSERT OR IGNORE INTO index_repairs(name) VALUES ('recall-bodies');
+DELETE FROM indexed_files WHERE (my_mid, chat_mid) IN (
+  SELECT my_mid, chat_mid FROM messages WHERE unsent = 1 OR recalled_text != ''
+);`;
+
 function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
     schemaSql: SCHEMA_SQL,
-    // v2 could certify a chat before a late original or its plaintext
-    // reached recalled_text. Replay only affected chats from JSONL once.
-    upgrade: {
-      from: 2,
-      sql: `DELETE FROM indexed_files WHERE (my_mid, chat_mid) IN (
-        SELECT my_mid, chat_mid FROM messages WHERE unsent = 1 AND recalled_text = ''
-      );`,
-    },
+    upgrade: { from: 2, sql: REPAIR_RECALLS },
     pragmaSql: PRAGMA_SQL,
     busyTimeoutMs,
     validate: (db) => {
       db.prepare(
-        "SELECT my_mid, chat_mid, id, recalled_text FROM messages LIMIT 1",
+        "SELECT my_mid, chat_mid, id, recalled_text, sealed_version FROM messages LIMIT 1",
       ).get();
       db.prepare(
         "SELECT my_mid, chat_mid, size, mtime_ms, ino FROM indexed_files LIMIT 1",
@@ -343,6 +345,17 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
       db.prepare(
         "SELECT rowid FROM messages_cjk_fts LIMIT 1",
       ).get();
+      // Previous v3 releases repaired only empty recalled_text. A nonempty
+      // value can also be stale after a late edit or ciphertext replacement.
+      if (
+        !db.prepare(
+          "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='index_repairs'",
+        ).get() ||
+        !db.prepare("SELECT 1 FROM index_repairs WHERE name='recall-bodies'")
+          .get()
+      ) {
+        db.exec(`BEGIN IMMEDIATE; ${REPAIR_RECALLS} COMMIT;`);
+      }
       db.exec(INVALIDATE_EMPTY_PAGES);
     },
   });
@@ -539,6 +552,8 @@ export function createMessageIndex(
             CASE
               WHEN excluded.sealed_version != '' AND excluded.sealed_version != messages.sealed_version
                 THEN COALESCE(NULLIF(excluded.recalled_text, ''), NULLIF(excluded.text, ''), excluded.file_name)
+              WHEN excluded.unsent = 0 AND excluded.sealed_version = '' AND (excluded.text != '' OR excluded.file_name != '')
+                THEN COALESCE(NULLIF(excluded.text, ''), excluded.file_name)
               WHEN messages.recalled_text != '' THEN messages.recalled_text
               WHEN messages.text != '' THEN messages.text
               WHEN messages.file_name != '' THEN messages.file_name
@@ -561,7 +576,8 @@ export function createMessageIndex(
         file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE messages.file_size END,
         edited = MAX(messages.edited, excluded.edited),
         has_media = CASE WHEN excluded.unsent = 1 AND excluded.has_media = 0 THEN messages.has_media ELSE excluded.has_media END,
-        sealed_version = CASE WHEN excluded.unsent = 1 AND excluded.sealed_version = ''
+        sealed_version = CASE WHEN excluded.sealed_version = '' AND (excluded.unsent = 1 OR
+            (messages.unsent = 1 AND excluded.text = '' AND excluded.file_name = ''))
           THEN messages.sealed_version ELSE excluded.sealed_version END
       RETURNING rowid, text, file_name
     `);
@@ -1159,8 +1175,22 @@ export function createMessageIndex(
         // changes can rewrite the prefix without replacing the inode.
         const token = lifecycle.beginChatReconcile(myMid, chatMid);
         const batch = pageBatch();
+        // An old index could keep the previous body's text but stamp it
+        // with the replacement ciphertext. Don't import such a mixed row.
+        const replaced = new Set<string>();
         try {
-          await scanJsonl(info.path, batch.add);
+          await scanJsonl(info.path, (line) => {
+            const id = messageIdOf(line);
+            const prior = batch.records.get(id);
+            batch.add(line);
+            if (!prior || !Array.isArray(line.chunks) || !line.chunks.length) {
+              return;
+            }
+            const previous = sealedVersion(prior);
+            if ((previous || prior.text) && previous !== sealedVersion(line)) {
+              replaced.add(id);
+            }
+          });
           // No await between the final checks and the transaction. A pending
           // recall is already in FTS but may still be waiting for JSONL flush.
           if (!lifecycle.canCommitChatReconcile(myMid, chatMid, token)) {
@@ -1197,7 +1227,8 @@ export function createMessageIndex(
           );
           for (const record of records) {
             if (
-              !record.unsent || record.recalledText || !record.sealedVersion
+              !record.unsent || record.recalledText || !record.sealedVersion ||
+              replaced.has(record.id)
             ) continue;
             const saved = priorRecall.get(
               myMid,

@@ -18,7 +18,8 @@ import { BaseClient, InternalError } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
 import type { Operation } from "@evex/linejs-types";
 import { TCompactProtocol } from "thrift";
-import { loadBlocks, watchdogSession } from "./slice_helper.ts";
+import { loadBlocks } from "./slice_helper.ts";
+import { automaticWorkCancelled, inPushWork } from "./modules/session.ts";
 
 interface Module {
   calls: { listen: number };
@@ -58,14 +59,21 @@ function setForceFullRefresh(value: boolean) { forceFullRefresh = value; }
 export let login: LoginState = { status: "ok" };
 export let link: LinkState | null = { push: "down", since: 1 };
 export let listenAbort: AbortController | null = null;
-export let client: Client | null = null;
 export let restriction: { code: string; since: number } | null = null;
 export const linkEdges: string[] = [];
 function setLink(next: LinkState | null) {
   if (next) linkEdges.push(next.push);
   link = next;
 }
-${watchdogSession}
+import {
+  automaticWorkSignal,
+  cancelAutomaticWork,
+  client,
+  listenForPush,
+  sessionGeneration,
+  setClient,
+  waitForAutomaticWork,
+} from "${new URL("./modules/session.ts", import.meta.url).href}";
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 export function startListen() {
@@ -74,7 +82,7 @@ export function startListen() {
   listenForPush(client!, ctrl.signal);
   return ctrl;
 }
-export function setClient(c: Client | null) { client = c; }
+export { setClient };
 function writeState(): Promise<void> { calls.write++; return Promise.resolve(); }
 function refreshChats(): Promise<void> { calls.refresh++; return Promise.resolve(); }
 function errorLine(e: unknown) { return String((e as Error).message ?? e); }
@@ -261,6 +269,9 @@ for (const lift of [false, true]) {
     const m = await loadModule();
     m.setClient(c);
     const delivered: string[] = [];
+    const cancelledByEvent: Array<
+      { kind: string; inPush: boolean; cancelled: boolean }
+    > = [];
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const edited = Promise.withResolvers<void>();
@@ -270,6 +281,17 @@ for (const lift of [false, true]) {
         original = false;
         started.resolve();
         await release.promise;
+        cancelledByEvent.push({
+          kind: "original",
+          inPush: inPushWork(),
+          cancelled: automaticWorkCancelled(),
+        });
+      } else {
+        cancelledByEvent.push({
+          kind: "edit",
+          inPush: inPushWork(),
+          cancelled: automaticWorkCancelled(),
+        });
       }
       return message;
     };
@@ -308,8 +330,13 @@ for (const lift of [false, true]) {
     release.resolve();
     await edited.promise;
     assertEquals(delivered, ["original", "edit"]);
+    assertEquals(cancelledByEvent, [
+      { kind: "original", inPush: true, cancelled: lift },
+      { kind: "edit", inPush: true, cancelled: false },
+    ]);
     assertEquals(counts.push, 1);
     assertEquals(base.push.conns.length, 0);
+    m.setClient(null);
   });
 }
 

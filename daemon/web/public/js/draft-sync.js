@@ -114,6 +114,7 @@ export function makeDraftSync(deps) {
       promise: null,
     };
     pendingSync.set(key, entry);
+    refreshing?.drafts.add(chat);
     if (!model.connected || model.hydrated) return;
     if (!text && !replyTo) {
       dispatchWrite(key, entry, command);
@@ -244,13 +245,18 @@ export function makeDraftSync(deps) {
         return;
       }
     }
+    const hasContent = Boolean(text || replyTo);
+    // An accepted live set may supersede a local clear during the flush.
+    // Only events after the list request take precedence over its reply.
+    if (live && hasContent && refreshing && !refreshing.listing) {
+      refreshing.drafts.delete(draft.chat);
+    }
     const active = draft.chat === model.active;
     if (active && isComposing()) {
       deferredDraft = { account: model.account, draft };
       return;
     }
     clearDeferredDraft(model.account, draft.chat);
-    const hasContent = Boolean(text || replyTo);
     if (!hasContent && !existing) return;
     adoptRemoteSync(draft.chat, sig);
     if (
@@ -311,7 +317,7 @@ export function makeDraftSync(deps) {
     if (event.draftAction === "set" && event.draft) {
       // A daemon set at the 500-chat cap may silently evict another chat.
       sync.invalidateDrafts();
-      if (refreshing) {
+      if (refreshing?.listing) {
         refreshing.drafts.add(event.draft.chat);
         refreshing.receivedSet = true;
       }
@@ -319,7 +325,7 @@ export function makeDraftSync(deps) {
       return true;
     }
     if (event.draftAction === "clear" && event.chat) {
-      refreshing?.drafts.add(event.chat);
+      if (refreshing?.listing) refreshing.drafts.add(event.chat);
       hydrateRemoteDraft({ chat: event.chat });
       return true;
     }
@@ -329,7 +335,7 @@ export function makeDraftSync(deps) {
   // Preserve event order: an insertion at the daemon cap can evict an older
   // suggestion even if the new one is dismissed before the list arrives.
   function noteSuggestion(chat, id, item) {
-    refreshing?.suggestions?.push({ chat, id, item });
+    if (refreshing?.listing) refreshing.suggestions.push({ chat, id, item });
   }
 
   async function refreshDaemonDrafts(unchanged = false) {
@@ -339,8 +345,9 @@ export function makeDraftSync(deps) {
     const account = model.account;
     const newer = {
       drafts: new Set(),
-      suggestions: null,
+      suggestions: [],
       receivedSet: false,
+      listing: false,
     };
     refreshing = newer;
     try {
@@ -352,7 +359,7 @@ export function makeDraftSync(deps) {
       ) {
         return false;
       }
-      newer.suggestions = [];
+      newer.listing = true;
       const data = await activeCommand("draftsList", {});
       if (refreshing !== newer || model.account !== account) return false;
       if (data) {

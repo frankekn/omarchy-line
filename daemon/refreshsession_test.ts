@@ -468,6 +468,110 @@ Deno.test("a failed edit also invalidates a pending incremental reply", async ()
   assertEquals(m.summaryOf("c").chat.lastText, "confirmed edit");
 });
 
+Deno.test("a successful edit is not overwritten or cached by an older pending incremental reply", async () => {
+  const m = await loadModule(true);
+  const recent = Promise.withResolvers<unknown[]>();
+  m.requestRemote();
+  m.seedRecent("c", recent.promise);
+  const round = m.start();
+  assertEquals(m.recentCallsList(), ["c"]);
+  await m.incoming("10", 10, "fresh", undefined, true);
+  recent.resolve([{ id: "10", createdTime: 10, from: "me", text: "stale" }]);
+  assert(await round);
+  assertEquals(m.state().chats[0].lastText, "fresh");
+  assertEquals(m.summaryOf("c"), undefined);
+  assertEquals(m.forceFullValue(), false);
+  assertEquals(m.dirtySize(), 0);
+  // A later full round misses the cache for the edited row and confirms it.
+  m.forceFull();
+  const full = m.start();
+  m.answerWithEdit();
+  assert(await full);
+  assertEquals(m.state().chats[0].lastText, "confirmed edit");
+  assertEquals(m.summaryOf("c").chat.lastText, "confirmed edit");
+});
+
+Deno.test("a successful edit during an incremental round preserves unread debt and lets newer messages win", async () => {
+  // Same-message stale reply pays booked unread debt onto the edited row.
+  const paid = await loadModule(true);
+  const paidRecent = Promise.withResolvers<unknown[]>();
+  paid.dirty("c", "message", 1);
+  paid.seedRecent("c", paidRecent.promise);
+  const paidRound = paid.start();
+  await paid.incoming("10", 10, "fresh", undefined, true);
+  paidRecent.resolve([{
+    id: "10",
+    createdTime: 10,
+    from: "peer",
+    text: "stale",
+  }]);
+  assert(await paidRound);
+  assertEquals(paid.state().chats[0].lastText, "fresh");
+  assertEquals(paid.state().chats[0].unread, 1);
+  assertEquals(paid.summaryOf("c"), undefined);
+  assertEquals(paid.forceFullValue(), false);
+  assertEquals(paid.dirtySize(), 0);
+
+  // Older lagging reply keeps both the edited preview and the unread debt.
+  const lagging = await loadModule(true);
+  const laggingRecent = Promise.withResolvers<unknown[]>();
+  lagging.dirty("c", "message", 1);
+  lagging.seedRecent("c", laggingRecent.promise);
+  const laggingRound = lagging.start();
+  await lagging.incoming("10", 10, "fresh", undefined, true);
+  laggingRecent.resolve([{
+    id: "9",
+    createdTime: 9,
+    from: "peer",
+    text: "older",
+  }]);
+  assert(await laggingRound);
+  assertEquals(lagging.state().chats[0].lastText, "fresh");
+  assertEquals(lagging.state().chats[0].unread, 0);
+  assertEquals(lagging.dirtyEntry("c"), { reason: "message", pending: 1 });
+  assertEquals(lagging.summaryOf("c"), undefined);
+  assertEquals(lagging.forceFullValue(), false);
+
+  // Strictly newer message fetched during the edit still wins and caches.
+  const newer = await loadModule(true);
+  const newerRecent = Promise.withResolvers<unknown[]>();
+  newer.requestRemote();
+  newer.seedRecent("c", newerRecent.promise);
+  const newerRound = newer.start();
+  await newer.incoming("10", 10, "fresh", undefined, true);
+  newerRecent.resolve([{
+    id: "11",
+    createdTime: 11,
+    from: "me",
+    text: "newer",
+  }]);
+  assert(await newerRound);
+  assertEquals(newer.state().chats[0].lastText, "newer");
+  assertEquals(newer.summaryOf("c").lastMessageId, "11");
+  assertEquals(newer.summaryOf("c").chat.lastText, "newer");
+  assertEquals(newer.forceFullValue(), false);
+
+  // Timestamp-matched edit without a prior summary id is also protected.
+  const byTime = await loadModule(true);
+  byTime.seedSummaryId("c", "");
+  const byTimeRecent = Promise.withResolvers<unknown[]>();
+  byTime.requestRemote();
+  byTime.seedRecent("c", byTimeRecent.promise);
+  const byTimeRound = byTime.start();
+  await byTime.incoming("10", 10, "fresh", undefined, true);
+  byTimeRecent.resolve([{
+    id: "10",
+    createdTime: 10,
+    from: "me",
+    text: "stale",
+  }]);
+  assert(await byTimeRound);
+  assertEquals(byTime.state().chats[0].lastText, "fresh");
+  assertEquals(byTime.summaryOf("c"), undefined);
+  assertEquals(byTime.summaryMessageId("c"), "10");
+  assertEquals(byTime.forceFullValue(), false);
+});
+
 Deno.test("a stale own replay and its duplicate cannot cache the pre-edit preview", async () => {
   const m = await loadModule(true);
   await m.incoming("10", 10, "original");
