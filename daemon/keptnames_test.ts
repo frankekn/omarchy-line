@@ -37,12 +37,26 @@ interface Module {
   asked: { contacts: string[][]; chats: string[][] };
   lineSays: Map<string, { name: string; token?: string; buddy?: boolean }>;
   officialMids: Set<string>;
+  restriction: unknown;
   restrict(): void;
+  haltAndLift(): void;
+  retireReader(mid: string): Promise<void>;
+  holdAsk(): { reached: Promise<void>; release(): void };
+  failNextAsk(error: unknown): void;
+  notedFailures: unknown[];
+  askGuardStates: Array<{ inPush: boolean; cancelled: boolean }>;
   renameWhileAsking(mid: string): void;
   settle(): Promise<void>;
 }
 
+const SESSION_MOD = new URL("./modules/session.ts", import.meta.url).href;
+
 const PRELUDE = `
+import {
+  automaticWorkCancelled,
+  inPushWork,
+  withAutomaticTrafficGuard,
+} from "${SESSION_MOD}";
 type KeptName = { name: string; at: number; token?: string; official?: true };
 export const me: { mid?: string } = { mid: "ME" };
 export const nameCache = new Map<string, string>();
@@ -89,14 +103,57 @@ function noteOfficial(mid: string, src: { capableBuddy?: unknown } | undefined) 
   if (typeof src?.capableBuddy === "boolean") setOfficial(mid, src.capableBuddy);
 }
 export let restriction: unknown = null;
-export function restrict() { restriction = { code: "ABUSE_BLOCK" }; }
+let work = new AbortController();
+function automaticWorkSignal(c: unknown, g: number) {
+  return sessionIsCurrent(c, g) ? work.signal : AbortSignal.abort();
+}
+export function restrict() {
+  restriction = { code: "ABUSE_BLOCK" };
+  work.abort();
+}
+export function haltAndLift() {
+  restriction = { code: "ABUSE_BLOCK" };
+  work.abort();
+  restriction = null;
+  work = new AbortController();
+}
+export async function retireReader(mid: string) {
+  await withAutomaticTrafficGuard(async () => {
+    haltAndLift();
+    await Promise.resolve();
+    noteKeptNameUsed(mid);
+  }, work.signal);
+}
+let askGate: { reached: () => void; promise: Promise<void> } | null = null;
+export function holdAsk() {
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const current = { reached: reached.resolve, promise: release.promise };
+  askGate = current;
+  return {
+    reached: reached.promise,
+    release() {
+      if (askGate === current) askGate = null;
+      release.resolve();
+    },
+  };
+}
+let nextAskError: unknown = null;
+export function failNextAsk(error: unknown) { nextAskError = error; }
+export const notedFailures: unknown[] = [];
+export const askGuardStates: Array<{ inPush: boolean; cancelled: boolean }> = [];
 let renameDuringAsk: string | null = null;
 export function renameWhileAsking(mid: string) { renameDuringAsk = mid; }
 export const nameCacheEpoch = new Map<string, number>();
 const CONTACT_BATCH = 100;
 function midKind(mid: string) { return mid.startsWith("c") ? "group" : "user"; }
 function isMe(mid: string) { return mid === "ME"; }
-function noteNameFailure() {}
+function noteNameFailure(e: unknown) {
+  notedFailures.push(e);
+  if (/ABUSE_BLOCK|BANNED|EXCESSIVE_ACCESS/.test(String((e as { message?: unknown } | null)?.message ?? e))) {
+    restrict();
+  }
+}
 function errorLine(e: unknown) { return String(e); }
 function noteAvatar(mid: string, src: unknown) {
   const t = (src as { picturePath?: string } | undefined)?.picturePath;
@@ -106,10 +163,24 @@ const answer = (mid: string) => {
   if (renameDuringAsk === mid) nameCacheEpoch.set(mid, 1);
   return lineSays.get(mid);
 };
+async function maybePauseAsk() {
+  askGuardStates.push({ inPush: inPushWork(), cancelled: automaticWorkCancelled() });
+  if (askGate) {
+    const current = askGate;
+    current.reached();
+    await current.promise;
+  }
+  if (nextAskError !== null) {
+    const error = nextAskError;
+    nextAskError = null;
+    throw error;
+  }
+}
 export const owner = {
   base: { talk: {
     async getContactsV2({ mids }: { mids: string[] }) {
       asked.contacts.push(mids);
+      await maybePauseAsk();
       const contacts: Record<string, unknown> = {};
       for (const mid of mids) {
         const a = answer(mid);
@@ -119,6 +190,7 @@ export const owner = {
     },
     async getChats({ chatMids }: { chatMids: string[] }) {
       asked.chats.push(chatMids);
+      await maybePauseAsk();
       return { chats: chatMids.flatMap((mid) => {
         const a = answer(mid);
         return a ? [{ chatMid: mid, chatName: a.name, picturePath: a.token }] : [];
@@ -126,16 +198,26 @@ export const owner = {
     },
   } },
 };
+type Client = typeof owner;
 const client = owner;
 const sessionGeneration = 1;
 function sessionIsCurrent(c: unknown, g: number) { return c === owner && g === 1; }
 export const changes: string[][] = [];
-let queued: Array<() => void> = [];
-function setTimeout(fn: () => void, _ms: number) { queued.push(fn); return queued.length; }
-function clearTimeout(_id: number) { queued = []; }
-export function runTimers() { const q = queued; queued = []; for (const f of q) f(); }
+let nextTimerId = 1;
+const queued = new Map<number, () => void>();
+function setTimeout(fn: () => void, _ms: number) {
+  const id = nextTimerId++;
+  queued.set(id, fn);
+  return id;
+}
+function clearTimeout(id: number) { queued.delete(id); }
+export function runTimers() {
+  const callbacks = [...queued.values()];
+  queued.clear();
+  for (const f of callbacks) f();
+}
 export async function settle() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
-export function timers() { return queued.length; }
+export function timers() { return queued.size; }
 `;
 
 const load = async () => {
@@ -350,4 +432,133 @@ Deno.test("a rename operation during the ask wins over the answer", async () => 
   await m.settle();
   assertEquals(m.nameCache.get("uA"), "Alice");
   assertEquals(changed, []);
+});
+
+Deno.test("a pending confirmation timer is dropped across halt and immediate lift, while new work runs", async () => {
+  const { m, changed } = await keptSession({
+    uA: { name: "Alice", at: 1 },
+    uB: { name: "Bob", at: 1 },
+  });
+  m.lineSays.set("uA", { name: "Alicia" });
+  m.lineSays.set("uB", { name: "Robert" });
+  m.noteKeptNameUsed("uA");
+  assertEquals(m.timers(), 1);
+  m.haltAndLift();
+  assertEquals(m.timers(), 0);
+  m.runTimers();
+  await m.settle();
+  assertEquals(m.asked.contacts, []);
+  assertEquals(m.nameCache.get("uA"), "Alice");
+  assertEquals(changed, []);
+
+  await m.retireReader("uA");
+  assertEquals(m.timers(), 0);
+  // New confirmation after lift must still work and must not drag uA along.
+  m.noteKeptNameUsed("uB");
+  assertEquals(m.timers(), 1);
+  m.runTimers();
+  await m.settle();
+  assertEquals(m.asked.contacts, [["uB"]]);
+  assertEquals(m.nameCache.get("uB"), "Robert");
+  assertEquals(changed, [["uB"]]);
+});
+
+Deno.test("an in-flight multi-batch confirmation neither publishes nor issues more requests after halt and lift", async () => {
+  const rows: Record<string, Kept> = {
+    cG: { name: "Old Group", at: 1 },
+    uNew: { name: "Nora", at: 1 },
+  };
+  for (let i = 0; i < 101; i++) rows[`u${i}`] = { name: `User ${i}`, at: 1 };
+  const { m, changed } = await keptSession(rows);
+  for (let i = 0; i < 101; i++) {
+    m.lineSays.set(`u${i}`, { name: `Renamed ${i}`, token: `tok-${i}` });
+  }
+  m.lineSays.set("cG", { name: "New Group" });
+  m.lineSays.set("uNew", { name: "Nora Updated" });
+
+  const held = m.holdAsk();
+  for (let i = 0; i < 101; i++) m.noteKeptNameUsed(`u${i}`);
+  m.noteKeptNameUsed("cG");
+  m.runTimers();
+  await held.reached;
+  assertEquals(m.asked.contacts.length, 1);
+  assertEquals(m.asked.chats.length, 0);
+
+  m.haltAndLift();
+  held.release();
+  await m.settle();
+
+  assertEquals(m.asked.contacts.length, 1);
+  assertEquals(m.asked.chats.length, 0);
+  assertEquals(m.nameCache.get("u0"), "User 0");
+  assertEquals(m.avatarTokens.has("u0"), false);
+  assertEquals(m.nameCache.get("cG"), "Old Group");
+  assertEquals(changed, []);
+  assertEquals(m.askGuardStates[0], { inPush: true, cancelled: false });
+
+  // Post-lift confirmation on the same client remains usable.
+  m.noteKeptNameUsed("uNew");
+  m.runTimers();
+  await m.settle();
+  assertEquals(m.asked.contacts.length, 2);
+  assertEquals(m.asked.contacts[1], ["uNew"]);
+  assertEquals(m.nameCache.get("uNew"), "Nora Updated");
+  assertEquals(changed, [["uNew"]]);
+  m.noteKeptNameUsed("cG");
+  m.runTimers();
+  await m.settle();
+  assertEquals(m.asked.chats, [["cG"]]);
+});
+
+Deno.test("an in-flight chat confirmation stops after halt and lift without publishing earlier user changes", async () => {
+  const rows: Record<string, Kept> = { u0: { name: "Alice", at: 1 } };
+  for (let i = 0; i < 101; i++) rows[`c${i}`] = { name: `Group ${i}`, at: 1 };
+  const { m, changed } = await keptSession(rows);
+  m.lineSays.set("u0", { name: "Alicia" });
+  for (let i = 0; i < 101; i++) {
+    m.lineSays.set(`c${i}`, { name: `Renamed Group ${i}` });
+  }
+
+  // Let users finish first, then hold the first getChats batch.
+  m.noteKeptNameUsed("u0");
+  for (let i = 0; i < 101; i++) m.noteKeptNameUsed(`c${i}`);
+  const contactsDone = m.holdAsk();
+  m.runTimers();
+  await contactsDone.reached;
+  const chatsHeld = m.holdAsk();
+  contactsDone.release();
+  await chatsHeld.reached;
+  assertEquals(m.asked.contacts.length, 1);
+  assertEquals(m.asked.chats.length, 1);
+
+  m.haltAndLift();
+  chatsHeld.release();
+  await m.settle();
+
+  assertEquals(m.asked.chats.length, 1);
+  assertEquals(m.nameCache.get("c0"), "Group 0");
+  assertEquals(changed, []);
+});
+
+Deno.test("a late restriction refusal during confirmation still halts and stops remaining batches", async () => {
+  const rows: Record<string, Kept> = { cG: { name: "Group", at: 1 } };
+  for (let i = 0; i < 101; i++) rows[`u${i}`] = { name: `User ${i}`, at: 1 };
+  const { m, changed } = await keptSession(rows);
+  const held = m.holdAsk();
+  m.failNextAsk(new Error("ABUSE_BLOCK"));
+  for (let i = 0; i < 101; i++) m.noteKeptNameUsed(`u${i}`);
+  m.noteKeptNameUsed("cG");
+  m.runTimers();
+  await held.reached;
+
+  m.haltAndLift();
+  held.release();
+  await m.settle();
+
+  assertEquals(m.notedFailures.length, 1);
+  assertEquals(m.asked.contacts.length, 1);
+  assertEquals(m.asked.chats.length, 0);
+  assertEquals(changed, []);
+  // Restriction handling re-halted the account on the late refusal.
+  assertEquals(m.restriction !== null, true);
 });

@@ -29,6 +29,7 @@ export function withAutomaticTrafficGuard<T>(
   work: () => T,
   signal?: AbortSignal,
 ): T {
+  if (automaticWorkCancelled()) return work();
   return pushWork.run(signal ?? pushWork.getStore() ?? true, work);
 }
 
@@ -38,9 +39,40 @@ export function automaticWorkCancelled(): boolean {
   return guard !== undefined && guard !== true && guard.aborted;
 }
 
+/**
+ * linejs starts its persistent pusher loop synchronously inside
+ * `poll.listenTalkEvents()` during `c.listen()`. Keep that loop tagged with
+ * `true` instead of a single automatic-work signal so an aborted pre-lift
+ * signal retires only the old reader's async descendants and never poisons a
+ * pusher loop that survives an immediate restriction lift.
+ */
+function runWithPersistentPusherGuard<T>(c: Client, run: () => T): T {
+  const poll = c.base?.poll;
+  if (!poll || typeof poll.listenTalkEvents !== "function") return run();
+  const own = Object.prototype.hasOwnProperty.call(poll, "listenTalkEvents");
+  const previous = poll.listenTalkEvents;
+  poll.listenTalkEvents = function (
+    this: typeof poll | undefined,
+    ...args: Parameters<typeof previous>
+  ) {
+    return pushWork.run(true, () => previous.apply(this ?? poll, args));
+  };
+  try {
+    return run();
+  } finally {
+    if (own) poll.listenTalkEvents = previous;
+    else Reflect.deleteProperty(poll, "listenTalkEvents");
+  }
+}
+
 export function listenForPush(c: Client, signal: AbortSignal): void {
-  withAutomaticTrafficGuard(() =>
-    c.listen({ talk: true, square: false, signal })
+  withAutomaticTrafficGuard(
+    () =>
+      runWithPersistentPusherGuard(
+        c,
+        () => c.listen({ talk: true, square: false, signal }),
+      ),
+    automaticWorkSignal(c, sessionGeneration),
   );
 }
 
@@ -116,13 +148,19 @@ export function cancelAutomaticWork(): void {
 /**
  * Returns the abort signal shared by automatic background work for
  * `(owner, generation)`, lazily creating one while that session is current,
- * or an already-aborted signal if the session is stale or mid-cancellation.
+ * or an already-aborted signal if the session is stale, mid-cancellation, or
+ * running inside a cancelled automatic-work descendant.
  */
 export function automaticWorkSignal(
   owner: Client,
   generation: number,
 ): AbortSignal {
-  if (shuttingDown || client === null || !sessionIsCurrent(owner, generation)) {
+  if (
+    shuttingDown ||
+    client === null ||
+    !sessionIsCurrent(owner, generation) ||
+    automaticWorkCancelled()
+  ) {
     return AbortSignal.abort();
   }
   if (

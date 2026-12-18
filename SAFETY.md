@@ -46,8 +46,8 @@ of them must update this page in the same commit.
   with `ABUSE_BLOCK`, `BANNED`, or `EXCESSIVE_ACCESS`, the daemon makes no
   LINE request on its own until you act. It ends the push loop and blocks
   further frames on open push uploads and key lookups from queued push
-  events. It cancels pending refresh retries, push reconnect waits and
-  automatic media downloads. A shared transfer continues if another caller
+  events. It cancels pending refresh retries, push reconnect waits, background
+  name confirmations and automatic media downloads. A shared transfer continues if another caller
   still needs it. Lifting the pause does not restart cancelled work. A refusal
   during profile setup keeps the saved credentials behind the same pause and
   skips automatic logout. The panel shows `LINE restricted this account
