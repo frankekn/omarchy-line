@@ -440,8 +440,12 @@ Five jobs run in parallel after it succeeds.
 | `webkit` | Browser suites and startup |
 | `tui` | Reusable `tui.yml` workflow running locked Clippy and Cargo tests on the minimum Rust version |
 
+The panel job uses a dated Arch Linux Archive snapshot. When updating the
+container digest, pick a snapshot at least as recent as the image and verify
+that package signatures, Quickshell and Qt tests pass together.
+
 The required `checks` job inspects all six results, including `guardrails`.
-A failed, cancelled, skipped or missing result blocks the gate. Keep its
+A failed, cancelled, skipped, missing or unexpected result blocks the gate. Keep its
 `needs` and required names in sync. `omarchy plugin validate` and `qmllint`
 still need a local Omarchy shell.
 

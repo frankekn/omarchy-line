@@ -75,11 +75,13 @@ jobs:
     needs: guardrails
     runs-on: checklane-2vcpu
     timeout-minutes: 15
-    # The Arch extra repository supplies Quickshell and matching Qt libraries.
+    # Refresh the image digest and the signed package snapshot together.
     container: docker.io/library/archlinux:base@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     steps:
       - name: install panel tools
-        run: pacman -Syu --noconfirm --needed git nodejs python quickshell qt6-declarative ttf-dejavu
+        run: |
+          printf '%s\n' 'Server = https://archive.archlinux.org/repos/2026/12/16/$repo/os/$arch' > /etc/pacman.d/mirrorlist
+          pacman -Syyu --noconfirm --needed git nodejs python quickshell qt6-declarative ttf-dejavu
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -179,7 +181,9 @@ jobs:
           import json, os, sys
           jobs = json.loads(os.environ['RESULTS'])
           required = {'guardrails', 'daemon', 'panel', 'chromium', 'webkit', 'tui'}
-          for name in sorted(required):
+          for name in sorted(required | jobs.keys()):
               print(name, jobs.get(name, {}).get('result', 'missing'))
-          sys.exit(any(jobs.get(name, {}).get('result') != 'success' for name in required))
+          if jobs.keys() != required:
+              sys.exit(f'Unexpected dependency set: {sorted(jobs.keys() ^ required)}')
+          sys.exit(any(job.get('result') != 'success' for job in jobs.values()))
           PY
