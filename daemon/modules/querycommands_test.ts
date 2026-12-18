@@ -30,6 +30,7 @@ function deps(overrides: Partial<QueryCommandDeps> = {}): QueryCommandDeps {
       }],
     },
     messagesRoot: "/state/messages",
+    isCurrent: () => true,
     myMid: () => "me",
     chatOrder: () => ["u1"],
     isChatMid: (mid) => mid === "u1",
@@ -46,6 +47,27 @@ async function dispatch(
   const reply = handleQueryCommand(req, target);
   if (!reply) throw new Error("query command was not handled");
   return await reply;
+}
+
+for (const cmd of ["search", "recalled"]) {
+  Deno.test(`${cmd} cannot enrich retired account rows with replacement names`, async () => {
+    let current = true;
+    const names: string[] = [];
+    const target = deps({
+      isCurrent: () => current,
+      nameOf: (mid) => {
+        names.push(mid);
+        return "other";
+      },
+    });
+    target.messageIndex.syncAccount = () => {
+      current = false;
+      return Promise.resolve();
+    };
+    const result = await dispatch({ cmd, q: "hit" }, target);
+    assertEquals(names, []);
+    assertEquals(result, { ok: false, error: "尚未登入" });
+  });
 }
 
 Deno.test("query handler leaves unrelated commands to socket", () => {

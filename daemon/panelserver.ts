@@ -474,6 +474,9 @@ export async function servePanelConnection(
       // on the peer, not on this signal, so a retirement with a live socket
       // still delivers an answer and the panel's in-flight dedup clears.
       if (signal?.aborted) return;
+      // A refusal belongs to the account that dispatched the command. Keep
+      // the caller's reply but never apply that refusal to a successor.
+      const current = options.captureValidity?.() ?? (() => true);
       let res: JsonReply;
       try {
         // Background reads get the dispatch signal so a disconnect or
@@ -481,18 +484,16 @@ export async function servePanelConnection(
         // undefined and keep their ordered, unabortable path.
         res = preset ?? await options.handle(req, signal);
         if (res.ok === false) {
-          options.reportFailure(
-            cmd,
-            res.logText ?? res.error ?? "",
-            false,
-          );
+          if (current()) {
+            options.reportFailure(cmd, res.logText ?? res.error ?? "", false);
+          }
           delete res.logText;
         }
       } catch (error) {
         if (cmd === "members" && signal?.aborted) {
           res = { ok: false, error: "已取消" };
         } else {
-          options.reportFailure(cmd, error, false);
+          if (current()) options.reportFailure(cmd, error, false);
           res = { ok: false, error: options.refusalText(error) };
         }
       }

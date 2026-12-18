@@ -104,6 +104,10 @@ daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）保存四項 s
   的時候，daemon 也會把每一筆新事件直接推過 socket，所以新訊息一秒內就會出現。
   socket 斷掉之後，面板靠 `events.json` 補齊。
 
+`captureSession()` 把指令綁定到當時的 client 和世代。只有這兩者仍有效時，`commit` 才執行
+同步發布。每次等待後須在下一次發布前重新確認。已送出的訊息即使登出也保留結果，但不能
+在新帳號恢復聊天室或核准草稿。查詢也會在取得名稱前再次檢查。自動工作還須保留原本的取消訊號。
+
 `eventlog-clear.ts` 在切換帳號時保護事件回放。清除前先建立空白的
 `eventlog.db.clear-pending` 標記檔，清除交易使用 SQLite 的 `FULL` 同步模式。
 移除標記並同步目錄後，才接受新事件。若失敗，下次存取時重試。即使上次磁碟故障使標記和

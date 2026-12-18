@@ -9,6 +9,7 @@ import {
   automaticWorkSignal,
   bumpSessionGeneration,
   cancelAutomaticWork,
+  captureSession,
   inPushWork,
   listenForPush,
   sessionGeneration,
@@ -37,7 +38,9 @@ import {
 } from "./names.ts";
 import { nameCache } from "./caches.ts";
 import { avatarTokens } from "./avatars.ts";
-import { flushStateFiles, setMe } from "./state.ts";
+import { DRAFTS_PATH, draftStore, localDeletes } from "./env.ts";
+import { createLocalBridgeBus } from "./socket.ts";
+import { eventSeq, flushStateFiles, setMe } from "./state.ts";
 
 function syntheticClient(): Client {
   return {
@@ -108,6 +111,24 @@ Deno.test("retired name lookups cannot cache a fallback, profile or group after 
       nameCache.delete(mid);
       avatarTokens.delete(mid);
     }
+    setClient(null);
+  }
+});
+
+Deno.test("captured command publication cannot attach to a new generation or owner", () => {
+  const owner = syntheticClient();
+  let commits = 0;
+  try {
+    setClient(owner);
+    const first = captureSession(owner);
+    assertEquals(first.commit(() => ++commits), 1);
+    bumpSessionGeneration();
+    first.commit(() => ++commits);
+    const next = captureSession(owner);
+    setClient(syntheticClient());
+    next.commit(() => ++commits);
+    assertEquals(commits, 1);
+  } finally {
     setClient(null);
   }
 });
@@ -533,5 +554,251 @@ Deno.test("listenForPush forwards arguments and receiver when wrapping poll.list
     assertEquals(await asyncCheck.promise, false);
   } finally {
     setClient(null);
+  }
+});
+
+Deno.test("draftApprove skips stale draft mutation, disk writes, events, and localDeletes when logout occurs at sendMessage or save", async () => {
+  const meA = "u" + "a".repeat(32);
+  const meB = "u" + "b".repeat(32);
+  const chat = "u" + "c".repeat(32);
+  const sendHeldA = Promise.withResolvers<{ id: string }>();
+  const sendStartedA = Promise.withResolvers<void>();
+  const sendHeldB = Promise.withResolvers<{ id: string }>();
+  let sendsA = 0;
+  let sendsB = 0;
+  const ownerA = {
+    base: {
+      talk: {
+        sendMessage: async () => {
+          sendsA++;
+          sendStartedA.resolve();
+          return await sendHeldA.promise;
+        },
+      },
+      push: { initializeConn: () => Promise.resolve(), conns: [] },
+    },
+  } as unknown as Client;
+  const ownerB = {
+    base: {
+      talk: {
+        sendMessage: async () => {
+          sendsB++;
+          return await sendHeldB.promise;
+        },
+      },
+      push: { initializeConn: () => Promise.resolve(), conns: [] },
+    },
+  } as unknown as Client;
+
+  const bus = createLocalBridgeBus();
+  const pushed: string[] = [];
+  const unsubscribe = bus.subscribe((line) => pushed.push(line));
+  const originalSave = draftStore.save;
+
+  try {
+    // 1) Logout / account switch during await sendMessage:
+    //    send already occurred on LINE -> return ok: true (never imply safe retry),
+    //    but do not dismiss Account B's matching draftId, overwrite drafts.json,
+    //    publish a stale draft event, or revive Account B's localDeletes.
+    setClient(ownerA);
+    setMe({ mid: meA });
+    draftStore.clearAll();
+    draftStore.bindOwner(meA);
+    const suggestionA = draftStore.suggest({ chat, text: "hello from A" });
+    assert(!("error" in suggestionA));
+    await draftStore.save();
+    localDeletes.deleteChat(meB, chat, { deletedAt: 100 });
+
+    const pendingA = bus.dispatch({
+      id: 101,
+      cmd: "draftApprove",
+      chat,
+      draftId: suggestionA.id,
+    });
+    await sendStartedA.promise;
+
+    // Switch to Account B with an identically-ID'd suggestion while A's send is in flight.
+    bumpSessionGeneration();
+    setClient(ownerB);
+    setMe({ mid: meB });
+    await Deno.writeTextFile(
+      DRAFTS_PATH,
+      JSON.stringify({
+        version: 1,
+        ownerMid: meB,
+        drafts: [],
+        suggestions: [{
+          id: suggestionA.id,
+          chat,
+          text: "keep for B",
+          createdAt: 2,
+        }],
+      }),
+    );
+    await draftStore.load(DRAFTS_PATH);
+    let saveCallsAfterSwitch = 0;
+    draftStore.save = (...args) => {
+      saveCallsAfterSwitch++;
+      return originalSave.apply(draftStore, args);
+    };
+    const seqBeforeResolve = eventSeq;
+    pushed.length = 0;
+
+    sendHeldA.resolve({ id: "9001" });
+    const replyA = await pendingA;
+    assertEquals(sendsA, 1);
+    assertEquals(replyA.ok, true);
+    assertEquals(replyA.data, {
+      draftId: suggestionA.id,
+      sent: { chat, text: "hello from A" },
+    });
+    assertEquals(saveCallsAfterSwitch, 0);
+    assertEquals(
+      draftStore.getSuggestion(chat, suggestionA.id)?.text,
+      "keep for B",
+    );
+    assertEquals(eventSeq, seqBeforeResolve);
+    assertEquals(pushed, []);
+    assertEquals(localDeletes.isChatHiddenFromList(meB, chat).hidden, true);
+
+    // 2) Logout during await draftStore.save():
+    //    send already occurred -> still returns ok: true, lock is released,
+    //    and post-save pushEvent / localDeletes.reviveChat are skipped.
+    const saveStarted = Promise.withResolvers<void>();
+    const saveRelease = Promise.withResolvers<void>();
+    draftStore.save = async (...args) => {
+      saveStarted.resolve();
+      await saveRelease.promise;
+      await originalSave.apply(draftStore, args);
+    };
+
+    const pendingB = bus.dispatch({
+      id: 102,
+      cmd: "draftApprove",
+      chat,
+      draftId: suggestionA.id,
+    });
+    sendHeldB.resolve({ id: "9002" });
+    await saveStarted.promise;
+
+    const meC = "u" + "d".repeat(32);
+    localDeletes.deleteChat(meC, chat, { deletedAt: 200 });
+    bumpSessionGeneration();
+    setClient(null);
+    setMe({ mid: meC });
+    const seqBeforeSaveDone = eventSeq;
+    pushed.length = 0;
+
+    saveRelease.resolve();
+    const replyB = await pendingB;
+    assertEquals(sendsB, 1);
+    assertEquals(replyB.ok, true);
+    assertEquals(replyB.data, {
+      draftId: suggestionA.id,
+      sent: { chat, text: "keep for B" },
+    });
+    assertEquals(eventSeq, seqBeforeSaveDone);
+    assertEquals(pushed, []);
+    assertEquals(localDeletes.isChatHiddenFromList(meC, chat).hidden, true);
+  } finally {
+    draftStore.save = originalSave;
+    unsubscribe();
+    sendHeldA.resolve({ id: "9001" });
+    sendHeldB.resolve({ id: "9002" });
+    draftStore.clearAll();
+    await draftStore.save();
+    localDeletes.reviveChat(meA, chat);
+    localDeletes.reviveChat(meB, chat);
+    localDeletes.reviveChat("u" + "d".repeat(32), chat);
+    setClient(null);
+    setMe({});
+    liftRestriction();
+    await flushStateFiles();
+  }
+});
+
+Deno.test("draftApprove post-logout rejection does not halt the replacement session or imply safe retry", async () => {
+  const meA = "u" + "e".repeat(32);
+  const meB = "u" + "f".repeat(32);
+  const chat = "u" + "1".repeat(32);
+  let started = Promise.withResolvers<void>();
+  let failSend = Promise.withResolvers<never>();
+  const ownerA = {
+    base: {
+      talk: {
+        sendMessage: async () => {
+          started.resolve();
+          return await failSend.promise;
+        },
+      },
+      push: { initializeConn: () => Promise.resolve(), conns: [] },
+    },
+  } as unknown as Client;
+  const ownerB = syntheticClient();
+  const bus = createLocalBridgeBus();
+
+  try {
+    // 1) Restriction error after account switch does not halt Account B.
+    setClient(ownerA);
+    setMe({ mid: meA });
+    draftStore.clearAll();
+    draftStore.bindOwner(meA);
+    const suggestion1 = draftStore.suggest({ chat, text: "will fail banned" });
+    assert(!("error" in suggestion1));
+    await draftStore.save();
+
+    const pending1 = bus.dispatch({
+      id: 201,
+      cmd: "draftApprove",
+      chat,
+      draftId: suggestion1.id,
+    });
+    await started.promise;
+
+    bumpSessionGeneration();
+    setClient(ownerB);
+    setMe({ mid: meB });
+    draftStore.bindOwner(meB);
+
+    failSend.reject({ data: { code: "BANNED" } });
+    const reply1 = await pending1;
+    assertEquals(reply1.ok, false);
+    assert(reply1.error !== "尚未登入");
+    assertEquals(restriction, null);
+
+    // 2) Network drop after logout has uncertain outcome: report SEND_FAILED,
+    //    never "尚未登入" or "稍後重試".
+    started = Promise.withResolvers<void>();
+    failSend = Promise.withResolvers<never>();
+    bumpSessionGeneration();
+    setClient(ownerA);
+    setMe({ mid: meA });
+    draftStore.bindOwner(meA);
+    const suggestion2 = draftStore.suggest({ chat, text: "will fail net" });
+    assert(!("error" in suggestion2));
+    await draftStore.save();
+
+    const pending2 = bus.dispatch({
+      id: 202,
+      cmd: "draftApprove",
+      chat,
+      draftId: suggestion2.id,
+    });
+    await started.promise;
+    bumpSessionGeneration();
+    setClient(null);
+
+    failSend.reject(new Error("fetch failed"));
+    const reply2 = await pending2;
+    assertEquals(reply2.ok, false);
+    assertEquals(reply2.error, "傳送失敗");
+    assertEquals(reply2.code, "SEND_FAILED");
+  } finally {
+    draftStore.clearAll();
+    await draftStore.save();
+    setClient(null);
+    setMe({});
+    liftRestriction();
+    await flushStateFiles();
   }
 });
