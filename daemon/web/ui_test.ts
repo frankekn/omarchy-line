@@ -3210,6 +3210,58 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   ]);
   await resync;
   assertEquals(model.messages.map((m) => m.id), ["1", "10", "11"]);
+
+  // A confirmed replay gap invalidates all pre-gap rows. A failed reload
+  // must not re-cache them alongside the next live message.
+  const clears: string[] = [];
+  Object.assign(ctx, {
+    clearCachedHistories: (account: string) => clears.push(account),
+  });
+  chat.clearHistoryCache(true);
+  assertEquals(clears, ["me"]);
+  const recovery = chat.loadHistory("u1", false);
+  state.onFrame({
+    boot: "boot",
+    event: {
+      seq: 3,
+      kind: "message",
+      chat: "u1",
+      message: { id: "12", from: "peer", time: 12, text: "after gap" },
+    },
+  });
+  pendingHistory.shift()!.reject(new Error("offline"));
+  await recovery;
+  assertEquals(model.messages.map((m) => m.id), ["12"]);
+  chat.openChat("u2");
+  pendingHistory.shift()!.resolve([]);
+  await Promise.resolve();
+  chat.openChat("u1");
+  assertEquals(model.messages.map((m) => m.id), ["12"]);
+  pendingHistory.shift()!.resolve([]);
+  await Promise.resolve();
+
+  // Switching before recovery finishes must seed this chat from the new
+  // events only, even if re-opening the other chat fails offline.
+  chat.clearHistoryCache(true);
+  const delayed = chat.loadHistory("u1", false);
+  state.onFrame({
+    boot: "boot",
+    event: {
+      seq: 4,
+      kind: "message",
+      chat: "u1",
+      message: { id: "13", from: "peer", time: 13, text: "after second gap" },
+    },
+  });
+  chat.openChat("u2");
+  pendingHistory.shift()!.resolve([]);
+  await delayed;
+  pendingHistory.shift()!.reject(new Error("offline"));
+  await Promise.resolve();
+  assertEquals(model.messages, []);
+  chat.openChat("u1");
+  assertEquals(model.messages.map((m) => m.id), ["13"]);
+  pendingHistory.shift()!.resolve([]);
 });
 
 Deno.test("visibleChats unreadOnly filter keeps unread chats in priority order and retains active chat", () => {
@@ -5134,6 +5186,11 @@ Deno.test("local-cache persists snapshot and history, enforces caps/isolation, a
     time: 1,
     text: "keep uB",
   }]);
+  const sweep = defCache.clearCachedHistories("uA");
+  assertEquals(await defCache.loadCachedHistory("uA", "c3"), null);
+  await sweep;
+  assertEquals((await defCache.loadCachedSnapshot())?.account, "uA");
+  assertEquals((await defCache.loadCachedHistory("uB", "cB"))?.[0]?.id, "b-1");
   await defCache.clearAccountCache("uA");
   assertEquals(await defCache.loadCachedSnapshot(), null);
   assertEquals(

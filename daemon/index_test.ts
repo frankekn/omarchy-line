@@ -1,6 +1,7 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 import { stamp } from "./modules/historypages.ts";
+import { openVersionedDatabase } from "./modules/sqlite.ts";
 import { mergeJsonlRecord, sealedVersion } from "./modules/jsonl.ts";
 import { createMessageIndex } from "./modules/index.ts";
 import { type SearchArgs, searchArgs } from "./modules/search.ts";
@@ -398,12 +399,97 @@ Deno.test("stale nonempty recalled_text is reconciled once from v2 and v3 withou
   }
 });
 
+Deno.test("confirmed SQLite corruption during repair still rebuilds the cache", async () => {
+  for (const errcode of [11, 26, 11 | (1 << 8)]) {
+    await withEnv((_dir, _root, path) => {
+      const opts = {
+        schemaVersion: 1,
+        schemaSql: "CREATE TABLE sample (id INTEGER); PRAGMA user_version=1;",
+        busyTimeoutMs: 0,
+      };
+      const seed = openVersionedDatabase(path, opts);
+      seed.exec("INSERT INTO sample VALUES (1)");
+      seed.close();
+      const db = openVersionedDatabase(path, {
+        ...opts,
+        repair(_db, version) {
+          if (version === 1) {
+            throw Object.assign(new Error("damaged page"), { errcode });
+          }
+        },
+      });
+      try {
+        assertEquals(db.prepare("SELECT * FROM sample").all(), []);
+      } finally {
+        db.close();
+      }
+      return Promise.resolve();
+    });
+  }
+});
+
+Deno.test("repair SQL failure preserves a validated index and retries the migration", async () => {
+  for (const version of [2, 3]) {
+    await withEnv(async (_dir, root, path) => {
+      const archive = createMessageStore(root);
+      archive.append(ME, A, [
+        msg(1, "", { contentMetadata: { UNSENT: "true" } }),
+      ]);
+      await archive.flush();
+      const first = createMessageIndex(path);
+      await first.syncAccount(ME, root);
+      first.close();
+      const legacy = new DatabaseSync(path);
+      legacy.exec(`PRAGMA user_version=${version}; DROP TABLE index_repairs;
+        UPDATE messages SET recalled_text='only copy';
+        CREATE TRIGGER fail_repair AFTER INSERT ON unverified_recalls BEGIN DELETE FROM missing_repair_table; END;`);
+      legacy.close();
+      const index = createMessageIndex(path);
+      try {
+        await assertRejects(() => index.syncAccount(ME, root), Error, "repair");
+        const check = new DatabaseSync(path);
+        try {
+          assertEquals(
+            check.prepare("PRAGMA user_version").get()?.user_version,
+            version,
+          );
+          assertEquals(
+            check.prepare("SELECT recalled_text FROM messages").get()
+              ?.recalled_text,
+            "only copy",
+          );
+          assertEquals(
+            check.prepare("SELECT COUNT(*) AS n FROM indexed_files").get()?.n,
+            1,
+          );
+          check.exec("DROP TRIGGER fail_repair");
+        } finally {
+          check.close();
+        }
+        await index.syncAccountIfNeeded(ME, root);
+        const repaired = new DatabaseSync(path, { readOnly: true });
+        try {
+          assertEquals(
+            repaired.prepare("SELECT body FROM unverified_recalls").get()?.body,
+            "only copy",
+          );
+        } finally {
+          repaired.close();
+        }
+      } finally {
+        index.close();
+      }
+    });
+  }
+});
+
 Deno.test("a sealed append before first reconciliation preserves the only legacy copy", async () => {
   for (const version of [2, 3]) {
     await withEnv(async (_dir, root, path) => {
       const archive = createMessageStore(root);
       archive.append(ME, A, [
         msg(1, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
+        msg(2, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
       ]);
       await archive.flush();
       const first = createMessageIndex(path);
@@ -427,32 +513,221 @@ Deno.test("a sealed append before first reconciliation preserves the only legacy
       }
       // Restart between the speculative write and the first account scan.
       const index = createMessageIndex(path);
+      const live = createMessageStore(root, { onWrite: index.storeObserver });
+      const pathA = `${root}/${ME}/${A}.jsonl`;
       try {
         await index.syncAccountIfNeeded(ME, root);
         assertEquals(index.listRecalled(ME), []);
         assertEquals(index.search(ME, args("copy"), () => false).hits, []);
         const inspect = new DatabaseSync(path, { readOnly: true });
         try {
-          const body = () =>
-            inspect.prepare("SELECT body FROM unverified_recalls WHERE id='1'")
-              .get()?.body;
-          assertEquals(body(), "only copy");
-          // When JSONL can supply the correct version, retire the isolated copy.
-          archive.plain(ME, A, replacement, { text: "verified" });
-          await archive.flush();
-          await index.syncAccount(ME, root);
+          const body = (id: string) =>
+            inspect.prepare("SELECT body FROM unverified_recalls WHERE id=?")
+              .get(id)?.body;
+          assertEquals(body("1"), "only copy");
+          assertEquals(body("2"), "only copy");
+          // Mismatched plaintext never retires the isolated copy.
+          live.plain(ME, A, { ...replacement, chunks: [new Uint8Array([9])] }, {
+            text: "wrong",
+          });
+          await live.flush();
+          assertEquals(index.listRecalled(ME), []);
+          assertEquals(body("1"), "only copy");
+          assertEquals(body("2"), "only copy");
+          // Matching late plaintext must not speculatively delete before flush.
+          live.plain(ME, A, replacement, { text: "verified" });
+          assertEquals(body("1"), "only copy");
+          // Durable flush advances stamps via onFileSynced and retires only id 1.
+          await live.flush();
+          assertEquals(
+            inspect.prepare(
+              "SELECT size FROM indexed_files WHERE my_mid=? AND chat_mid=?",
+            ).get(ME, A)?.size,
+            (await Deno.lstat(pathA)).size,
+          );
           assertEquals(index.listRecalled(ME).map((row) => row.recalledText), [
             "verified",
           ]);
-          assertEquals(body(), undefined);
+          assertEquals(body("1"), undefined);
+          assertEquals(body("2"), "only copy");
+          await index.syncAccount(ME, root);
+          assertEquals(body("1"), undefined);
+          assertEquals(body("2"), "only copy");
         } finally {
           inspect.close();
         }
       } finally {
+        await live.flush().catch(() => {});
         index.close();
+      }
+      const reopened = createMessageIndex(path);
+      const inspectAfter = new DatabaseSync(path, { readOnly: true });
+      try {
+        await reopened.syncAccountIfNeeded(ME, root);
+        assertEquals(reopened.listRecalled(ME).map((row) => row.recalledText), [
+          "verified",
+        ]);
+        assertEquals(
+          inspectAfter.prepare(
+            "SELECT body FROM unverified_recalls WHERE id='1'",
+          )
+            .get()?.body,
+          undefined,
+        );
+        assertEquals(
+          inspectAfter.prepare(
+            "SELECT body FROM unverified_recalls WHERE id='2'",
+          )
+            .get()?.body,
+          "only copy",
+        );
+      } finally {
+        inspectAfter.close();
+        reopened.close();
       }
     });
   }
+});
+
+Deno.test("failed plaintext and recall in the same batch never certify a speculative body", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const original = msg(1, "", { chunks: [new Uint8Array([3])] });
+    const write = Deno.writeTextFile;
+    try {
+      store.append(ME, A, [original]);
+      await store.flush();
+      Deno.writeTextFile = () => Promise.reject(new Error("disk full"));
+      store.plain(ME, A, original, { text: "uncommitted" });
+      store.tombstone(ME, A, "1");
+      await store.flush();
+      Deno.writeTextFile = write;
+      await store.flush();
+      await index.syncAccount(ME, root);
+      assertEquals(index.listRecalled(ME), []);
+    } finally {
+      Deno.writeTextFile = write;
+      index.close();
+    }
+    const reopened = createMessageIndex(path);
+    try {
+      await reopened.syncAccountIfNeeded(ME, root);
+      assertEquals(reopened.listRecalled(ME), []);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+Deno.test("failed ciphertext replacements cannot erase a compacted recall's only verified body", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const store = createMessageStore(root);
+    const sealed = (id: number, byte: number) =>
+      msg(id, "", {
+        chunks: [new Uint8Array([byte])],
+        contentMetadata: { UNSENT: "true" },
+      });
+    store.append(ME, A, [sealed(1, 1), sealed(2, 2)]);
+    await store.flush();
+    const initial = createMessageIndex(path);
+    await initial.syncAccount(ME, root);
+    initial.close();
+    const db = new DatabaseSync(path);
+    db.exec("UPDATE messages SET recalled_text='sole verified body'");
+    db.close();
+    const index = createMessageIndex(path);
+    const live = createMessageStore(root, { onWrite: index.storeObserver });
+    const write = Deno.writeTextFile;
+    try {
+      Deno.writeTextFile = () => Promise.reject(new Error("disk full"));
+      live.append(ME, A, [sealed(1, 9), sealed(2, 2)]);
+      await live.flush();
+      Deno.writeTextFile = write;
+      // Release the retained privacy markers before asking for reconciliation.
+      await live.flush();
+      await index.syncAccount(ME, root);
+      assertEquals(index.listRecalled(ME).map((r) => r.id), ["2", "1"]);
+    } finally {
+      Deno.writeTextFile = write;
+      index.close();
+    }
+  });
+});
+
+Deno.test("failed late plaintext flush preserves unverified_recalls across restart until durable flush", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const archive = createMessageStore(root);
+    const replacement = msg(1, "", { chunks: [new Uint8Array([7])] });
+    archive.append(ME, A, [
+      msg(1, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
+      replacement,
+    ]);
+    await archive.flush();
+    const first = createMessageIndex(path);
+    await first.syncAccount(ME, root);
+    first.close();
+    const db = new DatabaseSync(path);
+    db.exec(
+      "DROP TABLE index_repairs; UPDATE messages SET recalled_text='only copy', sealed_version='old'",
+    );
+    db.close();
+
+    const index = createMessageIndex(path);
+    const live = createMessageStore(root, { onWrite: index.storeObserver });
+    const origWriteText = Deno.writeTextFile;
+    try {
+      await index.syncAccountIfNeeded(ME, root);
+      Deno.writeTextFile = () => Promise.reject(new Error("disk full"));
+      // Equal strings alone do not prove durable delivery across a restart.
+      live.plain(ME, A, replacement, { text: "only copy" });
+      await live.flush();
+      Deno.writeTextFile = origWriteText;
+      assertEquals(index.listRecalled(ME), []);
+      const inspect = new DatabaseSync(path, { readOnly: true });
+      try {
+        assertEquals(
+          inspect.prepare("SELECT body FROM unverified_recalls WHERE id='1'")
+            .get()?.body,
+          "only copy",
+        );
+      } finally {
+        inspect.close();
+      }
+    } finally {
+      Deno.writeTextFile = origWriteText;
+      index.close();
+    }
+
+    const reopened = createMessageIndex(path);
+    const recovery = createMessageStore(root, {
+      onWrite: reopened.storeObserver,
+    });
+    const inspect = new DatabaseSync(path, { readOnly: true });
+    try {
+      await reopened.syncAccountIfNeeded(ME, root);
+      assertEquals(reopened.listRecalled(ME), []);
+      assertEquals(
+        inspect.prepare("SELECT body FROM unverified_recalls WHERE id='1'")
+          .get()?.body,
+        "only copy",
+      );
+      recovery.plain(ME, A, replacement, { text: "verified" });
+      await recovery.flush();
+      assertEquals(reopened.listRecalled(ME).map((r) => r.recalledText), [
+        "verified",
+      ]);
+      assertEquals(
+        inspect.prepare("SELECT body FROM unverified_recalls WHERE id='1'")
+          .get()?.body,
+        undefined,
+      );
+    } finally {
+      inspect.close();
+      await recovery.flush().catch(() => {});
+      reopened.close();
+    }
+  });
 });
 
 Deno.test("legacy compaction without a body preserves unverifiable text privately until deletion", async () => {
@@ -675,20 +950,55 @@ Deno.test("sparse originals after recall keep the archive until a replacement bo
         store.plain(ME, A, original, { text: `kept-${id}` });
         store.tombstone(ME, A, String(id));
       }
+      const file5 = msg(5, "", {
+        contentType: "FILE",
+        chunks: [new Uint8Array([5])],
+      });
+      const file6 = msg(6, "", {
+        contentType: "FILE",
+        chunks: [new Uint8Array([6])],
+      });
+      store.append(ME, A, [file5, file6]);
+      store.plain(ME, A, file5, {
+        contentMetadata: { FILE_NAME: "kept-file.pdf" },
+      });
+      store.tombstone(ME, A, "5");
       store.append(ME, A, [
         msg(1, ""),
         msg(2, "", { chunks: [] }),
         msg(3, "edited"),
         msg(4, "", { chunks: [new Uint8Array([9])] }),
+        msg(5, "", { contentType: "NONE", chunks: [] }),
+        msg(6, "", {
+          contentType: "NONE",
+          chunks: [],
+          contentMetadata: { UNSENT: "true" },
+        }),
+        msg(6, "", { contentType: "NONE", chunks: [] }),
       ]);
+      store.plain(ME, A, file6, {
+        contentMetadata: { FILE_NAME: "late-file.pdf" },
+      });
       await store.flush();
       await rebuilt.syncAccount(ME, root);
+      assertEquals(index.listRecalled(ME), rebuilt.listRecalled(ME));
       for (const db of [index, rebuilt]) {
-        assertEquals(db.listRecalled(ME).map((r) => r.recalledText), [
-          "edited",
-          "kept-2",
-          "kept-1",
-        ]);
+        assertEquals(
+          db.listRecalled(ME).map((r) => [r.id, r.contentType, r.recalledText]),
+          [
+            ["6", "FILE", "late-file.pdf"],
+            ["5", "FILE", "kept-file.pdf"],
+            ["3", "NONE", "edited"],
+            ["2", "NONE", "kept-2"],
+            ["1", "NONE", "kept-1"],
+          ],
+        );
+        for (const [id, orig] of [["5", file5], ["6", file6]] as const) {
+          const row = db.getMessageRow(ME, A, id);
+          assertEquals(row?.content_type, "FILE");
+          assertEquals(row?.has_media, 1);
+          assertEquals(row?.sealed_version, sealedVersion(orig));
+        }
         assertEquals(db.search(ME, args("edited"), () => false).hits, []);
       }
     } finally {

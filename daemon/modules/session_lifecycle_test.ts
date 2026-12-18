@@ -32,7 +32,11 @@ import {
   namesSaved,
   noteKeptNameUsed,
   rememberName,
+  resolveName,
+  warmNames,
 } from "./names.ts";
+import { nameCache } from "./caches.ts";
+import { avatarTokens } from "./avatars.ts";
 import { flushStateFiles, setMe } from "./state.ts";
 
 function syntheticClient(): Client {
@@ -40,6 +44,73 @@ function syntheticClient(): Client {
     base: { push: { initializeConn: () => Promise.resolve(), conns: [] } },
   } as unknown as Client;
 }
+
+Deno.test("retired name lookups cannot cache a fallback, profile or group after a lift", async () => {
+  const user = "u" + "1".repeat(32), group = "c" + "2".repeat(32);
+  const bulk = "u" + "3".repeat(32);
+  const held = Promise.withResolvers<void>();
+  let calls = 0;
+  const owner = {
+    getUser: async () => {
+      const first = ++calls === 1;
+      await held.promise;
+      return {
+        raw: {
+          targetProfileDetail: {
+            profileName: first ? "old" : "fresh",
+            picturePath: "profile",
+          },
+        },
+      };
+    },
+    getChat: async () => {
+      await held.promise;
+      return { name: "old", raw: { picturePath: "group" } };
+    },
+    base: {
+      talk: {
+        getContactsV2: async () => {
+          await held.promise;
+          return {
+            contacts: {
+              [bulk]: { contact: { displayName: "old", picturePath: "bulk" } },
+            },
+          };
+        },
+      },
+    },
+  } as unknown as Client;
+  try {
+    setClient(owner);
+    const signal = automaticWorkSignal(owner, sessionGeneration);
+    const pending = withAutomaticTrafficGuard(
+      () =>
+        Promise.all([resolveName(user), resolveName(group), warmNames([bulk])]),
+      signal,
+    );
+    cancelAutomaticWork();
+    held.resolve();
+    await pending;
+    assertEquals(
+      await withAutomaticTrafficGuard(() => resolveName(user), signal),
+      user,
+    );
+    assertEquals(calls, 1);
+    for (const mid of [user, group, bulk]) {
+      assert(!nameCache.has(mid));
+      assert(!avatarTokens.has(mid));
+    }
+    assertEquals(await resolveName(user), "fresh");
+    assertEquals(calls, 2);
+  } finally {
+    held.resolve();
+    for (const mid of [user, group, bulk]) {
+      nameCache.delete(mid);
+      avatarTokens.delete(mid);
+    }
+    setClient(null);
+  }
+});
 
 Deno.test("automatic work shares a lifetime until generation or owner changes", () => {
   const first = syntheticClient(), second = syntheticClient();

@@ -343,7 +343,7 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
     schemaSql: SCHEMA_SQL,
-    upgrade: { from: 2, sql: REPAIR_RECALLS },
+    compatibleVersion: 2,
     pragmaSql: PRAGMA_SQL,
     busyTimeoutMs,
     validate: (db) => {
@@ -365,17 +365,40 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
       db.prepare(
         "SELECT rowid FROM messages_cjk_fts LIMIT 1",
       ).get();
+    },
+    repair: (db, version) => {
       // Previous v3 releases repaired only empty recalled_text. A nonempty
       // value can also be stale after a late edit or ciphertext replacement.
       if (
-        !db.prepare(
+        version === 2 || !db.prepare(
           "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='index_repairs'",
         ).get() ||
         !db.prepare("SELECT 1 FROM index_repairs WHERE name='recall-bodies'")
           .get()
       ) {
-        db.exec(`BEGIN IMMEDIATE; ${REPAIR_RECALLS} COMMIT;`);
+        db.exec(REPAIR_RECALLS);
       }
+      // A speculative replacement can erase the sole copy of a compacted
+      // recall. Remember its verified version until JSONL settles the write.
+      if (
+        !db.prepare(
+          "SELECT 1 FROM pragma_table_info('unverified_recalls') WHERE name='verified_version'",
+        ).get()
+      ) {
+        db.exec(
+          "ALTER TABLE unverified_recalls ADD COLUMN verified_version TEXT NOT NULL DEFAULT ''",
+        );
+      }
+      db.exec(`CREATE TEMP TRIGGER stage_replaced_recall
+        BEFORE UPDATE OF recalled_text ON main.messages
+        WHEN old.unsent=1 AND old.recalled_text!='' AND old.sealed_version!=''
+          AND old.sealed_version!=new.sealed_version
+          AND NOT EXISTS (SELECT 1 FROM unverified_recalls u WHERE
+            u.my_mid=old.my_mid AND u.chat_mid=old.chat_mid AND u.id=old.id)
+        BEGIN
+          INSERT OR IGNORE INTO unverified_recalls(my_mid,chat_mid,id,body,verified_version)
+            VALUES(old.my_mid,old.chat_mid,old.id,old.recalled_text,old.sealed_version);
+        END;`);
       db.exec(INVALIDATE_EMPTY_PAGES);
     },
   });
@@ -536,15 +559,8 @@ export function createMessageIndex(
       ).all(...params) as unknown as CjkFtsRow[];
       changed.push(...rows);
     }
-    // A recall can arrive while decryption is still running. Only fill
-    // the archive column for that exact ciphertext, never searchable text.
-    if (!changed.length && expectedSealedVersion) {
-      database.prepare(
-        `UPDATE messages SET recalled_text = ?
-         WHERE my_mid = ? AND chat_mid = ? AND id = ? AND unsent = 1
-         AND recalled_text = '' AND sealed_version = ?`,
-      ).run(text || fileName, myMid, chatMid, id, expectedSealedVersion);
-    }
+    // Recalled overlays become visible only when onFileSynced verifies the
+    // matching ciphertext against the durable batch.
     syncCjkFtsRows(database, changed, true);
   }
 
@@ -553,7 +569,7 @@ export function createMessageIndex(
     myMid: string,
     chatMid: string,
     records: IndexedRecord[],
-    cleanExisting = true,
+    speculative = true,
   ): void {
     const stmt = database.prepare(`
       INSERT INTO messages (
@@ -565,22 +581,20 @@ export function createMessageIndex(
         id_sort = excluded.id_sort,
         sender_mid = CASE WHEN excluded.sender_mid != '' THEN excluded.sender_mid ELSE messages.sender_mid END,
         created_time = CASE WHEN excluded.created_time > 0 THEN excluded.created_time ELSE messages.created_time END,
-        content_type = CASE WHEN excluded.unsent = 1 AND excluded.content_type = 'NONE' AND messages.content_type != 'NONE' THEN messages.content_type ELSE excluded.content_type END,
+        content_type = CASE
+          WHEN excluded.sealed_version = '' AND (
+            (excluded.unsent = 1 AND (messages.sealed_version != '' OR (excluded.content_type = 'NONE' AND messages.content_type != 'NONE')))
+            OR (messages.unsent = 1 AND messages.sealed_version != '' AND excluded.text = '' AND excluded.file_name = '')
+          ) THEN messages.content_type
+          ELSE excluded.content_type
+        END,
         unsent = MAX(messages.unsent, excluded.unsent),
+        -- Only the durable fold can promote text into the recall archive.
+        -- A speculative tombstone must suppress search immediately without
+        -- certifying an earlier plaintext overlay in the same pending batch.
         recalled_text = CASE
-          WHEN MAX(messages.unsent, excluded.unsent) = 1 THEN
-            CASE
-              WHEN excluded.sealed_version != '' AND excluded.sealed_version != messages.sealed_version
-                THEN COALESCE(NULLIF(excluded.recalled_text, ''), NULLIF(excluded.text, ''), excluded.file_name)
-              WHEN excluded.unsent = 0 AND excluded.sealed_version = '' AND (excluded.text != '' OR excluded.file_name != '')
-                THEN COALESCE(NULLIF(excluded.text, ''), excluded.file_name)
-              WHEN messages.recalled_text != '' THEN messages.recalled_text
-              WHEN messages.text != '' THEN messages.text
-              WHEN messages.file_name != '' THEN messages.file_name
-              WHEN excluded.recalled_text != '' THEN excluded.recalled_text
-              WHEN excluded.text != '' THEN excluded.text
-              ELSE excluded.file_name
-            END
+          WHEN excluded.sealed_version != '' AND excluded.sealed_version != messages.sealed_version THEN ''
+          WHEN excluded.unsent = 0 AND excluded.sealed_version = '' AND (excluded.text != '' OR excluded.file_name != '') THEN ''
           ELSE messages.recalled_text
         END,
         text = CASE
@@ -595,7 +609,13 @@ export function createMessageIndex(
         END,
         file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE messages.file_size END,
         edited = MAX(messages.edited, excluded.edited),
-        has_media = CASE WHEN excluded.unsent = 1 AND excluded.has_media = 0 THEN messages.has_media ELSE excluded.has_media END,
+        has_media = CASE
+          WHEN excluded.sealed_version = '' AND (
+            (excluded.unsent = 1 AND (messages.sealed_version != '' OR excluded.has_media = 0))
+            OR (messages.unsent = 1 AND messages.sealed_version != '' AND excluded.text = '' AND excluded.file_name = '')
+          ) THEN messages.has_media
+          ELSE excluded.has_media
+        END,
         sealed_version = CASE WHEN excluded.sealed_version = '' AND (excluded.unsent = 1 OR
             (messages.unsent = 1 AND excluded.text = '' AND excluded.file_name = ''))
           THEN messages.sealed_version ELSE excluded.sealed_version END
@@ -616,14 +636,14 @@ export function createMessageIndex(
         r.fileName,
         r.fileSize,
         r.unsent,
-        r.recalledText,
+        speculative ? "" : r.recalledText,
         r.edited,
         r.hasMedia,
         r.sealedVersion,
       ) as unknown as CjkFtsRow | undefined;
       if (row) changedRows.push(row);
     }
-    syncCjkFtsRows(database, changedRows, cleanExisting);
+    syncCjkFtsRows(database, changedRows, speculative);
   }
 
   function runInTransaction(database: DatabaseSync, fn: () => void): void {
@@ -901,6 +921,21 @@ export function createMessageIndex(
               // A cold re-fetch may have reached FTS before its deletion marker was loaded.
               if (rec._deleted === true) {
                 removeSearchRow(database, myMid, chat, id);
+                continue;
+              }
+              // Only a durable fold can distinguish matching plaintext from
+              // a speculative overlay that never reached the archive.
+              if (!isRecordUnsent(rec)) continue;
+              const idx = toIndexedRecord(rec);
+              if (!idx?.recalledText) continue;
+              const verified = database.prepare(
+                `UPDATE messages SET recalled_text = ?
+                 WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1 AND sealed_version=?`,
+              ).run(idx.recalledText, myMid, chat, id, idx.sealedVersion);
+              if (verified.changes) {
+                database.prepare(
+                  "DELETE FROM unverified_recalls WHERE my_mid=? AND chat_mid=? AND id=?",
+                ).run(myMid, chat, id);
               }
             }
           }
@@ -1243,7 +1278,7 @@ export function createMessageIndex(
           // the same recalled ciphertext. Never put it in pages or FTS.
           const unverified = new Map<string, string>();
           const priorBody = database.prepare(
-            `SELECT recalled_text, sealed_version, body
+            `SELECT recalled_text, sealed_version, body, verified_version
             FROM messages LEFT JOIN unverified_recalls USING(my_mid,chat_mid,id)
             WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1`,
           );
@@ -1252,10 +1287,19 @@ export function createMessageIndex(
             const saved = priorBody.get(myMid, chatMid, record.id);
             if (!saved) continue;
             if (
+              record.sealedVersion && !replaced.has(record.id) &&
+              record.sealedVersion === saved.verified_version &&
+              typeof saved.body === "string" && saved.body
+            ) {
+              record.recalledText = saved.body;
+              continue;
+            }
+            if (
               record.sealedVersion &&
               saved.sealed_version === record.sealedVersion &&
               !replaced.has(record.id) &&
-              typeof saved.recalled_text === "string" && saved.recalled_text
+              typeof saved.recalled_text === "string" && saved.recalled_text &&
+              (!saved.body || saved.body === saved.recalled_text)
             ) {
               record.recalledText = saved.recalled_text;
               continue;

@@ -47,8 +47,10 @@ of them must update this page in the same commit.
   LINE request on its own until you act. It ends the push loop and blocks
   further frames on open push uploads and key lookups from queued push
   events. It cancels pending refresh retries, push reconnect waits, background
-  name confirmations and automatic media downloads. A shared transfer continues if another caller
-  still needs it. Lifting the pause does not restart cancelled work. A refusal
+  name confirmations and automatic media downloads. A shared transfer continues
+  if another caller still needs it. Lifting the pause does not restart cancelled
+  work. A saved name whose lookup was interrupted can be checked again when it
+  is next displayed. A refusal
   during profile setup keeps the saved credentials behind the same pause and
   skips automatic logout. The panel shows `LINE restricted this account
   (<code>); connection paused — tap to retry`. Automatic traffic starts again
@@ -267,7 +269,9 @@ login.
 Each browser also stores its web sign-in cookie and local drafts, reply
 targets, mentions and unconfirmed sends, keeps offline copies of recent
 chats and history in IndexedDB, and may keep thumbnails and profile pictures
-in its media cache. Each chat draft and each unconfirmed send has a separate local
+in its media cache. When a durable replay gap is confirmed, the browser clears
+cached histories for that account in the current profile, including closed chats.
+Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local
 storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition
 finishes. It can
@@ -312,8 +316,14 @@ How messages are stored:
   and sets the `index_repairs` marker in the same transaction. Search, history
   and recall queries cannot read these copies. Reconciliation removes each
   copy once JSONL supplies the body or matching ciphertext verifies the indexed
-  text. Unresolved copies survive reindexing until the message or chat is deleted.
-  The repair does not request messages from LINE.
+  text. A late decryption retires the copy only after the matching plaintext
+  reaches JSONL. Unresolved copies survive reindexing until the message or
+  chat is deleted.
+  If repair fails after schema validation, SQLite rolls back the transaction
+  and the daemon retries on the next open. A confirmed SQLite corruption or
+  invalid database error still triggers an index rebuild. Before a speculative
+  ciphertext replacement, the index preserves the previous verified body and
+  version so a failed append can recover it. Repair uses local data only.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`

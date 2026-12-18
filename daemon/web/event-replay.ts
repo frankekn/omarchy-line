@@ -3,9 +3,9 @@
  * wire framing.
  *
  * Dependency direction: imports ./shared.ts and the import-free neutral
- * bridge contract (type-only).
+ * bridge contract.
  */
-import type { EventsCursor } from "../bridge-contract.ts";
+import { type EventsCursor, replayGap } from "../bridge-contract.ts";
 import { asObject } from "./shared.ts";
 
 /**
@@ -25,6 +25,7 @@ interface DurableReplay {
   events: unknown[];
   seq: number;
   truncated?: true;
+  reason?: "gap" | "head-regressed";
 }
 
 /** The cursor from offered subprotocols; null keeps the legacy full ring. */
@@ -140,7 +141,7 @@ export function durableReplay(
     streamId,
     events: incomplete ? [] : rows,
     seq: lastSeq,
-    ...(incomplete ? { truncated: true } : {}),
+    ...(incomplete ? replayGap(cursor, bootId, streamId, lastSeq) : {}),
   };
 }
 
@@ -166,6 +167,7 @@ export function durableEventsFrame(
       events: [],
       seq: cursorSeq,
       truncated: true,
+      reason: "query-failed",
     },
   });
 }

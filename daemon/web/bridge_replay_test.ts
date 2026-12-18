@@ -157,6 +157,21 @@ Deno.test("only an exact same-boot replay cursor confirms no missed events", asy
   }
 });
 
+Deno.test("socket replay distinguishes a restarted head from a lagging same-boot cursor", async () => {
+  for (const boot of ["old", "new"]) {
+    const data = { ...page, lastSeq: 4, events: [] };
+    const frames = await reconnect({ boot, response: { ok: true, data } });
+    assertEquals(frames[2].events, {
+      bootId: "new",
+      streamId: "stable",
+      seq: 4,
+      events: [],
+      truncated: true,
+      reason: boot === "old" ? "head-regressed" : "gap",
+    });
+  }
+});
+
 Deno.test("a malformed replay flag cannot confirm the cursor or publish unverified rows", async () => {
   for (
     const data of [
@@ -171,7 +186,13 @@ Deno.test("a malformed replay flag cannot confirm the cursor or publish unverifi
     assertEquals(frames[0].state, state);
     assertEquals(frames[1], {
       web: "events",
-      events: { bootId: "new", events: [], seq: 5, truncated: true },
+      events: {
+        bootId: "new",
+        events: [],
+        seq: 5,
+        truncated: true,
+        reason: "query-failed",
+      },
     });
   }
 });
@@ -241,6 +262,7 @@ Deno.test("socket v2 flags retention gaps, internal holes and pages short of the
       seq: data.lastSeq,
       events: [],
       truncated: true,
+      reason: "gap",
     });
   }
 });
@@ -249,18 +271,25 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
   const mod = await loadBlock<
     {
       createLocalBridgeBus(): LocalBridgeBus;
+      failQuery(): void;
+      failPage(): void;
       missWrite(): void;
       logout(): void;
     }
   >(
     "localbridge",
     `
+    import { replayGap } from "${
+      new URL("../bridge-contract.ts", import.meta.url).href
+    }";
     const BOOT_ID = "new";
     let client = {};
     const login = {status: "ok"};
     export function logout() { client = null; }
     let eventSeq = 1006;
     export function missWrite() { eventSeq++; }
+    export function failPage() { eventLog.since = () => { throw new Error("busy"); }; }
+    export function failQuery() { eventLog.lastSeq = () => { throw new Error("busy"); }; }
     function captureSessionValidity() {return () => true;}
     const eventLog = {
       lastSeq: () => 1006,
@@ -271,8 +300,15 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
   );
   const bus = mod.createLocalBridgeBus();
   const cursor = { boot: "new", streamId: "stable", seq: 1006 };
-  assertEquals(bus.eventsCurrent?.(cursor), true);
-  assertEquals(bus.eventsCurrent?.({ ...cursor, boot: "old" }), false);
+  function confirmed(offered = cursor) {
+    let current = false;
+    bus.eventsFrame(offered, () => {
+      current = true;
+    });
+    return current;
+  }
+  assertEquals(confirmed(), true);
+  assertEquals(confirmed({ ...cursor, boot: "old" }), false);
   const current = bus.eventsFrame(cursor);
   assert(current);
   assertEquals(JSON.parse(current).events.truncated, undefined);
@@ -283,22 +319,39 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
   });
   assert(frame);
   assertEquals(JSON.parse(frame).events, {
+    reason: "gap",
     bootId: "new",
     streamId: "stable",
     seq: 1006,
     events: [],
     truncated: true,
   });
+  const lower = bus.eventsFrame({ ...cursor, boot: "old", seq: 1007 });
+  assert(lower);
+  assertEquals(JSON.parse(lower).events.reason, "head-regressed");
+  mod.failPage();
+  assertEquals(confirmed(), false);
   mod.missWrite();
-  assertEquals(bus.eventsCurrent?.(cursor), false);
+  assertEquals(confirmed(), false);
   const missed = bus.eventsFrame(cursor);
   assert(missed);
   assertEquals(JSON.parse(missed).events, {
+    reason: "gap",
     bootId: "new",
     streamId: "stable",
     seq: 1006,
     events: [],
     truncated: true,
+  });
+  mod.failQuery();
+  const failure = bus.eventsFrame(cursor);
+  assert(failure);
+  assertEquals(JSON.parse(failure).events, {
+    bootId: "new",
+    events: [],
+    seq: 1006,
+    truncated: true,
+    reason: "query-failed",
   });
   mod.logout();
   assertEquals(bus.eventsFrame(cursor), null);
@@ -318,6 +371,7 @@ Deno.test("a changed stream resets without replaying rows or the ring, even on t
     events: {
       bootId: "new",
       streamId: "other",
+      reason: "gap",
       events: [],
       seq: 7,
       truncated: true,
@@ -334,7 +388,13 @@ Deno.test("socket v2 reloads instead of trusting a leftover same-boot ring", asy
   assertEquals(frames[0].state, state);
   assertEquals(frames[1], {
     web: "events",
-    events: { bootId: "new", seq: 5, events: [], truncated: true },
+    events: {
+      bootId: "new",
+      seq: 5,
+      events: [],
+      truncated: true,
+      reason: "query-failed",
+    },
   });
 });
 
@@ -344,7 +404,13 @@ Deno.test("a silent daemon times out without losing live pushes or wedging comma
   assertEquals(frames.slice(1), [
     {
       web: "events",
-      events: { bootId: "new", seq: 5, events: [], truncated: true },
+      events: {
+        bootId: "new",
+        seq: 5,
+        events: [],
+        truncated: true,
+        reason: "query-failed",
+      },
     },
     ...live,
     reply,
@@ -372,6 +438,7 @@ Deno.test("socket replay cannot bypass logout or cross an account change on one 
       ring: staleRing,
     });
     assertEquals(stale[1].events, {
+      reason: "query-failed",
       bootId: "new",
       seq: 5,
       events: [],
@@ -486,11 +553,9 @@ async function reconnectLocal(options: {
     streamId() {
       return streamId;
     },
-    eventsCurrent() {
-      return options.current === true;
-    },
-    eventsFrame() {
+    eventsFrame(_cursor, confirmCurrent) {
       if (options.failEventsFrame) throw new Error("eventsFrame failed");
+      if (options.current) confirmCurrent?.();
       return replayData
         ? JSON.stringify({ web: "events", events: replayData })
         : null;

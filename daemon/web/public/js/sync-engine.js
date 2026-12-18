@@ -184,16 +184,33 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
       : [];
     const emptyBatch = Array.isArray(payload.events) &&
       payload.events.length === 0;
-    // A failed bridge query sends a streamless truncated placeholder carrying
-    // only the offered cursor seq. Reload without resetting or lowering seq.
-    const placeholder = !streamId && payload.truncated === true && emptyBatch;
+    // Older bridges omit reason on a streamless query failure. A failed or
+    // unknown response must not confirm a boot, a stream, or a watermark.
+    const reasonOmitted = payload.reason === undefined;
+    const failed = reasonOmitted
+      ? !streamId && payload.truncated === true && emptyBatch
+      : (payload.reason !== "head-regressed" && payload.reason !== "gap") ||
+        !streamId || !emptyBatch || payload.truncated !== true ||
+        !isNonNegativeSeq(payload.seq);
+    if (failed) {
+      return {
+        events: [],
+        needsReload: needsReload(model, true),
+        replaceHistory: false,
+      };
+    }
     const sameStream = Boolean(streamId && model.streamId === streamId);
     const priorBoot = model.boot;
-    const changed = placeholder ? false : alignCursor(model, boot, streamId);
+    const changed = alignCursor(model, boot, streamId);
     if (streamId) model.streamId = model.nextStreamId = streamId;
     // After a failed final event insert and restart, the new boot's durable
     // head can sit below the client's last live seq from the prior boot.
-    const rollback = sameStream && Boolean(boot) && priorBoot !== boot &&
+    const restarted = sameStream && Boolean(boot && priorBoot) &&
+      boot !== priorBoot;
+    const reused = restarted && volatileTail?.boot === priorBoot &&
+      volatileTail.stream === streamId;
+    const rollback = restarted &&
+      (reasonOmitted || payload.reason === "head-regressed" || reused) &&
       payload.truncated === true && emptyBatch &&
       isNonNegativeSeq(payload.seq) && payload.seq < model.seq;
     if (rollback) {
@@ -202,9 +219,6 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
     }
     // A restarted writer may have already reused the failed sequence before
     // this replay. Its head can equal or exceed the offered live cursor.
-    const reused = sameStream && Boolean(boot && priorBoot) &&
-      boot !== priorBoot &&
-      volatileTail?.boot === priorBoot && volatileTail.stream === streamId;
     if (
       reused && !rollback && payload.truncated !== true &&
       payload.seq === volatileTail.seq + events.length &&
@@ -219,7 +233,8 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
       boot,
       streamId,
       events,
-      replaceHistory: reused || (!placeholder && payload.truncated === true),
+      seq: payload.seq,
+      replaceHistory: reused || payload.truncated === true,
       needsReload: needsReload(
         model,
         changed || gap || reused || payload.truncated === true,

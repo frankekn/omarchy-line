@@ -66,8 +66,10 @@ export function checkpointWalIfLarge(
 export interface OpenVersionedDbOptions {
   schemaVersion: number;
   schemaSql: string;
-  /** Optional in-place upgrade from a compatible version, run atomically. */
-  upgrade?: { from: number; sql: string };
+  /** Older version with the same required tables and columns. */
+  compatibleVersion?: number;
+  /** Runs after validation in the same transaction as any version bump. */
+  repair?: (db: DatabaseSync, version: number) => void;
   pragmaSql?: string;
   busyTimeoutMs: number;
   validate?: (db: DatabaseSync) => void;
@@ -88,6 +90,30 @@ export function openVersionedDatabase(
       mode: 0o700,
     });
   }
+  function repair(db: DatabaseSync, version: number) {
+    if (!opts.repair) return;
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      opts.repair(db, version);
+      if (version === opts.compatibleVersion) {
+        db.exec(`PRAGMA user_version = ${opts.schemaVersion}`);
+      }
+      db.exec("COMMIT");
+    } catch (cause) {
+      // Closing rolls back the transaction. A missing table in a repair
+      // statement must never authorize deleting an already validated DB.
+      const code = cause && typeof cause === "object" && "errcode" in cause
+        ? cause.errcode
+        : undefined;
+      // Preserve SQLite's positive CORRUPT and NOTADB diagnoses, including
+      // extended codes. SQL errors in the repair itself are not evidence.
+      if (
+        typeof code === "number" && Number.isSafeInteger(code) && code > 0 &&
+        ((code & 0xff) === 11 || (code & 0xff) === 26)
+      ) throw cause;
+      throw new Error("SQLite repair failed", { cause });
+    }
+  }
   const initFresh = (): DatabaseSync => {
     const fresh = new DatabaseSync(dbPath);
     try {
@@ -97,6 +123,7 @@ export function openVersionedDatabase(
       fresh.exec(`PRAGMA busy_timeout = ${opts.busyTimeoutMs};`);
       fresh.exec(opts.schemaSql);
       if (opts.pragmaSql) fresh.exec(opts.pragmaSql);
+      repair(fresh, 0);
       return fresh;
     } catch (err) {
       closeQuietly(fresh);
@@ -111,8 +138,8 @@ export function openVersionedDatabase(
       | { user_version?: number }
       | undefined;
     const version = Number(verRow?.user_version ?? 0);
-    const upgrade = opts.upgrade?.from === version ? opts.upgrade : undefined;
-    if (version !== 0 && version !== opts.schemaVersion && !upgrade) {
+    const compatible = opts.repair && version === opts.compatibleVersion;
+    if (version !== 0 && version !== opts.schemaVersion && !compatible) {
       db.close();
       db = null;
       removeDbFiles(dbPath);
@@ -127,16 +154,10 @@ export function openVersionedDatabase(
         const handle = Deno.openSync(dbPath, { read: true, write: true });
         handle.close();
       }
-      if (upgrade) {
-        // On failure the outer catch closes the connection and rolls back
-        // both the data repair and the version change.
-        db.exec(`BEGIN IMMEDIATE; ${upgrade.sql}
-          PRAGMA user_version = ${opts.schemaVersion}; COMMIT;`);
-      } else {
-        db.exec("BEGIN IMMEDIATE; ROLLBACK;");
-      }
+      if (!opts.repair) db.exec("BEGIN IMMEDIATE; ROLLBACK;");
     }
     opts.validate?.(db);
+    repair(db, version);
     try {
       Deno.chmodSync(dbPath, 0o600);
     } catch { /* best-effort */ }

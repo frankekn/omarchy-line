@@ -130,6 +130,7 @@ export function forgetNames(): void {
   nameSavedAt.clear();
   unconfirmed.clear();
   toConfirm.clear();
+  confirming.clear();
   clearConfirmTimer();
   namesOwner = "";
   clearOfficial();
@@ -151,11 +152,22 @@ export function namesSaved(): Promise<void> {
  */
 const unconfirmed = new Set<string>();
 const toConfirm = new Set<string>();
+const confirming = new Map<string, { signal: AbortSignal }>();
 const CONFIRM_MS = 1_500;
 let confirmTimer: ReturnType<typeof setTimeout> | null = null;
 let confirmSignal: AbortSignal | null = null;
 let confirmAbort: (() => void) | null = null;
 let nameChangedListener: ((mids: string[]) => void) | null = null;
+
+function isConfirming(mid: string): boolean {
+  const active = confirming.get(mid);
+  if (!active) return false;
+  if (active.signal.aborted) {
+    confirming.delete(mid);
+    return false;
+  }
+  return true;
+}
 
 function clearConfirmTimer(): void {
   if (confirmTimer !== null) {
@@ -181,7 +193,7 @@ export function noteKeptNameUsed(mid: string): void {
   const generation = sessionGeneration;
   const signal = automaticWorkSignal(owner, generation);
   if (signal.aborted) return;
-  if (!unconfirmed.has(mid)) return;
+  if (!unconfirmed.has(mid) || isConfirming(mid)) return;
   if (confirmSignal !== null && confirmSignal !== signal) {
     clearConfirmTimer();
     toConfirm.clear();
@@ -210,23 +222,41 @@ async function confirmKeptNames(
   generation: number,
   signal: AbortSignal,
 ): Promise<void> {
+  const account = namesOwner;
   const live = () =>
     !signal.aborted &&
     !restriction &&
     !automaticWorkCancelled() &&
+    namesOwner === account &&
     sessionIsCurrent(owner, generation);
-  if (!namesOwner || !live()) return;
+  if (!account || !live()) return;
   const users: string[] = [];
   const chats: string[] = [];
   for (const mid of toConfirm) {
-    if (!unconfirmed.has(mid)) continue;
+    if (!unconfirmed.has(mid) || isConfirming(mid)) continue;
     if (midKind(mid) !== "user") chats.push(mid);
     else if (isMe(mid)) unconfirmed.delete(mid);
     else users.push(mid);
   }
   toConfirm.clear();
   if (!users.length && !chats.length) return;
-  const changed: string[] = [];
+  const run = { signal };
+  const claimed = [...users, ...chats];
+  for (const mid of claimed) confirming.set(mid, run);
+  let changed: string[] = [];
+  const flushChanged = () => {
+    if (
+      !changed.length ||
+      namesOwner !== account ||
+      !sessionIsCurrent(owner, generation)
+    ) return;
+    const batch = changed;
+    changed = [];
+    withAutomaticTrafficGuard(() => {
+      nameChangedListener?.(batch);
+    }, signal);
+  };
+  signal.addEventListener("abort", flushChanged, { once: true });
   const settle = (mid: string, name: string, src: unknown, epoch: number) => {
     // A rename operation that landed meanwhile owns this mid now.
     if ((nameCacheEpoch.get(mid) ?? 0) !== epoch) return;
@@ -238,67 +268,78 @@ async function confirmKeptNames(
       changed.push(mid);
     }
   };
-  await withAutomaticTrafficGuard(async () => {
-    for (let i = 0; i < users.length && live(); i += CONTACT_BATCH) {
-      const batch = users.slice(i, i + CONTACT_BATCH).filter((mid) =>
-        unconfirmed.delete(mid)
-      );
-      if (!batch.length) continue;
-      const epochs = batch.map((mid) => nameCacheEpoch.get(mid) ?? 0);
-      try {
-        const res = await owner.base.talk.getContactsV2({ mids: batch });
-        if (!live()) return;
-        batch.forEach((mid, j) => {
-          const entry = res?.contacts?.[mid];
-          const names: {
-            contact?: {
-              displayNameOverridden?: unknown;
+  try {
+    await withAutomaticTrafficGuard(async () => {
+      for (let i = 0; i < users.length && live(); i += CONTACT_BATCH) {
+        const batch = users.slice(i, i + CONTACT_BATCH).filter((mid) =>
+          unconfirmed.has(mid)
+        );
+        if (!batch.length) continue;
+        const epochs = batch.map((mid) => nameCacheEpoch.get(mid) ?? 0);
+        try {
+          const res = await owner.base.talk.getContactsV2({ mids: batch });
+          if (!live()) return;
+          for (const mid of batch) unconfirmed.delete(mid);
+          batch.forEach((mid, j) => {
+            const entry = res?.contacts?.[mid];
+            const names: {
+              contact?: {
+                displayNameOverridden?: unknown;
+                displayName?: unknown;
+              };
               displayName?: unknown;
-            };
-            displayName?: unknown;
-          } | undefined = entry;
-          const name = names?.contact?.displayNameOverridden ||
-            names?.contact?.displayName || names?.displayName;
-          if (name) settle(mid, String(name), entry?.contact, epochs[j]);
-          if ((nameCacheEpoch.get(mid) ?? 0) === epochs[j]) {
-            noteOfficial(mid, entry?.contact);
-          }
-        });
-      } catch (e) {
-        console.error("[name] confirm:", errorLine(e));
-        noteNameFailure(e, owner, generation);
-        if (!live()) return;
-      }
-    }
-    for (let i = 0; i < chats.length && live(); i += CONTACT_BATCH) {
-      const batch = chats.slice(i, i + CONTACT_BATCH).filter((mid) =>
-        unconfirmed.delete(mid)
-      );
-      if (!batch.length) continue;
-      const epochs = new Map(
-        batch.map((mid) => [mid, nameCacheEpoch.get(mid) ?? 0]),
-      );
-      try {
-        const res = await owner.base.talk.getChats({
-          chatMids: batch,
-          withMembers: false,
-          withInvitees: false,
-        });
-        if (!live()) return;
-        for (const chat of res?.chats ?? []) {
-          const mid = String(chat?.chatMid ?? "");
-          // An unnamed room is labelled elsewhere; nothing here to confirm.
-          if (!epochs.has(mid) || !chat.chatName) continue;
-          settle(mid, String(chat.chatName), chat, epochs.get(mid)!);
+            } | undefined = entry;
+            const name = names?.contact?.displayNameOverridden ||
+              names?.contact?.displayName || names?.displayName;
+            if (name) settle(mid, String(name), entry?.contact, epochs[j]);
+            if ((nameCacheEpoch.get(mid) ?? 0) === epochs[j]) {
+              noteOfficial(mid, entry?.contact);
+            }
+          });
+        } catch (e) {
+          console.error("[name] confirm:", errorLine(e));
+          noteNameFailure(e, owner, generation);
+          if (!live()) return;
+          for (const mid of batch) unconfirmed.delete(mid);
         }
-      } catch (e) {
-        console.error("[name] confirm:", errorLine(e));
-        noteNameFailure(e, owner, generation);
-        if (!live()) return;
       }
+      for (let i = 0; i < chats.length && live(); i += CONTACT_BATCH) {
+        const batch = chats.slice(i, i + CONTACT_BATCH).filter((mid) =>
+          unconfirmed.has(mid)
+        );
+        if (!batch.length) continue;
+        const epochs = new Map(
+          batch.map((mid) => [mid, nameCacheEpoch.get(mid) ?? 0]),
+        );
+        try {
+          const res = await owner.base.talk.getChats({
+            chatMids: batch,
+            withMembers: false,
+            withInvitees: false,
+          });
+          if (!live()) return;
+          for (const mid of batch) unconfirmed.delete(mid);
+          for (const chat of res?.chats ?? []) {
+            const mid = String(chat?.chatMid ?? "");
+            // An unnamed room is labelled elsewhere; nothing here to confirm.
+            if (!epochs.has(mid) || !chat.chatName) continue;
+            settle(mid, String(chat.chatName), chat, epochs.get(mid)!);
+          }
+        } catch (e) {
+          console.error("[name] confirm:", errorLine(e));
+          noteNameFailure(e, owner, generation);
+          if (!live()) return;
+          for (const mid of batch) unconfirmed.delete(mid);
+        }
+      }
+    }, signal);
+  } finally {
+    signal.removeEventListener("abort", flushChanged);
+    for (const mid of claimed) {
+      if (confirming.get(mid) === run) confirming.delete(mid);
     }
-    if (changed.length && live()) nameChangedListener?.(changed);
-  }, signal);
+    flushChanged();
+  }
 }
 // enil:keptnames-end
 
@@ -354,10 +395,17 @@ export async function resolveUserName(
   owner: Client,
   generation: number,
 ): Promise<string> {
-  if (!sessionIsCurrent(owner, generation)) return mid;
+  if (
+    !sessionIsCurrent(owner, generation) ||
+    restriction ||
+    automaticWorkCancelled()
+  ) return mid;
   try {
     const user = await owner.getUser(mid);
-    if (!sessionIsCurrent(owner, generation)) return mid;
+    if (
+      !sessionIsCurrent(owner, generation) ||
+      automaticWorkCancelled()
+    ) return mid;
     const raw = user?.raw;
     // The picture is picked up here rather than by a lookup of its own: this
     // is the only round trip that already asks for it, and the answer is
@@ -377,10 +425,17 @@ export async function resolveUserName(
     console.error("[name] v3:", errorLine(e));
     noteNameFailure(e, owner, generation);
   }
-  if (!sessionIsCurrent(owner, generation) || restriction) return mid;
+  if (
+    !sessionIsCurrent(owner, generation) ||
+    restriction ||
+    automaticWorkCancelled()
+  ) return mid;
   try {
     const res = await owner.base.talk.getContactsV2({ mids: [mid] });
-    if (!sessionIsCurrent(owner, generation)) return mid;
+    if (
+      !sessionIsCurrent(owner, generation) ||
+      automaticWorkCancelled()
+    ) return mid;
     const entry = res?.contacts?.[mid];
     noteAvatar(mid, entry?.contact);
     noteOfficial(mid, entry?.contact);
@@ -416,6 +471,7 @@ export async function resolveName(
     // Restricted: no lookup goes out, and the bare mid is not cached as if it
     // were the name -- the first lookup after the halt lifts gets the real one.
     if (restriction) return mid;
+    if (automaticWorkCancelled()) return mid;
     const metadataEpoch = nameCacheEpoch.get(mid) ?? 0;
     let name = mid;
     try {
@@ -427,7 +483,10 @@ export async function resolveName(
         }
       } else {
         const chat = await owner.getChat(mid);
-        if (!sessionIsCurrent(owner, generation)) return mid;
+        if (
+          !sessionIsCurrent(owner, generation) ||
+          automaticWorkCancelled()
+        ) return mid;
         noteAvatar(mid, chat.raw);
         // Chat.name is just raw.chatName (client/features/chat/mod.ts:26), and
         // unnamed rooms carry "" rather than null -- `??` would keep the blank.
@@ -438,7 +497,11 @@ export async function resolveName(
       console.error("[name]", errorLine(e));
       noteNameFailure(e, owner, generation);
     }
-    if (!sessionIsCurrent(owner, generation)) return mid;
+    if (
+      !sessionIsCurrent(owner, generation) ||
+      automaticWorkCancelled()
+    ) return mid;
+    if (restriction && name === mid) return mid;
     // A rename/profile operation may have invalidated this mid while its
     // lookup was on the wire. Resolve the new epoch before returning so
     // callers cannot cache the raw mid as a successful member label.
@@ -462,14 +525,20 @@ export async function warmNames(mids: string[]): Promise<void> {
   if (!owner || restriction) return;
   const cold = mids.filter((m) => !nameCache.has(m) && !isMe(m));
   for (let i = 0; i < cold.length; i += CONTACT_BATCH) {
-    if (!sessionIsCurrent(owner, generation) || restriction) return;
+    if (
+      !sessionIsCurrent(owner, generation) || restriction ||
+      automaticWorkCancelled()
+    ) return;
     const batch = cold.slice(i, i + CONTACT_BATCH);
     const epochs = new Map(
       batch.map((mid) => [mid, nameCacheEpoch.get(mid) ?? 0]),
     );
     try {
       const res = await owner.base.talk.getContactsV2({ mids: batch });
-      if (!sessionIsCurrent(owner, generation)) return;
+      if (
+        !sessionIsCurrent(owner, generation) || restriction ||
+        automaticWorkCancelled()
+      ) return;
       for (const mid of batch) {
         if ((nameCacheEpoch.get(mid) ?? 0) !== epochs.get(mid)) continue;
         const entry = res?.contacts?.[mid];

@@ -45,6 +45,8 @@ interface Module {
   failNextAsk(error: unknown): void;
   notedFailures: unknown[];
   askGuardStates: Array<{ inPush: boolean; cancelled: boolean }>;
+  guardState(): { inPush: boolean; cancelled: boolean };
+  replaceAccount(mid: string, rows?: Record<string, Kept>): Promise<void>;
   renameWhileAsking(mid: string): void;
   settle(): Promise<void>;
 }
@@ -73,13 +75,14 @@ export function holdWrites() {
   gate = new Promise<void>((r) => release = r);
   return () => { gate = null; release(); };
 }
+let diskOwner = "ME";
 let switchTo: string | null = null;
 export function switchDuringLoad(mid: string) { switchTo = mid; }
 function createNameStore(_path: string) {
   return {
     async load(owner: string) {
       if (switchTo !== null) me.mid = switchTo;
-      return owner === "ME" ? new Map(onDisk) : new Map();
+      return owner === diskOwner ? new Map(onDisk) : new Map();
     },
     async save(owner: string, rows: Map<string, KeptName>) {
       // Two saves on the disk at once would share writeAtomic's temp file.
@@ -88,7 +91,7 @@ function createNameStore(_path: string) {
       saves.push({ owner, rows });
       if (gate) await gate;
       // What the next load reads: the file as this save left it.
-      if (owner === "ME") { onDisk.clear(); for (const [k, v] of rows) onDisk.set(k, v); }
+      if (owner === diskOwner) { onDisk.clear(); for (const [k, v] of rows) onDisk.set(k, v); }
       writing--;
     },
   };
@@ -199,9 +202,30 @@ export const owner = {
   } },
 };
 type Client = typeof owner;
-const client = owner;
-const sessionGeneration = 1;
-function sessionIsCurrent(c: unknown, g: number) { return c === owner && g === 1; }
+let client = owner;
+let sessionGeneration = 1;
+function sessionIsCurrent(c: unknown, g: number) {
+  return c === client && g === sessionGeneration;
+}
+export function guardState() {
+  return { inPush: inPushWork(), cancelled: automaticWorkCancelled() };
+}
+export async function replaceAccount(
+  mid: string,
+  rows: Record<string, KeptName> = {},
+) {
+  sessionGeneration++;
+  work.abort();
+  work = new AbortController();
+  restriction = null;
+  client = owner;
+  forgetNames();
+  me.mid = mid;
+  diskOwner = mid;
+  onDisk.clear();
+  for (const [k, v] of Object.entries(rows)) onDisk.set(k, v);
+  await loadKeptNames(mid);
+}
 export const changes: string[][] = [];
 let nextTimerId = 1;
 const queued = new Map<number, () => void>();
@@ -510,10 +534,15 @@ Deno.test("an in-flight multi-batch confirmation neither publishes nor issues mo
   assertEquals(m.asked.chats, [["cG"]]);
 });
 
-Deno.test("an in-flight chat confirmation stops after halt and lift without publishing earlier user changes", async () => {
+Deno.test("an in-flight chat confirmation stops after halt and lift while preserving earlier user cache invalidation", async () => {
   const rows: Record<string, Kept> = { u0: { name: "Alice", at: 1 } };
   for (let i = 0; i < 101; i++) rows[`c${i}`] = { name: `Group ${i}`, at: 1 };
   const { m, changed } = await keptSession(rows);
+  const changedGuards: Array<{ inPush: boolean; cancelled: boolean }> = [];
+  m.onNameChanged((mids) => {
+    changed.push(mids);
+    changedGuards.push(m.guardState());
+  });
   m.lineSays.set("u0", { name: "Alicia" });
   for (let i = 0; i < 101; i++) {
     m.lineSays.set(`c${i}`, { name: `Renamed Group ${i}` });
@@ -531,13 +560,141 @@ Deno.test("an in-flight chat confirmation stops after halt and lift without publ
   assertEquals(m.asked.contacts.length, 1);
   assertEquals(m.asked.chats.length, 1);
 
+  // While getChats is active, repeating c0 or queued c100 dedupes.
+  const timersBefore = m.timers();
+  m.noteKeptNameUsed("c0");
+  m.noteKeptNameUsed("c100");
+  assertEquals(m.timers(), timersBefore);
+
   m.haltAndLift();
+  // Earlier batch already applied u0, so cache invalidation runs without arming
+  // automatic post-lift traffic even before the cancelled chat call settles.
+  assertEquals(m.nameCache.get("u0"), "Alicia");
+  assertEquals(changed, [["u0"]]);
+  assertEquals(changedGuards, [{ inPush: true, cancelled: true }]);
+
   chatsHeld.release();
   await m.settle();
 
   assertEquals(m.asked.chats.length, 1);
   assertEquals(m.nameCache.get("c0"), "Group 0");
+  assertEquals(changed, [["u0"]]);
+  assertEquals(m.timers(), timersBefore);
+
+  // Already-confirmed u0 is not asked again, while interrupted c0 confirms on
+  // the next fresh display without automatic retry.
+  m.noteKeptNameUsed("u0");
+  assertEquals(m.timers(), timersBefore);
+  m.noteKeptNameUsed("c0");
+  assertEquals(m.timers(), timersBefore + 1);
+  m.runTimers();
+  await m.settle();
+  assertEquals(m.asked.chats.length, 2);
+  assertEquals(m.asked.chats[1], ["c0"]);
+  assertEquals(m.nameCache.get("c0"), "Renamed Group 0");
+  assertEquals(changed, [["u0"], ["c0"]]);
+  assertEquals(changedGuards[1], { inPush: true, cancelled: false });
+});
+
+Deno.test("an interrupted contact batch stays confirmable on next fresh display, dedupes while active, and does not affect replacement account", async () => {
+  const { m, changed } = await keptSession({
+    u0: { name: "Alice", at: 1 },
+    u1: { name: "Bob", at: 1 },
+  });
+  m.lineSays.set("u0", { name: "Alicia", token: "tok-0" });
+  m.lineSays.set("u1", { name: "Robert" });
+
+  const held = m.holdAsk();
+  m.noteKeptNameUsed("u0");
+  m.runTimers();
+  await held.reached;
+  assertEquals(m.asked.contacts, [["u0"]]);
+
+  // Active batch dedupes repeated displays of u0.
+  m.noteKeptNameUsed("u0");
+  assertEquals(m.timers(), 0);
+
+  // Halt and lift interrupts the batch without automatic retry.
+  m.haltAndLift();
+  assertEquals(m.timers(), 0);
+  assertEquals(m.asked.contacts.length, 1);
+
+  // Fresh display after lift confirms u0 even before the old request settles.
+  const freshHeld = m.holdAsk();
+  m.noteKeptNameUsed("u0");
+  assertEquals(m.timers(), 1);
+  m.runTimers();
+  await freshHeld.reached;
+  assertEquals(m.asked.contacts, [["u0"], ["u0"]]);
+
+  // Old interrupted call resolving late must not drop active dedupe or mutate.
+  held.release();
+  await m.settle();
+  m.noteKeptNameUsed("u0");
+  assertEquals(m.timers(), 0);
+  assertEquals(m.nameCache.get("u0"), "Alice");
   assertEquals(changed, []);
+
+  // Fresh post-lift call succeeds and settles u0 once.
+  freshHeld.release();
+  await m.settle();
+  assertEquals(m.nameCache.get("u0"), "Alicia");
+  assertEquals(m.avatarTokens.get("u0"), "tok-0");
+  assertEquals(changed, [["u0"]]);
+
+  // Replacement account: an interrupted batch from account 1 must not touch
+  // account 2's cache, dedupe, unconfirmed set, or change listener.
+  const acc1Held = m.holdAsk();
+  m.noteKeptNameUsed("u1");
+  m.runTimers();
+  await acc1Held.reached;
+  await m.replaceAccount("ME2", { u1: { name: "Account2 Bob", at: 1 } });
+  m.lineSays.set("u1", { name: "Account2 Robert" });
+  const acc2Held = m.holdAsk();
+  m.noteKeptNameUsed("u1");
+  assertEquals(m.timers(), 1);
+  m.runTimers();
+  await acc2Held.reached;
+  acc1Held.release();
+  await m.settle();
+  // Account 1's late settlement must not drop account 2's active dedupe or
+  // publish stale names.
+  m.noteKeptNameUsed("u1");
+  assertEquals(m.timers(), 0);
+  assertEquals(m.nameCache.get("u1"), "Account2 Bob");
+  assertEquals(changed, [["u0"]]);
+  acc2Held.release();
+  await m.settle();
+  assertEquals(m.nameCache.get("u1"), "Account2 Robert");
+  assertEquals(changed, [["u0"], ["u1"]]);
+  const timersAfterAcc2 = m.timers();
+  m.noteKeptNameUsed("u1");
+  assertEquals(m.timers(), timersAfterAcc2);
+});
+
+Deno.test("replacement account does not receive earlier batch change notifications from prior account", async () => {
+  const { m, changed } = await keptSession({
+    u0: { name: "Alice", at: 1 },
+    c0: { name: "Group", at: 1 },
+  });
+  m.lineSays.set("u0", { name: "Alicia" });
+  m.lineSays.set("c0", { name: "Renamed Group" });
+
+  m.noteKeptNameUsed("u0");
+  m.noteKeptNameUsed("c0");
+  const contactsDone = m.holdAsk();
+  m.runTimers();
+  await contactsDone.reached;
+  const chatsHeld = m.holdAsk();
+  contactsDone.release();
+  await chatsHeld.reached;
+
+  await m.replaceAccount("ME2", { u0: { name: "ME2 Alice", at: 1 } });
+  chatsHeld.release();
+  await m.settle();
+
+  assertEquals(changed, []);
+  assertEquals(m.nameCache.get("u0"), "ME2 Alice");
 });
 
 Deno.test("a late restriction refusal during confirmation still halts and stops remaining batches", async () => {
