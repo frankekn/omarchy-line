@@ -234,14 +234,62 @@ function findHighestGap(
   return Number(row?.gap ?? oldest - 1);
 }
 
-function parseEventRow(seq: unknown, payload: unknown): PluginEvent | null {
-  if (typeof payload !== "string" || !Number.isSafeInteger(seq)) return null;
+function hasEventBody(event: PluginEvent): boolean {
+  const id = (value: unknown) => typeof value === "string" && value.length > 0;
+  const inChat = (row: { chat: string; id: string } | undefined) =>
+    row?.chat === event.chat && id(row.id);
+  switch (event.kind) {
+    case "message":
+    case "edit":
+      return inChat(event.message);
+    case "history":
+      return Array.isArray(event.messages) && event.messages.every(inChat);
+    case "read":
+      return id(event.by) && id(event.upTo);
+    case "reaction":
+      return id(event.messageId) && Array.isArray(event.reactions);
+    case "unsend":
+    case "deleteMessage":
+      return id(event.messageId);
+    case "deleteChat":
+      return true;
+    case "draft": {
+      switch (event.draftAction) {
+        case "set":
+          return event.draft?.chat === event.chat &&
+            typeof event.draft.text === "string";
+        case "clear":
+          return true;
+        case "suggest":
+          return inChat(event.suggestion) &&
+            typeof event.suggestion?.text === "string";
+        case "approve":
+        case "dismiss":
+          return id(event.draftId);
+        default:
+          return false;
+      }
+    }
+  }
+  return false;
+}
+
+function parseEventRow(row: Record<string, unknown>): PluginEvent | null {
+  const { seq, at, kind, chat, payload } = row;
+  if (
+    typeof payload !== "string" || !Number.isSafeInteger(seq) ||
+    !Number.isSafeInteger(at) ||
+    typeof chat !== "string" || !chat || typeof kind !== "string"
+  ) return null;
   try {
-    const parsed: unknown = JSON.parse(payload);
+    // A corrupt payload must not bypass the SQL chat/kind filters or advance
+    // a client's cursor as if the row were complete.
+    const parsed = JSON.parse(payload) as PluginEvent | null;
     if (
-      parsed && typeof parsed === "object" && "seq" in parsed &&
-      parsed.seq === seq
-    ) return parsed as PluginEvent;
+      parsed && parsed.seq === seq && parsed.at === at &&
+      parsed.chat === chat &&
+      parsed.kind === kind && hasEventBody(parsed)
+    ) return parsed;
   } catch { /* malformed payloads require reconciliation */ }
   return null;
 }
@@ -436,7 +484,7 @@ export function createEventLog(
       params.push(limit);
 
       const rows = database.prepare(
-        `SELECT seq, payload FROM events WHERE ${
+        `SELECT seq, at, kind, chat, payload FROM events WHERE ${
           conds.join(" AND ")
         } ORDER BY seq ASC LIMIT ?`,
       ).all(...params);
@@ -447,7 +495,7 @@ export function createEventLog(
       let truncated = Math.max(boundary, cachedGapSeq) > (cursor || boundary);
       const events: PluginEvent[] = [];
       for (const row of rows) {
-        const event = parseEventRow(row.seq, row.payload);
+        const event = parseEventRow(row);
         if (event) events.push(event);
         else truncated = true;
       }

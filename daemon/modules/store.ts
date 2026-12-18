@@ -115,12 +115,18 @@ interface ChatFile extends IndexedState {
   needsSeparator?: boolean;
   /** serialized lines awaiting the next flush. */
   pending: string[];
+  /** A cold delete also needs the ids of writes not yet visible on disk. */
+  flushing?: readonly string[];
+  /** Pending removals share the markers until the last queued unlink settles. */
+  removalMarkers?: Map<string, string>;
   /** Failed privacy markers must also suppress a cold, synchronous re-fetch. */
   hiddenUntilReload?: Set<string>;
   /** A rewrite is in flight -- eviction must skip this file (see compact). */
   compacting: boolean;
   /** Queued or running disk work; eviction must keep its file owner. */
   busy: number;
+  /** A chat deletion supersedes queued reads and writes to the old archive. */
+  deleteGen: number;
   /** True when a synchronous observer failed since the last flush. */
   observerDirty: boolean;
   writing: Promise<void>;
@@ -271,7 +277,8 @@ function invalidateCache(f: ChatFile): void {
   f.needsSeparator = undefined;
 }
 
-async function loadFile(f: ChatFile): Promise<void> {
+async function loadFile(f: ChatFile, gen: number): Promise<void> {
+  if (f.deleteGen !== gen) return;
   const stage = createIndexedState();
   let diskLines = 0;
   let sep: boolean | undefined;
@@ -288,10 +295,11 @@ async function loadFile(f: ChatFile): Promise<void> {
     // A partial snapshot could be missing later recalls or deletions. Only a
     // missing file is known empty; keep read errors cold so later reads retry.
     if (!(error instanceof Deno.errors.NotFound) || sawDiskLine) {
-      invalidateCache(f);
+      if (f.deleteGen === gen) invalidateCache(f);
       return;
     }
   }
+  if (f.deleteGen !== gen) return;
   // The writing chain prevents a flush from moving these lines to disk while
   // the snapshot is read. No append can interleave with this synchronous loop.
   for (const raw of f.pending) {
@@ -510,6 +518,7 @@ export function createMessageStore(
         pending: [],
         compacting: false,
         busy: 0,
+        deleteGen: 0,
         observerDirty: false,
         writing: Promise.resolve(),
         timer: null,
@@ -535,8 +544,9 @@ export function createMessageStore(
    * new file). The `compacting` flag keeps LRU eviction from swapping the
    * file object out from under the rename.
    */
-  async function compactFile(f: ChatFile): Promise<void> {
-    if (files.get(f.key) !== f) return;
+  async function compactFile(f: ChatFile, gen: number): Promise<void> {
+    const current = () => files.get(f.key) === f && f.deleteGen === gen;
+    if (!current()) return;
     f.compacting = true;
     const fileCompacted = f.observerDirty
       ? undefined
@@ -545,6 +555,7 @@ export function createMessageStore(
       ? await Deno.lstat(f.path).catch(() => null)
       : null;
     try {
+      if (!current()) return;
       // Replay without the cache caps: a rewrite must retain older rows too.
       const index: MessageIndex = {
         recs: new Map(),
@@ -552,6 +563,7 @@ export function createMessageStore(
         seen: new Set(),
       };
       await scanJsonl(f.path, (line, raw) => applyLine(index, line, raw));
+      if (!current()) return;
       const { recs, order, seen } = index;
       const body: string[] = [];
       const writeRecord = (id: string, rec: Json, base: Json) => {
@@ -599,13 +611,14 @@ export function createMessageStore(
         f.path,
         body.join(""),
         0o600,
-        () => files.get(f.key) === f,
+        current,
       );
-      if (wrote) {
+      if (wrote && current()) {
         f.diskLines = body.length;
         f.needsSeparator = false;
         if (fileCompacted && before?.isFile) {
           const after = await Deno.lstat(f.path).catch(() => null);
+          if (!current()) return;
           const sep = f.key.indexOf("/");
           if (after?.isFile && sep > 0) {
             try {
@@ -648,10 +661,48 @@ export function createMessageStore(
     return f.diskLines > live * compactRatio;
   }
 
-  async function flushFile(f: ChatFile): Promise<void> {
-    if (!f.pending.length) return;
-    const lines = f.pending;
-    f.pending = [];
+  function collectMarker(hidden: Map<string, string>, line: Json, id: string) {
+    if (line._deleted === true) {
+      hidden.set(
+        id,
+        safeLine({ chatMid: line.chatMid, id, _deleted: true }) + "\n",
+      );
+    } else if (!hidden.has(id) && isRecordUnsent(line)) {
+      hidden.set(
+        id,
+        safeLine({ chatMid: line.chatMid, id, _unsent: true }) + "\n",
+      );
+    }
+  }
+
+  // Retry only privacy markers, ahead of newer writes, with no timer loop.
+  function retainMarkers(f: ChatFile, hidden: Map<string, string>) {
+    if (!hidden.size) return;
+    f.hiddenUntilReload ??= new Set();
+    for (const id of hidden.keys()) f.hiddenUntilReload.add(id);
+    f.pending = [...hidden.values(), ...f.pending];
+  }
+
+  function queueFlush(f: ChatFile) {
+    const gen = f.deleteGen;
+    return queueWork(f, async () => {
+      if (f.deleteGen !== gen || !f.pending.length) return;
+      const lines = f.pending;
+      f.pending = [];
+      f.flushing = lines;
+      try {
+        await flushFile(f, gen, lines);
+      } finally {
+        f.flushing = undefined;
+      }
+    });
+  }
+
+  async function flushFile(
+    f: ChatFile,
+    gen: number,
+    lines: string[],
+  ): Promise<void> {
     const dirty = f.observerDirty;
     f.observerDirty = false;
     const dirEnd = f.path.lastIndexOf("/");
@@ -662,21 +713,26 @@ export function createMessageStore(
       // if that boundary is ever loosened.
       mode: 0o700,
     }).catch(() => {});
+    if (f.deleteGen !== gen) return;
     const fileSynced = dirty ? undefined : opts.onWrite?.onFileSynced;
     const before = fileSynced
       ? await Deno.lstat(f.path).catch(() => null)
       : null;
+    if (f.deleteGen !== gen) return;
     if (f.needsSeparator ?? await needsSeparator(f.path)) {
       lines[0] = "\n" + lines[0];
     }
+    if (f.deleteGen !== gen) return;
     const body = lines.join("");
     try {
       await Deno.writeTextFile(f.path, body, {
         append: true,
         mode: 0o600,
       });
+      if (f.deleteGen !== gen) return;
       f.needsSeparator = false;
     } catch {
+      if (f.deleteGen !== gen) return;
       // Discard speculative messages, but never reveal a row hidden by a
       // failed recall or delete. Keep only a minimal marker per id ahead of
       // later appends. Retry on the next write or flush, without a timer loop.
@@ -688,23 +744,9 @@ export function createMessageStore(
         const id = messageIdOf(line);
         if (!id) continue;
         failedIds.add(id);
-        if (line._deleted === true) {
-          hidden.set(
-            id,
-            safeLine({ chatMid: line.chatMid, id, _deleted: true }) + "\n",
-          );
-        } else if (!hidden.has(id) && isRecordUnsent(line)) {
-          hidden.set(
-            id,
-            safeLine({ chatMid: line.chatMid, id, _unsent: true }) + "\n",
-          );
-        }
+        collectMarker(hidden, line, id);
       }
-      if (hidden.size) {
-        f.hiddenUntilReload ??= new Set();
-        for (const id of hidden.keys()) f.hiddenUntilReload.add(id);
-        f.pending = [...hidden.values(), ...f.pending];
-      }
+      retainMarkers(f, hidden);
       invalidateCache(f);
       f.observerDirty = true;
       notifyFileDirty(f, failedIds);
@@ -715,6 +757,7 @@ export function createMessageStore(
     } else if (fileSynced) {
       const prevSize = before?.isFile ? before.size : 0;
       const after = await Deno.lstat(f.path).catch(() => null);
+      if (f.deleteGen !== gen) return;
       const sep = f.key.indexOf("/");
       if (
         after?.isFile && after.size - prevSize === Buffer.byteLength(body) &&
@@ -742,7 +785,7 @@ export function createMessageStore(
       }
     }
     f.diskLines += lines.length;
-    if (maybeCompact(f)) await compactFile(f);
+    if (maybeCompact(f)) await compactFile(f, gen);
   }
 
   /**
@@ -753,15 +796,16 @@ export function createMessageStore(
   async function openFile(f: ChatFile): Promise<void> {
     // Only loading or flushing changes diskLines. Both check compaction.
     if (f.loaded) return;
+    const gen = f.deleteGen;
     if (!f.loading) {
-      f.loading = queueWork(f, () => loadFile(f)).finally(() => {
+      f.loading = queueWork(f, () => loadFile(f, gen)).finally(() => {
         f.loading = null;
       });
     }
     await f.loading;
-    if (maybeCompact(f)) {
+    if (gen === f.deleteGen && maybeCompact(f)) {
       void queueWork(f, async () => {
-        if (maybeCompact(f)) await compactFile(f);
+        if (maybeCompact(f)) await compactFile(f, gen);
       });
     }
     trimFiles();
@@ -775,7 +819,7 @@ export function createMessageStore(
     if (f.timer !== null) return;
     f.timer = setTimeout(() => {
       f.timer = null;
-      void queueWork(f, () => flushFile(f));
+      void queueFlush(f);
     }, FLUSH_MS);
   }
 
@@ -975,26 +1019,36 @@ export function createMessageStore(
         clearTimeout(f.timer);
         f.timer = null;
       }
-      if (f.loading) {
-        // Keep ownership across the await even if the load exceeds the budget.
-        f.busy++;
-        try {
-          await f.loading;
-        } finally {
-          f.busy--;
+      // Retire the old cache synchronously. queueWork orders the unlink after
+      // any active I/O, but a new append must belong to the next archive now.
+      const ids = new Set<string>(f.recs.keys());
+      const hidden = f.removalMarkers ??= new Map<string, string>();
+      for (const batch of [f.flushing, f.pending]) {
+        for (const rawLine of batch ?? []) {
+          const parsed = parseJsonlLine(rawLine.trim());
+          const id = parsed ? messageIdOf(parsed) : "";
+          if (parsed && id) {
+            ids.add(id);
+            collectMarker(hidden, parsed, id);
+          }
         }
       }
-      const ids = new Set<string>(f.recs.keys());
-      for (const rawLine of f.pending) {
-        const parsed = parseJsonlLine(rawLine.trim());
-        const id = parsed ? messageIdOf(parsed) : "";
-        if (id) ids.add(id);
-      }
+      f.flushing = undefined;
+      const gen = ++f.deleteGen;
       callSetPending(f, true);
       f.pending = [];
       f.hiddenUntilReload = undefined;
       clearIndex(f);
+      f.diskLines = 0;
       f.loaded = true;
+      // Retire search rows before yielding. onAppend already indexes any
+      // messages that arrive while the old archive is being unlinked.
+      try {
+        opts.onWrite?.onDeleteChat?.(myMid, chat);
+      } catch {
+        f.observerDirty = true;
+        notifyFileDirty(f, ids);
+      }
       await queueWork(f, async () => {
         try {
           await scanJsonl(f.path, (line) => {
@@ -1009,21 +1063,21 @@ export function createMessageStore(
           if (!(error instanceof Deno.errors.NotFound)) removed = false;
         }
         await Deno.remove(`${f.path}.tmp`).catch(() => {});
+        if (gen !== f.deleteGen) return;
+        f.removalMarkers = undefined;
         if (removed) {
           f.diskLines = 0;
           f.needsSeparator = undefined;
         } else {
+          // The old archive still exists. The superseded flush cannot retry
+          // its own markers, so preserve them until storage recovers.
+          retainMarkers(f, hidden);
           invalidateCache(f);
           f.observerDirty = true;
-          notifyFileDirty(f);
+          notifyFileDirty(f, ids);
         }
       });
       if (files.get(f.key) === f && idle(f)) files.delete(f.key);
-      if (opts.onWrite?.onDeleteChat) {
-        try {
-          opts.onWrite.onDeleteChat(myMid, chat);
-        } catch { /* index failures never break local deletes */ }
-      }
       return [...ids];
     },
     async flush() {
@@ -1033,7 +1087,7 @@ export function createMessageStore(
         if (f.timer !== null || f.pending.length) {
           if (f.timer !== null) clearTimeout(f.timer);
           f.timer = null;
-          void queueWork(f, () => flushFile(f));
+          void queueFlush(f);
         }
         await f.writing;
       }

@@ -42,10 +42,20 @@ export function makeDraftSync(deps) {
     return true;
   }
 
+  function clearDeferredDraft(account, chat) {
+    if (
+      deferredDraft && deferredDraft.account === account &&
+      deferredDraft.draft.chat === chat
+    ) {
+      deferredDraft = null;
+    }
+  }
+
   function dispatchWrite(key, entry, command) {
     const { account, chat, text, replyTo, sig } = entry;
     const isClear = !text && !replyTo;
     const writeEchoEpoch = echoEpoch;
+    clearDeferredDraft(account, chat);
     if (!isClear) {
       const echoes = ownEchoes.get(chat) ?? [];
       echoes.push(sig);
@@ -181,6 +191,7 @@ export function makeDraftSync(deps) {
 
   function markLocalChange(chat) {
     refreshing?.drafts.add(chat);
+    clearDeferredDraft(model.account, chat);
   }
 
   function flushOnHide() {
@@ -238,6 +249,7 @@ export function makeDraftSync(deps) {
       deferredDraft = { account: model.account, draft };
       return;
     }
+    clearDeferredDraft(model.account, draft.chat);
     const hasContent = Boolean(text || replyTo);
     if (!hasContent && !existing) return;
     adoptRemoteSync(draft.chat, sig);
@@ -277,6 +289,13 @@ export function makeDraftSync(deps) {
       if (!newer.has(draft.chat)) hydrateRemoteDraft(draft);
       newer.add(draft.chat);
     }
+    if (
+      deferredDraft &&
+      (deferredDraft.account !== model.account ||
+        !newer.has(deferredDraft.draft.chat))
+    ) {
+      deferredDraft = null;
+    }
     // Clears can be missed while disconnected. Only reconcile drafts
     // originally imported from the shared store.
     if (!model.drafts || !Object.hasOwn(model.drafts, model.account)) return;
@@ -290,7 +309,12 @@ export function makeDraftSync(deps) {
   function applyDraftEvent(event) {
     if (!event) return false;
     if (event.draftAction === "set" && event.draft) {
-      refreshing?.drafts.add(event.draft.chat);
+      // A daemon set at the 500-chat cap may silently evict another chat.
+      sync.invalidateDrafts();
+      if (refreshing) {
+        refreshing.drafts.add(event.draft.chat);
+        refreshing.receivedSet = true;
+      }
       hydrateRemoteDraft(event.draft, true);
       return true;
     }
@@ -313,7 +337,11 @@ export function makeDraftSync(deps) {
     if (unchanged && !pendingSync.size && !refreshing) return true;
     sync.invalidateDrafts();
     const account = model.account;
-    const newer = { drafts: new Set(), suggestions: null };
+    const newer = {
+      drafts: new Set(),
+      suggestions: null,
+      receivedSet: false,
+    };
     refreshing = newer;
     try {
       await flushPendingDraftSync();
@@ -331,7 +359,9 @@ export function makeDraftSync(deps) {
         applyRemoteDrafts(data.drafts, newer.drafts);
         const list = Array.isArray(data.suggestions) ? data.suggestions : [];
         onSuggestions(list, newer.suggestions);
-        if (!newer.suggestions.length) sync.onDraftsLoaded(account);
+        if (!newer.suggestions.length && !newer.receivedSet) {
+          sync.onDraftsLoaded(account);
+        }
       }
       return true;
     } catch {

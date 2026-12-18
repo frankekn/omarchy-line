@@ -1456,6 +1456,146 @@ Deno.test("syncAccount prunes orphan messages when new chat fails first write or
   });
 });
 
+Deno.test("deleting a chat retires its SQLite rows before a concurrent append", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    try {
+      store.append(ME, A, [msg(1, "old")]);
+      await store.flush();
+      const deleting = store.deleteChat(ME, A);
+      store.append(ME, A, [msg(2, "newer")]);
+      await deleting;
+      // Neither the unlink nor the subsequent flush can erase the new row.
+      for (const phase of ["after unlink", "after flush"]) {
+        if (phase === "after flush") await store.flush();
+        assertEquals(index.getMessageRow(ME, A, "1"), null, phase);
+        assertEquals(index.getMessageRow(ME, A, "2")?.text, "newer", phase);
+        assertEquals(
+          index.search(ME, args("newer"), () => false).hits.map((row) =>
+            row.id
+          ),
+          ["2"],
+          phase,
+        );
+      }
+    } finally {
+      await store.flush();
+      index.close();
+    }
+  });
+});
+
+Deno.test("deleting during compaction prevents an old rewrite and stale SQLite notification", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const archive = `${root}/${ME}/${A}.jsonl`;
+    const read = Deno.readTextFile, rename = Deno.rename;
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    let rewrites = 0, notifications = 0;
+    const store = createMessageStore(root, {
+      compactMinLines: 2,
+      compactRatio: 2,
+      onWrite: {
+        ...index.storeObserver,
+        onFileCompacted(...args) {
+          notifications++;
+          index.storeObserver.onFileCompacted?.(...args);
+        },
+      },
+    });
+    try {
+      await store.tail(ME, A, 5);
+      Deno.readTextFile = async (file, opts) => {
+        const text = await read(file, opts);
+        if (file === archive) {
+          entered.resolve();
+          await release.promise;
+        }
+        return text;
+      };
+      Deno.rename = (from, to) => {
+        if (to === archive) rewrites++;
+        return rename(from, to);
+      };
+      store.append(ME, A, [msg(1, "a"), msg(1, "b"), msg(1, "c")]);
+      const compacting = store.flush();
+      await entered.promise;
+      const deleting = store.deleteChat(ME, A);
+      store.append(ME, A, [msg(2, "newer")]);
+      release.resolve();
+      await Promise.all([compacting, deleting]);
+      await store.flush();
+      assertEquals(rewrites, 0);
+      assertEquals(notifications, 0);
+      assertEquals(
+        (await createMessageStore(root).tail(ME, A, 5))?.map((row) => row.id),
+        ["2"],
+      );
+      assertEquals(index.getMessageRow(ME, A, "2")?.text, "newer");
+    } finally {
+      release.resolve();
+      Deno.readTextFile = read;
+      Deno.rename = rename;
+      await store.flush();
+      index.close();
+    }
+  });
+});
+
+Deno.test("failed recalls cannot consume the visible result limit", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const write = Deno.writeTextFile;
+    try {
+      store.append(
+        ME,
+        A,
+        Array.from({ length: 82 }, (_, i) => msg(i + 1, `fixture-${i + 1}`)),
+      );
+      store.append(ME, B, [msg(42, "other chat", { to: B })]);
+      await store.flush();
+      store.tombstone(ME, A, "1");
+      store.tombstone(ME, A, "2");
+      store.tombstone(ME, B, "42");
+      await store.flush();
+      await index.syncAccount(ME, root);
+      Deno.writeTextFile = (file, data, opts) =>
+        file === `${root}/${ME}/${A}.jsonl`
+          ? Promise.reject(new Error("disk full"))
+          : write(file, data, opts);
+      for (let i = 3; i <= 82; i++) store.tombstone(ME, A, String(i));
+      await store.flush();
+      Deno.writeTextFile = write;
+      assertEquals(
+        index.listRecalled(ME, { chat: A, limit: 1 }).map((r) => r.id),
+        ["2"],
+      );
+      assertEquals(
+        index.listRecalled(ME, { limit: 2 }).map((r) => [r.chat, r.id]),
+        [[B, "42"], [A, "2"]],
+      );
+      assertEquals(
+        index.listRecalled(ME, { messageId: "42" }).map((r) => r.chat),
+        [B],
+      );
+      assertEquals(index.listRecalled(ME, { messageId: "82" }), []);
+      await store.flush();
+      await index.syncAccountIfNeeded(ME, root);
+      assertEquals(
+        index.listRecalled(ME, { chat: A, limit: 1 }).map((r) => r.id),
+        ["82"],
+      );
+    } finally {
+      Deno.writeTextFile = write;
+      await store.flush();
+      index.close();
+    }
+  });
+});
+
 Deno.test("mixed failed writes cannot surface in FTS or a cold re-fetch while markers await retry", async () => {
   await withEnv(async (_dir, root, path) => {
     const index = createMessageIndex(path);
