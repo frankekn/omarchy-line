@@ -512,10 +512,31 @@ function clearOfficial(): void {
  */
 function rowsStamped<T extends { mid: string }>(list: T[]): T[] {
   const rows = categoryStamped(chatsStamped(list), categoryStore);
-  if (officialMids.size === 0) return rows;
-  return rows.map((c) =>
-    officialMids.has(c.mid) ? { ...c, official: true as const } : c
-  );
+  if (!officialMids.size && !groupWarnings.size) return rows;
+  return rows.map((c) => {
+    const groupKeyWarning = groupWarnings.get(c.mid);
+    if (groupKeyWarning) return { ...c, groupKeyWarning };
+    return officialMids.has(c.mid) ? { ...c, official: true as const } : c;
+  });
+}
+
+const groupWarnings = new Map<
+  string,
+  NonNullable<PluginChat["groupKeyWarning"]>
+>();
+
+export function setGroupKeyWarning(
+  mid: string,
+  warning: PluginChat["groupKeyWarning"],
+): void {
+  if (!/^[cr]/.test(mid) || groupWarnings.get(mid) === warning) return;
+  if (warning) groupWarnings.set(mid, warning);
+  else groupWarnings.delete(mid);
+  const chat = chats.find((row) => row.mid === mid);
+  if (chat) {
+    bumpChatsRevision(chat);
+    scheduleStateWrite();
+  }
 }
 
 // enil:statepersist-begin
@@ -883,6 +904,7 @@ export function setLoginState(next: Json): void {
 
 /** Login owns the me edges; see the module doc above. */
 export function setMe(next: Json): void {
+  if (next.mid !== me?.mid || !next.mid) groupWarnings.clear();
   me = next;
 }
 

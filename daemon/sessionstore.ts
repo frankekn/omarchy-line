@@ -199,6 +199,12 @@ export class SessionStore extends BaseStorage {
     return data as Data;
   }
 
+  override async hasKeyPrefix(prefix: string): Promise<boolean> {
+    return Object.keys(await this.getAll()).some((key) =>
+      key.startsWith(prefix)
+    );
+  }
+
   retireCredentials(): void {
     this.retired = true;
   }
@@ -349,6 +355,13 @@ class StagedSessionStore extends BaseStorage {
   retireCredentials(): void {
     this.retired = true;
     this.backing.retireCredentials();
+  }
+
+  override async hasKeyPrefix(prefix: string): Promise<boolean> {
+    await this.writing;
+    return this.storage === this.memory
+      ? this.memory.hasKeyPrefix(prefix)
+      : this.backing.hasKeyPrefix(prefix);
   }
 
   async get(key: Storage["Key"]): Promise<Storage["Value"] | undefined> {

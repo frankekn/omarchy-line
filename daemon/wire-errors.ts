@@ -8,6 +8,11 @@
 
 export const WIRE_ERROR_CATALOG = {
   SEND_FAILED: { zh: "傳送失敗", en: "Send failed" },
+  GROUP_KEY_UNSAFE: {
+    zh: "群組加密金鑰無法安全使用，未送出。請改用官方 LINE 確認。",
+    en:
+      "Not sent. The group encryption key may be incompatible. Check in the official LINE app.",
+  },
   CLIPBOARD_STAGE_EXPIRED: {
     zh: "剪貼簿暫存已失效",
     en: "Clipboard staging expired",

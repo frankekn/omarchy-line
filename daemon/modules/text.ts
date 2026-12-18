@@ -415,6 +415,9 @@ function refusalText(e: unknown): string {
   if (kind === "network") return NET_DOWN_TEXT;
   if (kind === "token_expired") return TOKEN_EXPIRED_TEXT;
   if (kind === "restricted") return RESTRICTED_TEXT;
+  if (e instanceof Error && e.name === "GroupKeyUnsafe") {
+    return "群組加密金鑰無法安全使用，未送出。請改用官方 LINE 確認。";
+  }
   return errorText(e);
 }
 

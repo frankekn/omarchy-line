@@ -10,8 +10,14 @@ import {
 } from "./dom.js";
 import { categoryNames, flattenGroups, groupChats } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
+import { isGroupChat } from "./sync-engine.js";
 // The pin and mute marks come from the icon sprite in index.html.
 const MARK_SYMBOLS = { pinned: "pin", muted: "mute" };
+const GROUP_KEY_WARNINGS = {
+  legacy: "groupKeyWarningLegacy",
+  mixed: "groupKeyWarningMixed",
+  missing: "groupKeyWarningMissing",
+};
 function markIcon(kind) {
   const svg = icon(MARK_SYMBOLS[kind]);
   svg.setAttribute("class", `row-mark-icon ${kind}`);
@@ -403,18 +409,26 @@ export function createChatsView(ctx) {
     );
     list.focus({ preventScroll: true });
   }
+  function renderGroupKeyWarning(row) {
+    const node = $("group-key-warning");
+    if (!node) return;
+    const warning = isGroupChat(model.active) &&
+        typeof row?.groupKeyWarning === "string" &&
+        Object.hasOwn(GROUP_KEY_WARNINGS, row.groupKeyWarning)
+      ? t(GROUP_KEY_WARNINGS[row.groupKeyWarning])
+      : "";
+    if (node.textContent !== warning) node.textContent = warning;
+  }
   function renderActiveHeader() {
     const row = model.chats.find((item) => String(item.mid) === model.active);
+    renderGroupKeyWarning(row);
     const chat = row ??
       (model.newChat?.mid === model.active ? model.newChat : null);
     if (!chat) return;
     // Hide, pin and mute act on a chat row.
     $("chat-options").hidden = !row;
     const name = String(chat.name || chat.mid);
-    const subtitle =
-      model.active.startsWith("c") || model.active.startsWith("r")
-        ? t("group")
-        : t("direct");
+    const subtitle = isGroupChat(model.active) ? t("group") : t("direct");
     if ($("active-name").textContent !== name) {
       $("active-name").textContent = name;
     }
@@ -505,6 +519,7 @@ export function createChatsView(ctx) {
     resetEdgeSwipe();
     closeChatOptions();
     ctx.closeAttachMenu();
+    renderGroupKeyWarning(null);
     $("workspace").classList.remove("chat-open");
     $("chat-view").hidden = true;
     $("empty-chat").hidden = false;

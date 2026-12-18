@@ -43,6 +43,18 @@ const strings = {
     "清單不完整；搜尋只包含已載入的聊天。",
     "The list is incomplete; search only covers loaded chats.",
   ],
+  groupKeyWarningLegacy: [
+    "偵測到舊版群組金鑰。enil 已暫停傳送，請用官方 LINE 確認。",
+    "Legacy group key detected. Sending paused. Check in the official LINE app.",
+  ],
+  groupKeyWarningMixed: [
+    "同一把群組金鑰出現兩種加密方式，部分成員可能無法閱讀。enil 已暫停傳送。",
+    "Two encryption methods used the same group key. Some members may not be able to read messages. Sending paused.",
+  ],
+  groupKeyWarningMissing: [
+    "無法取得群組金鑰。enil 已暫停傳送，請用官方 LINE 確認。",
+    "Group key unavailable. Sending paused. Check in the official LINE app.",
+  ],
   lineTitle: ["登入 LINE", "Sign in to LINE"],
   lineLogin: ["登入 LINE", "Sign in to LINE"],
   lineRetry: ["重試", "Try again"],
@@ -387,6 +399,10 @@ export function createTranslator(language = "") {
 
 export const wireErrors = {
   SEND_FAILED: ["傳送失敗", "Send failed"],
+  GROUP_KEY_UNSAFE: [
+    "群組加密金鑰無法安全使用，未送出。請改用官方 LINE 確認。",
+    "Not sent. The group encryption key may be incompatible. Check in the official LINE app.",
+  ],
   CLIPBOARD_STAGE_EXPIRED: [
     "剪貼簿暫存已失效",
     "Clipboard staging expired",

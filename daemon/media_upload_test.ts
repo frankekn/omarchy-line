@@ -5,6 +5,7 @@ import * as thrift from "thrift";
 import { Thrift } from "@evex/linejs/thrift";
 import { BaseClient, InternalError } from "@evex/linejs/base";
 import type { Client } from "@evex/linejs";
+import { SessionStore } from "./sessionstore.ts";
 import {
   uploadMedia,
   uploadNeverSent,
@@ -85,6 +86,53 @@ function messageMetadata(headers: Headers): unknown {
   )[18];
 }
 
+Deno.test("sealed groups stop before staging media, including a plain retry refusal", async () => {
+  for (
+    const refusal of [
+      plainRefusal(),
+      new InternalError("GroupKeyUnsafe", "Incompatible group key"),
+    ]
+  ) {
+    const h = harness();
+    Object.assign(h.owner.base.e2ee, {
+      guardGroupSends: true,
+      requiresGroupKey: () => Promise.resolve(true),
+      groupSendKey: () => Promise.reject(refusal),
+    });
+    const error = await assertRejects(() =>
+      uploadMedia(h.owner, args(), () => true)
+    );
+    assert(error === refusal && uploadNeverSent(error));
+    assertEquals([h.requests.length, h.encrypted.length, h.sequences()], [
+      0,
+      0,
+      0,
+    ]);
+  }
+});
+
+Deno.test("a room gaining a key during reqseq cannot send plain media", async () => {
+  let sealed = false;
+  const h = harness({
+    negotiate: () => Promise.reject(plainRefusal()),
+    seq: () => {
+      sealed = true;
+      return Promise.resolve(1);
+    },
+  });
+  Object.assign(h.owner.base.e2ee, {
+    guardGroupSends: true,
+    requiresGroupKey: () => Promise.resolve(sealed),
+    groupSendKey: () => Promise.reject(plainRefusal()),
+  });
+  const error = await assertRejects(() =>
+    uploadMedia(h.owner, { ...args(), to: "r-room" }, () => true)
+  );
+  assert(sealed && error instanceof Error && uploadNeverSent(error));
+  assertEquals(error.name, "GroupKeyUnsafe");
+  assertEquals([h.requests.length, h.encrypted.length], [0, 0]);
+});
+
 Deno.test("media negotiation keeps capable chats encrypted, with all upload arguments", async () => {
   const h = harness();
   const input = {
@@ -137,6 +185,49 @@ Deno.test("direct-contact E2EE unsupported also uses the plain upload path", asy
   assertEquals(h.requests.length, 1);
   assertEquals(obsParams(h.requests[0].headers).tomid, "utest");
   assertEquals(obsParams(h.requests[0].headers).cat, "original");
+});
+
+Deno.test("a room key published during the final peer lookup prevents plain OBS dispatch", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const storage = new SessionStore(`${dir}/store`);
+    let uploads = 0, reserved = false, changed = false;
+    const base = new BaseClient({
+      device: "IOSIPAD",
+      storage,
+      fetch: () => {
+        uploads++;
+        return Promise.resolve(
+          new Response(null, { status: 201, headers: { "x-obs-oid": "123" } }),
+        );
+      },
+    });
+    base.e2ee.guardGroupSends = true;
+    const read = storage.get.bind(storage);
+    storage.get = async (key) => {
+      if (reserved && key === "e2eePeer:r-room" && !changed) {
+        await storage.set("e2eeGroupKeys:r-room", JSON.stringify({ keyId: 7 }));
+        changed = true;
+      }
+      return read(key);
+    };
+    base.getReqseq = () => {
+      reserved = true;
+      return Promise.resolve(42);
+    };
+    base.e2ee.getE2EELocalPublicKey = () => Promise.reject(plainRefusal());
+    const error = await assertRejects(() =>
+      uploadMedia(
+        { base } as unknown as Client,
+        { ...args(), to: "r-room" },
+        () => true,
+      )
+    );
+    assert(changed && uploadNeverSent(error));
+    assertEquals(uploads, 0);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("a group creator's unsupported E2EE does not downgrade the group", async () => {

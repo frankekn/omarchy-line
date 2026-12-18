@@ -17,6 +17,31 @@ import {
   sweepSessionLeftovers,
 } from "./sessionstore.ts";
 
+Deno.test("a persisted generation alone keeps a room sealed on resume and QR commit", async () => {
+  await withDir(async (dir) => {
+    const path = `${dir}/storage.json`;
+    const original = new SessionStore(path);
+    await original.set("e2eeGroupKeys:r-room:7", JSON.stringify({ keyId: 7 }));
+    await original.set("e2eePeer:r-room", JSON.stringify({ supported: false }));
+    const resume = new SessionStore(path);
+    const staged = await new SessionStore(path).stageLogin();
+    async function check(storage: BaseStorage) {
+      const base = new BaseClient({ device: "IOSIPAD", storage });
+      base.e2ee.guardGroupSends = true;
+      assert(await base.e2ee.requiresGroupKey("r-room"));
+      assert(!await base.e2ee.requiresGroupKey("r-ro"));
+    }
+    await check(resume);
+    await check(staged);
+    await staged.commit("synthetic");
+    await check(staged);
+    assertEquals(
+      await new SessionStore(path).get("e2eeGroupKeys:r-room"),
+      undefined,
+    );
+  });
+});
+
 Deno.test("staged QR credentials do not inherit old access or refresh tokens", async () => {
   await withDir(async (dir) => {
     const path = `${dir}/storage.json`;

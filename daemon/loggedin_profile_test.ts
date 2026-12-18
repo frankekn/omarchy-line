@@ -9,6 +9,7 @@ interface ProfileHarness {
   run(client: unknown): Promise<void>;
   me: { mid?: string; displayName?: string };
   logged: string[];
+  warnings: string[];
 }
 
 async function load(): Promise<ProfileHarness> {
@@ -24,6 +25,9 @@ async function load(): Promise<ProfileHarness> {
   const prelude = `
 export const me = {};
 export const logged = [];
+export const warnings = [];
+function automaticWorkCancelled() { return false; }
+function setGroupKeyWarning(_chat, warning) {warnings.push(warning);}
 let sessionGeneration = 0;
 let client = null;
 const stopRequested = false;
@@ -67,6 +71,28 @@ function client(profile: unknown, refetch: () => Promise<unknown>) {
     requests: () => requests,
   };
 }
+
+Deno.test("login enables group guards and retires the previous warning callback", async () => {
+  const m = await load();
+  for (const mid of ["u-old", "u-new"]) {
+    const c = client({ mid }, () => Promise.reject(new Error("unused")));
+    const guard = {
+      guardGroupSends: false,
+      onGroupKeyWarning: (_chat: string, _warning: string) => {
+        throw new Error("missing callback");
+      },
+    };
+    Object.assign(c.base, { e2ee: guard });
+    await m.run(c);
+    assertEquals(guard.guardGroupSends, true);
+    guard.onGroupKeyWarning("c-chat", "legacy");
+    await m.run(
+      client({ mid: "u-next" }, () => Promise.reject(new Error("unused"))),
+    );
+    guard.onGroupKeyWarning("c-chat", "mixed");
+  }
+  assertEquals(m.warnings, ["legacy", "legacy"]);
+});
 
 Deno.test("login takes the profile linejs fetched instead of asking again", async () => {
   const m = await load();

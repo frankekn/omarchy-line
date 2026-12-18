@@ -47,6 +47,7 @@ import {
   releaseStateWrites,
   setChatListHealth,
   setChats,
+  setGroupKeyWarning,
   setLink,
   setLogin,
   setMe,
@@ -463,6 +464,15 @@ function gatedInit<S>(storage: S) {
 async function onLoggedIn(c: Client): Promise<void> {
   bumpSessionGeneration();
   setClient(c);
+  if (c.base.e2ee) {
+    const ownerGeneration = sessionGeneration;
+    c.base.e2ee.guardGroupSends = true;
+    c.base.e2ee.onGroupKeyWarning = (chat, warning) => {
+      if (sessionIsCurrent(c, ownerGeneration) && !automaticWorkCancelled()) {
+        setGroupKeyWarning(chat, warning);
+      }
+    };
+  }
   const gate = sessionGates.get(c);
   if (gate) gate.live = true;
   liftRestriction();
