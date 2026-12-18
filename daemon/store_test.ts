@@ -1186,6 +1186,50 @@ for (const appendAgain of [false, true]) {
   });
 }
 
+Deno.test("a failed flush followed by failed chat removal preserves privacy markers", async () => {
+  await withStore(async (store, dir) => {
+    const root = `${dir}/messages`;
+    const path = `${root}/${ME}/${CHAT}.jsonl`;
+    store.append(ME, CHAT, [msg(1, "a"), msg(2, "b")]);
+    await store.flush();
+    const write = Deno.writeTextFile, remove = Deno.remove;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      Deno.writeTextFile = async (file, data, opts) => {
+        if (file !== path) return await write(file, data, opts);
+        entered.resolve();
+        await release.promise;
+        throw new Error("disk full");
+      };
+      Deno.remove = (file, opts) =>
+        file === path
+          ? Promise.reject(new Deno.errors.PermissionDenied())
+          : remove(file, opts);
+      store.tombstone(ME, CHAT, "1");
+      store.deleteMessage(ME, CHAT, "2");
+      const old = store.flush();
+      await entered.promise;
+      const deleting = store.deleteChat(ME, CHAT);
+      release.resolve();
+      await Promise.all([old, deleting]);
+    } finally {
+      release.resolve();
+      Deno.remove = remove;
+      Deno.writeTextFile = write;
+    }
+    for (const reader of [store, createMessageStore(root)]) {
+      const rows = await reader.tail(ME, CHAT, 10);
+      assertEquals(rows?.map((row) => row.id), ["1"]);
+      assertEquals(
+        (rows?.[0].contentMetadata as Record<string, unknown>).UNSENT,
+        "true",
+      );
+      await store.flush();
+    }
+  });
+});
+
 Deno.test("a cold read cannot discard messages appended after deleteChat", async () => {
   await withStore(async (seed, dir) => {
     const root = `${dir}/messages`;

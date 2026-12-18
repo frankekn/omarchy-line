@@ -117,6 +117,8 @@ interface ChatFile extends IndexedState {
   pending: string[];
   /** A cold delete also needs the ids of writes not yet visible on disk. */
   flushing?: readonly string[];
+  /** Pending removals share the markers until the last queued unlink settles. */
+  removalMarkers?: Map<string, string>;
   /** Failed privacy markers must also suppress a cold, synchronous re-fetch. */
   hiddenUntilReload?: Set<string>;
   /** A rewrite is in flight -- eviction must skip this file (see compact). */
@@ -655,6 +657,28 @@ export function createMessageStore(
     return f.diskLines > live * compactRatio;
   }
 
+  function collectMarker(hidden: Map<string, string>, line: Json, id: string) {
+    if (line._deleted === true) {
+      hidden.set(
+        id,
+        safeLine({ chatMid: line.chatMid, id, _deleted: true }) + "\n",
+      );
+    } else if (!hidden.has(id) && isRecordUnsent(line)) {
+      hidden.set(
+        id,
+        safeLine({ chatMid: line.chatMid, id, _unsent: true }) + "\n",
+      );
+    }
+  }
+
+  // Retry only privacy markers, ahead of newer writes, with no timer loop.
+  function retainMarkers(f: ChatFile, hidden: Map<string, string>) {
+    if (!hidden.size) return;
+    f.hiddenUntilReload ??= new Set();
+    for (const id of hidden.keys()) f.hiddenUntilReload.add(id);
+    f.pending = [...hidden.values(), ...f.pending];
+  }
+
   function queueFlush(f: ChatFile) {
     const gen = f.deleteGen;
     return queueWork(f, async () => {
@@ -716,23 +740,9 @@ export function createMessageStore(
         const id = messageIdOf(line);
         if (!id) continue;
         failedIds.add(id);
-        if (line._deleted === true) {
-          hidden.set(
-            id,
-            safeLine({ chatMid: line.chatMid, id, _deleted: true }) + "\n",
-          );
-        } else if (!hidden.has(id) && isRecordUnsent(line)) {
-          hidden.set(
-            id,
-            safeLine({ chatMid: line.chatMid, id, _unsent: true }) + "\n",
-          );
-        }
+        collectMarker(hidden, line, id);
       }
-      if (hidden.size) {
-        f.hiddenUntilReload ??= new Set();
-        for (const id of hidden.keys()) f.hiddenUntilReload.add(id);
-        f.pending = [...hidden.values(), ...f.pending];
-      }
+      retainMarkers(f, hidden);
       invalidateCache(f);
       f.observerDirty = true;
       notifyFileDirty(f, failedIds);
@@ -1008,15 +1018,19 @@ export function createMessageStore(
       // Retire the old cache synchronously. queueWork orders the unlink after
       // any active I/O, but a new append must belong to the next archive now.
       const ids = new Set<string>(f.recs.keys());
+      const hidden = f.removalMarkers ??= new Map<string, string>();
       for (const batch of [f.flushing, f.pending]) {
         for (const rawLine of batch ?? []) {
           const parsed = parseJsonlLine(rawLine.trim());
           const id = parsed ? messageIdOf(parsed) : "";
-          if (id) ids.add(id);
+          if (parsed && id) {
+            ids.add(id);
+            collectMarker(hidden, parsed, id);
+          }
         }
       }
       f.flushing = undefined;
-      f.deleteGen++;
+      const gen = ++f.deleteGen;
       callSetPending(f, true);
       f.pending = [];
       f.hiddenUntilReload = undefined;
@@ -1037,13 +1051,18 @@ export function createMessageStore(
           if (!(error instanceof Deno.errors.NotFound)) removed = false;
         }
         await Deno.remove(`${f.path}.tmp`).catch(() => {});
+        if (gen !== f.deleteGen) return;
+        f.removalMarkers = undefined;
         if (removed) {
           f.diskLines = 0;
           f.needsSeparator = undefined;
         } else {
+          // The old archive still exists. The superseded flush cannot retry
+          // its own markers, so preserve them until storage recovers.
+          retainMarkers(f, hidden);
           invalidateCache(f);
           f.observerDirty = true;
-          notifyFileDirty(f);
+          notifyFileDirty(f, ids);
         }
       });
       if (files.get(f.key) === f && idle(f)) files.delete(f.key);
