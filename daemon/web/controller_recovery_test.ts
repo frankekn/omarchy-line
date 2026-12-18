@@ -2,6 +2,8 @@ import { assert, assertEquals } from "@std/assert";
 import { createChatController } from "./public/js/controller-chat.js";
 import { createComposerController } from "./public/js/controller-composer.js";
 import { createModel } from "./public/js/model.js";
+import { makeDraftSync } from "./public/js/draft-sync.js";
+import { createSyncEngine } from "./public/js/sync-engine.js";
 
 function previews() {
   const model = createModel();
@@ -86,6 +88,82 @@ Deno.test("late offline rejection cannot spend or reset the next preview retry",
   chat.requestPreview("1", "c1", "replacement");
   assertEquals(requests.length, 2);
 });
+
+for (const ime of [false, true]) {
+  Deno.test(`draft events are ordered relative to the list request, IME=${ime}`, async () => {
+    for (
+      const [during, after, expected] of [
+        ["set", "", "latest"],
+        ["clear", "", "latest"],
+        ["set", "missing", ""],
+        ["set", "replay", ""],
+        ["set", "set", "newer"],
+        ["set", "clear", ""],
+        ["local-clear", "", ""],
+      ]
+    ) {
+      const model = createModel();
+      Object.assign(model, { account: "one", active: "c1", connected: true });
+      const row = { text: "initial", fromShared: true };
+      model.drafts.one = { c1: row };
+      const flush = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const list = Promise.withResolvers<unknown>();
+      let composing = ime;
+      const sync = makeDraftSync({
+        model,
+        sync: createSyncEngine(),
+        chatDraft: () => row,
+        isComposing: () => composing,
+        onActiveDraftHydrated() {},
+        onSuggestions() {},
+        command(cmd: string) {
+          if (cmd === "draftSet") return flush.promise;
+          if (cmd === "draftClear") return Promise.resolve();
+          assertEquals(cmd, "draftsList");
+          started.resolve();
+          return list.promise;
+        },
+      });
+      const event = (draftAction: string, text: string) =>
+        sync.applyDraftEvent({
+          chat: "c1",
+          draftAction,
+          draft: { chat: "c1", text },
+        });
+      sync.syncDraftToDaemon("c2", "other", "");
+      const refresh = sync.refreshDaemonDrafts();
+      if (during === "local-clear") {
+        row.text = "";
+        row.fromShared = false;
+        sync.markLocalChange("c1");
+        sync.syncDraftToDaemon("c1", "", "");
+      } else event(during, "stale");
+      flush.resolve();
+      await started.promise;
+      if (after === "set" || after === "clear") event(after, "newer");
+      if (after === "replay") {
+        sync.applyDraftEvent({
+          chat: "c1",
+          draftAction: "set",
+          draft: { chat: "c1", text: "evicted" },
+        }, true);
+      }
+      list.resolve({
+        drafts: after === "missing" || after === "replay"
+          ? []
+          : [{ chat: "c1", text: "latest" }],
+      });
+      assert(await refresh);
+      if (ime) {
+        composing = false;
+        sync.finishComposition(true);
+      }
+      assertEquals(row.text, expected, `${during} / ${after}`);
+      sync.reset();
+    }
+  });
+}
 
 for (const newer of [false, true]) {
   Deno.test(`an empty reconnect list retires deferred IME text unless a newer edit arrived (${newer})`, async () => {

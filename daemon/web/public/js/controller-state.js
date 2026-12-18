@@ -410,7 +410,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       }
     }
     for (const event of batch.events) {
-      consumeEvent(event, batch.boot, batch.streamId);
+      consumeEvent(event, batch.boot, batch.streamId, true);
     }
     // An incremental frame carries the ring's last seq. A first page gets
     // no events, only this watermark; a page ahead of the file keeps its own.
@@ -437,7 +437,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     const remaining = reconcileRows(pending, rows, model.account);
     if (remaining !== pending) ctx.writePending(chat, remaining);
   }
-  function consumeEvent(event, boot, streamId = "") {
+  function consumeEvent(event, boot, streamId = "", replay = false) {
     const cursor = sync.applyEventCursor(model, event, boot, streamId);
     if (cursor.needsReload) {
       ctx.clearHistoryCache();
@@ -447,7 +447,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     }
     if (!cursor.accepted) return;
     if (event.kind === "draft") {
-      ctx.applyDraftEvent?.(event);
+      ctx.applyDraftEvent?.(event, replay);
       return;
     }
     const chat = String(event.chat || "");
