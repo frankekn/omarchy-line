@@ -297,8 +297,10 @@ for up to 30 seconds if the daemon confirms the same event position and the
 account and chat list still match. Pending edits, unread messages and missing
 members still trigger the relevant refresh. A shared draft update also forces
 a fresh list on reconnect because the daemon may have evicted another chat's
-draft. If that list confirms a draft was cleared while offline, cancelling
-input composition will not restore the old text.
+draft. The list supersedes remote draft events received while the page was
+flushing pending writes. Local edits and events received after the list request
+keep priority over its reply. If the list confirms a draft was cleared while
+offline, cancelling input composition will not restore the old text.
 
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration
 for each stage (wait, handshake, first frame, probe and total reconnect).

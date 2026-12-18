@@ -16,7 +16,12 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import { BaseClient } from "@evex/linejs/base";
 import { Client } from "@evex/linejs";
 import type { Operation } from "@evex/linejs-types";
-import { listenForPush, withAutomaticTrafficGuard } from "./modules/session.ts";
+import {
+  cancelAutomaticWork,
+  listenForPush,
+  setClient,
+  withAutomaticTrafficGuard,
+} from "./modules/session.ts";
 import { MemoryStorage } from "@evex/linejs/storage";
 import { CREDENTIAL_KEYS } from "./sessionstore.ts";
 import {
@@ -1583,6 +1588,7 @@ Deno.test("a restriction blocks a queued push key lookup but leaves manual reque
   assertEquals(await m.tryResume(), "ok");
   const send = m.inits[0].fetch;
   const base = new BaseClient({ device: "ANDROIDSECONDARY", fetch: send });
+  const c = new Client(base);
   const reader = new AbortController();
   const started = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
@@ -1593,16 +1599,73 @@ Deno.test("a restriction blocks a queued push key lookup but leaves manual reque
     lookup.resolve(passes(send, "/S4"));
     return message;
   };
-  listenForPush(new Client(base), reader.signal);
-  base.push.opStream.enqueue({ type: "RECEIVE_MESSAGE" } as Operation);
-  await started.promise;
-  m.setRestriction({ code: "ABUSE_BLOCK", since: Date.now() });
-  reader.abort();
-  resume.resolve();
-  assertEquals(await lookup.promise, false);
-  assert(await passes(send, "/S4"), "a manual request uses the same endpoint");
-  assert(!(await passes(send, "/PUSH/1/subs")));
-  assert(await passes(send, "/RS4"), "explicit logout can still revoke");
+  try {
+    setClient(c);
+    listenForPush(c, reader.signal);
+    base.push.opStream.enqueue({ type: "RECEIVE_MESSAGE" } as Operation);
+    await started.promise;
+    m.setRestriction({ code: "ABUSE_BLOCK", since: Date.now() });
+    cancelAutomaticWork();
+    reader.abort();
+    resume.resolve();
+    assertEquals(await lookup.promise, false);
+    assert(
+      await passes(send, "/S4"),
+      "a manual request uses the same endpoint",
+    );
+    assert(!(await passes(send, "/PUSH/1/subs")));
+    assert(await passes(send, "/RS4"), "explicit logout can still revoke");
+  } finally {
+    reader.abort();
+    setClient(null);
+  }
+});
+
+Deno.test("a retired push key lookup stays blocked after immediate lift while a new reader works", async () => {
+  const m = await load();
+  assertEquals(await m.tryResume(), "ok");
+  const send = m.inits[0].fetch;
+  const base = new BaseClient({ device: "ANDROIDSECONDARY", fetch: send });
+  const c = new Client(base);
+  const firstReader = new AbortController();
+  const secondReader = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const retiredLookup = Promise.withResolvers<boolean>();
+  const freshLookup = Promise.withResolvers<boolean>();
+  let seq = 0;
+  base.e2ee.decryptE2EEMessage = async (message) => {
+    seq++;
+    if (seq === 1) {
+      assert(await passes(send, "/S4"), "live push work can fetch before halt");
+      started.resolve();
+      await resume.promise;
+      retiredLookup.resolve(passes(send, "/S4"));
+    } else {
+      freshLookup.resolve(passes(send, "/S4"));
+    }
+    return message;
+  };
+  try {
+    setClient(c);
+    listenForPush(c, firstReader.signal);
+    base.push.opStream.enqueue({ type: "RECEIVE_MESSAGE" } as Operation);
+    await started.promise;
+    m.setRestriction({ code: "ABUSE_BLOCK", since: Date.now() });
+    cancelAutomaticWork();
+    firstReader.abort();
+    m.setRestriction(null);
+    resume.resolve();
+    assertEquals(await retiredLookup.promise, false);
+
+    listenForPush(c, secondReader.signal);
+    base.push.opStream.enqueue({ type: "RECEIVE_MESSAGE" } as Operation);
+    assertEquals(await freshLookup.promise, true);
+  } finally {
+    firstReader.abort();
+    secondReader.abort();
+    setClient(null);
+  }
 });
 
 Deno.test("an ended session sends nothing but its logout's revoke", async () => {

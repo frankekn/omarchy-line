@@ -257,9 +257,9 @@ export function createComposerController(ctx) {
     else model.suggestions.delete(chat);
   }
 
-  function changeSuggestion(chat, id, item = null) {
+  function changeSuggestion(chat, id, item = null, replay = false) {
     if (!model.suggestions || !chat || !id) return;
-    draftSync.noteSuggestion(chat, id, item);
+    if (!replay) draftSync.noteSuggestion(chat, id, item);
     mergeSuggestion(chat, id, item);
     ctx.renderSuggestions?.();
   }
@@ -294,7 +294,7 @@ export function createComposerController(ctx) {
     ctx.renderSuggestions?.();
   }
 
-  function applyDraftEvent(event) {
+  function applyDraftEvent(event, replay = false) {
     if (!event) return;
     if (event.draftAction === "suggest" && event.suggestion) {
       // The daemon may have evicted an older suggestion at its per-chat cap.
@@ -303,14 +303,15 @@ export function createComposerController(ctx) {
         event.suggestion.chat,
         event.suggestion.id,
         event.suggestion,
+        replay,
       );
     } else if (
       (event.draftAction === "dismiss" || event.draftAction === "approve") &&
       event.draftId
     ) {
-      changeSuggestion(event.chat, event.draftId);
+      changeSuggestion(event.chat, event.draftId, null, replay);
     } else {
-      draftSync.applyDraftEvent(event);
+      draftSync.applyDraftEvent(event, replay);
     }
   }
 

@@ -143,3 +143,154 @@ Deno.test("durable restart keeps the cursor, stream switch resets it and a hydra
   assertEquals(model.seq, 0);
   assert(!model.eventsSeen);
 });
+
+Deno.test("a complete empty replay acknowledges the offered durable cursor before reuse", () => {
+  const { model, sync } = fixture();
+  assert(sync.applyEventCursor(model, { seq: 8 }, "b", "").accepted);
+  assert(sync.beginAttempt(model).protocols.includes("enil-events-v2.s.7"));
+  const page = { bootId: "new", streamId: "s", seq: 7, events: [] };
+  assert(sync.applyEventsBatchCursor(model, page).needsReload);
+  sync.advanceEventsWatermark(model, page.seq);
+  assert(
+    sync.applyEventCursor(model, { kind: "deleteMessage", seq: 8 }, "new", "s")
+      .accepted,
+  );
+});
+
+Deno.test("a new boot can replay deletes that already reused the live-only tail", () => {
+  const { model, sync } = fixture();
+  for (const seq of [8, 9]) {
+    assert(sync.applyEventCursor(model, { seq }, "b", "").accepted);
+  }
+  const { protocols } = sync.beginAttempt(model);
+  assert(protocols.includes("enil-events-v2.s.7"));
+  assert(protocols.includes("enil-events-v1.b.7"));
+  const events = [8, 9].map((seq) => ({ kind: "deleteMessage", seq }));
+  const page = { bootId: "b", streamId: "s", seq: 9, events };
+  sync.applyEventsBatchCursor(model, page);
+  assertEquals(model.seq, 9);
+  const batch = sync.applyEventsBatchCursor(model, { ...page, bootId: "new" });
+  assert(batch.replaceHistory && batch.needsReload);
+  for (const event of batch.events) {
+    assert(
+      sync.applyEventCursor(model, event, batch.boot, batch.streamId).accepted,
+    );
+  }
+  assertEquals(model.seq, 9);
+  assert(sync.beginAttempt(model).protocols.includes("enil-events-v2.s.9"));
+});
+
+Deno.test("only a confirmed new boot can lower the same stream's live-only cursor", () => {
+  for (const seq of [0, 1]) {
+    const { model, sync, state } = fixture();
+    model.seq = 2;
+    const { attemptId, protocols } = sync.beginAttempt(model);
+    assert(protocols.includes("enil-events-v1.b.2"));
+    assert(protocols.includes("enil-events-v2.s.2"));
+    sync.confirmStream(attemptId, { streamId: "s" }, model);
+    const transition = sync.onStateFrame(attemptId, {
+      state: { ...state, bootId: "new" },
+    }, model);
+    assertEquals(transition?.recovery, { current: false });
+    assert(!sync.applyStateCursor(model, "new"));
+    const page = {
+      bootId: "new",
+      streamId: "s",
+      seq,
+      events: [],
+      truncated: true,
+    };
+    assert(sync.applyEventsBatchCursor(model, page).needsReload);
+    sync.advanceEventsWatermark(model, seq);
+    assertEquals(model.seq, seq);
+    assertEquals(sync.applyEventCursor(model, { seq: seq + 1 }, "new", "s"), {
+      accepted: true,
+      needsReload: false,
+    });
+    assertEquals(model.seq, seq + 1);
+  }
+});
+
+Deno.test("stale files, failed queries and a replay trailing live events cannot rewind a cursor", () => {
+  const page = {
+    bootId: "b",
+    streamId: "s",
+    seq: 1,
+    events: [],
+    truncated: true,
+  };
+  const { sync, model } = fixture();
+  assert(
+    !sync.applyEventsBatchCursor(model, { ...page, truncated: false })
+      .needsReload,
+  );
+  assert(sync.applyEventsBatchCursor(model, page).needsReload);
+  sync.applyStateCursor(model, "new");
+  assert(
+    sync.applyEventsBatchCursor(model, { ...page, bootId: "new", streamId: "" })
+      .needsReload,
+  );
+  assertEquals(model.seq, 7);
+  assertEquals(model.boot, "b");
+  for (const seq of [2, 7, 8]) {
+    const { sync, model } = fixture();
+    sync.applyStateCursor(model, "new");
+    assertEquals(sync.applyEventCursor(model, { seq }, "new", "s"), {
+      accepted: true,
+      needsReload: seq <= 7,
+    });
+    assert(
+      sync.applyEventsBatchCursor(model, { ...page, bootId: "new" })
+        .needsReload,
+    );
+    assertEquals(model.seq, seq);
+    assertEquals(model.boot, "new");
+  }
+});
+
+Deno.test("starting snapshots retain the prior boot until replay or a live event", () => {
+  for (const timing of ["starting", "reconnect", "live"]) {
+    const { sync, model, state, snapshot } = fixture();
+    const settled = { ...state, bootId: "new" };
+    const starting = { ...settled, login: { status: "starting" } };
+    sync.beginAttempt(model);
+    sync.receiveStateFrame(starting, { current: false });
+    model.state = starting;
+    assert(!sync.applyStateCursor(model, "new"));
+    const page = {
+      bootId: "new",
+      streamId: "s",
+      events: [],
+      truncated: true,
+      seq: 1,
+    };
+    if (timing === "starting") {
+      assert(!sync.applyEventsBatchCursor(model, page).needsReload);
+      assertEquals(model.seq, 1);
+    } else if (timing === "reconnect") {
+      sync.onDisconnect();
+      assert(sync.beginAttempt(model).protocols.includes("enil-events-v1.b.7"));
+    }
+    const recovery = sync.receiveStateFrame(settled, undefined);
+    assertEquals(recovery, { current: false });
+    model.state = settled;
+    sync.applyStateCursor(model, "new");
+    const plan = sync.planReconciliation({
+      ...snapshot,
+      previousState: starting,
+      state: settled,
+      boot: "new",
+      recovery,
+    });
+    assert(plan.reloadHistory && !plan.reuseDrafts);
+    if (timing === "starting") assert(plan.clearHistoryCache);
+    if (timing === "reconnect") {
+      assert(sync.applyEventsBatchCursor(model, page).needsReload);
+    }
+    assertEquals(sync.applyEventCursor(model, { seq: 2 }, "new", "s"), {
+      accepted: true,
+      needsReload: timing === "live",
+    });
+    assertEquals(model.seq, 2);
+  }
+});

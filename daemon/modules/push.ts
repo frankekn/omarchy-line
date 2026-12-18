@@ -437,6 +437,10 @@ async function onEditedMessage(
       return;
     }
     const { raw, chat, message } = result.prepared;
+    const myMid = String(me.mid ?? "");
+    if (localDeletes.isMessageHidden(myMid, chat, message.id, message.time)) {
+      return;
+    }
     // The ordered fields finalizeMessageState derives were deferred during
     // conversion, so an edit has to run it too. The reaction bar it rebuilds
     // rides on raw.reactions, though, and nothing says an edit op echoes the
@@ -446,19 +450,21 @@ async function onEditedMessage(
     finalizeMessageState(message, raw, chat);
     if (!raw.reactions && knownBar?.size) {
       reactionsByMessage.set(message.id, knownBar);
-      const bar = summariseReactions(knownBar, String(me.mid ?? ""));
+      const bar = summariseReactions(knownBar, myMid);
       if (bar.length) message.reactions = bar;
     }
     // The op is itself the edit; belt for a payload whose marker was dropped.
     message.edited = true;
     // The edit op carries the whole rewritten message -- last line wins, so
     // an append is all the store needs.
-    messageStore.append(String(me.mid ?? ""), chat, [raw]);
+    messageStore.append(myMid, chat, [raw]);
     const at = chats.findIndex((row) => row.mid === chat);
+    const summaryId = chatSummaryStore.chatSummaryMessageIds.get(chat);
     if (
       at >= 0 &&
-      (chatSummaryStore.chatSummaryMessageIds.get(chat) === message.id ||
-        chats[at].lastTime === message.time)
+      (summaryId
+        ? summaryId === message.id
+        : chats[at].lastTime === message.time)
     ) {
       const lastText = pushedPreviewText(message, raw, isMe(message.from));
       if (chats[at].lastText !== lastText) {
@@ -466,6 +472,9 @@ async function onEditedMessage(
         rows[at] = { ...rows[at], lastText };
         setChats(rows);
         bumpChatsRevision(rows[at]);
+      }
+      if (message.id && !summaryId) {
+        chatSummaryStore.chatSummaryMessageIds.set(chat, message.id);
       }
       chatSummaryStore.summaryCache.delete(chat);
       chatSummaryStore.chatSummaryEpoch++;

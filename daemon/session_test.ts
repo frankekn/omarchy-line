@@ -27,12 +27,15 @@ Deno.test("only the user action leaves the push context across awaits", async ()
       return [before, action, inPushWork()];
     })());
   });
+  const previous = client;
   try {
+    setClient(session);
     listenForPush(session, reader.signal);
     base.push.opStream.enqueue({ type: "NOTIFIED_READ_MESSAGE" } as Operation);
     assertEquals(await observed.promise, [true, false, true]);
   } finally {
     reader.abort();
+    setClient(previous);
   }
 });
 

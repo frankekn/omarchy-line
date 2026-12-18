@@ -392,3 +392,354 @@ Deno.test("socket replay cannot bypass logout or cross an account change on one 
   });
   assertEquals(switched, []);
 });
+
+class DelayedFeed extends StateFeed {
+  readonly entered = Promise.withResolvers<void>();
+  readonly gate = Promise.withResolvers<void>();
+  readonly postEntered = Promise.withResolvers<void>();
+  readonly postGate = Promise.withResolvers<void>();
+  readonly #delayPost: boolean;
+  readonly #fail: Error | null;
+
+  constructor(
+    path: string,
+    options?: { delayPost?: boolean; fail?: Error },
+  ) {
+    super(path);
+    this.#delayPost = options?.delayPost ?? false;
+    this.#fail = options?.fail ?? null;
+  }
+
+  override async add(...args: Parameters<StateFeed["add"]>): Promise<void> {
+    this.entered.resolve();
+    await this.gate.promise;
+    if (this.#fail) throw this.#fail;
+    await super.add(...args);
+    if (this.#delayPost) {
+      this.postEntered.resolve();
+      await this.postGate.promise;
+    }
+  }
+}
+
+async function reconnectLocal(options: {
+  boot?: string;
+  current?: boolean;
+  replay?: Frame | null;
+  live?: Frame[];
+  postLive?: Frame[];
+  afterReplyLive?: Frame[];
+  switchAccount?: "validity" | "state-only" | "post-seed" | "stream";
+  failFeed?: boolean;
+  failEventsFrame?: boolean;
+  expectClose?: number;
+}) {
+  const dir = await Deno.makeTempDir({ prefix: "local-replay-" });
+  const sockPath = `${dir}/sock`, statePath = `${dir}/state.json`;
+  const eventsPath = `${dir}/events.json`;
+  const connections = new Set<() => void>();
+  const feed = new DelayedFeed(statePath, {
+    delayPost: options.switchAccount === "post-seed",
+    fail: options.failFeed ? new Error("feed failed") : undefined,
+  });
+  const uploads = await Uploads.open(dir);
+  const liveSinks = new Set<(line: string) => void>();
+  let session = 1;
+  let streamId = "stable";
+  let subscribedCount = 0;
+  let unsubscribedCount = 0;
+  let connectedCount = 0;
+  let releasedCount = 0;
+  const emit = (frame: Frame) => {
+    const line = JSON.stringify(frame);
+    for (const sink of [...liveSinks]) sink(line);
+  };
+  const replayData = options.replay === undefined
+    ? {
+      bootId: "new",
+      streamId: "stable",
+      seq: 7,
+      events: page.events,
+    }
+    : options.replay;
+  const localBus: LocalBridgeBus = {
+    dispatch(req) {
+      return Promise.resolve({ id: req.id, ok: true, data: reply.data });
+    },
+    ...(options.switchAccount === "state-only" ||
+        options.switchAccount === "stream"
+      ? {}
+      : {
+        captureValidity() {
+          const accepted = session;
+          return () => accepted === session;
+        },
+      }),
+    subscribe(send) {
+      subscribedCount++;
+      liveSinks.add(send);
+      return () => {
+        unsubscribedCount++;
+        liveSinks.delete(send);
+      };
+    },
+    streamId() {
+      return streamId;
+    },
+    eventsCurrent() {
+      return options.current === true;
+    },
+    eventsFrame() {
+      if (options.failEventsFrame) throw new Error("eventsFrame failed");
+      return replayData
+        ? JSON.stringify({ web: "events", events: replayData })
+        : null;
+    },
+    onConnect() {
+      connectedCount++;
+      return () => {
+        releasedCount++;
+      };
+    },
+  };
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    (req) =>
+      bridge(req, {
+        sockPath,
+        eventsPath,
+        connections,
+        feed,
+        uploads,
+        localBus,
+      }),
+  );
+  const frames: Frame[] = [];
+  const timeout = setTimeout(() => {
+    feed.gate.resolve();
+    feed.postGate.resolve();
+    for (const close of connections) close();
+  }, 5_000);
+  let ws: WebSocket | undefined;
+  try {
+    await Deno.writeTextFile(statePath, JSON.stringify(state));
+    ws = new WebSocket(`ws://127.0.0.1:${server.addr.port}/`, [
+      "enil-state-delta-v1",
+      `enil-events-v1.${options.boot ?? "old"}.5`,
+      "enil-events-v2.stable.5",
+    ]);
+    const closed = Promise.withResolvers<number>();
+    ws.onclose = (event) => closed.resolve(event.code);
+    const command = { id: 1, cmd: "categories" };
+    ws.onopen = () => ws?.send(JSON.stringify(command));
+    let afterSent = false;
+    const expectedAfter = options.afterReplyLive?.length ?? 0;
+    let afterReceived = 0;
+    ws.onmessage = ({ data }) => {
+      const frame = JSON.parse(data);
+      frames.push(frame);
+      if (frame.data === reply.data) {
+        if (expectedAfter > 0 && !afterSent) {
+          afterSent = true;
+          for (const extra of options.afterReplyLive ?? []) emit(extra);
+        } else {
+          ws?.close();
+        }
+      } else if (afterSent) {
+        afterReceived++;
+        if (afterReceived >= expectedAfter) ws?.close();
+      }
+    };
+    await feed.entered.promise;
+    for (const frame of options.live ?? []) emit(frame);
+    const unsubscribedBeforeRelease = unsubscribedCount;
+    const releasedBeforeRelease = releasedCount;
+    if (options.switchAccount === "validity") {
+      session++;
+      await Deno.writeTextFile(
+        statePath,
+        JSON.stringify({ ...state, me: { mid: "other" } }),
+      );
+    } else if (options.switchAccount === "state-only") {
+      await Deno.writeTextFile(
+        statePath,
+        JSON.stringify({ ...state, me: { mid: "other" } }),
+      );
+    } else if (options.switchAccount === "stream") {
+      streamId = "other";
+    }
+    feed.gate.resolve();
+    if (options.switchAccount === "post-seed") {
+      await feed.postEntered.promise;
+      for (const frame of options.postLive ?? []) emit(frame);
+      session++;
+      feed.postGate.resolve();
+    }
+    const code = await closed.promise;
+    if (options.expectClose !== undefined) {
+      assertEquals(code, options.expectClose);
+    }
+    // Let server-side onclose/cleanup finish before checking counts.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return {
+      frames,
+      code,
+      subscribedCount,
+      unsubscribedCount,
+      connectedCount,
+      releasedCount,
+      unsubscribedBeforeRelease,
+      releasedBeforeRelease,
+    };
+  } finally {
+    clearTimeout(timeout);
+    feed.gate.resolve();
+    feed.postGate.resolve();
+    for (const close of connections) close();
+    ws?.close();
+    feed.close();
+    uploads.close();
+    await server.shutdown();
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+Deno.test("localBus delayed feed orders stream, snapshot, replay, buffered live and browser replies", async () => {
+  const live = [
+    { event: { seq: 8 }, boot: "new", streamId: "stable" },
+    { chat: { mid: "c" }, boot: "new", chatsRevision: 3 },
+  ];
+  const replayed = await reconnectLocal({ live });
+  assertEquals(replayed.frames[0], { web: "stream", streamId: "stable" });
+  assertEquals(replayed.frames[1].web, "state");
+  assertEquals(replayed.frames[1].state, state);
+  assertEquals(replayed.frames.slice(2), [
+    {
+      web: "events",
+      events: {
+        bootId: "new",
+        streamId: "stable",
+        seq: 7,
+        events: page.events,
+      },
+    },
+    ...live,
+    reply,
+  ]);
+  assertEquals(replayed.unsubscribedCount, replayed.subscribedCount);
+  assertEquals(replayed.releasedCount, replayed.connectedCount);
+
+  const liveInvalidatesCurrent = await reconnectLocal({
+    boot: "new",
+    current: true,
+    live: [live[0]],
+  });
+  assertEquals(liveInvalidatesCurrent.frames[0], {
+    web: "stream",
+    streamId: "stable",
+  });
+  assertEquals(liveInvalidatesCurrent.frames[1].web, "state");
+
+  const afterReply = [{ event: { seq: 6 }, boot: "new", streamId: "stable" }];
+  const caughtUp = await reconnectLocal({
+    boot: "new",
+    current: true,
+    replay: { bootId: "new", streamId: "stable", seq: 5, events: [] },
+    afterReplyLive: afterReply,
+  });
+  assertEquals(caughtUp.frames[0], {
+    web: "stream",
+    streamId: "stable",
+    current: true,
+  });
+  assertEquals(caughtUp.frames[1].web, "state");
+  assertEquals(caughtUp.frames[1].state, state);
+  assertEquals(caughtUp.frames.slice(2), [
+    {
+      web: "events",
+      events: {
+        bootId: "new",
+        streamId: "stable",
+        seq: 5,
+        events: [],
+      },
+    },
+    reply,
+    ...afterReply,
+  ]);
+});
+
+Deno.test("localBus guards buffered live pushes across account changes", async () => {
+  const live = [{ event: { seq: 8 }, boot: "new", streamId: "stable" }];
+  for (
+    const switchAccount of ["validity", "state-only", "stream"] as const
+  ) {
+    const res = await reconnectLocal({
+      live,
+      switchAccount,
+      expectClose: 4001,
+    });
+    assertEquals(res.frames, [], switchAccount);
+    assertEquals(res.unsubscribedCount, res.subscribedCount, switchAccount);
+    assertEquals(res.releasedCount, res.connectedCount, switchAccount);
+  }
+  const postSeed = await reconnectLocal({
+    switchAccount: "post-seed",
+    postLive: live,
+    expectClose: 4001,
+  });
+  assertEquals(
+    postSeed.frames.some((frame) =>
+      frame.web === "events" || "event" in frame || "id" in frame
+    ),
+    false,
+  );
+  assertEquals(postSeed.unsubscribedCount, postSeed.subscribedCount);
+  assertEquals(postSeed.releasedCount, postSeed.connectedCount);
+});
+
+Deno.test("localBus bounds buffered live pushes and cleans up on overflow or handshake errors", async () => {
+  const many = Array.from({ length: 1_001 }, (_, i) => ({
+    event: { seq: i + 8 },
+    boot: "new",
+    streamId: "stable",
+  }));
+  const countOverflow = await reconnectLocal({
+    live: many,
+    expectClose: 4002,
+  });
+  assertEquals(countOverflow.frames, []);
+  assertEquals(countOverflow.unsubscribedBeforeRelease, 1);
+  assertEquals(countOverflow.releasedBeforeRelease, 1);
+  assertEquals(countOverflow.unsubscribedCount, countOverflow.subscribedCount);
+  assertEquals(countOverflow.releasedCount, countOverflow.connectedCount);
+
+  const big = "x".repeat(1024 * 1024);
+  const byteOverflow = await reconnectLocal({
+    live: Array.from({ length: 5 }, (_, i) => ({
+      event: { seq: i + 8, text: big },
+      boot: "new",
+      streamId: "stable",
+    })),
+    expectClose: 4002,
+  });
+  assertEquals(byteOverflow.frames, []);
+  assertEquals(byteOverflow.unsubscribedBeforeRelease, 1);
+  assertEquals(byteOverflow.releasedBeforeRelease, 1);
+
+  const feedErr = await reconnectLocal({
+    failFeed: true,
+    expectClose: 4001,
+  });
+  assertEquals(feedErr.frames, []);
+  assertEquals(feedErr.unsubscribedCount, feedErr.subscribedCount);
+  assertEquals(feedErr.releasedCount, feedErr.connectedCount);
+
+  const replayErr = await reconnectLocal({
+    failEventsFrame: true,
+    expectClose: 4001,
+  });
+  assertEquals(replayErr.frames, []);
+  assertEquals(replayErr.unsubscribedCount, replayErr.subscribedCount);
+  assertEquals(replayErr.releasedCount, replayErr.connectedCount);
+});

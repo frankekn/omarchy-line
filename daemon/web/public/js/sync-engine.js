@@ -27,15 +27,29 @@ export function isGroupChat(chat) {
     (chat.startsWith("c") || chat.startsWith("r"));
 }
 
+function isNonNegativeSeq(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isUnsettledLogin(state) {
+  const login = state?.login;
+  return Boolean(
+    login && login.status !== "ok" && login.status !== "idle" &&
+      !(login.status === "error" && login.settled === true),
+  );
+}
+
 // The same durable stream can survive a daemon boot. Switching streams,
 // however, invalidates both the sequence and the previous watermark.
-function alignCursor(model, boot, streamId) {
+// State snapshots announce a boot without confirming its durable event head,
+// so keep the cursor's boot until an authoritative replay or live event arrives.
+function alignCursor(model, boot, streamId, { updateBoot = true } = {}) {
   if (streamId && model.streamId && streamId !== model.streamId) {
     Object.assign(model, { streamId, boot, seq: 0, eventsSeen: false });
     return true;
   }
-  if (streamId && model.streamId === streamId && boot) {
-    model.boot = boot;
+  if (streamId && model.streamId === streamId) {
+    if (updateBoot && boot) model.boot = boot;
     return false;
   }
   const result = resetBoot({
@@ -51,6 +65,7 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
   let attempt = null;
   let recoveryPending = false;
   let resyncAfterHydration = false;
+  let volatileTail = null;
   let historyLiveLoaded = false;
   let historyCheckedAt = -Infinity;
   let members = "idle";
@@ -63,8 +78,14 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
   }
 
   function beginAttempt(model, { quiet = false, resyncing = quiet } = {}) {
-    const stream = streamProtocol(model);
-    const protocols = ["enil-state-delta-v1", eventsProtocol(model)];
+    // A streamless live event was delivered without a durable insert. Ask
+    // for its sequence again in case another boot has since reused it.
+    const offered = volatileTail && volatileTail.boot === model.boot &&
+        volatileTail.stream === model.streamId && volatileTail.seq < model.seq
+      ? { ...model, seq: volatileTail.seq }
+      : model;
+    const stream = streamProtocol(offered);
+    const protocols = ["enil-state-delta-v1", eventsProtocol(offered)];
     if (stream) protocols.push(stream);
     const reconnect = Boolean(model.everConnected);
     attempt = {
@@ -136,20 +157,18 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
   // must reconcile without relying on the earlier cursor confirmation.
   function receiveStateFrame(state, incoming) {
     const recovery = recoveryPending ? { current: false } : incoming;
-    const login = state?.login;
-    recoveryPending = Boolean(
-      recovery && login?.status !== "ok" &&
-        login?.status !== "idle" &&
-        !(login?.status === "error" && login.settled === true),
-    );
+    recoveryPending = Boolean(recovery && isUnsettledLogin(state));
     return recovery;
   }
 
   function needsReload(model, discontinuity) {
     if (!discontinuity) return false;
     historyCheckedAt = draftsCheckedAt = -Infinity;
-    if (model.hydrated) resyncAfterHydration = true;
-    return !model.hydrated;
+    if (model.hydrated || isUnsettledLogin(model.state)) {
+      resyncAfterHydration = true;
+      return false;
+    }
+    return true;
   }
 
   function applyEventsBatchCursor(model, payload) {
@@ -157,40 +176,90 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
     const streamId = typeof payload.streamId === "string"
       ? payload.streamId
       : "";
-    const changed = alignCursor(model, boot, streamId);
-    if (streamId) model.streamId = model.nextStreamId = streamId;
     const events = Array.isArray(payload.events)
       ? payload.events.filter((event) => Number.isFinite(event?.seq)).sort((
         a,
         b,
       ) => a.seq - b.seq)
       : [];
+    const emptyBatch = Array.isArray(payload.events) &&
+      payload.events.length === 0;
+    // A failed bridge query sends a streamless truncated placeholder carrying
+    // only the offered cursor seq. Reload without resetting or lowering seq.
+    const placeholder = !streamId && payload.truncated === true && emptyBatch;
+    const sameStream = Boolean(streamId && model.streamId === streamId);
+    const priorBoot = model.boot;
+    const changed = placeholder ? false : alignCursor(model, boot, streamId);
+    if (streamId) model.streamId = model.nextStreamId = streamId;
+    // After a failed final event insert and restart, the new boot's durable
+    // head can sit below the client's last live seq from the prior boot.
+    const rollback = sameStream && Boolean(boot) && priorBoot !== boot &&
+      payload.truncated === true && emptyBatch &&
+      isNonNegativeSeq(payload.seq) && payload.seq < model.seq;
+    if (rollback) {
+      model.seq = payload.seq;
+      model.eventsSeen = true;
+    }
+    // A restarted writer may have already reused the failed sequence before
+    // this replay. Its head can equal or exceed the offered live cursor.
+    const reused = sameStream && Boolean(boot && priorBoot) &&
+      boot !== priorBoot &&
+      volatileTail?.boot === priorBoot && volatileTail.stream === streamId;
+    if (
+      reused && !rollback && payload.truncated !== true &&
+      payload.seq === volatileTail.seq + events.length &&
+      events.every((event, index) => event.seq === volatileTail.seq + index + 1)
+    ) {
+      model.seq = volatileTail.seq;
+    }
+    if (changed || reused) volatileTail = null;
     const gap = model.eventsSeen && model.seq > 0 && events.length > 0 &&
       events[0].seq > model.seq + 1;
     return {
       boot,
       streamId,
       events,
+      replaceHistory: reused || (!placeholder && payload.truncated === true),
       needsReload: needsReload(
         model,
-        changed || gap || payload.truncated === true,
+        changed || gap || reused || payload.truncated === true,
       ),
     };
   }
 
   function applyEventCursor(model, event, boot, streamId = "") {
-    // Stream identity belongs to the envelope. A malformed event must not
-    // keep the old stream's watermark or advance a legacy boot cursor.
+    const nextBoot = String(boot || "");
+    // When the daemon was still starting there may be no replay. Let
+    // acceptEvent reset the prior boot if its last live seq was reused.
+    const valid = isNonNegativeSeq(event?.seq) && event.seq > 0;
     const changed = streamId && model.streamId
-      ? alignCursor(model, String(boot || ""), streamId)
+      ? alignCursor(model, nextBoot, streamId, {
+        updateBoot: valid && event.seq > model.seq,
+      })
       : false;
     if (streamId) model.streamId = model.nextStreamId = streamId;
+    if (!valid) {
+      return { accepted: false, needsReload: needsReload(model, changed) };
+    }
     const result = acceptEvent(
       { boot: model.boot, seq: model.seq, eventsSeen: model.eventsSeen },
       event,
-      boot,
+      nextBoot,
     );
     Object.assign(model, result.watermark);
+    if (result.accepted && model.streamId) {
+      if (streamId) volatileTail = null;
+      else if (
+        volatileTail?.boot !== nextBoot ||
+        volatileTail.stream !== model.streamId
+      ) {
+        volatileTail = {
+          boot: nextBoot,
+          stream: model.streamId,
+          seq: event.seq - 1,
+        };
+      }
+    }
     return {
       accepted: result.accepted,
       needsReload: needsReload(model, changed || result.changed),
@@ -239,7 +308,8 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
       previousState.link?.push === "up" && !previousState.refresh?.failures &&
       !isRestricted(previousState) && !isRestricted(state) &&
       state.link?.push === "up" && !state.refresh?.failures;
-    const clearCached = changedBoot || (becameReady && resyncAfterHydration);
+    const clearCached = changedBoot ||
+      ((becameReady || (!bootstrap && loggedIn)) && resyncAfterHydration);
     if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
       resyncAfterHydration = false;
     }
@@ -284,7 +354,9 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
       resyncAfterHydration = true;
     },
     applyStateCursor(model, boot) {
-      return alignCursor(model, boot, model.nextStreamId);
+      return alignCursor(model, boot, model.nextStreamId || model.streamId, {
+        updateBoot: false,
+      });
     },
     applyEventsBatchCursor,
     applyEventCursor,

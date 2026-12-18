@@ -440,6 +440,18 @@ and sends an empty list so the client reloads history. A socket replay query
 has a two-second deadline. On timeout the client reloads instead of replaying
 an unverified file. A session change during the query closes the connection.
 
+The embedded bridge buffers live events until it sends the initial snapshot
+and replay. When a live event lacks its durable stream ID, the browser asks
+for replay from before that uncommitted tail so a new boot can deliver events
+that already reused those sequence numbers. If the new boot reports a lower
+head in an empty truncated replay for the same durable stream, the Web client
+adopts that head and refreshes history. A complete empty reply confirming the
+offered durable cursor also retires the old live tail after restart.
+
+For compatibility with current bridges, an empty truncated reply without a
+stream ID temporarily denotes a failed replay query. Neither this placeholder
+nor a same-boot snapshot can lower the cursor.
+
 Clients without a durable cursor can still use the following v1 positions.
 The bridge reads these offered subprotocols without selecting them.
 

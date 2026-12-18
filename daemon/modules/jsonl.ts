@@ -163,16 +163,33 @@ export function mergeJsonlRecord(
     line.contentMetadata && typeof line.contentMetadata === "object"
       ? line.contentMetadata as Json
       : {};
-  if (line._unsent === true || unsentMetaFlags(lineMeta)) {
+  // A sparse re-fetch after recall can omit the ciphertext or carry [].
+  // Both mean no replacement body. Keep the version for late plaintext.
+  const placeholder = prior && isRecordUnsent(prior) && !line._plain &&
+    !Array.isArray(line._reactions) && !line.text && !lineMeta.FILE_NAME &&
+    (!Array.isArray(line.chunks) || !line.chunks.length);
+  if (line._unsent === true || unsentMetaFlags(lineMeta) || placeholder) {
     const base = prior ?? { id };
     const meta = {
       ...((base.contentMetadata ?? {}) as Json),
       ...lineMeta,
       UNSENT: "true",
     };
-    const isStub = line._unsent === true && !("createdTime" in line) &&
-      !("from" in line);
+    const isStub = (line._unsent === true && !("createdTime" in line) &&
+      !("from" in line)) || (placeholder && base._unsent === true &&
+        !("createdTime" in base) && !("from" in base));
     const merged: Json = { ...base, ...line, contentMetadata: meta };
+    if (!Array.isArray(line.chunks) || !line.chunks.length) {
+      if (Array.isArray(base.chunks) && base.chunks.length) {
+        merged.chunks = base.chunks;
+        // The version binds the chunks and their original content type.
+        merged.contentType = base.contentType;
+      }
+      if (!line.text && base.text) merged.text = base.text;
+    } else if (sealedVersion(line) !== sealedVersion(base)) {
+      if (!("text" in line)) delete merged.text;
+      if (!("FILE_NAME" in lineMeta)) Reflect.deleteProperty(meta, "FILE_NAME");
+    }
     if (merged._plain && merged._of !== sealedVersion(merged)) {
       delete merged._plain;
       delete merged._of;

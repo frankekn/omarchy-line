@@ -466,6 +466,15 @@ async function runRefresh(
         row.lastTime,
       )
     );
+    // A local deletion can overtake a cached hit while another box awaits
+    // name resolution. Recheck immediately before publishing the snapshot.
+    for (const row of visible) {
+      const id = nextSummaryMessageIds.get(row.mid);
+      if (id && isLocallyDeletedMessage(row.mid, id, row.lastTime)) {
+        row.lastText = row.lastFrom = "";
+        nextCache.delete(row.mid);
+      }
+    }
     const sorted = visible.sort((a, b) => b.lastTime - a.lastTime);
     const nextListHealth = {
       complete: boxes.hasNext !== true,
@@ -656,6 +665,9 @@ async function runIncrementalRefresh(
   // Reads settle pending in place. Pushes replace the entry and carry its
   // balance forward, so this round can only consume its original entries.
   const pending = [...dirtyMids];
+  const summaryEpoch = chatSummaryStore.chatSummaryEpoch;
+  const summaryWindow = { epoch: summaryEpoch, generation };
+  chatSummaryStore.activeSummaryWindow = summaryWindow;
   const metadataEpoch = chatSummaryStore.chatMetadataEpoch;
   let fetched = 0;
   let perMidFailed = false;
@@ -692,10 +704,12 @@ async function runIncrementalRefresh(
             standing && standingId && dirtyMids.get(mid) === entry &&
             metadataEpoch === chatSummaryStore.chatMetadataEpoch
           ) {
-            chatSummaryStore.summaryCache.set(mid, {
-              lastMessageId: standingId,
-              chat: standing,
-            });
+            if ((chatSummaryVersions.get(mid) ?? 0) <= summaryEpoch) {
+              chatSummaryStore.summaryCache.set(mid, {
+                lastMessageId: standingId,
+                chat: standing,
+              });
+            }
             return { mid, chat: null, messageId: "" };
           }
         }
@@ -822,6 +836,38 @@ async function runIncrementalRefresh(
         if (!entry.pending) dirtyMids.delete(mid);
         continue;
       }
+      // A local delete wins even when it lands during name resolution or
+      // decryption, after the first visibility check.
+      const hidden = item.messageId &&
+        isLocallyDeletedMessage(mid, item.messageId, item.chat.lastTime);
+      if (hidden) {
+        item.chat.lastText = item.chat.lastFrom = "";
+        item.fromPeer = false;
+        item.messageId = "";
+        chatSummaryStore.summaryCache.delete(mid);
+      }
+      // A live edit (or other summary update) can overtake this in-flight
+      // fetch without replacing the dirty entry. Keep its newer summary and
+      // leave the cache unpopulated so a stale same-message reply cannot
+      // overwrite or freeze the preview, while still settling unread debt.
+      if (
+        existing && !hidden && !item.unreadOnly &&
+        (chatSummaryVersions.get(mid) ?? 0) > summaryEpoch &&
+        summaryMessageIsCurrent(
+          item.chat.lastTime,
+          existing.lastTime,
+          item.messageId,
+          chatSummaryStore.chatSummaryMessageIds.get(mid) ?? "",
+        )
+      ) {
+        item.chat = {
+          ...existing,
+          name: item.chat.name,
+          ...(item.chat.avatarPath ? { avatarPath: item.chat.avatarPath } : {}),
+        };
+        item.messageId = "";
+        chatSummaryStore.summaryCache.delete(mid);
+      }
       dirtyMids.delete(mid);
       // A read may have settled both the row and its debt during any await.
       // Only a strictly newer fetched peer message adds another unread.
@@ -900,6 +946,10 @@ async function runIncrementalRefresh(
     if (kind === "network") scheduleRefreshRetry(live);
     return false;
   } finally {
+    if (chatSummaryStore.activeSummaryWindow === summaryWindow) {
+      chatSummaryStore.activeSummaryWindow = null;
+      chatSummaryStore.capChatSummaryVersions();
+    }
     timings.record("chats.refresh", performance.now() - started);
   }
 }
