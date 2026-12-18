@@ -113,11 +113,16 @@ const { chatSummaryVersions } = chatSummaryStore;
 let chats: PluginChat[] = [{ mid: "old" }];
 let chatsRevision = 0;
 let chatListHealth: { complete: boolean; loaded: number } | null = null;
-function isLocallyDeletedChat() {
-  return false;
+const hiddenChats = new Set<string>();
+function isLocallyDeletedChat(
+  chat: string,
+  _lastId?: string,
+  _lastTime?: number,
+) {
+  return hiddenChats.has(chat);
 }
 const hidden = new Set<string>();
-function isLocallyDeletedMessage(chat: string, id: string) {
+function isLocallyDeletedMessage(chat: string, id: string, _time?: number) {
   return hidden.has(chat + "/" + id);
 }
 // The real rounds reassign the published list through these accessors since
@@ -390,16 +395,50 @@ async function pushHarness(refresh: string, push: string) {
 const me = { mid: "me" };
 const readRanges = new Map();
 const unsentBeforePublication = new Map();
-const localDeletes = { isMessageHidden: (_me, chat, id) => isLocallyDeletedMessage(chat, id), reviveChat: () => false };
-export function hideLatest() {
+const localDeletes = {
+  isMessageHidden: (_me: string, chat: string, id: string) =>
+    hiddenChats.has(chat) || isLocallyDeletedMessage(chat, id),
+  reviveChat: () => false,
+};
+export function hideLatest(
+  prev?: { id: string; time: number; text: string; from: string },
+) {
   hidden.add("c/10");
-  chatSummaryStore.chatSummaryMessageIds.delete("c");
-  seedChats([{ ...row, lastText: "", lastFrom: "" }]);
   chatSummaryStore.summaryCache.delete("c");
+  if (prev) {
+    chatSummaryStore.chatSummaryMessageIds.set("c", prev.id);
+    seedChats([{
+      ...row,
+      lastTime: prev.time,
+      lastText: prev.text,
+      lastFrom: prev.from,
+    }]);
+  } else {
+    chatSummaryStore.chatSummaryMessageIds.delete("c");
+    seedChats([{ ...row, lastText: "", lastFrom: "" }]);
+  }
+}
+export function markLatestHidden() {
+  hidden.add("c/10");
+}
+export function hideChat(clearRow = true) {
+  hiddenChats.add("c");
+  if (clearRow) {
+    chatSummaryStore.chatSummaryMessageIds.delete("c");
+    chatSummaryStore.summaryCache.delete("c");
+    seedChats([]);
+  }
 }
 export const publishedEdits: string[] = [];
+export const appendedMessages: Array<{ chat: string; id: string }> = [];
 const sentRequests = { claim() {} };
-const messageStore = { append() {} };
+const messageStore = {
+  append(_myMid: string, chat: string, raws: Array<{ id?: unknown }>) {
+    for (const raw of raws) {
+      appendedMessages.push({ chat, id: String(raw.id ?? "") });
+    }
+  },
+};
 const reactionsByMessage = new Map();
 function scheduleStateWrite() {}
 function finishIncomingMessage() {}
@@ -583,28 +622,88 @@ Deno.test("a successful edit during an incremental round preserves unread debt a
 
 for (const full of [false, true]) {
   Deno.test(`deletion while resolving names invalidates a prepared preview (full=${full})`, async () => {
-    const m = await loadModule(true);
-    if (!full) {
-      m.requestRemote();
-      m.seedRecent("c", [{
-        id: "10",
-        createdTime: 10,
-        from: "hold-name",
-        text: "stale",
-      }]);
+    const startDelayed = async () => {
+      const m = await loadModule(true);
+      if (!full) {
+        m.requestRemote();
+        m.seedRecent("c", [{
+          id: "10",
+          createdTime: 10,
+          from: "hold-name",
+          text: "stale",
+        }]);
+      }
+      const round = m.start();
+      if (full) m.answerWithEdit(true);
+      await m.resolving.promise;
+      return { m, round };
+    };
+
+    // hideLatest without a previous visible row clears preview, cache and ID.
+    {
+      const { m, round } = await startDelayed();
+      m.hideLatest();
+      m.releaseName.resolve();
+      assert(await round);
+      const chat = m.state().chats.find((row: { mid: string }) =>
+        row.mid === "c"
+      );
+      assertEquals(chat.lastText, "");
+      assertEquals(chat.lastFrom, "");
+      assertEquals(m.summaryOf("c"), undefined);
+      assertEquals(m.summaryMessageId("c"), undefined);
+      if (!full) assertEquals(m.dirtySize(), 0);
     }
-    const round = m.start();
-    if (full) m.answerWithEdit(true);
-    await m.resolving.promise;
-    m.hideLatest();
-    m.releaseName.resolve();
-    assert(await round);
-    const chat = m.state().chats.find((row: { mid: string }) =>
-      row.mid === "c"
-    );
-    assertEquals(chat.lastText, "");
-    assertEquals(chat.lastFrom, "");
-    assertEquals(m.summaryOf("c")?.chat.lastText ?? "", "");
+
+    // hideLatest with a previous visible row preserves its summary and time.
+    {
+      const { m, round } = await startDelayed();
+      m.hideLatest({ id: "9", time: 9, text: "earlier", from: "Bob" });
+      m.releaseName.resolve();
+      assert(await round);
+      const chat = m.state().chats.find((row: { mid: string }) =>
+        row.mid === "c"
+      );
+      assertEquals(chat.lastText, "earlier");
+      assertEquals(chat.lastFrom, "Bob");
+      assertEquals(chat.lastTime, 9);
+      assertEquals(chat.unread, 0);
+      assertEquals(m.summaryMessageId("c"), "9");
+      assertEquals(m.summaryOf("c"), undefined);
+      if (!full) assertEquals(m.dirtySize(), 0);
+    }
+
+    // Mid-flight local delete before standing row updates never exposes deleted
+    // content or retains a stale summary ID or cache entry.
+    {
+      const { m, round } = await startDelayed();
+      m.markLatestHidden();
+      m.releaseName.resolve();
+      assert(await round);
+      const chat = m.state().chats.find((row: { mid: string }) =>
+        row.mid === "c"
+      );
+      assertEquals(chat.lastText, "");
+      assertEquals(chat.lastFrom, "");
+      assertEquals(m.summaryOf("c"), undefined);
+      assertEquals(m.summaryMessageId("c"), undefined);
+      if (!full) assertEquals(m.dirtySize(), 0);
+    }
+
+    // hideChat drops the row, cache and summary ID (both after and mid-delete).
+    for (const clearRow of [true, false]) {
+      const { m, round } = await startDelayed();
+      m.hideChat(clearRow);
+      m.releaseName.resolve();
+      assert(await round);
+      const chat = m.state().chats.find((row: { mid: string }) =>
+        row.mid === "c"
+      );
+      assertEquals(chat, undefined);
+      assertEquals(m.summaryOf("c"), undefined);
+      assertEquals(m.summaryMessageId("c"), undefined);
+      if (!full) assertEquals(m.dirtySize(), 0);
+    }
   });
 }
 
@@ -620,9 +719,36 @@ Deno.test("an edit overtaken by local deletion stays out of preview, cache and r
   recent.resolve([{ id: "10", createdTime: 10, from: "me", text: "stale" }]);
   assert(await round);
   assertEquals(m.state().chats[0].lastText, "");
-  assertEquals(m.summaryOf("c")?.chat.lastText ?? "", "");
+  assertEquals(m.summaryOf("c"), undefined);
+  assertEquals(m.summaryMessageId("c"), undefined);
   assertEquals(m.publishedEdits, []);
+  assertEquals(m.appendedMessages, []);
   assertEquals(m.dirtySize(), 0);
+
+  // Also verify an edit arriving after deletion with a previous visible row
+  // never calls messageStore.append and preserves the previous visible summary.
+  const prev = await loadModule(true);
+  const prevRecent = Promise.withResolvers<unknown[]>();
+  prev.requestRemote();
+  prev.seedRecent("c", prevRecent.promise);
+  const prevRound = prev.start();
+  prev.hideLatest({ id: "9", time: 9, text: "earlier", from: "Bob" });
+  await prev.incoming("10", 10, "late edit", undefined, true);
+  prevRecent.resolve([{
+    id: "10",
+    createdTime: 10,
+    from: "me",
+    text: "stale",
+  }]);
+  assert(await prevRound);
+  assertEquals(prev.state().chats[0].lastText, "earlier");
+  assertEquals(prev.state().chats[0].lastFrom, "Bob");
+  assertEquals(prev.state().chats[0].lastTime, 9);
+  assertEquals(prev.summaryMessageId("c"), "9");
+  assertEquals(prev.summaryOf("c"), undefined);
+  assertEquals(prev.publishedEdits, []);
+  assertEquals(prev.appendedMessages, []);
+  assertEquals(prev.dirtySize(), 0);
 });
 
 Deno.test("a stale equal-timestamp edit does not overwrite a newer known summary", async () => {

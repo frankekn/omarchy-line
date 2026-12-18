@@ -410,6 +410,8 @@ async function runRefresh(
           };
           if (pushedMessageId) {
             nextSummaryMessageIds.set(mid, pushedMessageId);
+          } else {
+            nextSummaryMessageIds.delete(mid);
           }
           nextCache.delete(mid);
         }
@@ -458,22 +460,34 @@ async function runRefresh(
       if (avatar) row.avatarPath = avatar;
     }
     // Replace rather than merge: boxes that dropped out of the list must not
-    // keep an entry forever.
-    const visible = next.filter((row) =>
-      !isLocallyDeletedChat(
-        row.mid,
-        nextSummaryMessageIds.get(row.mid) ?? "",
-        row.lastTime,
-      )
-    );
-    // A local deletion can overtake a cached hit while another box awaits
-    // name resolution. Recheck immediately before publishing the snapshot.
-    for (const row of visible) {
+    // keep an entry forever. Drop cache and summary IDs for whole-chat deletes
+    // that landed while names or previews were resolving.
+    const visible: PluginChat[] = [];
+    let standingByMid: Map<string, PluginChat> | undefined;
+    for (const row of next) {
+      if (
+        isLocallyDeletedChat(
+          row.mid,
+          nextSummaryMessageIds.get(row.mid) ?? "",
+          row.lastTime,
+        )
+      ) {
+        nextCache.delete(row.mid);
+        nextSummaryMessageIds.delete(row.mid);
+        continue;
+      }
       const id = nextSummaryMessageIds.get(row.mid);
       if (id && isLocallyDeletedMessage(row.mid, id, row.lastTime)) {
-        row.lastText = row.lastFrom = "";
+        standingByMid ??= new Map(chats.map((r) => [r.mid, r]));
+        restoreVisibleSummary(
+          row,
+          id,
+          standingByMid.get(row.mid),
+          nextSummaryMessageIds,
+        );
         nextCache.delete(row.mid);
       }
+      visible.push(row);
     }
     const sorted = visible.sort((a, b) => b.lastTime - a.lastTime);
     const nextListHealth = {
@@ -580,6 +594,29 @@ function scheduleRefreshRetry(live: () => boolean): void {
 // reach for what that test's stub prelude provides, exactly like the full
 // round does.
 // enil:incremental-begin
+// Local deletion can reveal an earlier message while a refresh is in flight.
+// Keep its timestamp and ID together with its preview, or clear the identity.
+function restoreVisibleSummary(
+  row: PluginChat,
+  deletedId: string,
+  existing: PluginChat | undefined,
+  ids: Map<string, string>,
+) {
+  const id = chatSummaryStore.chatSummaryMessageIds.get(row.mid);
+  if (
+    existing && id && id !== deletedId &&
+    !isLocallyDeletedMessage(row.mid, id, existing.lastTime)
+  ) {
+    row.lastText = existing.lastText;
+    row.lastFrom = existing.lastFrom;
+    row.lastTime = existing.lastTime;
+    ids.set(row.mid, id);
+  } else {
+    row.lastText = row.lastFrom = "";
+    ids.delete(row.mid);
+  }
+}
+
 // Above this many dirty chats, one full sweep is cheaper than one request per
 // chat -- and the same number as the decrypt pool's width, whose shape the
 // per-chat work copies.
@@ -683,6 +720,8 @@ async function runIncrementalRefresh(
           fromPeer?: boolean;
           /** Count-only touch-up; the row's content is already local. */
           unreadOnly?: boolean;
+          /** Whole chat is hidden locally and must be purged on publish. */
+          hiddenChat?: boolean;
         } | null
       > => {
         // The tombstone is already on the row, drawn locally when the
@@ -704,13 +743,18 @@ async function runIncrementalRefresh(
             standing && standingId && dirtyMids.get(mid) === entry &&
             metadataEpoch === chatSummaryStore.chatMetadataEpoch
           ) {
-            if ((chatSummaryVersions.get(mid) ?? 0) <= summaryEpoch) {
-              chatSummaryStore.summaryCache.set(mid, {
-                lastMessageId: standingId,
-                chat: standing,
-              });
+            if (isLocallyDeletedChat(mid, standingId, standing.lastTime)) {
+              return { mid, chat: null, messageId: "", hiddenChat: true };
             }
-            return { mid, chat: null, messageId: "" };
+            if (!isLocallyDeletedMessage(mid, standingId, standing.lastTime)) {
+              if ((chatSummaryVersions.get(mid) ?? 0) <= summaryEpoch) {
+                chatSummaryStore.summaryCache.set(mid, {
+                  lastMessageId: standingId,
+                  chat: standing,
+                });
+              }
+              return { mid, chat: null, messageId: "" };
+            }
           }
         }
         let messages;
@@ -737,7 +781,7 @@ async function runIncrementalRefresh(
         const lastId = String(last?.id ?? "");
         const lastCreated = Number(last?.createdTime ?? 0);
         if (isLocallyDeletedChat(mid, lastId, lastCreated)) {
-          return { mid, chat: null, messageId: "" };
+          return { mid, chat: null, messageId: "", hiddenChat: true };
         }
         // The full round's miss path, on one message.
         let lastText = "";
@@ -816,10 +860,22 @@ async function runIncrementalRefresh(
       if (item.unreadOnly && existing && entry.pending) {
         item.chat = { ...existing };
       }
-      if (
-        !item.chat ||
-        isLocallyDeletedChat(mid, item.messageId, item.chat.lastTime)
-      ) {
+      const hiddenChat = item.hiddenChat ||
+        Boolean(
+          item.chat &&
+            isLocallyDeletedChat(mid, item.messageId, item.chat.lastTime),
+        );
+      if (hiddenChat) {
+        chatSummaryStore.summaryCache.delete(mid);
+        chatSummaryStore.chatSummaryMessageIds.delete(mid);
+        if (at >= 0) {
+          rows.splice(at, 1);
+          changed++;
+        }
+        dirtyMids.delete(mid);
+        continue;
+      }
+      if (!item.chat) {
         dirtyMids.delete(mid);
         continue;
       }
@@ -837,11 +893,20 @@ async function runIncrementalRefresh(
         continue;
       }
       // A local delete wins even when it lands during name resolution or
-      // decryption, after the first visibility check.
-      const hidden = item.messageId &&
-        isLocallyDeletedMessage(mid, item.messageId, item.chat.lastTime);
+      // decryption, after the first visibility check. Preserve a standing
+      // previous visible summary and its timestamp rather than pairing the
+      // previous ID with the deleted message's newer time.
+      const hidden = Boolean(
+        item.messageId &&
+          isLocallyDeletedMessage(mid, item.messageId, item.chat.lastTime),
+      );
       if (hidden) {
-        item.chat.lastText = item.chat.lastFrom = "";
+        restoreVisibleSummary(
+          item.chat,
+          item.messageId,
+          existing,
+          chatSummaryStore.chatSummaryMessageIds,
+        );
         item.fromPeer = false;
         item.messageId = "";
         chatSummaryStore.summaryCache.delete(mid);
