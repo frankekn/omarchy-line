@@ -4,7 +4,12 @@ import {
   type DeleteCommandDeps,
   handleDeleteCommand,
 } from "./deletecommands.ts";
-import type { PluginChat, PluginEvent } from "./types.ts";
+import type {
+  PluginChat,
+  PluginEvent,
+  PluginMessage,
+  TalkMsg,
+} from "./types.ts";
 
 const CHAT = "c" + "a".repeat(32);
 
@@ -41,6 +46,7 @@ function fakeDeps(
     localDeletes: {
       deleteChat: () => {},
       deleteMessage: () => true,
+      isMessageHidden: () => false,
       save: () => Promise.resolve(),
     },
     messageStore: {
@@ -92,6 +98,47 @@ Deno.test("delete handler ignores unrelated commands and validates chat/messageI
     ),
     { ok: false, error: "訊息 id 不對" },
   );
+});
+
+Deno.test("deleteMessage publishes the previous ID and preview together, without rolling back a newer push", async () => {
+  for (const pushed of [false, true]) {
+    const deps = fakeDeps();
+    const ids = deps.chatSummaryStore.chatSummaryMessageIds;
+    ids.set(CHAT, "10");
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<TalkMsg>();
+    deps.messageStore.tail = () => Promise.resolve([{ id: "9" }]);
+    deps.wrap = () => {
+      started.resolve();
+      return held.promise;
+    };
+    deps.toPluginMessage = () =>
+      Promise.resolve({
+        time: 900,
+        from: "peer",
+        fromName: "peer",
+      } as PluginMessage);
+    deps.pushedPreviewText = () => "previous";
+    const deleting = handleDeleteCommand({
+      cmd: "deleteMessage",
+      chat: CHAT,
+      messageId: "10",
+    }, deps);
+    await started.promise;
+    const before = ids.get(CHAT);
+    if (pushed) {
+      ids.set(CHAT, "11");
+      deps.setChats([{ ...deps.chats()[0], lastText: "new", lastTime: 1100 }]);
+    }
+    held.resolve({} as TalkMsg);
+    await deleting;
+    assertEquals(before, "10");
+    assertEquals([
+      ids.get(CHAT),
+      deps.chats()[0].lastText,
+      deps.chats()[0].lastTime,
+    ], pushed ? ["11", "new", 1100] : ["9", "previous", 900]);
+  }
 });
 
 Deno.test("deleteChat removes chat row, clears caches, and emits deleteChat event", async () => {

@@ -36,6 +36,12 @@ export interface DeleteCommandDeps {
       cutoff: { deletedAt: number; lastId?: string },
     ): void;
     deleteMessage(myMid: string, chat: string, messageId: string): boolean;
+    isMessageHidden(
+      myMid: string,
+      chat: string,
+      messageId: string,
+      time: number,
+    ): boolean;
     save(): Promise<void>;
   };
   messageStore: {
@@ -213,11 +219,6 @@ async function runDeleteCommand(
     }
     const prev = prevRows && prevRows.length ? prevRows[0] : null;
     const prevId = prev ? String(prev.id ?? "") : "";
-    if (prevId) {
-      deps.chatSummaryStore.chatSummaryMessageIds.set(chat, prevId);
-    } else {
-      deps.chatSummaryStore.chatSummaryMessageIds.delete(chat);
-    }
     let lastText = "";
     let lastFrom = "";
     let lastTime: number | null = null;
@@ -253,8 +254,30 @@ async function runDeleteCommand(
         lastFrom = "";
       }
     }
+    if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
+      return { ok: false, error: "尚未登入" };
+    }
+    // A refresh may inspect this pair during conversion. Publish ID, time
+    // and preview together, and leave a newer push untouched.
     const liveAt = deps.chats().findIndex((r) => r.mid === chat);
-    if (liveAt >= 0) {
+    const ids = deps.chatSummaryStore.chatSummaryMessageIds;
+    const liveId = ids.get(chat);
+    if (liveAt >= 0 && (!liveId || liveId === messageId)) {
+      if (
+        prevId &&
+        !deps.localDeletes.isMessageHidden(
+          myMid,
+          chat,
+          prevId,
+          lastTime ?? Number(prev?.createdTime ?? 0),
+        )
+      ) {
+        ids.set(chat, prevId);
+      } else {
+        ids.delete(chat);
+        lastFrom = lastText = "";
+        lastTime = null;
+      }
       const rows = deps.chats().slice();
       rows[liveAt] = {
         ...rows[liveAt],
