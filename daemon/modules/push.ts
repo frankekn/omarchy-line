@@ -455,10 +455,12 @@ async function onEditedMessage(
     // an append is all the store needs.
     messageStore.append(String(me.mid ?? ""), chat, [raw]);
     const at = chats.findIndex((row) => row.mid === chat);
+    const summaryId = chatSummaryStore.chatSummaryMessageIds.get(chat);
     if (
       at >= 0 &&
-      (chatSummaryStore.chatSummaryMessageIds.get(chat) === message.id ||
-        chats[at].lastTime === message.time)
+      (summaryId
+        ? summaryId === message.id
+        : chats[at].lastTime === message.time)
     ) {
       const lastText = pushedPreviewText(message, raw, isMe(message.from));
       if (chats[at].lastText !== lastText) {
@@ -466,6 +468,9 @@ async function onEditedMessage(
         rows[at] = { ...rows[at], lastText };
         setChats(rows);
         bumpChatsRevision(rows[at]);
+      }
+      if (message.id && !summaryId) {
+        chatSummaryStore.chatSummaryMessageIds.set(chat, message.id);
       }
       chatSummaryStore.summaryCache.delete(chat);
       chatSummaryStore.chatSummaryEpoch++;
