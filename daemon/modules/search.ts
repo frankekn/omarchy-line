@@ -233,6 +233,12 @@ export interface SearchDeps {
   /** Chat ids newest first; files not in it are read after these. */
   order: string[];
   isHidden: (chat: string) => boolean;
+  isMessageHidden?: (
+    me: string,
+    chat: string,
+    id: string,
+    time: number,
+  ) => boolean;
   /** Test hooks. */
   now?: () => number;
   budgetMs?: number;
@@ -495,7 +501,11 @@ export async function searchMessages(
       break;
     }
     result.scanned++;
-    all.push(...scanned.hits);
+    for (const hit of scanned.hits) {
+      if (!deps.isMessageHidden?.(deps.myMid, hit.chat, hit.id, hit.time)) {
+        all.push(hit);
+      }
+    }
     // Keep memory bounded on a query that matches nearly everything.
     if (all.length > args.limit * 4) {
       all.sort(newerFirst);

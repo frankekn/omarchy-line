@@ -441,8 +441,17 @@ export interface MessageIndex {
 
 export function createMessageIndex(
   dbPath: string,
-  opts: { busyTimeoutMs?: number } = {},
+  opts: {
+    busyTimeoutMs?: number;
+    isMessageHidden?: (
+      me: string,
+      chat: string,
+      id: string,
+      time: number,
+    ) => boolean;
+  } = {},
 ): MessageIndex {
+  const { isMessageHidden } = opts;
   const rawBusy = opts.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
   const busyTimeoutMs = Number.isFinite(rawBusy)
     ? Math.max(0, Math.trunc(rawBusy))
@@ -1524,6 +1533,9 @@ export function createMessageIndex(
 
           if (!args.chat && isHidden(row.chat_mid)) continue;
           if (lifecycle.isUncommitted(myMid, row.chat_mid, row.id)) continue;
+          if (
+            isMessageHidden?.(myMid, row.chat_mid, row.id, row.created_time)
+          ) continue;
 
           let snippet = "";
           let match: [number, number] = [0, 0];
@@ -1617,6 +1629,7 @@ export function createMessageIndex(
       for (const raw of rows) {
         const row = raw as unknown as RecalledRecord;
         if (lifecycle.isUncommitted(myMid, row.chat, row.id)) continue;
+        if (isMessageHidden?.(myMid, row.chat, row.id, row.time)) continue;
         result.push({ ...row });
         if (result.length === limit) break;
       }

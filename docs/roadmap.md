@@ -55,13 +55,14 @@ indexes and client protocols. Deployment is tracked separately.
 | 0 | Account replacement during deletion and race regressions | Implemented |
 | 1 | Captured session ownership for command publication | Implemented |
 | 2 | Outgoing message confirmation and refusal handling | Implemented |
-| 3 | Durable event publication and replay gaps | Planned |
+| 3 | Durable event publication and replay gaps | Implemented |
 | 4 | Web history cache version ownership | Planned |
 | 5 | Systematic race and fault testing | Planned |
 
 [Interrupted deletion](https://github.com/frankekn/omarchy-line/pull/211) needs
-account-scoped cleanup. Respect persisted markers in search, and distinguish
-pre-deletion data from new arrivals before resuming physical removal.
+account-scoped cleanup. Search and recalled queries now respect persisted
+markers. Physical removal still needs to distinguish pre-deletion data from
+new arrivals before it can resume safely.
 
 ## Phases
 

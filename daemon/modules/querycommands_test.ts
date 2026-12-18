@@ -35,6 +35,7 @@ function deps(overrides: Partial<QueryCommandDeps> = {}): QueryCommandDeps {
     chatOrder: () => ["u1"],
     isChatMid: (mid) => mid === "u1",
     isHidden: () => false,
+    isMessageHidden: () => false,
     nameOf: (mid) => mid === "u2" ? "Other" : undefined,
     ...overrides,
   };

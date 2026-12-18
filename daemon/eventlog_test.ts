@@ -3,10 +3,18 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 import {
   createEventLog,
+  type EventLog,
   isRecoverableDbCorruption,
 } from "./modules/eventlog.ts";
 import { parseEventRow } from "./modules/eventlog-row.ts";
 import { toPluginMessage } from "./modules/messages.ts";
+import {
+  eventSeq,
+  flushStateFiles,
+  hydrateEventLog,
+  pushEvent,
+  setLiveEventSink,
+} from "./modules/state.ts";
 import type { PluginEvent, TalkMsg } from "./modules/types.ts";
 import { bridge, type LocalBridgeBus, StateFeed } from "./web/bridge.ts";
 import {
@@ -149,6 +157,22 @@ Deno.test("createEventLog persists streamId and monotonic seq across restarts, f
     }
   } finally {
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a durable event identity cannot be overwritten or recreated after clear", () => {
+  const log = createEventLog(":memory:");
+  try {
+    const first = ev(1, "message");
+    log.record(first);
+    assertThrows(() => log.record(ev(1, "read")));
+    assertEquals(log.since(0).events, [first]);
+    assert(log.since(2).truncated);
+    log.clear();
+    assertThrows(() => log.record(first));
+    assertEquals(log.since(0).events, []);
+  } finally {
+    log.close();
   }
 });
 
@@ -1071,6 +1095,159 @@ Deno.test("createEventLog preserves legacy auto_vacuum=0 DB on readonly, lock, a
     assertEquals(leftovers, []);
   } finally {
     await Deno.chmod(dir, 0o700).catch(() => {});
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("createEventLog rejects invalid seq and preserves prune cadence after rolled-back delete", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-eventlog-commit-" });
+  const dbPath = `${dir}/eventlog.db`;
+  const log = createEventLog(dbPath, { maxEvents: 500, busyTimeoutMs: 20 });
+  try {
+    assertThrows(() => log.record(ev(0, "read")), RangeError);
+    assertThrows(() => log.record(ev(-1, "read")), RangeError);
+    assertThrows(() => log.record(ev(1.5, "read")), RangeError);
+    assertEquals(log.lastSeq(), 0);
+
+    for (let i = 1; i <= 499; i++) {
+      log.record(ev(i, "read"));
+    }
+    assertEquals(log.oldestSeq(), 1);
+    assertEquals(log.lastSeq(), 499);
+
+    // Trigger a prune failure on the 500th insert (pruneThreshold === 500).
+    // The rollback must preserve insertsSincePrune so the next committed write
+    // still prunes instead of skipping another 500 inserts.
+    const fault = new DatabaseSync(dbPath);
+    try {
+      fault.exec(
+        "CREATE TRIGGER block_prune BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'prune-fail'); END;",
+      );
+      log.record(ev(500, "read"));
+      assertEquals(log.lastSeq(), 500);
+      // 500 rows fit within maxEvents=500, so DELETE matched 0 rows and did not
+      // fire the trigger yet. Seed 499 more committed inserts to reach the next
+      // prune boundary with >500 rows present.
+      for (let i = 501; i <= 999; i++) {
+        log.record(ev(i, "read"));
+      }
+      assertThrows(() => log.record(ev(1000, "read")));
+      assertEquals(log.lastSeq(), 999);
+      assertEquals(log.oldestSeq(), 1);
+      fault.exec("DROP TRIGGER block_prune");
+    } finally {
+      fault.close();
+    }
+
+    log.record(ev(1001, "read"));
+    assertEquals(log.lastSeq(), 1001);
+    assert(
+      log.oldestSeq() > 500,
+      `expected prune after rollback recovery, got oldestSeq=${log.oldestSeq()}`,
+    );
+    assert(log.since(999).truncated);
+    assert(!log.since(1000).truncated);
+  } finally {
+    log.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("pushEvent unifies durable commit and live cursor publication across lock, non-commit, and rebuild", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-state-cursor-" });
+  const dbPath = `${dir}/eventlog.db`;
+  const log = createEventLog(dbPath, { busyTimeoutMs: 1 });
+  const delivered: Array<{ seq: number; streamId: string }> = [];
+  setLiveEventSink((event, streamId) => {
+    delivered.push({ seq: event.seq, streamId });
+  });
+  try {
+    const sid = log.streamId();
+    hydrateEventLog(log);
+    const first = pushEvent({ kind: "read", chat: "c1", by: "u2", upTo: "1" });
+    assertEquals(log.lastSeq(), first.seq);
+    assertEquals(delivered.at(-1), { seq: first.seq, streamId: sid });
+
+    // Lock SQLite so durable insert fails: live delivery continues streamless
+    // and SQLite watermark stays behind live eventSeq.
+    const lock = new DatabaseSync(dbPath);
+    let failedSeq = 0;
+    try {
+      lock.exec("BEGIN IMMEDIATE");
+      const failed = pushEvent({
+        kind: "read",
+        chat: "c1",
+        by: "u2",
+        upTo: "2",
+      });
+      failedSeq = failed.seq;
+      assertEquals(failedSeq, first.seq + 1);
+      assertEquals(eventSeq, failedSeq);
+      assertEquals(log.lastSeq(), first.seq);
+      assertEquals(delivered.at(-1), { seq: failedSeq, streamId: "" });
+    } finally {
+      lock.close();
+    }
+
+    // Reopening before a subsequent commit still sees the pre-failure watermark.
+    const reopened = createEventLog(dbPath, { busyTimeoutMs: 1 });
+    try {
+      assertEquals(reopened.streamId(), sid);
+      assertEquals(reopened.lastSeq(), first.seq);
+    } finally {
+      reopened.close();
+    }
+
+    // Next committed event resumes durable streamId and leaves a durable gap.
+    const recovered = pushEvent({
+      kind: "read",
+      chat: "c1",
+      by: "u2",
+      upTo: "3",
+    });
+    assertEquals(recovered.seq, failedSeq + 1);
+    assertEquals(log.lastSeq(), recovered.seq);
+    assertEquals(delivered.at(-1), { seq: recovered.seq, streamId: sid });
+    assert(log.since(first.seq).truncated);
+    assert(!log.since(failedSeq).truncated);
+
+    // Corruption rebuild during record() publishes the rebuilt streamId.
+    log.close();
+    await Deno.writeTextFile(dbPath, "corrupt sqlite bytes");
+    const rebuilt = pushEvent({
+      kind: "read",
+      chat: "c1",
+      by: "u2",
+      upTo: "4",
+    });
+    const rebuiltSid = log.streamId();
+    assert(rebuiltSid.length > 0 && rebuiltSid !== sid);
+    assertEquals(log.lastSeq(), rebuilt.seq);
+    assertEquals(delivered.at(-1), { seq: rebuilt.seq, streamId: rebuiltSid });
+
+    // A non-committing EventLog that returns without advancing lastSeq must
+    // never certify a durable streamId on live publication.
+    const staleLog: EventLog = {
+      streamId: () => rebuiltSid,
+      lastSeq: () => log.lastSeq(),
+      oldestSeq: () => log.oldestSeq(),
+      record: () => ({ seq: 0, streamId: rebuiltSid }),
+      since: (afterSeq, opts) => log.since(afterSeq, opts),
+      clear: () => {},
+      close: () => {},
+    };
+    hydrateEventLog(staleLog);
+    const unverified = pushEvent({
+      kind: "read",
+      chat: "c1",
+      by: "u2",
+      upTo: "5",
+    });
+    assertEquals(delivered.at(-1), { seq: unverified.seq, streamId: "" });
+  } finally {
+    setLiveEventSink(null);
+    await flushStateFiles();
+    log.close();
     await Deno.remove(dir, { recursive: true });
   }
 });

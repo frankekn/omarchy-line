@@ -475,6 +475,7 @@ async function handle(
     chatOrder: () => chats.map((c) => c.mid),
     isChatMid,
     isHidden,
+    isMessageHidden: localDeletes.isMessageHidden,
     nameOf: (mid) => nameCache.get(mid),
   });
   if (queryReply) return await queryReply;

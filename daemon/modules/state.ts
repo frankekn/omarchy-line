@@ -87,15 +87,15 @@ function pushEvent(e: Omit<PluginEvent, "seq" | "at">): PluginEvent {
   // Slice rather than shift-in-a-loop: the array is replaced wholesale on
   // every write anyway, and this keeps the trim O(1) in statements.
   if (events.length > EVENTS_MAX) events = events.slice(-EVENTS_MAX);
-  scheduleEventsWrite();
   // Live delivery is best-effort: a stalled or disconnected panel is caught
   // by the file ring + seq gap detection, so a broadcast failure must never
   // reach the op pipeline.
   try {
     eventSink?.(full);
   } catch {
-    // ignored -- the ring is the durable copy
+    // The compatibility ring can still serve local readers.
   }
+  scheduleEventsWrite();
   return full;
 }
 // enil:eventring-end
@@ -107,16 +107,21 @@ function setLiveEventSink(sink: typeof liveEventSink): void {
   liveEventSink = sink;
 }
 
-setEventSink((ev) => {
-  let streamId = "";
-  if (attachedEventLog && !recoverSequence) {
-    try {
-      attachedEventLog.record(ev);
-      streamId = attachedEventLog.streamId();
-    } catch (e) {
-      console.error("[events] record:", errorLine(e));
-    }
+// A live-only sequence belongs to this boot. Only the matching SQLite
+// receipt can grant it a durable stream identity, including after rebuild.
+function commitDurableEvent(ev: PluginEvent): string {
+  if (!attachedEventLog || recoverSequence) return "";
+  try {
+    const receipt = attachedEventLog.record(ev);
+    return receipt.seq === ev.seq ? receipt.streamId : "";
+  } catch (error) {
+    console.error("[events] record:", errorLine(error));
+    return "";
   }
+}
+
+setEventSink((ev) => {
+  const streamId = commitDurableEvent(ev);
   liveEventSink?.(ev, streamId);
 });
 

@@ -2,6 +2,7 @@
 import { assertEquals } from "@std/assert";
 import { loadDaemonConfig, resolveStatePaths } from "./config.ts";
 import { createDaemonServices } from "./services.ts";
+import { searchMessages } from "./search.ts";
 
 Deno.test("an empty XDG_STATE_HOME falls back to the home state directory", async () => {
   const moduleUrl = new URL("./env.ts", import.meta.url).href;
@@ -58,6 +59,72 @@ Deno.test("resolveStatePaths and loadDaemonConfig compute isolated config withou
   assertEquals(cfg.MEDIA_AUTO_DOWNLOAD_MODE, "off");
   assertEquals(cfg.INCREMENTAL_REFRESH, false);
   assertEquals(cfg.LEGY, { encrypted: "auto" });
+});
+
+Deno.test("persisted cutoffs protect search and recalled results before archive cleanup", async () => {
+  const root = await Deno.makeTempDir({ prefix: "enil-cutoff-" });
+  const paths = resolveStatePaths({
+    get: (k) => k === "XDG_STATE_HOME" || k === "HOME" ? root : undefined,
+  });
+  const me = "u" + "1".repeat(32), chat = "c" + "2".repeat(32);
+  let services = createDaemonServices(paths);
+  try {
+    await Deno.mkdir(paths.STATE_DIR, { recursive: true });
+    services.messageStore.append(
+      me,
+      chat,
+      [1, 2, 3, 4, 5].map((n) => ({
+        id: String(n),
+        from: me,
+        to: chat,
+        createdTime: n * 100,
+        text: "synthetic",
+      })),
+    );
+    for (const id of ["1", "3", "5"]) {
+      services.messageStore.tombstone(me, chat, id);
+    }
+    await services.messageStore.flush();
+    services.localDeletes.deleteChat(me, chat, { deletedAt: 100, lastId: "1" });
+    services.localDeletes.deleteMessage(me, chat, "4");
+    services.localDeletes.deleteMessage(me, chat, "5");
+    await services.localDeletes.save();
+    // Simulate retirement immediately after the marker commit.
+    services.close();
+    services = createDaemonServices(paths);
+    await services.localDeletes.load();
+    await services.messageIndex.syncAccount(me, paths.MESSAGES_DIR);
+    const search = services.messageIndex.search(me, {
+      q: "synthetic",
+      chat,
+      limit: 1,
+      before: 0,
+    }, () => false);
+    assertEquals(search.hits.map((row) => row.id), ["2"]);
+    assertEquals(search.more, false);
+    const fallback = await searchMessages({
+      root: paths.MESSAGES_DIR,
+      myMid: me,
+      order: [chat],
+      isHidden: () => false,
+      isMessageHidden: services.localDeletes.isMessageHidden,
+    }, { q: "synthetic", chat, limit: 1, before: 0 });
+    assertEquals(fallback.hits.map((row) => row.id), ["2"]);
+    assertEquals(fallback.more, false);
+    assertEquals(
+      services.messageIndex.listRecalled(me, { chat, limit: 1 }).map((r) =>
+        r.id
+      ),
+      ["3"],
+    );
+    assertEquals(
+      services.messageIndex.listRecalled(me, { messageId: "1" }),
+      [],
+    );
+  } finally {
+    services.close();
+    await Deno.remove(root, { recursive: true });
+  }
 });
 
 Deno.test("createDaemonServices instantiates isolated stores wired with localDeletes and closes cleanly", async () => {
