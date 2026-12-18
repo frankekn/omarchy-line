@@ -378,8 +378,10 @@ and event sequence as the offered cursor. Missing confirmation requires
 normal reconciliation. If the live event sequence differs from SQLite's
 watermark, `events` and `subscribe` report `truncated: true`. The same flag
 covers missing sequences after the cursor, even across a restart or with
-filters, and malformed or mismatched payloads in the returned page. A zero
-cursor starts at the earliest retained event. Filtering or reaching the page
+filters, and malformed or mismatched payloads in the returned page. Replay
+checks the sequence, timestamp, event kind and chat against the SQLite row.
+It skips events missing their operation data and flags the page for recovery.
+A zero cursor starts at the earliest retained event. Filtering or reaching the page
 limit alone does not signal a gap.
 
 The web bridge carries one command per WebSocket text frame and forwards

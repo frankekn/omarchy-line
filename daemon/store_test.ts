@@ -1127,6 +1127,81 @@ Deno.test("a failed mixed batch preserves only recall and deletion markers until
   });
 });
 
+for (const appendAgain of [false, true]) {
+  Deno.test(`deleteChat retires failed and queued writes, later append = ${appendAgain}`, async () => {
+    await withStore(async (store, dir) => {
+      const root = `${dir}/messages`;
+      const path = `${root}/${ME}/${CHAT}.jsonl`;
+      store.append(ME, CHAT, [msg(1, "old"), msg(2, "removed")]);
+      await store.flush();
+      if (appendAgain) await store.tail(ME, CHAT, 10);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const write = Deno.writeTextFile;
+      Deno.writeTextFile = async (file, data, options) => {
+        if (file !== path) return await write(file, data, options);
+        entered.resolve();
+        await release.promise;
+        await write(file, "{", options);
+        throw new Error("simulated torn write");
+      };
+      try {
+        store.tombstone(ME, CHAT, "1");
+        store.deleteMessage(ME, CHAT, "2");
+        store.append(ME, CHAT, [msg(5, "in flight")]);
+        const old = store.flush();
+        await entered.promise;
+        store.append(ME, CHAT, [msg(3, "queued")]);
+        const queued = store.flush();
+        const deleting = store.deleteChat(ME, CHAT);
+        if (appendAgain) store.append(ME, CHAT, [msg(4, "new")]);
+        Deno.writeTextFile = write;
+        release.resolve();
+        const [, , ids] = await Promise.all([old, queued, deleting]);
+        // The in-flight id is needed for media cleanup even on a cold cache.
+        assertEquals(ids.sort(), ["1", "2", "3", "5"]);
+        await store.flush();
+        if (appendAgain) {
+          const rows = await createMessageStore(root).tail(ME, CHAT, 10);
+          assertEquals(rows?.map((r) => r.id), ["4"]);
+          assertEquals(
+            (await Deno.readTextFile(path)).trim().split("\n").length,
+            1,
+          );
+        } else {
+          assertEquals(
+            await Deno.stat(path).catch((e) => {
+              if (e instanceof Deno.errors.NotFound) return null;
+              throw e;
+            }),
+            null,
+          );
+        }
+      } finally {
+        release.resolve();
+        Deno.writeTextFile = write;
+        await store.flush();
+      }
+    });
+  });
+}
+
+Deno.test("a cold read cannot discard messages appended after deleteChat", async () => {
+  await withStore(async (seed, dir) => {
+    const root = `${dir}/messages`;
+    seed.append(ME, CHAT, [msg(1, "old")]);
+    await seed.flush();
+    const store = createMessageStore(root);
+    const read = store.tail(ME, CHAT, 1);
+    const deleting = store.deleteChat(ME, CHAT);
+    store.append(ME, CHAT, [msg(2, "new")]);
+    await Promise.all([read, deleting]);
+    await store.flush();
+    const rows = await createMessageStore(root).tail(ME, CHAT, 10);
+    assertEquals(rows?.map((r) => r.id), ["2"]);
+  });
+});
+
 Deno.test("torn write failure preserves concurrent writes, deletes, recalls and recovery", async () => {
   await withStore(async (seed, dir) => {
     const root = `${dir}/messages`;

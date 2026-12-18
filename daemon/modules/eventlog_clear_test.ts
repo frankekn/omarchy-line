@@ -11,6 +11,8 @@ const event = (seq: number) => ({
   seq,
   at: seq,
   kind: "read" as const,
+  by: "u2",
+  upTo: String(seq),
   chat: "c1",
 });
 function open(path: string) {
@@ -41,11 +43,11 @@ Deno.test("a locked logout blocks replay and appends across restart, preserving 
       log.close();
       log = open(path);
       assertThrows(() => hydrateEventLog(log));
-      pushEvent({ kind: "read", chat: "c2" });
+      pushEvent({ kind: "read", chat: "c2", by: "u2", upTo: "3" });
     } finally {
       lock.close();
     }
-    const next = pushEvent({ kind: "read", chat: "c2" });
+    const next = pushEvent({ kind: "read", chat: "c2", by: "u2", upTo: "4" });
     assertEquals(next.seq, 4);
     assertEquals(log.streamId(), stream);
     assertThrows(() => Deno.lstatSync(marker), Deno.errors.NotFound);

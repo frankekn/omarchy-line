@@ -1494,31 +1494,23 @@ export function createMessageIndex(
         conds.push("id = ?");
         params.push(opts.messageId);
       }
-      params.push(limit);
+      // Walk the time index lazily. A failed JSONL append can leave rows
+      // visible to SQLite that must not consume the caller's result limit.
       const rows = database.prepare(
-        `SELECT chat_mid, id, sender_mid, created_time, content_type, recalled_text
+        `SELECT chat_mid AS chat, id, sender_mid AS "from", created_time AS time,
+                content_type AS contentType, recalled_text AS recalledText
          FROM messages
          WHERE ${conds.join(" AND ")}
-         ORDER BY created_time DESC, id_sort DESC
-         LIMIT ?`,
-      ).all(...params) as unknown as {
-        chat_mid: string;
-        id: string;
-        sender_mid: string;
-        created_time: number;
-        content_type: string;
-        recalled_text: string;
-      }[];
-      return rows.filter((row) =>
-        !lifecycle.isUncommitted(myMid, row.chat_mid, row.id)
-      ).map((row) => ({
-        chat: row.chat_mid,
-        id: row.id,
-        from: row.sender_mid,
-        time: row.created_time,
-        contentType: row.content_type,
-        recalledText: row.recalled_text,
-      }));
+         ORDER BY created_time DESC, id_sort DESC, rowid ASC`,
+      ).iterate(...params);
+      const result: RecalledRecord[] = [];
+      for (const raw of rows) {
+        const row = raw as unknown as RecalledRecord;
+        if (lifecycle.isUncommitted(myMid, row.chat, row.id)) continue;
+        result.push({ ...row });
+        if (result.length === limit) break;
+      }
+      return result;
     } catch (err) {
       resetDbOnFailure(err);
     }

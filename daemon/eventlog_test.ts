@@ -18,6 +18,24 @@ function ev(seq: number, kind: PluginEvent["kind"], chat = "c1"): PluginEvent {
     kind,
     chat,
     ...(kind === "unsend" ? { messageId: String(seq) } : {}),
+    ...(kind === "read" ? { by: "u2", upTo: String(seq) } : {}),
+    ...(kind === "message"
+      ? {
+        message: {
+          id: String(seq),
+          chat,
+          from: "u2",
+          fromName: "fixture",
+          text: "example",
+          time: seq,
+          contentType: "NONE",
+          decryptFailed: false,
+          hasMedia: false,
+          unsent: false,
+          mediaState: "ok" as const,
+        },
+      }
+      : {}),
   };
 }
 
@@ -137,12 +155,52 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
     for (let i = 1; i <= 3; i++) log.record(ev(i, "read"));
     const db = new DatabaseSync(path);
     try {
-      for (const payload of ["{", "[]", '{"seq":9}', '{"seq":"2"}']) {
+      const valid = ev(2, "read");
+      for (
+        const payload of [
+          "{",
+          "[]",
+          '{"seq":2}',
+          ...[
+            { seq: 9 },
+            { seq: "2" },
+            { chat: "c2" },
+            { kind: "message" },
+            { at: 0 },
+            { at: undefined },
+            { chat: undefined },
+            { kind: undefined },
+            { by: undefined },
+            { upTo: 2 },
+          ].map((patch) => JSON.stringify({ ...valid, ...patch })),
+        ]
+      ) {
         db.prepare("UPDATE events SET payload=? WHERE seq=2").run(payload);
         const page = log.since(0);
         assert(page.truncated);
         assertEquals(page.events.map((e) => e.seq), [1, 3]);
         assert(!log.since(2).truncated);
+      }
+      for (
+        const patch of [
+          { kind: "bad-kind" },
+          { kind: "message" },
+          { kind: "history", messages: [{ chat: "other", id: "1" }] },
+          {
+            kind: "draft",
+            draftAction: "set",
+            draft: { chat: "other", text: "wrong" },
+          },
+          { kind: "reaction", messageId: "2" },
+          { kind: "unsend" },
+        ]
+      ) {
+        db.prepare("UPDATE events SET kind=?, payload=? WHERE seq=2").run(
+          patch.kind,
+          JSON.stringify({ ...valid, ...patch }),
+        );
+        assert(log.since(1, { limit: 1 }).truncated);
+        assertEquals(log.since(1, { limit: 1 }).events, []);
       }
     } finally {
       db.close();
@@ -751,7 +809,7 @@ Deno.test("createEventLog defers migration on a busy WAL checkpoint and retries 
         CREATE TABLE events (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL,
           kind TEXT NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL);
         INSERT INTO event_meta VALUES ('stream_id', 's-busy'), ('last_seq', '1');
-        INSERT INTO events VALUES (1, 1, 'read', 'c1', '{"seq":1}');
+        INSERT INTO events VALUES (1, 1, 'read', 'c1', '{"seq":1,"at":1,"kind":"read","chat":"c1","by":"u2","upTo":"1"}');
         PRAGMA user_version = 1;
       `);
       // Pin an older WAL snapshot before committing a newer event.
@@ -760,7 +818,7 @@ Deno.test("createEventLog defers migration on a busy WAL checkpoint and retries 
       assertEquals(latest.get()?.seq, 1);
       writer.exec(`
         BEGIN;
-        INSERT INTO events VALUES (2, 2, 'read', 'c1', '{"seq":2}');
+        INSERT INTO events VALUES (2, 2, 'read', 'c1', '{"seq":2,"at":2,"kind":"read","chat":"c1","by":"u2","upTo":"2"}');
         UPDATE event_meta SET value = '2' WHERE key = 'last_seq';
         COMMIT;
       `);
@@ -827,7 +885,7 @@ Deno.test("createEventLog preserves legacy auto_vacuum=0 DB on readonly, lock, a
         CREATE INDEX idx_events_chat_seq ON events (chat, seq);
         INSERT INTO event_meta (key, value) VALUES ('stream_id', 's-err'), ('last_seq', '5');
         INSERT INTO events (seq, at, kind, chat, payload)
-          VALUES (5, 5, 'read', 'c1', '{"seq":5}');
+          VALUES (5, 5, 'read', 'c1', '{"seq":5,"at":5,"kind":"read","chat":"c1","by":"u2","upTo":"5"}');
         PRAGMA user_version = 1;
       `);
     } finally {

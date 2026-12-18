@@ -87,6 +87,115 @@ Deno.test("late offline rejection cannot spend or reset the next preview retry",
   assertEquals(requests.length, 2);
 });
 
+for (const newer of [false, true]) {
+  Deno.test(`an empty reconnect list retires deferred IME text unless a newer edit arrived (${newer})`, async () => {
+    const model = createModel();
+    Object.assign(model, {
+      account: "one",
+      active: "c1",
+      connected: true,
+      mentionText: "",
+    });
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<unknown>();
+    let composing = true;
+    let text = "";
+    const draft = { text: "", cursor: 0, mentions: [], reply: null };
+    const composer = createComposerController({
+      model,
+      chatDraft: () => draft,
+      command(cmd: string) {
+        assertEquals(cmd, "draftsList");
+        started.resolve();
+        return reply.promise;
+      },
+      readComposer: () => ({ text, cursor: text.length, composing }),
+      writeComposer(value: string) {
+        text = value;
+      },
+      saveStorage() {},
+      resizeComposer() {},
+      updateReply() {},
+      updateMentionPicker() {},
+    });
+    const remote = (value: string) =>
+      composer.applyDraftEvent({
+        draftAction: "set",
+        draft: { chat: "c1", text: value },
+      });
+    remote("stale");
+    const refresh = composer.refreshDaemonDrafts();
+    await started.promise;
+    if (newer) remote("newer");
+    reply.resolve({ drafts: [], suggestions: [] });
+    assert(await refresh);
+    assertEquals(text, "");
+    composing = false;
+    composer.composerInput({ compositionCancelled: true });
+    assertEquals(text, newer ? "newer" : "");
+  });
+}
+
+Deno.test("a shared draft set invalidates the cached list even during a refresh", async () => {
+  const model = createModel();
+  Object.assign(model, { account: "one", connected: true });
+  let fresh = false;
+  const sync = {
+    invalidateDrafts() {
+      fresh = false;
+    },
+    onDraftsLoaded() {
+      fresh = true;
+    },
+  };
+  const rows: Record<string, { text: string; fromShared?: boolean }> = {};
+  model.drafts.one = rows;
+  const started = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<unknown>();
+  let calls = 0;
+  const composer = createComposerController({
+    model,
+    sync,
+    saveStorage() {},
+    chatDraft: (_account: string, chat: string, create: boolean) =>
+      create ? rows[chat] ??= { text: "" } : rows[chat],
+    command() {
+      if (++calls === 2) {
+        started.resolve();
+        return delayed.promise;
+      }
+      return Promise.resolve({
+        drafts: calls === 1
+          ? [{ chat: "old", text: "evicted" }]
+          : [{ chat: "new", text: "live" }],
+        suggestions: [],
+      });
+    },
+  });
+  assert(await composer.refreshDaemonDrafts());
+  assert(fresh);
+  const set = (text: string) =>
+    composer.applyDraftEvent({
+      draftAction: "set",
+      draft: { chat: "new", text },
+    });
+  set("first");
+  assert(!fresh);
+  const refresh = composer.refreshDaemonDrafts(fresh);
+  await started.promise;
+  set("live");
+  delayed.resolve({
+    drafts: [{ chat: "old", text: "evicted" }],
+    suggestions: [],
+  });
+  assert(await refresh);
+  assert(!fresh);
+  assertEquals(rows.new.text, "live");
+  assert(await composer.refreshDaemonDrafts(fresh));
+  assertEquals(rows.old.text, "");
+  assert(fresh);
+});
+
 Deno.test("composition cancellation adopts only the latest shared edit, while a commit keeps local text", () => {
   for (const committed of [false, true]) {
     const model = createModel();

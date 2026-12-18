@@ -115,12 +115,16 @@ interface ChatFile extends IndexedState {
   needsSeparator?: boolean;
   /** serialized lines awaiting the next flush. */
   pending: string[];
+  /** A cold delete also needs the ids of writes not yet visible on disk. */
+  flushing?: readonly string[];
   /** Failed privacy markers must also suppress a cold, synchronous re-fetch. */
   hiddenUntilReload?: Set<string>;
   /** A rewrite is in flight -- eviction must skip this file (see compact). */
   compacting: boolean;
   /** Queued or running disk work; eviction must keep its file owner. */
   busy: number;
+  /** A chat deletion supersedes queued reads and writes to the old archive. */
+  deleteGen: number;
   /** True when a synchronous observer failed since the last flush. */
   observerDirty: boolean;
   writing: Promise<void>;
@@ -271,7 +275,8 @@ function invalidateCache(f: ChatFile): void {
   f.needsSeparator = undefined;
 }
 
-async function loadFile(f: ChatFile): Promise<void> {
+async function loadFile(f: ChatFile, gen: number): Promise<void> {
+  if (f.deleteGen !== gen) return;
   const stage = createIndexedState();
   let diskLines = 0;
   let sep: boolean | undefined;
@@ -288,10 +293,11 @@ async function loadFile(f: ChatFile): Promise<void> {
     // A partial snapshot could be missing later recalls or deletions. Only a
     // missing file is known empty; keep read errors cold so later reads retry.
     if (!(error instanceof Deno.errors.NotFound) || sawDiskLine) {
-      invalidateCache(f);
+      if (f.deleteGen === gen) invalidateCache(f);
       return;
     }
   }
+  if (f.deleteGen !== gen) return;
   // The writing chain prevents a flush from moving these lines to disk while
   // the snapshot is read. No append can interleave with this synchronous loop.
   for (const raw of f.pending) {
@@ -510,6 +516,7 @@ export function createMessageStore(
         pending: [],
         compacting: false,
         busy: 0,
+        deleteGen: 0,
         observerDirty: false,
         writing: Promise.resolve(),
         timer: null,
@@ -648,10 +655,26 @@ export function createMessageStore(
     return f.diskLines > live * compactRatio;
   }
 
-  async function flushFile(f: ChatFile): Promise<void> {
-    if (!f.pending.length) return;
-    const lines = f.pending;
-    f.pending = [];
+  function queueFlush(f: ChatFile) {
+    const gen = f.deleteGen;
+    return queueWork(f, async () => {
+      if (f.deleteGen !== gen || !f.pending.length) return;
+      const lines = f.pending;
+      f.pending = [];
+      f.flushing = lines;
+      try {
+        await flushFile(f, gen, lines);
+      } finally {
+        f.flushing = undefined;
+      }
+    });
+  }
+
+  async function flushFile(
+    f: ChatFile,
+    gen: number,
+    lines: string[],
+  ): Promise<void> {
     const dirty = f.observerDirty;
     f.observerDirty = false;
     const dirEnd = f.path.lastIndexOf("/");
@@ -662,21 +685,26 @@ export function createMessageStore(
       // if that boundary is ever loosened.
       mode: 0o700,
     }).catch(() => {});
+    if (f.deleteGen !== gen) return;
     const fileSynced = dirty ? undefined : opts.onWrite?.onFileSynced;
     const before = fileSynced
       ? await Deno.lstat(f.path).catch(() => null)
       : null;
+    if (f.deleteGen !== gen) return;
     if (f.needsSeparator ?? await needsSeparator(f.path)) {
       lines[0] = "\n" + lines[0];
     }
+    if (f.deleteGen !== gen) return;
     const body = lines.join("");
     try {
       await Deno.writeTextFile(f.path, body, {
         append: true,
         mode: 0o600,
       });
+      if (f.deleteGen !== gen) return;
       f.needsSeparator = false;
     } catch {
+      if (f.deleteGen !== gen) return;
       // Discard speculative messages, but never reveal a row hidden by a
       // failed recall or delete. Keep only a minimal marker per id ahead of
       // later appends. Retry on the next write or flush, without a timer loop.
@@ -715,6 +743,7 @@ export function createMessageStore(
     } else if (fileSynced) {
       const prevSize = before?.isFile ? before.size : 0;
       const after = await Deno.lstat(f.path).catch(() => null);
+      if (f.deleteGen !== gen) return;
       const sep = f.key.indexOf("/");
       if (
         after?.isFile && after.size - prevSize === Buffer.byteLength(body) &&
@@ -754,7 +783,8 @@ export function createMessageStore(
     // Only loading or flushing changes diskLines. Both check compaction.
     if (f.loaded) return;
     if (!f.loading) {
-      f.loading = queueWork(f, () => loadFile(f)).finally(() => {
+      const gen = f.deleteGen;
+      f.loading = queueWork(f, () => loadFile(f, gen)).finally(() => {
         f.loading = null;
       });
     }
@@ -775,7 +805,7 @@ export function createMessageStore(
     if (f.timer !== null) return;
     f.timer = setTimeout(() => {
       f.timer = null;
-      void queueWork(f, () => flushFile(f));
+      void queueFlush(f);
     }, FLUSH_MS);
   }
 
@@ -975,25 +1005,23 @@ export function createMessageStore(
         clearTimeout(f.timer);
         f.timer = null;
       }
-      if (f.loading) {
-        // Keep ownership across the await even if the load exceeds the budget.
-        f.busy++;
-        try {
-          await f.loading;
-        } finally {
-          f.busy--;
+      // Retire the old cache synchronously. queueWork orders the unlink after
+      // any active I/O, but a new append must belong to the next archive now.
+      const ids = new Set<string>(f.recs.keys());
+      for (const batch of [f.flushing, f.pending]) {
+        for (const rawLine of batch ?? []) {
+          const parsed = parseJsonlLine(rawLine.trim());
+          const id = parsed ? messageIdOf(parsed) : "";
+          if (id) ids.add(id);
         }
       }
-      const ids = new Set<string>(f.recs.keys());
-      for (const rawLine of f.pending) {
-        const parsed = parseJsonlLine(rawLine.trim());
-        const id = parsed ? messageIdOf(parsed) : "";
-        if (id) ids.add(id);
-      }
+      f.flushing = undefined;
+      f.deleteGen++;
       callSetPending(f, true);
       f.pending = [];
       f.hiddenUntilReload = undefined;
       clearIndex(f);
+      f.diskLines = 0;
       f.loaded = true;
       await queueWork(f, async () => {
         try {
@@ -1033,7 +1061,7 @@ export function createMessageStore(
         if (f.timer !== null || f.pending.length) {
           if (f.timer !== null) clearTimeout(f.timer);
           f.timer = null;
-          void queueWork(f, () => flushFile(f));
+          void queueFlush(f);
         }
         await f.writing;
       }

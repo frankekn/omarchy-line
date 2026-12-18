@@ -1456,6 +1456,58 @@ Deno.test("syncAccount prunes orphan messages when new chat fails first write or
   });
 });
 
+Deno.test("failed recalls cannot consume the visible result limit", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const write = Deno.writeTextFile;
+    try {
+      store.append(
+        ME,
+        A,
+        Array.from({ length: 82 }, (_, i) => msg(i + 1, `fixture-${i + 1}`)),
+      );
+      store.append(ME, B, [msg(42, "other chat", { to: B })]);
+      await store.flush();
+      store.tombstone(ME, A, "1");
+      store.tombstone(ME, A, "2");
+      store.tombstone(ME, B, "42");
+      await store.flush();
+      await index.syncAccount(ME, root);
+      Deno.writeTextFile = (file, data, opts) =>
+        file === `${root}/${ME}/${A}.jsonl`
+          ? Promise.reject(new Error("disk full"))
+          : write(file, data, opts);
+      for (let i = 3; i <= 82; i++) store.tombstone(ME, A, String(i));
+      await store.flush();
+      Deno.writeTextFile = write;
+      assertEquals(
+        index.listRecalled(ME, { chat: A, limit: 1 }).map((r) => r.id),
+        ["2"],
+      );
+      assertEquals(
+        index.listRecalled(ME, { limit: 2 }).map((r) => [r.chat, r.id]),
+        [[B, "42"], [A, "2"]],
+      );
+      assertEquals(
+        index.listRecalled(ME, { messageId: "42" }).map((r) => r.chat),
+        [B],
+      );
+      assertEquals(index.listRecalled(ME, { messageId: "82" }), []);
+      await store.flush();
+      await index.syncAccountIfNeeded(ME, root);
+      assertEquals(
+        index.listRecalled(ME, { chat: A, limit: 1 }).map((r) => r.id),
+        ["82"],
+      );
+    } finally {
+      Deno.writeTextFile = write;
+      await store.flush();
+      index.close();
+    }
+  });
+});
+
 Deno.test("mixed failed writes cannot surface in FTS or a cold re-fetch while markers await retry", async () => {
   await withEnv(async (_dir, root, path) => {
     const index = createMessageIndex(path);
