@@ -711,7 +711,9 @@ export function createMessagesView(ctx) {
       for (const pending of pendingRows) {
         if (
           (!requestIds.has(pending.requestId) ||
-            ((pending.refused || pending.status === "uncertain") &&
+            ((pending.refused || pending.status === "uncertain" ||
+              (pending.status === "sending" &&
+                !model.sending.has(pending.requestId))) &&
               !rows.some((row) =>
                 row.pending && row.requestId === pending.requestId
               ))) &&
