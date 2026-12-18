@@ -38,6 +38,12 @@ export interface QueryCommandDeps {
   chatOrder: () => string[];
   isChatMid: (mid: string) => boolean;
   isHidden: (chat: string) => boolean;
+  isMessageHidden: (
+    me: string,
+    chat: string,
+    id: string,
+    time: number,
+  ) => boolean;
   nameOf: (mid: string) => string | undefined;
 }
 
@@ -84,12 +90,17 @@ async function runSearch(
         myMid,
         order: deps.chatOrder(),
         isHidden: deps.isHidden,
+        isMessageHidden: deps.isMessageHidden,
       }, args);
     }
   });
   queryQueue = run.catch(() => {});
   const result = await run;
   if (!result || !deps.isCurrent()) return { ok: false, error: "尚未登入" };
+  // A marker can be committed while the fallback scans a sibling chat.
+  result.hits = result.hits.filter((row) =>
+    !deps.isMessageHidden(myMid, row.chat, row.id, row.time)
+  );
   return searchReply(result, deps.nameOf);
 }
 
@@ -134,7 +145,9 @@ async function runRecalled(
   return {
     ok: true,
     data: {
-      results: rows.map((row) => {
+      results: rows.filter((row) =>
+        !deps.isMessageHidden(myMid, row.chat, row.id, row.time)
+      ).map((row) => {
         const name = deps.nameOf(row.from);
         return name ? { ...row, fromName: name } : row;
       }),

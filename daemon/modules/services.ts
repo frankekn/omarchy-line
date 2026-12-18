@@ -33,8 +33,11 @@ export function createDaemonServices(paths: DaemonPaths) {
     errorLine,
     mediaDir: paths.MEDIA_DIR,
   });
-  const messageIndex = createMessageIndex(paths.INDEX_PATH);
   const localDeletes = createLocalDeletes(paths.DELETES_PATH);
+  // A committed delete marker can outlive interrupted physical cleanup.
+  const messageIndex = createMessageIndex(paths.INDEX_PATH, {
+    isMessageHidden: localDeletes.isMessageHidden,
+  });
   const messageStore = createMessageStore(paths.MESSAGES_DIR, {
     onWrite: messageIndex.storeObserver,
     shouldKeep: (myMid, chat, rec) =>
