@@ -328,6 +328,12 @@ function lineAffectsSearch(line: Json): boolean {
 const REPAIR_RECALLS = `
 ${UNVERIFIED_RECALLS}
 CREATE TABLE IF NOT EXISTS index_repairs (name TEXT PRIMARY KEY);
+-- A speculative append may replace recalled_text before the first scan.
+-- Stage legacy copies atomically with stamp invalidation. Reconciliation
+-- retires them when the archive or a matching sealed row supplies the body.
+INSERT OR IGNORE INTO unverified_recalls(my_mid,chat_mid,id,body)
+  SELECT my_mid,chat_mid,id,recalled_text FROM messages
+  WHERE unsent=1 AND recalled_text!='';
 INSERT OR IGNORE INTO index_repairs(name) VALUES ('recall-bodies');
 DELETE FROM indexed_files WHERE (my_mid, chat_mid) IN (
   SELECT my_mid, chat_mid FROM messages WHERE unsent = 1 OR recalled_text != ''
@@ -1242,25 +1248,23 @@ export function createMessageIndex(
             WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1`,
           );
           for (const record of records) {
-            if (!record.unsent) continue;
+            if (!record.unsent || record.recalledText) continue;
             const saved = priorBody.get(myMid, chatMid, record.id);
-            // Rebuilding deletes the old message and its private copy. Carry
-            // that copy forward even when a later fetch contains ciphertext.
-            if (typeof saved?.body === "string") {
-              unverified.set(record.id, saved.body);
-            }
-            if (
-              record.recalledText || typeof saved?.recalled_text !== "string" ||
-              !saved.recalled_text
-            ) continue;
+            if (!saved) continue;
             if (
               record.sealedVersion &&
               saved.sealed_version === record.sealedVersion &&
-              !replaced.has(record.id)
+              !replaced.has(record.id) &&
+              typeof saved.recalled_text === "string" && saved.recalled_text
             ) {
               record.recalledText = saved.recalled_text;
-            } else if (!unverified.has(record.id)) {
-              unverified.set(record.id, saved.recalled_text);
+              continue;
+            }
+            // Deleting the old message below also removes its private copy.
+            // Restore only unresolved bodies, never expose them as verified.
+            const body = saved.body || saved.recalled_text;
+            if (typeof body === "string" && body) {
+              unverified.set(record.id, body);
             }
           }
           savePages(database, myMid, chatMid, info, batch, true);

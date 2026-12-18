@@ -219,10 +219,10 @@ cookie。請在每個裝置的瀏覽器清除該網站資料與瀏覽器快取�
   將 `recalled_text` 排除在一般搜尋與歷史畫面外，僅能透過明確啟用的 `recalled`
   指令查閱）。收回後才完成解密的內容也遵守這項規則。對既有的第 2、3 版索引，
   daemon 會標記含有收回訊息的聊天室，與本機 JSONL 核對一次，包含已有過期原文的紀錄。
-  壓縮後若密文版本相符，會保留僅存於索引的明文，並在 `index_repairs` 記錄修復標記。
-  若 JSONL 沒有原文，且密文已遺失或版本無法核對，重建索引時仍會將副本保留在
-  `index.db` 的 `unverified_recalls`，
-  不列入搜尋、歷史與收回查詢。刪除訊息或聊天室時一併移除。過程不會向 LINE 補抓。
+  接受新寫入前，daemon 會在同一筆交易中先把既有收回原文暫存到 `index.db` 的
+  `unverified_recalls`，並在 `index_repairs` 記錄修復標記。搜尋、歷史與收回查詢都不會讀取
+  暫存副本。核對時若 JSONL 提供原文，或密文版本與索引原文相符，就會移除副本。
+  無法核對的副本會跨重建保留，刪除訊息或聊天室時一併移除。過程不會向 LINE 補抓。
 - Agent 介面（`enil-ctl`、`enil-mcp`）提供 fail-closed 護欄：
   `ENIL_LOCK_PROFILE`、`ENIL_READONLY=1`、`ENIL_AGENT_DRAFT_ONLY=1`、
   `ENIL_ALLOW_CHATS`、`ENIL_AGENT_RATE_LIMIT`，以及僅限本機迴路的 `--webhook`

@@ -307,12 +307,12 @@ How messages are stored:
   and history, accessible only through the explicit opt-in `recalled` query).
   This also applies when decryption finishes after the recall. For existing v2 and v3
   indexes, the daemon flags chats with recalls for a one-time check against
-  local JSONL, including entries with stale text. It retains the index's only
-  copy of plaintext for matching compacted ciphertext and records completion
-  in `index_repairs`. If JSONL has no body and the ciphertext
-  is missing or cannot be matched, the unverified copy stays in `index.db`
-  (`unverified_recalls`) across reindexing, outside search,
-  history and recall queries. Deleting the message or chat removes that copy.
+  local JSONL, including entries with stale text. Before accepting new writes,
+  the repair stages existing recall text in `index.db` (`unverified_recalls`)
+  and sets the `index_repairs` marker in the same transaction. Search, history
+  and recall queries cannot read these copies. Reconciliation removes each
+  copy once JSONL supplies the body or matching ciphertext verifies the indexed
+  text. Unresolved copies survive reindexing until the message or chat is deleted.
   The repair does not request messages from LINE.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,

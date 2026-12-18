@@ -398,6 +398,63 @@ Deno.test("stale nonempty recalled_text is reconciled once from v2 and v3 withou
   }
 });
 
+Deno.test("a sealed append before first reconciliation preserves the only legacy copy", async () => {
+  for (const version of [2, 3]) {
+    await withEnv(async (_dir, root, path) => {
+      const archive = createMessageStore(root);
+      archive.append(ME, A, [
+        msg(1, "", { chunks: [], contentMetadata: { UNSENT: "true" } }),
+      ]);
+      await archive.flush();
+      const first = createMessageIndex(path);
+      await first.syncAccount(ME, root);
+      first.close();
+      const db = new DatabaseSync(path);
+      db.exec(
+        `DROP TABLE index_repairs; PRAGMA user_version=${version}; UPDATE messages SET recalled_text='only copy', sealed_version='old'`,
+      );
+      db.close();
+      const writing = createMessageIndex(path);
+      const replacement = msg(1, "", { chunks: [new Uint8Array([7])] });
+      try {
+        const store = createMessageStore(root, {
+          onWrite: writing.storeObserver,
+        });
+        store.append(ME, A, [replacement]);
+        await store.flush();
+      } finally {
+        writing.close();
+      }
+      // Restart between the speculative write and the first account scan.
+      const index = createMessageIndex(path);
+      try {
+        await index.syncAccountIfNeeded(ME, root);
+        assertEquals(index.listRecalled(ME), []);
+        assertEquals(index.search(ME, args("copy"), () => false).hits, []);
+        const inspect = new DatabaseSync(path, { readOnly: true });
+        try {
+          const body = () =>
+            inspect.prepare("SELECT body FROM unverified_recalls WHERE id='1'")
+              .get()?.body;
+          assertEquals(body(), "only copy");
+          // When JSONL can supply the correct version, retire the isolated copy.
+          archive.plain(ME, A, replacement, { text: "verified" });
+          await archive.flush();
+          await index.syncAccount(ME, root);
+          assertEquals(index.listRecalled(ME).map((row) => row.recalledText), [
+            "verified",
+          ]);
+          assertEquals(body(), undefined);
+        } finally {
+          inspect.close();
+        }
+      } finally {
+        index.close();
+      }
+    });
+  }
+});
+
 Deno.test("legacy compaction without a body preserves unverifiable text privately until deletion", async () => {
   await withEnv(async (_dir, root, path) => {
     const store = createMessageStore(root);
