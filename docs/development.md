@@ -422,17 +422,26 @@ config, your state, and your daemon are not touched. A capture larger than
 ## CI
 
 `.github/workflows/ci.yml` runs for pushes to `main` and for every pull request.
-Both jobs use fresh Checklane Ubuntu amd64 machines (`checklane-2vcpu`)
-with read-only repository access. Keep workflow steps free of secrets.
-The checks job runs the architecture and documentation gates before the daemon
-suite. It reports a skip when Quickshell is missing. Run supervisor tests on a
-Quickshell host for QML changes. `omarchy plugin validate` and `qmllint` need
-a local Omarchy shell. CI runs
-the Chromium browser suites, real daemon smoke, startup, compiled-assets,
-state-notify and descriptor exhaustion tests. A separate job runs the
-WebKit browser suites and the startup test. It also runs
-`sh -n daemon/enil-run.sh` and a check that `manifest.json` has `id`, `name`,
-and `version`.
+Checklane runs each job on a fresh machine. Keep the workflow free of secrets
+and limit repository access to read-only. A new PR revision cancels the
+superseded run. Each push to `main` runs independently.
+
+`guardrails` checks each shell script separately, validates the manifest,
+then runs the architecture, documentation, type, lint and formatting checks.
+Five jobs run in parallel after it succeeds.
+
+| Job | Coverage |
+|---|---|
+| `daemon` | Serial daemon tests, including storage and session fault cases |
+| `panel` | Node harness, Quickshell supervisor, Qt keyboard tests and Python stub in an Arch Linux container. Missing test tools fail the job. |
+| `chromium` | Browser suites, real daemon smoke, startup, compiled assets, state notifications and descriptor exhaustion |
+| `webkit` | Browser suites and startup |
+| `tui` | Reusable `tui.yml` workflow running locked Clippy and Cargo tests on the minimum Rust version |
+
+The required `checks` job inspects all six results, including `guardrails`.
+A failed, cancelled, skipped or missing result blocks the gate. Keep its
+`needs` and required names in sync. `omarchy plugin validate` and `qmllint`
+still need a local Omarchy shell.
 
 ## Tuning variables
 

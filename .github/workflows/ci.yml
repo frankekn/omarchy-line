@@ -8,16 +8,16 @@ on:
 permissions:
   contents: read
 
+# Only superseded PR heads may be cancelled. Verify every main push.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  checks:
-    # Checklane hosted runner, one fresh machine per job. 2 vCPU: the job
-    # mostly waits on downloads and browsers, and billing is per vCPU-second.
+  guardrails:
     runs-on: checklane-2vcpu
+    timeout-minutes: 10
     steps:
-      - name: Install check dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssl qt6-declarative-dev qt6-declarative-dev-tools qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -31,6 +31,12 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.x
+      - name: shell syntax
+        run: |
+          for file in daemon/*.sh; do sh -n "$file"; done
+          for file in tests/qml/keytest/run.sh tools/demo-screenshots.sh; do bash -n "$file"; done
+      - name: manifest sanity
+        run: node -e 'const m = require("./manifest.json"); for (const k of ["id", "name", "version"]) if (!m[k]) throw new Error("manifest.json missing " + k)'
       - name: architecture and bilingual docs
         working-directory: daemon
         env:
@@ -39,55 +45,95 @@ jobs:
           if [[ "$DOCS_BASE" =~ ^0+$ ]]; then DOCS_BASE=HEAD; fi
           deno task lint:docs "$DOCS_BASE"
           deno task lint:architecture
-      - name: daemon checks
+      - name: static checks
         working-directory: daemon
         run: |
           deno task check
           deno task no-any
           deno task lint
           deno task fmt
+
+  daemon:
+    needs: guardrails
+    runs-on: checklane-2vcpu
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+      - name: daemon tests
+        working-directory: daemon
+        run: |
+          command -v openssl
           deno task test
+
+  panel:
+    needs: guardrails
+    runs-on: checklane-2vcpu
+    timeout-minutes: 15
+    # The Arch extra repository supplies Quickshell and matching Qt libraries.
+    container: docker.io/library/archlinux:base@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
+    steps:
+      - name: install panel tools
+        run: pacman -Syu --noconfirm --needed git nodejs python quickshell qt6-declarative ttf-dejavu
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: qml harness
         run: node tests/qml/run.js
-      - name: qml supervisor when Quickshell is installed
+      - name: qml supervisor
         run: |
-          if command -v quickshell >/dev/null; then
-            python3 tests/qml/supervisor_test.py
-          else
-            echo '::notice::Skipped supervisor tests (Quickshell unavailable). Run locally for QML changes.'
-          fi
+          command -v quickshell
+          python3 tests/qml/supervisor_test.py
       - name: qml key tests
-        # qmltestrunner ships in /usr/lib/qt6/bin, which is not on PATH; the
-        # runner script probes for it by name, so extend PATH for the call.
-        run: PATH="/usr/lib/qt6/bin:$PATH" tests/qml/keytest/run.sh
+        run: |
+          export PATH="/usr/lib/qt6/bin:$PATH"
+          command -v qmltestrunner
+          tests/qml/keytest/run.sh
       - name: stub tests
-        working-directory: daemon
-        run: python3 stub_test.py
+        run: python3 daemon/stub_test.py
+
+  chromium:
+    needs: guardrails
+    runs-on: checklane-2vcpu
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
       - name: Install Playwright Chromium
-        # Keep this version in sync with tests/web/harness.js.
         run: npx --yes playwright@1.64.1 install --with-deps chromium
+      - name: build web bundle
+        working-directory: daemon
+        run: deno task web:bundle
       - name: web browser tests
-        run: deno run -A tests/web/run.js
+        run: deno run --frozen -A tests/web/run.js
       - name: web real daemon smoke
-        run: deno run -A tests/web/realboot.js
+        run: deno run --frozen -A tests/web/realboot.js
       - name: web startup and cache tests
         run: |
-          deno test -A tests/web/boot-connection_test.js
-          deno run -A tests/web/boot-rtt.js
-          deno run -A tests/web/compiled-assets.js
-          deno run -A tests/web/state-notify.js
-          deno run -A tests/web/fd-exhaustion.js
-      - name: shell syntax
-        run: |
-          sh -n daemon/enil-run.sh daemon/enil-build.sh daemon/enil-bundle.sh daemon/enil-ctl.sh daemon/enil-fingerprint.sh daemon/enil-flags.sh daemon/install.sh
-          bash -n tests/qml/keytest/run.sh tools/demo-screenshots.sh
-      - name: manifest sanity
-        run: node -e 'const m = require("./manifest.json"); for (const k of ["id", "name", "version"]) if (!m[k]) throw new Error("manifest.json missing " + k)'
+          deno test --frozen -A tests/web/boot-connection_test.js
+          deno run --frozen -A tests/web/boot-rtt.js
+          deno run --frozen -A tests/web/compiled-assets.js
+          deno run --frozen -A tests/web/state-notify.js
+          deno run --frozen -A tests/web/fd-exhaustion.js
 
   webkit:
-    # Checklane hosted runner, one fresh machine per job. 2 vCPU: the job
-    # mostly waits on downloads and browsers, and billing is per vCPU-second.
+    needs: guardrails
     runs-on: checklane-2vcpu
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +147,6 @@ jobs:
         with:
           deno-version: v2.x
       - name: Install Playwright WebKit
-        # Keep this version in sync with tests/web/harness.js.
         run: npx --yes playwright@1.64.1 install --with-deps webkit
       - name: build web bundle
         working-directory: daemon
@@ -113,3 +158,28 @@ jobs:
           deno run --frozen -A tests/web/run.js
           deno run --frozen -A tests/web/boot-rtt.js
 
+  tui:
+    needs: guardrails
+    uses: ./.github/workflows/tui.yml
+
+  # Keep the existing branch-protection context. A skipped dependency must
+  # fail this job as well, including when the initial guardrails failed.
+  checks:
+    if: ${{ always() }}
+    needs: [guardrails, daemon, panel, chromium, webkit, tui]
+    runs-on: checklane-2vcpu
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: verify every required result
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          jobs = json.loads(os.environ['RESULTS'])
+          required = {'guardrails', 'daemon', 'panel', 'chromium', 'webkit', 'tui'}
+          for name in sorted(required):
+              print(name, jobs.get(name, {}).get('result', 'missing'))
+          sys.exit(any(jobs.get(name, {}).get('result') != 'success' for name in required))
+          PY

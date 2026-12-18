@@ -57,9 +57,10 @@ the user.
 ## Pull requests
 
 - Keep one change per pull request.
-- CI uses Checklane runners. Run the supervisor tests locally for QML changes
-  if CI lacks Quickshell. Plugin validation requires a local Omarchy shell.
-  See [development](docs/development.md) for the Web suites and fault tests.
+- The required `checks` job verifies guardrails, daemon, panel, Chromium,
+  WebKit and Cargo results on every PR. CI runs the supervisor tests with
+  Quickshell. Plugin validation still requires a local Omarchy shell.
+  See [development](docs/development.md) for the suites and fault tests.
 - Change English and Traditional Chinese docs together. `lint:docs` checks
   Markdown at the root and under `docs/`, including new, moved and deleted
   pairs. `AGENTS.md`, `CHANGELOG.md` and `docs/agent-skill/SKILL.md` stand
