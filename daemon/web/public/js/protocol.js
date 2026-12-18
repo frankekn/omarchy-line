@@ -249,10 +249,12 @@ export function trimHistory(rows, limit, protectedIds, maxRemove = Infinity) {
   return rows.filter((row, index) => index >= cut || row.pending);
 }
 
-export function reconcilePending(pending, rows, myMid) {
+export function reconcilePending(pending, rows, myMid, keepRequestIds) {
   const delivered = new Set(
-    rows.filter((m) => m?.from === myMid && m.requestId)
-      .map((m) => String(m.requestId)),
+    rows.filter((m) =>
+      m?.from === myMid && m.requestId &&
+      !keepRequestIds?.has(String(m.requestId))
+    ).map((m) => String(m.requestId)),
   );
   return delivered.size
     ? pending.filter((m) => !delivered.has(m.requestId))

@@ -7083,7 +7083,9 @@ Deno.test("submitText queues offline messages in FIFO order, marks timeout failu
     true,
   );
 
-  // Echo arriving before RPC ack removes the queued entry so switching chats & reopening shows no duplicate pending bubble.
+  // Echo arriving before RPC ack holds retirement until the terminal reply so a
+  // refusal cannot disappear, and ack then retires queued/sending without
+  // leaving a duplicate pending bubble when switching chats.
   const eModel = createModel();
   eModel.account = "u-me";
   eModel.active = "c-e";
@@ -7134,6 +7136,7 @@ Deno.test("submitText queues offline messages in FIFO order, marks timeout failu
   await Promise.resolve();
   await Promise.resolve();
   assertEquals(eModel.queued.has(reqId), true);
+  assertEquals(eModel.sending.has(reqId), true);
   eState.onFrame({
     boot: "b-e",
     event: {
@@ -7150,18 +7153,23 @@ Deno.test("submitText queues offline messages in FIFO order, marks timeout failu
       },
     },
   });
-  assertEquals(eModel.queued.has(reqId), false);
+  assertEquals(eModel.queued.has(reqId), true);
+  assertEquals(eModel.sending.has(reqId), true);
+  assertEquals(eStore.pendingFor("c-e", "u-me").length, 1);
   assertEquals(eModel.sent.has(reqId), false);
+  releaseECmd();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(eModel.queued.has(reqId), false);
+  assertEquals(eModel.sending.has(reqId), false);
+  assertEquals(eModel.sent.has(reqId), false);
+  assertEquals(eStore.pendingFor("c-e", "u-me"), []);
   eChat.openChat("c-other");
   eChat.openChat("c-e");
   assertEquals(
     (eModel.messages as Array<{ pending?: boolean }>).some((m) => m.pending),
     false,
   );
-  releaseECmd();
-  await Promise.resolve();
-  await Promise.resolve();
-  assertEquals(eModel.sent.has(reqId), false);
 });
 
 Deno.test("phase 2 starting -> ok hydration transition keeps cached state until login is ready", async () => {

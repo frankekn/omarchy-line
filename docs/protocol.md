@@ -613,6 +613,11 @@ local storage, per account and chat. It does not automatically retry an
 unconfirmed send. A successful reply clears the persisted pending row; the
 page caches up to 500 acknowledged sends in memory until their own matching
 echo or history arrives. Reloading the page clears that in-memory cache.
+While the command is in flight, an early content match is provisional. A
+terminal refusal keeps the local failure visible even if the earlier match
+is replayed. `LINE_UNREACHABLE`, `SEND_FAILED` and a lost reply leave the
+outcome uncertain. Replayed claims alone cannot settle an uncertain send.
+A fresh history query can confirm delivery by request ID.
 
 ## Command details
 

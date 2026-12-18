@@ -60,11 +60,17 @@ export async function reconcile(h) {
     },
     boot: state.bootId,
   }));
+  await page.locator('[data-message-id="delivered-id"]').waitFor();
+  assert.equal(
+    (await page.evaluate(storedDrafts))[state.me.mid][CHAT].pending.length,
+    1,
+  );
+  tap.socket.send(JSON.stringify({ id: blocked.id, ok: true }));
   await until(
     async () =>
       ((await page.evaluate(storedDrafts))["ustub-me-0000"]?.["cstub-family"]
         ?.pending?.length || 0) === 0,
-    "echo clears pending",
+    "successful reply confirms the tentative echo",
   );
   assert.equal(
     await page.getByRole("log").getByText("unconfirmed original", {
