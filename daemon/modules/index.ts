@@ -569,7 +569,7 @@ export function createMessageIndex(
     myMid: string,
     chatMid: string,
     records: IndexedRecord[],
-    cleanExisting = true,
+    speculative = true,
   ): void {
     const stmt = database.prepare(`
       INSERT INTO messages (
@@ -589,20 +589,12 @@ export function createMessageIndex(
           ELSE excluded.content_type
         END,
         unsent = MAX(messages.unsent, excluded.unsent),
+        -- Only the durable fold can promote text into the recall archive.
+        -- A speculative tombstone must suppress search immediately without
+        -- certifying an earlier plaintext overlay in the same pending batch.
         recalled_text = CASE
-          WHEN MAX(messages.unsent, excluded.unsent) = 1 THEN
-            CASE
-              WHEN excluded.sealed_version != '' AND excluded.sealed_version != messages.sealed_version
-                THEN COALESCE(NULLIF(excluded.recalled_text, ''), NULLIF(excluded.text, ''), excluded.file_name)
-              WHEN excluded.unsent = 0 AND excluded.sealed_version = '' AND (excluded.text != '' OR excluded.file_name != '')
-                THEN COALESCE(NULLIF(excluded.text, ''), excluded.file_name)
-              WHEN messages.recalled_text != '' THEN messages.recalled_text
-              WHEN messages.text != '' THEN messages.text
-              WHEN messages.file_name != '' THEN messages.file_name
-              WHEN excluded.recalled_text != '' THEN excluded.recalled_text
-              WHEN excluded.text != '' THEN excluded.text
-              ELSE excluded.file_name
-            END
+          WHEN excluded.sealed_version != '' AND excluded.sealed_version != messages.sealed_version THEN ''
+          WHEN excluded.unsent = 0 AND excluded.sealed_version = '' AND (excluded.text != '' OR excluded.file_name != '') THEN ''
           ELSE messages.recalled_text
         END,
         text = CASE
@@ -644,14 +636,14 @@ export function createMessageIndex(
         r.fileName,
         r.fileSize,
         r.unsent,
-        r.recalledText,
+        speculative ? "" : r.recalledText,
         r.edited,
         r.hasMedia,
         r.sealedVersion,
       ) as unknown as CjkFtsRow | undefined;
       if (row) changedRows.push(row);
     }
-    syncCjkFtsRows(database, changedRows, cleanExisting);
+    syncCjkFtsRows(database, changedRows, speculative);
   }
 
   function runInTransaction(database: DatabaseSync, fn: () => void): void {
@@ -938,9 +930,7 @@ export function createMessageIndex(
               if (!idx?.recalledText) continue;
               const verified = database.prepare(
                 `UPDATE messages SET recalled_text = ?
-                 WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1 AND sealed_version=?
-                 AND (recalled_text='' OR EXISTS (SELECT 1 FROM unverified_recalls u
-                   WHERE u.my_mid=messages.my_mid AND u.chat_mid=messages.chat_mid AND u.id=messages.id))`,
+                 WHERE my_mid=? AND chat_mid=? AND id=? AND unsent=1 AND sealed_version=?`,
               ).run(idx.recalledText, myMid, chat, id, idx.sealedVersion);
               if (verified.changes) {
                 database.prepare(

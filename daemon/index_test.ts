@@ -589,6 +589,37 @@ Deno.test("a sealed append before first reconciliation preserves the only legacy
   }
 });
 
+Deno.test("failed plaintext and recall in the same batch never certify a speculative body", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const original = msg(1, "", { chunks: [new Uint8Array([3])] });
+    const write = Deno.writeTextFile;
+    try {
+      store.append(ME, A, [original]);
+      await store.flush();
+      Deno.writeTextFile = () => Promise.reject(new Error("disk full"));
+      store.plain(ME, A, original, { text: "uncommitted" });
+      store.tombstone(ME, A, "1");
+      await store.flush();
+      Deno.writeTextFile = write;
+      await store.flush();
+      await index.syncAccount(ME, root);
+      assertEquals(index.listRecalled(ME), []);
+    } finally {
+      Deno.writeTextFile = write;
+      index.close();
+    }
+    const reopened = createMessageIndex(path);
+    try {
+      await reopened.syncAccountIfNeeded(ME, root);
+      assertEquals(reopened.listRecalled(ME), []);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
 Deno.test("failed ciphertext replacements cannot erase a compacted recall's only verified body", async () => {
   await withEnv(async (_dir, root, path) => {
     const store = createMessageStore(root);
