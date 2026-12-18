@@ -1,4 +1,4 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 import { stamp } from "./modules/historypages.ts";
 import { mergeJsonlRecord, sealedVersion } from "./modules/jsonl.ts";
@@ -393,6 +393,61 @@ Deno.test("stale nonempty recalled_text is reconciled once from v2 and v3 withou
         }
       } finally {
         Deno.readTextFile = origReadText;
+      }
+    });
+  }
+});
+
+Deno.test("repair SQL failure preserves a validated index and retries the migration", async () => {
+  for (const version of [2, 3]) {
+    await withEnv(async (_dir, root, path) => {
+      const archive = createMessageStore(root);
+      archive.append(ME, A, [
+        msg(1, "", { contentMetadata: { UNSENT: "true" } }),
+      ]);
+      await archive.flush();
+      const first = createMessageIndex(path);
+      await first.syncAccount(ME, root);
+      first.close();
+      const legacy = new DatabaseSync(path);
+      legacy.exec(`PRAGMA user_version=${version}; DROP TABLE index_repairs;
+        UPDATE messages SET recalled_text='only copy';
+        CREATE TRIGGER fail_repair AFTER INSERT ON unverified_recalls BEGIN DELETE FROM missing_repair_table; END;`);
+      legacy.close();
+      const index = createMessageIndex(path);
+      try {
+        await assertRejects(() => index.syncAccount(ME, root), Error, "repair");
+        const check = new DatabaseSync(path);
+        try {
+          assertEquals(
+            check.prepare("PRAGMA user_version").get()?.user_version,
+            version,
+          );
+          assertEquals(
+            check.prepare("SELECT recalled_text FROM messages").get()
+              ?.recalled_text,
+            "only copy",
+          );
+          assertEquals(
+            check.prepare("SELECT COUNT(*) AS n FROM indexed_files").get()?.n,
+            1,
+          );
+          check.exec("DROP TRIGGER fail_repair");
+        } finally {
+          check.close();
+        }
+        await index.syncAccountIfNeeded(ME, root);
+        const repaired = new DatabaseSync(path, { readOnly: true });
+        try {
+          assertEquals(
+            repaired.prepare("SELECT body FROM unverified_recalls").get()?.body,
+            "only copy",
+          );
+        } finally {
+          repaired.close();
+        }
+      } finally {
+        index.close();
       }
     });
   }

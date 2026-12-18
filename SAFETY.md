@@ -313,7 +313,9 @@ How messages are stored:
   and recall queries cannot read these copies. Reconciliation removes each
   copy once JSONL supplies the body or matching ciphertext verifies the indexed
   text. Unresolved copies survive reindexing until the message or chat is deleted.
-  The repair does not request messages from LINE.
+  If repair fails after schema validation, SQLite rolls back the transaction
+  and the daemon retries on the next open. The repair does not request messages
+  from LINE.
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`

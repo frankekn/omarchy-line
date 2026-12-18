@@ -343,7 +343,7 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
     schemaSql: SCHEMA_SQL,
-    upgrade: { from: 2, sql: REPAIR_RECALLS },
+    compatibleVersion: 2,
     pragmaSql: PRAGMA_SQL,
     busyTimeoutMs,
     validate: (db) => {
@@ -365,16 +365,18 @@ function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
       db.prepare(
         "SELECT rowid FROM messages_cjk_fts LIMIT 1",
       ).get();
+    },
+    repair: (db, version) => {
       // Previous v3 releases repaired only empty recalled_text. A nonempty
       // value can also be stale after a late edit or ciphertext replacement.
       if (
-        !db.prepare(
+        version === 2 || !db.prepare(
           "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='index_repairs'",
         ).get() ||
         !db.prepare("SELECT 1 FROM index_repairs WHERE name='recall-bodies'")
           .get()
       ) {
-        db.exec(`BEGIN IMMEDIATE; ${REPAIR_RECALLS} COMMIT;`);
+        db.exec(REPAIR_RECALLS);
       }
       db.exec(INVALIDATE_EMPTY_PAGES);
     },
