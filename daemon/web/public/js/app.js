@@ -1,7 +1,8 @@
 // Assemble the shared model, protocol services and views. Views receive actions
 // through ctx.
 import { makeRegistry } from "./registry.js";
-import { createModel, isRestricted } from "./model.js";
+import { createModel } from "./model.js";
+import { createSyncEngine } from "./sync-engine.js";
 import { createTranslator, isEnglish, wireErrorFormatter } from "./i18n.js";
 import { createDraftStore } from "./drafts.js";
 import { createLocalCache } from "./local-cache.js";
@@ -36,9 +37,10 @@ const english = isEnglish(language),
   t = createTranslator(language),
   formatWireError = wireErrorFormatter(language),
   model = createModel();
+const sync = createSyncEngine();
 const { assembling, provide, finish } = makeRegistry();
 let ctx = assembling;
-provide("app", { model, t, english });
+provide("app", { model, t, english, sync });
 // The phone app's notification taps land here. Read once and dropped from the
 // address, so a reload or a shared link does not reopen it. The id rule is
 // also in frankekn/omarchy-line-android's Links.kt (docs/web.md).
@@ -111,6 +113,7 @@ provide(
   "connection",
   createConnection({
     model,
+    sync,
     url: `${scheme}//${location.host}${profileApiBase()}/api/ws`,
     offlineMessage: () => t("offlineAction"),
     errorMessage: () => t("genericError"),
@@ -120,24 +123,14 @@ provide(
         frame.error || t("genericError"),
         frame.params,
       ),
-    onFrame: (frame) => ctx.onFrame(frame),
+    onFrame: (frame, recovery) => ctx.onFrame(frame, recovery),
     onStatus: (status) => ctx.connectionStatus(status),
     onRejected: (signal) => ctx.checkRejectedSession(signal),
     onExpired: () => {
       ctx.sessionExpired();
       ctx.flushSendQueue();
     },
-    onReady: () => {
-      ctx.clearComposerOwnEchoes?.();
-      ctx.retryDeferredPreviews?.();
-      ctx.refreshDaemonDrafts?.();
-      if (
-        model.active && !model.hydrated &&
-        !isRestricted(model.state)
-      ) {
-        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
-      }
-    },
+    onReady: () => ctx.retryDeferredPreviews?.(),
   }),
 );
 ctx = finish();

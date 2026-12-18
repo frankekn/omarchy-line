@@ -17,7 +17,7 @@ const PUSH = new URL("./modules/push.ts", import.meta.url);
 const LOGIN = new URL("./modules/login.ts", import.meta.url);
 const CHATSUMMARY = new URL("./chatsummary.ts", import.meta.url);
 
-async function loadModule(withPush = false) {
+async function loadModule(withPush = false, realCoalescing = false) {
   // runRefresh and the incremental round moved into modules/refresh.ts.
   const src = await Deno.readTextFile(
     new URL("./modules/refresh.ts", import.meta.url),
@@ -36,8 +36,15 @@ async function loadModule(withPush = false) {
   }
   const summaryBlock = pushSrc.slice(summaryBegin, summaryEnd);
   const block = src.slice(begin, end);
+  const entry = src.slice(
+    src.indexOf("async function refreshChats("),
+    src.indexOf("function isLocallyDeletedChat("),
+  );
   const prelude = `
 import { createChatSummaryStore, summaryMessageIsCurrent } from "${CHATSUMMARY.href}";
+import { withAutomaticTrafficGuard } from "${
+    new URL("./modules/session.ts", import.meta.url).href
+  }";
 type Json = Record<string, unknown>;
 type PluginChat = Record<string, unknown>;
 let resolveBoxes: (value: unknown) => void = () => {};
@@ -94,6 +101,7 @@ function sessionIsCurrent(c: typeof clientA, generation: number) {
 let refreshing = false;
 let refreshAgain = false;
 let refreshGeneration = 0;
+let refreshInFlight: Promise<boolean> | null = null;
 let refreshRetryTimer: number | null = null;
 const REFRESH_RETRY_MS = 1;
 const CHAT_LIMIT = 500;
@@ -181,9 +189,20 @@ function classifyLoginError(e: unknown) {
   return "network";
 }
 let restriction: { code: string; since: number } | null = null;
+let work = new AbortController();
+function automaticWorkSignal() { return work.signal; }
+let debounceClears = 0;
+const refreshDebouncer = { clear() { debounceClears++; } };
+export function cancelledDebounce() { return debounceClears; }
+export function haltAndLift() {
+  haltForRestriction();
+  restriction = null;
+  work = new AbortController();
+}
 function haltForRestriction() {
   calls.halts++;
   restriction = { code: "X", since: 1 };
+  work.abort();
 }
 
 function clearRefreshRetry() {
@@ -202,7 +221,14 @@ async function writeState() {
   if (holdWrite) await new Promise<void>((resolve) => releaseWrite = resolve);
   publishedRevision = revision;
 }
-async function refreshChats() { calls.retries++; return replacementResult; }
+${
+    realCoalescing
+      ? entry
+      : "async function refreshChats() { calls.retries++; return replacementResult; }"
+  }
+export function refresh(wait = false) { return refreshChats(wait); }
+export function hasCurrentRound() { return refreshing && refreshInFlight !== null; }
+export function saveBoxesReply() { const reply = resolveBoxes; return () => reply({messageBoxes: [], hasNext: false}); }
 // Incremental-round state; the daemon declares these beside the summary
 // store and the test toggles them the way the panel and the env would.
 let INCREMENTAL_REFRESH = true;
@@ -294,6 +320,8 @@ export function armRetry() {
 }
 export function setIncremental(value: boolean) { INCREMENTAL_REFRESH = value; }
 export function clearForceFull() { forceFullRefresh = false; }
+export function forceFull() { forceFullRefresh = true; }
+export function currentRound() { return refreshInFlight; }
 export function forceFullValue() { return forceFullRefresh; }
 export function dirty(
   mid: string,
@@ -543,6 +571,71 @@ Deno.test("a duplicate during a remote refresh cannot retire the next fetch", as
   assertEquals(m.recentCallsList(), ["c", "c"]);
 });
 
+for (const incremental of [false, true]) {
+  Deno.test(`manual lift starts a fresh round before a retired ${incremental ? "incremental" : "full"} round settles`, async () => {
+    const m = await loadModule(false, true);
+    if (incremental) {
+      m.clearForceFull();
+      m.dirty("c1", "message");
+    }
+    const old = m.refresh();
+    const finishOld = m.saveBoxesReply();
+    assert(m.hasCurrentRound());
+    m.haltAndLift();
+    assert(!m.hasCurrentRound(), "manual sync must not await retired work");
+    m.forceFull();
+    const before = m.boxesCalled();
+    const current = m.refresh(true);
+    assertEquals(m.boxesCalled(), before + 1);
+    const joined = m.refresh(true);
+    assertEquals(m.boxesCalled(), before + 1);
+    if (!incremental) finishOld();
+    assertEquals(await old, false);
+    assert(
+      m.hasCurrentRound(),
+      "retired cleanup must leave the new round intact",
+    );
+    m.succeed();
+    assert(await current);
+    assert(await joined);
+    assertEquals(m.boxesCalled(), before + 2, "one queued refresh survives");
+    const last = m.currentRound();
+    m.succeed();
+    assert(await last);
+    assert(!m.hasCurrentRound());
+  });
+}
+
+Deno.test("a manual lift cannot revive an old refresh or its timers", async () => {
+  const m = await loadModule();
+  const stale = m.start();
+  m.armRetry();
+  m.haltAndLift();
+  assertEquals(m.retryArmed(), false);
+  assertEquals(m.cancelledDebounce(), 1);
+  m.succeedWithUnread();
+  assertEquals(await stale, false);
+  assertEquals(m.calls.writes, 0);
+  assertEquals(m.calls.fullRounds, []);
+  const fresh = m.start();
+  m.succeedWithUnread();
+  assert(await fresh);
+  assertEquals(m.calls.fullRounds, [1]);
+});
+
+Deno.test("cancelled refresh ignores late network failures but honors a fresh refusal", async () => {
+  for (const failure of ["network", "BANNED"]) {
+    const m = await loadModule();
+    const stale = m.start();
+    m.haltAndLift();
+    m.failWith(failure);
+    assertEquals(await stale, false);
+    assertEquals(m.retryArmed(), false);
+    assertEquals(m.calls.failures, 0);
+    assertEquals(m.restricted(), failure === "BANNED");
+  }
+});
+
 Deno.test("late incremental failures cannot reinsert debt after logout or retry a restriction", async () => {
   const m = await loadModule(true);
   m.dirty("c", "message", 1);
@@ -575,6 +668,7 @@ Deno.test("a restriction during full summary decryption halts the session", asyn
   m.succeedWithNewerMessage();
   assertEquals(await round, false);
   assertEquals(m.calls.halts, 1);
+  assertEquals(m.calls.failures, 1);
   assertEquals(m.calls.oks, 0);
   assertEquals(m.retryArmed(), false);
 });
@@ -592,7 +686,8 @@ Deno.test("a successful refresh that settles after logout cannot publish", async
     retries: 0,
     names: 0,
     halts: 0,
-    timings: ["chats.decrypt", "chats.refresh"],
+    // Logout now retires the round before it can enter the decrypt pool.
+    timings: ["chats.refresh"],
     fullRounds: [],
   });
   assertEquals(m.state(), {

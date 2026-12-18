@@ -8,7 +8,7 @@
  *   deno test -A restriction_test.ts
  */
 import { assert, assertEquals } from "@std/assert";
-import { loadBlocks } from "./slice_helper.ts";
+import { loadBlocks, watchdogSession } from "./slice_helper.ts";
 
 interface Restriction {
   code: string;
@@ -91,7 +91,6 @@ export const RECONNECT_BASE_MS = 1_000;
 export const RECONNECT_CAP_MS = 60_000;
 export const PUSH_REINIT_GRACE_MS = 5;
 export let lastPushAt = Date.now();
-let reconnecting = false;
 let lastReconnectAt = 0;
 let reconnectAttempts = 0;
 let nextReconnectAt = 0;
@@ -103,9 +102,7 @@ export let listenAbort: AbortController | null = null;
 export let client: FakeClient | null = null;
 export let restriction: { code: string; since: number } | null = null;
 function setLink(next: LinkState | null) { link = next; }
-import { listenForPush } from "${
-    new URL("./modules/session.ts", import.meta.url).href
-  }";
+${watchdogSession}
 function setListenAbort(ctrl: AbortController) { listenAbort = ctrl; return ctrl; }
 function abortListen() { listenAbort?.abort(); listenAbort = null; }
 export function startListen() { return setListenAbort(new AbortController()); }
@@ -511,7 +508,7 @@ Deno.test("restriction blocks LINE traffic for history, media, and markRead whil
     import { cursors } from "./modules/caches.ts";
     import { eventLog, messageIndex, messageStore, STATE_DIR } from "./modules/env.ts";
     import { haltForRestriction } from "./modules/restriction.ts";
-    import { setClient } from "./modules/session.ts";
+    import { automaticWorkSignal, sessionGeneration, setClient } from "./modules/session.ts";
     import { handle } from "./modules/socket.ts";
     import { setMe } from "./modules/state.ts";
     import { RESTRICTED_TEXT } from "./modules/text.ts";
@@ -576,7 +573,10 @@ Deno.test("restriction blocks LINE traffic for history, media, and markRead whil
       contentMetadata: {},
     } as never);
 
+    const work = automaticWorkSignal(fakeClient, sessionGeneration);
+    if (work.aborted) throw new Error("fixture started retired");
     haltForRestriction({ data: { code: "ABUSE_BLOCK" } });
+    if (!work.aborted) throw new Error("restriction did not cancel work");
 
     const headHistory = await handle({
       cmd: "history",

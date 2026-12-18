@@ -53,6 +53,7 @@ import {
 } from "./state.ts";
 import {
   abortListen,
+  automaticWorkCancelled,
   bumpSessionGeneration,
   client,
   inPushWork,
@@ -301,6 +302,9 @@ async function startLogin(): Promise<boolean> {
     candidate = c;
     // No "qr" from here on: one set later would replace the "ok".
     ended = true;
+    // Even if a previous logout could write neither SQLite nor its marker,
+    // a new account must never inherit the previous replay stream.
+    await clearEvents(true);
     await storage.commit(c.authToken);
     committed = true;
     await onLoggedIn(c);
@@ -308,7 +312,8 @@ async function startLogin(): Promise<boolean> {
     // Kept before the first await, which a stop's forced exit can follow:
     // LINE refused this device or account, and the stored session this QR
     // did not replace must not be resumed on its own at the next start.
-    if (classifyLoginError(e) === "restricted") holdRestriction(e);
+    const restricted = classifyLoginError(e) === "restricted";
+    if (restricted) holdRestriction(e);
     ended = true;
     // A stop under way and the scan already on disk: revoking and deleting it
     // would throw away the login the user just made. The steps after the
@@ -323,9 +328,12 @@ async function startLogin(): Promise<boolean> {
     }
     // Before commit, candidate cleanup only touches its in-memory storage.
     // No candidate means readiness failed before the wrapper returned one.
-    const terminal = committed;
+    const terminal = committed && !restricted;
+    const revoke = candidate !== null && !restricted;
     try {
-      await trackLogout(logoutClaimed(candidate !== null, terminal, candidate));
+      // A restriction during profile setup also forbids an automatic revoke.
+      // Keep committed credentials behind the persisted halt, as resume does.
+      await trackLogout(logoutClaimed(revoke, terminal, candidate));
     } catch (cleanupError) {
       console.error("[login] cleanup failed:", errorLine(cleanupError));
     }
@@ -423,7 +431,8 @@ function gatedInit<S>(storage: S) {
       return new Error("請求沒有送出：已登出，或 enil 正在關閉");
     }
     if (
-      gate.live && restriction && (path.startsWith("/PUSH/") || inPushWork())
+      gate.live && (automaticWorkCancelled() ||
+        (restriction && (path.startsWith("/PUSH/") || inPushWork())))
     ) {
       return new Error(RESTRICTED_TEXT);
     }
@@ -501,9 +510,11 @@ async function onLoggedIn(c: Client): Promise<void> {
     // profile. Asking again cost a second identical request per login, and
     // when only that one failed the session ran without its own mid.
     const profile = c.base.profile ?? await c.getMyProfile();
+    if (!sessionIsCurrent(c, generation) || stopRequested) return;
     setMe({ mid: profile.mid, displayName: profile.displayName });
     if (draftStore.bindOwner(String(profile.mid))) {
       await draftStore.save().catch(() => {});
+      if (!sessionIsCurrent(c, generation) || stopRequested) return;
     }
     nameCache.set(String(profile.mid), String(profile.displayName ?? "我"));
     capMap(nameCache, NAME_CACHE_MAX);
@@ -512,6 +523,9 @@ async function onLoggedIn(c: Client): Promise<void> {
     // earlier runs, so neither the list nor the first opens wait on lookups.
     await loadKeptNames(String(profile.mid));
   } catch (e) {
+    if (!sessionIsCurrent(c, generation)) return;
+    // Both login paths persist a refusal before any asynchronous cleanup.
+    if (classifyLoginError(e) === "restricted") throw e;
     console.error("[profile]", errorLine(e));
   }
   // Rechecked after each await from here on: a stop or a logout can land in
@@ -1092,6 +1106,7 @@ async function logoutClaimed(
 function refreshErrorHint(): string {
   // Same wording the panel already shows for a failed login with the same
   // classification -- one vocabulary for "your token died" / "the net died".
+  if (restriction) return RESTRICTED_TEXT;
   const reason = refreshHealthValue()?.reason;
   if (reason === "token_expired") return TOKEN_EXPIRED_TEXT;
   if (reason === "network") return NET_DOWN_TEXT;

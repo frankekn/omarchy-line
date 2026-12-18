@@ -18,15 +18,24 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // Closing linejs's event stream leaves queued decryptions running. Tag the
 // reader's async work so the session fetch can distinguish a late key lookup
 // from a user-initiated send on the same client.
-const pushWork = new AsyncLocalStorage<boolean>();
+const pushWork = new AsyncLocalStorage<true | AbortSignal>();
 
 /**
  * The tag follows the reader and all its async descendants, including
  * event handlers, refresh timers and notification callbacks. Leave it in
  * place for automatic work. Only an explicit user action may exit it.
  */
-export function withAutomaticTrafficGuard<T>(work: () => T): T {
-  return pushWork.run(true, work);
+export function withAutomaticTrafficGuard<T>(
+  work: () => T,
+  signal?: AbortSignal,
+): T {
+  return pushWork.run(signal ?? pushWork.getStore() ?? true, work);
+}
+
+/** A nested key or name lookup can run after a halt has already been lifted. */
+export function automaticWorkCancelled(): boolean {
+  const guard = pushWork.getStore();
+  return guard !== undefined && guard !== true && guard.aborted;
 }
 
 export function listenForPush(c: Client, signal: AbortSignal): void {
@@ -41,7 +50,7 @@ export function outsidePushWork<T>(action: () => T): T {
 }
 
 export function inPushWork(): boolean {
-  return pushWork.getStore() === true;
+  return pushWork.getStore() !== undefined;
 }
 
 let client: Client | null = null;
@@ -73,9 +82,96 @@ function sessionIsCurrent(c: Client, generation: number): boolean {
   return client === c && sessionGeneration === generation;
 }
 
+let shuttingDown = false;
+let automaticWorkAbort: {
+  owner: Client;
+  generation: number;
+  controller: AbortController;
+} | null = null;
+let cancellingWork: { owner: Client; generation: number } | null = null;
+
+/**
+ * Aborts automatic background work for the current session synchronously.
+ * Detaches the controller before aborting so reentrant listeners cannot
+ * clobber a successor session's controller or re-arm the work being cancelled.
+ * After an explicit restriction lift, the next valid request lazily creates a
+ * fresh signal.
+ */
+export function cancelAutomaticWork(): void {
+  const previous = automaticWorkAbort;
+  automaticWorkAbort = null;
+  if (!previous) return;
+  const outer = cancellingWork;
+  cancellingWork = {
+    owner: previous.owner,
+    generation: previous.generation,
+  };
+  try {
+    previous.controller.abort();
+  } finally {
+    cancellingWork = outer;
+  }
+}
+
+/**
+ * Returns the abort signal shared by automatic background work for
+ * `(owner, generation)`, lazily creating one while that session is current,
+ * or an already-aborted signal if the session is stale or mid-cancellation.
+ */
+export function automaticWorkSignal(
+  owner: Client,
+  generation: number,
+): AbortSignal {
+  if (shuttingDown || client === null || !sessionIsCurrent(owner, generation)) {
+    return AbortSignal.abort();
+  }
+  if (
+    cancellingWork !== null &&
+    cancellingWork.owner === owner &&
+    cancellingWork.generation === generation
+  ) {
+    return AbortSignal.abort();
+  }
+  if (!automaticWorkAbort) {
+    automaticWorkAbort = {
+      owner,
+      generation,
+      controller: new AbortController(),
+    };
+  }
+  return automaticWorkAbort.controller.signal;
+}
+
+/** Shutdown is permanent. A late timer cannot start a new lifetime. */
+export function stopAutomaticWork(): void {
+  shuttingDown = true;
+  cancelAutomaticWork();
+}
+
+/** Cancel the timer itself and detach the listener on normal expiry. */
+export function waitForAutomaticWork(
+  signal: AbortSignal,
+  ms: number,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve(!signal.aborted);
+    }, ms);
+    function cancel() {
+      clearTimeout(timer);
+      resolve(false);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
 /** Login/logout are the only writers; see the module doc above. */
 export function setClient(c: Client | null): void {
+  const changed = client !== c;
   client = c;
+  if (changed) cancelAutomaticWork();
 }
 
 /** Log only aggregate counts and byte sizes, never the request contents. */
@@ -93,6 +189,7 @@ export function logResources(): void {
 /** Advances the generation, retiring every in-flight task of the old session. */
 export function bumpSessionGeneration(): void {
   sessionGeneration++;
+  cancelAutomaticWork();
 }
 
 export { client, listenAbort, sessionGeneration, sessionIsCurrent };

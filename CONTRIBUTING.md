@@ -34,14 +34,16 @@ repository. A pull request that breaks one will not be merged.
 Run these from the repository root before you open a pull request:
 
 ```bash
-(cd daemon && deno task check && deno task no-any && deno task lint && deno task fmt && deno task test)
+(cd daemon && deno task check && deno task no-any && deno task lint && deno task lint:architecture && deno task lint:docs && deno task fmt && deno task test)
 node tests/qml/run.js
+python3 tests/qml/supervisor_test.py
 tests/qml/keytest/run.sh
 python3 daemon/stub_test.py
 ```
 
 Each command must exit 0. `tests/qml/keytest/run.sh` skips when
-`qmltestrunner` is not installed. If you have Omarchy, also run
+`qmltestrunner` is not installed. The supervisor suite skips without Quickshell.
+Report skipped checks explicitly. If you have Omarchy, also run
 `omarchy plugin validate .`.
 
 ## Commit messages
@@ -55,11 +57,14 @@ the user.
 ## Pull requests
 
 - Keep one change per pull request.
-- CI runs the checks above, except `omarchy plugin validate`, on the
-  repository's own self-hosted runners for every pull request. It uses no
-  secrets.
-- Update the English and the Traditional Chinese docs together. Each `.md`
-  file has a `.zh-TW.md` twin.
+- CI uses Checklane runners. Run the supervisor tests locally for QML changes
+  if CI lacks Quickshell. Plugin validation requires a local Omarchy shell.
+  See [development](docs/development.md) for the Web suites and fault tests.
+- Change English and Traditional Chinese docs together. `lint:docs` checks
+  Markdown at the root and under `docs/`, including new, moved and deleted
+  pairs. `AGENTS.md`, `CHANGELOG.md` and `docs/agent-skill/SKILL.md` stand
+  alone. GitHub templates and `tui/` are outside that scope. Review the
+  meaning in both languages, since the check only compares paths.
 - For UI changes, add a screenshot taken against the stub.
 
 ## Do not paste personal data

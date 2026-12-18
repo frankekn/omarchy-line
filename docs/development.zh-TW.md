@@ -24,7 +24,7 @@ daemon 需要 [Deno](https://deno.com) 2。面板的測試需要 Node.js。按�
 開 pull request 之前，在 repo 根目錄跑下面這些。每一個都必須以 0 結束。
 
 ```bash
-(cd daemon && deno task check && deno task no-any && deno task lint && deno task fmt && deno task test)
+(cd daemon && deno task check && deno task no-any && deno task lint && deno task lint:architecture && deno task lint:docs && deno task fmt && deno task test)
 node tests/qml/run.js
 python3 tests/qml/supervisor_test.py
 tests/qml/keytest/run.sh
@@ -40,6 +40,17 @@ rm -rf -- "$qml_imports"
   不允許 `any`。`deno task fmt` 檢查格式。`deno task test` 跑 daemon 的測試：它
   import `panelserver.ts` 測 socket 分派，還留在 daemon 程式碼裡的純函式則用
   `// enil:*` 標記切出來單獨測。
+- `deno task lint:architecture` 檢查正式程式的模組依賴、受限制的函式呼叫與測試隔離。
+  在 `daemon/` 先執行這項檢查，再跑完整套件。檢查使用 Deno 內建的 lint API 和模組依賴圖，
+  `deno task test` 也會執行同一組測試。`architecture_test.ts` 檢查模組依賴，
+  `ownership_test.ts` 檢查常見呼叫方式、明寫的 RPC 名稱與 SQL 寫入。
+  `test_isolation_test.ts` 檢查已知會寫入狀態的匯入項目，以及 `deno.json` 和 workflow 的指令。
+  靜態檢查無法驗證所有執行期的間接呼叫，也無法攔截在終端機手動輸入的指令。
+- `deno task lint:docs` 預設比對工作目錄和 `HEAD`，包含尚未追蹤的 Markdown。
+  也會獨立檢查暫存區，避免翻譯只改在工作目錄時仍能通過單語提交。若要包含分支上已提交的變更，在 `daemon/` 執行
+  `deno task lint:docs "$(git merge-base HEAD origin/main)"`。CI 會比對 PR 合併結果與基底提交，
+  或比對推送前後的提交。找不到基底時檢查會失敗。手動執行及初次推送會檢查現有文件配對。範圍見
+  [CONTRIBUTING.zh-TW.md](../CONTRIBUTING.zh-TW.md)。
 - `node tests/qml/run.js` 從 `Panel.qml` 切出函式本體來跑，不需要 daemon、socket 或
   state 目錄。
 - `python3 tests/qml/supervisor_test.py` 用離屏 Quickshell、假的 systemctl、socket 與
@@ -62,6 +73,26 @@ systemctl --user restart enil         # 改了 daemon 之後
 放進來之後它仍然能通過：`daemon/deno.json` 把 `nodeModulesDir` 設成 `"none"`，所以
 不會出現 `daemon/node_modules/` 的 symlink；fork 根目錄的 `README.md` 是真正的檔案，
 不是 symlink。要動其中任何一個之前先想到這一點。
+
+## 測試隔離與故障案例
+
+測試要寫入 daemon 狀態時，請使用一次性的目錄。先匯入 `statehome_helper.ts`，
+再匯入執行期模組，讓設定讀到隔離的 `XDG_STATE_HOME`。也可以在獨立子程序匯入模組前
+設定自己的狀態目錄，並將寫入權限限制在該目錄。不要用 `deno test --parallel` 跑 daemon
+套件。工作執行緒共用程序環境變數，其中一個還原舊值時，另一個可能寫入真實帳號目錄。
+使用合成資料測試故障，在 `finally` 還原替換過的 API。
+
+| 修改範圍 | 驗證案例 | 相關測試 |
+|---|---|---|
+| 登入與背景工作 | 請求中登出、切換帳號、受限後手動解除 | `stoplogin_test.ts`、`modules/session_lifecycle_test.ts`、`refreshsession_test.ts` |
+| 封存與索引 | 部分讀取、寫入失敗、鎖定或交易回滾、重啟、重建後的收回和本機刪除 | `store_test.ts`、`index_test.ts` |
+| 事件回放 | 缺口、損毀資料、登出中斷、帳號隔離 | `eventlog_test.ts`、`modules/eventlog_clear_test.ts`、`web/bridge_replay_test.ts` |
+| 媒體 | 最後一個訂閱者取消、過期回覆、重連後重試 | `mediacache_test.ts`、`media_archive_test.ts`、`web/controller_recovery_test.ts` |
+| 瀏覽器 | 延遲回覆、靜默重連、慢速連線、輸入法、多分頁與捲動位置 | `web/sync_engine_test.ts`、`web/ui_test.ts`、兩種瀏覽器的 `tests/web/run.js` |
+| QML | 離屏鍵盤操作、supervisor 恢復、stub 互動 | 上面的面板指令 |
+
+表內測試除 `tests/web/` 外都以 `daemon/` 為基準。優先直接匯入模組測試。若修改由測試
+切出原始碼的函式，請檢查所有擷取該函式並提供依賴的測試環境，並保留重現故障的行為測試。
 
 ## 用 stub 跑面板
 
@@ -211,8 +242,8 @@ port；設定 `ENIL_WEB_TEST_PORT` 可以指定 port。成功時會刪除暫存 
 deno run --frozen -A tests/web/boot-rtt.js
 ```
 
-`run.js` 註冊了 34 個 suite。要執行與 CI 相同的 34 個 WebKit suite 和啟動測試，先安裝
-相同版本 Playwright 的 WebKit，再執行：
+`run.js` 沒有參數時會執行所有已註冊的套件。要比照 CI，請安裝相同版本 Playwright 的
+WebKit，並執行瀏覽器套件和啟動測試。
 
 ```bash
 npx --yes playwright@1.64.1 install webkit
@@ -324,14 +355,12 @@ dispatcher。另外還需要 `omarchy-shell`、`quickshell`、`grim`、`hyprctl`
 ## CI
 
 `.github/workflows/ci.yml` 的對象是推到 `main` 的 commit，以及每一個 pull request。
-每個 job 都拿到一台 Checklane 代管的全新 Ubuntu amd64 機器（標籤 `checklane-2vcpu`
-與 `checklane-4vcpu`），job 結束就刪掉。job 由 Checklane 執行，所以它看得到原始碼與
-job token。repo 是私有的，只有
-擁有者能觸發。它不用任何 secret，對 repo 只有唯讀權限；workflow 也不能放 secret。
-它跑本機檢查，但不跑需要 Omarchy
-shell 的 `omarchy plugin validate` 和 `qmllint`。它會跑 Chromium 瀏覽器測試、真
+兩個 job 分別使用 Checklane 代管的全新 Ubuntu amd64 機器（`checklane-2vcpu`）。
+對 repo 只有唯讀權限，workflow 不能放 secret。`checks` 先檢查架構與文件，再跑 daemon 套件。
+缺少 Quickshell 時，CI 會明列略過 supervisor 測試。修改 QML 時應在有 Quickshell 的主機補跑。
+`omarchy plugin validate` 和 `qmllint` 需要本機 Omarchy shell。CI 會跑 Chromium 瀏覽器測試、真
 daemon smoke test、啟動、compiled-assets、state-notify 和描述符耗盡測試。另一個 job
-會跑指定的 WebKit 瀏覽器測試和啟動測試。另外還跑 `sh -n daemon/enil-run.sh`，以及
+會跑 WebKit 瀏覽器測試和啟動測試。另外還跑 `sh -n daemon/enil-run.sh`，以及
 檢查 `manifest.json` 有沒有 `id`、`name` 和 `version`。
 
 ## 調校用的環境變數

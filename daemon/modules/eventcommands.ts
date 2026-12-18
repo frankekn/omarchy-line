@@ -17,6 +17,7 @@ export interface EventPushFilter {
 
 export interface EventCommandDeps {
   eventLog: Pick<EventLog, "since">;
+  liveSeq?: number;
   bootId: string;
   isChatMid: (mid: string) => boolean;
   setFilter?: (filter: EventPushFilter | null) => void;
@@ -113,6 +114,13 @@ export function handleEventCommand(
   }
   return Promise.resolve({
     ok: true,
-    data: { ...page, bootId: deps.bootId },
+    // A failed record can leave SQLite behind the in-memory event stream.
+    // Do not certify an empty replay as current in that case.
+    data: {
+      ...page,
+      bootId: deps.bootId,
+      truncated: page.truncated ||
+        (deps.liveSeq !== undefined && page.lastSeq !== deps.liveSeq),
+    },
   });
 }

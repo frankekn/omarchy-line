@@ -76,6 +76,67 @@ export async function sharedDrafts(h) {
   emit({ draftAction: "clear" });
   await waitText("");
 
+  await input.focus();
+  if (cdp) {
+    await cdp.send("Input.imeSetComposition", {
+      text: "ㄓ",
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+  } else {
+    await input.dispatchEvent("compositionstart");
+  }
+  setRemote("remote during composition");
+  // The following event confirms that the socket delivered the edit.
+  emit({
+    draftAction: "suggest",
+    suggestion: { id: "barrier", chat: CHAT, text: "delivery barrier" },
+  });
+  await page.locator(".draft-suggestion").waitFor();
+  assert.equal(await input.inputValue(), cdp ? "ㄓ" : "");
+  if (cdp) {
+    await cdp.send("Input.imeSetComposition", {
+      text: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+  } else {
+    await input.evaluate((node) =>
+      node.dispatchEvent(
+        new CompositionEvent("compositionend", { data: "", bubbles: true }),
+      )
+    );
+  }
+  await waitText("remote during composition");
+  emit({ draftAction: "dismiss", draftId: "barrier" });
+  emit({ draftAction: "clear" });
+  await waitText("");
+  assert.ok(!tap.sent.some((f) => f.cmd === "send" || f.cmd === "draftSet"));
+  h.step("cancel-composition-adopts-remote-draft-without-sending");
+
+  setRemote("same text");
+  await waitText("same text");
+  await input.dispatchEvent("compositionstart");
+  setRemote("changed elsewhere");
+  emit({
+    draftAction: "suggest",
+    suggestion: { id: "barrier2", chat: CHAT, text: "next barrier" },
+  });
+  await page.getByText("next barrier", { exact: true }).waitFor();
+  await input.evaluate((node) =>
+    node.dispatchEvent(
+      new CompositionEvent("compositionend", {
+        data: "same text",
+        bubbles: true,
+      }),
+    )
+  );
+  assert.equal(await input.inputValue(), "same text");
+  emit({ draftAction: "dismiss", draftId: "barrier2" });
+  emit({ draftAction: "clear" });
+  await waitText("");
+  h.step("same-text-ime-commit-keeps-the-local-value");
+
   if (cdp) {
     await input.focus();
     await cdp.send("Input.imeSetComposition", {

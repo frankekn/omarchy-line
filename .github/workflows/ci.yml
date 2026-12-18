@@ -22,6 +22,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+          # Compare the complete PR or multi-commit push with its base.
+          fetch-depth: 0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
@@ -29,6 +31,14 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.x
+      - name: architecture and bilingual docs
+        working-directory: daemon
+        env:
+          DOCS_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD' }}
+        run: |
+          if [[ "$DOCS_BASE" =~ ^0+$ ]]; then DOCS_BASE=HEAD; fi
+          deno task lint:docs "$DOCS_BASE"
+          deno task lint:architecture
       - name: daemon checks
         working-directory: daemon
         run: |
@@ -39,6 +49,13 @@ jobs:
           deno task test
       - name: qml harness
         run: node tests/qml/run.js
+      - name: qml supervisor when Quickshell is installed
+        run: |
+          if command -v quickshell >/dev/null; then
+            python3 tests/qml/supervisor_test.py
+          else
+            echo '::notice::Skipped supervisor tests (Quickshell unavailable). Run locally for QML changes.'
+          fi
       - name: qml key tests
         # qmltestrunner ships in /usr/lib/qt6/bin, which is not on PATH; the
         # runner script probes for it by name, so extend PATH for the call.

@@ -65,7 +65,12 @@ import {
 } from "./state.ts";
 import { scheduleRefresh, setForceFullRefresh } from "./refresh.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
-import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
+import {
+  automaticWorkSignal,
+  client,
+  sessionGeneration,
+  sessionIsCurrent,
+} from "./session.ts";
 import { classifyLoginError, errorLine, UNSENT_TEXT } from "./text.ts";
 import {
   applyReaction,
@@ -131,13 +136,15 @@ export const mediaArchiveQueue = createMediaArchiveQueue<Client, TalkMsg>({
   limit: incomingPreviewLimit,
   isRestricted: () => restriction !== null,
   isSessionCurrent: sessionIsCurrent,
+  workSignal: automaticWorkSignal,
   isRecalled: (id) =>
     Boolean(
       cursors.get(id)?.unsent ||
         cursors.get(id)?.deleted ||
         unsentBeforePublication.has(id),
     ),
-  fetchMedia: (tm, id, preview) => cacheMedia(tm, id, preview, false),
+  fetchMedia: (tm, id, preview, signal) =>
+    cacheMedia(tm, id, preview, false, signal),
   classifyError: classifyLoginError,
   onRestricted: haltForRestriction,
   onGone: rememberGoneMedia,

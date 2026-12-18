@@ -32,6 +32,7 @@ function bumpSessionGeneration() { sessionGeneration++; }
 function setClient(c) { client = c; }
 function sessionIsCurrent(c, g) { return client === c && sessionGeneration === g; }
 function liftRestriction() {}
+function classifyLoginError() { return "network"; }
 function setMe(next) { Object.assign(me, next); }
 const draftStore = { bindOwner() { return false; }, save() {} };
 const nameCache = new Map();
@@ -77,6 +78,23 @@ Deno.test("login takes the profile linejs fetched instead of asking again", asyn
   assertEquals(c.requests(), 0);
   assertEquals(m.me.mid, "u-self");
   assertEquals(m.logged, []);
+});
+
+Deno.test("an older profile fetch cannot replace a newer session's identity", async () => {
+  const m = await load();
+  const started = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<unknown>();
+  const first = m.run(client(undefined, () => {
+    started.resolve();
+    return late.promise;
+  }));
+  await started.promise;
+  await m.run(
+    client({ mid: "u-new" }, () => Promise.reject(new Error("unused"))),
+  );
+  late.resolve({ mid: "u-old" });
+  await first;
+  assertEquals(m.me.mid, "u-new");
 });
 
 Deno.test("without a fetched profile, login still asks for one", async () => {

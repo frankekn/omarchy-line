@@ -81,6 +81,78 @@ Deno.test("createEventLog persists streamId and monotonic seq across restarts, f
   }
 });
 
+Deno.test("replay detects failed inserts after restart independently of filters and page size", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/eventlog.db`;
+  const log = createEventLog(path, { busyTimeoutMs: 1, maxEvents: 5 });
+  try {
+    log.record(ev(1, "message"));
+    assert(!log.since(0).truncated);
+    const lock = new DatabaseSync(path);
+    try {
+      lock.exec("BEGIN IMMEDIATE");
+      assertThrows(() => log.record(ev(2, "message")));
+    } finally {
+      lock.close();
+    }
+    log.record(ev(3, "message"));
+    log.record(ev(4, "read", "c2"));
+    for (const restart of [false, true]) {
+      if (restart) log.close();
+      assert(log.since(1).truncated);
+      assert(log.since(1, { chat: "absent" }).truncated);
+      assert(log.since(0, { kinds: ["read"], limit: 1 }).truncated);
+      assert(!log.since(2, { chat: "c2" }).truncated);
+      assert(!log.since(3).truncated);
+      assertEquals(log.since(1).events.map((e) => e.seq), [3, 4]);
+    }
+    log.record(ev(2, "message"));
+    assert(!log.since(1, { limit: 1 }).truncated);
+    const db = new DatabaseSync(path);
+    try {
+      db.exec("DELETE FROM events WHERE seq=3");
+      assert(log.since(2).truncated);
+      assert(!log.since(3).truncated);
+    } finally {
+      db.close();
+    }
+    for (let i = 5; i <= 8; i++) log.record(ev(i, "read"));
+    assert(!log.since(0).truncated);
+    assert(log.since(1).truncated);
+    log.clear();
+    assert(log.since(7).truncated);
+    assert(!log.since(8).truncated);
+    assert(!log.since(0).truncated);
+  } finally {
+    log.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("replay omits malformed or mismatched payloads and flags the affected page", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/eventlog.db`;
+  const log = createEventLog(path);
+  try {
+    for (let i = 1; i <= 3; i++) log.record(ev(i, "read"));
+    const db = new DatabaseSync(path);
+    try {
+      for (const payload of ["{", "[]", '{"seq":9}', '{"seq":"2"}']) {
+        db.prepare("UPDATE events SET payload=? WHERE seq=2").run(payload);
+        const page = log.since(0);
+        assert(page.truncated);
+        assertEquals(page.events.map((e) => e.seq), [1, 3]);
+        assert(!log.since(2).truncated);
+      }
+    } finally {
+      db.close();
+    }
+  } finally {
+    log.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("isRecoverableDbCorruption distinguishes corruption/schema errors from transient errors", () => {
   for (
     const err of [
@@ -381,7 +453,7 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
 
     await fakeWs.onopen?.();
     const initial = fakeWs.sent.map((s) => JSON.parse(s));
-    assertEquals(initial[0], { web: "version", version: "v1" });
+    assertEquals(initial[0], { web: "version", version: "v1", probeIds: true });
     assertEquals(initial[1].web, "state");
     assertEquals(initial[2].web, "events");
 

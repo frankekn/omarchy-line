@@ -306,6 +306,14 @@ URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 帶有 `Origin` 的 POST 和 WebSocket 請求也必須與網頁同源。登入需要 web key；即使
 沒有這些標頭，受保護的 API 路由仍需要有效 cookie。
 
+`version` 幀標示 `probeIds: true` 時，bridge 會在 `pong` 原樣帶回 `ping` 的 `probe` 編號，
+編號須為 JavaScript 可精確表示的正整數。使用 `{"web":"ping","probe":23}` 或 `{"web":"ping"}`
+可略過指令佇列。其他 JSON 排版會照常排隊。`stream` 幀的選用欄位 `current: true` 表示啟動識別碼、
+持久事件串流和事件序號都與瀏覽器提供的游標一致。缺少確認時照常同步。即時事件序號與 SQLite
+最新序號不同時，`events` 與 `subscribe` 會回傳 `truncated: true`。游標後的事件序號有缺口時，
+即使重啟或套用篩選也會回傳此標記。當頁資料損毀或內含序號與資料列不符時亦同。
+游標為零時從最早保留的事件開始。單純篩選或達到分頁上限不會觸發此標記。
+
 網頁 bridge 每個 WebSocket 文字幀送一個指令，並轉送 daemon 的回覆和推播。daemon
 原子寫入 `state.json` 後，會通知其內建 web server 的共用 feed。網頁連線時，feed 也
 每 500 毫秒檢查一次檔案，作為獨立 server 和外部變動的後備；中間的寫入可能略過。

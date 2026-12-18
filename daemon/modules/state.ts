@@ -53,6 +53,8 @@ const EVENTS_MAX = 200;
 let events: PluginEvent[] = [];
 /** Strictly increasing within one process; `bootId` is what survives a restart. */
 let eventSeq = 0;
+// Only set if the durable watermark was unreadable at startup.
+let recoverSequence: (() => number) | null = null;
 /**
  * Optional live delivery: socket.ts wires its panel broadcast here so an
  * open panel hears the event in under a millisecond instead of waiting for
@@ -68,6 +70,14 @@ function setEventSink(sink: typeof eventSink): void {
 
 /** Appends one event, drops what falls off the ring, and publishes it. */
 function pushEvent(e: Omit<PluginEvent, "seq" | "at">): PluginEvent {
+  if (recoverSequence) {
+    try {
+      eventSeq = recoverSequence();
+      recoverSequence = null;
+    } catch {
+      /* keep delivering live events without overwriting durable rows */
+    }
+  }
   const full: PluginEvent = { seq: ++eventSeq, at: Date.now(), ...e };
   // A history event carries only the rows that changed, so each one stays
   // in the ring on its own seq like any other event. Folding them into one
@@ -99,7 +109,7 @@ function setLiveEventSink(sink: typeof liveEventSink): void {
 
 setEventSink((ev) => {
   let streamId = "";
-  if (attachedEventLog) {
+  if (attachedEventLog && !recoverSequence) {
     try {
       attachedEventLog.record(ev);
       streamId = attachedEventLog.streamId();
@@ -113,7 +123,13 @@ setEventSink((ev) => {
 /** Seeds eventSeq and the in-memory ring from the durable event log on boot. */
 export function hydrateEventLog(log: EventLog): void {
   attachedEventLog = log;
+  const initial = eventSeq;
+  // A pending logout clear can still be locked during startup. Reserve a
+  // gap for every live-only event before resuming durable publication.
+  recoverSequence = () =>
+    Math.max(initial, log.lastSeq()) + (eventSeq - initial);
   const last = log.lastSeq();
+  recoverSequence = null;
   if (last > eventSeq) eventSeq = last;
   const tailStart = Math.max(0, last - EVENTS_MAX);
   const page = log.since(tailStart, { limit: EVENTS_MAX });
@@ -901,16 +917,19 @@ export function setChatListHealth(
 }
 
 /** Logout empties the ring; eventSeq deliberately keeps counting. */
-export function clearEvents(): Promise<void> {
+export function clearEvents(requireDurable = false): Promise<void> {
   events = [];
   try {
     attachedEventLog?.clear();
-  } catch { /* best-effort */ }
+  } catch (error) {
+    if (requireDurable) return Promise.reject(error);
+    console.error("[events] logout clear pending, replay paused");
+  }
   // Logout blocks ordinary state writes. Drain the old writer, then clear
   // the legacy ring before another account can connect on the same boot.
   if (eventsWriteTimer !== null) clearTimeout(eventsWriteTimer);
   eventsWriteTimer = null;
-  eventsWriting = eventsWriting.then(async () => {
+  const clearing = eventsWriting.then(async () => {
     try {
       await writeAtomic(
         EVENTS_PATH,
@@ -918,13 +937,16 @@ export function clearEvents(): Promise<void> {
       );
     } catch (error) {
       if (!(error instanceof Deno.errors.NotFound)) {
-        await Deno.remove(EVENTS_PATH);
+        await Deno.remove(EVENTS_PATH).catch((removeError) => {
+          if (!(removeError instanceof Deno.errors.NotFound)) throw removeError;
+        });
       }
     }
-  }).catch((error) =>
+  });
+  eventsWriting = clearing.catch((error) =>
     console.error("[state] events clear failed:", errorLine(error))
   );
-  return eventsWriting;
+  return requireDurable ? clearing : eventsWriting;
 }
 
 /** A hand-off or a ringing call from a retired session must not survive logout. */

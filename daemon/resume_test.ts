@@ -27,11 +27,11 @@ Deno.test("failed session setup retires its candidate through logout", async () 
   );
   assertEquals(
     source.match(
-      /trackLogout\(logoutClaimed\(candidate !== null, terminal, candidate\)\);/g,
+      /trackLogout\(logoutClaimed\(revoke, terminal, candidate\)\);/g,
     )
       ?.length,
     1,
-    "QR login revokes a known candidate independently of the commit boundary",
+    "QR login tracks candidate cleanup independently of the commit boundary",
   );
   assert(!source.includes("function abandonFailedClient("));
   assertEquals(

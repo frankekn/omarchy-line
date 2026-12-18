@@ -26,14 +26,15 @@ request 都不會被合併。
 開 pull request 之前，在 repo 根目錄跑下面這些：
 
 ```bash
-(cd daemon && deno task check && deno task no-any && deno task lint && deno task fmt && deno task test)
+(cd daemon && deno task check && deno task no-any && deno task lint && deno task lint:architecture && deno task lint:docs && deno task fmt && deno task test)
 node tests/qml/run.js
+python3 tests/qml/supervisor_test.py
 tests/qml/keytest/run.sh
 python3 daemon/stub_test.py
 ```
 
 每一個指令都必須以 0 結束。沒裝 `qmltestrunner` 時，`tests/qml/keytest/run.sh` 會
-跳過。有 Omarchy 的話，再跑一次 `omarchy plugin validate .`。
+跳過。沒裝 Quickshell 時會略過 supervisor 測試。請明列略過的檢查。有 Omarchy 的話，再跑一次 `omarchy plugin validate .`。
 
 ## Commit 訊息
 
@@ -44,9 +45,11 @@ python3 daemon/stub_test.py
 ## Pull request
 
 - 一個 pull request 只做一件事。
-- CI 會在這個 repo 自己的 self-hosted runner 上，對每一個 pull request 跑上面的
-  檢查（`omarchy plugin validate` 除外）。CI 不用任何 secret。
-- 英文和繁體中文文件一起更新。每一個 `.md` 檔都有對應的 `.zh-TW.md`。
+- CI 使用 Checklane runner。若 CI 缺少 Quickshell，修改 QML 時請在本機跑 supervisor 測試。
+  外掛驗證需要本機 Omarchy shell。Web 套件與故障測試請見[開發文件](docs/development.zh-TW.md)。
+- 英文和繁體中文文件一起更新。`lint:docs` 檢查根目錄及 `docs/` 下的 Markdown 文件，
+  新增、搬移及刪除也須成對。`AGENTS.md`、`CHANGELOG.md` 和 `docs/agent-skill/SKILL.md`
+  是單語文件。GitHub 範本和 `tui/` 在檢查範圍外。工具只比對路徑，兩種語言的內容仍須人工核對。
 - 改到 UI 的話，附一張對著 stub 拍的截圖。
 
 ## 不要貼個人資料

@@ -1,278 +1,31 @@
 // Draft, reply, mention, and collaborative suggestion state for the composer.
 // Uses the injected draft store and view actions.
-const DRAFT_SYNC_DELAY_MS = 400;
+import { makeDraftSync } from "./draft-sync.js";
+import { createSyncEngine } from "./sync-engine.js";
+
+// Match DRAFT_SUGGESTIONS_PER_CHAT_MAX in daemon/modules/drafts.ts.
+const MAX_SUGGESTIONS = 20;
 
 export function createComposerController(ctx) {
   const model = ctx.model;
-  const syncTimers = new Map();
-  const lastSynced = new Map();
-  const pendingSigs = new Map();
-  const syncAttempts = new Map();
-  // draftSet writes still awaiting their own "set" event echo, per chat. The
-  // echo can arrive after the composer was sent and cleared; it must not
-  // restore the text that was just sent.
-  const ownEchoes = new Map();
-  const pendingSync = new Map();
-  let syncSeq = 0;
-  let refreshing = null;
-
-  function syncDraftToDaemon(chat, text, replyTo) {
-    const account = model.account;
-    if (!chat || !account || typeof ctx.command !== "function") return;
-    const key = `${account}\0${chat}`;
-    const sig = `${account}\0${text}\0${replyTo}`;
-    if (pendingSigs.get(chat) === sig && pendingSync.get(key)?.sig === sig) {
-      return;
-    }
-    const pendingTimer = syncTimers.get(chat);
-    if (pendingTimer !== undefined) {
-      clearTimeout(pendingTimer);
-      syncTimers.delete(chat);
-      pendingSigs.delete(chat);
-    }
-    if (lastSynced.get(chat) === sig && !pendingSync.has(key)) {
-      return;
-    }
-    pendingSync.set(key, { account, chat, text, replyTo, sig });
-    if (!model.connected || model.hydrated) return;
-    pendingSigs.set(chat, sig);
-    const attemptId = ++syncSeq;
-    syncAttempts.set(chat, attemptId);
-    if (!text && !replyTo) {
-      lastSynced.delete(chat);
-      const clearPromise = ctx.command("draftClear", { chat }).then(() => {
-        if (syncAttempts.get(chat) !== attemptId) return;
-        pendingSigs.delete(chat);
-        if (pendingSync.get(key)?.sig === sig) pendingSync.delete(key);
-        if (model.account === account) lastSynced.set(chat, sig);
-      }).catch(() => {
-        if (syncAttempts.get(chat) === attemptId) {
-          pendingSigs.delete(chat);
-          if (pendingSync.get(key)?.sig === sig) {
-            pendingSync.set(key, { account, chat, text, replyTo, sig });
-          }
-        }
-      });
-      pendingSync.set(key, {
-        account,
-        chat,
-        text,
-        replyTo,
-        sig,
-        inFlight: true,
-        promise: clearPromise,
-      });
-      return;
-    }
-    const timer = setTimeout(() => {
-      syncTimers.delete(chat);
-      if (
-        model.account !== account || !model.connected ||
-        ctx.isStoredEditorCurrent?.(account, chat) === false
-      ) {
-        if (syncAttempts.get(chat) === attemptId) pendingSigs.delete(chat);
-        if (
-          ctx.isStoredEditorCurrent?.(account, chat) === false &&
-          pendingSync.get(key)?.sig === sig
-        ) {
-          pendingSync.delete(key);
-        }
-        return;
-      }
-      const echoes = ownEchoes.get(chat) ?? [];
-      echoes.push(sig);
-      ownEchoes.set(chat, echoes);
-      // Once this write is in flight, reverting to the last acknowledged
-      // value needs a new write too.
-      lastSynced.delete(chat);
-      const setPromise = ctx.command("draftSet", {
-        chat,
-        text,
-        ...(replyTo ? { replyTo } : {}),
-        source: "human",
-      }).then(() => {
-        if (syncAttempts.get(chat) !== attemptId) return;
-        pendingSigs.delete(chat);
-        if (pendingSync.get(key)?.sig === sig) pendingSync.delete(key);
-        if (model.account === account) lastSynced.set(chat, sig);
-      }).catch(() => {
-        takeOwnEcho(chat, sig);
-        if (syncAttempts.get(chat) === attemptId) {
-          pendingSigs.delete(chat);
-          if (pendingSync.get(key)?.sig === sig) {
-            pendingSync.set(key, { account, chat, text, replyTo, sig });
-          }
-        }
-      });
-      if (
-        syncAttempts.get(chat) === attemptId &&
-        pendingSync.get(key)?.sig === sig
-      ) {
-        pendingSync.set(key, {
-          account,
-          chat,
-          text,
-          replyTo,
-          sig,
-          inFlight: true,
-          promise: setPromise,
-        });
-      }
-    }, DRAFT_SYNC_DELAY_MS);
-    syncTimers.set(chat, timer);
-  }
-
-  async function flushPendingDraftSync({ immediate = false } = {}) {
-    const account = model.account;
-    if (
-      !model.connected || model.hydrated || !account ||
-      typeof ctx.command !== "function"
-    ) return;
-    const jobs = [];
-    for (const [key, entry] of [...pendingSync.entries()]) {
-      if (entry.account !== account) continue;
-      if (entry.inFlight && entry.promise) {
-        refreshing?.add(entry.chat);
-        jobs.push(entry.promise);
-        continue;
-      }
-      const timer = syncTimers.get(entry.chat);
-      if (timer !== undefined) {
-        if (!immediate) continue;
-        clearTimeout(timer);
-        syncTimers.delete(entry.chat);
-      }
-      if (ctx.isStoredEditorCurrent?.(entry.account, entry.chat) === false) {
-        pendingSync.delete(key);
-        pendingSigs.delete(entry.chat);
-        continue;
-      }
-      const attemptId = ++syncSeq;
-      syncAttempts.set(entry.chat, attemptId);
-      pendingSigs.set(entry.chat, entry.sig);
-      lastSynced.delete(entry.chat);
-      refreshing?.add(entry.chat);
-      if (!entry.text && !entry.replyTo) {
-        const clearPromise = ctx.command("draftClear", { chat: entry.chat })
-          .then(() => {
-            if (syncAttempts.get(entry.chat) !== attemptId) return;
-            pendingSigs.delete(entry.chat);
-            if (pendingSync.get(key)?.sig === entry.sig) {
-              pendingSync.delete(key);
-            }
-            if (model.account === entry.account) {
-              lastSynced.set(entry.chat, entry.sig);
-            }
-          }).catch(() => {
-            if (syncAttempts.get(entry.chat) === attemptId) {
-              pendingSigs.delete(entry.chat);
-              if (pendingSync.get(key)?.sig === entry.sig) {
-                pendingSync.set(key, {
-                  account: entry.account,
-                  chat: entry.chat,
-                  text: entry.text,
-                  replyTo: entry.replyTo,
-                  sig: entry.sig,
-                });
-              }
-            }
-          });
-        pendingSync.set(key, {
-          account: entry.account,
-          chat: entry.chat,
-          text: entry.text,
-          replyTo: entry.replyTo,
-          sig: entry.sig,
-          inFlight: true,
-          promise: clearPromise,
-        });
-        jobs.push(clearPromise);
-      } else {
-        const echoes = ownEchoes.get(entry.chat) ?? [];
-        echoes.push(entry.sig);
-        ownEchoes.set(entry.chat, echoes);
-        const setPromise = ctx.command("draftSet", {
-          chat: entry.chat,
-          text: entry.text,
-          ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
-          source: "human",
-        }).then(() => {
-          if (syncAttempts.get(entry.chat) !== attemptId) return;
-          pendingSigs.delete(entry.chat);
-          if (pendingSync.get(key)?.sig === entry.sig) {
-            pendingSync.delete(key);
-          }
-          if (model.account === entry.account) {
-            lastSynced.set(entry.chat, entry.sig);
-          }
-        }).catch(() => {
-          takeOwnEcho(entry.chat, entry.sig);
-          if (syncAttempts.get(entry.chat) === attemptId) {
-            pendingSigs.delete(entry.chat);
-            if (pendingSync.get(key)?.sig === entry.sig) {
-              pendingSync.set(key, {
-                account: entry.account,
-                chat: entry.chat,
-                text: entry.text,
-                replyTo: entry.replyTo,
-                sig: entry.sig,
-              });
-            }
-          }
-        });
-        pendingSync.set(key, {
-          account: entry.account,
-          chat: entry.chat,
-          text: entry.text,
-          replyTo: entry.replyTo,
-          sig: entry.sig,
-          inFlight: true,
-          promise: setPromise,
-        });
-        jobs.push(setPromise);
-      }
-    }
-    if (jobs.length) await Promise.allSettled(jobs);
-  }
-
-  function resetComposerSync() {
-    for (const timer of syncTimers.values()) clearTimeout(timer);
-    syncTimers.clear();
-    lastSynced.clear();
-    pendingSigs.clear();
-    syncAttempts.clear();
-    ownEchoes.clear();
-    pendingSync.clear();
-    refreshing = null;
-  }
-
-  function clearComposerOwnEchoes() {
-    ownEchoes.clear();
-  }
-
-  function flushOnHide() {
-    if (syncTimers.size || pendingSync.size) {
-      void flushPendingDraftSync({ immediate: true });
-    }
-  }
-  if (typeof globalThis.addEventListener === "function") {
-    globalThis.addEventListener("pagehide", flushOnHide);
-  }
-  if (typeof globalThis.document?.addEventListener === "function") {
-    globalThis.document.addEventListener("visibilitychange", () => {
-      if (globalThis.document.visibilityState === "hidden") flushOnHide();
-    });
-  }
-
-  // Consumes one pending echo of this client's own draftSet, if any.
-  function takeOwnEcho(chat, sig) {
-    const echoes = ownEchoes.get(chat);
-    const index = echoes ? echoes.indexOf(sig) : -1;
-    if (index < 0) return false;
-    echoes.splice(index, 1);
-    if (!echoes.length) ownEchoes.delete(chat);
-    return true;
-  }
+  const sync = ctx.sync ?? createSyncEngine();
+  const draftSync = makeDraftSync({
+    model,
+    sync,
+    get command() {
+      return typeof ctx.command === "function"
+        ? (cmd, args) => ctx.command(cmd, args)
+        : undefined;
+    },
+    chatDraft: (account, chat, create) => ctx.chatDraft(account, chat, create),
+    saveStorage: (account, chat) => ctx.saveStorage(account, chat),
+    isStoredEditorCurrent: (account, chat) =>
+      ctx.isStoredEditorCurrent?.(account, chat),
+    readStoredEditor: (account, chat) => ctx.readStoredEditor?.(account, chat),
+    isComposing: () => Boolean(ctx.readComposer().composing),
+    onActiveDraftHydrated: restoreComposer,
+    onSuggestions: replaceSuggestions,
+  });
 
   function saveComposer({ allowComposing = false, replyOnly = false } = {}) {
     const { text, cursor, composing } = ctx.readComposer();
@@ -292,12 +45,12 @@ export function createComposerController(ctx) {
     // A different tab may have edited or cleared this chat since it opened.
     // Only a content edit may replace that newer draft.
     if (ctx.isStoredEditorCurrent?.(model.account, model.active) === false) {
-      lastSynced.delete(model.active);
+      draftSync.forgetLastSynced(model.active);
       if (!changed) return;
     }
     if (changed) {
       delete draft.fromShared;
-      refreshing?.add(model.active);
+      draftSync.markLocalChange(model.active);
     }
     if (
       changed || draft.cursor !== cursor || draft.mentions !== model.mentions
@@ -309,13 +62,14 @@ export function createComposerController(ctx) {
       ctx.saveStorage(model.account, model.active);
     }
     if (draft.fromShared) return;
-    syncDraftToDaemon(
+    draftSync.syncDraftToDaemon(
       model.active,
       effectiveText,
       model.reply?.id ? String(model.reply.id) : "",
     );
   }
   function restoreComposer() {
+    draftSync.finishComposition(false);
     const draft = ctx.chatDraft(undefined, undefined, false),
       text = draft?.text || "";
     model.reply = draft?.reply || null;
@@ -382,10 +136,15 @@ export function createComposerController(ctx) {
       return [];
     });
   }
-  function composerInput() {
+  function composerInput({ compositionCancelled = false } = {}) {
     const { text, cursor, composing } = ctx.readComposer();
     ctx.resizeComposer();
     if (composing) return;
+    if (
+      draftSync.finishComposition(
+        compositionCancelled && text === model.mentionText,
+      )
+    ) return;
     if (text !== model.mentionText) {
       adjustMentions(model.mentionText, text, cursor);
     }
@@ -490,107 +249,47 @@ export function createComposerController(ctx) {
     saveComposer();
     ctx.focusComposer();
   }
-  function removeSuggestionLocal(chat, draftId) {
-    if (!model.suggestions || !chat || !draftId) return;
-    const list = model.suggestions.get(chat);
-    if (!list) return;
-    const next = list.filter((item) => item.id !== draftId);
-    if (next.length > 0) model.suggestions.set(chat, next);
+  function mergeSuggestion(chat, id, item) {
+    const list = model.suggestions.get(chat) ?? [];
+    const next = list.filter((existing) => existing.id !== id);
+    if (item) next.push(item);
+    if (next.length) model.suggestions.set(chat, next.slice(-MAX_SUGGESTIONS));
     else model.suggestions.delete(chat);
+  }
+
+  function changeSuggestion(chat, id, item = null) {
+    if (!model.suggestions || !chat || !id) return;
+    draftSync.noteSuggestion(chat, id, item);
+    mergeSuggestion(chat, id, item);
     ctx.renderSuggestions?.();
   }
 
-  function upsertSuggestionLocal(item) {
-    if (!model.suggestions || !item?.chat || !item?.id) return;
-    const list = model.suggestions.get(item.chat) ?? [];
-    const next = list.filter((existing) => existing.id !== item.id);
-    next.push(item);
-    model.suggestions.set(item.chat, next);
-    ctx.renderSuggestions?.();
-  }
-
-  function adoptRemoteSync(chat, sig) {
-    const pendingTimer = syncTimers.get(chat);
-    if (pendingTimer !== undefined) {
-      clearTimeout(pendingTimer);
-      syncTimers.delete(chat);
-    }
-    if (model.account) pendingSync.delete(`${model.account}\0${chat}`);
-    pendingSigs.delete(chat);
-    syncAttempts.set(chat, ++syncSeq);
-    lastSynced.set(chat, sig);
-  }
-
-  function hydrateRemoteDraft(draft, live = false) {
-    if (!model.account || !draft?.chat) return;
-    const text = String(draft.text || "");
-    const replyTo = draft.replyTo ? String(draft.replyTo) : "";
-    const sig = `${model.account}\0${text}\0${replyTo}`;
-    if (live && takeOwnEcho(draft.chat, sig)) return;
-    const pending = pendingSync.get(`${model.account}\0${draft.chat}`);
-    if (
-      pending &&
-      (!live || pending.text || pending.replyTo || !pending.inFlight)
-    ) {
-      return;
-    }
-    const existing = ctx.chatDraft(model.account, draft.chat, false);
-    // Adopt further edits to an imported draft until this client actually
-    // changes its content. Moving the cursor does not take ownership.
-    if (!existing?.fromShared && (existing?.text || existing?.reply)) return;
-    if (
-      !existing || existing.fromShared ||
-      ctx.isStoredEditorCurrent?.(model.account, draft.chat) === false
-    ) {
-      const stored = ctx.readStoredEditor?.(model.account, draft.chat);
-      if (stored && !stored.fromShared && (stored.text || stored.reply)) {
-        return;
-      }
-    }
-    const active = draft.chat === model.active;
-    if (active && ctx.readComposer().composing) return;
-    const hasContent = Boolean(text || replyTo);
-    if (!hasContent && !existing) return;
-    adoptRemoteSync(draft.chat, sig);
-    if (
-      existing && existing.text === text &&
-      (existing.reply?.id || "") === replyTo
-    ) return;
-    const target = existing || ctx.chatDraft(model.account, draft.chat, true);
-    target.text = text;
-    target.reply = replyTo ? { id: replyTo, fromName: "", text: "" } : null;
-    target.fromShared = hasContent;
-    target.mentions = [];
-    target.cursor = text.length;
-    ctx.saveStorage(model.account, draft.chat);
-    if (active) restoreComposer();
-  }
-
-  function applyDaemonDrafts(data, newer) {
+  function replaceSuggestions(suggestions, changes) {
     if (!model.suggestions) model.suggestions = new Map();
     model.suggestions.clear();
-    const suggestions = Array.isArray(data?.suggestions)
-      ? data.suggestions
-      : [];
     for (const item of suggestions) {
-      if (!item?.chat || !item?.id) continue;
-      const list = model.suggestions.get(item.chat) ?? [];
-      list.push(item);
-      model.suggestions.set(item.chat, list);
+      if (item?.chat && item.id) mergeSuggestion(item.chat, item.id, item);
     }
-    if (Array.isArray(data?.drafts)) {
-      for (const draft of data.drafts) {
-        if (!draft?.chat) continue;
-        if (!newer.has(draft.chat)) hydrateRemoteDraft(draft);
-        newer.add(draft.chat);
-      }
-      // Clears can be missed while disconnected. Only reconcile drafts
-      // originally imported from the shared store.
-      for (
-        const [chat, saved] of Object.entries(model.drafts[model.account] || {})
+    // A returned UUID proves the daemon already applied earlier additions
+    // for that chat. Replaying those can evict a second item at the cap.
+    const included = new Map();
+    for (const change of changes) {
+      if (
+        change.item &&
+        model.suggestions.get(change.chat)?.some((item) =>
+          item.id === change.id
+        )
       ) {
-        if (saved?.fromShared && !newer.has(chat)) hydrateRemoteDraft({ chat });
+        included.set(change.chat, change);
       }
+    }
+    for (const change of changes) {
+      const { chat, id, item } = change;
+      if (item && included.has(chat)) {
+        if (included.get(chat) === change) included.delete(chat);
+        continue;
+      }
+      mergeSuggestion(chat, id, item);
     }
     ctx.renderSuggestions?.();
   }
@@ -598,41 +297,20 @@ export function createComposerController(ctx) {
   function applyDraftEvent(event) {
     if (!event) return;
     if (event.draftAction === "suggest" && event.suggestion) {
-      upsertSuggestionLocal(event.suggestion);
+      // The daemon may have evicted an older suggestion at its per-chat cap.
+      sync.invalidateDrafts();
+      changeSuggestion(
+        event.suggestion.chat,
+        event.suggestion.id,
+        event.suggestion,
+      );
     } else if (
       (event.draftAction === "dismiss" || event.draftAction === "approve") &&
       event.draftId
     ) {
-      removeSuggestionLocal(event.chat, event.draftId);
-    } else if (event.draftAction === "set" && event.draft) {
-      refreshing?.add(event.draft.chat);
-      hydrateRemoteDraft(event.draft, true);
-    } else if (event.draftAction === "clear" && event.chat) {
-      refreshing?.add(event.chat);
-      hydrateRemoteDraft({ chat: event.chat });
-    }
-  }
-
-  async function refreshDaemonDrafts() {
-    if (
-      !model.connected || !model.account || typeof ctx.command !== "function"
-    ) return false;
-    const account = model.account;
-    const newer = new Set();
-    refreshing = newer;
-    try {
-      await flushPendingDraftSync({ immediate: true });
-      if (
-        refreshing !== newer || model.account !== account || !model.connected
-      ) return false;
-      const data = await ctx.command("draftsList", {});
-      if (refreshing !== newer || model.account !== account) return false;
-      if (data) applyDaemonDrafts(data, newer);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      if (refreshing === newer) refreshing = null;
+      changeSuggestion(event.chat, event.draftId);
+    } else {
+      draftSync.applyDraftEvent(event);
     }
   }
 
@@ -658,7 +336,7 @@ export function createComposerController(ctx) {
     ctx.resizeComposer();
     saveComposer();
     ctx.focusComposer();
-    removeSuggestionLocal(item.chat, item.id);
+    changeSuggestion(item.chat, item.id);
     ctx.command?.("draftDismiss", { chat: item.chat, draftId: item.id }).catch(
       () => {},
     );
@@ -675,7 +353,7 @@ export function createComposerController(ctx) {
     try {
       await ctx.command("draftApprove", { chat: item.chat, draftId: item.id });
       if (model.account !== account) return;
-      removeSuggestionLocal(item.chat, item.id);
+      changeSuggestion(item.chat, item.id);
       ctx.toast?.(ctx.t("suggestionSent"));
     } catch (error) {
       if (model.account !== account) return;
@@ -691,7 +369,7 @@ export function createComposerController(ctx) {
     try {
       await ctx.command("draftDismiss", { chat: item.chat, draftId: item.id });
       if (model.account !== account) return;
-      removeSuggestionLocal(item.chat, item.id);
+      changeSuggestion(item.chat, item.id);
     } catch (error) {
       if (model.account !== account) return;
       if (button) button.disabled = false;
@@ -699,6 +377,11 @@ export function createComposerController(ctx) {
     }
   }
 
+  const {
+    refreshDaemonDrafts,
+    reset: resetComposerSync,
+    clearOwnEchoes: clearComposerOwnEchoes,
+  } = draftSync;
   return {
     saveComposer,
     restoreComposer,

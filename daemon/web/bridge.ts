@@ -17,17 +17,31 @@
  * browser's), a sendFile whose path is not an upload this server stored,
  * and a second sendFile of the same upload.
  *
- * Dependency direction: imports ./files.ts for the upload check and the
- * import-free neutral bridge contract (shared types and admission policy).
- * It does not import daemon modules.
+ * Dependency direction: imports ./event-replay.ts, ./files.ts (type-only),
+ * ./shared.ts, ./state-feed.ts, the import-free neutral bridge contract
+ * (shared types and admission policy), and ../wire-errors.ts. It does not
+ * import daemon modules.
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
+import {
+  durableEventsFrame,
+  durableReplay,
+  eventsCursor,
+  eventsFrame,
+  REPLAY_LIMIT,
+  REPLAY_TIMEOUT_MS,
+  replayCurrent,
+  streamFrame,
+} from "./event-replay.ts";
 import type { Uploads } from "./files.ts";
-import { asObject, CHAT_ID_RE, fileStatKey } from "./shared.ts";
-import type {
-  EventsCursor,
-  LocalBridgeBus as BridgeBusContract,
-} from "../bridge-contract.ts";
+import { asObject, CHAT_ID_RE } from "./shared.ts";
+import {
+  diagnosticsOnly,
+  notifyStateWritten,
+  type Send,
+  STATE_DELTA_PROTOCOL,
+  StateFeed,
+} from "./state-feed.ts";
 import {
   BRIDGE_BACKGROUND_COMMANDS,
   BRIDGE_COMMAND_BUSY_TEXT,
@@ -37,29 +51,19 @@ import {
   BRIDGE_MESSAGE_COMMANDS,
   BRIDGE_ORDINARY_QUEUE_MAX,
   bridgeMustAdmitRequest,
+  type LocalBridgeBus as BridgeBusContract,
 } from "../bridge-contract.ts";
 import { classifyWireError, enrichWireError } from "../wire-errors.ts";
-export type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
 
-const STATE_POLL_MS = 500;
-const MIN_DELTA_STATE_BYTES = 20 * 1024;
-const STATE_DELTA_PROTOCOL = "enil-state-delta-v1";
-/**
- * The page's event position rides in an extra offered subprotocol, so the
- * /api/ws URL stays the same: `enil-events-v1.tail` for a page that has seen
- * no event yet, `enil-events-v1.<bootId>.<seq>` for one that has. The server
- * never selects it; it only reads it.
- */
-const EVENTS_CURSOR_PREFIX = "enil-events-v1.";
-const EVENTS_V2_PREFIX = "enil-events-v2.";
-const REPLAY_LIMIT = 1_000;
-const REPLAY_TIMEOUT_MS = 2_000;
-/**
- * A write that changes only diagnostics still goes out once this much newer
- * than the last one sent, so the page's 180 s `updatedAt` check (the offline
- * notice in view-login.js) keeps seeing a live daemon.
- */
-const HEARTBEAT_MS = 90_000;
+export type { EventsCursor, LocalBridgeBus } from "../bridge-contract.ts";
+export {
+  diagnosticsOnly,
+  eventsCursor,
+  eventsFrame,
+  notifyStateWritten,
+  StateFeed,
+};
+
 /** A browser this far behind is dropped; it reconnects and catches up. */
 const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const MAX_FRAME_BYTES = 1024 * 1024;
@@ -125,444 +129,6 @@ const CLIPBOARD_CMDS = new Set([
   "sendClipboardImage",
   "discardClipboardImage",
 ]);
-
-type Send = (frame: string) => void;
-type Subscriber = { delta: boolean; initialized: boolean };
-type StateObject = Record<string, unknown>;
-type ChatRow = StateObject & { mid: string };
-
-// The embedded daemon can notify feeds after its atomic state replacement.
-// Standalone web servers still discover changes through the polling fallback.
-const stateFeeds = new Map<string, Set<StateFeed>>();
-
-export function notifyStateWritten(path: string): void {
-  for (const feed of stateFeeds.get(path) ?? []) feed.notify();
-}
-
-function object(value: unknown): StateObject | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as StateObject
-    : null;
-}
-
-function chatRows(state: StateObject | null): ChatRow[] | null {
-  if (!Array.isArray(state?.chats)) return null;
-  const seen = new Set<string>(), rows: ChatRow[] = [];
-  for (const value of state.chats) {
-    const row = object(value), mid = row?.mid;
-    if (typeof mid !== "string" || !mid || seen.has(mid)) return null;
-    seen.add(mid);
-    rows.push(row as ChatRow);
-  }
-  return rows;
-}
-
-/**
- * The state without the fields that move on every write but that the page
- * does not show: timings, stateBytes, updatedAt and refresh.at. The page
- * reads only refresh.failures, and `at` stands still while failures grow.
- */
-function shown(state: StateObject): string {
-  const { timings: _t, stateBytes: _s, updatedAt: _u, ...rest } = state;
-  const refresh = object(rest.refresh);
-  if (refresh) {
-    const { at: _a, ...health } = refresh;
-    rest.refresh = health;
-  }
-  return JSON.stringify(rest);
-}
-
-/**
- * Whether `next` differs from `previous` only in diagnostics, and the
- * heartbeat is not yet due. Such a write is not sent to any page.
- */
-export function diagnosticsOnly(previous: unknown, next: unknown): boolean {
-  const before = object(previous), after = object(next);
-  // Always forward the scheduled pulse. A chat change just before it can
-  // otherwise defer the next frame beyond the client's 105s socket timeout.
-  if (!before || !after || before.heartbeatSeq !== after.heartbeatSeq) {
-    return false;
-  }
-  const sent = Number(before.updatedAt), now = Number(after.updatedAt);
-  if (!Number.isFinite(sent) || !Number.isFinite(now)) return false;
-  if (now - sent >= HEARTBEAT_MS || now < sent) return false;
-  return shown(before) === shown(after);
-}
-
-/** Produce a patch only when unchanged rows retain their relative order. */
-function stateDelta(
-  previous: unknown,
-  next: unknown,
-  generation: string,
-  base: number,
-  version: number,
-): string | null {
-  const before = object(previous), after = object(next);
-  const oldRows = chatRows(before), newRows = chatRows(after);
-  const oldAccount = object(before?.me)?.mid, account = object(after?.me)?.mid;
-  if (
-    !before || !after || !oldRows || !newRows ||
-    typeof before.bootId !== "string" || !before.bootId ||
-    before.bootId !== after.bootId || typeof account !== "string" || !account ||
-    oldAccount !== account
-  ) return null;
-  const old = new Map(oldRows.map((row) => [row.mid, row]));
-  const nextIds = new Set(newRows.map((row) => row.mid));
-  const remove = oldRows.filter((row) => !nextIds.has(row.mid))
-    .map((row) => row.mid);
-  const put: { index: number; chat: ChatRow }[] = [];
-  const changed = new Set<string>();
-  for (const [index, chat] of newRows.entries()) {
-    const prior = old.get(chat.mid);
-    if (!prior || JSON.stringify(prior) !== JSON.stringify(chat)) {
-      changed.add(chat.mid);
-      put.push({ index, chat });
-    }
-  }
-  const kept = oldRows.filter((row) =>
-    nextIds.has(row.mid) && !changed.has(row.mid)
-  );
-  const ordered = newRows.filter((row) => !changed.has(row.mid));
-  if (kept.some((row, i) => row.mid !== ordered[i]?.mid)) return null;
-  const state = { ...after };
-  delete state.chats;
-  return JSON.stringify({
-    web: "state-delta",
-    generation,
-    base,
-    version,
-    state,
-    remove,
-    put,
-  });
-}
-
-/**
- * state.json for every open page, read once per change rather than once per
- * page. Atomic replacement also changes the file identity, even when two
- * writes have the same millisecond mtime.
- */
-export class StateFeed {
-  readonly #path: string;
-  readonly #readMemory: (() => { text: string; state: unknown } | null) | null;
-  readonly #subscribers = new Map<Send, Subscriber>();
-  readonly #generation = crypto.randomUUID();
-  readonly #encoder = new TextEncoder();
-  #text = "";
-  #state: unknown = null;
-  #version = 0;
-  #fileKey = "";
-  #polling: Promise<void> | null = null;
-  #noticePending = false;
-  #noticeScheduled = false;
-  readonly #timer: ReturnType<typeof setInterval> | null;
-
-  constructor(
-    path: string,
-    readMemory?: () => { text: string; state: unknown } | null,
-  ) {
-    this.#path = path;
-    this.#readMemory = readMemory ?? null;
-    const feeds = stateFeeds.get(path) ?? new Set<StateFeed>();
-    feeds.add(this);
-    stateFeeds.set(path, feeds);
-    this.#timer = this.#readMemory ? null : setInterval(() => {
-      if (this.#subscribers.size === 0) return;
-      void this.#poll();
-    }, STATE_POLL_MS);
-  }
-
-  /** Check the file before seeding a new subscriber with a full snapshot. */
-  async add(
-    send: Send,
-    delta = false,
-    beforeSeed?: () => boolean,
-  ): Promise<void> {
-    // A socket replay must validate the refreshed session and send its stream
-    // id before this subscriber can receive the first state frame.
-    if (beforeSeed) {
-      await this.#poll();
-      if (!beforeSeed()) return;
-    }
-    this.#subscribers.set(send, { delta, initialized: false });
-    if (!beforeSeed) await this.#poll();
-    // The shared poll may have passed its send loop before this add. A
-    // missing or invalid file clears the key, so stale text is not sent.
-    if (this.#text && this.#fileKey) this.#sendInitial();
-  }
-
-  /** Latest raw state.json text, refreshing once if not yet read or changed. */
-  async snapshot(): Promise<string> {
-    await this.#poll();
-    return this.#text && this.#fileKey ? this.#text : "";
-  }
-
-  /** Logout clears the log but keeps its stream id and sequence. */
-  async captureReplaySession() {
-    await this.#poll();
-    const current = () => this.#fileKey ? object(this.#state) : null;
-    const state = current();
-    const boot = typeof state?.bootId === "string" ? state.bootId : undefined;
-    const account = object(state?.me)?.mid;
-    const status = object(state?.login)?.status;
-    return {
-      boot,
-      status,
-      valid() {
-        const next = current();
-        return next?.bootId === boot && object(next?.me)?.mid === account &&
-          object(next?.login)?.status === status;
-      },
-    };
-  }
-
-  delete(send: Send): void {
-    this.#subscribers.delete(send);
-  }
-
-  /** Coalesce commits in this turn, then read the latest atomic file. */
-  notify(): void {
-    if (this.#subscribers.size === 0) return;
-    this.#noticePending = true;
-    if (this.#noticeScheduled) return;
-    this.#noticeScheduled = true;
-    queueMicrotask(() => {
-      void this.#flushNotices();
-    });
-  }
-
-  close(): void {
-    if (this.#timer !== null) clearInterval(this.#timer);
-    this.#subscribers.clear();
-    const feeds = stateFeeds.get(this.#path);
-    feeds?.delete(this);
-    if (feeds?.size === 0) stateFeeds.delete(this.#path);
-  }
-
-  async #flushNotices(): Promise<void> {
-    try {
-      do {
-        this.#noticePending = false;
-        // An earlier poll may have read the old file before the commit.
-        // Always check again after it settles.
-        if (this.#polling) await this.#polling;
-        if (this.#subscribers.size) await this.#poll();
-      } while (this.#noticePending && this.#subscribers.size);
-    } catch (error) {
-      console.error("[web] state notification failed:", error);
-    } finally {
-      this.#noticeScheduled = false;
-      if (this.#subscribers.size === 0) this.#noticePending = false;
-      else if (this.#noticePending) this.notify();
-    }
-  }
-
-  #poll(): Promise<void> {
-    if (this.#polling) return this.#polling;
-    this.#polling = this.#read().finally(() => this.#polling = null);
-    return this.#polling;
-  }
-
-  #fullFrame(): string {
-    return `{"web":"state","generation":${JSON.stringify(this.#generation)},` +
-      `"version":${this.#version},"state":${this.#text}}`;
-  }
-
-  #legacyFrame(): string {
-    return `{"web":"state","state":${this.#text}}`;
-  }
-
-  #sendInitial(): void {
-    for (const [send, subscriber] of [...this.#subscribers]) {
-      if (subscriber.initialized) continue;
-      subscriber.initialized = true;
-      try {
-        send(subscriber.delta ? this.#fullFrame() : this.#legacyFrame());
-      } catch {
-        this.#subscribers.delete(send);
-      }
-    }
-  }
-
-  async #read(): Promise<void> {
-    let key = "";
-    let text = "";
-    let state: unknown = null;
-    const mem = this.#readMemory?.() ?? null;
-    if (mem) {
-      key = "mem";
-      text = mem.text;
-      state = mem.state;
-    } else {
-      const info = await Deno.stat(this.#path).catch(() => null);
-      if (!info) {
-        this.#fileKey = "";
-        return;
-      }
-      key = fileStatKey(info);
-      if (key === this.#fileKey && this.#text) {
-        this.#sendInitial();
-        return;
-      }
-      text = await Deno.readTextFile(this.#path).catch(() => "");
-      try {
-        state = JSON.parse(text);
-      } catch {
-        this.#fileKey = "";
-        return; // gone or mid-write: the next poll sees it
-      }
-    }
-    this.#fileKey = key;
-    // A diagnostics-only write keeps the last sent text as the base: the
-    // next real change is a delta from what every page already has, and a
-    // new page gets that text, at most HEARTBEAT_MS old.
-    if (text === this.#text || diagnosticsOnly(this.#state, state)) {
-      this.#sendInitial();
-      return;
-    }
-    const previous = this.#state, base = this.#version;
-    this.#text = text;
-    this.#state = state;
-    this.#version++;
-    const full = this.#fullFrame();
-    const fullBytes = this.#encoder.encode(full).length;
-    const delta =
-      [...this.#subscribers.values()].some((subscriber) =>
-          subscriber.delta && subscriber.initialized
-        ) &&
-        fullBytes >= MIN_DELTA_STATE_BYTES
-        ? stateDelta(previous, state, this.#generation, base, this.#version)
-        : null;
-    const frame = delta && this.#encoder.encode(delta).length < fullBytes
-      ? delta
-      : full;
-    const legacy = this.#legacyFrame();
-    for (const [send, subscriber] of [...this.#subscribers]) {
-      const next = subscriber.delta
-        ? subscriber.initialized ? frame : full
-        : legacy;
-      subscriber.initialized = true;
-      try {
-        send(next);
-      } catch {
-        this.#subscribers.delete(send);
-      }
-    }
-  }
-}
-
-/** The cursor from offered subprotocols; null keeps the legacy full ring. */
-export function eventsCursor(header: string | null): EventsCursor | null {
-  let v1: EventsCursor | null = null;
-  let v2: { streamId: string; seq: number } | null = null;
-  for (const offered of (header ?? "").split(",")) {
-    const protocol = offered.trim();
-    if (protocol.startsWith(EVENTS_CURSOR_PREFIX)) {
-      const value = protocol.slice(EVENTS_CURSOR_PREFIX.length);
-      if (value === "tail") {
-        v1 = "tail";
-        continue;
-      }
-      const match = /^([A-Za-z0-9_-]{1,128})\.(0|[1-9]\d{0,14})$/.exec(value);
-      if (match) v1 = { boot: match[1], seq: Number(match[2]) };
-      continue;
-    }
-    if (protocol.startsWith(EVENTS_V2_PREFIX)) {
-      const value = protocol.slice(EVENTS_V2_PREFIX.length);
-      const match = /^([A-Za-z0-9_-]{1,128})\.(0|[1-9]\d{0,14})$/.exec(value);
-      if (match) v2 = { streamId: match[1], seq: Number(match[2]) };
-    }
-  }
-  if (v2) {
-    return {
-      boot: v1 && v1 !== "tail" ? v1.boot : "",
-      seq: v2.seq,
-      streamId: v2.streamId,
-    };
-  }
-  return v1;
-}
-
-/**
- * The events frame for one connection, or null when events.json is not
- * JSON. Without a cursor it is the file verbatim (pages that predate the
- * cursor). With one, `events.seq` is the ring's last seq, and:
- * - `tail`: no events. A first page loads history when it opens a chat, so
- *   it needs only the watermark, not 200 old events.
- * - same boot: only events after the page's seq. A page ahead of the file
- *   (a live push that the 250 ms coalesced write has not flushed) gets none
- *   and keeps its own watermark.
- * - another boot (the daemon restarted, and its seqs started again at 1):
- *   the whole ring, as before.
- */
-export function eventsFrame(
-  text: string,
-  cursor: EventsCursor | null,
-): string | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!cursor) return `{"web":"events","events":${text}}`;
-  const file = object(parsed);
-  const bootId = typeof file?.bootId === "string" ? file.bootId : "";
-  const all = Array.isArray(file?.events) ? file.events : [];
-  let last = 0;
-  for (const event of all) {
-    const seq = Number(object(event)?.seq);
-    if (Number.isFinite(seq) && seq > last) last = seq;
-  }
-  let events: unknown[] = all;
-  if (cursor === "tail") events = [];
-  else if (bootId && cursor.boot === bootId) {
-    events = all.filter((event) => Number(object(event)?.seq) > cursor.seq);
-  }
-  return JSON.stringify({
-    web: "events",
-    events: { ...file, bootId, events, seq: last },
-  });
-}
-
-/** The API's lastSeq is the log head, not necessarily the last row returned.
- * Signal a history reload for pruning, missing rows, or a capped page. Never
- * apply a position from one stream to rows from another, even on the same boot. */
-function durableReplay(data: unknown, cursor: Exclude<EventsCursor, "tail">) {
-  const page = object(data);
-  if (!page) return null;
-  const { bootId, streamId, events, lastSeq } = page;
-  if (
-    typeof bootId !== "string" || !bootId ||
-    typeof streamId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(streamId) ||
-    typeof lastSeq !== "number" || !Number.isSafeInteger(lastSeq) ||
-    lastSeq < 0 ||
-    !Array.isArray(events) || events.length > REPLAY_LIMIT
-  ) return null;
-  const sameStream = streamId === cursor.streamId;
-  let truncated = !sameStream || page.truncated === true;
-  let previous = cursor.seq;
-  const rows = sameStream ? events : [];
-  for (const event of rows) {
-    const seq = object(event)?.seq;
-    if (
-      typeof seq !== "number" || !Number.isSafeInteger(seq) ||
-      seq <= previous || seq > lastSeq
-    ) return null;
-    if (seq !== previous + 1) truncated = true;
-    previous = seq;
-  }
-  // Never publish a partial prefix with the head's watermark. A later
-  // deletion in the missing suffix must not be hidden by that watermark.
-  const incomplete = truncated || previous !== lastSeq;
-  return {
-    bootId,
-    streamId,
-    events: incomplete ? [] : rows,
-    seq: lastSeq,
-    ...(incomplete ? { truncated: true } : {}),
-  };
-}
 
 export interface BridgeDeps {
   sockPath: string;
@@ -882,24 +448,26 @@ export function bridge(
     while (off < bytes.length) off += await c.write(bytes.subarray(off));
   };
 
+  function pong(probe?: unknown) {
+    send(
+      typeof probe === "number" && Number.isSafeInteger(probe) && probe > 0
+        ? JSON.stringify({ web: "pong", probe })
+        : '{"web":"pong"}',
+    );
+  }
   const relay = async (
     data: unknown,
     requestValid?: () => boolean,
   ): Promise<void> => {
     if (closed || typeof data !== "string") return;
-    const obj = (() => {
-      try {
-        return asObject(JSON.parse(data));
-      } catch {
-        return null;
-      }
-    })();
-    if (!obj) return;
-    const req = obj;
-    if (req.web === "ping") {
-      send(JSON.stringify({ web: "pong" }));
+    let req: ReturnType<typeof asObject>;
+    try {
+      req = asObject(JSON.parse(data));
+    } catch {
       return;
     }
+    if (!req) return;
+    if (req.web === "ping") return pong(req.probe);
     if (req.web === "focus") {
       const chat = typeof req.chat === "string" &&
           CHAT_ID_RE.test(req.chat)
@@ -1055,16 +623,27 @@ export function bridge(
     await deps.uploads.discard(path);
   };
 
+  const announceVersion = () => {
+    if (deps.assetsVersion) {
+      send(
+        JSON.stringify({
+          web: "version",
+          version: deps.assetsVersion,
+          probeIds: true,
+        }),
+      );
+    }
+  };
   ws.onopen = async () => {
     if (deps.localBus) {
       if (closed) return;
       localRelease = deps.localBus.onConnect?.() ?? null;
       localUnsub = deps.localBus.subscribe(send);
-      if (deps.assetsVersion) {
-        send(JSON.stringify({ web: "version", version: deps.assetsVersion }));
-      }
+      announceVersion();
       const sid = deps.localBus.streamId?.();
-      if (sid) send(JSON.stringify({ web: "stream", streamId: sid }));
+      if (sid) {
+        send(streamFrame(sid, deps.localBus.eventsCurrent?.(cursor)));
+      }
       await deps.feed.add(send, delta);
       if (closed) {
         ready();
@@ -1089,9 +668,7 @@ export function bridge(
       shut(CLOSE_DAEMON_OFFLINE, "daemon offline");
       return;
     }
-    if (deps.assetsVersion) {
-      send(JSON.stringify({ web: "version", version: deps.assetsVersion }));
-    }
+    announceVersion();
     try {
       // The live connection is already subscribed. Leave pushes queued there
       // until replay is sent. A short-lived query socket keeps its reply (even
@@ -1118,15 +695,7 @@ export function bridge(
           return;
         }
         if (!refused && session.status === "ok") {
-          events = JSON.stringify({
-            web: "events",
-            events: replay ?? {
-              bootId: session.boot,
-              events: [],
-              seq: cursor.seq,
-              truncated: true,
-            },
-          });
+          events = durableEventsFrame(replay, session.boot, cursor.seq);
         }
         await deps.feed.add(send, delta, () => {
           if (closed) return false;
@@ -1138,7 +707,7 @@ export function bridge(
             return false;
           }
           if (replay && events) {
-            send(JSON.stringify({ web: "stream", streamId: replay.streamId }));
+            send(streamFrame(replay.streamId, replayCurrent(replay, cursor)));
           }
           return !closed;
         });
@@ -1158,9 +727,13 @@ export function bridge(
   };
   ws.onmessage = (ev) => {
     if (closed || typeof ev.data !== "string") return;
-    if (ev.data === '{"web":"ping"}') {
-      send('{"web":"pong"}');
-      return;
+    // Only small canonical probes bypass the queue. Keep the byte and
+    // pending limits ahead of JSON parsing for all other messages.
+    if (ev.data.length <= 48) {
+      const ping = /^\{"web":"ping"(?:,"probe":([1-9]\d{0,15}))?\}$/.exec(
+        ev.data,
+      );
+      if (ping) return pong(Number(ping[1]));
     }
     const bytes = ev.data.length > MAX_FRAME_BYTES
       ? MAX_FRAME_BYTES + 1

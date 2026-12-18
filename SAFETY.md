@@ -32,8 +32,10 @@ of them must update this page in the same commit.
   position after updating the message list before acknowledging the batch.
 - A visible web page can retry a lost connection to the daemon immediately,
   at most once every four seconds. Subsequent failures use exponential backoff.
-  Reconnection timings stay in the tab's Performance timeline. They contain
-  no account identifiers or message contents.
+  A visible tab measures each new connection with one numbered ping to the
+  web bridge. The bridge answers locally without contacting LINE. Reconnection
+  timings stay in the tab's Performance timeline and contain no account
+  identifiers or message contents.
 - **Each signed-in session uses one push loop.** It cancels the previous
   request before retrying. Only incoming push data confirms that the link
   is live. Every five minutes the daemon writes process memory usage in
@@ -44,7 +46,11 @@ of them must update this page in the same commit.
   with `ABUSE_BLOCK`, `BANNED`, or `EXCESSIVE_ACCESS`, the daemon makes no
   LINE request on its own until you act. It ends the push loop and blocks
   further frames on open push uploads and key lookups from queued push
-  events. The panel shows `LINE restricted this account
+  events. It cancels pending refresh retries, push reconnect waits and
+  automatic media downloads. A shared transfer continues if another caller
+  still needs it. Lifting the pause does not restart cancelled work. A refusal
+  during profile setup keeps the saved credentials behind the same pause and
+  skips automatic logout. The panel shows `LINE restricted this account
   (<code>); connection paused — tap to retry`. Automatic traffic starts again
   only when you tap that line, which runs a manual sync, or log in. A restart
   does not lift it: the daemon keeps the pause in `restriction.json`, and at
@@ -232,6 +238,7 @@ login.
 | `messages/<your-mid>/<chat-mid>.jsonl` | Every message the daemon has seen, one file per chat. Evicting the in-memory index leaves the archive on disk. Compaction preserves live history and deletion markers. |
 | `index.db` (`index.db-wal`, `index.db-shm`) | Rebuildable SQLite history pages and FTS5 search index built from `messages/`. The database also holds full message records, reactions, recall and deletion markers, binary message fields and cached decrypted Letter Sealing text. It uses `0600` permissions and no additional encryption. JSONL remains the recovery source. |
 | `eventlog.db` (`eventlog.db-wal`, `eventlog.db-shm`) | Durable monotonic event stream (`seq` watermark and recent events) for incremental client catch-up across daemon restarts, mode `0600`. |
+| `eventlog.db.clear-pending` | Empty `0600` marker used while clearing an account’s events. Replay and new event writes wait for cleanup. A new QR login must clear the previous event history before saving credentials. |
 | `media/` | Archived images, files, audio, and videos (by default, all incoming images, files, and audio plus videos with a reported size above zero and at most 50 MiB. Videos with missing or invalid sizes remain available for manual download. `ENIL_MEDIA_AUTO_DOWNLOAD=all` or a video limit of `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` removes the size limit. `ENIL_MEDIA_MAX_AGE_DAYS` and `ENIL_MEDIA_MAX_MB` govern retention), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
 | `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600` and governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`. |
 | `media/avatars/` | Profile pictures. |

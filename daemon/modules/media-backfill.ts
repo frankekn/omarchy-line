@@ -30,7 +30,11 @@ import {
 import { JSONL_FILE_RE, SEGMENT_RE } from "./jsonl.ts";
 import { previewableMessage } from "./protocol.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
-import { sessionIsCurrent } from "./session.ts";
+import {
+  automaticWorkSignal,
+  sessionIsCurrent,
+  waitForAutomaticWork,
+} from "./session.ts";
 import { chats, me } from "./state.ts";
 import {
   classifyLoginError,
@@ -285,18 +289,17 @@ export function warmPagePreviews(
     if (plan.preview || plan.original) candidates.push(raw);
   }
   if (!candidates.length) return;
-
+  const signal = automaticWorkSignal(owner, generation);
   void (async () => {
     for (const raw of candidates) {
-      if (!sessionIsCurrent(owner, generation) || restriction) return;
+      if (signal.aborted || restriction) return;
       try {
         const need = await resolveAutoDownloadNeed(raw, Date.now(), policy);
-        if (!need || !sessionIsCurrent(owner, generation) || restriction) {
-          continue;
-        }
+        if (signal.aborted || restriction) return;
+        if (!need) continue;
         if (isRecalledOrDeleted(need.id)) continue;
         const tm = await wrapFn(raw, owner);
-        if (!sessionIsCurrent(owner, generation) || restriction) return;
+        if (signal.aborted || restriction) return;
         if (isRecalledOrDeleted(need.id)) continue;
         if (need.needPreview) {
           archiveQueue.enqueue(tm, need.id, true, owner, generation);
@@ -358,15 +361,18 @@ let warmedGeneration = -1;
  * behind anything the panel asks for.
  */
 async function warmRecentChats(owner: Client, generation: number) {
-  if (warmedGeneration === generation) return;
+  if (warmedGeneration === generation || restriction) return;
+  const signal = automaticWorkSignal(owner, generation);
+  if (signal.aborted) return;
   warmedGeneration = generation;
   const myMid = String(me.mid ?? "");
   const recent = [...chats]
     .sort((a, b) => Number(b.lastTime || 0) - Number(a.lastTime || 0))
     .slice(0, WARM_RECENT_CHATS);
   for (const row of recent) {
-    if (!sessionIsCurrent(owner, generation) || restriction) return;
+    if (signal.aborted || restriction) return;
     const tail = await messageStore.tail(myMid, row.mid, WARM_PAGE);
+    if (signal.aborted || restriction) return;
     if (!tail?.length) continue;
     await convertHistoryPage(tail, row.mid, owner, generation);
   }
@@ -401,15 +407,20 @@ export async function backfillArchivedMedia(
   const wrapFn = messageWrapper;
   const myMid = String(me.mid ?? "");
   if (!SEGMENT_RE.test(myMid)) return;
+  const signal = automaticWorkSignal(owner, generation);
+  const canContinue = () =>
+    !signal.aborted && sessionIsCurrent(owner, generation) && !restriction;
+  if (!canContinue()) return;
   backfilledGeneration = generation;
 
-  await new Promise((r) => setTimeout(r, MEDIA_BACKFILL_DELAY_MS));
-  if (!sessionIsCurrent(owner, generation) || restriction) return;
+  if (!await waitForAutomaticWork(signal, MEDIA_BACKFILL_DELAY_MS)) return;
+  if (!canContinue()) return;
 
   const dir = `${STATE_DIR}/messages/${myMid}`;
   const chatMids: string[] = [];
   try {
     for await (const entry of Deno.readDir(dir)) {
+      if (!canContinue()) return;
       if (!entry.isFile || entry.isSymlink) continue;
       const m = JSONL_FILE_RE.exec(entry.name);
       if (m) chatMids.push(m[1]);
@@ -417,7 +428,7 @@ export async function backfillArchivedMedia(
   } catch {
     return;
   }
-  if (!chatMids.length) return;
+  if (!canContinue() || !chatMids.length) return;
 
   const now = Date.now();
   const cutoff = now - MEDIA_BACKFILL_WINDOW_MS;
@@ -428,12 +439,13 @@ export async function backfillArchivedMedia(
   const candidates: BackfillCandidate<TalkMessage["raw"]>[] = [];
 
   for (const chatMid of chatMids) {
-    if (!sessionIsCurrent(owner, generation) || restriction) return;
+    if (!canContinue()) return;
     const tail = await messageStore.tail(
       myMid,
       chatMid,
       MEDIA_BACKFILL_TAIL_PER_CHAT,
     ).catch(() => null);
+    if (!canContinue()) return;
     if (!tail?.length) continue;
 
     for (const item of tail) {
@@ -441,6 +453,7 @@ export async function backfillArchivedMedia(
       const createdTime = Number(raw?.createdTime ?? 0);
       if (!Number.isFinite(createdTime) || createdTime < cutoff) continue;
       const need = await resolveAutoDownloadNeed(raw, now, policy);
+      if (!canContinue()) return;
       if (!need) continue;
       candidates.push({
         id: need.id,
@@ -458,22 +471,22 @@ export async function backfillArchivedMedia(
   console.log(`[media] backfill: queued=${ranked.length}`);
 
   for (const item of ranked) {
+    if (!canContinue()) return;
     while (archiveQueue.pendingCount() >= 2) {
-      await new Promise((r) => setTimeout(r, 250));
-      if (!sessionIsCurrent(owner, generation) || restriction) return;
+      if (!await waitForAutomaticWork(signal, 250)) return;
+      if (!canContinue()) return;
     }
-    if (!sessionIsCurrent(owner, generation) || restriction) return;
     try {
       const need = await resolveAutoDownloadNeed(item.raw, Date.now(), policy);
-      if (!sessionIsCurrent(owner, generation) || restriction) return;
+      if (!canContinue()) return;
       if (!need || isRecalledOrDeleted(need.id)) continue;
       const tm = await wrapFn(item.raw, owner);
-      if (!sessionIsCurrent(owner, generation) || restriction) return;
+      if (!canContinue()) return;
       if (isRecalledOrDeleted(need.id)) continue;
       if (need.needPreview) {
         archiveQueue.enqueue(tm, need.id, true, owner, generation);
       }
-      if (need.needOriginal) {
+      if (need.needOriginal && canContinue()) {
         archiveQueue.enqueue(tm, need.id, false, owner, generation);
       }
     } catch (error) {
@@ -485,7 +498,8 @@ export async function backfillArchivedMedia(
         return;
       }
     }
-    await new Promise((r) => setTimeout(r, MEDIA_BACKFILL_STEP_MS));
+    if (!canContinue()) return;
+    if (!await waitForAutomaticWork(signal, MEDIA_BACKFILL_STEP_MS)) return;
   }
 }
 

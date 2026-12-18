@@ -17,10 +17,15 @@ import {
   isRecordUnsent,
   JSONL_FILE_RE,
   MEDIA_CONTENT_TYPES,
+  messageIdOf,
   parseJsonlLine,
   sealedVersion,
   SEGMENT_RE,
 } from "./jsonl.ts";
+import {
+  createIndexLifecycle,
+  type SpeculativeBaseline,
+} from "./index-lifecycle.ts";
 import {
   foldedIndex,
   type SearchArgs,
@@ -290,6 +295,21 @@ function toIndexedRecord(rec: Json): IndexedRecord | null {
   };
 }
 
+function lineAffectsSearch(line: Json): boolean {
+  if (!messageIdOf(line)) return false;
+  if (Array.isArray(line._reactions)) return false;
+  if (line._plain && typeof line._plain === "object") {
+    const fields = line._plain as Json;
+    if (typeof fields.text === "string" && fields.text) return true;
+    const meta = fields.contentMetadata &&
+        typeof fields.contentMetadata === "object"
+      ? fields.contentMetadata as Json
+      : null;
+    return typeof meta?.FILE_NAME === "string" && Boolean(meta.FILE_NAME);
+  }
+  return true;
+}
+
 function openDatabase(dbPath: string, busyTimeoutMs: number): DatabaseSync {
   return openVersionedDatabase(dbPath, {
     schemaVersion: SCHEMA_VERSION,
@@ -374,25 +394,11 @@ export function createMessageIndex(
   let db: DatabaseSync | null = null;
   let writesSinceCheckpoint = 0;
   const recentPages = new Map<string, Json[]>();
-  const pendingFiles = new Set<string>();
-  const pendingSizes = new Map<string, number>();
-  const dirtyFiles = new Set<string>();
-  const syncedAccounts = new Set<string>();
   const syncInFlight = new Map<string, Promise<void>>();
-  const accountEpochs = new Map<string, number>();
-  let globalDirtyEpoch = 0;
+  const lifecycle = createIndexLifecycle(() => recentPages.clear());
 
   function markAccountDirty(myMid?: string): void {
-    if (myMid !== undefined) {
-      syncedAccounts.delete(myMid);
-      accountEpochs.set(myMid, (accountEpochs.get(myMid) ?? 0) + 1);
-      return;
-    }
-    globalDirtyEpoch++;
-    syncedAccounts.clear();
-    for (const [mid, epoch] of accountEpochs) {
-      accountEpochs.set(mid, epoch + 1);
-    }
+    lifecycle.markAccountDirty(myMid);
   }
 
   function reclaimFreelist(database: DatabaseSync): void {
@@ -401,23 +407,13 @@ export function createMessageIndex(
     } catch { /* best-effort */ }
   }
 
-  function observeAccountWrite(myMid: string, fn: () => void): void {
-    try {
-      fn();
-    } catch (err) {
-      markAccountDirty(myMid);
-      throw err;
-    }
-  }
-
   function ensureDb(): DatabaseSync {
     if (!db) db = openDatabase(dbPath, busyTimeoutMs);
     return db;
   }
 
   function resetDbOnFailure(err: unknown): never {
-    recentPages.clear();
-    markAccountDirty();
+    lifecycle.onDatabaseReset();
     closeQuietly(db);
     db = null;
     if (isRecoverableDbCorruption(err)) {
@@ -608,29 +604,84 @@ export function createMessageIndex(
     }
   }
 
-  // Withdraw the durable stamp atomically with the first speculative search
-  // update. Even a crash or a locked DB during onFileDirty must leave a miss.
-  function beginPending(database: DatabaseSync, me: string, chat: string) {
-    const key = `${me}/${chat}`;
-    if (!pendingFiles.has(key) || pendingSizes.has(key)) return;
-    const row = database.prepare(
-      "DELETE FROM indexed_files WHERE my_mid=? AND chat_mid=? RETURNING size",
-    ).get(me, chat);
-    // Missing stamps can hide orphaned rows from a failed first write.
-    const size = Number(row?.size ?? 0);
-    const orphan = !size && database.prepare(
-      "SELECT 1 FROM messages WHERE my_mid=? AND chat_mid=? LIMIT 1",
-    ).get(me, chat);
-    pendingSizes.set(key, orphan ? -1 : size);
+  function stripChatStampsInTx(
+    database: DatabaseSync,
+    myMid: string,
+    chatMid: string,
+  ): void {
+    forgetPages(database, myMid, chatMid);
+    database.prepare(
+      "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
+    ).run(myMid, chatMid);
+  }
+
+  function stripChatStampsBestEffort(myMid: string, chatMid: string): void {
+    try {
+      const database = ensureDb();
+      runInTransaction(database, () => {
+        stripChatStampsInTx(database, myMid, chatMid);
+      });
+      lifecycle.noteDurableInvalidation(myMid, chatMid);
+    } catch {
+      // Keep needsDurableInvalidation set; in-memory dirty still blocks stamps.
+    }
+  }
+
+  // Withdraw durable search stamps atomically with the first speculative
+  // update and commit in-memory baseline state only after SQLite commits.
+  function runSpeculativeChatWrite(
+    myMid: string,
+    chatMid: string,
+    mutate: (database: DatabaseSync) => void,
+  ): void {
+    const plan = lifecycle.planSpeculativeWrite(myMid, chatMid);
+    let database: DatabaseSync;
+    let observed: SpeculativeBaseline | null = null;
+    try {
+      database = ensureDb();
+      runInTransaction(database, () => {
+        if (plan.dirty) {
+          if (plan.needsDurableInvalidation) {
+            forgetPages(database, myMid, chatMid);
+          }
+          database.prepare(
+            "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
+          ).run(myMid, chatMid);
+        } else if (plan.needsBaseline) {
+          const row = database.prepare(
+            "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ? RETURNING size",
+          ).get(myMid, chatMid);
+          const size = Number(row?.size ?? 0);
+          if (row !== undefined && size > 0) {
+            observed = { kind: "baseline", size };
+          } else {
+            // Missing stamps can hide orphaned rows from a failed first write.
+            const hasMessages = Boolean(
+              database.prepare(
+                "SELECT 1 FROM messages WHERE my_mid = ? AND chat_mid = ? LIMIT 1",
+              ).get(myMid, chatMid),
+            );
+            if (hasMessages) {
+              forgetPages(database, myMid, chatMid);
+              observed = { kind: "orphan" };
+            } else {
+              observed = { kind: "baseline", size: 0 };
+            }
+          }
+        }
+        mutate(database);
+      });
+    } catch (err) {
+      lifecycle.markChatDirty(myMid, chatMid);
+      throw err;
+    }
+    lifecycle.commitSpeculativeWrite(myMid, chatMid, plan, observed);
+    noteWriteForCheckpoint(database);
   }
 
   const storeObserver: MessageStoreObserver = {
     setPending(key, pending) {
-      if (pending) pendingFiles.add(key);
-      else {
-        pendingFiles.delete(key);
-        pendingSizes.delete(key);
-      }
+      lifecycle.setPending(key, pending);
     },
     pageCount(me, chat) {
       if (!db) return 0;
@@ -640,7 +691,7 @@ export function createMessageIndex(
       return Number(row?.n ?? 0);
     },
     readPage(me, chat, file, query) {
-      if (!db || dirtyFiles.has(`${me}/${chat}`)) return undefined;
+      if (!db || !lifecycle.canReadPage(me, chat)) return undefined;
       return readPage(db, me, chat, file, query, recentPages);
     },
     onAppend(myMid, chat, records) {
@@ -649,13 +700,8 @@ export function createMessageIndex(
         .map(toIndexedRecord)
         .filter((r): r is IndexedRecord => r !== null);
       if (!indexed.length) return;
-      observeAccountWrite(myMid, () => {
-        const database = ensureDb();
-        runInTransaction(database, () => {
-          beginPending(database, myMid, chat);
-          upsertRecords(database, myMid, chat, indexed);
-        });
-        noteWriteForCheckpoint(database);
+      runSpeculativeChatWrite(myMid, chat, (database) => {
+        upsertRecords(database, myMid, chat, indexed);
       });
     },
     onPlain(myMid, chat, id, fields, of) {
@@ -669,13 +715,8 @@ export function createMessageIndex(
         ? meta.FILE_NAME
         : "";
       if (!text && !fileName) return;
-      observeAccountWrite(myMid, () => {
-        const database = ensureDb();
-        runInTransaction(database, () => {
-          beginPending(database, myMid, chat);
-          applyPlainUpdate(database, myMid, chat, id, text, fileName, of);
-        });
-        noteWriteForCheckpoint(database);
+      runSpeculativeChatWrite(myMid, chat, (database) => {
+        applyPlainUpdate(database, myMid, chat, id, text, fileName, of);
       });
     },
     onTombstone(myMid, chat, id) {
@@ -695,62 +736,76 @@ export function createMessageIndex(
         hasMedia: 0,
         sealedVersion: "",
       };
-      observeAccountWrite(myMid, () => {
-        const database = ensureDb();
-        runInTransaction(database, () => {
-          beginPending(database, myMid, chat);
-          upsertRecords(database, myMid, chat, [stub]);
-        });
-        noteWriteForCheckpoint(database);
+      runSpeculativeChatWrite(myMid, chat, (database) => {
+        upsertRecords(database, myMid, chat, [stub]);
       });
     },
     onDeleteMessage(myMid, chat, id) {
-      deleteMessage(myMid, chat, id);
+      if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat) || !id) return;
+      runSpeculativeChatWrite(myMid, chat, (database) => {
+        removeSearchRow(database, myMid, chat, id);
+      });
     },
     onDeleteChat(myMid, chat) {
       deleteChat(myMid, chat);
     },
     onFileSynced(myMid, chat, prevSize, stat, batch) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
-      const key = `${myMid}/${chat}`;
-      const pendingSize = pendingSizes.get(key);
-      if (
-        stat.size <= prevSize || dirtyFiles.has(key) ||
-        (pendingSize !== undefined && pendingSize !== prevSize)
-      ) {
-        markAccountDirty(myMid);
+      const decision = lifecycle.evaluateFileSynced(
+        myMid,
+        chat,
+        prevSize,
+        stat.size,
+      );
+      if (decision.action === "reject") {
+        if (decision.stripDurableStamps) {
+          stripChatStampsBestEffort(myMid, chat);
+        }
         return;
       }
+      const pendingSize = decision.pendingSize;
       try {
+        const parsedLines = batch
+          ? batch.lines.map((line) => {
+            const parsed = parseJsonlLine(line);
+            if (!parsed) throw new Error("Invalid appended history row");
+            return parsed;
+          })
+          : null;
+        if (
+          parsedLines && pendingSize === undefined &&
+          parsedLines.some(lineAffectsSearch)
+        ) {
+          lifecycle.markChatDirty(myMid, chat, false);
+          stripChatStampsBestEffort(myMid, chat);
+          return;
+        }
         const database = ensureDb();
         let syncedCleanly = false;
+        let durableStripped = false;
         // FTS is visible synchronously. Fold each durable JSONL batch and
         // advance its page and search watermarks in one transaction.
         runInTransaction(database, () => {
-          if (batch) {
-            if (prevSize === 0) {
-              // A reactions-only batch has no speculative search write.
-              if (
-                pendingSize === undefined && database.prepare(
-                  "SELECT 1 FROM messages WHERE my_mid=? AND chat_mid=? LIMIT 1",
-                ).get(myMid, chat)
-              ) return;
-              forgetPages(database, myMid, chat);
-            } else if (
-              !batch.before || batch.before.ino !== stat.ino ||
-              !matchesSource(database, myMid, chat, batch.before)
-            ) return;
-            const lines = batch.lines.map((line) => {
-              const parsed = parseJsonlLine(line);
-              if (!parsed) throw new Error("Invalid appended history row");
-              return parsed;
-            });
-            const merged = appendPages(database, myMid, chat, stat, lines);
-            for (const [id, rec] of merged) {
-              // A cold re-fetch may have reached FTS before its deletion marker was loaded.
-              if (rec._deleted === true) {
-                removeSearchRow(database, myMid, chat, id);
-              }
+          if (prevSize === 0 && pendingSize === undefined) {
+            if (
+              database.prepare(
+                "SELECT 1 FROM messages WHERE my_mid = ? AND chat_mid = ? LIMIT 1",
+              ).get(myMid, chat)
+            ) {
+              stripChatStampsInTx(database, myMid, chat);
+              durableStripped = true;
+              return;
+            }
+          }
+          if (parsedLines && prevSize > 0) {
+            const before = batch?.before;
+            if (
+              !before || before.size !== prevSize || before.ino !== stat.ino ||
+              !matchesSource(database, myMid, chat, before)
+            ) {
+              stripChatStampsInTx(database, myMid, chat);
+              durableStripped = true;
+              return;
             }
           }
           if (pendingSize !== undefined && batch?.hasPending) {
@@ -759,35 +814,85 @@ export function createMessageIndex(
           } else if (prevSize === 0 || pendingSize !== undefined) {
             const res = database.prepare(
               `INSERT INTO indexed_files (my_mid, chat_mid, size, mtime_ms, ino)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
-               size = excluded.size,
-               mtime_ms = excluded.mtime_ms,
-               ino = excluded.ino
-             WHERE indexed_files.size = 0`,
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(my_mid, chat_mid) DO UPDATE SET
+                 size = excluded.size,
+                 mtime_ms = excluded.mtime_ms,
+                 ino = excluded.ino
+               WHERE indexed_files.size = 0`,
             ).run(myMid, chat, stat.size, stat.mtimeMs, stat.ino);
+            syncedCleanly = Number(res.changes ?? 0) > 0;
+          } else if (batch?.before) {
+            const res = database.prepare(
+              `UPDATE indexed_files
+               SET size = ?, mtime_ms = ?, ino = ?
+               WHERE my_mid = ? AND chat_mid = ? AND size = ?
+                 AND mtime_ms = ? AND ino = ?`,
+            ).run(
+              stat.size,
+              stat.mtimeMs,
+              stat.ino,
+              myMid,
+              chat,
+              batch.before.size,
+              batch.before.mtimeMs,
+              batch.before.ino,
+            );
             syncedCleanly = Number(res.changes ?? 0) > 0;
           } else {
             const res = database.prepare(
               `UPDATE indexed_files
-             SET size = ?, mtime_ms = ?, ino = ?
-             WHERE my_mid = ? AND chat_mid = ? AND size = ?`,
+               SET size = ?, mtime_ms = ?, ino = ?
+               WHERE my_mid = ? AND chat_mid = ? AND size = ?`,
             ).run(stat.size, stat.mtimeMs, stat.ino, myMid, chat, prevSize);
             syncedCleanly = Number(res.changes ?? 0) > 0;
           }
+          if (!syncedCleanly) {
+            stripChatStampsInTx(database, myMid, chat);
+            durableStripped = true;
+            return;
+          }
+          if (prevSize === 0) forgetPages(database, myMid, chat);
+          if (parsedLines) {
+            const merged = appendPages(
+              database,
+              myMid,
+              chat,
+              stat,
+              parsedLines,
+            );
+            for (const [id, rec] of merged) {
+              // A cold re-fetch may have reached FTS before its deletion marker was loaded.
+              if (rec._deleted === true) {
+                removeSearchRow(database, myMid, chat, id);
+              }
+            }
+          }
         });
-        if (!syncedCleanly) markAccountDirty(myMid);
-        else if (batch?.hasPending && pendingSize !== undefined) {
-          pendingSizes.set(key, stat.size);
-        } else pendingSizes.delete(key);
+        if (syncedCleanly) {
+          lifecycle.commitFileSynced(
+            myMid,
+            chat,
+            stat.size,
+            Boolean(batch?.hasPending && pendingSize !== undefined),
+          );
+        } else {
+          lifecycle.markChatDirty(myMid, chat, durableStripped);
+        }
       } catch {
-        markAccountDirty(myMid);
+        lifecycle.markChatDirty(myMid, chat, false);
         // Non-fatal: syncAccount reconciles against disk on its next pass.
       }
     },
     onFileCompacted(myMid, chat, before, after) {
       if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
-      if (dirtyFiles.has(`${myMid}/${chat}`)) return;
+      const decision = lifecycle.evaluateFileCompacted(myMid, chat);
+      if (decision.action === "reject") {
+        if (decision.stripDurableStamps) {
+          stripChatStampsBestEffort(myMid, chat);
+        }
+        return;
+      }
       try {
         const database = ensureDb();
         let updatedIndex = false;
@@ -807,42 +912,39 @@ export function createMessageIndex(
             before.ino,
           );
           updatedIndex = Number(idxRes.changes ?? 0) > 0;
-          database.prepare(
-            `UPDATE history_sources
-             SET size = ?, mtime_ms = ?, ino = ?
-             WHERE my_mid = ? AND chat_mid = ? AND size = ? AND mtime_ms = ? AND ino = ? AND usable = 1`,
-          ).run(
-            after.size,
-            after.mtimeMs,
-            after.ino,
-            myMid,
-            chat,
-            before.size,
-            before.mtimeMs,
-            before.ino,
-          );
+          if (updatedIndex) {
+            database.prepare(
+              `UPDATE history_sources
+               SET size = ?, mtime_ms = ?, ino = ?
+               WHERE my_mid = ? AND chat_mid = ? AND size = ? AND mtime_ms = ? AND ino = ? AND usable = 1`,
+            ).run(
+              after.size,
+              after.mtimeMs,
+              after.ino,
+              myMid,
+              chat,
+              before.size,
+              before.mtimeMs,
+              before.ino,
+            );
+          } else {
+            stripChatStampsInTx(database, myMid, chat);
+          }
         });
-        if (!updatedIndex) markAccountDirty(myMid);
+        if (!updatedIndex) lifecycle.markChatDirty(myMid, chat, true);
       } catch {
-        markAccountDirty(myMid);
+        lifecycle.markChatDirty(myMid, chat, false);
       }
     },
-    onFileDirty(myMid, chat) {
+    onFileDirty(myMid, chat, failedIds) {
       if (!SEGMENT_RE.test(myMid)) return;
-      markAccountDirty(myMid);
-      if (!SEGMENT_RE.test(chat)) return;
-      dirtyFiles.add(`${myMid}/${chat}`);
-      try {
-        const database = ensureDb();
-        runInTransaction(database, () => {
-          forgetPages(database, myMid, chat);
-          database.prepare(
-            "DELETE FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
-          ).run(myMid, chat);
-        });
-      } catch {
-        // The in-memory dirty flag also overrides matching stamps.
+      if (!SEGMENT_RE.test(chat)) {
+        lifecycle.markAccountDirty(myMid);
+        return;
       }
+      lifecycle.markChatDirty(myMid, chat, false);
+      if (failedIds?.size) lifecycle.failedBatch(myMid, chat, failedIds);
+      stripChatStampsBestEffort(myMid, chat);
     },
   };
 
@@ -863,19 +965,13 @@ export function createMessageIndex(
     try {
       const database = ensureDb();
       runInTransaction(database, () => {
-        beginPending(database, myMid, chatMid);
         removeSearchRow(database, myMid, chatMid, id);
-        database.prepare(
-          `UPDATE history_rows SET payload=?, sort_id=NULL WHERE my_mid=? AND chat_mid=? AND id=?`,
-        ).run(
-          JSON.stringify({ chatMid, id, _deleted: true }),
-          myMid,
-          chatMid,
-          id,
-        );
+        stripChatStampsInTx(database, myMid, chatMid);
       });
+      lifecycle.markChatDirty(myMid, chatMid, true);
       noteWriteForCheckpoint(database);
     } catch (err) {
+      lifecycle.markChatDirty(myMid, chatMid);
       resetDbOnFailure(err);
     }
   }
@@ -899,9 +995,11 @@ export function createMessageIndex(
         ).run(myMid, chatMid);
         changed = deleted.length > 0 || Number(idxRes.changes ?? 0) > 0;
       });
+      lifecycle.onChatDeleted(myMid, chatMid);
       if (changed) reclaimFreelist(database);
       noteWriteForCheckpoint(database);
     } catch (err) {
+      lifecycle.markChatDirty(myMid, chatMid);
       resetDbOnFailure(err);
     }
   }
@@ -911,10 +1009,7 @@ export function createMessageIndex(
     messagesRoot: string,
   ): Promise<void> {
     if (!SEGMENT_RE.test(myMid)) return;
-    const epoch = accountEpochs.get(myMid) ?? 0;
-    accountEpochs.set(myMid, epoch);
-    const globalEpoch = globalDirtyEpoch;
-    syncedAccounts.delete(myMid);
+    const syncSession = lifecycle.beginAccountSync(myMid);
     let incomplete = false;
     const dir = `${messagesRoot}/${myMid}`;
     const diskFiles = new Map<
@@ -1001,16 +1096,14 @@ export function createMessageIndex(
         knownChats.add(r.chat_mid);
       }
 
-      for (const key of dirtyFiles) {
-        if (key.startsWith(`${myMid}/`)) {
-          knownChats.add(key.slice(myMid.length + 1));
-        }
+      for (const chatMid of lifecycle.trackedChatsForAccount(myMid)) {
+        knownChats.add(chatMid);
       }
 
       // Prune chats whose files are absent on disk.
       const removedChats = [...knownChats]
         .filter((chatMid) => {
-          if (pendingFiles.has(`${myMid}/${chatMid}`)) {
+          if (lifecycle.isPending(myMid, chatMid)) {
             incomplete = true;
             return false;
           }
@@ -1043,32 +1136,34 @@ export function createMessageIndex(
           }
           deleteCjkFtsRowids(database, delRowids);
         });
-        for (const chat of removedChats) dirtyFiles.delete(`${myMid}/${chat}`);
+        for (const chat of removedChats) {
+          lifecycle.onChatDeleted(myMid, chat);
+        }
         reclaimFreelist(database);
       }
 
       for (const [chatMid, info] of diskFiles) {
-        const key = `${myMid}/${chatMid}`;
-        if (pendingFiles.has(key)) {
+        if (lifecycle.isPending(myMid, chatMid)) {
           incomplete = true;
           continue;
         }
         const prev = indexedByChat.get(chatMid);
         if (
-          !dirtyFiles.has(key) && prev && prev.pages >= 0 &&
-          prev.size === info.size &&
+          lifecycle.canReadPage(myMid, chatMid) && prev &&
+          prev.pages >= 0 && prev.size === info.size &&
           prev.mtimeMs === info.mtimeMs && prev.ino === info.ino
         ) {
           continue;
         }
         // Only our own successful flush can vouch for an append. Outside
         // changes can rewrite the prefix without replacing the inode.
+        const token = lifecycle.beginChatReconcile(myMid, chatMid);
         const batch = pageBatch();
         try {
           await scanJsonl(info.path, batch.add);
           // No await between the final checks and the transaction. A pending
           // recall is already in FTS but may still be waiting for JSONL flush.
-          if (pendingFiles.has(key)) {
+          if (!lifecycle.canCommitChatReconcile(myMid, chatMid, token)) {
             incomplete = true;
             continue;
           }
@@ -1131,15 +1226,9 @@ export function createMessageIndex(
                ino = excluded.ino`,
           ).run(myMid, chatMid, info.size, info.mtimeMs, info.ino);
         });
-        dirtyFiles.delete(key);
+        lifecycle.commitChatReconcile(myMid, chatMid, token);
       }
-      if (
-        !incomplete &&
-        globalDirtyEpoch === globalEpoch &&
-        (accountEpochs.get(myMid) ?? 0) === epoch
-      ) {
-        syncedAccounts.add(myMid);
-      }
+      lifecycle.finishAccountSync(myMid, syncSession, incomplete);
       checkpointWalIfLarge(database, dbPath);
     } catch (err) {
       resetDbOnFailure(err);
@@ -1151,7 +1240,7 @@ export function createMessageIndex(
     messagesRoot: string,
   ): Promise<boolean> {
     if (!SEGMENT_RE.test(myMid)) return false;
-    while (!syncedAccounts.has(myMid)) {
+    while (!lifecycle.isAccountSynced(myMid)) {
       const inflight = syncInFlight.get(myMid);
       if (inflight) {
         await inflight;
@@ -1324,6 +1413,7 @@ export function createMessageIndex(
           cursorIdSort = row.id_sort;
 
           if (!args.chat && isHidden(row.chat_mid)) continue;
+          if (lifecycle.isUncommitted(myMid, row.chat_mid, row.id)) continue;
 
           let snippet = "";
           let match: [number, number] = [0, 0];
@@ -1419,7 +1509,9 @@ export function createMessageIndex(
         content_type: string;
         recalled_text: string;
       }[];
-      return rows.map((row) => ({
+      return rows.filter((row) =>
+        !lifecycle.isUncommitted(myMid, row.chat_mid, row.id)
+      ).map((row) => ({
         chat: row.chat_mid,
         id: row.id,
         from: row.sender_mid,
@@ -1445,8 +1537,7 @@ export function createMessageIndex(
   }
 
   function close(): void {
-    recentPages.clear();
-    markAccountDirty();
+    lifecycle.onDatabaseReset();
     if (db) {
       checkpointWalIfLarge(db, dbPath);
       closeQuietly(db);

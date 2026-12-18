@@ -60,6 +60,9 @@ export const published = [];
 let store;
 export function configure(value) { store = value; }
 async function sessionStorage() { return store; }
+async function clearEvents(required) {
+  if (!required) throw new Error("expected durable clear before QR commit");
+}
 let client = null;
 let loginInFlight = false;
 let loginOperation = null;

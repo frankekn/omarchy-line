@@ -68,7 +68,7 @@ import {
 } from "./modules/state.ts";
 import { MEDIA_SWEEP_MS, sweepMedia } from "./modules/caches.ts";
 import { pollBackstopRefresh } from "./modules/refresh.ts";
-import { logResources } from "./modules/session.ts";
+import { logResources, stopAutomaticWork } from "./modules/session.ts";
 import {
   createLocalBridgeBus,
   serve,
@@ -286,6 +286,7 @@ async function main() {
     // Before anything else: a resume in flight or a retry about to fire must
     // not reach LINE inside the exit cap below.
     refuseLoginsForStop();
+    stopAutomaticWork();
     profileManager?.close();
     // The dbus-monitor child does not share our process group under systemd,
     // so it has to be killed explicitly or it outlives the daemon.

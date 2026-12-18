@@ -27,7 +27,7 @@ Run these from the repository root before you open a pull request. Each one
 must exit 0.
 
 ```bash
-(cd daemon && deno task check && deno task no-any && deno task lint && deno task fmt && deno task test)
+(cd daemon && deno task check && deno task no-any && deno task lint && deno task lint:architecture && deno task lint:docs && deno task fmt && deno task test)
 node tests/qml/run.js
 python3 tests/qml/supervisor_test.py
 tests/qml/keytest/run.sh
@@ -44,6 +44,22 @@ rm -rf -- "$qml_imports"
   `deno task test` runs the daemon tests. It imports `panelserver.ts` for
   socket dispatch. Pure functions that still live inside daemon code are
   sliced out between `// enil:*` markers and tested on their own.
+- `deno task lint:architecture` checks production imports, privileged calls
+  and test isolation. Run it in `daemon/` before running the full suite.
+  It uses Deno's built-in lint API and module graph. The same tests run in
+  `deno task test`. `architecture_test.ts` checks dependency edges.
+  `ownership_test.ts` checks common call forms, literal RPC names and SQL
+  writes. `test_isolation_test.ts` checks known state-writing imports and
+  commands in `deno.json` and workflow files. These checks cannot verify
+  arbitrary runtime indirection or intercept commands typed into a shell.
+- `deno task lint:docs` compares the working tree with `HEAD`, including
+  untracked Markdown. It also checks the staged snapshot separately so an
+  unstaged translation cannot mask a one-sided commit. To include commits on a branch, use
+  `deno task lint:docs "$(git merge-base HEAD origin/main)"` in `daemon/`.
+  CI compares the PR merge result with the base commit, or a push with its
+  previous tip. An unavailable base fails the comparison. Manual runs and
+  initial pushes check the current file pairs.
+  See [CONTRIBUTING.md](../CONTRIBUTING.md) for the scope.
 - `node tests/qml/run.js` slices function bodies out of `Panel.qml` and runs
   them. It needs no daemon, socket, or state directory.
 - `python3 tests/qml/supervisor_test.py` exercises recovery under an offscreen
@@ -71,6 +87,31 @@ choices keep it passing with the submodule in place. `daemon/deno.json` sets
 `nodeModulesDir` to `"none"`, so no `daemon/node_modules/` symlinks appear.
 The fork's root `README.md` is a real file, not a symlink. Keep both in mind
 before you change either.
+
+## Test isolation and failure cases
+
+Keep tests that write daemon state in a disposable directory. Import
+`statehome_helper.ts` before runtime modules so configuration sees the
+isolated `XDG_STATE_HOME`. An isolated child process may instead set its own
+state home before import and restrict write permissions to that directory.
+Never use `deno test --parallel` for the daemon suite. Workers share process
+environment variables, so one worker restoring the old value can redirect
+another worker's writes to the real profile. Run fault tests with synthetic
+data and restore patched APIs in `finally`.
+
+| Area changed | Cases to exercise | Starting points |
+|---|---|---|
+| Session and background work | Logout during a request, account switch, restriction followed by manual lift | `stoplogin_test.ts`, `modules/session_lifecycle_test.ts`, `refreshsession_test.ts` |
+| Archive and index | Partial reads, failed writes, lock or rollback, restart, recalls and local deletes after rebuild | `store_test.ts`, `index_test.ts` |
+| Event replay | Gaps, malformed rows, interrupted logout, profile isolation | `eventlog_test.ts`, `modules/eventlog_clear_test.ts`, `web/bridge_replay_test.ts` |
+| Media | Last subscriber cancellation, stale completion, retry after reconnect | `mediacache_test.ts`, `media_archive_test.ts`, `web/controller_recovery_test.ts` |
+| Browser | Delayed replies, quiet reconnect, slow link, IME, multiple tabs and scroll retention | `web/sync_engine_test.ts`, `web/ui_test.ts`, `tests/web/run.js` in both browsers |
+| QML | Offscreen keyboard navigation, supervisor recovery, stub interaction | Panel commands above |
+
+Tests in the table are relative to `daemon/` except `tests/web/`. Prefer
+importing a module directly. If you edit a sliced function, check all harnesses
+that copy its source and supply its dependencies. Keep a behavioral regression
+test for the actual failure.
 
 ## Run the panel against the stub
 
@@ -247,8 +288,8 @@ The separate boot authentication suite uses the same settings:
 deno run --frozen -A tests/web/boot-rtt.js
 ```
 
-`run.js` registers 34 suites. To run the same 34 WebKit suites and startup
-test as CI, install Playwright's matching WebKit and run:
+With no arguments `run.js` runs all registered suites. To match CI, install
+Playwright's WebKit and run the browser suites and startup test together.
 
 ```bash
 npx --yes playwright@1.64.1 install webkit
@@ -381,14 +422,14 @@ config, your state, and your daemon are not touched. A capture larger than
 ## CI
 
 `.github/workflows/ci.yml` runs for pushes to `main` and for every pull request.
-Each job runs on a fresh Ubuntu amd64 machine hosted by Checklane (labels
-`checklane-2vcpu` and `checklane-4vcpu`), removed when the job ends. Checklane
-runs the job, so it can see the source and the job token. The repository is private, so
-only its owner can start a run. It uses no secrets and has read-only access to
-the repository; keep the workflow free of secrets. It runs the local checks except
-`omarchy plugin validate` and `qmllint`, which need the Omarchy shell. It runs
+Both jobs use fresh Checklane Ubuntu amd64 machines (`checklane-2vcpu`)
+with read-only repository access. Keep workflow steps free of secrets.
+The checks job runs the architecture and documentation gates before the daemon
+suite. It reports a skip when Quickshell is missing. Run supervisor tests on a
+Quickshell host for QML changes. `omarchy plugin validate` and `qmllint` need
+a local Omarchy shell. CI runs
 the Chromium browser suites, real daemon smoke, startup, compiled-assets,
-state-notify and descriptor exhaustion tests. A separate job runs selected
+state-notify and descriptor exhaustion tests. A separate job runs the
 WebKit browser suites and the startup test. It also runs
 `sh -n daemon/enil-run.sh` and a check that `manifest.json` has `id`, `name`,
 and `version`.

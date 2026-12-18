@@ -1455,3 +1455,589 @@ Deno.test("syncAccount prunes orphan messages when new chat fails first write or
     }
   });
 });
+
+Deno.test("mixed failed writes cannot surface in FTS or a cold re-fetch while markers await retry", async () => {
+  await withEnv(async (_dir, root, path) => {
+    const index = createMessageIndex(path);
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const file = `${root}/${ME}/${A}.jsonl`;
+    const write = Deno.writeTextFile;
+    try {
+      store.append(ME, A, [msg(1, "old"), msg(2, "removed"), msg(3, "kept")]);
+      await store.flush();
+      await index.syncAccountIfNeeded(ME, root);
+      Deno.writeTextFile = (p, text, opts) =>
+        p === file
+          ? Promise.reject(new Error("disk full"))
+          : write(p, text, opts);
+      store.tombstone(ME, A, "1");
+      store.deleteMessage(ME, A, "2");
+      store.append(ME, A, [msg(4, "ghost")]);
+      await store.flush();
+      Deno.writeTextFile = write;
+      assertEquals(store.append(ME, A, [msg(1, "old"), msg(2, "removed")]), []);
+      await index.syncAccountIfNeeded(ME, root);
+      // The raw SQLite row exists until replay, but is never a search hit.
+      assertEquals(index.getMessageRow(ME, A, "4")?.text, "ghost");
+      assertEquals(index.search(ME, args("ghost"), () => false).hits, []);
+      assertEquals(
+        index.search(ME, args("kept"), () => false).hits.map((row) => row.id),
+        ["3"],
+      );
+      await store.flush();
+      // The file is now durable but no read has reloaded the cache yet.
+      assertEquals(store.append(ME, A, [msg(2, "removed")]), []);
+      await index.syncAccountIfNeeded(ME, root);
+      assertEquals(index.getMessageRow(ME, A, "2"), null);
+      assertEquals(index.getMessageRow(ME, A, "1")?.unsent, 1);
+      assertEquals(index.getMessageRow(ME, A, "4"), null);
+    } finally {
+      Deno.writeTextFile = write;
+      await store.flush();
+      index.close();
+    }
+  });
+});
+
+function readChatStamps(
+  dbPath: string,
+  myMid: string,
+  chatMid: string,
+): { indexed: boolean; history: boolean } {
+  const inspect = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const indexed = Boolean(
+      inspect.prepare(
+        "SELECT 1 FROM indexed_files WHERE my_mid = ? AND chat_mid = ?",
+      ).get(myMid, chatMid),
+    );
+    const history = Boolean(
+      inspect.prepare(
+        "SELECT 1 FROM history_sources WHERE my_mid = ? AND chat_mid = ?",
+      ).get(myMid, chatMid),
+    );
+    return { indexed, history };
+  } finally {
+    inspect.close();
+  }
+}
+
+Deno.test("first-write speculative rollback cannot certify missing search rows across later writes, compaction, or restart", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const index = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const store = createMessageStore(root, {
+      onWrite: index.storeObserver,
+      compactMinLines: 3,
+    });
+    const pathA = `${root}/${ME}/${A}.jsonl`;
+    try {
+      // Seed an unrelated chat so index.db schema exists before A's first write.
+      store.append(ME, B, [msg(100, "seed-b", { to: B })]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+
+      // Force a real SQLite transaction rollback during A's first speculative write.
+      const fault = new DatabaseSync(dbPath);
+      try {
+        fault.exec(
+          `CREATE TRIGGER test_fail_first_write
+           BEFORE INSERT ON messages
+           WHEN new.chat_mid = '${A}' AND new.id = '1'
+           BEGIN
+             SELECT RAISE(ABORT, 'simulated rollback');
+           END;`,
+        );
+        store.append(ME, A, [msg(1, "missed first write")]);
+        fault.exec("DROP TRIGGER test_fail_first_write;");
+      } finally {
+        fault.close();
+      }
+      assertEquals(index.getMessageRow(ME, A, "1"), null);
+
+      // A later write before flush still updates FTS immediately, without clearing dirty.
+      store.append(ME, A, [msg(2, "second before flush")]);
+      assertEquals(
+        index.search(ME, args("second before flush"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["2"],
+      );
+      await store.flush();
+
+      // Subsequent clean flush and compaction must not certify A while msg(1) is missing.
+      store.append(ME, A, [msg(3, "later after flush")]);
+      for (let i = 0; i < 6; i++) store.reactions(ME, A, "2", new Map());
+      await store.flush();
+      assertEquals(
+        index.search(ME, args("later after flush"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["3"],
+      );
+      assertEquals(
+        (await store.tail(ME, A, 10))?.map((r) => r.id),
+        ["1", "2", "3"],
+      );
+      await store.flush();
+      assertEquals(
+        (await Deno.readTextFile(pathA)).trim().split("\n").length,
+        3,
+      );
+      assertEquals(readChatStamps(dbPath, ME, A), {
+        indexed: false,
+        history: false,
+      });
+      assertEquals(
+        index.storeObserver.readPage!(ME, A, stamp(await Deno.stat(pathA)), {
+          count: 10,
+        }),
+        undefined,
+      );
+    } finally {
+      index.close();
+    }
+
+    // After restart, a later append + flush still cannot falsely certify A.
+    const reopened = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const nextStore = createMessageStore(root, {
+      onWrite: reopened.storeObserver,
+    });
+    try {
+      nextStore.append(ME, A, [msg(4, "after restart")]);
+      assertEquals(
+        reopened.search(ME, args("after restart"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["4"],
+      );
+      await nextStore.flush();
+      assertEquals(readChatStamps(dbPath, ME, A), {
+        indexed: false,
+        history: false,
+      });
+      assertEquals(await reopened.syncAccountIfNeeded(ME, root), true);
+      assertEquals(
+        reopened.search(ME, args("missed first write"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["1"],
+      );
+      const infoA = stamp(await Deno.stat(pathA));
+      assertEquals(
+        reopened.storeObserver.readPage!(ME, A, infoA, { count: 10 })?.map(
+          (r) => r.id,
+        ),
+        ["1", "2", "3", "4"],
+      );
+      assertEquals(await reopened.syncAccountIfNeeded(ME, root), false);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+Deno.test("speculative rollback on existing chat invalidates page cache per chat and blocks direct flush or compaction certification", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const C = "c" + "c".repeat(31);
+    const index = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const pathA = `${root}/${ME}/${A}.jsonl`;
+    const pathB = `${root}/${ME}/${B}.jsonl`;
+    const pathC = `${root}/${ME}/${C}.jsonl`;
+    try {
+      store.append(ME, A, [msg(1, "alpha")]);
+      store.append(ME, B, [msg(10, "bravo", { to: B })]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+
+      // Warm recentPages cache for both A and B.
+      const infoA = stamp(await Deno.stat(pathA));
+      const infoB = stamp(await Deno.stat(pathB));
+      assertEquals(
+        index.storeObserver.readPage!(ME, A, infoA, { count: 5 })?.map(
+          (r) => r.id,
+        ),
+        ["1"],
+      );
+      assertEquals(
+        index.storeObserver.readPage!(ME, B, infoB, { count: 5 })?.map(
+          (r) => r.id,
+        ),
+        ["10"],
+      );
+
+      // Roll back onAppend after DELETE FROM indexed_files ran inside the tx.
+      const fault = new DatabaseSync(dbPath);
+      let threw = false;
+      try {
+        fault.exec(
+          `CREATE TRIGGER test_fail_existing_write
+           BEFORE INSERT ON messages
+           WHEN new.chat_mid = '${A}' AND new.id = '2'
+           BEGIN
+             SELECT RAISE(ABORT, 'simulated rollback');
+           END;`,
+        );
+        index.storeObserver.setPending!(`${ME}/${A}`, true);
+        try {
+          index.storeObserver.onAppend!(ME, A, [msg(2, "rolled back")]);
+        } catch {
+          threw = true;
+        }
+        fault.exec("DROP TRIGGER test_fail_existing_write;");
+      } finally {
+        fault.close();
+      }
+      assert(threw);
+
+      // Page cache for A is invalidated, while clean sibling chat B stays readable.
+      assertEquals(
+        index.storeObserver.readPage!(ME, A, infoA, { count: 5 }),
+        undefined,
+      );
+      assertEquals(
+        index.storeObserver.readPage!(ME, B, infoB, { count: 5 })?.map(
+          (r) => r.id,
+        ),
+        ["10"],
+      );
+
+      // Direct compaction before any onFileDirty must refuse and strip A's stamps.
+      index.storeObserver.onFileCompacted!(ME, A, infoA, {
+        size: infoA.size + 1,
+        mtimeMs: infoA.mtimeMs + 1,
+        ino: infoA.ino + 1,
+      });
+      assertEquals(readChatStamps(dbPath, ME, A), {
+        indexed: false,
+        history: false,
+      });
+      assertEquals(readChatStamps(dbPath, ME, B), {
+        indexed: true,
+        history: true,
+      });
+      index.storeObserver.setPending!(`${ME}/${A}`, false);
+
+      // First-write DB lock failure followed by direct onFileSynced must not certify C.
+      const lock = new DatabaseSync(dbPath);
+      let locked = false;
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        index.storeObserver.setPending!(`${ME}/${C}`, true);
+        try {
+          index.storeObserver.onAppend!(ME, C, [
+            msg(1, "locked first c", { to: C }),
+          ]);
+        } catch {
+          locked = true;
+        }
+      } finally {
+        lock.close();
+      }
+      assert(locked);
+
+      const lineC = JSON.stringify({
+        chatMid: C,
+        ...msg(1, "locked first c", { to: C }),
+      }) + "\n";
+      await Deno.writeTextFile(pathC, lineC, { mode: 0o600 });
+      const infoC = stamp(await Deno.stat(pathC));
+      index.storeObserver.onFileSynced!(ME, C, 0, infoC, {
+        before: null,
+        lines: [lineC],
+        hasPending: false,
+      });
+      index.storeObserver.setPending!(`${ME}/${C}`, false);
+      assertEquals(readChatStamps(dbPath, ME, C), {
+        indexed: false,
+        history: false,
+      });
+      assertEquals(index.getMessageRow(ME, C, "1"), null);
+    } finally {
+      await store.flush().catch(() => {});
+      index.close();
+    }
+
+    // After restart with empty messages rows for C, a later append + flush
+    // still cannot certify C because baseline 0 !== existing file size.
+    const reopened = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const nextStore = createMessageStore(root, {
+      onWrite: reopened.storeObserver,
+    });
+    try {
+      nextStore.append(ME, C, [msg(2, "after restart empty", { to: C })]);
+      await nextStore.flush();
+      assertEquals(readChatStamps(dbPath, ME, C), {
+        indexed: false,
+        history: false,
+      });
+      assertEquals(await reopened.syncAccountIfNeeded(ME, root), true);
+      assertEquals(
+        reopened.search(ME, args("locked first c"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["1"],
+      );
+      assertEquals(
+        reopened.search(ME, args("after restart empty"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["2"],
+      );
+      assertEquals(await reopened.syncAccountIfNeeded(ME, root), false);
+    } finally {
+      await nextStore.flush().catch(() => {});
+      reopened.close();
+    }
+  });
+});
+
+Deno.test("overlapping flush cannot certify pages or search when concurrent speculative append fails under DB lock", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const index = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const pathA = `${root}/${ME}/${A}.jsonl`;
+    const origWriteText = Deno.writeTextFile;
+    let injected = false;
+    try {
+      store.append(ME, A, [msg(1, "base")]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+
+      store.append(ME, A, [msg(2, "in-flight")]);
+      Deno.writeTextFile = async (file, data, options) => {
+        await origWriteText(file, data, options);
+        if (file === pathA && !injected) {
+          injected = true;
+          // Lock SQLite mid-flush so the overlapping append's observer fails
+          // while flushFile #1 still holds dirty=false.
+          const lock = new DatabaseSync(dbPath);
+          try {
+            lock.exec("BEGIN IMMEDIATE");
+            store.append(ME, A, [msg(3, "locked overlap")]);
+          } finally {
+            lock.close();
+          }
+        }
+      };
+
+      await store.flush();
+      assert(injected);
+      assertEquals(readChatStamps(dbPath, ME, A), {
+        indexed: false,
+        history: false,
+      });
+      assertEquals(index.getMessageRow(ME, A, "3"), null);
+
+      // Flush msg(3), then append and flush msg(4) cleanly.
+      await store.flush();
+      store.append(ME, A, [msg(4, "after overlap")]);
+      assertEquals(
+        index.search(ME, args("after overlap"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["4"],
+      );
+      await store.flush();
+      assertEquals(readChatStamps(dbPath, ME, A), {
+        indexed: false,
+        history: false,
+      });
+
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      assertEquals(
+        index.search(ME, args("locked overlap"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["3"],
+      );
+      const infoA = stamp(await Deno.stat(pathA));
+      assertEquals(
+        index.storeObserver.readPage!(ME, A, infoA, { count: 10 })?.map(
+          (r) => r.id,
+        ),
+        ["1", "2", "3", "4"],
+      );
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+    } finally {
+      Deno.writeTextFile = origWriteText;
+      await store.flush().catch(() => {});
+      index.close();
+    }
+  });
+});
+
+Deno.test("failed recall observer recovers recalled text and failed delete flush never corrupts cached history", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const index = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const pathB = `${root}/${ME}/${B}.jsonl`;
+    const origWriteText = Deno.writeTextFile;
+    try {
+      // Part A: failed onTombstone under DB lock followed by flush and later write.
+      store.append(ME, A, [msg(1, "secret to recall")]);
+      store.append(ME, B, [
+        msg(10, "keep-history", { to: B }),
+        msg(11, "stay-history", { to: B }),
+      ]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+
+      const lockA = new DatabaseSync(dbPath);
+      try {
+        lockA.exec("BEGIN IMMEDIATE");
+        store.tombstone(ME, A, "1");
+      } finally {
+        lockA.close();
+      }
+      await store.flush();
+
+      store.append(ME, A, [msg(2, "after recall")]);
+      await store.flush();
+      assertEquals(readChatStamps(dbPath, ME, A), {
+        indexed: false,
+        history: false,
+      });
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      assertEquals(
+        index.search(ME, args("secret to recall"), () => false).hits,
+        [],
+      );
+      assertEquals(
+        index.listRecalled(ME, { chat: A })[0]?.recalledText,
+        "secret to recall",
+      );
+      assertEquals(
+        index.search(ME, args("after recall"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["2"],
+      );
+
+      // Part B: deleteMessage succeeds in FTS, JSONL flush fails under DB lock, then restart.
+      store.deleteMessage(ME, B, "10");
+      assertEquals(
+        index.search(ME, args("keep-history"), () => false).hits,
+        [],
+      );
+      const lockB = new DatabaseSync(dbPath);
+      Deno.writeTextFile = (file, data, options) => {
+        if (file === pathB) {
+          return Promise.reject(new Error("simulated disk full"));
+        }
+        return origWriteText(file, data, options);
+      };
+      try {
+        lockB.exec("BEGIN IMMEDIATE");
+        await store.flush();
+      } finally {
+        lockB.close();
+        Deno.writeTextFile = origWriteText;
+      }
+    } finally {
+      Deno.writeTextFile = origWriteText;
+      index.close();
+    }
+
+    const reopened = createMessageIndex(dbPath);
+    try {
+      // Open index.db before syncAccount to simulate a live page read after restart.
+      assertEquals(reopened.getMessageRow(ME, B, "10"), null);
+      const infoB = stamp(await Deno.stat(pathB));
+      assertEquals(
+        reopened.storeObserver.readPage!(ME, B, infoB, { count: 10 })?.map(
+          (r) => r.id,
+        ),
+        ["10", "11"],
+      );
+      assertEquals(await reopened.syncAccountIfNeeded(ME, root), true);
+      assertEquals(
+        reopened.search(ME, args("keep-history"), () => false).hits.map(
+          (h) => h.id,
+        ),
+        ["10"],
+      );
+      assertEquals(
+        reopened.storeObserver.readPage!(ME, B, infoB, { count: 10 })?.map(
+          (r) => r.id,
+        ),
+        ["10", "11"],
+      );
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+Deno.test("per-chat dirty invalidation reconciles dirty chat without re-reading clean or pending sibling chats", async () => {
+  await withEnv(async (_dir, root, dbPath) => {
+    const ME2 = "u" + "0".repeat(31) + "2";
+    const C = "c" + "c".repeat(31);
+    const index = createMessageIndex(dbPath, { busyTimeoutMs: 0 });
+    const store = createMessageStore(root, { onWrite: index.storeObserver });
+    const pathA = `${root}/${ME}/${A}.jsonl`;
+    const pathB = `${root}/${ME}/${B}.jsonl`;
+    const pathC = `${root}/${ME}/${C}.jsonl`;
+    const origReadText = Deno.readTextFile;
+    let readsA = 0;
+    let readsB = 0;
+    let readsC = 0;
+    try {
+      store.append(ME, A, [msg(1, "chat-a")]);
+      store.append(ME, B, [msg(2, "chat-b", { to: B })]);
+      store.append(ME2, A, [msg(3, "other-account")]);
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+      assertEquals(await index.syncAccountIfNeeded(ME2, root), true);
+      assertEquals(await index.syncAccountIfNeeded(ME2, root), false);
+
+      // Fail speculative write only on ME/A; ME2 must remain synced.
+      const lock = new DatabaseSync(dbPath);
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        store.append(ME, A, [msg(4, "missed-a")]);
+      } finally {
+        lock.close();
+      }
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME2, root), false);
+
+      // Keep ME/C pending while reconciling ME/A.
+      store.append(ME, C, [msg(5, "pending-c", { to: C })]);
+
+      Deno.readTextFile = ((
+        file: string | URL,
+        options?: Deno.ReadFileOptions,
+      ) => {
+        if (file === pathA) readsA++;
+        if (file === pathB) readsB++;
+        if (file === pathC) readsC++;
+        return origReadText(file, options);
+      }) as typeof Deno.readTextFile;
+
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      assertEquals(readsA, 1);
+      assertEquals(readsB, 0);
+      assertEquals(readsC, 0);
+      assertEquals(
+        index.search(ME, args("missed-a"), () => false).hits.map((h) => h.id),
+        ["4"],
+      );
+      assertEquals(index.getMessageRow(ME, C, "5")?.text, "pending-c");
+
+      // After C flushes cleanly, sync completes without re-reading B or C.
+      await store.flush();
+      assertEquals(await index.syncAccountIfNeeded(ME, root), true);
+      assertEquals(readsA, 1);
+      assertEquals(readsB, 0);
+      assertEquals(readsC, 0);
+      assertEquals(await index.syncAccountIfNeeded(ME, root), false);
+    } finally {
+      Deno.readTextFile = origReadText;
+      await store.flush().catch(() => {});
+      index.close();
+    }
+  });
+});

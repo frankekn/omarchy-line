@@ -1,17 +1,20 @@
 /**
- * Executable import boundaries for the daemon's first refactor slice.
+ * Executable import boundaries for daemon, Agent and browser entrypoints.
  *
  * This intentionally checks high-signal forbidden edges instead of encoding a
  * complete directory allowlist.  Deno resolves both code and type-only edges;
  * the latter matter here because the Web server is intentionally independent
  * of daemon implementation modules.
  */
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 
 const DAEMON_DIR = new URL("./", import.meta.url);
 const DAEMON_PREFIX = DAEMON_DIR.href;
 const MODULES_PREFIX = new URL("./modules/", DAEMON_DIR).href;
 const WEB_PREFIX = new URL("./web/", DAEMON_DIR).href;
+const PUBLIC_PREFIX = new URL("web/public/", DAEMON_DIR).href;
+const SQLITE = new URL("modules/sqlite.ts", DAEMON_DIR).href;
+const SQLITE_OWNERS = new Set(["modules/index.ts", "modules/eventlog.ts"]);
 const VENDOR_PREFIX = new URL("./vendor/", DAEMON_DIR).href;
 const PROXY_ENTRY = new URL("./proxy.ts", DAEMON_DIR).href;
 const DAEMON_ENTRY = new URL("./daemon.ts", DAEMON_DIR).href;
@@ -27,6 +30,8 @@ interface ModuleInfo {
   dependencies?: Array<{
     code?: ResolvedDependency;
     type?: ResolvedDependency;
+    isDynamic?: boolean;
+    specifier?: string;
   }>;
 }
 
@@ -44,7 +49,48 @@ async function resolvedGraph(entry: string): Promise<InfoResult> {
   const output = await command.output();
   const stderr = new TextDecoder().decode(output.stderr);
   assert(output.success, `deno info failed for ${entry}: ${stderr}`);
-  return JSON.parse(new TextDecoder().decode(output.stdout)) as InfoResult;
+  const graph = JSON.parse(
+    new TextDecoder().decode(output.stdout),
+  ) as InfoResult;
+  assertProductionEdges(graph);
+  return graph;
+}
+
+// Only inspect imports in the production graphs. The vendor and the test
+// harness (which loads isolated source slices) have separate conventions.
+function assertProductionEdges(graph: InfoResult) {
+  for (const module of graph.modules) {
+    if (
+      !module.specifier.startsWith(DAEMON_PREFIX) ||
+      module.specifier.startsWith(VENDOR_PREFIX)
+    ) continue;
+    const path = module.specifier.slice(DAEMON_PREFIX.length);
+    for (const edge of module.dependencies ?? []) {
+      assert(
+        !edge.isDynamic,
+        `dynamic runtime import in ${path}: ${edge.specifier}`,
+      );
+      for (const kind of ["code", "type"] as const) {
+        const target = edge[kind]?.specifier;
+        if (!target) continue;
+        if (target === SQLITE || target === "node:sqlite") {
+          const handle = target === "node:sqlite" &&
+            (path === "modules/sqlite.ts" ||
+              (path === "modules/historypages.ts" && kind === "type"));
+          assert(
+            handle || SQLITE_OWNERS.has(path),
+            `SQLite boundary: ${path} -> ${target}`,
+          );
+        }
+        if (module.specifier.startsWith(PUBLIC_PREFIX)) {
+          assert(
+            target.startsWith(PUBLIC_PREFIX),
+            `browser import outside web/public: ${path} -> ${target}`,
+          );
+        }
+      }
+    }
+  }
 }
 
 function localDependencies(
@@ -147,6 +193,98 @@ function assertStandaloneWeb(graph: InfoResult): void {
     );
   }
 }
+
+Deno.test("storage lifecycle and bridge adapters remain independent", async () => {
+  const leaf = "modules/index-lifecycle.ts";
+  const graph = await resolvedGraph(leaf);
+  const lifecycle = graph.modules.find((m) =>
+    m.specifier === DAEMON_PREFIX + leaf
+  );
+  assert(lifecycle);
+  assertEquals(
+    lifecycle.dependencies?.length ?? 0,
+    0,
+    `${leaf} must remain dependency-free`,
+  );
+  for (const entry of ["web/state-feed.ts", "web/event-replay.ts"]) {
+    const graph = await resolvedGraph(entry);
+    assert(
+      !graph.modules.some((m) => m.specifier === WEB_PREFIX + "bridge.ts"),
+      `${entry} reaches bridge.ts`,
+    );
+  }
+});
+
+Deno.test("browser modules are acyclic and sync policy only imports model and protocol", async () => {
+  const allowed = new Set(
+    ["model.js", "protocol.js", "sync-engine.js"].map((file) =>
+      PUBLIC_PREFIX + "js/" + file
+    ),
+  );
+  const engine = await resolvedGraph("web/public/js/sync-engine.js");
+  for (const module of engine.modules) {
+    if (module.specifier.startsWith(PUBLIC_PREFIX)) {
+      assert(
+        allowed.has(module.specifier),
+        `sync-engine.js reaches ${module.specifier}`,
+      );
+    }
+  }
+  // app.js covers its entire graph. Also check independent scripts (e.g. sw.js).
+  const covered = new Set<string>();
+  async function check(entry: string) {
+    if (covered.has(DAEMON_PREFIX + entry)) return;
+    const graph = await resolvedGraph(entry);
+    assertNoRuntimeCycles(graph, entry);
+    for (const module of graph.modules) covered.add(module.specifier);
+  }
+  async function visit(dir: string) {
+    for await (const item of Deno.readDir(new URL(dir, DAEMON_DIR))) {
+      if (item.name.startsWith(".")) continue;
+      const path = dir + item.name;
+      if (item.isDirectory) await visit(path + "/");
+      else if (
+        item.isFile && path.endsWith(".js") &&
+        path !== "web/public/js/app-bundle.js"
+      ) await check(path);
+    }
+  }
+  await check("web/public/js/app.js");
+  await visit("web/public/");
+});
+
+Deno.test("production edge checks reject cycles, dynamic imports and direct SQLite access", () => {
+  const a = PUBLIC_PREFIX + "js/a.js", b = PUBLIC_PREFIX + "js/b.js";
+  const modules = [
+    { specifier: a, dependencies: [{ code: { specifier: b } }] },
+    { specifier: b, dependencies: [{ code: { specifier: a } }] },
+  ];
+  assertThrows(
+    () => assertNoRuntimeCycles({ modules }, "fixture"),
+    Error,
+    "runtime import cycle",
+  );
+  const specifier = MODULES_PREFIX + "session.ts";
+  for (
+    const [edge, message] of [
+      [
+        { isDynamic: true, code: { specifier: MODULES_PREFIX + "config.ts" } },
+        "dynamic runtime import",
+      ],
+      [{ code: { specifier: "node:sqlite" } }, "SQLite boundary"],
+      [{ type: { specifier: SQLITE } }, "SQLite boundary"],
+    ] as const
+  ) {
+    assertThrows(
+      () =>
+        assertProductionEdges({
+          modules: [{ specifier, dependencies: [edge] }],
+        }),
+      Error,
+      message,
+    );
+  }
+});
 
 Deno.test("wire-errors.ts stays dependency-free across direct graph resolution", async () => {
   const graph = await resolvedGraph("wire-errors.ts");

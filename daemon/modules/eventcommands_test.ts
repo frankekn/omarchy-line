@@ -58,6 +58,19 @@ Deno.test("event handler returns durable pages with boot id", async () => {
   );
 });
 
+Deno.test("an unrecorded live event marks the durable replay incomplete", async () => {
+  const result = await handleEventCommand({ cmd: "events", sinceSeq: 4 }, {
+    eventLog: eventLog(),
+    liveSeq: 5,
+    bootId: "boot-1",
+    isChatMid: validChat,
+  });
+  assertEquals(result, {
+    ok: true,
+    data: { ...page, bootId: "boot-1", truncated: true },
+  });
+});
+
 Deno.test("subscribe installs the exact live filter after paging", async () => {
   const captured: { filter: EventPushFilter | null } = { filter: null };
   assertEquals(

@@ -9,7 +9,10 @@
  */
 import { assert, assertEquals } from "@std/assert";
 import { Buffer } from "node:buffer";
-import { createMessageStore } from "./modules/store.ts";
+import {
+  createMessageStore,
+  type MessageStoreObserver,
+} from "./modules/store.ts";
 
 const ME = "u" + "0".repeat(31) + "1";
 const CHAT = "c" + "1".repeat(31);
@@ -907,5 +910,473 @@ Deno.test("a late full re-fetch never resurrects a recalled or UNSENT message", 
         ?.UNSENT,
       "true",
     );
+  });
+});
+
+Deno.test("write failure invalidates loaded cache so reads and identical re-fetch recover", async () => {
+  await withStore(async (_unused, dir) => {
+    const root = `${dir}/messages`;
+    const path = `${root}/${ME}/${CHAT}.jsonl`;
+    let dirtyCalls = 0;
+    const pendingEvents: boolean[] = [];
+    const store = createMessageStore(root, {
+      onWrite: {
+        setPending: (_key, pending) => pendingEvents.push(pending),
+        onFileDirty: () => {
+          dirtyCalls++;
+        },
+      },
+    });
+    const write = Deno.writeTextFile;
+    let failNext = false;
+    Deno.writeTextFile = (file, data, options) => {
+      if (failNext && file === path) {
+        failNext = false;
+        return Promise.reject(new Error("simulated disk full"));
+      }
+      return write(file, data, options);
+    };
+    try {
+      store.append(ME, CHAT, [msg(1, "v1")]);
+      await store.flush();
+      const loaded = await store.tail(ME, CHAT, 10);
+      assertEquals(loaded?.map((m) => m.text), ["v1"]);
+
+      // Fail a batch carrying both an edit and a new message on a loaded chat.
+      store.append(ME, CHAT, [msg(1, "v2"), msg(2, "ghost")]);
+      failNext = true;
+      await store.flush();
+      assertEquals(dirtyCalls, 1);
+      assertEquals(pendingEvents.at(-1), false);
+
+      // Subsequent reads reload disk state without retaining uncommitted ghosts.
+      assertEquals(await store.get(ME, CHAT, "2"), null);
+      assertEquals((await store.get(ME, CHAT, "1"))?.text, "v1");
+
+      // Identical re-fetch is not deduplicated and persists to disk.
+      store.append(ME, CHAT, [msg(1, "v2"), msg(2, "ghost")]);
+      await store.flush();
+      assertEquals(
+        (await store.tail(ME, CHAT, 10))?.map((m) => m.text),
+        ["v2", "ghost"],
+      );
+      assertEquals(
+        (await createMessageStore(root).tail(ME, CHAT, 10))?.map((m) => m.text),
+        ["v2", "ghost"],
+      );
+
+      // A page served while a write was pending must not deduplicate after fail.
+      store.append(ME, CHAT, [msg(3, "pending-ghost")]);
+      const served = await store.tail(ME, CHAT, 10);
+      assertEquals(served?.map((m) => m.text), [
+        "v2",
+        "ghost",
+        "pending-ghost",
+      ]);
+      failNext = true;
+      await store.flush();
+      store.append(
+        ME,
+        CHAT,
+        [msg(1, "v2"), msg(2, "ghost"), msg(3, "pending-ghost")],
+        served ?? undefined,
+      );
+      await store.flush();
+      assertEquals(
+        (await createMessageStore(root).tail(ME, CHAT, 10))?.map((m) => m.text),
+        ["v2", "ghost", "pending-ghost"],
+      );
+    } finally {
+      Deno.writeTextFile = write;
+      await store.flush();
+    }
+  });
+});
+
+Deno.test("partial read stays unloaded, protects deletes/recalls and recovers on retry", async () => {
+  await withStore(async (seed, dir) => {
+    const root = `${dir}/messages`;
+    const bigPath = `${root}/${ME}/${CHAT}.jsonl`;
+    seed.append(ME, CHAT, [
+      msg(1, "deleted-secret"),
+      msg(2, "p".repeat(70_000)),
+      msg(3, "recalled-secret"),
+    ]);
+    seed.deleteMessage(ME, CHAT, "1");
+    seed.tombstone(ME, CHAT, "3");
+    await seed.flush();
+
+    const store = createMessageStore(root);
+    const open = Deno.open;
+    let failChunk = true;
+    Deno.open = async (name, options) => {
+      const rawFile = await open(name, options);
+      if (name !== bigPath || !options?.read || !failChunk) return rawFile;
+      failChunk = false;
+      let chunks = 0;
+      return new Proxy(rawFile, {
+        get(target, prop) {
+          if (prop === "read") {
+            return async (buf: Uint8Array) => {
+              if (++chunks === 2) throw new Error("simulated partial read");
+              return await target.read(buf);
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    };
+    const read = Deno.readTextFile;
+    let smallStore: ReturnType<typeof createMessageStore> | null = null;
+    try {
+      // Concurrent readers sharing a failing multi-chunk load must not leak
+      // chunk-1 rows deleted in chunk 2 or pin the chat loaded empty.
+      const [one, all] = await Promise.all([
+        store.get(ME, CHAT, "1"),
+        store.tail(ME, CHAT, 10),
+      ]);
+      assertEquals(one, null);
+      assertEquals(all, null);
+
+      const recovered = await store.tail(ME, CHAT, 10);
+      assertEquals(recovered?.map((m) => m.id), ["2", "3"]);
+      assertEquals(
+        (recovered?.[1]?.contentMetadata as Record<string, unknown>)?.UNSENT,
+        "true",
+      );
+      assertEquals(await store.get(ME, CHAT, "1"), null);
+
+      // Small-file read error with pending writes keeps pending protection and
+      // does not expose a pending re-fetch ahead of unreadable disk deletes.
+      const smallChat = "c" + "2".repeat(31);
+      const smallPath = `${root}/${ME}/${smallChat}.jsonl`;
+      seed.append(ME, smallChat, [msg(1, "gone"), msg(2, "kept")]);
+      seed.deleteMessage(ME, smallChat, "1");
+      await seed.flush();
+
+      let pendingActive = false;
+      smallStore = createMessageStore(root, {
+        onWrite: {
+          setPending: (_key, pending) => {
+            pendingActive = pending;
+          },
+        },
+      });
+      smallStore.append(ME, smallChat, [
+        msg(1, "resurrect?"),
+        msg(3, "pending-ok"),
+      ]);
+      let failSmallRead = true;
+      Deno.readTextFile = (name, options) => {
+        if (failSmallRead && name === smallPath) {
+          failSmallRead = false;
+          return Promise.reject(new Deno.errors.PermissionDenied("denied"));
+        }
+        return read(name, options);
+      };
+      assertEquals(await smallStore.tail(ME, smallChat, 10), null);
+      assertEquals(pendingActive, true);
+
+      const retried = await smallStore.tail(ME, smallChat, 10);
+      assertEquals(retried?.map((m) => m.id), ["2", "3"]);
+      await smallStore.flush();
+      assertEquals(pendingActive, false);
+      assertEquals(
+        (await createMessageStore(root).tail(ME, smallChat, 10))?.map((m) =>
+          m.id
+        ),
+        ["2", "3"],
+      );
+    } finally {
+      Deno.open = open;
+      Deno.readTextFile = read;
+      await smallStore?.flush();
+    }
+  });
+});
+
+Deno.test("a failed mixed batch preserves only recall and deletion markers until flush", async () => {
+  await withStore(async (store, dir) => {
+    const root = `${dir}/messages`;
+    const accountDir = `${root}/${ME}`;
+    store.append(ME, CHAT, [msg(1, "a"), msg(2, "b")]);
+    await store.flush();
+    assertEquals((await store.tail(ME, CHAT, 10))?.length, 2);
+    await Deno.rename(accountDir, `${accountDir}.saved`);
+    await Deno.writeTextFile(accountDir, "blocked");
+    try {
+      store.tombstone(ME, CHAT, "1");
+      store.deleteMessage(ME, CHAT, "2");
+      store.append(ME, CHAT, [msg(3, "not durable")]);
+      await store.flush();
+      await store.flush();
+    } finally {
+      await Deno.remove(accountDir);
+      await Deno.rename(`${accountDir}.saved`, accountDir);
+    }
+    for (const reader of [store, createMessageStore(root)]) {
+      const rows = await reader.tail(ME, CHAT, 10);
+      assertEquals(rows?.map((m) => m.id), ["1"]);
+      assertEquals(
+        (rows?.[0].contentMetadata as Record<string, unknown>).UNSENT,
+        "true",
+      );
+      if (reader === store) await store.flush();
+    }
+  });
+});
+
+Deno.test("torn write failure preserves concurrent writes, deletes, recalls and recovery", async () => {
+  await withStore(async (seed, dir) => {
+    const root = `${dir}/messages`;
+    const path = `${root}/${ME}/${CHAT}.jsonl`;
+    seed.append(ME, CHAT, [msg(1, "will-recall"), msg(2, "will-delete")]);
+    await seed.flush();
+
+    let pendingActive = false;
+    let dirtyCalls = 0;
+    const store = createMessageStore(root, {
+      onWrite: {
+        setPending: (_key, pending) => {
+          pendingActive = pending;
+        },
+        onFileDirty: () => {
+          dirtyCalls++;
+        },
+      },
+    });
+    assertEquals((await store.tail(ME, CHAT, 10))?.map((m) => m.id), [
+      "1",
+      "2",
+    ]);
+
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const write = Deno.writeTextFile;
+    let failTorn = true;
+    Deno.writeTextFile = async (file, data, options) => {
+      if (failTorn && file === path) {
+        failTorn = false;
+        entered.resolve();
+        await resume.promise;
+        if (typeof data === "string") {
+          await write(file, data.slice(0, 12), options);
+        }
+        throw new Error("simulated torn write");
+      }
+      await write(file, data, options);
+    };
+
+    store.append(ME, CHAT, [msg(3, "torn-ghost")]);
+    const failing = store.flush();
+    try {
+      await entered.promise;
+      // Concurrent mutations arrive while the failing batch is in flight.
+      store.tombstone(ME, CHAT, "1");
+      store.deleteMessage(ME, CHAT, "2");
+      store.append(ME, CHAT, [msg(4, "concurrent-ok")]);
+      resume.resolve();
+      await failing;
+      assertEquals(dirtyCalls, 1);
+      assertEquals(pendingActive, true);
+
+      // Reloading before concurrent flush drops the ghost and keeps pending ops.
+      const mid = await store.tail(ME, CHAT, 10);
+      assertEquals(mid?.map((m) => m.id), ["1", "4"]);
+      assertEquals(
+        (mid?.[0]?.contentMetadata as Record<string, unknown>)?.UNSENT,
+        "true",
+      );
+      assertEquals(mid?.[1]?.text, "concurrent-ok");
+
+      await store.flush();
+      assertEquals(pendingActive, false);
+
+      // Re-fetching the failed message recovers cleanly after the torn line.
+      store.append(ME, CHAT, [msg(3, "torn-ghost")]);
+      await store.flush();
+    } finally {
+      resume.resolve();
+      Deno.writeTextFile = write;
+      await failing;
+      await store.flush();
+    }
+
+    const reopened = createMessageStore(root);
+    assertEquals(await reopened.get(ME, CHAT, "2"), null);
+    const all = await reopened.tail(ME, CHAT, 10);
+    assertEquals(all?.map((m) => m.id), ["1", "3", "4"]);
+    assertEquals(
+      (all?.[0]?.contentMetadata as Record<string, unknown>)?.UNSENT,
+      "true",
+    );
+    assertEquals(all?.[1]?.text, "torn-ghost");
+    assertEquals(all?.[2]?.text, "concurrent-ok");
+  });
+});
+
+Deno.test("queued cold read behind a failing torn flush sees disk state without ghost", async () => {
+  await withStore(async (seed, dir) => {
+    const root = `${dir}/messages`;
+    const path = `${root}/${ME}/${CHAT}.jsonl`;
+    seed.append(ME, CHAT, [msg(1, "durable")]);
+    await seed.flush();
+
+    const store = createMessageStore(root);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const write = Deno.writeTextFile;
+    let failTorn = true;
+    Deno.writeTextFile = async (file, data, options) => {
+      if (failTorn && file === path) {
+        failTorn = false;
+        entered.resolve();
+        await resume.promise;
+        if (typeof data === "string") {
+          await write(file, data.slice(0, 12), options);
+        }
+        throw new Error("simulated ENOSPC");
+      }
+      await write(file, data, options);
+    };
+
+    store.append(ME, CHAT, [msg(2, "cold-ghost")]);
+    const failing = store.flush();
+    try {
+      await entered.promise;
+      const queuedRead = store.tail(ME, CHAT, 10);
+      resume.resolve();
+      const [, rows] = await Promise.all([failing, queuedRead]);
+      assertEquals(rows?.map((m) => m.text), ["durable"]);
+
+      store.append(ME, CHAT, [msg(2, "cold-ghost")]);
+      await store.flush();
+    } finally {
+      resume.resolve();
+      Deno.writeTextFile = write;
+      await failing;
+      await store.flush();
+    }
+
+    const reopened = await createMessageStore(root).tail(ME, CHAT, 10);
+    assertEquals(reopened?.map((m) => m.text), ["durable", "cold-ghost"]);
+  });
+});
+
+Deno.test("throwing observer callbacks never poison the per-file writing chain", async () => {
+  await withStore(async (_unused, dir) => {
+    const root = `${dir}/messages`;
+    const path = `${root}/${ME}/${CHAT}.jsonl`;
+    let throwSetPendingTrue = false;
+    let throwSetPendingFalse = false;
+    let throwFileSynced = false;
+    let throwFileDirty = false;
+    let throwFileCompacted = false;
+    let syncedCalls = 0;
+    let dirtyCalls = 0;
+    let compactedCalls = 0;
+
+    const observer: MessageStoreObserver = {
+      setPending: (_key, pending) => {
+        if (pending && throwSetPendingTrue) throw new Error("pending true");
+        if (!pending && throwSetPendingFalse) throw new Error("pending false");
+      },
+      onFileSynced: () => {
+        syncedCalls++;
+        if (throwFileSynced) throw new Error("fileSynced boom");
+      },
+      onFileDirty: () => {
+        dirtyCalls++;
+        if (throwFileDirty) throw new Error("fileDirty boom");
+      },
+      onFileCompacted: () => {
+        compactedCalls++;
+        if (throwFileCompacted) throw new Error("fileCompacted boom");
+      },
+    };
+
+    const store = createMessageStore(root, {
+      compactMinLines: 2,
+      compactRatio: 2,
+      onWrite: observer,
+    });
+    const write = Deno.writeTextFile;
+    let failWrite = false;
+    Deno.writeTextFile = (file, data, options) => {
+      if (failWrite && file === path) {
+        failWrite = false;
+        return Promise.reject(new Error("simulated write failure"));
+      }
+      return write(file, data, options);
+    };
+    try {
+      // 1. setPending(true) error does not drop the append or wedge flush.
+      throwSetPendingTrue = true;
+      store.append(ME, CHAT, [msg(1, "m1")]);
+      throwSetPendingTrue = false;
+      await store.flush();
+      assertEquals(syncedCalls, 0);
+      assertEquals(dirtyCalls, 1);
+
+      // 2. onFileSynced error marks dirty without poisoning subsequent writes.
+      throwFileSynced = true;
+      store.append(ME, CHAT, [msg(2, "m2")]);
+      await store.flush();
+      throwFileSynced = false;
+      assertEquals(syncedCalls, 1);
+      assertEquals(dirtyCalls, 2);
+
+      store.append(ME, CHAT, [msg(3, "m3")]);
+      await store.flush();
+      assertEquals(dirtyCalls, 3);
+
+      // 3. onFileDirty error during write failure does not poison recovery.
+      assertEquals((await store.tail(ME, CHAT, 10))?.length, 3);
+      throwFileDirty = true;
+      failWrite = true;
+      store.append(ME, CHAT, [msg(4, "m4")]);
+      await store.flush();
+      throwFileDirty = false;
+      assertEquals(dirtyCalls, 4);
+      assertEquals(await store.get(ME, CHAT, "4"), null);
+
+      store.append(ME, CHAT, [msg(4, "m4")]);
+      await store.flush();
+      assertEquals(dirtyCalls, 5);
+      assertEquals((await store.get(ME, CHAT, "4"))?.text, "m4");
+
+      // 4. setPending(false) error in finally does not poison the chain.
+      throwSetPendingFalse = true;
+      store.append(ME, CHAT, [msg(5, "m5")]);
+      await store.flush();
+      throwSetPendingFalse = false;
+      assertEquals(dirtyCalls, 6);
+
+      store.append(ME, CHAT, [msg(6, "m6")]);
+      await store.flush();
+      assertEquals(dirtyCalls, 7);
+
+      // 5. onFileCompacted error notifies dirty and leaves chain usable.
+      throwFileCompacted = true;
+      for (let i = 0; i < 10; i++) {
+        store.reactions(ME, CHAT, "1", new Map([[`u-p${i}`, "NICE"]]));
+      }
+      await store.flush();
+      throwFileCompacted = false;
+      assertEquals(compactedCalls, 1);
+      assertEquals(dirtyCalls, 8);
+
+      store.append(ME, CHAT, [msg(7, "m7")]);
+      await store.flush();
+      const reopened = await createMessageStore(root).tail(ME, CHAT, 10);
+      assertEquals(
+        reopened?.map((m) => m.text),
+        ["m1", "m2", "m3", "m4", "m5", "m6", "m7"],
+      );
+    } finally {
+      Deno.writeTextFile = write;
+      await store.flush();
+    }
   });
 });

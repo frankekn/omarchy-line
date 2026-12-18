@@ -27,7 +27,7 @@
  */
 import { RESTRICTION_PATH } from "./env.ts";
 import { setLink, writeState } from "./state.ts";
-import { abortListen, client } from "./session.ts";
+import { abortListen, cancelAutomaticWork, client } from "./session.ts";
 import { errorLine, restrictionCode } from "./text.ts";
 import type { Client } from "@evex/linejs";
 
@@ -170,7 +170,7 @@ export function holdRestriction(e: unknown): void {
 // The block between the enil:restriction markers is sliced out verbatim by
 // restriction_test.ts and run on stub module state, so it may only reach for
 // what is declared above it: restriction, client, the Client type, setLink,
-// writeState, abortListen, saveRestriction, eraseRestriction, errorLine,
+// writeState, abortListen, cancelAutomaticWork, saveRestriction, eraseRestriction, errorLine,
 // restrictionCode and console.
 // enil:restriction-begin
 /**
@@ -209,6 +209,7 @@ function haltForRestriction(e: unknown): void {
   const code = restrictionCode(e) ?? "RESTRICTED";
   const since = Date.now();
   restriction = { code, since };
+  cancelAutomaticWork();
   saveRestriction(restriction);
   console.error(
     `[line] ${code}: automatic traffic stopped until login or sync ` +

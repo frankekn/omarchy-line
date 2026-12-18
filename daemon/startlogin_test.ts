@@ -125,6 +125,9 @@ function errorLine(error) { return error.message; }
 function releaseStateWrites() { stateWritesBlocked = false; }
 // Releases state writes however it ends, as the real one does (driven in
 // stoplogin_test.ts).
+async function clearEvents(required) {
+  if (!required) throw new Error("expected durable clear before QR commit");
+}
 function trackLogout(run) { return run; }
 async function logoutClaimed(revoke, _idle, _candidate) {
   calls.cleanup++;

@@ -23,6 +23,7 @@ import {
 import { avatarInitial, splitText } from "./public/js/text.js";
 import { createDraftStore } from "./public/js/drafts.js";
 import { createConnection } from "./public/js/connection.js";
+import { createSyncEngine } from "./public/js/sync-engine.js";
 import { createModel } from "./public/js/model.js";
 import { makeRegistry } from "./public/js/registry.js";
 import { probeImageRetry } from "./public/js/dom.js";
@@ -4130,7 +4131,7 @@ function fakeTimers() {
   };
 }
 
-function reconnectFixture() {
+function reconnectFixture(numbered = false) {
   const sockets: FakeConnectionSocket[] = [];
   class Socket extends FakeConnectionSocket {
     constructor() {
@@ -4157,6 +4158,12 @@ function reconnectFixture() {
     now: () => clock,
   });
   function ready() {
+    if (numbered) {
+      sockets.at(-1)!.emit(
+        "message",
+        JSON.stringify({ web: "version", version: "fixture", probeIds: true }),
+      );
+    }
     sockets.at(-1)!.emit(
       "message",
       JSON.stringify({ web: "state", state: { updatedAt: clock } }),
@@ -4178,6 +4185,61 @@ function reconnectFixture() {
     },
   };
 }
+
+Deno.test("numbered probes calibrate each replacement and ignore late pongs", () => {
+  const f = reconnectFixture(true);
+  const wake = () => f.visibility.dispatchEvent(new Event("resume"));
+  const latest = () => JSON.parse(f.sockets.at(-1)!.sent.at(-1)!).probe;
+  const pong = (probe: number) =>
+    f.sockets.at(-1)!.emit("message", JSON.stringify({ web: "pong", probe }));
+  for (let i = 0; i < 3; i++) {
+    assertEquals(f.timers.active.size, 0, "a calibration ping is passive");
+    const sample = latest();
+    assert(Number.isSafeInteger(sample));
+    f.advance(20);
+    pong(sample);
+    wake();
+    assert(f.timers.hasDelay(300));
+    pong(sample);
+    assert(f.timers.hasDelay(300), "an old pong cannot cancel this wake probe");
+    f.advance(300);
+    assert(f.timers.fireByDelay(300));
+    assertEquals(f.sockets.length, i + 2);
+    f.sockets.at(-1)!.open();
+    f.ready();
+  }
+  f.advance(1000);
+  pong(latest());
+  wake();
+  assert(f.timers.hasDelay(2000));
+  const slow = latest();
+  f.ready();
+  wake();
+  f.advance(10);
+  pong(slow);
+  assert(f.timers.hasDelay(2000));
+  f.advance(90);
+  pong(latest());
+  wake();
+  assert(f.timers.hasDelay(500));
+  f.conn.stop();
+  assertEquals(f.timers.active.size, 0);
+});
+
+Deno.test("a new socket never inherits a short probe budget before calibration", () => {
+  const f = reconnectFixture(true);
+  const probe = JSON.parse(f.sockets[0].sent[0]).probe;
+  f.advance(10);
+  f.sockets[0].emit("message", JSON.stringify({ web: "pong", probe }));
+  f.sockets[0].close();
+  assert(f.retry.fireByDelay(0));
+  f.sockets[1].open();
+  f.ready();
+  f.visibility.dispatchEvent(new Event("resume"));
+  assert(f.timers.hasDelay(750));
+  assert(!f.timers.hasDelay(300));
+  f.conn.stop();
+});
 
 Deno.test("a foreground drop retries once immediately, then backs off even on repeated failures", () => {
   const f = reconnectFixture();
@@ -5516,9 +5578,12 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
   let savedSnaps = 0;
   let savedHistories = 0;
   let rendered = 0;
+  let transportReady = true;
 
   const ctx = {
     model,
+    isTransportReady: () => transportReady,
+    sync: createSyncEngine(),
     command: (cmd: string, args: Record<string, unknown> = {}) => {
       commands.push({ cmd, args });
       if (cmd === "history") {
@@ -5646,6 +5711,49 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
   );
   assert(savedSnaps >= 1);
   assert(savedHistories >= 1);
+
+  // Quiet resync keeps the UI connected but cannot accept commands before state.
+  commands.length = 0;
+  transportReady = false;
+  chat.openChat("c-group");
+  assertEquals(commands, []);
+  transportReady = true;
+  const snapshot = {
+    web: "state",
+    state: {
+      bootId: "b1",
+      chatsRevision: 2,
+      link: { push: "up" },
+      login: { status: "ok" },
+      me: { mid: "u-me", displayName: "Me" },
+      chats: [{ mid: "c-group", name: "Group", unread: 0 }],
+    },
+  };
+  state.onFrame(snapshot, { current: false });
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(commands.map((c) => c.cmd), ["history", "members"]);
+  assertEquals(model.members.length, 1);
+  commands.length = 0;
+  state.onFrame(snapshot, { current: true });
+  assertEquals(commands, [], "no reload for a fresh page and unchanged stream");
+  state.onFrame(snapshot, { current: false });
+  assertEquals(commands.map((c) => c.cmd), ["history"]);
+  await Promise.resolve();
+  await Promise.resolve();
+  commands.length = 0;
+  state.onFrame({
+    web: "state",
+    state: { ...snapshot.state, login: { status: "starting" } },
+  }, { current: true });
+  assertEquals(commands, []);
+  state.onFrame(snapshot);
+  await Promise.resolve();
+  assertEquals(
+    commands.map((c) => c.cmd),
+    ["history"],
+    "resume after starting still checks history",
+  );
 
   // LINE logout clears account + media caches.
   state.onFrame({
