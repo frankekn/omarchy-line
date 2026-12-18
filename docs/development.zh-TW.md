@@ -370,8 +370,11 @@ PR 更新會取消舊版的執行。每次推送到 `main` 都會獨立執行。
 | `webkit` | 瀏覽器套件與啟動測試 |
 | `tui` | 呼叫共用的 `tui.yml`，用最低支援的 Rust 版本及鎖定的依賴執行 Clippy 與 Cargo 測試 |
 
-合併必要的 `checks` 會核對包含 `guardrails` 在內的六項結果。失敗、取消、跳過或缺少任何結果
-都無法通過。修改時請同步維護 `needs` 和必要 job 名稱。`omarchy plugin validate` 和 `qmllint`
+`panel` 使用固定日期的 Arch Linux Archive 快照。更新容器映像摘要時，請選用日期不早於
+映像建置日的快照，並一起驗證套件簽章、Quickshell 和 Qt 測試。
+
+合併必要的 `checks` 會核對包含 `guardrails` 在內的六項結果。失敗、取消、跳過、缺少或多出
+任何結果都無法通過。修改時請同步維護 `needs` 和必要 job 名稱。`omarchy plugin validate` 和 `qmllint`
 仍需本機 Omarchy shell。
 
 ## 調校用的環境變數

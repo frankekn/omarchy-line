@@ -16,7 +16,7 @@ const writers = new Map([
   ["login", "startLogin logout logoutClaimed tryResume syncNow removeQrImages"],
   ["caches", "sweepMedia"],
   ["avatars", "sweepAvatars"],
-  ["names", "rememberName"],
+  ["names", "rememberName loadKeptNames invalidateName forgetNames"],
   ["messages", "cacheMedia"],
   ["albums", "cacheAlbumPhoto sweepAlbumMedia"],
   ["mediacommands", "handleMediaCommand"],
@@ -263,6 +263,9 @@ Deno.test("isolation checks distinguish aliases, types and comments", () => {
       ["caches", "sweepMedia"],
       ["avatars", "sweepAvatars"],
       ["names", "rememberName"],
+      ["names", "loadKeptNames"],
+      ["names", "invalidateName"],
+      ["names", "forgetNames"],
       ["messages", "cacheMedia"],
     ]
   ) {
