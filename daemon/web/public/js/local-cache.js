@@ -114,10 +114,9 @@ export function createLocalCache(
         // Concurrent tabs may both start a sweep before either observes
         // the other's marker. Only join a matching, locally retired gap.
         if (
-          gap?.pending && gap.prefix && token.startsWith(gap.prefix) &&
-          historyVersions.get(acct) === gap.token
+          gap?.prefix && token.startsWith(gap.prefix)
         ) {
-          historyVersions.set(acct, token);
+          gap.pending = true;
           gap.token = token;
         } else {
           gap = { pending: true, token };
@@ -362,6 +361,13 @@ export function createLocalCache(
     }
   }
 
+  function ownsVersion(acct, gap, version) {
+    return !historyVersions.has(acct) ||
+      historyVersions.get(acct) === version ||
+      (gap?.prefix && typeof version === "string" &&
+        version.startsWith(gap.prefix));
+  }
+
   function saveCachedHistory(account, chat, messages) {
     const acct = String(account || "");
     const chatId = String(chat || "");
@@ -396,13 +402,12 @@ export function createLocalCache(
           // Check under the same write lock as the put. A different tab may
           // have completed a sweep since this tab loaded the visible rows.
           const version = lruRecord ? lruRecord.version ?? "" : nonce();
-          if (
-            historyVersions.has(acct) &&
-            historyVersions.get(acct) !== version &&
-            !(gap?.prefix && typeof version === "string" &&
-              version.startsWith(gap.prefix))
-          ) return;
-          historyVersions.set(acct, version);
+          if (!ownsVersion(acct, gap, version)) return;
+          const rememberVersion = () => {
+            if (
+              !isStale(acct, captured) && historyClears.get(acct) === gap
+            ) historyVersions.set(acct, version);
+          };
           let chats;
           if (Array.isArray(lruRecord?.chats)) {
             chats = lruRecord.chats.map((id) => String(id));
@@ -422,6 +427,7 @@ export function createLocalCache(
               ops.push(
                 idbRequest(metaStore.put({
                   key: lruKey(acct),
+                  redaction: lruRecord?.redaction,
                   version,
                   profile: scope,
                   account: acct,
@@ -433,6 +439,7 @@ export function createLocalCache(
             }
             await Promise.all(ops);
             await done;
+            rememberVersion();
             return;
           }
           ops.push(
@@ -458,6 +465,7 @@ export function createLocalCache(
           ops.push(
             idbRequest(metaStore.put({
               key: lruKey(acct),
+              redaction: lruRecord?.redaction,
               version,
               profile: scope,
               account: acct,
@@ -466,6 +474,7 @@ export function createLocalCache(
           );
           await Promise.all(ops);
           await done;
+          rememberVersion();
         }),
     );
   }
@@ -473,7 +482,7 @@ export function createLocalCache(
   // A page barred from replacing a newer snapshot still has to remove
   // recalled/deleted content. Project only that operation onto the row
   // currently on disk, under the write lock, without adopting its version.
-  function redactCachedHistory(account, event) {
+  function redactCachedHistory(account, event, boot = "", stream = "") {
     const acct = String(account || "");
     const chat = String(event?.chat || "");
     if (
@@ -482,20 +491,55 @@ export function createLocalCache(
     ) return Promise.resolve();
     const key = historyKey(acct, chat);
     const captured = captureEpoch(acct);
+    const gap = historyGap(acct);
     return withAccountTx(acct, async () => {
       const db = await openDb();
       if (!db || isStale(acct, captured)) return;
-      const tx = db.transaction([STORE_HISTORIES], "readwrite");
+      const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
       const done = txDone(tx);
       const store = tx.objectStore(STORE_HISTORIES);
-      const row = await idbRequest(store.get(key));
-      if (Array.isArray(row?.messages)) {
-        const messages = applyEvent(row.messages, event, acct);
-        await idbRequest(
+      const meta = tx.objectStore(STORE_META);
+      const [row, lru] = await Promise.all([
+        idbRequest(store.get(key)),
+        idbRequest(meta.get(lruKey(acct))),
+      ]);
+      const messages = Array.isArray(row?.messages)
+        ? applyEvent(row.messages, event, acct)
+        : [];
+      // A later deletion supersedes any grant to share a prior replay gap.
+      // Never give a stale writer the new version just because it redacted.
+      const position = boot && Number.isSafeInteger(event.seq)
+        ? JSON.stringify([boot, stream, event.seq])
+        : null;
+      const duplicate = position && lru?.redaction?.position === position;
+      const redaction = duplicate
+        ? lru.redaction
+        : { position, previous: lru?.version ?? "" };
+      const owned = ownsVersion(acct, gap, redaction.previous) ||
+        historyVersions.get(acct) === lru?.version;
+      const version = duplicate ? lru.version : nonce();
+      const chats = (lru?.chats ?? []).filter((id) =>
+        messages.length || id !== chat
+      );
+      await Promise.all([
+        idbRequest(
           messages.length ? store.put({ ...row, messages }) : store.delete(key),
-        );
-      }
-      await done;
+        ),
+        idbRequest(
+          meta.put({
+            key: lruKey(acct),
+            profile: scope,
+            account: acct,
+            chats,
+            version,
+            redaction,
+          }),
+        ),
+        done,
+      ]);
+      if (
+        owned && !isStale(acct, captured) && historyClears.get(acct) === gap
+      ) historyVersions.set(acct, version);
     }).catch(() => {});
   }
 

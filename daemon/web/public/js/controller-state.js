@@ -458,7 +458,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       (event.kind === "unsend" || event.kind === "deleteMessage" ||
         event.kind === "deleteChat")
     ) {
-      ctx.redactCachedHistory?.(model.account, event);
+      ctx.redactCachedHistory?.(model.account, event, boot, streamId);
     }
     if (event.kind === "deleteChat" && chat) {
       ctx.abortUploads?.({ chat });

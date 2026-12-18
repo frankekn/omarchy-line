@@ -5479,6 +5479,49 @@ Deno.test("a completed sweep and a missed marker still let tabs at the same posi
   }
 });
 
+Deno.test("a later redaction fences same-position snapshots from a tab that missed it", async () => {
+  for (const kind of ["unsend", "deleteMessage", "deleteChat"]) {
+    const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open(), reader = open();
+    const pos = { boot: "b", streamId: "s", seq: 10 };
+    await a.clearCachedHistories("a", pos);
+    await b.clearCachedHistories("a", pos);
+    const stale = [{ id: "1", text: "removed" }];
+    await b.saveCachedHistory("a", "one", stale);
+    const event = { kind, chat: "one", messageId: "1", seq: 11 };
+    await b.redactCachedHistory("a", event, pos.boot, pos.streamId);
+    await a.saveCachedHistory("a", "one", stale);
+    const rows = await reader.loadCachedHistory("a", "one");
+    if (kind === "unsend") {
+      assertEquals(rows?.[0]?.text, "");
+      assertEquals(rows?.[0]?.unsent, true);
+    } else assertEquals(rows, null);
+    await b.saveCachedHistory("a", "two", [{ id: "fresh" }]);
+    assertEquals(await reader.loadCachedHistory("a", "two"), [{ id: "fresh" }]);
+    await a.redactCachedHistory("a", event, pos.boot, pos.streamId);
+    await a.saveCachedHistory("a", "three", [{ id: "caught-up" }]);
+    assertEquals(await reader.loadCachedHistory("a", "three"), [{
+      id: "caught-up",
+    }]);
+  }
+});
+
+Deno.test("a failed first history write can retry without a phantom version", async () => {
+  let fail = true;
+  const cache = createLocalCache(
+    "default",
+    makeFakeIndexedDb(() => {
+      if (fail) throw new Error("quota");
+    }) as never,
+  );
+  await cache.saveCachedHistory("a", "one", [{ id: "failed" }]);
+  fail = false;
+  await cache.saveCachedHistory("a", "one", [{ id: "fresh" }]);
+  assertEquals(await cache.loadCachedHistory("a", "one"), [{ id: "fresh" }]);
+});
+
 Deno.test("a stale tab may redact the current history without republishing its snapshot", async () => {
   const idb = makeFakeIndexedDb();
   const storage = new MemoryStorage();

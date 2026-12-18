@@ -278,7 +278,9 @@ a random value and, when known, the boot ID, event stream ID and sequence so
 concurrent tabs can identify the same gap. It contains no messages. A successful cache clear also removes matching markers.
 IndexedDB keeps the last sweep version with the account's history metadata so
 older tabs cannot replace new history with stale rows. Those tabs can still
-apply recalls and deletions directly to the stored records. If the browser also blocks the marker,
+apply recalls and deletions directly to the stored records. The same transaction
+updates the cache version and records the last redaction's event position to
+block snapshots from tabs that missed it. If the browser also blocks the marker,
 the retry guard lasts only for the current page. Drafts and pending sends are preserved. Each chat draft and each unconfirmed send has a separate local
 storage record so other tabs can update their own records independently. While connected, the web page
 syncs committed draft text with daemon `drafts.json` after IME composition
