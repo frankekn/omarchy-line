@@ -1,15 +1,68 @@
+import "./statehome_helper.ts";
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 import {
   createEventLog,
   isRecoverableDbCorruption,
 } from "./modules/eventlog.ts";
-import type { PluginEvent } from "./modules/types.ts";
+import { parseEventRow } from "./modules/eventlog-row.ts";
+import { toPluginMessage } from "./modules/messages.ts";
+import type { PluginEvent, TalkMsg } from "./modules/types.ts";
 import { bridge, type LocalBridgeBus, StateFeed } from "./web/bridge.ts";
 import {
   BRIDGE_COMMAND_BUSY_TEXT,
   BRIDGE_MEMBERS_QUEUE_MAX,
 } from "./bridge-contract.ts";
+
+Deno.test("persisted messages, edits and history accept the daemon's converted payloads", async () => {
+  for (
+    const [contentType, contentMetadata] of [
+      ["NONE", {
+        MENTION: JSON.stringify({ MENTIONEES: [{ S: "0", E: "2", A: "1" }] }),
+        REPLACE: JSON.stringify({
+          sticon: {
+            resources: [{ S: "2", E: "5", productId: "123", sticonId: "001" }],
+          },
+        }),
+      }],
+      ["IMAGE", {}],
+      ["AUDIO", { AUDLEN: "1000" }],
+      ["FILE", { FILE_NAME: "sample", FILE_SIZE: "42" }],
+      ["VIDEO", { UNSENT: "true" }],
+      ["LOCATION", {}],
+      ["STICKER", { STKID: "1" }],
+      ["FLEX", {}],
+    ] as const
+  ) {
+    const tm = {
+      raw: {
+        id: "42",
+        from: "peer",
+        createdTime: 1,
+        contentType,
+        contentMetadata,
+        location: { latitude: 1, longitude: 2 },
+      },
+      text: contentType === "NONE" ? "@a(x)" : "",
+      isEdited: true,
+      getStickerURL: () => "https://example.org/sticker",
+      getFlex: () => ({ altText: "sample" }),
+    } as unknown as TalkMsg;
+    const message = await toPluginMessage(tm, "c1", false, null);
+    if (contentType === "NONE") {
+      assertEquals(message.mentions?.length, 1);
+      assertEquals(message.sticons?.length, 1);
+    }
+    for (const kind of ["message", "edit", "history"] as const) {
+      const event = {
+        ...ev(1, kind),
+        ...(kind === "history" ? { messages: [message] } : { message }),
+      };
+      const payload = JSON.stringify(event);
+      assertEquals(parseEventRow({ ...event, payload }), JSON.parse(payload));
+    }
+  }
+});
 
 function ev(seq: number, kind: PluginEvent["kind"], chat = "c1"): PluginEvent {
   return {
@@ -181,9 +234,38 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
         assertEquals(page.events.map((e) => e.seq), [1, 3]);
         assert(!log.since(2).truncated);
       }
+      const message = ev(2, "message").message!;
+      const reaction = { type: "LOVE", count: 1, mine: true };
+      const partial = { chat: "c1", id: "2" };
       for (
         const patch of [
           { kind: "bad-kind" },
+          { kind: "edit", message: partial },
+          { kind: "history", messages: [message, partial] },
+          { kind: "reaction", messageId: "2", reactions: [null] },
+          { kind: "draft", draftAction: "suggest", suggestion: partial },
+          ...[
+            { mediaState: "invalid" },
+            { time: "2" },
+            { reactions: [null] },
+            { reactions: [{ ...reaction, count: -1 }] },
+            { mentions: [{ start: 2, end: 2, all: true, name: "all" }] },
+            { sticons: [{ start: 0, end: 3, url: "" }] },
+            { sticons: [{ start: 0, end: 99, url: "image" }] },
+            { mentions: [{ start: 0, end: 1, mid: "invalid", name: "test" }] },
+            { mentions: [{ start: 0, end: 99, all: true, name: "all" }] },
+            { replyTo: {} },
+            { readBy: { count: -1, all: false } },
+            { postEvent: { kind: "album", album: "", count: 1 } },
+            { chatEvent: { kind: "unknown", actor: "" } },
+            { flexImages: [null] },
+            {
+              location: { title: "", address: "", latitude: 91, longitude: 0 },
+            },
+          ].map((fields) => ({
+            kind: "message",
+            message: { ...message, ...fields },
+          })),
           { kind: "message" },
           { kind: "history", messages: [{ chat: "other", id: "1" }] },
           {
@@ -201,6 +283,30 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
         );
         assert(log.since(1, { limit: 1 }).truncated);
         assertEquals(log.since(1, { limit: 1 }).events, []);
+      }
+      // Sparse optional metadata and removing the last reaction are valid.
+      for (
+        const event of [
+          { kind: "edit", message: { ...message, replyTo: { id: "1" } } },
+          { kind: "reaction", messageId: "2", reactions: [] },
+          {
+            kind: "history",
+            messages: [{ ...message, reactions: [reaction] }],
+          },
+          {
+            kind: "draft",
+            draftAction: "suggest",
+            suggestion: { ...partial, text: "ok", createdAt: 0 },
+          },
+        ]
+      ) {
+        db.prepare("UPDATE events SET kind=?, payload=? WHERE seq=2").run(
+          event.kind,
+          JSON.stringify({ ...valid, ...event }),
+        );
+        const page = log.since(1);
+        assert(!page.truncated);
+        assertEquals(page.events.map((row) => row.seq), [2, 3]);
       }
     } finally {
       db.close();

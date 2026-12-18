@@ -4,7 +4,7 @@
  * Survives daemon restarts and bursts past the 200-entry `events.json` ring so
  * QML, Web, mobile PWA, and long-lived Agents can catch up cleanly by `seq`.
  *
- * Dependency direction: imports `node:sqlite`, `./sqlite.ts`, and `./types.ts`.
+ * Payload validation lives in `eventlog-row.ts`.
  */
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import {
@@ -15,6 +15,7 @@ import {
   removeDbFiles,
   WAL_JOURNAL_SIZE_LIMIT,
 } from "./sqlite.ts";
+import { parseEventRow } from "./eventlog-row.ts";
 import type { PluginEvent } from "./types.ts";
 
 export { isRecoverableDbCorruption };
@@ -232,66 +233,6 @@ function findHighestGap(
      ORDER BY e.seq DESC LIMIT 1`,
   ).get(oldest);
   return Number(row?.gap ?? oldest - 1);
-}
-
-function hasEventBody(event: PluginEvent): boolean {
-  const id = (value: unknown) => typeof value === "string" && value.length > 0;
-  const inChat = (row: { chat: string; id: string } | undefined) =>
-    row?.chat === event.chat && id(row.id);
-  switch (event.kind) {
-    case "message":
-    case "edit":
-      return inChat(event.message);
-    case "history":
-      return Array.isArray(event.messages) && event.messages.every(inChat);
-    case "read":
-      return id(event.by) && id(event.upTo);
-    case "reaction":
-      return id(event.messageId) && Array.isArray(event.reactions);
-    case "unsend":
-    case "deleteMessage":
-      return id(event.messageId);
-    case "deleteChat":
-      return true;
-    case "draft": {
-      switch (event.draftAction) {
-        case "set":
-          return event.draft?.chat === event.chat &&
-            typeof event.draft.text === "string";
-        case "clear":
-          return true;
-        case "suggest":
-          return inChat(event.suggestion) &&
-            typeof event.suggestion?.text === "string";
-        case "approve":
-        case "dismiss":
-          return id(event.draftId);
-        default:
-          return false;
-      }
-    }
-  }
-  return false;
-}
-
-function parseEventRow(row: Record<string, unknown>): PluginEvent | null {
-  const { seq, at, kind, chat, payload } = row;
-  if (
-    typeof payload !== "string" || !Number.isSafeInteger(seq) ||
-    !Number.isSafeInteger(at) ||
-    typeof chat !== "string" || !chat || typeof kind !== "string"
-  ) return null;
-  try {
-    // A corrupt payload must not bypass the SQL chat/kind filters or advance
-    // a client's cursor as if the row were complete.
-    const parsed = JSON.parse(payload) as PluginEvent | null;
-    if (
-      parsed && parsed.seq === seq && parsed.at === at &&
-      parsed.chat === chat &&
-      parsed.kind === kind && hasEventBody(parsed)
-    ) return parsed;
-  } catch { /* malformed payloads require reconciliation */ }
-  return null;
 }
 
 export function createEventLog(
