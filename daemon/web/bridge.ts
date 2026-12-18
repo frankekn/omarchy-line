@@ -716,14 +716,17 @@ export function bridge(
             shut(CLOSE_DAEMON_OFFLINE, "daemon session changed");
             return false;
           }
-          replayEvents = bus.eventsFrame(cursor);
+          let confirmed = false;
+          replayEvents = bus.eventsFrame(cursor, () => {
+            confirmed = true;
+          });
           if (sid) {
             send(
               streamFrame(
                 sid,
                 replayEvents !== null &&
                   pendingLive.length === 0 &&
-                  Boolean(bus.eventsCurrent?.(cursor)),
+                  confirmed,
               ),
             );
           }

@@ -93,6 +93,9 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     historyStore.clear();
     if (!replace || !model.active) return;
     replaceHistory = true;
+    // Invalidate persistent rows too, even if the next read fails or the
+    // user switches chats before the replacement history arrives.
+    historyStore.replace(model.account, model.active, []);
     // A missing delete may invalidate even a previously live row. Treat rows
     // as cached until the replacement page arrives. Preserve local sends
     // and let only events received after rollback overlay the fresh page.

@@ -39,9 +39,12 @@ export interface LocalBridgeBus {
   ): Promise<Record<string, unknown>>;
   captureValidity?(): () => boolean;
   subscribe(send: (line: string) => void): () => void;
-  eventsFrame(cursor: EventsCursor | null): string | null;
+  /** Confirm the cursor only as part of a successful synchronous replay. */
+  eventsFrame(
+    cursor: EventsCursor | null,
+    confirmCurrent?: () => void,
+  ): string | null;
   streamId?(): string;
-  eventsCurrent?(cursor: EventsCursor | null): boolean;
   onConnect?(): () => void;
 }
 

@@ -186,8 +186,8 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
       payload.events.length === 0;
     // Older bridges omit reason on a streamless query failure. A failed or
     // unknown response must not confirm a boot, a stream, or a watermark.
-    const legacy = payload.reason === undefined;
-    const failed = legacy
+    const reasonOmitted = payload.reason === undefined;
+    const failed = reasonOmitted
       ? !streamId && payload.truncated === true && emptyBatch
       : (payload.reason !== "head-regressed" && payload.reason !== "gap") ||
         !streamId || !emptyBatch || payload.truncated !== true ||
@@ -210,7 +210,7 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
     const reused = restarted && volatileTail?.boot === priorBoot &&
       volatileTail.stream === streamId;
     const rollback = restarted &&
-      (legacy || payload.reason === "head-regressed" || reused) &&
+      (reasonOmitted || payload.reason === "head-regressed" || reused) &&
       payload.truncated === true && emptyBatch &&
       isNonNegativeSeq(payload.seq) && payload.seq < model.seq;
     if (rollback) {

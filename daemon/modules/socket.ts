@@ -982,21 +982,10 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         return "";
       }
     },
-    eventsCurrent(cursor) {
-      if (
-        !client || login.status !== "ok" || !cursor || cursor === "tail" ||
-        cursor.boot !== BOOT_ID ||
-        !cursor.streamId
-      ) return false;
-      try {
-        return cursor.seq === eventSeq &&
-          cursor.streamId === eventLog.streamId() &&
-          cursor.seq === eventLog.lastSeq();
-      } catch {
-        return false;
-      }
-    },
-    eventsFrame(cursor: EventsCursor | null): string | null {
+    eventsFrame(
+      cursor: EventsCursor | null,
+      confirmCurrent?: () => void,
+    ): string | null {
       if (!client || login.status !== "ok") return null;
       try {
         const lastSeq = eventLog.lastSeq();
@@ -1029,7 +1018,7 @@ export function createLocalBridgeBus(): LocalBridgeBus {
           const fromSeq = Math.max(0, lastSeq - 200);
           eventsOut = eventLog.since(fromSeq, { limit: 200 }).events;
         }
-        return JSON.stringify({
+        const frame = JSON.stringify({
           web: "events",
           events: {
             bootId: BOOT_ID,
@@ -1039,6 +1028,11 @@ export function createLocalBridgeBus(): LocalBridgeBus {
             ...(truncated ? replayGap(cursor, BOOT_ID, streamId, lastSeq) : {}),
           },
         });
+        if (
+          !truncated && sameBoot && sameStream && cursor && cursor !== "tail" &&
+          cursor.seq === lastSeq
+        ) confirmCurrent?.();
+        return frame;
       } catch {
         if (!cursor || cursor === "tail" || !cursor.streamId) return null;
         return JSON.stringify({

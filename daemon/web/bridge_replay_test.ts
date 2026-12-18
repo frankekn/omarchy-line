@@ -272,6 +272,7 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
     {
       createLocalBridgeBus(): LocalBridgeBus;
       failQuery(): void;
+      failPage(): void;
       missWrite(): void;
       logout(): void;
     }
@@ -287,6 +288,7 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
     export function logout() { client = null; }
     let eventSeq = 1006;
     export function missWrite() { eventSeq++; }
+    export function failPage() { eventLog.since = () => { throw new Error("busy"); }; }
     export function failQuery() { eventLog.lastSeq = () => { throw new Error("busy"); }; }
     function captureSessionValidity() {return () => true;}
     const eventLog = {
@@ -298,8 +300,15 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
   );
   const bus = mod.createLocalBridgeBus();
   const cursor = { boot: "new", streamId: "stable", seq: 1006 };
-  assertEquals(bus.eventsCurrent?.(cursor), true);
-  assertEquals(bus.eventsCurrent?.({ ...cursor, boot: "old" }), false);
+  function confirmed(offered = cursor) {
+    let current = false;
+    bus.eventsFrame(offered, () => {
+      current = true;
+    });
+    return current;
+  }
+  assertEquals(confirmed(), true);
+  assertEquals(confirmed({ ...cursor, boot: "old" }), false);
   const current = bus.eventsFrame(cursor);
   assert(current);
   assertEquals(JSON.parse(current).events.truncated, undefined);
@@ -320,8 +329,10 @@ Deno.test("embedded replay also discards a partial prefix at the high watermark"
   const lower = bus.eventsFrame({ ...cursor, boot: "old", seq: 1007 });
   assert(lower);
   assertEquals(JSON.parse(lower).events.reason, "head-regressed");
+  mod.failPage();
+  assertEquals(confirmed(), false);
   mod.missWrite();
-  assertEquals(bus.eventsCurrent?.(cursor), false);
+  assertEquals(confirmed(), false);
   const missed = bus.eventsFrame(cursor);
   assert(missed);
   assertEquals(JSON.parse(missed).events, {
@@ -542,11 +553,9 @@ async function reconnectLocal(options: {
     streamId() {
       return streamId;
     },
-    eventsCurrent() {
-      return options.current === true;
-    },
-    eventsFrame() {
+    eventsFrame(_cursor, confirmCurrent) {
       if (options.failEventsFrame) throw new Error("eventsFrame failed");
+      if (options.current) confirmCurrent?.();
       return replayData
         ? JSON.stringify({ web: "events", events: replayData })
         : null;

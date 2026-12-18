@@ -3213,7 +3213,15 @@ Deno.test("failed cached history preserves live messages across a short reconnec
 
   // A confirmed replay gap invalidates all pre-gap rows. A failed reload
   // must not re-cache them alongside the next live message.
+  const cleared = Promise.withResolvers<Row[]>();
+  Object.assign(ctx, {
+    saveCachedHistory: (_account: string, _chat: string, rows: Row[]) => {
+      cleared.resolve(rows);
+      return Promise.resolve();
+    },
+  });
   chat.clearHistoryCache(true);
+  assertEquals(await cleared.promise, []);
   const recovery = chat.loadHistory("u1", false);
   state.onFrame({
     boot: "boot",
