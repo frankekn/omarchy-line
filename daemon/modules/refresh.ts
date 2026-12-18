@@ -466,6 +466,15 @@ async function runRefresh(
         row.lastTime,
       )
     );
+    // A local deletion can overtake a cached hit while another box awaits
+    // name resolution. Recheck immediately before publishing the snapshot.
+    for (const row of visible) {
+      const id = nextSummaryMessageIds.get(row.mid);
+      if (id && isLocallyDeletedMessage(row.mid, id, row.lastTime)) {
+        row.lastText = row.lastFrom = "";
+        nextCache.delete(row.mid);
+      }
+    }
     const sorted = visible.sort((a, b) => b.lastTime - a.lastTime);
     const nextListHealth = {
       complete: boxes.hasNext !== true,
@@ -827,12 +836,22 @@ async function runIncrementalRefresh(
         if (!entry.pending) dirtyMids.delete(mid);
         continue;
       }
+      // A local delete wins even when it lands during name resolution or
+      // decryption, after the first visibility check.
+      const hidden = item.messageId &&
+        isLocallyDeletedMessage(mid, item.messageId, item.chat.lastTime);
+      if (hidden) {
+        item.chat.lastText = item.chat.lastFrom = "";
+        item.fromPeer = false;
+        item.messageId = "";
+        chatSummaryStore.summaryCache.delete(mid);
+      }
       // A live edit (or other summary update) can overtake this in-flight
       // fetch without replacing the dirty entry. Keep its newer summary and
       // leave the cache unpopulated so a stale same-message reply cannot
       // overwrite or freeze the preview, while still settling unread debt.
       if (
-        existing && !item.unreadOnly &&
+        existing && !hidden && !item.unreadOnly &&
         (chatSummaryVersions.get(mid) ?? 0) > summaryEpoch &&
         summaryMessageIsCurrent(
           item.chat.lastTime,

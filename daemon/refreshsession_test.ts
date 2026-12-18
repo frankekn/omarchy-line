@@ -116,8 +116,9 @@ let chatListHealth: { complete: boolean; loaded: number } | null = null;
 function isLocallyDeletedChat() {
   return false;
 }
-function isLocallyDeletedMessage() {
-  return false;
+const hidden = new Set<string>();
+function isLocallyDeletedMessage(chat: string, id: string) {
+  return hidden.has(chat + "/" + id);
 }
 // The real rounds reassign the published list through these accessors since
 // the state module split; each wraps exactly the assignment it replaced.
@@ -389,7 +390,14 @@ async function pushHarness(refresh: string, push: string) {
 const me = { mid: "me" };
 const readRanges = new Map();
 const unsentBeforePublication = new Map();
-const localDeletes = { isMessageHidden: () => false, reviveChat: () => false };
+const localDeletes = { isMessageHidden: (_me, chat, id) => isLocallyDeletedMessage(chat, id), reviveChat: () => false };
+export function hideLatest() {
+  hidden.add("c/10");
+  chatSummaryStore.chatSummaryMessageIds.delete("c");
+  seedChats([{ ...row, lastText: "", lastFrom: "" }]);
+  chatSummaryStore.summaryCache.delete("c");
+}
+export const publishedEdits: string[] = [];
 const sentRequests = { claim() {} };
 const messageStore = { append() {} };
 const reactionsByMessage = new Map();
@@ -409,6 +417,7 @@ function toPluginMessage(tm) {
 export let scheduled = 0;
 function scheduleRefresh() { scheduled++; }
 function pushEvent(event) {
+  if (event.kind === "edit") publishedEdits.push(event.message.id);
   if (event.message.text === "fail publication") throw new Error("publish");
 }
 clientA.base.getReqseq = async () => 1;
@@ -570,6 +579,50 @@ Deno.test("a successful edit during an incremental round preserves unread debt a
   assertEquals(byTime.summaryOf("c"), undefined);
   assertEquals(byTime.summaryMessageId("c"), "10");
   assertEquals(byTime.forceFullValue(), false);
+});
+
+for (const full of [false, true]) {
+  Deno.test(`deletion while resolving names invalidates a prepared preview (full=${full})`, async () => {
+    const m = await loadModule(true);
+    if (!full) {
+      m.requestRemote();
+      m.seedRecent("c", [{
+        id: "10",
+        createdTime: 10,
+        from: "hold-name",
+        text: "stale",
+      }]);
+    }
+    const round = m.start();
+    if (full) m.answerWithEdit(true);
+    await m.resolving.promise;
+    m.hideLatest();
+    m.releaseName.resolve();
+    assert(await round);
+    const chat = m.state().chats.find((row: { mid: string }) =>
+      row.mid === "c"
+    );
+    assertEquals(chat.lastText, "");
+    assertEquals(chat.lastFrom, "");
+    assertEquals(m.summaryOf("c")?.chat.lastText ?? "", "");
+  });
+}
+
+Deno.test("an edit overtaken by local deletion stays out of preview, cache and replay", async () => {
+  const m = await loadModule(true);
+  const recent = Promise.withResolvers<unknown[]>();
+  m.requestRemote();
+  m.seedRecent("c", recent.promise);
+  const round = m.start();
+  const edit = m.incoming("10", 10, "late edit", undefined, true);
+  m.hideLatest();
+  await edit;
+  recent.resolve([{ id: "10", createdTime: 10, from: "me", text: "stale" }]);
+  assert(await round);
+  assertEquals(m.state().chats[0].lastText, "");
+  assertEquals(m.summaryOf("c")?.chat.lastText ?? "", "");
+  assertEquals(m.publishedEdits, []);
+  assertEquals(m.dirtySize(), 0);
 });
 
 Deno.test("a stale equal-timestamp edit does not overwrite a newer known summary", async () => {
