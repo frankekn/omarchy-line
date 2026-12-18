@@ -91,11 +91,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   let replaceHistory = false;
   function clearHistoryCache(replace = false) {
     historyStore.clear();
-    if (!replace || !model.active) return;
+    if (!replace) return;
+    // A replay gap applies to every chat in the account, including closed ones.
+    if (model.account) ctx.clearCachedHistories(model.account);
+    if (!model.active) return;
     replaceHistory = true;
-    // Invalidate persistent rows too, even if the next read fails or the
-    // user switches chats before the replacement history arrives.
-    historyStore.replace(model.account, model.active, []);
     // A missing delete may invalidate even a previously live row. Treat rows
     // as cached until the replacement page arrives. Preserve local sends
     // and let only events received after rollback overlay the fresh page.
@@ -266,7 +266,14 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     if (model.newChat?.mid !== chat) model.newChat = null;
     if (model.active) {
       snapshotActiveHistory();
-      if (model.loading && model.historyEvents.length) {
+      if (replaceHistory && model.loading && model.historyEvents.length) {
+        // Only the buffered post-gap events can seed this chat on a switch.
+        let rows = [];
+        for (const { event } of model.historyEvents) {
+          rows = applyEvent(rows, event, account, model.readerCount);
+        }
+        historyStore.replace(account, model.active, rows);
+      } else if (model.loading && model.historyEvents.length) {
         for (const entry of model.historyEvents) {
           cacheHistoryEvent(model.active, entry.event);
         }

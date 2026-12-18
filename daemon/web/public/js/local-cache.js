@@ -60,6 +60,7 @@ export function createLocalCache(
   const accountEpochs = new Map();
   const activeWrites = new Map();
   const accountTxQueues = new Map();
+  const historyClears = new Map();
 
   function accountEpoch(acct) {
     return accountEpochs.get(acct) || 0;
@@ -259,6 +260,7 @@ export function createLocalCache(
     const chatId = String(chat || "");
     if (!acct || !chatId) return null;
     try {
+      if (historyClears.has(acct)) await historyClears.get(acct);
       const db = await openDb();
       if (!db) return null;
       const tx = db.transaction([STORE_HISTORIES], "readonly");
@@ -360,6 +362,37 @@ export function createLocalCache(
           await done;
         }),
     );
+  }
+
+  function clearCachedHistories(account) {
+    const acct = String(account || "");
+    if (!acct) return Promise.resolve();
+    // Cancel queued pre-gap snapshots and serialize the sweep between the
+    // in-flight write and all new writes for this account.
+    void settlePendingWrites(`history:${acct}\0`, acct);
+    const clear = withAccountTx(acct, async () => {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
+      const done = txDone(tx);
+      const histories = tx.objectStore(STORE_HISTORIES);
+      const prefix = `${scopePrefix}${acct}\0`;
+      const keys = await storeKeys(histories);
+      const removals = [
+        idbRequest(tx.objectStore(STORE_META).delete(lruKey(acct))),
+      ];
+      for (const key of keys) {
+        if (typeof key === "string" && key.startsWith(prefix)) {
+          removals.push(idbRequest(histories.delete(key)));
+        }
+      }
+      await Promise.all(removals);
+      await done;
+    }).finally(() => {
+      if (historyClears.get(acct) === clear) historyClears.delete(acct);
+    });
+    historyClears.set(acct, clear);
+    return clear.catch(() => {});
   }
 
   async function clearAccountCache(account) {
@@ -576,6 +609,7 @@ export function createLocalCache(
     saveCachedSnapshot,
     loadCachedHistory,
     saveCachedHistory,
+    clearCachedHistories,
     clearAccountCache,
     clearOtherAccountCaches,
     clearAllLocalCache,

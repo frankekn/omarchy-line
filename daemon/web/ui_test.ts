@@ -3213,15 +3213,12 @@ Deno.test("failed cached history preserves live messages across a short reconnec
 
   // A confirmed replay gap invalidates all pre-gap rows. A failed reload
   // must not re-cache them alongside the next live message.
-  const cleared = Promise.withResolvers<Row[]>();
+  const clears: string[] = [];
   Object.assign(ctx, {
-    saveCachedHistory: (_account: string, _chat: string, rows: Row[]) => {
-      cleared.resolve(rows);
-      return Promise.resolve();
-    },
+    clearCachedHistories: (account: string) => clears.push(account),
   });
   chat.clearHistoryCache(true);
-  assertEquals(await cleared.promise, []);
+  assertEquals(clears, ["me"]);
   const recovery = chat.loadHistory("u1", false);
   state.onFrame({
     boot: "boot",
@@ -3240,6 +3237,30 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   await Promise.resolve();
   chat.openChat("u1");
   assertEquals(model.messages.map((m) => m.id), ["12"]);
+  pendingHistory.shift()!.resolve([]);
+  await Promise.resolve();
+
+  // Switching before recovery finishes must seed this chat from the new
+  // events only, even if re-opening the other chat fails offline.
+  chat.clearHistoryCache(true);
+  const delayed = chat.loadHistory("u1", false);
+  state.onFrame({
+    boot: "boot",
+    event: {
+      seq: 4,
+      kind: "message",
+      chat: "u1",
+      message: { id: "13", from: "peer", time: 13, text: "after second gap" },
+    },
+  });
+  chat.openChat("u2");
+  pendingHistory.shift()!.resolve([]);
+  await delayed;
+  pendingHistory.shift()!.reject(new Error("offline"));
+  await Promise.resolve();
+  assertEquals(model.messages, []);
+  chat.openChat("u1");
+  assertEquals(model.messages.map((m) => m.id), ["13"]);
   pendingHistory.shift()!.resolve([]);
 });
 
@@ -5165,6 +5186,11 @@ Deno.test("local-cache persists snapshot and history, enforces caps/isolation, a
     time: 1,
     text: "keep uB",
   }]);
+  const sweep = defCache.clearCachedHistories("uA");
+  assertEquals(await defCache.loadCachedHistory("uA", "c3"), null);
+  await sweep;
+  assertEquals((await defCache.loadCachedSnapshot())?.account, "uA");
+  assertEquals((await defCache.loadCachedHistory("uB", "cB"))?.[0]?.id, "b-1");
   await defCache.clearAccountCache("uA");
   assertEquals(await defCache.loadCachedSnapshot(), null);
   assertEquals(
