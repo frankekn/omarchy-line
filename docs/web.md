@@ -302,6 +302,25 @@ flushing pending writes. Local edits and events received after the list request
 keep priority over its reply. If the list confirms a draft was cleared while
 offline, cancelling input composition will not restore the old text.
 
+If replay reports a gap, the page discards earlier history even when an account
+restriction prevents an immediate reload. Pending sends and new events remain.
+If clearing IndexedDB fails, the page retries before using that account's
+history cache again. A pending marker in `localStorage` carries this retry
+across page reloads when browser storage is available. A tab that loaded
+history before another tab cleared it can still read new data. Its history
+snapshot writes are suspended until it reloads or processes its own gap.
+Recalls and deletions still apply directly to the latest cached history.
+A failed initial write can retry against the same version. If another tab
+advanced the version, an old snapshot cannot overwrite it. Tabs processing a
+batch at different times follow the same version changes in order. A repeated
+chat deletion within the retained batch leaves messages received after the
+chat reopened intact. The browser tracks the last 1,000 recall and deletion
+positions. An older tab that falls outside this window may need to reload to
+resume saving history.
+Tabs that cleared the exact same boot, stream and head sequence can both
+save fresh history even if they reconnected at different times. Different
+head sequences remain isolated. Other profiles and accounts are unaffected.
+
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration
 for each stage (wait, handshake, first frame, probe and total reconnect).
 These measurements stay in the tab and contain no chat or account data.

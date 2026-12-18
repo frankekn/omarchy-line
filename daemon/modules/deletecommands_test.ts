@@ -1,5 +1,22 @@
-import { assertEquals } from "@std/assert";
+import "../statehome_helper.ts";
+import { assertEquals, assertRejects } from "@std/assert";
 import type { Client } from "@evex/linejs";
+import {
+  capUnsentBeforePublication,
+  clearSessionCaches,
+  finishIncomingMessage,
+  pendingIncomingMessages,
+  protectUnsentBeforePublication,
+  REACTION_CACHE_MAX,
+  trackIncomingMessage,
+  unsentBeforePublication,
+} from "./caches.ts";
+import {
+  bumpSessionGeneration,
+  sessionGeneration,
+  sessionIsCurrent,
+  setClient,
+} from "./session.ts";
 import {
   type DeleteCommandDeps,
   handleDeleteCommand,
@@ -67,6 +84,7 @@ function fakeDeps(
     categoryStore: { forget: () => false, save: () => Promise.resolve() },
     cursors: new Map(),
     unsentBeforePublication: new Map(),
+    protectUnsentBeforePublication: () => () => {},
     readRanges: new Map(),
     chatSummaryStore: {
       summaryCache: new Map(),
@@ -207,4 +225,260 @@ Deno.test("deleteChat removes chat row, clears caches, and emits deleteChat even
   assertEquals(deps.publishedHistory.has(CHAT), false);
   assertEquals(deps.rawsById.has("101"), false);
   assertEquals(deps.events, [{ kind: "deleteChat", chat: CHAT }]);
+});
+
+function recallUnsent(id: string): void {
+  unsentBeforePublication.delete(id);
+  unsentBeforePublication.set(id, true);
+  capUnsentBeforePublication();
+}
+
+function floodRecalls(start: number, count = REACTION_CACHE_MAX): void {
+  for (let i = 0; i < count; i++) recallUnsent(String(start + i));
+}
+
+function liveCacheDeps(
+  owner: Client,
+  overrides: Partial<DeleteCommandDeps> = {},
+) {
+  return fakeDeps({
+    owner,
+    generation: sessionGeneration,
+    sessionIsCurrent,
+    unsentBeforePublication,
+    protectUnsentBeforePublication,
+    ...overrides,
+  });
+}
+
+Deno.test("a previous message recalled during wrap or toPluginMessage survives 1000 other recalls without a cursor", async () => {
+  for (const stage of ["wrap", "toPluginMessage"] as const) {
+    const owner = {} as Client;
+    setClient(owner);
+    bumpSessionGeneration();
+    clearSessionCaches();
+    try {
+      const deps = liveCacheDeps(owner);
+      deps.chatSummaryStore.chatSummaryMessageIds.set(CHAT, "10");
+      deps.messageStore.tail = () =>
+        Promise.resolve([{ id: "9", createdTime: 900 }]);
+      const started = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      deps.wrap = async () => {
+        if (stage === "wrap") {
+          started.resolve();
+          await held.promise;
+        }
+        return {} as TalkMsg;
+      };
+      deps.toPluginMessage = async () => {
+        if (stage === "toPluginMessage") {
+          started.resolve();
+          await held.promise;
+        }
+        return { time: 900, from: "peer", fromName: "peer" } as PluginMessage;
+      };
+      deps.pushedPreviewText = () => "leaked body";
+      const deleting = handleDeleteCommand({
+        cmd: "deleteMessage",
+        chat: CHAT,
+        messageId: "10",
+      }, deps);
+      await started.promise;
+      recallUnsent("9");
+      floodRecalls(1000);
+      held.resolve();
+      await deleting;
+      assertEquals(deps.chats()[0].lastText, "已收回訊息");
+      assertEquals(pendingIncomingMessages.has("9"), false);
+      floodRecalls(3000);
+      assertEquals(unsentBeforePublication.has("9"), false);
+    } finally {
+      setClient(null);
+      clearSessionCaches();
+    }
+  }
+});
+
+Deno.test("concurrent work on the same previous message keeps protection until all finish", async () => {
+  const owner = {} as Client;
+  setClient(owner);
+  bumpSessionGeneration();
+  clearSessionCaches();
+  try {
+    const gen = sessionGeneration;
+    trackIncomingMessage("9");
+    const deps = liveCacheDeps(owner);
+    deps.chatSummaryStore.chatSummaryMessageIds.set(CHAT, "10");
+    deps.messageStore.tail = () =>
+      Promise.resolve([{ id: "9", createdTime: 900 }]);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<TalkMsg>();
+    deps.wrap = () => {
+      started.resolve();
+      return held.promise;
+    };
+    deps.toPluginMessage = () =>
+      Promise.resolve(
+        { time: 900, from: "peer", fromName: "peer" } as PluginMessage,
+      );
+    deps.pushedPreviewText = () => "leaked body";
+    const deleting = handleDeleteCommand({
+      cmd: "deleteMessage",
+      chat: CHAT,
+      messageId: "10",
+    }, deps);
+    await started.promise;
+    assertEquals(pendingIncomingMessages.get("9"), 2);
+    recallUnsent("9");
+    floodRecalls(1000);
+    // Incoming publication ends first; deleteMessage still holds refcount 1.
+    finishIncomingMessage("9", owner, gen);
+    capUnsentBeforePublication();
+    assertEquals(pendingIncomingMessages.get("9"), 1);
+    floodRecalls(3000);
+    assertEquals(unsentBeforePublication.has("9"), true);
+    held.resolve({} as TalkMsg);
+    await deleting;
+    assertEquals(deps.chats()[0].lastText, "已收回訊息");
+    assertEquals(pendingIncomingMessages.has("9"), false);
+  } finally {
+    setClient(null);
+    clearSessionCaches();
+  }
+});
+
+Deno.test("protection cleans up and caps when conversion or publish fails", async () => {
+  const owner = {} as Client;
+  setClient(owner);
+  bumpSessionGeneration();
+  clearSessionCaches();
+  try {
+    // Caught conversion failure still preserves recall and releases protection.
+    const deps1 = liveCacheDeps(owner);
+    deps1.chatSummaryStore.chatSummaryMessageIds.set(CHAT, "10");
+    deps1.messageStore.tail = () =>
+      Promise.resolve([{ id: "9", createdTime: 900 }]);
+    deps1.wrap = () => {
+      recallUnsent("9");
+      floodRecalls(1000);
+      return Promise.reject(new Error("wrap boom"));
+    };
+    await handleDeleteCommand({
+      cmd: "deleteMessage",
+      chat: CHAT,
+      messageId: "10",
+    }, deps1);
+    assertEquals(deps1.chats()[0].lastText, "已收回訊息");
+    assertEquals(pendingIncomingMessages.has("9"), false);
+
+    // Uncaught publish failure still releases protection and trims over-cap entries.
+    clearSessionCaches();
+    const deps2 = liveCacheDeps(owner, {
+      setChats: () => {
+        throw new Error("publish boom");
+      },
+    });
+    deps2.chatSummaryStore.chatSummaryMessageIds.set(CHAT, "10");
+    deps2.messageStore.tail = () =>
+      Promise.resolve([{ id: "9", createdTime: 900 }]);
+    deps2.wrap = () => {
+      recallUnsent("9");
+      for (let i = 0; i < REACTION_CACHE_MAX; i++) {
+        const id = String(5000 + i);
+        trackIncomingMessage(id);
+        recallUnsent(id);
+      }
+      return Promise.resolve({} as TalkMsg);
+    };
+    deps2.toPluginMessage = () =>
+      Promise.resolve(
+        { time: 900, from: "peer", fromName: "peer" } as PluginMessage,
+      );
+    await assertRejects(
+      () =>
+        handleDeleteCommand({
+          cmd: "deleteMessage",
+          chat: CHAT,
+          messageId: "10",
+        }, deps2)!,
+      Error,
+      "publish boom",
+    );
+    assertEquals(pendingIncomingMessages.has("9"), false);
+    assertEquals(unsentBeforePublication.size, REACTION_CACHE_MAX);
+    assertEquals(unsentBeforePublication.has("9"), false);
+  } finally {
+    setClient(null);
+    clearSessionCaches();
+  }
+});
+
+Deno.test("a retired deleteMessage cannot release a replacement session's protection", async () => {
+  const owner1 = {} as Client;
+  const owner2 = {} as Client;
+  setClient(owner1);
+  bumpSessionGeneration();
+  clearSessionCaches();
+  try {
+    const deps1 = liveCacheDeps(owner1);
+    deps1.chatSummaryStore.chatSummaryMessageIds.set(CHAT, "10");
+    deps1.messageStore.tail = () =>
+      Promise.resolve([{ id: "9", createdTime: 900 }]);
+    const started1 = Promise.withResolvers<void>();
+    const held1 = Promise.withResolvers<TalkMsg>();
+    deps1.wrap = () => {
+      started1.resolve();
+      return held1.promise;
+    };
+    const deleting1 = handleDeleteCommand({
+      cmd: "deleteMessage",
+      chat: CHAT,
+      messageId: "10",
+    }, deps1);
+    await started1.promise;
+
+    // Session switches and the replacement session starts protecting ID "9".
+    clearSessionCaches();
+    setClient(owner2);
+    bumpSessionGeneration();
+    const deps2 = liveCacheDeps(owner2);
+    deps2.chatSummaryStore.chatSummaryMessageIds.set(CHAT, "10");
+    deps2.messageStore.tail = () =>
+      Promise.resolve([{ id: "9", createdTime: 900 }]);
+    const started2 = Promise.withResolvers<void>();
+    const held2 = Promise.withResolvers<TalkMsg>();
+    deps2.wrap = () => {
+      started2.resolve();
+      return held2.promise;
+    };
+    deps2.toPluginMessage = () =>
+      Promise.resolve(
+        { time: 900, from: "peer", fromName: "peer" } as PluginMessage,
+      );
+    deps2.pushedPreviewText = () => "leaked body";
+    const deleting2 = handleDeleteCommand({
+      cmd: "deleteMessage",
+      chat: CHAT,
+      messageId: "10",
+    }, deps2);
+    await started2.promise;
+    recallUnsent("9");
+    floodRecalls(1000);
+
+    // Session 1 finishes after retirement and must leave Session 2's pin intact.
+    held1.resolve({} as TalkMsg);
+    assertEquals(await deleting1, { ok: false, error: "尚未登入" });
+    assertEquals(pendingIncomingMessages.get("9"), 1);
+    floodRecalls(3000);
+    assertEquals(unsentBeforePublication.has("9"), true);
+
+    held2.resolve({} as TalkMsg);
+    await deleting2;
+    assertEquals(deps2.chats()[0].lastText, "已收回訊息");
+    assertEquals(pendingIncomingMessages.has("9"), false);
+  } finally {
+    setClient(null);
+    clearSessionCaches();
+  }
 });

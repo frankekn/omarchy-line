@@ -3214,10 +3214,29 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   // A confirmed replay gap invalidates all pre-gap rows. A failed reload
   // must not re-cache them alongside the next live message.
   const clears: string[] = [];
+  let painted = model.messages.map((m) => m.id);
   Object.assign(ctx, {
     clearCachedHistories: (account: string) => clears.push(account),
+    clearHistoryCache: chat.clearHistoryCache,
+    renderMessages: () => {
+      painted = model.messages.map((m) => m.id);
+    },
   });
-  chat.clearHistoryCache(true);
+  model.connected = model.hydrated = true;
+  state.onFrame({
+    web: "events",
+    events: {
+      bootId: "boot",
+      streamId: "s",
+      truncated: true,
+      reason: "gap",
+      events: [],
+      seq: 2,
+    },
+  });
+  assertEquals(painted, []);
+  assertEquals(pendingHistory.length, 0);
+  model.hydrated = false;
   assertEquals(clears, ["me"]);
   const recovery = chat.loadHistory("u1", false);
   state.onFrame({
@@ -3237,13 +3256,38 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   await Promise.resolve();
   chat.openChat("u1");
   assertEquals(model.messages.map((m) => m.id), ["12"]);
-  pendingHistory.shift()!.resolve([]);
+  pendingHistory.shift()!.resolve(model.messages.slice());
   await Promise.resolve();
 
-  // Switching before recovery finishes must seed this chat from the new
-  // events only, even if re-opening the other chat fails offline.
+  // A restriction defers recovery, but pre-gap older pages are already stale.
+  const older = chat.loadOlder();
+  assertEquals(model.loadingOlder, true);
+  const pending = {
+    id: "local",
+    from: "me",
+    time: 12,
+    text: "unsent",
+    chat: "u1",
+    pending: true,
+    requestId: "r1",
+    status: "queued",
+  };
+  model.queued.set("r1", pending);
+  model.messages.push(pending);
+  Object.assign(model, {
+    state: { link: { reason: "restricted" } },
+    connected: true,
+  });
   chat.clearHistoryCache(true);
-  const delayed = chat.loadHistory("u1", false);
+  assertEquals(model.loadingOlder, false);
+  pendingHistory.shift()!.resolve([{
+    id: "0",
+    from: "peer",
+    time: 0,
+    text: "too late",
+  }]);
+  await older;
+  assertEquals(model.messages.map((m) => m.id), ["local"]);
   state.onFrame({
     boot: "boot",
     event: {
@@ -3253,6 +3297,18 @@ Deno.test("failed cached history preserves live messages across a short reconnec
       message: { id: "13", from: "peer", time: 13, text: "after second gap" },
     },
   });
+  // Switching during recovery keeps both visible and buffered post-gap rows.
+  Object.assign(model, { state: { link: { push: "up" } } });
+  const delayed = chat.loadHistory("u1", false);
+  state.onFrame({
+    boot: "boot",
+    event: {
+      seq: 5,
+      kind: "message",
+      chat: "u1",
+      message: { id: "14", from: "peer", time: 14, text: "buffered" },
+    },
+  });
   chat.openChat("u2");
   pendingHistory.shift()!.resolve([]);
   await delayed;
@@ -3260,8 +3316,16 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   await Promise.resolve();
   assertEquals(model.messages, []);
   chat.openChat("u1");
-  assertEquals(model.messages.map((m) => m.id), ["13"]);
-  pendingHistory.shift()!.resolve([]);
+  assertEquals(model.messages.map((m) => m.id), ["local", "13", "14"]);
+  chat.clearHistoryCache(true);
+  pendingHistory.shift()!.resolve([{
+    id: "11",
+    from: "peer",
+    time: 11,
+    text: "retired",
+  }]);
+  await Promise.resolve();
+  assertEquals(model.messages.map((m) => m.id), ["local"]);
 });
 
 Deno.test("visibleChats unreadOnly filter keeps unread chats in priority order and retains active chat", () => {
@@ -5008,7 +5072,7 @@ Deno.test("connecting screen retries on a backoff timer, keeps caches on 503, an
   }
 });
 
-function makeFakeIndexedDb() {
+function makeFakeIndexedDb(beforeHistorySweep?: () => void) {
   const stores = new Map<string, Map<string, Record<string, unknown>>>();
   let getAllCalls = 0;
   const objectStoreNames = {
@@ -5076,7 +5140,10 @@ function makeFakeIndexedDb() {
               store.delete(key);
               return finishReq(undefined);
             },
-            getAllKeys: () => finishReq([...store.keys()]),
+            getAllKeys: () => {
+              if (name === "histories") beforeHistorySweep?.();
+              return finishReq([...store.keys()]);
+            },
             getAll: () => {
               getAllCalls++;
               return finishReq(
@@ -5322,6 +5389,589 @@ Deno.test("local-cache persists snapshot and history, enforces caps/isolation, a
   } finally {
     globalThis.removeEventListener("unhandledrejection", onUnhandled);
   }
+});
+
+Deno.test("a pending sweep survives a reload and another tab cannot repeat a completed sweep", async () => {
+  let abort = false;
+  const idb = makeFakeIndexedDb(() => {
+    if (abort) throw new Error("aborted");
+  });
+  const markers = new MemoryStorage();
+  const open = (profile = "default") =>
+    createLocalCache(profile, idb as never, markers as never);
+  const first = open();
+  await first.saveCachedHistory("a", "one", [{ id: "old" }]);
+  await first.saveCachedHistory("b", "one", [{ id: "other" }]);
+  await open("work").saveCachedHistory("a", "one", [{ id: "work" }]);
+  abort = true;
+  await first.clearCachedHistories("a");
+  const next = open();
+  assertEquals(await next.loadCachedHistory("a", "one"), null);
+  assertEquals(await next.loadCachedHistory("b", "one"), [{ id: "other" }]);
+  assertEquals(await open("work").loadCachedHistory("a", "one"), [{
+    id: "work",
+  }]);
+  abort = false;
+  await next.saveCachedHistory("a", "one", [{ id: "new" }]);
+  assertEquals(await first.loadCachedHistory("a", "one"), [{ id: "new" }]);
+  assertEquals(markers.length, 0);
+});
+
+Deno.test("tabs clearing the same replay position can both persist new histories", async () => {
+  const idb = makeFakeIndexedDb();
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open(), b = open(), reader = open();
+  const position = { boot: "b", streamId: "s", seq: 10 };
+  await Promise.all([
+    a.clearCachedHistories("a", position),
+    b.clearCachedHistories("a", position),
+  ]);
+  await a.saveCachedHistory("a", "one", [{ id: "1" }]);
+  await b.saveCachedHistory("a", "two", [{ id: "2" }]);
+  assertEquals(await reader.loadCachedHistory("a", "one"), [{ id: "1" }]);
+  assertEquals(await reader.loadCachedHistory("a", "two"), [{ id: "2" }]);
+  await Promise.all([
+    a.clearCachedHistories("a", position),
+    b.clearCachedHistories("a", { ...position, seq: 11 }),
+  ]);
+  await a.saveCachedHistory("a", "one", [{ id: "stale" }]);
+  assertEquals(await reader.loadCachedHistory("a", "one"), null);
+});
+
+Deno.test("a completed sweep and a missed marker still let tabs at the same position write", async () => {
+  for (const order of ["first", "second", "missed"]) {
+    const idb = makeFakeIndexedDb(), storage = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, storage as never);
+    const a = open(), b = open(), reader = open();
+    const pos = { boot: "b", streamId: "s", seq: 10 };
+    const clearA = () => a.clearCachedHistories("a", pos);
+    const clearB = () => b.clearCachedHistories("a", pos);
+    if (order === "missed") {
+      const pending = clearA();
+      storage.values.clear();
+      await Promise.all([pending, clearB()]);
+    } else if (order === "first") {
+      await clearA();
+      await clearB();
+    } else {
+      await clearB();
+      await clearA();
+    }
+    await a.saveCachedHistory("a", "one", [{ id: "one" }]);
+    await b.saveCachedHistory("a", "two", [{ id: "two" }]);
+    assertEquals(
+      await reader.loadCachedHistory("a", "one"),
+      [{ id: "one" }],
+      order,
+    );
+    assertEquals(
+      await reader.loadCachedHistory("a", "two"),
+      [{ id: "two" }],
+      order,
+    );
+    await reader.clearAccountCache("a");
+    await reader.saveCachedHistory("a", "one", [{ id: "new" }]);
+    await a.saveCachedHistory("a", "one", [{ id: "stale" }]);
+    assertEquals(await reader.loadCachedHistory("a", "one"), [{ id: "new" }]);
+  }
+});
+
+Deno.test("a later redaction fences same-position snapshots from a tab that missed it", async () => {
+  for (const kind of ["unsend", "deleteMessage", "deleteChat"]) {
+    const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open(), reader = open();
+    const pos = { boot: "b", streamId: "s", seq: 10 };
+    await a.clearCachedHistories("a", pos);
+    await b.clearCachedHistories("a", pos);
+    const stale = [{ id: "1", text: "removed" }];
+    await b.saveCachedHistory("a", "one", stale);
+    const event = { kind, chat: "one", messageId: "1", seq: 11 };
+    await b.redactCachedHistory("a", event, pos.boot, pos.streamId);
+    await a.saveCachedHistory("a", "one", stale);
+    const rows = await reader.loadCachedHistory("a", "one");
+    if (kind === "unsend") {
+      assertEquals(rows?.[0]?.text, "");
+      assertEquals(rows?.[0]?.unsent, true);
+    } else assertEquals(rows, null);
+    await b.saveCachedHistory("a", "two", [{ id: "fresh" }]);
+    assertEquals(await reader.loadCachedHistory("a", "two"), [{ id: "fresh" }]);
+    await a.redactCachedHistory("a", event, pos.boot, pos.streamId);
+    await a.saveCachedHistory("a", "three", [{ id: "caught-up" }]);
+    assertEquals(await reader.loadCachedHistory("a", "three"), [{
+      id: "caught-up",
+    }]);
+  }
+});
+
+Deno.test("a failed first history write can retry without a phantom version", async () => {
+  let fail = true;
+  const cache = createLocalCache(
+    "default",
+    makeFakeIndexedDb(() => {
+      if (fail) throw new Error("quota");
+    }) as never,
+  );
+  await cache.saveCachedHistory("a", "one", [{ id: "failed" }]);
+  fail = false;
+  await cache.saveCachedHistory("a", "one", [{ id: "fresh" }]);
+  assertEquals(await cache.loadCachedHistory("a", "one"), [{ id: "fresh" }]);
+});
+
+Deno.test("a failed first writer cannot recreate a cleared account", async () => {
+  let fail = true;
+  const idb = makeFakeIndexedDb(() => {
+    if (fail) throw new Error("quota");
+  });
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open(), b = open();
+  const stale = [{ id: "1", text: "deleted" }];
+  await a.saveCachedHistory("a", "one", stale);
+  fail = false;
+  await b.clearCachedHistories("a", { boot: "b", streamId: "s", seq: 10 });
+  await b.saveCachedHistory("a", "one", stale);
+  await b.redactCachedHistory(
+    "a",
+    { kind: "deleteChat", chat: "one", seq: 11 },
+    "b",
+    "s",
+  );
+  await b.clearOtherAccountCaches("b");
+  await a.saveCachedHistory("a", "one", stale);
+  assertEquals(await open().loadCachedHistory("a", "one"), null);
+});
+
+Deno.test("an unavailable first open cannot grant a later tab's history version", async () => {
+  const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+  let unavailable = true;
+  const a = createLocalCache("default", {
+    open() {
+      if (unavailable) throw new Error("temporarily unavailable");
+      return idb.open();
+    },
+  } as never, markers as never);
+  const b = createLocalCache("default", idb as never, markers as never);
+  const stale = [{ id: "1", text: "old" }];
+  await a.saveCachedHistory("a", "one", stale);
+  unavailable = false;
+  await b.saveCachedHistory("a", "one", stale);
+  await b.redactCachedHistory(
+    "a",
+    { kind: "deleteChat", chat: "one", seq: 1 },
+    "b",
+    "s",
+  );
+  await a.saveCachedHistory("a", "one", stale);
+  assertEquals(await b.loadCachedHistory("a", "one"), null);
+});
+
+for (const kind of ["unsend", "deleteMessage", "deleteChat"]) {
+  Deno.test(`failed first write cannot overwrite another tab's ${kind}`, async () => {
+    let fail = true;
+    const idb = makeFakeIndexedDb(() => {
+      if (fail) throw new Error("quota");
+    });
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open();
+    const stale = [{ id: "1", text: "removed" }];
+    await a.saveCachedHistory("a", "one", stale);
+    fail = false;
+    await b.clearCachedHistories("a", { boot: "b", streamId: "s", seq: 10 });
+    await b.saveCachedHistory("a", "one", stale);
+    await b.redactCachedHistory(
+      "a",
+      { kind, chat: "one", messageId: "1", seq: 11 },
+      "b",
+      "s",
+    );
+    await a.saveCachedHistory("a", "one", stale);
+    const rows = await open().loadCachedHistory("a", "one");
+    if (kind === "unsend") {
+      assertEquals(rows?.[0]?.unsent, true);
+      assertEquals(rows?.[0]?.text, "");
+    } else assertEquals(rows, null);
+  });
+}
+
+for (
+  const order of ["interleaved", "sequential", "no-boot", "legacy", "restart"]
+) {
+  Deno.test(`two tabs can save after the same redaction batch (${order})`, async () => {
+    const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open();
+    const stale = [{ id: "1", text: "old" }, { id: "2", text: "old" }];
+    await a.saveCachedHistory("a", "one", stale);
+    await b.loadCachedHistory("a", "one");
+    const redact = (tab: typeof a, seq: number) =>
+      tab.redactCachedHistory(
+        "a",
+        {
+          kind: "unsend",
+          chat: "one",
+          messageId: String(seq - 10),
+          seq,
+          at: 1000 + seq,
+        },
+        order === "no-boot" || order === "legacy"
+          ? ""
+          : order === "restart" && tab === b
+          ? "next"
+          : "b",
+        order === "legacy" ? "" : "s",
+      );
+    await redact(a, 11);
+    if (order === "interleaved") await redact(b, 11);
+    await redact(a, 12);
+    if (order !== "interleaved") await redact(b, 11);
+    await b.saveCachedHistory("a", "one", stale);
+    assertEquals(
+      (await open().loadCachedHistory("a", "one"))?.map((
+        row: { text: string },
+      ) => row.text),
+      ["", ""],
+    );
+    await redact(b, 12);
+    await a.saveCachedHistory("a", "two", [{ id: "A" }]);
+    await b.saveCachedHistory("a", "three", [{ id: "B" }]);
+    const reader = open();
+    assertEquals(await reader.loadCachedHistory("a", "two"), [{ id: "A" }]);
+    assertEquals(await reader.loadCachedHistory("a", "three"), [{ id: "B" }]);
+  });
+}
+
+Deno.test("a tab missing the first redaction cannot skip ahead by repeating the second", async () => {
+  const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open(), b = open();
+  const stale = [{ id: "1", text: "old" }, { id: "2", text: "old" }];
+  await a.saveCachedHistory("a", "one", stale);
+  await b.loadCachedHistory("a", "one");
+  const redact = (tab: typeof a, id: string, seq: number) =>
+    tab.redactCachedHistory(
+      "a",
+      { kind: "deleteMessage", chat: "one", messageId: id, seq },
+      "b",
+      "s",
+    );
+  await redact(a, "1", 1);
+  await redact(a, "2", 2);
+  await redact(b, "2", 2);
+  await b.saveCachedHistory("a", "one", stale);
+  assertEquals(await open().loadCachedHistory("a", "one"), null);
+});
+
+Deno.test("deleteChat retries transient open failure before the next event projects cached rows", async () => {
+  for (const failOpen of [false, true]) {
+    const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+    const reader = createLocalCache("default", idb as never, markers as never);
+    await reader.saveCachedHistory("a", "one", [{
+      id: "old",
+      text: "removed",
+    }]);
+    let fail = failOpen;
+    const cache = createLocalCache("default", {
+      open() {
+        if (fail) {
+          fail = false;
+          throw new Error("temporary");
+        }
+        return idb.open();
+      },
+    } as never, markers as never);
+    const model = createModel();
+    Object.assign(model, {
+      account: "a",
+      boot: "b",
+      streamId: "s",
+      eventsSeen: true,
+      seq: 19,
+    });
+    const chat = createChatController({ model, ...cache });
+    const state = createStateController({
+      model,
+      ...cache,
+      ...chat,
+      renderChats() {},
+      messageSound() {},
+    });
+    state.onFrame({
+      boot: "b",
+      streamId: "s",
+      event: { seq: 20, kind: "deleteChat", chat: "one" },
+    });
+    state.onFrame({
+      boot: "b",
+      streamId: "s",
+      event: {
+        seq: 21,
+        kind: "message",
+        chat: "one",
+        message: { id: "new", chat: "one", text: "new" },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const rows = await reader.loadCachedHistory("a", "one");
+    assertEquals(
+      rows?.some((r: { id: string }) => r.id === "old") ?? false,
+      false,
+    );
+  }
+});
+
+Deno.test("a persistent redaction failure invalidates cached history across reload", async () => {
+  const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  await open().saveCachedHistory("a", "one", [{ id: "old", text: "removed" }]);
+  const blocked = createLocalCache("default", {
+    open() {
+      throw new Error("unavailable");
+    },
+  } as never, markers as never);
+  await blocked.redactCachedHistory(
+    "a",
+    { kind: "deleteChat", chat: "one", seq: 10 },
+    "b",
+    "s",
+  );
+  assertEquals(markers.length, 1);
+  assertEquals(await open().loadCachedHistory("a", "one"), null);
+  assertEquals(markers.length, 0);
+});
+
+Deno.test("replaying evicted recalls cannot lock out a page already past the batch", async () => {
+  const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open(), b = open();
+  await a.saveCachedHistory("a", "one", [{ id: "1", text: "old" }]);
+  await b.loadCachedHistory("a", "one");
+  const redact = (page: typeof a, seq: number) =>
+    page.redactCachedHistory(
+      "a",
+      { chat: "one", kind: "unsend", messageId: String(seq), seq },
+      "b",
+      "s",
+    );
+  for (let i = 1; i <= 1001; i++) await redact(a, i);
+  await redact(b, 1);
+  await a.saveCachedHistory("a", "two", [{ id: "fresh" }]);
+  assertEquals(await open().loadCachedHistory("a", "two"), [{ id: "fresh" }]);
+  assertEquals(
+    (idb.stores.get("meta")?.get("lru:default\0a")?.redactions as unknown[])
+      .length,
+    1000,
+  );
+});
+
+Deno.test("a delayed duplicate chat deletion cannot remove history added after revival", async () => {
+  for (const laterEvent of [false, true]) {
+    const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open(), b = open();
+    await a.saveCachedHistory("a", "one", [{ id: "1" }]);
+    await b.loadCachedHistory("a", "one");
+    const deletion = { kind: "deleteChat", chat: "one", seq: 20 };
+    await a.redactCachedHistory("a", deletion, "b", "s");
+    await a.saveCachedHistory("a", "one", [{ id: "new" }]);
+    if (laterEvent) {
+      await a.redactCachedHistory(
+        "a",
+        { kind: "unsend", chat: "two", messageId: "2", seq: 21 },
+        "b",
+        "s",
+      );
+    }
+    const model = createModel();
+    Object.assign(model, {
+      account: "a",
+      boot: "b",
+      streamId: "s",
+      eventsSeen: true,
+      seq: 19,
+    });
+    const chat = createChatController({ model, ...b });
+    let removal = Promise.resolve();
+    const state = createStateController({
+      model,
+      ...b,
+      renderChats() {},
+      removeChatCache(id: string) {
+        removal = chat.removeChatCache(id);
+      },
+    });
+    state.onFrame({ boot: "b", streamId: "s", event: deletion });
+    await removal;
+    await b.saveCachedHistory("a", "other", [{ id: "catching-up" }]);
+    assertEquals(await open().loadCachedHistory("a", "one"), [{ id: "new" }]);
+  }
+});
+
+Deno.test("a stale tab may redact the current history without republishing its snapshot", async () => {
+  const idb = makeFakeIndexedDb();
+  const storage = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, storage as never);
+  const oldTab = open(), current = open();
+  const old = [{ id: "1", text: "old" }];
+  await oldTab.saveCachedHistory("a", "one", old);
+  await current.clearCachedHistories("a", { boot: "b", streamId: "s", seq: 9 });
+  await current.saveCachedHistory("a", "one", [...old, {
+    id: "2",
+    text: "new",
+  }]);
+  const model = createModel();
+  Object.assign(model, {
+    account: "a",
+    boot: "b",
+    streamId: "s",
+    eventsSeen: true,
+    seq: 9,
+  });
+  let pending = Promise.resolve();
+  const controller = createStateController({
+    model,
+    cacheHistoryEvent() {},
+    renderChats() {},
+    saveCachedSnapshot() {},
+    redactCachedHistory(account: string, event: object) {
+      pending = oldTab.redactCachedHistory(account, event);
+    },
+  });
+  let seq = 9;
+  for (const kind of ["unsend", "deleteMessage", "deleteChat"]) {
+    controller.onFrame({
+      boot: "b",
+      streamId: "s",
+      event: { kind, chat: "one", messageId: "1", seq: ++seq },
+    });
+    await pending;
+    await oldTab.saveCachedHistory("a", "one", old);
+    const rows = await open().loadCachedHistory("a", "one");
+    if (kind === "unsend") {
+      assertEquals(rows?.[0]?.unsent, true);
+      assertEquals(rows?.[0]?.text, "");
+      assertEquals(rows?.[1]?.text, "new");
+    } else if (kind === "deleteMessage") {
+      assertEquals(rows, [{ id: "2", text: "new" }]);
+    } else assertEquals(rows, null);
+  }
+});
+
+Deno.test("a pre-gap tab cannot restore invalid rows by saving a stale snapshot", async () => {
+  for (const interrupted of [false, true]) {
+    let abort = false;
+    const idb = makeFakeIndexedDb(() => {
+      if (abort) throw new Error("abort");
+    });
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const first = open(), oldTab = open();
+    await first.saveCachedHistory("a", "one", [{ id: "old" }]);
+    const stale = await oldTab.loadCachedHistory("a", "one");
+    assertEquals(stale, [{ id: "old" }]);
+    abort = interrupted;
+    await first.clearCachedHistories("a");
+    abort = false;
+    await oldTab.saveCachedHistory("a", "one", stale);
+    assertEquals(await open().loadCachedHistory("a", "one"), null);
+    await first.saveCachedHistory("a", "one", [{ id: "fresh" }]);
+    await oldTab.saveCachedHistory("a", "one", stale);
+    assertEquals(await open().loadCachedHistory("a", "one"), [{ id: "fresh" }]);
+  }
+});
+
+Deno.test("successful account and profile clearing removes only the matching pending markers", async () => {
+  let abort = true;
+  const idb = makeFakeIndexedDb(() => {
+    if (abort) throw new Error("abort");
+  });
+  const markers = new MemoryStorage();
+  const open = (scope: string) =>
+    createLocalCache(scope, idb as never, markers as never);
+  const first = open("default"), other = open("work");
+  for (const account of ["a", "b", "c"]) {
+    await first.clearCachedHistories(account);
+  }
+  await other.clearCachedHistories("a");
+  assertEquals(markers.length, 4);
+  abort = false;
+  const fresh = open("default");
+  await fresh.clearAccountCache("b");
+  assertEquals(markers.length, 3);
+  await fresh.clearOtherAccountCaches("a");
+  assertEquals(markers.length, 2);
+  await fresh.clearAllLocalCache();
+  assertEquals(markers.length, 1);
+  await fresh.clearAllProfilesLocalCache();
+  assertEquals(markers.length, 0);
+});
+
+Deno.test("a failed history sweep blocks stale reads until a serialized retry succeeds", async () => {
+  let failures = 0;
+  const idb = makeFakeIndexedDb(() => {
+    if (failures > 0) {
+      failures--;
+      throw new Error("sweep interrupted");
+    }
+  });
+  const cache = createLocalCache("default", idb as never);
+  const other = createLocalCache("work", idb as never);
+  const seed = async () => {
+    await cache.saveCachedHistory("a", "one", [{ id: "old" }]);
+    await cache.saveCachedHistory("a", "two", [{ id: "hidden" }]);
+  };
+  await seed();
+  await cache.saveCachedHistory("b", "one", [{ id: "other-account" }]);
+  await other.saveCachedHistory("a", "one", [{ id: "other-profile" }]);
+  failures = 2;
+  await cache.clearCachedHistories("a");
+  assertEquals(await cache.loadCachedHistory("a", "one"), null);
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), true);
+  assertEquals(await cache.loadCachedHistory("a", "two"), null);
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), false);
+  await seed();
+  failures = 1;
+  const clear = cache.clearCachedHistories("a");
+  const write = cache.saveCachedHistory("a", "one", [{ id: "after" }]);
+  const read = cache.loadCachedHistory("a", "one");
+  await Promise.all([clear, write]);
+  assertEquals(await read, [{ id: "after" }]);
+  assertEquals(await cache.loadCachedHistory("a", "two"), null);
+  assertEquals(await cache.loadCachedHistory("b", "one"), [{
+    id: "other-account",
+  }]);
+  assertEquals(await other.loadCachedHistory("a", "one"), [{
+    id: "other-profile",
+  }]);
+
+  let first = true;
+  const reopened = createLocalCache("default", {
+    open() {
+      if (first) {
+        first = false;
+        throw new Error("storage temporarily unavailable");
+      }
+      return idb.open();
+    },
+  } as never);
+  await reopened.clearCachedHistories("a");
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), true);
+  assertEquals(await reopened.loadCachedHistory("a", "one"), null);
+  assertEquals(idb.stores.get("histories")?.has("default\0a\0one"), false);
 });
 
 Deno.test("a page that learns its account clears other accounts' offline copies once, whether or not it hydrated first", async () => {

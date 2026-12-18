@@ -403,14 +403,14 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   function consumeEvents(payload) {
     if (!payload || typeof payload !== "object") return;
     const batch = sync.applyEventsBatchCursor(model, payload);
+    const reload = Boolean(
+      batch.needsReload && model.active &&
+        model.connected && !isRestricted(model.state),
+    );
     if (batch.needsReload || batch.replaceHistory) {
-      ctx.clearHistoryCache(batch.replaceHistory);
+      ctx.clearHistoryCache(batch.replaceHistory, reload, batch);
     }
-    if (batch.needsReload) {
-      if (model.active && model.connected && !isRestricted(model.state)) {
-        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
-      }
-    }
+    if (reload) ctx.loadHistory(model.active, ctx.isViewingChat(), true);
     for (const event of batch.events) {
       consumeEvent(event, batch.boot, batch.streamId, true);
     }
@@ -453,6 +453,13 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       return;
     }
     const chat = String(event.chat || "");
+    if (
+      chat && model.account &&
+      (event.kind === "unsend" || event.kind === "deleteMessage" ||
+        event.kind === "deleteChat")
+    ) {
+      ctx.redactCachedHistory?.(model.account, event, boot, streamId);
+    }
     if (event.kind === "deleteChat" && chat) {
       ctx.abortUploads?.({ chat });
       ctx.removeChatCache?.(chat);

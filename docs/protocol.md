@@ -148,8 +148,9 @@ a real outage.
 The 90 s heartbeat never moves it. `chatList.complete === false` means LINE
 answered `hasNext`, but the safe pagination semantics of
 `minChatId`/`maxChatId` aren't confirmed in this version. The panel clearly
-states it only shows and searches the `loaded` chats rather than misreporting
-one successful refresh as a complete list.
+states it only shows and searches the `loaded` chats. For a partial list,
+`loaded` tracks the current row count after local deletions and incoming chats.
+Only a full refresh can confirm that the list is complete.
 
 `timings` is the daemon's in-memory rolling diagnostics, at most the last 64
 per entry, all in milliseconds. `chats.refresh` is a full chat-list refresh,
@@ -453,6 +454,12 @@ means there is no trusted head. The browser reloads without adopting any boot,
 stream or sequence from that reply. `head-regressed` identifies a new boot
 on the same stream whose head is below the offered cursor. `gap` covers an
 incomplete page or a stream change. A same-boot reply cannot lower the cursor.
+The Web client accepts only positive safe integer event sequences. It matches
+replayed recalls and deletions by stream and sequence, falling back to boot
+and sequence for live-only events or timestamp and sequence for older frames.
+Without a usable position a deletion still applies, but cannot prove that a
+second tab processed the same event.
+
 Older bridges omit `reason`, so an empty truncated reply without a stream ID
 still indicates a failed query. Unknown reasons trigger reconciliation without
 advancing the cursor.
