@@ -1832,6 +1832,62 @@ Deno.test("queued ordinary requests keep the session that accepted them", async 
   });
 });
 
+Deno.test("account commands are refused on retirement and late failures cannot restrict the replacement", async () => {
+  for (const throws of [false, true]) {
+    let generation = 1;
+    const seen: string[] = [], reports: unknown[] = [];
+    const hold = Promise.withResolvers<void>();
+    const config = {
+      ...options(async (req) => {
+        seen.push(String(req.cmd));
+        if (req.cmd !== "send") return { ok: true };
+        await hold.promise;
+        if (throws) throw new Error("BANNED");
+        return { ok: false, error: "refused", logText: "BANNED" };
+      }),
+      captureValidity() {
+        const saved = generation;
+        return () => saved === generation;
+      },
+      reportFailure: (_cmd: string, e: unknown) => {
+        if (String(e).includes("BANNED")) reports.push(e);
+      },
+      staleRequestError: "retired",
+    };
+    const commands = [
+      "send",
+      "draftsList",
+      "draftSet",
+      "draftClear",
+      "draftSuggest",
+      "draftDismiss",
+      "events",
+      "subscribe",
+    ];
+    const conn = controlledConnection(
+      commands.map((cmd, i) =>
+        JSON.stringify({ id: i + 1, cmd, chat: "c", requestId: "r" }) + "\n"
+      ),
+    );
+    const serving = servePanelConnection(conn, config);
+    await waitFor(() => seen.length === 1, "send did not start");
+    generation++;
+    hold.resolve();
+    await waitFor(
+      () => conn.replies().length === commands.length,
+      "missing replies",
+    );
+    conn.finish();
+    await serving;
+    assertEquals(reports, []);
+    assertEquals(seen, ["send"]);
+    assertEquals(
+      conn.replies().slice(1).map((r) => r.error),
+      commands.slice(1).map(() => "retired"),
+    );
+  }
+});
+
 Deno.test("queued logout is idempotent but cannot end a replacement session", async () => {
   const calls: string[] = [];
   let generation = 1;

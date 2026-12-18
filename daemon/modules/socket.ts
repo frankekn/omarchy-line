@@ -447,9 +447,12 @@ async function handle(
     req,
     draftStore,
     isChatMid,
-    pushEvent,
+    (event) => session.commit(() => pushEvent(event)),
   );
-  if (draftReply) return await draftReply;
+  if (draftReply) {
+    const reply = await draftReply;
+    return session.isCurrent() ? reply : { ok: false, error: "尚未登入" };
+  }
 
   const mediaReply = handleMediaCommand(req, {
     owner,
@@ -529,26 +532,29 @@ async function handle(
     const meta = buildMentionMeta(req.mentions, finalText);
     approvingDrafts.add(approvalKey);
     try {
-      await sentRequests.track(
-        chat,
-        requestId,
-        { contentType: "NONE", text: finalText },
-        () =>
-          owner.base.talk.sendMessage(
-            sendArgs(chat, finalText, meta, finalReplyTo),
-          ),
-        sentMessageId,
-      );
+      try {
+        await sentRequests.track(
+          chat,
+          requestId,
+          { contentType: "NONE", text: finalText },
+          () =>
+            owner.base.talk.sendMessage(
+              sendArgs(chat, finalText, meta, finalReplyTo),
+            ),
+          sentMessageId,
+        );
+      } catch (error) {
+        // A late transport failure cannot prove that LINE rejected the send.
+        if (!session.isCurrent()) return { ok: false, error: "傳送失敗" };
+        throw error;
+      }
       // LINE has accepted the send. A retired command keeps that outcome,
       // but must not remove or publish a successor's draft.
       if (session.commit(() => draftStore.dismiss(chat, draftId))) {
-        await draftStore.save();
+        await draftStore.save().catch(() =>
+          console.error("[drafts] approval save failed")
+        );
       }
-    } catch (error) {
-      // A late transport failure cannot prove that LINE rejected the send.
-      // Do not attribute the old account's failure to its replacement.
-      if (!session.isCurrent()) return { ok: false, error: "傳送失敗" };
-      throw error;
     } finally {
       approvingDrafts.delete(approvalKey);
     }
@@ -925,6 +931,9 @@ export function createLocalBridgeBus(): LocalBridgeBus {
             cmd,
             await handle(req, runSignal),
             isBg,
+            (name, error, background) => {
+              if (valid()) reportCommandFailure(name, error, background);
+            },
           );
           if (
             cmd === "members" && reply.ok === true &&
