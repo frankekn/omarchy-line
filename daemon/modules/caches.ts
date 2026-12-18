@@ -111,6 +111,9 @@ function capUnsentBeforePublication(): void {
   }
 }
 
+// A predecessor preview shares the incoming conversion's reference count.
+// Reactions still update the live map. The last holder discards any queued
+// conversion-only reactions, which the preview itself never consumes.
 function protectUnsentBeforePublication(
   id: string,
   owner: Client | null,
