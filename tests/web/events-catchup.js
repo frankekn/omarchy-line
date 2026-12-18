@@ -187,6 +187,15 @@ export async function eventsCatchup(h) {
     },
   }));
   await fast.waitForFunction(() => window.sweepAborted);
+  const pendingClear = () =>
+    fast.evaluate(
+      (account) =>
+        Boolean(
+          localStorage.getItem(`enil.historyClear.v1:default\0${account}`),
+        ),
+      state.me.mid,
+    );
+  assert(await pendingClear());
   connection.send(JSON.stringify({
     boot: state.bootId,
     streamId: "same",
@@ -229,6 +238,7 @@ export async function eventsCatchup(h) {
       }, { account: state.me.mid, chat: CHAT }),
     "aborted sweep recovers before saving post-gap messages",
   );
+  assert.equal(await pendingClear(), false);
   h.step("restricted-gap-retires-stale-history-without-a-read");
   await fast.close();
 

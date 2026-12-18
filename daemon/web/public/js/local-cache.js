@@ -49,6 +49,7 @@ async function storeKeys(store) {
 export function createLocalCache(
   profile = "default",
   idb = globalThis.indexedDB,
+  markerStorage = undefined,
 ) {
   const scope = String(profile || "default");
   const metaKey = `lastAccount:${scope}`;
@@ -61,6 +62,26 @@ export function createLocalCache(
   const activeWrites = new Map();
   const accountTxQueues = new Map();
   const historyClears = new Map();
+  const markerKey = (acct) => `enil.historyClear.v1:${scopePrefix}${acct}`;
+
+  // IndexedDB itself may be unavailable when a gap is detected. Keep a
+  // separate, content-free marker until the history transaction commits.
+  function historyGap(acct) {
+    let gap = historyClears.get(acct);
+    try {
+      const token = (markerStorage ?? globalThis.localStorage).getItem(
+        markerKey(acct),
+      );
+      if (token && token !== gap?.token) {
+        gap = { pending: true, token };
+        historyClears.set(acct, gap);
+      } else if (!token && gap?.token) {
+        // Another page finished the same sweep. Do not delete its fresh rows.
+        gap.pending = false;
+      }
+    } catch { /* Storage denied: retain the in-page guard. */ }
+    return gap;
+  }
 
   function accountEpoch(acct) {
     return accountEpochs.get(acct) || 0;
@@ -262,7 +283,7 @@ export function createLocalCache(
     if (!acct || !chatId) return null;
     try {
       const captured = captureEpoch(acct);
-      const gap = historyClears.get(acct);
+      const gap = historyGap(acct);
       if (gap?.pending) {
         await withAccountTx(acct, () => sweepHistories(acct, gap));
       }
@@ -278,7 +299,7 @@ export function createLocalCache(
         tx.objectStore(STORE_HISTORIES).get(historyKey(acct, chatId)),
       );
       await done;
-      if (gap !== historyClears.get(acct) || isStale(acct, captured)) {
+      if (gap !== historyGap(acct) || isStale(acct, captured)) {
         return null;
       }
       return Array.isArray(rec?.messages) ? rec.messages.slice() : null;
@@ -297,7 +318,7 @@ export function createLocalCache(
     const key = historyKey(acct, chatId);
     const acctHistPrefix = `${scopePrefix}${acct}\0`;
     const captured = captureEpoch(acct);
-    const gap = historyClears.get(acct);
+    const gap = historyGap(acct);
     const seq = ++writeSeq;
     const now = Date.now();
     return runCoalesced(
@@ -310,7 +331,7 @@ export function createLocalCache(
           if (gap?.pending) await sweepHistories(acct, gap);
           const db = await openDb();
           if (
-            !db || gap?.pending || gap !== historyClears.get(acct) ||
+            !db || gap?.pending || gap !== historyGap(acct) ||
             isStale(acct, captured)
           ) return;
           const tx = db.transaction([STORE_META, STORE_HISTORIES], "readwrite");
@@ -387,7 +408,15 @@ export function createLocalCache(
     const acct = String(account || "");
     if (!acct) return Promise.resolve();
     // The token also invalidates reads and writes started before this gap.
-    const gap = { pending: true };
+    const gap = { pending: true, token: "" };
+    try {
+      const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      (markerStorage ?? globalThis.localStorage).setItem(
+        markerKey(acct),
+        token,
+      );
+      gap.token = token;
+    } catch { /* Storage denied: still invalidate this page. */ }
     historyClears.set(acct, gap);
     void settlePendingWrites(`history:${acct}\0`, acct);
     return withAccountTx(acct, () => sweepHistories(acct, gap)).catch(() => {});
@@ -404,6 +433,8 @@ export function createLocalCache(
     const histories = tx.objectStore(STORE_HISTORIES);
     const prefix = `${scopePrefix}${acct}\0`;
     const keys = await storeKeys(histories);
+    // The transaction may have queued behind a sweep in another tab.
+    if (historyGap(acct) !== gap || !gap.pending) return;
     const removals = [
       idbRequest(tx.objectStore(STORE_META).delete(lruKey(acct))),
     ];
@@ -415,6 +446,14 @@ export function createLocalCache(
     await Promise.all(removals);
     await done;
     gap.pending = false;
+    if (gap.token) {
+      try {
+        const storage = markerStorage ?? globalThis.localStorage;
+        if (storage.getItem(markerKey(acct)) === gap.token) {
+          storage.removeItem(markerKey(acct));
+        }
+      } catch { /* The sweep committed. A new page may repeat it. */ }
+    }
   }
 
   async function clearAccountCache(account) {

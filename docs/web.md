@@ -304,8 +304,10 @@ offline, cancelling input composition will not restore the old text.
 
 If replay reports a gap, the page discards earlier history even when an account
 restriction prevents an immediate reload. Pending sends and new events remain.
-If clearing IndexedDB fails, the open page retries before using that account's
-history cache again. Other profiles and accounts are unaffected.
+If clearing IndexedDB fails, the page retries before using that account's
+history cache again. A pending marker in `localStorage` carries this retry
+across page reloads when browser storage is available. Other profiles and
+accounts are unaffected.
 
 The browser's Performance timeline keeps only the latest `enil.ws.*` duration
 for each stage (wait, handshake, first frame, probe and total reconnect).

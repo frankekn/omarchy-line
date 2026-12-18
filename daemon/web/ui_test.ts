@@ -3214,10 +3214,29 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   // A confirmed replay gap invalidates all pre-gap rows. A failed reload
   // must not re-cache them alongside the next live message.
   const clears: string[] = [];
+  let painted = model.messages.map((m) => m.id);
   Object.assign(ctx, {
     clearCachedHistories: (account: string) => clears.push(account),
+    clearHistoryCache: chat.clearHistoryCache,
+    renderMessages: () => {
+      painted = model.messages.map((m) => m.id);
+    },
   });
-  chat.clearHistoryCache(true);
+  model.connected = model.hydrated = true;
+  state.onFrame({
+    web: "events",
+    events: {
+      bootId: "boot",
+      streamId: "s",
+      truncated: true,
+      reason: "gap",
+      events: [],
+      seq: 2,
+    },
+  });
+  assertEquals(painted, []);
+  assertEquals(pendingHistory.length, 0);
+  model.hydrated = false;
   assertEquals(clears, ["me"]);
   const recovery = chat.loadHistory("u1", false);
   state.onFrame({
@@ -5370,6 +5389,32 @@ Deno.test("local-cache persists snapshot and history, enforces caps/isolation, a
   } finally {
     globalThis.removeEventListener("unhandledrejection", onUnhandled);
   }
+});
+
+Deno.test("a pending sweep survives a reload and another tab cannot repeat a completed sweep", async () => {
+  let abort = false;
+  const idb = makeFakeIndexedDb(() => {
+    if (abort) throw new Error("aborted");
+  });
+  const markers = new MemoryStorage();
+  const open = (profile = "default") =>
+    createLocalCache(profile, idb as never, markers as never);
+  const first = open();
+  await first.saveCachedHistory("a", "one", [{ id: "old" }]);
+  await first.saveCachedHistory("b", "one", [{ id: "other" }]);
+  await open("work").saveCachedHistory("a", "one", [{ id: "work" }]);
+  abort = true;
+  await first.clearCachedHistories("a");
+  const next = open();
+  assertEquals(await next.loadCachedHistory("a", "one"), null);
+  assertEquals(await next.loadCachedHistory("b", "one"), [{ id: "other" }]);
+  assertEquals(await open("work").loadCachedHistory("a", "one"), [{
+    id: "work",
+  }]);
+  abort = false;
+  await next.saveCachedHistory("a", "one", [{ id: "new" }]);
+  assertEquals(await first.loadCachedHistory("a", "one"), [{ id: "new" }]);
+  assertEquals(markers.length, 0);
 });
 
 Deno.test("a failed history sweep blocks stale reads until a serialized retry succeeds", async () => {

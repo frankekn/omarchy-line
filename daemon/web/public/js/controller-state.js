@@ -403,14 +403,14 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   function consumeEvents(payload) {
     if (!payload || typeof payload !== "object") return;
     const batch = sync.applyEventsBatchCursor(model, payload);
+    const reload = Boolean(
+      batch.needsReload && model.active &&
+        model.connected && !isRestricted(model.state),
+    );
     if (batch.needsReload || batch.replaceHistory) {
-      ctx.clearHistoryCache(batch.replaceHistory);
+      ctx.clearHistoryCache(batch.replaceHistory, reload);
     }
-    if (batch.needsReload) {
-      if (model.active && model.connected && !isRestricted(model.state)) {
-        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
-      }
-    }
+    if (reload) ctx.loadHistory(model.active, ctx.isViewingChat(), true);
     for (const event of batch.events) {
       consumeEvent(event, batch.boot, batch.streamId, true);
     }

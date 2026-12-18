@@ -89,7 +89,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     });
   }
   let replaceHistory = false;
-  function clearHistoryCache(replace = false) {
+  function clearHistoryCache(replace = false, reloading = false) {
     historyStore.clear();
     if (!replace) return;
     // A replay gap applies to every chat in the account, including closed ones.
@@ -112,9 +112,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     httpHistoryAbort = null;
     httpHistoryChat = "";
     revalidateAfterHttp = false;
-    if (isRestricted(model.state) || !model.connected) {
-      ctx.renderMessages("history");
-    }
+    if (!reloading) ctx.renderMessages("history");
   }
   // An open chat is one history entry, so a phone's back gesture (and the
   // app's back key) returns to the list instead of leaving the page. Our own
