@@ -50,7 +50,7 @@ Omarchy Quickshell 面板、網頁版、手機 PWA，以及 AI Agent（`daemon/e
 | 1 | 統一管理指令發布結果的工作階段權限 | 已實作 |
 | 2 | 訊息送達確認與拒絕處理 | 已實作 |
 | 3 | 持久事件發布與回放缺口 | 已實作 |
-| 4 | Web 歷史快取版本管理 | 規劃中 |
+| 4 | Web 歷史快取版本管理 | 已實作 |
 | 5 | 系統化競態與故障測試 | 規劃中 |
 
 [中斷的刪除操作](https://github.com/frankekn/omarchy-line/pull/211) 需要按帳號補完清理。

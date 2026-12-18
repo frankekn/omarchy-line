@@ -53,6 +53,30 @@ function fixture() {
   };
 }
 
+Deno.test("a gap during a restriction reloads once when another client lifts it", () => {
+  const { model, state, snapshot, sync } = fixture();
+  const restricted = { ...state, link: { push: "down", reason: "restricted" } };
+  model.state = restricted;
+  sync.applyEventsBatchCursor(model, {
+    bootId: "b",
+    streamId: "s",
+    seq: 10,
+    events: [],
+    truncated: true,
+    reason: "gap",
+  });
+  const plan = { ...snapshot, recovery: undefined };
+  assert(
+    !sync.planReconciliation({ ...plan, state: restricted }).reloadHistory,
+  );
+  model.state = state;
+  assert(
+    sync.planReconciliation({ ...plan, previousState: restricted })
+      .reloadHistory,
+  );
+  assert(!sync.planReconciliation(plan).reloadHistory);
+});
+
 Deno.test("only the current socket's first snapshot can confirm its offered cursor", () => {
   const { sync, model, state } = fixture();
   const stream = { streamId: "s", current: true };

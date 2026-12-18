@@ -12019,3 +12019,239 @@ Deno.test("createMediaView wires preview 404/unobserve abort and lightbox error/
     }
   }
 });
+
+Deno.test("an unrelated redaction cannot establish the age of a newly cached chat", async () => {
+  const idb = makeFakeIndexedDb(), markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open(), b = open();
+  await a.saveCachedHistory("a", "other", [{ id: "old" }]);
+  await b.loadCachedHistory("a", "other");
+  for (let seq = 21; seq <= 1020; seq++) {
+    await a.redactCachedHistory(
+      "a",
+      { kind: "unsend", chat: "other", messageId: String(seq), seq },
+      "b",
+      "s",
+    );
+  }
+  await a.saveCachedHistory("a", "one", [{ id: "before-deletion" }]);
+  await b.redactCachedHistory(
+    "a",
+    { kind: "deleteChat", chat: "one", seq: 20 },
+    "b",
+    "s",
+  );
+  assertEquals(await open().loadCachedHistory("a", "one"), null);
+});
+
+Deno.test("evicted deleteChat (>1000 redactions old) preserves revived cache and leading tab across revival timings", async () => {
+  for (const reviveAfterEviction of [false, true]) {
+    const idb = makeFakeIndexedDb();
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open();
+    const b = open();
+    await a.saveCachedHistory("a", "one", [{ id: "old", text: "old" }]);
+    await b.loadCachedHistory("a", "one");
+    const deletion = { kind: "deleteChat", chat: "one", seq: 20 };
+    await a.redactCachedHistory("a", deletion, "b", "s");
+    if (!reviveAfterEviction) {
+      await a.saveCachedHistory("a", "one", [{ id: "revived", text: "new" }]);
+      await a.saveCachedHistory("a", "one", [
+        { id: "revived", text: "new" },
+        { id: "revived-2", text: "newer" },
+      ]);
+    }
+    for (let seq = 21; seq <= 1020; seq++) {
+      await a.redactCachedHistory(
+        "a",
+        { kind: "unsend", chat: "two", messageId: String(seq), seq },
+        "b",
+        "s",
+      );
+    }
+    if (reviveAfterEviction) {
+      await a.saveCachedHistory("a", "one", [
+        { id: "revived", text: "new" },
+        { id: "revived-2", text: "newer" },
+      ]);
+    }
+    await b.redactCachedHistory("a", deletion, "b", "s");
+    assertEquals(await open().loadCachedHistory("a", "one"), [
+      { id: "revived", text: "new" },
+      { id: "revived-2", text: "newer" },
+    ]);
+    await a.saveCachedHistory("a", "three", [{ id: "still-owner" }]);
+    assertEquals(await open().loadCachedHistory("a", "three"), [{
+      id: "still-owner",
+    }]);
+    await b.saveCachedHistory("a", "three", [{ id: "stale-overwrite" }]);
+    assertEquals(await open().loadCachedHistory("a", "three"), [{
+      id: "still-owner",
+    }]);
+  }
+});
+
+Deno.test("evicted deleteChat from an unobserved lagging tab preserves revived cache and fences that tab", async () => {
+  const idb = makeFakeIndexedDb();
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open();
+  const unseen = open();
+  await a.saveCachedHistory("a", "one", [{ id: "old" }]);
+  const deletion = { kind: "deleteChat", chat: "one", seq: 20 };
+  await a.redactCachedHistory("a", deletion, "b", "s");
+  await a.saveCachedHistory("a", "one", [{ id: "revived" }]);
+  for (let seq = 21; seq <= 1020; seq++) {
+    await a.redactCachedHistory(
+      "a",
+      { kind: "unsend", chat: "two", messageId: String(seq), seq },
+      "b",
+      "s",
+    );
+  }
+  await unseen.redactCachedHistory("a", deletion, "b", "s");
+  assertEquals(await open().loadCachedHistory("a", "one"), [{ id: "revived" }]);
+  await unseen.saveCachedHistory("a", "one", [{ id: "stale" }]);
+  assertEquals(await open().loadCachedHistory("a", "one"), [{ id: "revived" }]);
+  await a.saveCachedHistory("a", "two", [{ id: "owner-ok" }]);
+  assertEquals(await open().loadCachedHistory("a", "two"), [{
+    id: "owner-ok",
+  }]);
+});
+
+Deno.test("evicted deleteChat still deletes un-proven, pre-delete, mismatched-scope or unpositioned rows", async () => {
+  // 1. Pre-deleteChat row updated later (hydrated append) must still be deleted.
+  {
+    const idb = makeFakeIndexedDb();
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open();
+    const b = open();
+    await a.saveCachedHistory("a", "one", [{ id: "secret" }]);
+    await b.loadCachedHistory("a", "one");
+    for (let seq = 21; seq <= 1020; seq++) {
+      await a.redactCachedHistory(
+        "a",
+        { kind: "unsend", chat: "two", messageId: String(seq), seq },
+        "b",
+        "s",
+      );
+    }
+    await a.saveCachedHistory("a", "one", [{ id: "secret" }, { id: "later" }]);
+    await b.redactCachedHistory(
+      "a",
+      { kind: "deleteChat", chat: "one", seq: 20 },
+      "b",
+      "s",
+    );
+    assertEquals(await open().loadCachedHistory("a", "one"), null);
+  }
+
+  // 2. Missed second deleteChat (seq 25) after revival at seq 20 must still delete.
+  {
+    const idb = makeFakeIndexedDb();
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open();
+    const b = open();
+    await a.saveCachedHistory("a", "one", [{ id: "m1" }]);
+    await b.loadCachedHistory("a", "one");
+    await a.redactCachedHistory(
+      "a",
+      { kind: "deleteChat", chat: "one", seq: 20 },
+      "b",
+      "s",
+    );
+    await a.saveCachedHistory("a", "one", [{ id: "m2-should-delete" }]);
+    for (let seq = 26; seq <= 1025; seq++) {
+      await a.redactCachedHistory(
+        "a",
+        { kind: "unsend", chat: "two", messageId: String(seq), seq },
+        "b",
+        "s",
+      );
+    }
+    await b.redactCachedHistory(
+      "a",
+      { kind: "deleteChat", chat: "one", seq: 25 },
+      "b",
+      "s",
+    );
+    assertEquals(await open().loadCachedHistory("a", "one"), null);
+  }
+
+  // 3. Different live-only boot or missing position must still delete.
+  for (const [boot, stream] of [["b2", ""], ["", ""]]) {
+    const idb = makeFakeIndexedDb();
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open();
+    const b = open();
+    await a.saveCachedHistory("a", "one", [{ id: "old" }]);
+    await b.loadCachedHistory("a", "one");
+    await a.redactCachedHistory(
+      "a",
+      { kind: "deleteChat", chat: "one", seq: 20 },
+      "b1",
+      "",
+    );
+    await a.saveCachedHistory("a", "one", [{ id: "revived" }]);
+    for (let seq = 21; seq <= 1020; seq++) {
+      await a.redactCachedHistory(
+        "a",
+        { kind: "unsend", chat: "two", messageId: String(seq), seq },
+        "b1",
+        "",
+      );
+    }
+    await b.redactCachedHistory(
+      "a",
+      { kind: "deleteChat", chat: "one", seq: 20 },
+      boot,
+      stream,
+    );
+    assertEquals(await open().loadCachedHistory("a", "one"), null);
+  }
+});
+
+Deno.test("clearCachedHistories gap position establishes floor for older evicted deleteChat but not newer missed ones", async () => {
+  for (
+    const [delSeq, firstRedaction, expected] of [
+      [5, 11, [{ id: "post-gap" }]],
+      [11, 12, null],
+    ] as const
+  ) {
+    const idb = makeFakeIndexedDb();
+    const markers = new MemoryStorage();
+    const open = () =>
+      createLocalCache("default", idb as never, markers as never);
+    const a = open();
+    const b = open();
+    await a.saveCachedHistory("a", "one", [{ id: "pre-gap" }]);
+    await b.loadCachedHistory("a", "one");
+    await a.clearCachedHistories("a", { boot: "b", streamId: "s", seq: 10 });
+    await a.saveCachedHistory("a", "one", [{ id: "post-gap" }]);
+    for (let seq = firstRedaction; seq < firstRedaction + 1000; seq++) {
+      await a.redactCachedHistory(
+        "a",
+        { kind: "unsend", chat: "two", messageId: String(seq), seq },
+        "b",
+        "s",
+      );
+    }
+    await b.redactCachedHistory(
+      "a",
+      { kind: "deleteChat", chat: "one", seq: delSeq },
+      "b",
+      "s",
+    );
+    assertEquals(await open().loadCachedHistory("a", "one"), expected);
+  }
+});
