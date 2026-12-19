@@ -52,6 +52,7 @@ function hiddenStamped<T extends { mid: string }>(rows: T[]): T[] {
 // so hiddenStamped(); chatprefs_test.ts covers pinned and muted, and
 // categories_test.ts the category half.
 const rowsStamped = hiddenStamped;
+function syncGroupWarningsBeforeSnapshot() {}
 const categoryStore = { names: (): string[] => [] };
 function noteStateWritten() {}
 let publishedFailures = 0;

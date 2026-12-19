@@ -355,4 +355,64 @@ Deno.test("decideRedaction handles duplicates, bounded window eviction, privacy 
     maxRedactions: 3,
   });
   assertEquals(outOfOrderEvicted, { action: "skip", hasOwnedUpdate: false });
+
+  // Pre-gap deleteMessage and unsend also respect row.floor when lru.version is a plain nonce.
+  for (
+    const event of [
+      { kind: "deleteMessage", chat: "one", messageId: "gone", seq: 10 },
+      { kind: "unsend", chat: "one", messageId: "gone", seq: 9 },
+    ]
+  ) {
+    assertEquals(
+      decideRedaction({
+        hasBaseline: true,
+        owned: "v0",
+        lru: { version: "plain-nonce", redactions: [] },
+        row: { messages: [{ id: "post-gap" }], floor: [["stream", "s", 10]] },
+        event,
+        boot: "b",
+        stream: "s",
+        mintVersion: () => "unused",
+      }),
+      { action: "skip", hasOwnedUpdate: false },
+    );
+    assertEquals(
+      decideRedaction({
+        hasBaseline: false,
+        owned: undefined,
+        lru: { version: "plain-nonce", redactions: [] },
+        row: { messages: [{ id: "post-gap" }], floor: [["stream", "s", 10]] },
+        event,
+        boot: "b",
+        stream: "s",
+        mintVersion: () => "unused",
+      }),
+      { action: "skip", hasOwnedUpdate: true, nextOwned: UNOBSERVED },
+    );
+  }
+
+  // Persisted lru.gap protects uncached chats even after plain-nonce redactions evict log entries.
+  const crossChatPreGap = decideRedaction({
+    hasBaseline: false,
+    owned: undefined,
+    lru: {
+      version: "v200",
+      gap: ["stream", "s1", 10],
+      redactions: [{
+        position: '["stream","s2",2]',
+        previous: "v199",
+        version: "v200",
+      }],
+    },
+    row: null,
+    event: { kind: "deleteMessage", chat: "uncached", messageId: "m1", seq: 8 },
+    boot: "b1",
+    stream: "s1",
+    mintVersion: () => "unused",
+  });
+  assertEquals(crossChatPreGap, {
+    action: "skip",
+    hasOwnedUpdate: true,
+    nextOwned: UNOBSERVED,
+  });
 });

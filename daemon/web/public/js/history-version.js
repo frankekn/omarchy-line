@@ -71,6 +71,35 @@ function parseGapStreamPosition(version) {
   }
 }
 
+function normalizeGapPosition(entry) {
+  if (!Array.isArray(entry) || entry.length !== 3) return null;
+  const [source, scopeId, seq] = entry;
+  if (
+    source !== "stream" || typeof scopeId !== "string" || !scopeId ||
+    !Number.isSafeInteger(seq) || seq <= 0
+  ) {
+    return null;
+  }
+  return [source, scopeId, seq];
+}
+
+export function lruGapPosition(lru, fallbackVersion = "") {
+  let best;
+  for (
+    const candidate of [
+      normalizeGapPosition(lru?.gap),
+      parseGapStreamPosition(lru?.version),
+      parseGapStreamPosition(fallbackVersion),
+    ]
+  ) {
+    if (!candidate) continue;
+    if (!best || candidate[1] !== best[1] || candidate[2] > best[2]) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export function redactionLog(lru) {
   if (Array.isArray(lru?.redactions)) return lru.redactions;
   // Upgrade the single [boot, stream, seq] position stored by older pages.
@@ -136,11 +165,16 @@ function maxSeqForScope(log, source, scopeId) {
   return max;
 }
 
-function diskGapSeqForScope(previous, log, source, scopeId) {
+function diskGapSeqForScope(lru, previous, log, source, scopeId) {
   if (source !== "stream") return null;
   let max = null;
-  for (const version of [previous, log[0]?.previous]) {
-    const parsed = parseGapStreamPosition(version);
+  for (
+    const parsed of [
+      normalizeGapPosition(lru?.gap),
+      parseGapStreamPosition(previous),
+      parseGapStreamPosition(log[0]?.previous),
+    ]
+  ) {
     if (
       parsed && parsed[1] === scopeId && (max === null || parsed[2] > max)
     ) {
@@ -161,6 +195,16 @@ function isEvictedRedactionObsolete(event, parsedPosition, row) {
   );
 }
 
+/**
+ * @returns {{
+ *   action: "apply" | "skip",
+ *   hasOwnedUpdate: boolean,
+ *   nextOwned?: symbol | string,
+ *   version?: string,
+ *   redactions?: Array<{ position: string, previous: string | null, version: string }>,
+ *   gap?: [string, string, number],
+ * }}
+ */
 export function decideRedaction({
   hasBaseline,
   owned,
@@ -210,13 +254,19 @@ export function decideRedaction({
     ? maxSeqForScope(log, parsedPosition[0], parsedPosition[1])
     : null;
   const gapSeq = parsedPosition
-    ? diskGapSeqForScope(previous, log, parsedPosition[0], parsedPosition[1])
+    ? diskGapSeqForScope(
+      lru,
+      previous,
+      log,
+      parsedPosition[0],
+      parsedPosition[1],
+    )
     : null;
   const isOlderThanDisk = Boolean(
     parsedPosition && !matchesDisk && (
       (maxSeq !== null && parsedPosition[2] < maxSeq) ||
       (gapSeq !== null && parsedPosition[2] <= gapSeq) ||
-      (event.kind === "deleteChat" && isRowBornAtOrAfter(row, parsedPosition))
+      isRowBornAtOrAfter(row, parsedPosition)
     ),
   );
   // An older page can lag beyond our bounded replay window or a gap sweep.
@@ -234,32 +284,20 @@ export function decideRedaction({
   const redactions = position
     ? [...kept, { position, previous, version }]
     : log;
-  const unseenCanAdopt = !hasBaseline &&
-    (previous === null || (Boolean(position) && !isOlderThanDisk));
-  if (matchesDisk || unseenCanAdopt) {
-    return {
-      action: "apply",
-      version,
-      redactions,
-      hasOwnedUpdate: true,
-      nextOwned: version,
-    };
-  }
-  if (!hasBaseline) {
-    return {
-      action: "apply",
-      version,
-      redactions,
-      hasOwnedUpdate: true,
-      nextOwned: UNOBSERVED,
-    };
-  }
-  return {
+  const gap = lruGapPosition(lru);
+  const apply = (hasOwnedUpdate, nextOwned) => ({
     action: "apply",
     version,
     redactions,
-    hasOwnedUpdate: false,
-  };
+    ...(gap ? { gap } : {}),
+    hasOwnedUpdate,
+    ...(nextOwned !== undefined ? { nextOwned } : {}),
+  });
+  const unseenCanAdopt = !hasBaseline &&
+    (previous === null || (Boolean(position) && !isOlderThanDisk));
+  if (matchesDisk || unseenCanAdopt) return apply(true, version);
+  if (!hasBaseline) return apply(true, UNOBSERVED);
+  return apply(false);
 }
 
 export function makeHistoryVersionTracker(maxRedactions = MAX_REDACTIONS) {

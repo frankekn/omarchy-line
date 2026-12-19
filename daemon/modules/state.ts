@@ -520,11 +520,15 @@ function clearOfficial(): void {
  * `category`.
  */
 function rowsStamped<T extends { mid: string }>(list: T[]): T[] {
-  syncGroupWarningsSession();
+  const activeWarnings = groupWarningsClient === client &&
+    groupWarningsGeneration === sessionGeneration &&
+    groupWarnings.size > 0;
   const rows = categoryStamped(chatsStamped(list), categoryStore);
-  if (!officialMids.size && !groupWarnings.size) return rows;
+  if (!officialMids.size && !activeWarnings) return rows;
   return rows.map((c) => {
-    const groupKeyWarning = groupWarnings.get(c.mid);
+    const groupKeyWarning = activeWarnings
+      ? groupWarnings.get(c.mid)
+      : undefined;
     if (groupKeyWarning) return { ...c, groupKeyWarning };
     return officialMids.has(c.mid) ? { ...c, official: true as const } : c;
   });
@@ -549,6 +553,10 @@ function syncGroupWarningsSession(): boolean {
   groupWarningsClient = client;
   groupWarningsGeneration = sessionGeneration;
   return hadWarnings;
+}
+
+function syncGroupWarningsBeforeSnapshot(): void {
+  if (syncGroupWarningsSession() && chats.length) bumpChatsRevision();
 }
 
 export function setGroupKeyWarning(
@@ -628,6 +636,7 @@ let stateWriteFailed = false;
 // observe the last rename of a burst and still needs to forward that pulse.
 let heartbeatSeq = 0;
 function writeStateHeartbeat(): Promise<void> {
+  if (!stateWritesBlocked) syncGroupWarningsBeforeSnapshot();
   const age = Date.now() - lastHeartbeatAt;
   if (++heartbeatTick >= HEARTBEAT_CHECKS || age >= HEARTBEAT_MS || age < 0) {
     return writeState(true);
@@ -640,6 +649,7 @@ function writeState(heartbeat = false): Promise<void> {
   // local cache reset. Background heartbeats may still run during those
   // awaits, but they must not publish a half-retired session.
   if (stateWritesBlocked) return writing;
+  syncGroupWarningsBeforeSnapshot();
   const epoch = stateEpoch;
   // Capture session-owned state at the call site. Timing samples are added at
   // the actual write point below, after older queued writes have completed.

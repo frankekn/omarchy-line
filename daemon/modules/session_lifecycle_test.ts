@@ -816,11 +816,17 @@ Deno.test("groupKeyWarning set before setMe survives profile assignment and clea
   const chat = "c" + "9".repeat(32);
   const midA = "u" + "a".repeat(32);
   const snapshots: Array<
-    { chats: Array<{ mid: string; groupKeyWarning?: string }> }
+    {
+      chatsRevision?: number;
+      chats: Array<{ mid: string; groupKeyWarning?: string }>;
+    }
   > = [];
   setStateSink((_text, state) => {
     snapshots.push(
-      state as { chats: Array<{ mid: string; groupKeyWarning?: string }> },
+      state as {
+        chatsRevision?: number;
+        chats: Array<{ mid: string; groupKeyWarning?: string }>;
+      },
     );
   });
   try {
@@ -843,12 +849,36 @@ Deno.test("groupKeyWarning set before setMe survives profile assignment and clea
       "legacy",
     );
 
-    // Same-account session replacement without a new warning clears old warnings.
-    const revBeforeReplacement = chatsRevision;
+    // Intervening writeState() between setClient and setMe clears old warnings
+    // AND bumps chatsRevision before capturing its snapshot.
+    const revBeforeInterveningWrite = chatsRevision;
+    bumpSessionGeneration();
+    setClient(syntheticClient());
+    await writeState();
+    assertEquals(
+      (snapshots.at(-1)?.chatsRevision ?? 0) > revBeforeInterveningWrite,
+      true,
+    );
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      undefined,
+    );
+    setMe({ mid: midA, displayName: "A" });
+    await writeState();
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      undefined,
+    );
+
+    // Same-account session replacement calling setMe directly without an
+    // intervening writeState also clears old warnings and bumps chatsRevision.
+    setGroupKeyWarning(chat, "legacy");
+    await writeState();
+    const revBeforeDirectSetMe = chatsRevision;
     bumpSessionGeneration();
     setClient(syntheticClient());
     setMe({ mid: midA, displayName: "A" });
-    assertEquals(chatsRevision > revBeforeReplacement, true);
+    assertEquals(chatsRevision > revBeforeDirectSetMe, true);
     await writeState();
     assertEquals(
       snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,

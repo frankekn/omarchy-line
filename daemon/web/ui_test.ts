@@ -12535,3 +12535,50 @@ Deno.test("out-of-order redactions before eviction do not let evicted deleteChat
     id: "leader-ok",
   }]);
 });
+
+Deno.test("persisted gap watermark protects uncached chats across saveCachedHistory, stream rollover and log eviction", async () => {
+  const idb = makeFakeIndexedDb();
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const leader = open();
+  const lagging = open();
+  await leader.saveCachedHistory("a", "chatA", [{ id: "pre" }]);
+  await leader.saveCachedHistory("a", "chatB", [{ id: "preB" }]);
+  await lagging.loadCachedHistory("a", "chatB");
+
+  await leader.clearCachedHistories("a", {
+    boot: "b1",
+    streamId: "s1",
+    seq: 10,
+  });
+  await leader.saveCachedHistory("a", "chatA", [{ id: "postA" }]);
+  for (let seq = 1; seq <= 1005; seq++) {
+    await leader.redactCachedHistory(
+      "a",
+      { kind: "unsend", chat: "chatC", messageId: String(seq), seq },
+      "b2",
+      "s2",
+    );
+  }
+
+  // Lagging tab and fresh unobserved tab both replay pre-gap redactions against uncached chatB and post-gap chatA.
+  const unobserved = open();
+  await unobserved.redactCachedHistory(
+    "a",
+    { kind: "deleteMessage", chat: "chatB", messageId: "m1", seq: 8 },
+    "b1",
+    "s1",
+  );
+  await lagging.redactCachedHistory(
+    "a",
+    { kind: "unsend", chat: "chatA", messageId: "m2", seq: 7 },
+    "b1",
+    "s1",
+  );
+  await unobserved.saveCachedHistory("a", "chatA", [{ id: "hijack" }]);
+  await leader.saveCachedHistory("a", "chatA", [{ id: "leader-wins" }]);
+  assertEquals(await open().loadCachedHistory("a", "chatA"), [{
+    id: "leader-wins",
+  }]);
+});
