@@ -113,8 +113,7 @@ function extOf(path: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
-/**
- * The ObjType `path` goes up as. `head` is its first MEDIA_HEAD_BYTES bytes;
+/** The ObjType `path` goes up as. `head` is its first MEDIA_HEAD_BYTES bytes;
  * the extension only gets a say where they say nothing we recognise.
  */
 export function mediaKindOf(path: string, head: Uint8Array): MediaKind {
@@ -122,6 +121,42 @@ export function mediaKindOf(path: string, head: Uint8Array): MediaKind {
   if (magic) return magic;
   const ext = extOf(path);
   return Object.hasOwn(KIND_BY_EXT, ext) ? KIND_BY_EXT[ext] ?? "file" : "file";
+}
+
+export const VIDEO_MIME_BY_EXT: Record<string, string | undefined> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+};
+
+/**
+ * Container MIME type for outgoing video uploads. Inspects magic bytes first
+ * (ISOBMFF `qt  ` vs MP4, AVI, EBML `webm`/`matroska`) and falls back to the
+ * file extension, then `"video/mp4"`.
+ */
+export function videoMimeType(path: string, head: Uint8Array): string {
+  const ext = extOf(path);
+  const byExt = Object.hasOwn(VIDEO_MIME_BY_EXT, ext)
+    ? VIDEO_MIME_BY_EXT[ext]
+    : undefined;
+  if (tagAt(head, 4, 4) === "ftyp") {
+    return tagAt(head, 8, 4) === "qt  " ? "video/quicktime" : "video/mp4";
+  }
+  if (tagAt(head, 0, 4) === "RIFF" && tagAt(head, 8, 4) === "AVI ") {
+    return "video/x-msvideo";
+  }
+  if (headStarts(head, [0x1a, 0x45, 0xdf, 0xa3])) {
+    const ebmlHead = new TextDecoder("latin1")
+      .decode(head.subarray(0, 64))
+      .toLowerCase();
+    if (ebmlHead.includes("webm")) return "video/webm";
+    if (ebmlHead.includes("matroska")) return "video/x-matroska";
+    return byExt ?? "video/webm";
+  }
+  return byExt ?? "video/mp4";
 }
 
 export const SEND_MAX_BYTES: Record<MediaKind, number> = {
