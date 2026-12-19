@@ -112,7 +112,11 @@ of them must update this page in the same commit.
   use end-to-end encryption when supported. If LINE explicitly answers
   `E2EE_RETRY_PLAIN`, or reports that the recipient does not support E2EE,
   the daemon uses LINE's normal HTTPS upload, without end-to-end encryption.
-  Network, key and authentication failures do not trigger this fallback.
+  Network, key and authentication failures do not trigger this fallback. For
+  encrypted video uploads, OBS upload metadata carries the video filename,
+  container MIME type, and a chunk-digest sidecar so official LINE clients can
+  stream and verify playback, while the video content remains end-to-end
+  encrypted.
 - **The daemon does not send your LINE token with public image requests.** It
   uses the token for LINE and sends messages and files to LINE. A web browser
   sends your actions and uploads to the daemon first. On your own computer,

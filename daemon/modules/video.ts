@@ -240,14 +240,14 @@ async function videoDurationMs(
 }
 
 /**
- * Why a video needs a thumbnail of its own: given no `preview`, linejs
- * uploads the encrypted video *again* as the `__ud-preview` object
- * (vendor/linejs base/obs/mod.ts:389). That is why an image comes out right
- * -- its own bytes are a picture -- and why a video used to arrive as a blank
- * tile: the receiver draws an mp4 as a JPEG.
+ * Why a video needs a thumbnail of its own: for an image without a `preview`,
+ * linejs uploads its encrypted bytes again as `__ud-preview` (its own bytes
+ * are a picture). For E2EE videos, linejs skips `__ud-preview` when no
+ * preview image is provided so official clients are not handed chunk-tagged
+ * video ciphertext as a JPEG, which would otherwise show a blank tile.
  *
  * Neither tool is a dependency. A machine without both sends what it sent
- * before, minus nothing.
+ * before, minus the preview frame.
  */
 const THUMB_TOOLS = ["ffmpegthumbnailer", "ffmpeg"];
 

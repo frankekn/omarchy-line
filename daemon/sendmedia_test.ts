@@ -1313,3 +1313,72 @@ Deno.test("invalid files bypass occupied send slots and queued files are recheck
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("videoMimeType detects container MIME types and sendFilePath passes them + rejects empty files", async () => {
+  const mp4 = bytes(0, 0, 0, 0x18, "ftyp", "isom", 0, 0, 0, 0, "mp42");
+  const mov = bytes(0, 0, 0, 0x18, "ftyp", "qt  ", 0, 0, 0, 0, "qt  ");
+  const webm = bytes(0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x84, "webm");
+  const mkv = bytes(0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x88, "matroska");
+
+  assertEquals(mediaRulesMod.videoMimeType("clip.mp4", mp4), "video/mp4");
+  assertEquals(mediaRulesMod.videoMimeType("clip.mp4", mov), "video/quicktime");
+  assertEquals(mediaRulesMod.videoMimeType("clip.bin", webm), "video/webm");
+  assertEquals(
+    mediaRulesMod.videoMimeType("clip.bin", mkv),
+    "video/x-matroska",
+  );
+  assertEquals(mediaRulesMod.videoMimeType("clip.bin", AVI), "video/x-msvideo");
+  assertEquals(
+    mediaRulesMod.videoMimeType("clip.mov", NOTHING),
+    "video/quicktime",
+  );
+  assertEquals(mediaRulesMod.videoMimeType("clip.webm", NOTHING), "video/webm");
+  assertEquals(
+    mediaRulesMod.videoMimeType("clip.mkv", NOTHING),
+    "video/x-matroska",
+  );
+
+  const previousClient = client;
+  const dir = await Deno.makeTempDir({ prefix: "enil-videomime-test-" });
+  const receivedTypes: string[] = [];
+  const owner = {
+    base: {
+      e2ee: { getE2EELocalPublicKey: () => Promise.resolve() },
+      obs: {
+        uploadMediaByE2EE(input: { data: Blob }) {
+          receivedTypes.push(input.data.type);
+          return Promise.reject(new Error("stop after capture"));
+        },
+      },
+    },
+  } as unknown as NonNullable<Parameters<typeof setClient>[0]>;
+  setClient(owner);
+  try {
+    const emptyPath = `${dir}/empty.mp4`;
+    await Deno.writeFile(emptyPath, new Uint8Array(0));
+    assertEquals(
+      await sendFilePath("uabc", emptyPath, owner, sessionGeneration),
+      { ok: false, error: "無法傳送空檔案" },
+    );
+    assertEquals(receivedTypes.length, 0);
+
+    for (
+      const [name, content, expectedType] of [
+        ["clip.webm", webm, "video/webm"],
+        ["clip.mov", mov, "video/quicktime"],
+      ] as const
+    ) {
+      const p = `${dir}/${name}`;
+      await Deno.writeFile(p, content);
+      const err = await sendFilePath("uabc", p, owner, sessionGeneration).then(
+        () => "",
+        (e: Error) => e.message,
+      );
+      assertEquals(err, "stop after capture");
+      assertEquals(receivedTypes.at(-1), expectedType);
+    }
+  } finally {
+    setClient(previousClient);
+    await Deno.remove(dir, { recursive: true });
+  }
+});

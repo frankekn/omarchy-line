@@ -29,6 +29,7 @@ import {
   sendArgs,
   sizeRefusalText,
   uploadExtras,
+  videoMimeType,
 } from "./media-rules.ts";
 import { refreshChat } from "./refresh.ts";
 import { sessionIsCurrent } from "./session.ts";
@@ -58,6 +59,9 @@ async function checkSendFile(
     const size = await regularFileSize(path);
     if (size === null) {
       return { rejection: refusal(`不是一般檔案: ${path}`, "不是一般檔案") };
+    }
+    if (size === 0) {
+      return { rejection: { ok: false, error: "無法傳送空檔案" } };
     }
     const kind = mediaKindOf(name, await readHead(path, MEDIA_HEAD_BYTES));
     const tooBig = sizeRefusalText(kind, size);
@@ -131,6 +135,7 @@ async function readAndUpload(
   } catch {
     return refusal(`找不到檔案: ${path}`, "找不到檔案");
   }
+  if (bytes.byteLength === 0) return { ok: false, error: "無法傳送空檔案" };
   // Like the official LINE apps, a HEIF/HEIC photo goes up as a JPEG: most
   // LINE clients cannot open the original. An original-quality send keeps the
   // full resolution unless that JPEG passes the image cap; then it falls back
@@ -170,7 +175,9 @@ async function readAndUpload(
   const ticket = sentRequests.begin(to, requestId, {
     contentType: SENT_CONTENT_TYPE[kind],
   });
-  const payload = new Blob([bytes as BlobPart]);
+  const payload = kind === "video"
+    ? new Blob([bytes as BlobPart], { type: videoMimeType(uploadName, bytes) })
+    : new Blob([bytes as BlobPart]);
   bytes = new Uint8Array(0);
   let result: Awaited<ReturnType<typeof uploadMedia>>;
   try {

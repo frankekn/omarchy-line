@@ -5,6 +5,7 @@ import * as thrift from "thrift";
 import { Thrift } from "@evex/linejs/thrift";
 import { BaseClient, InternalError } from "@evex/linejs/base";
 import type { Client } from "@evex/linejs";
+import { classifyLoginError, restrictionCode } from "./modules/text.ts";
 import { SessionStore } from "./sessionstore.ts";
 import {
   uploadMedia,
@@ -593,4 +594,93 @@ Deno.test("ObsError Invalid mid from uploadMediaByE2EE is marked uploadNeverSent
   assert(error instanceof InternalError && error.type === "ObsError");
   assert(uploadNeverSent(error));
   assertEquals(fetches, 0);
+});
+
+Deno.test("E2EE OBS HTTP 429 restriction on main, preview, and __ud-hash yields restricted classification, restrictionCode, and uploadNeverSent", async () => {
+  const signedUrl = "https://obs.line-apps.com/secret?sig=SIGNED";
+  for (const failStage of [0, 1, 2]) {
+    let fetches = 0;
+    let talks = 0;
+    const base = new BaseClient({
+      device: "IOSIPAD",
+      fetch: () => {
+        const idx = fetches++;
+        if (idx === failStage) {
+          return Promise.resolve(
+            new Response(`EXCESSIVE_ACCESS ${signedUrl}`, { status: 429 }),
+          );
+        }
+        return Promise.resolve(
+          new Response(null, { status: 201, headers: { "x-obs-oid": "123" } }),
+        );
+      },
+    });
+    base.e2ee.guardGroupSends = false;
+    base.e2ee.getE2EELocalPublicKey = () => Promise.resolve(Buffer.alloc(32));
+    base.e2ee.encryptE2EEMessage = () => Promise.resolve([Buffer.from([1])]);
+    base.talk.sendMessage = () => {
+      talks++;
+      return Promise.resolve({ id: "m-1" }) as never;
+    };
+
+    const error = await assertRejects(() =>
+      uploadMedia(
+        { base } as unknown as Client,
+        {
+          data: new Blob([new Uint8Array(64)], { type: "video/mp4" }),
+          oType: "video",
+          to: "u-recipient",
+          filename: "clip.mp4",
+          preview: new Blob([new Uint8Array(16)]),
+        },
+        () => true,
+      )
+    );
+    assertEquals(restrictionCode(error), "EXCESSIVE_ACCESS");
+    assertEquals(classifyLoginError(error), "restricted");
+    assertEquals(uploadNeverSent(error), true);
+    assertEquals(uploadOutcome({ error }), { notSent: true });
+    assertEquals(talks, 0);
+    assert(error instanceof Error && !error.message.includes(signedUrl));
+  }
+});
+
+Deno.test("OBS __ud-hash HTTP 500 failure settles as notSent so sentRequests drops the flight", async () => {
+  let fetches = 0;
+  let talks = 0;
+  const base = new BaseClient({
+    device: "IOSIPAD",
+    fetch: () => {
+      const idx = fetches++;
+      if (idx === 1) {
+        return Promise.resolve(new Response("server error", { status: 500 }));
+      }
+      return Promise.resolve(
+        new Response(null, { status: 201, headers: { "x-obs-oid": "123" } }),
+      );
+    },
+  });
+  base.e2ee.guardGroupSends = false;
+  base.e2ee.getE2EELocalPublicKey = () => Promise.resolve(Buffer.alloc(32));
+  base.e2ee.encryptE2EEMessage = () => Promise.resolve([Buffer.from([1])]);
+  base.talk.sendMessage = () => {
+    talks++;
+    return Promise.resolve({ id: "m-1" }) as never;
+  };
+
+  const error = await assertRejects(() =>
+    uploadMedia(
+      { base } as unknown as Client,
+      {
+        data: new Blob([new Uint8Array(64)], { type: "video/mp4" }),
+        oType: "video",
+        to: "u-recipient",
+        filename: "clip.mp4",
+      },
+      () => true,
+    )
+  );
+  assertEquals(uploadNeverSent(error), true);
+  assertEquals(uploadOutcome({ error }), { notSent: true });
+  assertEquals(talks, 0);
 });
