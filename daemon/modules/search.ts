@@ -475,6 +475,8 @@ export async function searchMessages(
   const needle = args.q.toLowerCase();
   const escaped = escapedNeedle(needle);
   let all: SearchHit[] = [];
+  let trimmedFloor: SearchHit | null = null;
+  let droppedAfterTrim = false;
   // Recheck earlier files after asynchronous reads, before each page cut.
   function visible(hit: SearchHit) {
     return !deps.isMessageHidden?.(deps.myMid, hit.chat, hit.id, hit.time);
@@ -512,15 +514,36 @@ export async function searchMessages(
     }
     // Keep memory bounded on a query that matches nearly everything.
     if (all.length > args.limit * 4) {
+      const beforeFilter = all.length;
       all = all.filter(visible);
+      if (trimmedFloor && all.length < beforeFilter) droppedAfterTrim = true;
       if (all.length <= args.limit) continue;
       all.sort(newerFirst);
+      const floor = all[args.limit - 1];
+      if (!trimmedFloor || newerFirst(floor, trimmedFloor) < 0) {
+        trimmedFloor = floor;
+      }
       result.more = true;
       all = all.slice(0, args.limit);
     }
   }
+  const beforeFilter = all.length;
   all = all.filter(visible);
+  if (trimmedFloor && all.length < beforeFilter) droppedAfterTrim = true;
   all.sort(newerFirst);
+  if (trimmedFloor) {
+    // Only hits at or newer than the strictest trim boundary are guaranteed
+    // not to skip older matches discarded during bounded-memory cuts.
+    const safe = all.filter((hit) => newerFirst(hit, trimmedFloor!) <= 0);
+    if (safe.length < args.limit) {
+      all = safe;
+      result.partial = true;
+      result.more = false;
+    } else if (droppedAfterTrim && all.length <= args.limit) {
+      result.partial = true;
+      result.more = false;
+    }
+  }
   if (all.length > args.limit) result.more = true;
   result.hits = all.slice(0, args.limit);
   return result;

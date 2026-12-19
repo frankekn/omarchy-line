@@ -10,6 +10,7 @@ interface ProfileHarness {
   me: { mid?: string; displayName?: string };
   logged: string[];
   warnings: string[];
+  setCancelled(value: boolean): void;
 }
 
 async function load(): Promise<ProfileHarness> {
@@ -26,7 +27,9 @@ async function load(): Promise<ProfileHarness> {
 export const me = {};
 export const logged = [];
 export const warnings = [];
-function automaticWorkCancelled() { return false; }
+let cancelled = false;
+export function setCancelled(value) { cancelled = value; }
+function automaticWorkCancelled() { return cancelled; }
 function setGroupKeyWarning(_chat, warning) {warnings.push(warning);}
 let sessionGeneration = 0;
 let client = null;
@@ -92,6 +95,32 @@ Deno.test("login enables group guards and retires the previous warning callback"
     guard.onGroupKeyWarning("c-chat", "mixed");
   }
   assertEquals(m.warnings, ["legacy", "legacy"]);
+});
+
+Deno.test("onGroupKeyWarning returns false when retired or automatic work is cancelled", async () => {
+  const m = await load();
+  const guard = {
+    guardGroupSends: false,
+    onGroupKeyWarning: (_chat: string, _warning: string): boolean | void => {},
+  };
+  const c = client(
+    { mid: "u-active" },
+    () => Promise.reject(new Error("unused")),
+  );
+  Object.assign(c.base, { e2ee: guard });
+  await m.run(c);
+
+  assertEquals(guard.onGroupKeyWarning("c-chat", "legacy"), undefined);
+  m.setCancelled(true);
+  assertEquals(guard.onGroupKeyWarning("c-chat", "mixed"), false);
+  m.setCancelled(false);
+  assertEquals(guard.onGroupKeyWarning("c-chat", "mixed"), undefined);
+
+  await m.run(
+    client({ mid: "u-next" }, () => Promise.reject(new Error("unused"))),
+  );
+  assertEquals(guard.onGroupKeyWarning("c-chat", "missing"), false);
+  assertEquals(m.warnings, ["legacy", "mixed"]);
 });
 
 Deno.test("login takes the profile linejs fetched instead of asking again", async () => {

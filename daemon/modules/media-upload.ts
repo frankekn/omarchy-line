@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 // @ts-types="thrift-types"
 import * as thrift from "thrift";
 import type { Client } from "@evex/linejs";
+import { sendNeverDispatched } from "@evex/linejs/base";
 import type { SendOutcome } from "./sentrequests.ts";
 import { restrictionCode } from "./text.ts";
 
@@ -160,8 +161,11 @@ export async function uploadMedia(
     // Errors from this point onward are never a reason to send again.
     const message = await owner.base.obs.uploadMediaByE2EE(args).catch(
       (error: unknown) => {
-        // A key change can still stop the chat send after staging the encrypted blob.
-        if (error instanceof Error && error.name === "GroupKeyUnsafe") {
+        // A key change or pre-send rejection can still stop the upload/send before dispatch.
+        if (
+          sendNeverDispatched(error) ||
+          (error instanceof Error && error.name === "GroupKeyUnsafe")
+        ) {
           throw notSent(error);
         }
         throw error;

@@ -70,7 +70,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       sync.isHistoryLiveLoaded()
     ) return;
     const pending = model.messages.filter((m) => m?.pending);
-    model.messages = mergeHistory(rows, pending, model.account);
+    model.messages = mergeHistory(pending, rows, model.account);
     ctx.renderMessages("history");
   }
   function cacheHistoryEvent(chat, event) {
@@ -324,7 +324,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     cachedIds = cached
       ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
       : new Set();
-    model.messages = cached ? mergeHistory(cached, sent, model.account) : sent;
+    model.messages = cached ? mergeHistory(sent, cached, model.account) : sent;
     if (!cached && account) {
       historyStore.hydrate(account, chat, (rows) => {
         if (

@@ -335,18 +335,25 @@ export function createSyncEngine({ now = () => performance.now() } = {}) {
     const canLoad = !model.hydrated && model.active && model.connected &&
       !isRestricted(model.state);
     const recovering = recovery && loggedIn && !accountSwitch;
+    const wantsReload = clearCached || becameReady ||
+      (recovering && !(unchanged && canReuseHistory(model)));
+    if (
+      !canLoad && !model.hydrated && model.active && loggedIn && !bootstrap &&
+      !accountSwitch && isRestricted(model.state) && wantsReload
+    ) {
+      historyOwed = true;
+    }
     const resumeHistory = historyOwed && canLoad && loggedIn && !bootstrap &&
       !accountSwitch;
     if (resumeHistory || accountSwitch || loggedOut) historyOwed = false;
-    const reload = canLoad &&
-      (clearCached || becameReady || resumeHistory ||
-        (recovering && !(unchanged && canReuseHistory(model))));
+    const reload = canLoad && (wantsReload || resumeHistory);
     return {
       clearHistoryCache: !model.hydrated && clearCached,
       replaceLoading: Boolean(clearCached || recovery || resumeHistory),
       reloadHistory: Boolean(reload),
       reloadMembers: Boolean(
-        canLoad && recovering && !reload && members === "needed",
+        canLoad && (recovering || isRestricted(previousState)) && !reload &&
+          members === "needed",
       ),
       refreshDrafts: Boolean(
         loggedIn && model.connected &&

@@ -527,3 +527,70 @@ Deno.test("an upload's end maps to the outcome its send is tracked with", async 
   const lost = new Error("connection reset");
   assertEquals(uploadOutcome({ error: lost }), { error: lost });
 });
+
+Deno.test("unsealed room NOT_FOUND from BaseClient leaves room unsealed without missing warning", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const storage = new SessionStore(`${dir}/store`);
+    let uploads = 0;
+    const base = new BaseClient({
+      device: "IOSIPAD",
+      storage,
+      fetch: () => {
+        uploads++;
+        return Promise.resolve(
+          new Response(null, { status: 201, headers: { "x-obs-oid": "123" } }),
+        );
+      },
+    });
+    base.e2ee.guardGroupSends = true;
+    const warnings: (string | undefined)[] = [];
+    base.e2ee.onGroupKeyWarning = (_chat, warning) => {
+      warnings.push(warning);
+    };
+    const notFound = new InternalError("RequestError", "NOT_FOUND", {
+      code: "NOT_FOUND",
+    });
+    base.e2ee.getE2EELocalPublicKey = () => Promise.reject(notFound);
+
+    const error = await assertRejects(() =>
+      uploadMedia(
+        { base } as unknown as Client,
+        { ...args(), to: "r-room" },
+        () => true,
+      )
+    );
+    assert(error === notFound && uploadNeverSent(error));
+    assertEquals(base.e2ee.sealingKnown("r-room"), false);
+    assertEquals(warnings, []);
+    assertEquals(uploads, 0);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("ObsError Invalid mid from uploadMediaByE2EE is marked uploadNeverSent", async () => {
+  let fetches = 0;
+  const base = new BaseClient({
+    device: "IOSIPAD",
+    fetch: () => {
+      fetches++;
+      return Promise.resolve(new Response(null, { status: 200 }));
+    },
+  });
+  base.e2ee.guardGroupSends = true;
+  base.e2ee.requiresGroupKey = () => Promise.resolve(false);
+  base.e2ee.groupSendKey = () =>
+    Promise.resolve({ keyId: 1, privKey: Buffer.alloc(32).toString("base64") });
+
+  const error = await assertRejects(() =>
+    uploadMedia(
+      { base } as unknown as Client,
+      { ...args(), to: "r-room" },
+      () => true,
+    )
+  );
+  assert(error instanceof InternalError && error.type === "ObsError");
+  assert(uploadNeverSent(error));
+  assertEquals(fetches, 0);
+});

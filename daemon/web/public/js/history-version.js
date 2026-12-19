@@ -71,6 +71,35 @@ function parseGapStreamPosition(version) {
   }
 }
 
+function normalizeGapPosition(entry) {
+  if (!Array.isArray(entry) || entry.length !== 3) return null;
+  const [source, scopeId, seq] = entry;
+  if (
+    source !== "stream" || typeof scopeId !== "string" || !scopeId ||
+    !Number.isSafeInteger(seq) || seq <= 0
+  ) {
+    return null;
+  }
+  return [source, scopeId, seq];
+}
+
+export function lruGapPosition(lru, fallbackVersion = "") {
+  let best;
+  for (
+    const candidate of [
+      normalizeGapPosition(lru?.gap),
+      parseGapStreamPosition(lru?.version),
+      parseGapStreamPosition(fallbackVersion),
+    ]
+  ) {
+    if (!candidate) continue;
+    if (!best || candidate[1] !== best[1] || candidate[2] > best[2]) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export function redactionLog(lru) {
   if (Array.isArray(lru?.redactions)) return lru.redactions;
   // Upgrade the single [boot, stream, seq] position stored by older pages.
@@ -122,14 +151,37 @@ export function matchesOwnedVersion(owned, gapPrefixStr, version) {
   );
 }
 
-function firstSeqForScope(log, source, scopeId) {
+function maxSeqForScope(log, source, scopeId) {
+  let max = null;
   for (const entry of log) {
     const parsed = parsePosition(entry?.position);
-    if (parsed && parsed[0] === source && parsed[1] === scopeId) {
-      return parsed[2];
+    if (
+      parsed && parsed[0] === source && parsed[1] === scopeId &&
+      (max === null || parsed[2] > max)
+    ) {
+      max = parsed[2];
     }
   }
-  return null;
+  return max;
+}
+
+function diskGapSeqForScope(lru, previous, log, source, scopeId) {
+  if (source !== "stream") return null;
+  let max = null;
+  for (
+    const parsed of [
+      normalizeGapPosition(lru?.gap),
+      parseGapStreamPosition(previous),
+      parseGapStreamPosition(log[0]?.previous),
+    ]
+  ) {
+    if (
+      parsed && parsed[1] === scopeId && (max === null || parsed[2] > max)
+    ) {
+      max = parsed[2];
+    }
+  }
+  return max;
 }
 
 function isEvictedRedactionObsolete(event, parsedPosition, row) {
@@ -143,6 +195,16 @@ function isEvictedRedactionObsolete(event, parsedPosition, row) {
   );
 }
 
+/**
+ * @returns {{
+ *   action: "apply" | "skip",
+ *   hasOwnedUpdate: boolean,
+ *   nextOwned?: symbol | string,
+ *   version?: string,
+ *   redactions?: Array<{ position: string, previous: string | null, version: string }>,
+ *   gap?: [string, string, number],
+ * }}
+ */
 export function decideRedaction({
   hasBaseline,
   owned,
@@ -188,18 +250,30 @@ export function decideRedaction({
   const matchesDisk = hasBaseline &&
     matchesOwnedVersion(owned, gapPrefixStr, previous);
   const parsedPosition = parsePosition(position);
-  const oldest = parsedPosition && log.length >= maxRedactions
-    ? firstSeqForScope(log, parsedPosition[0], parsedPosition[1])
+  const maxSeq = parsedPosition
+    ? maxSeqForScope(log, parsedPosition[0], parsedPosition[1])
     : null;
-  const isEvictedOlder = Boolean(
-    parsedPosition && !matchesDisk && oldest !== null &&
-      parsedPosition[2] < oldest,
+  const gapSeq = parsedPosition
+    ? diskGapSeqForScope(
+      lru,
+      previous,
+      log,
+      parsedPosition[0],
+      parsedPosition[1],
+    )
+    : null;
+  const isOlderThanDisk = Boolean(
+    parsedPosition && !matchesDisk && (
+      (maxSeq !== null && parsedPosition[2] < maxSeq) ||
+      (gapSeq !== null && parsedPosition[2] <= gapSeq) ||
+      isRowBornAtOrAfter(row, parsedPosition)
+    ),
   );
-  // An older page can lag beyond our bounded replay window. An already
-  // removed target or provably post-deleteChat revival must not revoke
-  // the leading page's write permission.
+  // An older page can lag beyond our bounded replay window or a gap sweep.
+  // An already removed target or provably post-deleteChat revival must not
+  // revoke the leading page's write permission.
   if (
-    isEvictedOlder && isEvictedRedactionObsolete(event, parsedPosition, row)
+    isOlderThanDisk && isEvictedRedactionObsolete(event, parsedPosition, row)
   ) {
     return !hasBaseline
       ? { action: "skip", hasOwnedUpdate: true, nextOwned: UNOBSERVED }
@@ -210,30 +284,20 @@ export function decideRedaction({
   const redactions = position
     ? [...kept, { position, previous, version }]
     : log;
-  if (matchesDisk || (!hasBaseline && !isEvictedOlder)) {
-    return {
-      action: "apply",
-      version,
-      redactions,
-      hasOwnedUpdate: true,
-      nextOwned: version,
-    };
-  }
-  if (!hasBaseline && isEvictedOlder) {
-    return {
-      action: "apply",
-      version,
-      redactions,
-      hasOwnedUpdate: true,
-      nextOwned: UNOBSERVED,
-    };
-  }
-  return {
+  const gap = lruGapPosition(lru);
+  const apply = (hasOwnedUpdate, nextOwned) => ({
     action: "apply",
     version,
     redactions,
-    hasOwnedUpdate: false,
-  };
+    ...(gap ? { gap } : {}),
+    hasOwnedUpdate,
+    ...(nextOwned !== undefined ? { nextOwned } : {}),
+  });
+  const unseenCanAdopt = !hasBaseline &&
+    (previous === null || (Boolean(position) && !isOlderThanDisk));
+  if (matchesDisk || unseenCanAdopt) return apply(true, version);
+  if (!hasBaseline) return apply(true, UNOBSERVED);
+  return apply(false);
 }
 
 export function makeHistoryVersionTracker(maxRedactions = MAX_REDACTIONS) {

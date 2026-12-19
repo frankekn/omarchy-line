@@ -34,6 +34,7 @@ import {
   timings,
 } from "./env.ts";
 import { errorLine } from "./text.ts";
+import { client, sessionGeneration } from "./session.ts";
 import type { EventLog } from "./eventlog.ts";
 import type { Json, PluginChat, PluginEvent } from "./types.ts";
 
@@ -127,7 +128,15 @@ setEventSink((ev) => {
 
 // Temporary sequence numbers can coincide with an unread startup watermark.
 export function liveEventHead(): number | null {
-  return recoverSequence ? null : eventSeq;
+  if (recoverSequence) {
+    try {
+      eventSeq = recoverSequence();
+      recoverSequence = null;
+    } catch {
+      return null;
+    }
+  }
+  return eventSeq;
 }
 
 /** Seeds eventSeq and the in-memory ring from the durable event log on boot. */
@@ -511,10 +520,15 @@ function clearOfficial(): void {
  * `category`.
  */
 function rowsStamped<T extends { mid: string }>(list: T[]): T[] {
+  const activeWarnings = groupWarningsClient === client &&
+    groupWarningsGeneration === sessionGeneration &&
+    groupWarnings.size > 0;
   const rows = categoryStamped(chatsStamped(list), categoryStore);
-  if (!officialMids.size && !groupWarnings.size) return rows;
+  if (!officialMids.size && !activeWarnings) return rows;
   return rows.map((c) => {
-    const groupKeyWarning = groupWarnings.get(c.mid);
+    const groupKeyWarning = activeWarnings
+      ? groupWarnings.get(c.mid)
+      : undefined;
     if (groupKeyWarning) return { ...c, groupKeyWarning };
     return officialMids.has(c.mid) ? { ...c, official: true as const } : c;
   });
@@ -524,14 +538,46 @@ const groupWarnings = new Map<
   string,
   NonNullable<PluginChat["groupKeyWarning"]>
 >();
+let groupWarningsClient: typeof client = null;
+let groupWarningsGeneration = -1;
+
+function syncGroupWarningsSession(): boolean {
+  if (
+    groupWarningsClient === client &&
+    groupWarningsGeneration === sessionGeneration
+  ) {
+    return false;
+  }
+  const hadWarnings = groupWarnings.size > 0;
+  groupWarnings.clear();
+  groupWarningsClient = client;
+  groupWarningsGeneration = sessionGeneration;
+  return hadWarnings;
+}
+
+function syncGroupWarningsBeforeSnapshot(): void {
+  if (syncGroupWarningsSession() && chats.length) bumpChatsRevision();
+}
 
 export function setGroupKeyWarning(
   mid: string,
   warning: PluginChat["groupKeyWarning"],
 ): void {
-  if (!/^[cr]/.test(mid) || groupWarnings.get(mid) === warning) return;
+  const clearedStale = syncGroupWarningsSession();
+  if (!/^[cr]/.test(mid) || groupWarnings.get(mid) === warning) {
+    if (clearedStale && chats.length) {
+      bumpChatsRevision();
+      scheduleStateWrite();
+    }
+    return;
+  }
   if (warning) groupWarnings.set(mid, warning);
   else groupWarnings.delete(mid);
+  if (clearedStale && chats.length) {
+    bumpChatsRevision();
+    scheduleStateWrite();
+    return;
+  }
   const chat = chats.find((row) => row.mid === mid);
   if (chat) {
     bumpChatsRevision(chat);
@@ -590,6 +636,7 @@ let stateWriteFailed = false;
 // observe the last rename of a burst and still needs to forward that pulse.
 let heartbeatSeq = 0;
 function writeStateHeartbeat(): Promise<void> {
+  if (!stateWritesBlocked) syncGroupWarningsBeforeSnapshot();
   const age = Date.now() - lastHeartbeatAt;
   if (++heartbeatTick >= HEARTBEAT_CHECKS || age >= HEARTBEAT_MS || age < 0) {
     return writeState(true);
@@ -602,6 +649,7 @@ function writeState(heartbeat = false): Promise<void> {
   // local cache reset. Background heartbeats may still run during those
   // awaits, but they must not publish a half-retired session.
   if (stateWritesBlocked) return writing;
+  syncGroupWarningsBeforeSnapshot();
   const epoch = stateEpoch;
   // Capture session-owned state at the call site. Timing samples are added at
   // the actual write point below, after older queued writes have completed.
@@ -904,7 +952,12 @@ export function setLoginState(next: Json): void {
 
 /** Login owns the me edges; see the module doc above. */
 export function setMe(next: Json): void {
-  if (next.mid !== me?.mid || !next.mid) groupWarnings.clear();
+  let cleared = syncGroupWarningsSession();
+  if (!next.mid || (me?.mid && next.mid !== me.mid)) {
+    if (groupWarnings.size > 0) cleared = true;
+    groupWarnings.clear();
+  }
+  if (cleared && chats.length) bumpChatsRevision();
   me = next;
 }
 
@@ -960,6 +1013,7 @@ export function clearEvents(requireDurable = false): Promise<void> {
   events = [];
   try {
     attachedEventLog?.clear();
+    if (recoverSequence) liveEventHead();
   } catch (error) {
     if (requireDurable) return Promise.reject(error);
     console.error("[events] logout clear pending, replay paused");

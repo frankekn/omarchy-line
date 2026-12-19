@@ -2,6 +2,7 @@ import {
   diskVersion,
   gapPrefix,
   isRedactionKind,
+  lruGapPosition,
   makeHistoryVersionTracker,
   redactionLog,
 } from "./history-version.js";
@@ -482,6 +483,7 @@ export function createLocalCache(
           } else {
             ops.push(idbRequest(histStore.delete(key)));
           }
+          const gapPos = lruGapPosition(lruRecord, version);
           ops.push(
             idbRequest(
               chats.length || version
@@ -489,6 +491,7 @@ export function createLocalCache(
                   key: lruKey(acct),
                   redactions: redactionLog(lruRecord),
                   version,
+                  ...(gapPos ? { gap: gapPos } : {}),
                   profile: scope,
                   account: acct,
                   chats,
@@ -565,6 +568,7 @@ export function createLocalCache(
             account: acct,
             chats,
             version: decision.version,
+            ...(decision.gap ? { gap: decision.gap } : {}),
             redactions: decision.redactions,
           }),
         ),
@@ -635,6 +639,7 @@ export function createLocalCache(
     const keys = await storeKeys(histories);
     // The transaction may have queued behind a sweep in another tab.
     if (historyGap(acct) !== gap || !gap.pending) return;
+    const gapPos = lruGapPosition(null, gap.token || gap.version);
     const removals = [
       idbRequest(
         tx.objectStore(STORE_META).put({
@@ -643,6 +648,7 @@ export function createLocalCache(
           account: acct,
           chats: [],
           version: gap.token || gap.version,
+          ...(gapPos ? { gap: gapPos } : {}),
         }),
       ),
     ];

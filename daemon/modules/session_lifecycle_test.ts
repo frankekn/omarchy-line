@@ -40,7 +40,16 @@ import { nameCache } from "./caches.ts";
 import { avatarTokens } from "./avatars.ts";
 import { DRAFTS_PATH, draftStore, localDeletes } from "./env.ts";
 import { createLocalBridgeBus } from "./socket.ts";
-import { eventSeq, flushStateFiles, setMe } from "./state.ts";
+import {
+  chatsRevision,
+  eventSeq,
+  flushStateFiles,
+  setChats,
+  setGroupKeyWarning,
+  setMe,
+  setStateSink,
+  writeState,
+} from "./state.ts";
 
 function syntheticClient(): Client {
   return {
@@ -796,6 +805,204 @@ Deno.test("draftApprove post-logout rejection does not halt the replacement sess
   } finally {
     draftStore.clearAll();
     await draftStore.save();
+    setClient(null);
+    setMe({});
+    liftRestriction();
+    await flushStateFiles();
+  }
+});
+
+Deno.test("groupKeyWarning set before setMe survives profile assignment and clears on logout, account switch, or same-account replacement", async () => {
+  const chat = "c" + "9".repeat(32);
+  const midA = "u" + "a".repeat(32);
+  const snapshots: Array<
+    {
+      chatsRevision?: number;
+      chats: Array<{ mid: string; groupKeyWarning?: string }>;
+    }
+  > = [];
+  setStateSink((_text, state) => {
+    snapshots.push(
+      state as {
+        chatsRevision?: number;
+        chats: Array<{ mid: string; groupKeyWarning?: string }>;
+      },
+    );
+  });
+  try {
+    bumpSessionGeneration();
+    setClient(syntheticClient());
+    setMe({});
+    setChats([{
+      mid: chat,
+      name: "Group",
+      unread: 0,
+      lastText: "",
+      lastFrom: "",
+      lastTime: 1,
+    }]);
+    setGroupKeyWarning(chat, "legacy");
+    setMe({ mid: midA, displayName: "A" });
+    await writeState();
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      "legacy",
+    );
+
+    // Intervening writeState() between setClient and setMe clears old warnings
+    // AND bumps chatsRevision before capturing its snapshot.
+    const revBeforeInterveningWrite = chatsRevision;
+    bumpSessionGeneration();
+    setClient(syntheticClient());
+    await writeState();
+    assertEquals(
+      (snapshots.at(-1)?.chatsRevision ?? 0) > revBeforeInterveningWrite,
+      true,
+    );
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      undefined,
+    );
+    setMe({ mid: midA, displayName: "A" });
+    await writeState();
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      undefined,
+    );
+
+    // Same-account session replacement calling setMe directly without an
+    // intervening writeState also clears old warnings and bumps chatsRevision.
+    setGroupKeyWarning(chat, "legacy");
+    await writeState();
+    const revBeforeDirectSetMe = chatsRevision;
+    bumpSessionGeneration();
+    setClient(syntheticClient());
+    setMe({ mid: midA, displayName: "A" });
+    assertEquals(chatsRevision > revBeforeDirectSetMe, true);
+    await writeState();
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      undefined,
+    );
+
+    // Same-account session replacement with a fresh warning before setMe preserves the new warning.
+    setGroupKeyWarning(chat, "legacy");
+    bumpSessionGeneration();
+    setClient(syntheticClient());
+    setGroupKeyWarning(chat, "mixed");
+    setMe({ mid: midA, displayName: "A" });
+    await writeState();
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      "mixed",
+    );
+
+    // Switching to another account clears prior warnings.
+    setMe({ mid: "u" + "b".repeat(32), displayName: "B" });
+    await writeState();
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      undefined,
+    );
+
+    // Logout ({}) also clears warnings.
+    setGroupKeyWarning(chat, "mixed");
+    setMe({});
+    await writeState();
+    assertEquals(
+      snapshots.at(-1)?.chats.find((c) => c.mid === chat)?.groupKeyWarning,
+      undefined,
+    );
+  } finally {
+    setStateSink(null);
+    setClient(null);
+    setChats([]);
+    setMe({});
+    await flushStateFiles();
+  }
+});
+
+Deno.test("commands dispatched between setClient and setMe keep draftApprove dedup and revive localDeletes once me is set", async () => {
+  const meA = "u" + "7".repeat(32);
+  const chat1 = "u" + "8".repeat(32);
+  const chat2 = "u" + "9".repeat(32);
+  let sendStarted = Promise.withResolvers<void>();
+  let sendRelease = Promise.withResolvers<{ id: string }>();
+  let sends = 0;
+  const owner = {
+    base: {
+      talk: {
+        sendMessage: async () => {
+          sends++;
+          sendStarted.resolve();
+          return await sendRelease.promise;
+        },
+      },
+      push: { initializeConn: () => Promise.resolve(), conns: [] },
+    },
+  } as unknown as Client;
+  const bus = createLocalBridgeBus();
+
+  try {
+    bumpSessionGeneration();
+    setClient(owner);
+    setMe({});
+    draftStore.clearAll();
+    draftStore.bindOwner(meA);
+    const suggestion = draftStore.suggest({ chat: chat1, text: "early-draft" });
+    assert(!("error" in suggestion));
+    await draftStore.save();
+    localDeletes.deleteChat(meA, chat1, { deletedAt: 100 });
+    localDeletes.deleteChat(meA, chat2, { deletedAt: 100 });
+
+    const firstApprove = bus.dispatch({
+      id: 301,
+      cmd: "draftApprove",
+      chat: chat1,
+      draftId: suggestion.id,
+    });
+    await sendStarted.promise;
+
+    // setMe completes within the same session generation before send finishes.
+    setMe({ mid: meA });
+    const dupApprove = await bus.dispatch({
+      id: 302,
+      cmd: "draftApprove",
+      chat: chat1,
+      draftId: suggestion.id,
+    });
+    assertEquals(dupApprove.ok, false);
+    assertEquals(dupApprove.error, "建議草稿正在送出中");
+    assertEquals(sends, 1);
+
+    sendRelease.resolve({ id: "9101" });
+    const firstReply = await firstApprove;
+    assertEquals(firstReply.ok, true);
+    assertEquals(localDeletes.isChatHiddenFromList(meA, chat1).hidden, false);
+
+    // Early send command dispatched before setMe also revives meA's deleted chat once settled.
+    sendStarted = Promise.withResolvers<void>();
+    sendRelease = Promise.withResolvers<{ id: string }>();
+    setMe({});
+    const earlySend = bus.dispatch({
+      id: 303,
+      cmd: "send",
+      chat: chat2,
+      text: "early-send",
+    });
+    await sendStarted.promise;
+    setMe({ mid: meA });
+    sendRelease.resolve({ id: "9102" });
+    const sendReply = await earlySend;
+    assertEquals(sendReply.ok, true);
+    assertEquals(localDeletes.isChatHiddenFromList(meA, chat2).hidden, false);
+  } finally {
+    sendRelease.resolve({ id: "9999" });
+    draftStore.clearAll();
+    await draftStore.save();
+    localDeletes.reviveChat(meA, chat1);
+    localDeletes.reviveChat(meA, chat2);
+    await localDeletes.save();
     setClient(null);
     setMe({});
     liftRestriction();

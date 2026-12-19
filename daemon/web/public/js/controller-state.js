@@ -423,13 +423,12 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (event.kind === "message") {
       ctx.messageSound(chat, event.message);
       reconcileOwnMessage(model, chat, event.message, {
-        replay,
         pendingFor: (c) => ctx.pendingFor?.(c),
         forgetPending: (c, id) => ctx.forgetPending(c, id),
       });
     }
     if (event.kind === "history" && Array.isArray(event.messages)) {
-      reconcilePending(chat, event.messages, replay);
+      reconcilePending(chat, event.messages, true);
     }
     if (chat !== model.active) {
       if (chat && model.account) ctx.cacheHistoryEvent(chat, event);

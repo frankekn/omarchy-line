@@ -433,6 +433,7 @@ async function handle(
   const session = captureSession(client);
   const { owner, generation } = session;
   const account = String(me.mid ?? "");
+  const currentMid = () => session.isCurrent() ? String(me.mid ?? "") : account;
 
   const eventReply = handleEventCommand(req, {
     eventLog,
@@ -514,7 +515,7 @@ async function handle(
     const chat = String(req.chat ?? "");
     if (!isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
     const draftId = String(req.draftId ?? "");
-    const approvalKey = `${generation}\0${account}\0${chat}\0${draftId}`;
+    const approvalKey = `${generation}\0${chat}\0${draftId}`;
     if (approvingDrafts.has(approvalKey)) {
       return { ok: false, error: "建議草稿正在送出中" };
     }
@@ -561,7 +562,9 @@ async function handle(
     }
     session.commit(() => {
       pushEvent({ kind: "draft", chat, draftAction: "approve", draftId });
-      if (localDeletes.reviveChat(account, chat)) void localDeletes.save();
+      if (localDeletes.reviveChat(currentMid(), chat)) {
+        void localDeletes.save();
+      }
       refreshChat(chat);
     });
     return {
@@ -582,7 +585,7 @@ async function handle(
     generation,
     requestId,
     commit: session.commit,
-    myMid: () => account,
+    myMid: currentMid,
     sessionIsCurrent,
     midKind,
     isMe,

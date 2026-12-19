@@ -468,9 +468,10 @@ async function onLoggedIn(c: Client): Promise<void> {
     const ownerGeneration = sessionGeneration;
     c.base.e2ee.guardGroupSends = true;
     c.base.e2ee.onGroupKeyWarning = (chat, warning) => {
-      if (sessionIsCurrent(c, ownerGeneration) && !automaticWorkCancelled()) {
-        setGroupKeyWarning(chat, warning);
+      if (!sessionIsCurrent(c, ownerGeneration) || automaticWorkCancelled()) {
+        return false;
       }
+      setGroupKeyWarning(chat, warning);
     };
   }
   const gate = sessionGates.get(c);

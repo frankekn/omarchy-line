@@ -7172,6 +7172,158 @@ Deno.test("submitText queues offline messages in FIFO order, marks timeout failu
   );
 });
 
+Deno.test("switching away and back while an early-echoed send is still in flight shows a single bubble", async () => {
+  const storage = new MemoryStorage();
+  const sModel = createModel();
+  sModel.account = "u-me";
+  sModel.active = "c-s";
+  sModel.boot = "b-s";
+  sModel.connected = true;
+  (sModel as Record<string, unknown>).state = {
+    login: { status: "ok" },
+    me: { mid: "u-me" },
+    chats: [],
+  };
+  const sStore = createDraftStore(sModel, storage);
+  const idb = makeFakeIndexedDb();
+  const localCache = createLocalCache("default", idb as never);
+  let releaseHistory!: (rows: object[]) => void;
+  let releaseCmd!: () => void;
+  const sCtx: Record<string, unknown> = {
+    model: sModel,
+    t: (k: string) => k,
+    toast: () => {},
+    displayError: () => {},
+    sendFiles: () => {},
+    openFilePicker: () => {},
+    writePending: (c: string, rows: object[], a?: string) =>
+      sStore.writePending(c, rows, a),
+    pendingFor: (c?: string, a?: string) => sStore.pendingFor(c, a),
+    forgetPending: (c: string, id: string, a?: string) =>
+      sStore.forgetPending(c, id, a),
+    renderMessages: () => {},
+    setMentionOpen: () => {},
+    clearComposer: () => {},
+    saveComposer: () => {},
+    focusComposer: () => {},
+    closeStickerPicker: () => {},
+    hideChat: () => {},
+    showChat: () => {},
+    showChatList: () => {},
+    reportFocus: () => {},
+    restoreComposer: () => {},
+    renderActiveHeader: () => {},
+    renderChats: () => {},
+    updateMentionPicker: () => {},
+    isViewingChat: () => false,
+    autoReadEnabled: () => false,
+    messageSound: () => {},
+    isTransportReady: () => true,
+    loadCachedHistory: (a: string, c: string) =>
+      localCache.loadCachedHistory(a, c),
+    saveCachedHistory: (a: string, c: string, rows: object[]) =>
+      localCache.saveCachedHistory(a, c, rows),
+    waitConnected: () => Promise.resolve(true),
+    command: (cmd: string, args: { chat?: string } = {}) => {
+      if (cmd === "history" && args.chat === "c-s") {
+        return new Promise<object[]>((resolve) => releaseHistory = resolve);
+      }
+      if (cmd === "history" || cmd === "members") return Promise.resolve([]);
+      return new Promise<void>((resolve) => releaseCmd = resolve);
+    },
+  };
+  const sChat = createChatController(sCtx as never);
+  Object.assign(sCtx, {
+    reconcilePending: (c: string, r: object[], replay?: boolean) =>
+      sState.reconcilePending(c, r, replay),
+    applyEvent: (ev: object, r: boolean) => sState.applyEvent(ev, r),
+    cacheHistoryEvent: (c: string, ev: object) =>
+      sChat.cacheHistoryEvent(c, ev),
+    loadHistory: (c: string, m: boolean, rep: boolean) =>
+      sChat.loadHistory(c, m, rep),
+    reloadMembers: () => sChat.reloadMembers(),
+  });
+  const sState = createStateController(sCtx as never);
+  const sSend = createSendController(sCtx as never);
+
+  sSend.submitText("hello");
+  await Promise.resolve();
+  await Promise.resolve();
+  const reqId = (sModel.messages[0] as { requestId: string }).requestId;
+  assertEquals(sModel.sending.has(reqId), true);
+
+  // Early echo arrives while send RPC is still in flight.
+  sState.onFrame({
+    boot: "b-s",
+    event: {
+      seq: 1,
+      kind: "message",
+      chat: "c-s",
+      message: {
+        id: "9001",
+        from: "u-me",
+        chat: "c-s",
+        requestId: reqId,
+        time: 5000,
+        text: "hello",
+      },
+    },
+  });
+  assertEquals(
+    (sModel.messages as Array<{ id?: string; pending?: boolean }>).map((m) =>
+      m.id
+    ),
+    ["9001"],
+  );
+
+  // Switch away (saving M1 in historyStore) and switch back before send or history settles.
+  sChat.openChat("c-other");
+  await Promise.resolve();
+  sChat.openChat("c-s");
+  assertEquals(sModel.sending.has(reqId), true);
+  assertEquals(
+    (sModel.messages as Array<{ id?: string; pending?: boolean }>).map((m) => ({
+      id: m.id,
+      pending: Boolean(m.pending),
+    })),
+    [{ id: "9001", pending: false }],
+  );
+
+  // Also check syncHydratedMessages when historyStore hydrates M1 from IDB while sending.
+  sChat.openChat("c-other");
+  releaseHistory([]);
+  await new Promise((r) => setTimeout(r, 10));
+  sChat.clearHistoryCache();
+  await localCache.saveCachedHistory("u-me", "c-s", [{
+    id: "9001",
+    from: "u-me",
+    chat: "c-s",
+    requestId: reqId,
+    time: 5000,
+    text: "hello",
+  }]);
+  sChat.openChat("c-s");
+  await new Promise((r) => setTimeout(r, 10));
+  assertEquals(
+    (sModel.messages as Array<{ id?: string; pending?: boolean }>).map((m) => ({
+      id: m.id,
+      pending: Boolean(m.pending),
+    })),
+    [{ id: "9001", pending: false }],
+  );
+
+  releaseHistory([{
+    id: "9001",
+    from: "u-me",
+    chat: "c-s",
+    requestId: reqId,
+    time: 5000,
+    text: "hello",
+  }]);
+  releaseCmd();
+  await new Promise((r) => setTimeout(r, 10));
+});
+
 Deno.test("phase 2 starting -> ok hydration transition keeps cached state until login is ready", async () => {
   const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
   const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
@@ -12260,4 +12412,173 @@ Deno.test("clearCachedHistories gap position establishes floor for older evicted
     );
     assertEquals(await open().loadCachedHistory("a", "one"), expected);
   }
+});
+
+Deno.test("unobserved tab cannot hijack ownership or resurrect deleted messages when redactions < 1000", async () => {
+  const idb = makeFakeIndexedDb();
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open();
+  const unseen = open();
+  const secret = [{ id: "m-secret", text: "sensitive" }];
+  await a.saveCachedHistory("a", "secret", secret);
+  await a.saveCachedHistory("a", "other", [{ id: "m-other", text: "x" }]);
+  await a.redactCachedHistory(
+    "a",
+    { kind: "deleteMessage", chat: "secret", messageId: "m-secret", seq: 25 },
+    "b",
+    "s",
+  );
+  await unseen.redactCachedHistory(
+    "a",
+    { kind: "unsend", chat: "other", messageId: "m-20", seq: 20 },
+    "b",
+    "s",
+  );
+  await unseen.saveCachedHistory("a", "secret", secret);
+  assertEquals(await open().loadCachedHistory("a", "secret"), null);
+  await a.saveCachedHistory("a", "keep", [{ id: "still-leader" }]);
+  assertEquals(await open().loadCachedHistory("a", "keep"), [{
+    id: "still-leader",
+  }]);
+});
+
+Deno.test("post-gap row floor protects fresh chats with 0 or 1 subsequent redactions", async () => {
+  for (const extraRedactions of [0, 1]) {
+    for (
+      const [delSeq, expected] of [
+        [5, [{ id: "post-gap" }]],
+        [11, null],
+      ] as const
+    ) {
+      const idb = makeFakeIndexedDb();
+      const markers = new MemoryStorage();
+      const open = () =>
+        createLocalCache("default", idb as never, markers as never);
+      const a = open();
+      const b = open();
+      await a.saveCachedHistory("a", "one", [{ id: "pre-gap" }]);
+      await b.loadCachedHistory("a", "one");
+      await a.clearCachedHistories("a", { boot: "b", streamId: "s", seq: 10 });
+      await a.saveCachedHistory("a", "one", [{ id: "post-gap" }]);
+      for (let i = 0; i < extraRedactions; i++) {
+        await a.redactCachedHistory(
+          "a",
+          { kind: "unsend", chat: "two", messageId: String(i), seq: 12 + i },
+          "b",
+          "s",
+        );
+      }
+      await b.redactCachedHistory(
+        "a",
+        { kind: "deleteChat", chat: "one", seq: delSeq },
+        "b",
+        "s",
+      );
+      assertEquals(await open().loadCachedHistory("a", "one"), expected);
+      if (delSeq === 5) {
+        await a.saveCachedHistory("a", "two", [{ id: "leader-ok" }]);
+        assertEquals(await open().loadCachedHistory("a", "two"), [{
+          id: "leader-ok",
+        }]);
+      }
+    }
+  }
+});
+
+Deno.test("out-of-order redactions before eviction do not let evicted deleteChat erase revived chats", async () => {
+  const idb = makeFakeIndexedDb();
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const a = open();
+  const b = open();
+  const lagging = open();
+  await a.saveCachedHistory("a", "one", [{ id: "old" }]);
+  await a.saveCachedHistory("a", "other", [{ id: "m5", text: "keep" }]);
+  await b.loadCachedHistory("a", "one");
+  await lagging.loadCachedHistory("a", "one");
+  await a.redactCachedHistory(
+    "a",
+    { kind: "deleteChat", chat: "one", seq: 20 },
+    "b",
+    "s",
+  );
+  await a.saveCachedHistory("a", "one", [{ id: "revived" }]);
+  // Lagging tab appends an older seq (5) out of order after seq 20.
+  await lagging.redactCachedHistory(
+    "a",
+    { kind: "unsend", chat: "other", messageId: "m5", seq: 5 },
+    "b",
+    "s",
+  );
+  const leader = open();
+  await leader.loadCachedHistory("a", "one");
+  for (let seq = 21; seq <= 1020; seq++) {
+    await leader.redactCachedHistory(
+      "a",
+      { kind: "unsend", chat: "two", messageId: String(seq), seq },
+      "b",
+      "s",
+    );
+  }
+  await b.redactCachedHistory(
+    "a",
+    { kind: "deleteChat", chat: "one", seq: 20 },
+    "b",
+    "s",
+  );
+  assertEquals(await open().loadCachedHistory("a", "one"), [{ id: "revived" }]);
+  await leader.saveCachedHistory("a", "three", [{ id: "leader-ok" }]);
+  assertEquals(await open().loadCachedHistory("a", "three"), [{
+    id: "leader-ok",
+  }]);
+});
+
+Deno.test("persisted gap watermark protects uncached chats across saveCachedHistory, stream rollover and log eviction", async () => {
+  const idb = makeFakeIndexedDb();
+  const markers = new MemoryStorage();
+  const open = () =>
+    createLocalCache("default", idb as never, markers as never);
+  const leader = open();
+  const lagging = open();
+  await leader.saveCachedHistory("a", "chatA", [{ id: "pre" }]);
+  await leader.saveCachedHistory("a", "chatB", [{ id: "preB" }]);
+  await lagging.loadCachedHistory("a", "chatB");
+
+  await leader.clearCachedHistories("a", {
+    boot: "b1",
+    streamId: "s1",
+    seq: 10,
+  });
+  await leader.saveCachedHistory("a", "chatA", [{ id: "postA" }]);
+  for (let seq = 1; seq <= 1005; seq++) {
+    await leader.redactCachedHistory(
+      "a",
+      { kind: "unsend", chat: "chatC", messageId: String(seq), seq },
+      "b2",
+      "s2",
+    );
+  }
+
+  // Lagging tab and fresh unobserved tab both replay pre-gap redactions against uncached chatB and post-gap chatA.
+  const unobserved = open();
+  await unobserved.redactCachedHistory(
+    "a",
+    { kind: "deleteMessage", chat: "chatB", messageId: "m1", seq: 8 },
+    "b1",
+    "s1",
+  );
+  await lagging.redactCachedHistory(
+    "a",
+    { kind: "unsend", chat: "chatA", messageId: "m2", seq: 7 },
+    "b1",
+    "s1",
+  );
+  await unobserved.saveCachedHistory("a", "chatA", [{ id: "hijack" }]);
+  await leader.saveCachedHistory("a", "chatA", [{ id: "leader-wins" }]);
+  assertEquals(await open().loadCachedHistory("a", "chatA"), [{
+    id: "leader-wins",
+  }]);
 });
