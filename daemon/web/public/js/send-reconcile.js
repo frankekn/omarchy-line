@@ -171,11 +171,14 @@ function protectedPending(row, replay) {
     (replay && (row.status === "uncertain" || row.status === "sending"));
 }
 
+// Event-stream claims (both live and replayed) may be provisional while the
+// daemon's send is still in flight; only a fresh history RPC may retire
+// settled uncertain or reloaded sending rows.
 export function reconcileOwnMessage(
   model,
   chat,
   message,
-  { forgetPending, pendingFor, replay = false },
+  { forgetPending, pendingFor },
 ) {
   const account = model.account;
   if (!account || !message?.requestId || message.from !== account) return;
@@ -187,7 +190,7 @@ export function reconcileOwnMessage(
   }
   if (
     pendingFor?.(chat)?.some((row) =>
-      row.requestId === id && protectedPending(row, replay)
+      row.requestId === id && protectedPending(row, true)
     )
   ) {
     return;

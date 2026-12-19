@@ -801,3 +801,52 @@ Deno.test("background chat early echo before LINE refusal keeps pending failed a
     text: "other chat",
   }]);
 });
+
+Deno.test("live event-stream claims do not retire persisted uncertain or reloaded sending rows", () => {
+  for (const kind of ["message", "history"] as const) {
+    for (const status of ["uncertain", "sending"] as const) {
+      const h = makeHarness();
+      const reqId = `req-${kind}-${status}`;
+      h.store.writePending("chat-1", [{
+        id: `pending-${reqId}`,
+        chat: "chat-1",
+        from: "me",
+        text: "maybe",
+        time: 4000,
+        contentType: "NONE",
+        pending: true,
+        status,
+        refused: false,
+        requestId: reqId,
+      }], "me");
+      const row = {
+        id: "srv-1",
+        chat: "chat-1",
+        from: "me",
+        time: 4001,
+        text: "maybe",
+        requestId: reqId,
+      };
+      // Live frame.event (replay = false) must still treat event-stream claims as provisional.
+      h.state.onFrame({
+        boot: "boot-1",
+        event: {
+          seq: 1,
+          kind,
+          chat: "chat-1",
+          ...(kind === "message" ? { message: row } : { messages: [row] }),
+        },
+      });
+      assertEquals(h.store.pendingFor("chat-1", "me").length, 1);
+      assertEquals(h.store.pendingFor("chat-1", "me")[0]?.status, status);
+
+      // Fresh history RPC (replay = false) with unclaimed row preserves pending.
+      h.state.reconcilePending("chat-1", [{ ...row, requestId: undefined }]);
+      assertEquals(h.store.pendingFor("chat-1", "me").length, 1);
+
+      // Fresh history RPC with confirmed requestId retires pending.
+      h.state.reconcilePending("chat-1", [row]);
+      assertEquals(h.store.pendingFor("chat-1", "me"), []);
+    }
+  }
+});

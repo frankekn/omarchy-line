@@ -336,3 +336,78 @@ Deno.test("starting snapshots retain the prior boot until replay or a live event
     assertEquals(model.seq, 2);
   }
 });
+
+Deno.test("non-gap reloads deferred during restriction resume once restriction lifts", () => {
+  for (
+    const scenario of [
+      "becameReady",
+      "changedBoot",
+      "resyncAfterHydration",
+      "recovery",
+    ] as const
+  ) {
+    const { model, state, snapshot, sync } = fixture();
+    const restricted = {
+      ...state,
+      link: { push: "down", reason: "restricted" },
+    };
+    if (scenario === "resyncAfterHydration") {
+      model.hydrated = true;
+      sync.applyEventsBatchCursor(model, {
+        bootId: "b",
+        streamId: "s",
+        events: [{ seq: 10 }],
+      });
+      model.hydrated = false;
+    }
+    if (scenario === "changedBoot") {
+      model.nextStreamId = "s2";
+      sync.applyStateCursor(model, "b2");
+    }
+    model.state = restricted;
+    sync.markMembersNeeded("c1");
+
+    const deferred = sync.planReconciliation({
+      ...snapshot,
+      state: restricted,
+      previousState: restricted,
+      becameReady: scenario === "becameReady",
+      changedBoot: scenario === "changedBoot",
+      recovery: scenario === "recovery" ? { current: false } : undefined,
+      sameList: scenario !== "recovery" && scenario !== "changedBoot",
+    });
+    assert(!deferred.reloadHistory, `${scenario}: deferred while restricted`);
+    assert(!deferred.reloadMembers, `${scenario}: members deferred`);
+
+    model.state = state;
+    const lifted = sync.planReconciliation({
+      ...snapshot,
+      state,
+      previousState: restricted,
+      recovery: undefined,
+    });
+    assert(lifted.reloadHistory, `${scenario}: reloads once restriction lifts`);
+
+    const settled = sync.planReconciliation({
+      ...snapshot,
+      state,
+      previousState: state,
+      recovery: undefined,
+    });
+    assert(!settled.reloadHistory, `${scenario}: does not reload twice`);
+  }
+
+  // When members alone are needed on lift without a history reload, reloadMembers triggers.
+  const { model, state, snapshot, sync } = fixture();
+  const restricted = { ...state, link: { push: "down", reason: "restricted" } };
+  model.state = state;
+  sync.markMembersNeeded("c1");
+  const liftedMembers = sync.planReconciliation({
+    ...snapshot,
+    state,
+    previousState: restricted,
+    recovery: undefined,
+  });
+  assert(!liftedMembers.reloadHistory);
+  assert(liftedMembers.reloadMembers);
+});

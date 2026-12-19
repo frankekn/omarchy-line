@@ -6,6 +6,7 @@ import { createEventLog } from "./eventlog.ts";
 import { wrapEventLogClearRecovery } from "./eventlog-clear.ts";
 import { createDaemonServices } from "./services.ts";
 import {
+  clearEvents,
   flushStateFiles,
   hydrateEventLog,
   liveEventHead,
@@ -197,6 +198,57 @@ Deno.test("services enforce logout recovery without creating idle databases", as
     assertEquals(services.eventLog.lastSeq(), 1);
   } finally {
     services.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("liveEventHead and clearEvents recover eventSeq once startup lock clears without waiting for pushEvent", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = `${dir}/eventlog.db`;
+  let log = open(path);
+  try {
+    // 1. Lock clears with 0 live-only events: liveEventHead recovers and subscribe is not truncated.
+    log.record(event(10));
+    log.record(event(11));
+    const lock1 = new DatabaseSync(path);
+    try {
+      lock1.exec("BEGIN IMMEDIATE");
+      log.close();
+      log = open(path);
+      assertThrows(() => hydrateEventLog(log));
+      assertEquals(liveEventHead(), null);
+    } finally {
+      lock1.close();
+    }
+    assertEquals(liveEventHead(), 11);
+    const reply = await handleEventCommand({ cmd: "subscribe", sinceSeq: 11 }, {
+      eventLog: log,
+      liveSeq: liveEventHead(),
+      bootId: "test",
+      isChatMid: () => true,
+      setFilter: () => {},
+    });
+    assertEquals((reply?.data as { truncated: boolean }).truncated, false);
+
+    // 2. Post-lock clearEvents(true) also clears recoverSequence and preserves log.lastSeq().
+    log.record(event(20));
+    const lock2 = new DatabaseSync(path);
+    try {
+      lock2.exec("BEGIN IMMEDIATE");
+      assertThrows(() => log.clear());
+      log.close();
+      log = open(path);
+      assertThrows(() => hydrateEventLog(log));
+      assertEquals(liveEventHead(), null);
+    } finally {
+      lock2.close();
+    }
+    await clearEvents(true);
+    assertEquals(liveEventHead(), 20);
+    assertEquals(liveEventHead(), log.lastSeq());
+  } finally {
+    await flushStateFiles();
+    log.close();
     await Deno.remove(dir, { recursive: true });
   }
 });

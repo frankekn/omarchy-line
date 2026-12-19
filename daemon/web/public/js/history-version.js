@@ -122,14 +122,32 @@ export function matchesOwnedVersion(owned, gapPrefixStr, version) {
   );
 }
 
-function firstSeqForScope(log, source, scopeId) {
+function maxSeqForScope(log, source, scopeId) {
+  let max = null;
   for (const entry of log) {
     const parsed = parsePosition(entry?.position);
-    if (parsed && parsed[0] === source && parsed[1] === scopeId) {
-      return parsed[2];
+    if (
+      parsed && parsed[0] === source && parsed[1] === scopeId &&
+      (max === null || parsed[2] > max)
+    ) {
+      max = parsed[2];
     }
   }
-  return null;
+  return max;
+}
+
+function diskGapSeqForScope(previous, log, source, scopeId) {
+  if (source !== "stream") return null;
+  let max = null;
+  for (const version of [previous, log[0]?.previous]) {
+    const parsed = parseGapStreamPosition(version);
+    if (
+      parsed && parsed[1] === scopeId && (max === null || parsed[2] > max)
+    ) {
+      max = parsed[2];
+    }
+  }
+  return max;
 }
 
 function isEvictedRedactionObsolete(event, parsedPosition, row) {
@@ -188,18 +206,24 @@ export function decideRedaction({
   const matchesDisk = hasBaseline &&
     matchesOwnedVersion(owned, gapPrefixStr, previous);
   const parsedPosition = parsePosition(position);
-  const oldest = parsedPosition && log.length >= maxRedactions
-    ? firstSeqForScope(log, parsedPosition[0], parsedPosition[1])
+  const maxSeq = parsedPosition
+    ? maxSeqForScope(log, parsedPosition[0], parsedPosition[1])
     : null;
-  const isEvictedOlder = Boolean(
-    parsedPosition && !matchesDisk && oldest !== null &&
-      parsedPosition[2] < oldest,
+  const gapSeq = parsedPosition
+    ? diskGapSeqForScope(previous, log, parsedPosition[0], parsedPosition[1])
+    : null;
+  const isOlderThanDisk = Boolean(
+    parsedPosition && !matchesDisk && (
+      (maxSeq !== null && parsedPosition[2] < maxSeq) ||
+      (gapSeq !== null && parsedPosition[2] <= gapSeq) ||
+      (event.kind === "deleteChat" && isRowBornAtOrAfter(row, parsedPosition))
+    ),
   );
-  // An older page can lag beyond our bounded replay window. An already
-  // removed target or provably post-deleteChat revival must not revoke
-  // the leading page's write permission.
+  // An older page can lag beyond our bounded replay window or a gap sweep.
+  // An already removed target or provably post-deleteChat revival must not
+  // revoke the leading page's write permission.
   if (
-    isEvictedOlder && isEvictedRedactionObsolete(event, parsedPosition, row)
+    isOlderThanDisk && isEvictedRedactionObsolete(event, parsedPosition, row)
   ) {
     return !hasBaseline
       ? { action: "skip", hasOwnedUpdate: true, nextOwned: UNOBSERVED }
@@ -210,7 +234,9 @@ export function decideRedaction({
   const redactions = position
     ? [...kept, { position, previous, version }]
     : log;
-  if (matchesDisk || (!hasBaseline && !isEvictedOlder)) {
+  const unseenCanAdopt = !hasBaseline &&
+    (previous === null || (Boolean(position) && !isOlderThanDisk));
+  if (matchesDisk || unseenCanAdopt) {
     return {
       action: "apply",
       version,
@@ -219,7 +245,7 @@ export function decideRedaction({
       nextOwned: version,
     };
   }
-  if (!hasBaseline && isEvictedOlder) {
+  if (!hasBaseline) {
     return {
       action: "apply",
       version,

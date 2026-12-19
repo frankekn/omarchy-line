@@ -276,4 +276,83 @@ Deno.test("decideRedaction handles duplicates, bounded window eviction, privacy 
   assertEquals(capOne.action, "apply");
   assertEquals(capOne.redactions?.length, 1);
   assertEquals(capOne.redactions?.[0]?.position, '["stream","s",2]');
+
+  // Unobserved tab with < maxRedactions entries fences to UNOBSERVED for older or unpositioned events.
+  const unseenOlderBelowCap = decideRedaction({
+    hasBaseline: false,
+    owned: undefined,
+    lru: { version: "v25", redactions: makeLog([25]) },
+    row: { messages: [{ id: "m1" }] },
+    event: { kind: "unsend", chat: "other", messageId: "m1", seq: 20 },
+    boot: "b",
+    stream: "s",
+    mintVersion: () => "vB",
+    maxRedactions: 1000,
+  });
+  assertEquals(unseenOlderBelowCap.action, "apply");
+  assertEquals(unseenOlderBelowCap.hasOwnedUpdate, true);
+  assertEquals(unseenOlderBelowCap.nextOwned, UNOBSERVED);
+
+  const unseenUnpositionedExisting = decideRedaction({
+    hasBaseline: false,
+    owned: undefined,
+    lru: { version: "v25", redactions: makeLog([25]) },
+    row: { messages: [{ id: "m1" }] },
+    event: { kind: "deleteChat", chat: "other" },
+    boot: "",
+    stream: "",
+    mintVersion: () => "vB",
+  });
+  assertEquals(unseenUnpositionedExisting.action, "apply");
+  assertEquals(unseenUnpositionedExisting.hasOwnedUpdate, true);
+  assertEquals(unseenUnpositionedExisting.nextOwned, UNOBSERVED);
+
+  // Unobserved tab with a newer positioned event adopts the minted version.
+  const unseenNewerPositioned = decideRedaction({
+    hasBaseline: false,
+    owned: undefined,
+    lru: { version: "v25", redactions: makeLog([25]) },
+    row: { messages: [{ id: "m1" }] },
+    event: { kind: "deleteMessage", chat: "one", messageId: "m1", seq: 26 },
+    boot: "b",
+    stream: "s",
+    mintVersion: () => "v26",
+  });
+  assertEquals(unseenNewerPositioned.action, "apply");
+  assertEquals(unseenNewerPositioned.hasOwnedUpdate, true);
+  assertEquals(unseenNewerPositioned.nextOwned, "v26");
+
+  // Post-gap deleteChat with 0 redactions in log still honors gap position.
+  const postGapZeroRedactions = decideRedaction({
+    hasBaseline: true,
+    owned: "v0",
+    lru: { version: '["b","s",10]:nonceA', redactions: [] },
+    row: { messages: [{ id: "post-gap" }], floor: [["stream", "s", 10]] },
+    event: { kind: "deleteChat", chat: "one", seq: 5 },
+    boot: "b",
+    stream: "s",
+    mintVersion: () => "unused",
+  });
+  assertEquals(postGapZeroRedactions, {
+    action: "skip",
+    hasOwnedUpdate: false,
+  });
+
+  // Out-of-order redactions do not fool maxSeqForScope into underestimating disk position.
+  const outOfOrderLog = [
+    { position: '["stream","s",5]', previous: "v0", version: "v5" },
+    ...makeLog([21, 22]),
+  ];
+  const outOfOrderEvicted = decideRedaction({
+    hasBaseline: true,
+    owned: "v0",
+    lru: { version: "v22", redactions: outOfOrderLog },
+    row: { messages: [{ id: "revived" }], floor: [["stream", "s", 20]] },
+    event: { kind: "deleteChat", chat: "one", seq: 20 },
+    boot: "b",
+    stream: "s",
+    mintVersion: () => "unused",
+    maxRedactions: 3,
+  });
+  assertEquals(outOfOrderEvicted, { action: "skip", hasOwnedUpdate: false });
 });

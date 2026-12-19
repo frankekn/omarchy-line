@@ -34,6 +34,7 @@ import {
   timings,
 } from "./env.ts";
 import { errorLine } from "./text.ts";
+import { client, sessionGeneration } from "./session.ts";
 import type { EventLog } from "./eventlog.ts";
 import type { Json, PluginChat, PluginEvent } from "./types.ts";
 
@@ -127,7 +128,15 @@ setEventSink((ev) => {
 
 // Temporary sequence numbers can coincide with an unread startup watermark.
 export function liveEventHead(): number | null {
-  return recoverSequence ? null : eventSeq;
+  if (recoverSequence) {
+    try {
+      eventSeq = recoverSequence();
+      recoverSequence = null;
+    } catch {
+      return null;
+    }
+  }
+  return eventSeq;
 }
 
 /** Seeds eventSeq and the in-memory ring from the durable event log on boot. */
@@ -511,6 +520,7 @@ function clearOfficial(): void {
  * `category`.
  */
 function rowsStamped<T extends { mid: string }>(list: T[]): T[] {
+  syncGroupWarningsSession();
   const rows = categoryStamped(chatsStamped(list), categoryStore);
   if (!officialMids.size && !groupWarnings.size) return rows;
   return rows.map((c) => {
@@ -524,14 +534,42 @@ const groupWarnings = new Map<
   string,
   NonNullable<PluginChat["groupKeyWarning"]>
 >();
+let groupWarningsClient: typeof client = null;
+let groupWarningsGeneration = -1;
+
+function syncGroupWarningsSession(): boolean {
+  if (
+    groupWarningsClient === client &&
+    groupWarningsGeneration === sessionGeneration
+  ) {
+    return false;
+  }
+  const hadWarnings = groupWarnings.size > 0;
+  groupWarnings.clear();
+  groupWarningsClient = client;
+  groupWarningsGeneration = sessionGeneration;
+  return hadWarnings;
+}
 
 export function setGroupKeyWarning(
   mid: string,
   warning: PluginChat["groupKeyWarning"],
 ): void {
-  if (!/^[cr]/.test(mid) || groupWarnings.get(mid) === warning) return;
+  const clearedStale = syncGroupWarningsSession();
+  if (!/^[cr]/.test(mid) || groupWarnings.get(mid) === warning) {
+    if (clearedStale && chats.length) {
+      bumpChatsRevision();
+      scheduleStateWrite();
+    }
+    return;
+  }
   if (warning) groupWarnings.set(mid, warning);
   else groupWarnings.delete(mid);
+  if (clearedStale && chats.length) {
+    bumpChatsRevision();
+    scheduleStateWrite();
+    return;
+  }
   const chat = chats.find((row) => row.mid === mid);
   if (chat) {
     bumpChatsRevision(chat);
@@ -904,7 +942,12 @@ export function setLoginState(next: Json): void {
 
 /** Login owns the me edges; see the module doc above. */
 export function setMe(next: Json): void {
-  if (next.mid !== me?.mid || !next.mid) groupWarnings.clear();
+  let cleared = syncGroupWarningsSession();
+  if (!next.mid || (me?.mid && next.mid !== me.mid)) {
+    if (groupWarnings.size > 0) cleared = true;
+    groupWarnings.clear();
+  }
+  if (cleared && chats.length) bumpChatsRevision();
   me = next;
 }
 
@@ -960,6 +1003,7 @@ export function clearEvents(requireDurable = false): Promise<void> {
   events = [];
   try {
     attachedEventLog?.clear();
+    if (recoverSequence) liveEventHead();
   } catch (error) {
     if (requireDurable) return Promise.reject(error);
     console.error("[events] logout clear pending, replay paused");
