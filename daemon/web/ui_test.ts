@@ -1854,10 +1854,11 @@ function inspectContext(sources: ContextSource[]): ContextContract {
           "$1",
         );
     } else if (
-      /\bexport\s+function\s+create\w+\s*\(\s*ctx\s*\)/.test(source.text)
+      /\bexport\s+function\s+create\w+\s*\(\s*ctx\b(?:\s*,\s*\{[^}]*\}|\s*,\s*\w+\s*=\s*\{\s*\})?\s*\)/
+        .test(source.text)
     ) {
       checked = source.text.replace(
-        /\bexport\s+function\s+create\w+\s*\(\s*ctx\s*\)/g,
+        /\bexport\s+function\s+create\w+\s*\(\s*ctx\b(?:\s*,\s*\{[^}]*\}|\s*,\s*\w+\s*=\s*\{\s*\})?\s*\)/g,
         "",
       );
     }
@@ -9046,7 +9047,62 @@ Deno.test("login view stages floating connection pill with grace period, escalat
     assertEquals(pillClasses.has("is-warn"), true);
     assertEquals(pillText.textContent, "daemonOffline");
 
-    // 6. Session expiry clears pill timers and hides pill while showing expiry banner in #notices.
+    // 6. Reconnecting after >180s outage still shows backOnline once state updates.
+    model.connected = false;
+    model.state = { updatedAt: Date.now() - 300_000 };
+    view.connectionStatus("reconnecting");
+    assertEquals(timers.fireByDelay(2500), true);
+    model.connected = true;
+    view.connectionStatus("connected");
+    model.state = { updatedAt: Date.now() };
+    view.renderNotices();
+    assertEquals(pill.hidden, false);
+    assertEquals(pillText.textContent, "backOnline");
+    assertEquals(timers.fireByDelay(1500), true);
+    assertEquals(pill.hidden, true);
+
+    // 7. Live probe timeout ("connecting" while offline after everConnected) shows noInternet immediately & clears escalateTimer.
+    model.everConnected = true;
+    model.connected = false;
+    view.connectionStatus("reconnecting");
+    assertEquals(timers.hasDelay(8000), true);
+    view.connectionStatus("connecting");
+    onlineNow = false;
+    view.networkStatus(false);
+    assertEquals(timers.active.size, 0);
+    view.connectionStatus("connecting");
+    assertEquals(pill.hidden, false);
+    assertEquals(pillClasses.has("is-warn"), true);
+    assertEquals(pillText.textContent, "noInternet");
+
+    // Returning online before connected preserves staged 2.5s -> 8s instead of jumping straight to daemonOffline.
+    onlineNow = true;
+    view.networkStatus(true);
+    view.connectionStatus("reconnecting");
+    assertEquals(timers.hasDelay(8000), true);
+    model.connected = true;
+    view.connectionStatus("connected");
+    assertEquals(timers.fireByDelay(1500), true);
+
+    // 8. Clicking Retry during staleDaemon preserves warn/daemonOffline instead of flickering to reconnectingShort.
+    model.connected = true;
+    model.state = { updatedAt: Date.now() - 300_000 };
+    view.renderNotices();
+    assertEquals(pillClasses.has("is-warn"), true);
+    assertEquals(pillText.textContent, "daemonOffline");
+    (pillBtn as unknown as EventTarget).dispatchEvent(new Event("click"));
+    model.connected = false;
+    view.connectionStatus("connecting");
+    assertEquals(pillClasses.has("is-warn"), true);
+    assertEquals(pillText.textContent, "daemonOffline");
+    assertEquals(pillBtn.disabled, true);
+    assertEquals(pillBtn.textContent, "connecting");
+    model.connected = true;
+    model.state = { updatedAt: Date.now() };
+    view.connectionStatus("connected");
+    assertEquals(timers.fireByDelay(1500), true);
+
+    // 9. Session expiry clears pill timers and hides pill while showing expiry banner in #notices.
     view.sessionExpired();
     assertEquals(notices.hidden, false);
     assertEquals(pill.hidden, true);

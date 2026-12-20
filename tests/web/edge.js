@@ -323,11 +323,21 @@ export async function edge(h) {
     await pillPage.locator("#connection-pill-action").textContent(),
     "Retry",
   );
-  const duringRects = await pillPage.evaluate(() => ({
-    listTop: document.getElementById("chat-list").getBoundingClientRect().top,
-    messagesTop: document.getElementById("messages").getBoundingClientRect().top,
-  }));
-  assert.deepEqual(duringRects, beforeRects);
+  const duringRects = await pillPage.evaluate(() => {
+    const pill = document.getElementById("connection-pill")
+      .getBoundingClientRect();
+    const hdr = document.querySelector("#chat-view .chat-header")
+      .getBoundingClientRect();
+    return {
+      listTop: document.getElementById("chat-list").getBoundingClientRect().top,
+      messagesTop:
+        document.getElementById("messages").getBoundingClientRect().top,
+      clearsHeader: pill.top >= hdr.bottom,
+    };
+  });
+  assert.equal(duringRects.listTop, beforeRects.listTop);
+  assert.equal(duringRects.messagesTop, beforeRects.messagesTop);
+  assert.equal(duringRects.clearsHeader, true);
 
   // Clicking Retry keeps the pill visible with disabled Connecting button until connected.
   pillMode = "hold";

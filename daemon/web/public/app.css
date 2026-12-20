@@ -322,13 +322,13 @@ a:focus-visible,
   flex: none;
   height: 0;
   position: relative;
-  z-index: 7;
+  z-index: 5;
   overflow: visible;
   pointer-events: none;
 }
 .connection-pill {
   position: absolute;
-  top: calc(80px + var(--safe-top));
+  top: calc(88px + var(--safe-top));
   right: 24px;
   left: auto;
   width: max-content;
@@ -2436,8 +2436,10 @@ button.mention {
     margin-inline: auto;
     max-width: calc(100% - 16px);
   }
-  .connection-pill-anchor:has(~ .workspace:not(.chat-open)) .connection-pill,
   .connection-pill-anchor:has(~ .workspace[hidden]) .connection-pill {
+    top: calc(12px + var(--safe-top));
+  }
+  .connection-pill-anchor:has(~ .workspace:not([hidden]):not(.chat-open)) .connection-pill {
     position: fixed;
     top: auto;
     bottom: calc(16px + env(safe-area-inset-bottom, 0px));

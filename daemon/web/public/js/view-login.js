@@ -105,6 +105,7 @@ export function createLoginView(ctx, opts = {}) {
   }
   function triggerManualRetry() {
     if (manualRetrying) return;
+    if (isDaemonStale(model.state)) disconnectEscalated = true;
     manualRetrying = true;
     disconnectShown = true;
     renderNotices();
@@ -218,7 +219,8 @@ export function createLoginView(ctx, opts = {}) {
     if (!webSessionExpired) {
       if (
         !model.connected && browserOffline &&
-        (connectionPhase !== "connecting" || disconnectShown || manualRetrying)
+        (model.everConnected || connectionPhase !== "connecting" ||
+          disconnectShown || manualRetrying)
       ) {
         pillSpec = {
           tone: "warn",
@@ -330,10 +332,10 @@ export function createLoginView(ctx, opts = {}) {
     browserOffline = !online;
     if (webSessionExpired) return;
     if (browserOffline) {
+      clearPillTimers();
+      recoveredVisible = false;
       if (!model.connected && connectionPhase !== "connecting") {
-        clearPillTimers();
         disconnectShown = true;
-        recoveredVisible = false;
       }
     } else if (!model.connected && disconnectShown && !disconnectEscalated) {
       armOutageTimers();
@@ -364,15 +366,13 @@ export function createLoginView(ctx, opts = {}) {
       disconnectShown = false;
       disconnectEscalated = false;
       manualRetrying = false;
-      if (hadVisibleOutage && !isDaemonStale(model.state)) {
-        recoveredVisible = true;
+      recoveredVisible = hadVisibleOutage;
+      if (hadVisibleOutage) {
         recoveredTimer = setTimer(() => {
           recoveredTimer = null;
           recoveredVisible = false;
           renderNotices();
         }, recoveredHideMs);
-      } else {
-        recoveredVisible = false;
       }
     } else if (status === "reconnecting") {
       recoveredTimer = clearTimerRef(recoveredTimer);
@@ -387,6 +387,10 @@ export function createLoginView(ctx, opts = {}) {
     } else if (status === "connecting") {
       recoveredTimer = clearTimerRef(recoveredTimer);
       recoveredVisible = false;
+      if (browserOffline && model.everConnected) {
+        clearOutageTimers();
+        disconnectShown = true;
+      }
     }
     renderNotices();
     ctx.renderTitle();

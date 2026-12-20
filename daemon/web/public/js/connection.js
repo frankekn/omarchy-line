@@ -53,7 +53,7 @@ const FOCUS_HEARTBEAT_MS = 20000;
  * @param {() => string} [options.offlineMessage]
  * @param {() => string} [options.errorMessage]
  * @param {(frame: object) => string} [options.formatError]
- * @param {EventTarget} [options.network] fires `online`/`focus`: the window
+ * @param {EventTarget} [options.network] fires `online`/`offline`/`focus`: the window
  * @param {EventTarget & {visibilityState?: string}} [options.visibility]
  *   fires `visibilitychange`: the document
  * @param {EventTarget & {type?: string, effectiveType?: string}} [options.netInfo]
