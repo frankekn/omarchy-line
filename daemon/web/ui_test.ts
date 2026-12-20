@@ -12956,16 +12956,26 @@ Deno.test("daemon and browser share identical privacy redaction parity across P1
       '"/home/O\'Brien/My Folder/report.pdf"',
       "'/home/My \"Doc\"/secret.pdf'",
       'open "/home/My \\"Doc\\"/escaped.pdf" next',
+      'open "~/alice/My Folder/secret.pdf" next',
+      "open '~/alice/secret.pdf' next",
+      'open "file:///home/alice/My Folder/secret.pdf" next',
+      'open "C:\\\\Users\\\\alice\\\\" after status=200',
       '"C:\\\\Users\\\\Demo User\\\\private.pdf"',
       "/data/demo/private.pdf",
       "file:///home/alice/fileurl.pdf",
+      "https://user:pass@example.com/secret",
       "~/alice/tilde_secret",
       "text=Meet me, bring the documents",
       "text=meet at 12:30 tomorrow",
       "token=a,text=meet at 12:30 tomorrow",
       "token=a,Cookie: sid=private; other=two",
+      'token=a,secret="top secret value"',
+      'token=a;password="my pass"',
+      'token=a,enil_web="cookie val"',
+      'token=a,text="b",secret="top secret"',
       'Authorization: Bearer "syntheticAuth"',
       "ENIL_WEB_KEY=syntheticWebKey",
+      "ENIL_REMOTE_KEY=syntheticRemoteKey",
       "url=https://example.test/a?foo=one&bar=two",
       "Cookie: session=one; other=two",
       'prefix {"text":"truncatedSecret\\',
@@ -12984,6 +12994,7 @@ Deno.test("daemon and browser share identical privacy redaction parity across P1
           "syntheticC",
           "syntheticAuth",
           "syntheticWebKey",
+          "syntheticRemoteKey",
           "Folder",
           "O'Brien",
           "report.pdf",
@@ -13000,6 +13011,11 @@ Deno.test("daemon and browser share identical privacy redaction parity across P1
           "session",
           "other=two",
           "private",
+          "top secret",
+          "my pass",
+          "cookie val",
+          "alice",
+          "user:pass",
           "truncatedSecret",
         ]
       ) {
@@ -13009,6 +13025,10 @@ Deno.test("daemon and browser share identical privacy redaction parity across P1
       assertEquals(sanitizeScope("token=synthetic"), "token-redacted");
       assertEquals(
         sanitizeScope('"/home/O\'Brien/My Folder/report.pdf"'),
+        "path",
+      );
+      assertEquals(
+        sanitizeScope('"file:///home/alice/My Folder/secret.pdf"'),
         "path",
       );
       assertEquals(sanitizeScope("file:///home/alice/fileurl.pdf"), "path");
@@ -13043,6 +13063,7 @@ Deno.test("daemon and browser share identical privacy redaction parity across P1
           "syntheticC",
           "syntheticAuth",
           "syntheticWebKey",
+          "syntheticRemoteKey",
           "Folder",
           "O'Brien",
           "report.pdf",
@@ -13059,6 +13080,11 @@ Deno.test("daemon and browser share identical privacy redaction parity across P1
           "session",
           "other=two",
           "private",
+          "top secret",
+          "my pass",
+          "cookie val",
+          "alice",
+          "user:pass",
           "truncatedSecret",
         ]
       ) {

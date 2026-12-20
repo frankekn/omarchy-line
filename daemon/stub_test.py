@@ -2999,6 +2999,18 @@ class DebugLogsTest(unittest.TestCase):
         after_cap = self.s.call(cmd="logsConfig")["data"]
         self.assertGreaterEqual(after_cap["droppedWebEvents"], 34)
 
+        # Log commands remain accessible after LINE logout (matching socket.ts).
+        out = self.s.call(cmd="logout")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(self.s.call(cmd="logsConfig")["ok"])
+        self.assertTrue(self.s.call(cmd="logsQuery", level="info")["ok"])
+        self.assertTrue(
+            self.s.call(
+                cmd="logsIngest",
+                entries=[{"level": "info", "scope": "login", "msg": "after-logout"}],
+            )["ok"]
+        )
+
         # sinceTs filters older records out.
         future = int(time.time() * 1000) + 60_000
         q_future = self.s.call(cmd="logsQuery", sinceTs=future)

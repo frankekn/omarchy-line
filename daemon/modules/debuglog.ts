@@ -108,22 +108,34 @@ const ACTIVE_FILE = "debug.jsonl";
 
 const EXTRA_MID_RE = /[ucr][0-9a-f]{32}/gi;
 const LINE_URL_RE = /\bline:\/\/[^\s"'<>]+/gi;
+const DQ_FILE_URL_RE =
+  /(^|[\s(\[=:,])"file:\/\/(?:\\[\s\S]|\\$|[^"\\\r\n])+(?:"|$)/gi;
+const SQ_FILE_URL_RE =
+  /(^|[\s(\[=:,])'file:\/\/(?:\\[\s\S]|\\$|[^'\\\r\n])+(?:'|$)/gi;
 const FILE_URL_RE = /\bfile:\/\/[^\s"'<>]+/gi;
+const URL_USERINFO_RE =
+  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+(?::[^\s/@"'<>]*)?@/gi;
 const QUERY_SECRET_RE =
   /([?&](?:key|token|auth|access_token|refresh_token|ticket|pin|code|secret|sig)=)[^&\s"'#]+/gi;
 const BEARER_RE =
   /\b(authorization\s*[:=]\s*(?:(?:bearer|basic|digest|token)\s+)?|bearer\s+|basic\s+)(?:"(?:\\[\s\S]|\\$|[^"\\])*(?:"|$)|'(?:\\[\s\S]|\\$|[^'\\])*(?:'|$)|[^\s"',;]+)/gi;
 const COOKIE_VAL_RE = /\b(enil_(?:web|push)=)[^\s;"']+/gi;
 const TOKEN_FIELD_SECRET_RE =
-  /(^|[^A-Za-z0-9_-])(["']?(?:x-line-access|authorization|enil_web_key|enil_push_key|enil_web|enil_push|web_token|session|session_id|sessionId|session_token|sessionToken|token|access_token|refresh_token|auth_token|id_token|authToken|refreshToken|accessToken|idToken|certificate|privateKey|private_key|publicKey|public_key|sharedKey|shared_key|webKey|web_key|apiKey|api_key|pin|pinCode|pin_code|qr|qrCode|qr_code|password|passwd|secret|url|href)["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|\\$|[^"\\])*(?:"|$)|'(?:\\[\s\S]|\\$|[^'\\])*(?:'|$)|(?:(?:bearer|basic|digest|token)\s+)?(?:"(?:\\[\s\S]|\\$|[^"\\])*(?:"|$)|'(?:\\[\s\S]|\\$|[^'\\])*(?:'|$)|[^\s"'\r\n]+))/gi;
+  /(^|[^A-Za-z0-9_-])(["']?(?:x-line-access|authorization|enil_web_key|enil_push_key|enil_remote_key|enil_web|enil_push|web_token|session|session_id|sessionId|session_token|sessionToken|token|access_token|refresh_token|auth_token|id_token|authToken|refreshToken|accessToken|idToken|certificate|privateKey|private_key|publicKey|public_key|sharedKey|shared_key|webKey|web_key|apiKey|api_key|pin|pinCode|pin_code|qr|qrCode|qr_code|password|passwd|secret|url|href)["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|\\$|[^"\\])*(?:"|$)|'(?:\\[\s\S]|\\$|[^'\\])*(?:'|$)|(?:(?:bearer|basic|digest|token)\s+)?(?:"(?:\\[\s\S]|\\$|[^"\\])*(?:"|$)|'(?:\\[\s\S]|\\$|[^'\\])*(?:'|$)|(?:(?![,;]\s*["']?[A-Za-z0-9_.-]+\s*[:=])[^\s"'\r\n])+))/gi;
 const FREE_TEXT_FIELD_SECRET_RE =
   /(^|[^A-Za-z0-9_-])(["']?(?:cookie|set-cookie|text|content|message|body|displayName|display_name|userName|user_name|fileName|file_name|filePath|file_path|path)["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|\\$|[^"\\])*(?:"|$)|'(?:\\[\s\S]|\\$|[^'\\])*(?:'|$)|[^\r\n]+)/gi;
+const DQ_TILDE_PATH_RE =
+  /(^|[\s(\[=:,])"~(?:[A-Za-z0-9._-]+)?\/(?:\\[\s\S]|\\$|[^"\\\r\n])+(?:"|$)/g;
+const SQ_TILDE_PATH_RE =
+  /(^|[\s(\[=:,])'~(?:[A-Za-z0-9._-]+)?\/(?:\\[\s\S]|\\$|[^'\\\r\n])+(?:'|$)/g;
 const DQ_POSIX_PATH_RE =
   /(^|[\s(\[=:,])"\/(?!api(?:\/|$)|p\/[a-z0-9_-]+\/api(?:\/|$)|S\d+\b|P\d+\b|EXT\/)(?:\\[\s\S]|[^"\\\r\n/])+\/(?:\\[\s\S]|\\$|[^"\\\r\n])+(?:"|$)/g;
 const SQ_POSIX_PATH_RE =
   /(^|[\s(\[=:,])'\/(?!api(?:\/|$)|p\/[a-z0-9_-]+\/api(?:\/|$)|S\d+\b|P\d+\b|EXT\/)(?:\\[\s\S]|[^'\\\r\n/])+\/(?:\\[\s\S]|\\$|[^'\\\r\n])+(?:'|$)/g;
-const DQ_WIN_PATH_RE = /(^|[\s(\[=:,])"[A-Za-z]:\\(?:\\"|[^"\r\n])+(?:"|$)/g;
-const SQ_WIN_PATH_RE = /(^|[\s(\[=:,])'[A-Za-z]:\\(?:\\'|[^'\r\n])+(?:'|$)/g;
+const DQ_WIN_PATH_RE =
+  /(^|[\s(\[=:,])"[A-Za-z]:(?:\\\\|\\)(?:\\\\|\\"|[^"\r\n])*(?:"|$)/g;
+const SQ_WIN_PATH_RE =
+  /(^|[\s(\[=:,])'[A-Za-z]:(?:\\\\|\\)(?:\\\\|\\'|[^'\r\n])*(?:'|$)/g;
 const TILDE_PATH_RE = /(^|[\s(\[=:,])~(?:[A-Za-z0-9._-]+)?\/[^\s"`,;)}\]]+/g;
 const POSIX_ROOT_PATH_RE =
   /(^|[\s(\[=:,])\/(?:home|Users|tmp|var|etc|mnt|srv|opt|root|data|media|Volumes|storage|run)(?:\/[^\s"`,;)}\]]*)+/g;
@@ -242,7 +254,12 @@ export function sanitizeLogText(
   const redacted = redactMids(collapsed)
     .replace(EXTRA_MID_RE, "<mid>")
     .replace(LINE_URL_RE, "<line-url>")
+    .replace(DQ_FILE_URL_RE, '$1"<path>"')
+    .replace(SQ_FILE_URL_RE, "$1'<path>'")
     .replace(FILE_URL_RE, "<path>")
+    .replace(URL_USERINFO_RE, "$1<redacted>@")
+    .replace(DQ_TILDE_PATH_RE, '$1"<path>"')
+    .replace(SQ_TILDE_PATH_RE, "$1'<path>'")
     .replace(DQ_POSIX_PATH_RE, '$1"<path>"')
     .replace(SQ_POSIX_PATH_RE, "$1'<path>'")
     .replace(DQ_WIN_PATH_RE, '$1"<path>"')

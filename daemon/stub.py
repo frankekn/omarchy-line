@@ -2074,6 +2074,15 @@ def handle(req):
                 pass
         return {"ok": True}
 
+    if cmd == "logsQuery":
+        return _stub_logs_query(req)
+
+    if cmd == "logsConfig":
+        return _stub_logs_config(req)
+
+    if cmd == "logsIngest":
+        return _stub_logs_ingest(req)
+
     # The daemon gates everything else on having a client.
     if not logged_in():
         return {"ok": False, "error": "尚未登入"}
@@ -2772,15 +2781,6 @@ def handle(req):
             write_state()  # RLock: the arm and the write cannot interleave
             armed = dict(state["refresh"])
         return {"ok": True, "data": armed}
-
-    if cmd == "logsQuery":
-        return _stub_logs_query(req)
-
-    if cmd == "logsConfig":
-        return _stub_logs_config(req)
-
-    if cmd == "logsIngest":
-        return _stub_logs_ingest(req)
 
     if cmd in ("events", "subscribe"):
         raw_since = req.get("sinceSeq", 0)

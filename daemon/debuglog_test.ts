@@ -80,10 +80,27 @@ Deno.test("debuglog redacts mids, JSON secrets, QR URLs, paths, and enforces str
         ["token=a,text=meet at 12:30 tomorrow", ["12:30", "tomorrow"]],
         ["token=a,Cookie: sid=private; other=two", ["private", "other=two"]],
         ['token=a,text="private text"', ["private"]],
+        ['token=a,secret="top secret value"', ["top secret value"]],
+        ['token=a;password="my pass"', ["my pass"]],
+        ['token=a,enil_web="cookie val"', ["cookie val"]],
+        ['token=a,text="b",secret="top secret"', ["top secret"]],
         ['Authorization: Bearer "synthetic"', ["synthetic"]],
         ["Authorization: Basic 'synthetic'", ["synthetic"]],
         ["ENIL_WEB_KEY=synthetic123456789", ["synthetic123456789"]],
+        ["ENIL_REMOTE_KEY=syntheticRemoteKey", ["syntheticRemoteKey"]],
+        ["https://user:pass@example.com/secret", ["user", "pass"]],
         ['open "/home/My \\"Doc\\"/private.pdf" next', ["Doc", "private.pdf"]],
+        ['open "~/alice/My Folder/secret.pdf" next', [
+          "alice",
+          "Folder",
+          "secret.pdf",
+        ]],
+        ["open '~/alice/secret.pdf' next", ["alice", "secret.pdf"]],
+        ['open "file:///home/alice/My Folder/secret.pdf" next', [
+          "alice",
+          "Folder",
+          "secret.pdf",
+        ]],
         ["file:///home/alice/private.pdf", ["alice", "private.pdf"]],
         ["~/alice/secret", ["alice", "secret"]],
         ["Cookie: session=one; other=two", ["session", "other=two"]],
@@ -98,6 +115,18 @@ Deno.test("debuglog redacts mids, JSON secrets, QR URLs, paths, and enforces str
     assertEquals(
       sanitizeLogText('open "/home/My \\"Doc\\"/private.pdf" next'),
       'open "<path>" next',
+    );
+    assertEquals(
+      sanitizeLogText('open "file:///home/alice/My Folder/secret.pdf" next'),
+      'open "<path>" next',
+    );
+    assertEquals(
+      sanitizeLogText('open "C:\\\\Users\\\\alice\\\\" after status=200'),
+      'open "<path>" after status=200',
+    );
+    assertEquals(
+      sanitizeScope('"file:///home/alice/My Folder/secret.pdf"'),
+      "path",
     );
     assertEquals(sanitizeLogText('GET "/api/logs"'), 'GET "/api/logs"');
 
