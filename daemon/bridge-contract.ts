@@ -78,6 +78,9 @@ export const BRIDGE_SESSION_INDEPENDENT_COMMANDS: ReadonlySet<string> = new Set(
     "profilesRemove",
     "profilesStart",
     "profilesStop",
+    "logsQuery",
+    "logsConfig",
+    "logsIngest",
   ],
 );
 

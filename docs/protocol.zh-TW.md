@@ -295,6 +295,9 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `sync` | 無 | `{ chats, link, at }` |
 | `events` | `sinceSeq?`（預設 0）, `limit?`（1–1000，預設 200）, `chat?`, `kinds?`（事件 kind 名稱） | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`：`sinceSeq` 之後的事件 |
 | `subscribe` | 同 `events`，再加 `includeChats?` | 同 `events`。之後這條連線不關，收到依 `chat`／`kinds` 過濾的[推播幀](#推播幀)；聊天室列的推播只在 `includeChats: true` 時才送 |
+| `logsQuery` | `level?`, `source?`（`"all"` \| `"daemon"` \| `"web"`）, `scope?`, `query?`, `sinceSeq?`, `sinceTs?`, `limit?`（1–500，預設 200） | `{ config, headSeq, truncated, entries }`：去識別化的本機除錯日誌（LINE 登入前即可呼叫） |
+| `logsConfig` | `level?`, `ttlMs?`, `reset?` | `{ level, baseLevel, debugUntil, maxBytes, maxFiles, headSeq, droppedWebEvents }` |
+| `logsIngest` | `entries`（最多 30 筆瀏覽器端紀錄陣列） | `{ accepted, dropped, level }`（每 60 秒最多收錄 120 筆） |
 
 `ping` 不需要 LINE session，不做網路呼叫，直接回 `{ok:true}`。恢復流程也接受舊
 daemon 對未知指令的拒絕，只要是這個請求的對應回覆。它檢查本機是否回應，不代表

@@ -32,12 +32,16 @@
  *   enil-ctl.ts [--profile <name>] delete-chat <chat>
  *   enil-ctl.ts [--profile <name>] categories
  *   enil-ctl.ts [--profile <name>] set-category <chat> [name]
+ *   enil-ctl.ts [--profile <name>] logs [--level <debug|info|warn|error>] [--source <all|daemon|web>] [--scope <name>] [--query <text>] [--since <seq>] [--limit <N>] [--plain]
+ *   enil-ctl.ts [--profile <name>] logs level [debug|info|warn|error|reset] [--ttl <minutes>]
+ *   enil-ctl.ts [--profile <name>] logs export [--level <debug|info|warn|error>] [--source <all|daemon|web>] [--scope <name>] [--query <text>] [--limit <N>]
  *   enil-ctl.ts [--profile <name>] raw '<json>'
  */
 import {
   assertCanDraft,
   assertCanSend,
   assertCanUseRaw,
+  assertWritable,
   baseStateDir,
   createSendRateLimiter,
   defaultSockPath,
@@ -172,7 +176,7 @@ async function main(): Promise<void> {
 
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.error(
-      "Usage: enil [--profile <name>] <profiles|state|chats|categories|history|search|events|watch|drafts|recalled|albums|album-photos|album-photo|send|reply|send-file|download|delete-message|delete-chat|set-category|login|raw> ...",
+      "Usage: enil [--profile <name>] <profiles|state|chats|categories|history|search|events|watch|logs|drafts|recalled|albums|album-photos|album-photo|send|reply|send-file|download|delete-message|delete-chat|set-category|login|raw> ...",
     );
     Deno.exit(cmd ? 0 : 2);
   }
@@ -578,6 +582,105 @@ async function main(): Promise<void> {
     const name = rest[2] ?? "";
     if (name.trim()) payload.category = name;
     await runSocket(sock, payload);
+  }
+  if (cmd === "logs") {
+    const sub = rest[1] ?? "";
+    if (sub === "level") {
+      const target = rest[2] ?? "";
+      if (!target) await runSocket(sock, { cmd: "logsConfig" });
+      assertWritable(policy, "logs level");
+      const ttlIdx = rest.indexOf("--ttl");
+      let ttlMs: number | undefined;
+      if (ttlIdx >= 0) {
+        if (target === "reset") {
+          console.error("--ttl cannot be combined with reset");
+          Deno.exit(2);
+        }
+        const rawTtl = rest[ttlIdx + 1];
+        const ttlMin = rawTtl !== undefined && rawTtl !== ""
+          ? Number(rawTtl)
+          : NaN;
+        const rawMs = ttlMin * 60_000;
+        if (
+          !Number.isFinite(ttlMin) ||
+          !Number.isFinite(rawMs) ||
+          rawMs < 1 ||
+          rawMs > 86_400_000
+        ) {
+          console.error("Invalid --ttl minutes");
+          Deno.exit(2);
+        }
+        ttlMs = Math.round(rawMs);
+      }
+      if (target === "reset") {
+        await runSocket(sock, { cmd: "logsConfig", reset: true });
+      }
+      await runSocket(sock, {
+        cmd: "logsConfig",
+        level: target,
+        ...(ttlMs !== undefined ? { ttlMs } : {}),
+      });
+    }
+    const isExport = sub === "export";
+    const startIdx = isExport ? 2 : 1;
+    const payload: Record<string, unknown> = {
+      cmd: "logsQuery",
+      ...(isExport ? { limit: 500 } : {}),
+    };
+    let plain = false;
+    for (let i = startIdx; i < rest.length; i++) {
+      const arg = rest[i];
+      if (arg === "--level") payload.level = rest[++i] ?? "";
+      else if (arg === "--source") payload.source = rest[++i] ?? "";
+      else if (arg === "--scope") payload.scope = rest[++i] ?? "";
+      else if (arg === "--query" || arg === "-q") {
+        payload.query = rest[++i] ?? "";
+      } else if (arg === "--since") {
+        const parsed = Number(rest[++i]);
+        if (Number.isSafeInteger(parsed) && parsed >= 0) {
+          payload.sinceSeq = parsed;
+        }
+      } else if (arg === "--limit" || arg === "-n") {
+        const parsed = Number(rest[++i]);
+        if (Number.isInteger(parsed) && parsed > 0) payload.limit = parsed;
+      } else if (arg === "--plain") plain = true;
+    }
+    const res = await sendSocketCommand(sock, payload);
+    if (!res.ok) {
+      printJson(res);
+      Deno.exit(1);
+    }
+    const data = res.data && typeof res.data === "object"
+      ? res.data as Record<string, unknown>
+      : {};
+    if (isExport) {
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      printJson({
+        format: "enil-debug-v1",
+        exportedAt: new Date().toISOString(),
+        profile,
+        ...data,
+        count: entries.length,
+      });
+      Deno.exit(0);
+    }
+    if (plain) {
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      for (const item of entries) {
+        const rec = item as Record<string, unknown>;
+        const extra = rec.data && typeof rec.data === "object"
+          ? ` ${JSON.stringify(rec.data)}`
+          : "";
+        console.log(
+          `${rec.iso ?? ""} [${String(rec.level ?? "info").toUpperCase()}] [${
+            rec.source ?? "daemon"
+          }:${rec.scope ?? "general"}] ${rec.msg ?? ""}${extra}`,
+        );
+      }
+      Deno.exit(0);
+    }
+    printJson(res);
+    Deno.exit(0);
   }
   if (cmd === "login") {
     assertCanSend(policy, "login");

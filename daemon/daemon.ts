@@ -16,13 +16,16 @@
 import {
   AVATAR_DIR,
   BASE_STATE_DIR,
+  debugLog,
   draftStore,
+  errorSummary,
   eventLog,
   EVENTS_PATH,
   HEARTBEAT_MS,
   IMAGE_DIR,
   localDeletes,
   LOCK_PATH,
+  LOG_LEVEL,
   MEDIA_DIR,
   MEDIA_RETENTION_MAX_AGE_MS,
   MEDIA_RETENTION_MAX_BYTES,
@@ -217,6 +220,10 @@ async function main() {
     }
   })();
   console.log(`enil: ${STATE_PATH} + ${SOCK_PATH}`);
+  debugLog.capture("info", "boot", "daemon ready", {
+    profile: PROFILE,
+    logLevel: LOG_LEVEL,
+  });
   let profileManager: ProfileManager | null = null;
   let webHandler: WebHandler | null = null;
   if (PROFILE === DEFAULT_PROFILE) {
@@ -265,10 +272,16 @@ async function main() {
       profiles: profileManager ?? undefined,
       localBus: createLocalBridgeBus(),
       readStateMemory: () => latestStateSnapshot,
+      onLog: (level, scope, msg, data) =>
+        debugLog.emit(level, scope, msg, data),
       onReady: (handler) => {
         webHandler = handler;
       },
-    }).catch((e) => console.error(`[web] failed: ${errorLine(e)}`));
+    }).catch((e) => {
+      const err = errorLine(e);
+      console.error(`[web] failed: ${err}`);
+      debugLog.capture("error", "web", "web server failed", errorSummary(e));
+    });
   } else if (PROFILE !== DEFAULT_PROFILE) {
     // Child profiles persist their notice ring so the parent web server's
     // WebPushManager applies the exact same notify()/notifyCall() policy.
@@ -286,6 +299,7 @@ async function main() {
     // Before anything else: a resume in flight or a retry about to fire must
     // not reach LINE inside the exit cap below.
     refuseLoginsForStop();
+    debugLog.emit("info", "stop", "daemon stopping");
     stopAutomaticWork();
     profileManager?.close();
     // The dbus-monitor child does not share our process group under systemd,
@@ -310,6 +324,7 @@ async function main() {
       sentRequests.flushed(),
       flushNoticesFile(),
       flushStateFiles(),
+      debugLog.close(),
     ]).then((results) => {
       for (const result of results) {
         if (result.status === "rejected") {
@@ -381,9 +396,27 @@ async function main() {
   // A chat list that recovers from network failures proves the network is
   // back; push should not wait minutes for the watchdog to notice.
   setOnRefreshRecovered((reason, lastFailureAt) => {
-    if (reason === "network") reconnectAfterOutage(lastFailureAt);
+    if (reason === "network") {
+      debugLog.emit(
+        "info",
+        "watchdog",
+        "refresh recovered; reconnecting push",
+        {
+          reason,
+        },
+      );
+      reconnectAfterOutage(lastFailureAt);
+    }
   });
-  setInterval(logResources, POLL_MS);
+  setInterval(() => {
+    logResources();
+    const { rss, heapUsed, external } = Deno.memoryUsage();
+    debugLog.capture("info", "resources", "memory snapshot", {
+      rss,
+      heapUsed,
+      external,
+    });
+  }, POLL_MS);
   setInterval(() => void pollBackstopRefresh(), POLL_MS);
   // logind exists only on Linux. Headless non-loopback servers without battery,
   // portable DMI chassis, or Wayland sessions skip dbus-monitor; child

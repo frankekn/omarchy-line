@@ -418,6 +418,24 @@ A row whose field the daemon does not write is left out. `state.json` has no
 daemon version or commit, so the block does not show one. It has no restart
 or other actions.
 
+### Debug logs
+
+Below **Status**, **Debug logs** controls local diagnostics for both the
+daemon and the browser:
+
+- **Enable verbose debug logs (30 min)** temporarily switches the profile's
+  log level to `debug` via `POST /api/logs/config` and automatically reverts
+  after 30 minutes (or reverts immediately when turned off).
+- **View logs** opens a live-filterable modal (`GET /api/logs`) by source
+  (`All`, `Daemon`, `Web`), minimum level (`Debug+`..`Error`), keyword, and
+  optional 2.5 s live polling. Browser-side errors, WebSocket reconnects, send
+  failures, and media/upload errors batch to `POST /api/logs` while signed in,
+  or show from the browser's local ring buffer when the daemon is offline. Esc
+  or the close button returns focus to Settings without closing Settings.
+- **Download diagnostics** saves a sanitized `enil-debug-v1` JSON report from
+  `GET /api/logs/export` (falling back to the browser's local buffer offline).
+  Nothing is ever sent off your tailnet/host.
+
 ### Account
 
 The **Account** section at the bottom of the dialog has two buttons, each

@@ -9,7 +9,8 @@ import { sendNeverDispatched } from "@evex/linejs/base";
 import { createClipboardStages } from "../clipboard.ts";
 import { ImageCache } from "../imagecache.ts";
 import { LatencyTracker, SizeTracker, WorkLane } from "../runtime.ts";
-import type { DaemonPaths } from "./config.ts";
+import type { DaemonPaths, LogLevel } from "./config.ts";
+import { createDebugLogger } from "./debuglog.ts";
 import { createLocalDeletes } from "./deletes.ts";
 import { createDraftStore } from "./drafts.ts";
 import { createEventLog } from "./eventlog.ts";
@@ -19,7 +20,14 @@ import { createSentRequests } from "./sentrequests.ts";
 import { createMessageStore } from "./store.ts";
 import { errorLine } from "./text.ts";
 
-export function createDaemonServices(paths: DaemonPaths) {
+export function createDaemonServices(
+  paths: DaemonPaths,
+  opts?: { logLevel?: LogLevel },
+) {
+  const debugLog = createDebugLogger({
+    dir: paths.LOGS_DIR,
+    baseLevel: opts?.logLevel ?? "info",
+  });
   const eventLog = wrapEventLogClearRecovery(
     createEventLog(paths.EVENT_LOG_PATH),
     paths.EVENT_LOG_PATH,
@@ -56,6 +64,7 @@ export function createDaemonServices(paths: DaemonPaths) {
   );
 
   return {
+    debugLog,
     eventLog,
     imageCache,
     panelMediaLane,
@@ -68,6 +77,7 @@ export function createDaemonServices(paths: DaemonPaths) {
     draftStore,
     sentRequests,
     close(): void {
+      void debugLog.close();
       eventLog.close();
       messageIndex.close();
     },

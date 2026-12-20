@@ -149,7 +149,7 @@ applies to `deno run` and to a compiled binary.
 | Read files | Any path | You can send any file you pick, and the thumbnailer reads it where it is. |
 | Write files | Only the state directory | Everything the daemon writes, temporary files included, lives in `~/.local/state/enil/`. |
 | Run programs | `dbus-monitor`, `wl-paste`, `ffmpegthumbnailer`, `ffmpeg`, `vips`, `omarchy-shell`, `notify-send`, `tailscale` (plus `/Applications/Tailscale.app/Contents/MacOS/Tailscale` on macOS), `deno`, `enil`, and (when set by `enil-build.sh` / `enil-run.sh`) the resolved daemon executable path (`ENIL_RUN_SELF`) | Wake detection, clipboard images, video thumbnails, converting HEIC photos to JPEG, notifications, Tailscale owner checks and HTTPS certificate issuance/renewal, source-mode bundling, and multi-profile daemon spawning (even when `enil` or `deno` is outside `PATH`). |
-| Environment variables | `HOME`, `PATH`, `XDG_STATE_HOME`, the `ENIL_*` variables, `Q_DEBUG`, and `NODE_DEBUG` | The daemon's settings, subprocess lookup, plus two names that dependencies read at startup. |
+| Environment variables | `HOME`, `PATH`, `XDG_STATE_HOME`, the `ENIL_*` variables (`ENIL_LOG_LEVEL`, etc.), `Q_DEBUG`, and `NODE_DEBUG` | The daemon's settings, subprocess lookup, plus two names that dependencies read at startup. |
 | System information | None | |
 
 A child started with `deno run` can write only in its own profile directory.
@@ -262,6 +262,7 @@ login.
 | `web-push.json` | Web Push VAPID key pair and browser push subscription credentials, mode `0600`. |
 | `tls/cert.pem`, `tls/key.pem` | Tailscale HTTPS certificate and private key (`key.pem` mode `0600`). |
 | `profiles/<name>/notices.json` | Notification titles and previews written by child profiles and watched by the primary web server for multi-profile Web Push. Emptied when that profile logs out of LINE (also when the daemon stops right after) and when it starts with no saved session. |
+| `logs/debug.jsonl` (`logs/debug.1.jsonl`, `logs/debug.2.jsonl`) | Privacy-redacted structured local debug logs (mode `0600` inside `0700` dir, 4 MiB × 3 = 12 MiB rotation cap), combining daemon events and authenticated Web/PWA diagnostics (`ENIL_LOG_LEVEL`, default `info`). Redacts LINE mids, tokens, cookies, web keys, PINs, QR URLs, home paths, and message bodies; zero outbound telemetry. |
 
 Each browser also stores its web sign-in cookie and local drafts, reply
 targets, mentions and unconfirmed sends, keeps offline copies of recent

@@ -13,7 +13,7 @@ import {
   rememberGoneMedia,
   unsentBeforePublication,
 } from "./caches.ts";
-import { imageCache, messageStore } from "./env.ts";
+import { debugLog, errorSummary, imageCache, messageStore } from "./env.ts";
 import { isRecalledOrDeleted, mediaSource } from "./media-backfill.ts";
 import { cachedMediaPath, cacheMedia } from "./messages.ts";
 import { previewableMessage } from "./protocol.ts";
@@ -151,7 +151,13 @@ export async function handleMediaCommand(
         ok: true,
         data: { path },
       };
-    } catch {
+    } catch (error) {
+      debugLog.emit(
+        "warn",
+        "media",
+        "public image fetch failed",
+        errorSummary(error),
+      );
       return { ok: false, error: "圖片下載失敗" };
     }
   }
@@ -193,9 +199,14 @@ export async function handleMediaCommand(
     if (!!current.unsent || unsentBeforePublication.has(id)) {
       return { ok: false, error: UNSENT_ERROR };
     }
-    return "path" in cached
-      ? { ok: true, data: { path: cached.path } }
-      : { ok: false, error: downloadErrorText(cached.error) };
+    if ("path" in cached) return { ok: true, data: { path: cached.path } };
+    debugLog.emit(
+      "warn",
+      "media",
+      "media download failed",
+      errorSummary(cached.error),
+    );
+    return { ok: false, error: downloadErrorText(cached.error) };
   }
 
   if (cmd === "preview") {
@@ -254,9 +265,14 @@ export async function handleMediaCommand(
     ) {
       return { ok: false, error: "縮圖不可用" };
     }
-    return "path" in cached
-      ? { ok: true, data: { path: cached.path } }
-      : { ok: false, error: "縮圖下載失敗" };
+    if ("path" in cached) return { ok: true, data: { path: cached.path } };
+    debugLog.emit(
+      "debug",
+      "media",
+      "media preview failed",
+      errorSummary(cached.error),
+    );
+    return { ok: false, error: "縮圖下載失敗" };
   }
 
   return null;

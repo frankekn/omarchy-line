@@ -121,6 +121,8 @@ async function setLogin(status, extra = {}) {
   if (status === "error" && faults.publish) throw faults.publish;
 }
 function errorText(error) { return error.message; }
+const debugLog = { emit() {}, capture() {} };
+function errorSummary() { return { errorClass: "Error" }; }
 function errorLine(error) { return error.message; }
 function releaseStateWrites() { stateWritesBlocked = false; }
 // Releases state writes however it ends, as the real one does (driven in

@@ -28,10 +28,9 @@ async function sources(): Promise<Array<[string, string]>> {
   return out.sort(([a], [b]) => a.localeCompare(b));
 }
 
-/** The console.* statements of one source, each as a single line of text. */
-function consoleCalls(src: string): string[] {
+/** The matching call expressions of one source, each as a single line of text. */
+function callsMatching(src: string, re: RegExp): string[] {
   const calls: string[] = [];
-  const re = /console\.(?:error|log|warn)\(/g;
   for (let m = re.exec(src); m; m = re.exec(src)) {
     let depth = 0;
     let i = m.index + m[0].length - 1;
@@ -44,22 +43,25 @@ function consoleCalls(src: string): string[] {
   return calls;
 }
 
-Deno.test("no journal line prints a raw error message", async () => {
+const LOG_CALL_RE =
+  /\b(?:console\.(?:error|log|warn)|debugLog\.(?:emit|capture))\(/g;
+
+Deno.test("no journal line or debugLog call prints a raw error message", async () => {
   const raw: string[] = [];
   for (const [name, src] of await sources()) {
-    for (const call of consoleCalls(src)) {
+    for (const call of callsMatching(src, LOG_CALL_RE)) {
       if (
         /\(\w+ as Error\)\.message|\b(?:e|err|error)\??\.message\b/.test(call)
       ) raw.push(`${name}: ${call}`);
     }
   }
-  assertEquals(raw, [], "route these through errorLine()");
+  assertEquals(raw, [], "route these through errorLine() / errorSummary()");
 });
 
-Deno.test("no journal line interpolates a mid", async () => {
+Deno.test("no journal line or debugLog call interpolates a mid", async () => {
   const leaks: string[] = [];
   for (const [name, src] of await sources()) {
-    for (const call of consoleCalls(src)) {
+    for (const call of callsMatching(src, LOG_CALL_RE)) {
       if (/\$\{(?:mid|chatMid|chat|from|to|target)\}/.test(call)) {
         leaks.push(`${name}: ${call}`);
       }

@@ -26,6 +26,8 @@ import {
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { classifyLoginError, errorLine } from "./text.ts";
 import {
+  debugLog,
+  errorSummary,
   PUSH_REINIT_GRACE_MS,
   PUSH_STALE_MS,
   RECONNECT_BASE_MS,
@@ -485,9 +487,13 @@ function startSleepMonitor(): void {
       stderr: "null",
     }).spawn();
   } catch (e) {
-    console.error(
-      "[push] no dbus-monitor, watchdog only:",
-      errorLine(e),
+    const err = errorLine(e);
+    console.error("[push] no dbus-monitor, watchdog only:", err);
+    debugLog.capture(
+      "warn",
+      "push",
+      "dbus-monitor unavailable",
+      errorSummary(e),
     );
     return;
   }
@@ -502,8 +508,10 @@ function startSleepMonitor(): void {
       // line but the PrepareForSleep payload ever contains "boolean".
       if (line.includes("boolean true")) {
         console.log("[push] suspending");
+        debugLog.capture("info", "push", "system suspending");
       } else if (line.includes("boolean false")) {
         console.log("[push] resumed");
+        debugLog.capture("info", "push", "system resumed");
         // The profile fan-out belongs to the process. Only this profile's
         // delayed reconnect belongs to the session that saw the wake.
         const signal = client && !restriction
@@ -516,10 +524,13 @@ function startSleepMonitor(): void {
       }
     }
     console.error("[push] dbus-monitor exited, watchdog only");
+    debugLog.capture("warn", "push", "dbus-monitor exited");
     sleepMonitor = null;
     respawnSleepMonitor();
   })().catch((e) => {
-    console.error("[push] dbus-monitor:", errorLine(e));
+    const err = errorLine(e);
+    console.error("[push] dbus-monitor:", err);
+    debugLog.capture("error", "push", "dbus-monitor error", errorSummary(e));
     sleepMonitor = null;
     respawnSleepMonitor();
   });

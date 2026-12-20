@@ -101,7 +101,11 @@ export function createUploadController(ctx) {
       xhr.addEventListener("load", () => {
         cleanup();
         if (xhr.status < 200 || xhr.status >= 300) {
-          reject(new Error(`${t("uploadFailed")} (${xhr.status})`));
+          reject(
+            Object.assign(new Error(`${t("uploadFailed")} (${xhr.status})`), {
+              status: xhr.status,
+            }),
+          );
           return;
         }
         try {
@@ -137,6 +141,11 @@ export function createUploadController(ctx) {
         if (!compressible) {
           const refusal = sizeRefusal(kind, file.size);
           if (refusal) {
+            ctx.logWarn?.("upload", "file refused before snapshot", {
+              kind,
+              sizeBytes: file.size,
+              reason: refusal,
+            });
             ctx.toast(`${file.name}: ${t(refusal)}`);
             continue;
           }
@@ -172,6 +181,9 @@ export function createUploadController(ctx) {
         if (blobUrl) setLocalPreview(requestId, blobUrl);
         items.push({ requestId, file: snapshot, head, kind, compressible });
       } catch (error) {
+        ctx.logError?.("upload", "snapshot failed", {
+          errorClass: error instanceof Error ? error.name : "Error",
+        });
         ctx.displayError(error);
       }
     }
@@ -266,6 +278,12 @@ export function createUploadController(ctx) {
         }
         model.uploadCount++;
         ctx.showUploadStatus(ready.name);
+        ctx.logDebug?.("upload", "staging upload started", {
+          kind: item.kind,
+          sizeBytes: ready.size,
+          compressed: item.compressible,
+          ...(ready.type ? { mime: ready.type } : {}),
+        });
         const controller = new AbortController();
         activeUploads.set(item.requestId, { chat, account, controller });
         try {
@@ -313,6 +331,10 @@ export function createUploadController(ctx) {
             fileName: ready.name,
             fileSize: ready.size,
           });
+          ctx.logInfo?.("upload", "staging upload complete", {
+            kind: item.kind,
+            sizeBytes: ready.size,
+          });
           model.files.set(message.requestId, ready);
           ctx.sendOptimistic(chat, message);
         } finally {
@@ -324,6 +346,14 @@ export function createUploadController(ctx) {
         removeUploadingBubble(item.requestId, chat);
         await previousGate;
         if (error?.aborted || model.account !== account) return;
+        ctx.logError?.("upload", "upload failed", {
+          kind: item.kind,
+          sizeBytes: item.file.size,
+          ...(typeof error?.status === "number"
+            ? { status: error.status }
+            : {}),
+          errorClass: error instanceof Error ? error.name : "Error",
+        });
         if (model.account === account && model.active === chat) {
           ctx.renderMessages("preserve");
         }

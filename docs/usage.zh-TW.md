@@ -291,6 +291,16 @@ omarchy bar set io.github.frankekn.line windowHeight 860
 三種位置的按鍵操作都一樣，只有一個例外：Tab 會切換到 bar 上的下一個面板，而
 `App window` 不是 bar 面板，所以在那裡按 Tab 不會有反應。
 
+## 除錯日誌
+
+daemon 預設以 `info` 等級記錄（可用 `ENIL_LOG_LEVEL=debug|info|warn|error` 調整）。除了 `journalctl`，結構化且去識別化的日誌也會寫入 `~/.local/state/enil/logs/` 的輪轉 `debug.jsonl` 檔案（權限 `0600`，上限 12 MiB），亦可透過 `enil-ctl` 檢視或匯出：
+
+```bash
+enil-ctl logs --plain --limit 100
+enil-ctl logs level debug --ttl 30   # 暫時開啟詳細除錯 30 分鐘
+enil-ctl logs export > enil-debug.json
+```
+
 ## 已知限制
 
 - 這是非官方 client，使用它會讓你的帳號承擔風險。見[免責聲明](../README.zh-TW.md#免責聲明)。

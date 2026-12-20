@@ -15,6 +15,7 @@ driven and looked at without a real LINE session.
 
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -1690,6 +1691,209 @@ def search_messages(req):
                                  "scanned": len(mids)}}
 
 
+_LOG_RANKS = {"debug": 10, "info": 20, "warn": 30, "error": 40}
+_STUB_WEB_RATE_LIMIT = 120
+_STUB_WEB_RATE_WINDOW_MS = 60_000
+_stub_web_hits = []
+_stub_log_seq = 2
+_stub_log_config = {
+    "level": "info",
+    "baseLevel": "info",
+    "debugUntil": None,
+    "maxBytes": 4 * 1024 * 1024,
+    "maxFiles": 3,
+    "droppedWebEvents": 0,
+}
+_stub_now_ms = int(time.time() * 1000)
+_stub_logs = [
+    {
+        "seq": 1,
+        "ts": _stub_now_ms - 5000,
+        "iso": time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
+                             time.gmtime((_stub_now_ms - 5000) / 1000)),
+        "level": "info",
+        "source": "daemon",
+        "scope": "boot",
+        "msg": "daemon ready",
+        "data": {"profile": "default", "logLevel": "info"},
+    },
+    {
+        "seq": 2,
+        "ts": _stub_now_ms - 2000,
+        "iso": time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
+                             time.gmtime((_stub_now_ms - 2000) / 1000)),
+        "level": "info",
+        "source": "daemon",
+        "scope": "login",
+        "msg": "LINE session ready",
+    },
+]
+
+
+def _stub_effective_log_level():
+    until = _stub_log_config["debugUntil"]
+    if until is not None and time.time() * 1000 >= until:
+        _stub_log_config["level"] = _stub_log_config["baseLevel"]
+        _stub_log_config["debugUntil"] = None
+    return _stub_log_config["level"]
+
+
+def _stub_log_config_snapshot():
+    level = _stub_effective_log_level()
+    return {
+        **_stub_log_config,
+        "level": level,
+        "headSeq": _stub_log_seq,
+    }
+
+
+def _stub_logs_query(req):
+    min_level = str(req.get("level") or "debug").lower()
+    if min_level not in _LOG_RANKS:
+        min_level = "debug"
+    min_rank = _LOG_RANKS[min_level]
+    source = str(req.get("source") or "all")
+    if source not in ("all", "daemon", "web"):
+        source = "all"
+    scope = str(req.get("scope") or "").strip().lower()
+    needle = str(req.get("query") or "").strip().lower()
+    since_seq = req.get("sinceSeq")
+    if not isinstance(since_seq, int) or isinstance(since_seq, bool) or since_seq < 0:
+        since_seq = 0
+    since_ts = req.get("sinceTs")
+    if (
+        not isinstance(since_ts, (int, float))
+        or isinstance(since_ts, bool)
+        or not math.isfinite(since_ts)
+        or since_ts <= 0
+    ):
+        since_ts = 0
+    limit = req.get("limit")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        limit = 200
+    limit = min(500, limit)
+    with lock:
+        out = []
+        for rec in _stub_logs:
+            if rec["seq"] <= since_seq:
+                continue
+            if since_ts > 0 and rec["ts"] < since_ts:
+                continue
+            if _LOG_RANKS.get(rec["level"], 20) < min_rank:
+                continue
+            if source != "all" and rec["source"] != source:
+                continue
+            if scope and rec["scope"] != scope:
+                continue
+            if needle:
+                hay = f"{rec['scope']} {rec['msg']} {json.dumps(rec.get('data') or {})}".lower()
+                if needle not in hay:
+                    continue
+            out.append(rec)
+        truncated = len(out) > limit
+        return {
+            "ok": True,
+            "data": {
+                "config": _stub_log_config_snapshot(),
+                "headSeq": _stub_log_seq,
+                "truncated": truncated,
+                "entries": out[-limit:],
+            },
+        }
+
+
+def _stub_logs_config(req):
+    with lock:
+        if req.get("reset") is True:
+            if "ttlMs" in req:
+                return {"ok": False, "error": "ttlMs 不可與 reset 同時使用"}
+            _stub_log_config["level"] = _stub_log_config["baseLevel"]
+            _stub_log_config["debugUntil"] = None
+            return {"ok": True, "data": _stub_log_config_snapshot()}
+        if "level" in req:
+            level = str(req.get("level") or "").strip().lower()
+            if level not in _LOG_RANKS:
+                return {"ok": False, "error": "不支援的 log 等級"}
+            if "ttlMs" in req:
+                ttl = req["ttlMs"]
+                if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0 or ttl > 86_400_000:
+                    return {"ok": False, "error": "不支援的 ttlMs"}
+                _stub_log_config["debugUntil"] = int(time.time() * 1000 + ttl)
+            else:
+                _stub_log_config["debugUntil"] = None
+            _stub_log_config["level"] = level
+        elif "ttlMs" in req:
+            return {"ok": False, "error": "ttlMs 必須搭配 level 使用"}
+        return {"ok": True, "data": _stub_log_config_snapshot()}
+
+
+def _stub_clean_msg(raw):
+    if not isinstance(raw, str):
+        return ""
+    chars = [" " if (ord(ch) < 0x20 or ord(ch) == 0x7F) else ch for ch in raw]
+    return " ".join("".join(chars).split())[:300]
+
+
+def _stub_logs_ingest(req):
+    global _stub_log_seq
+    entries = req.get("entries")
+    if not isinstance(entries, list):
+        return {"ok": False, "error": "entries 必須是陣列"}
+    accepted = 0
+    dropped = max(0, len(entries) - 30)
+    with lock:
+        now_ms = int(time.time() * 1000)
+        cutoff = now_ms - _STUB_WEB_RATE_WINDOW_MS
+        _stub_web_hits[:] = [t for t in _stub_web_hits if t >= cutoff]
+        current = _stub_effective_log_level()
+        min_rank = _LOG_RANKS[current]
+        for item in entries[:30]:
+            if not isinstance(item, dict):
+                dropped += 1
+                continue
+            level = str(item.get("level") or "info").lower()
+            if level not in _LOG_RANKS:
+                level = "info"
+            if _LOG_RANKS[level] < min_rank:
+                continue
+            if len(_stub_web_hits) >= _STUB_WEB_RATE_LIMIT:
+                dropped += 1
+                continue
+            msg = _stub_clean_msg(item.get("msg"))
+            if not msg:
+                dropped += 1
+                continue
+            _stub_log_seq += 1
+            rec = {
+                "seq": _stub_log_seq,
+                "ts": now_ms,
+                "iso": time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
+                                     time.gmtime(now_ms / 1000)),
+                "level": level,
+                "source": "web",
+                "scope": str(item.get("scope") or "web")[:40],
+                "msg": msg,
+            }
+            if isinstance(item.get("data"), dict):
+                rec["data"] = item["data"]
+            _stub_logs.append(rec)
+            if len(_stub_logs) > 500:
+                _stub_logs.pop(0)
+            _stub_web_hits.append(now_ms)
+            accepted += 1
+        _stub_log_config["droppedWebEvents"] += dropped
+        return {
+            "ok": True,
+            "data": {
+                "accepted": accepted,
+                "dropped": dropped,
+                "level": current,
+                "baseLevel": _stub_log_config["baseLevel"],
+                "debugUntil": _stub_log_config["debugUntil"],
+            },
+        }
+
+
 def handle(req):
     global session_generation
     cmd = req.get("cmd")
@@ -2568,6 +2772,15 @@ def handle(req):
             write_state()  # RLock: the arm and the write cannot interleave
             armed = dict(state["refresh"])
         return {"ok": True, "data": armed}
+
+    if cmd == "logsQuery":
+        return _stub_logs_query(req)
+
+    if cmd == "logsConfig":
+        return _stub_logs_config(req)
+
+    if cmd == "logsIngest":
+        return _stub_logs_ingest(req)
 
     if cmd in ("events", "subscribe"):
         raw_since = req.get("sinceSeq", 0)

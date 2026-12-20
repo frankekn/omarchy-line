@@ -364,6 +364,7 @@ export function createSettingsView(ctx) {
       }
     } catch (error) {
       console.error("[push] update failed:", error);
+      ctx.logError?.("push", "subscription update failed", error);
       pushToggle.checked = !want;
       ctx.toast(t("pushFailed"));
     } finally {
@@ -397,6 +398,7 @@ export function createSettingsView(ctx) {
       if (!res.ok) throw new Error(`hidePreview:${res.status}`);
     } catch (error) {
       console.error("[push] hidePreview failed:", error);
+      ctx.logError?.("push", "hidePreview failed", error);
       pushHidePreview.checked = !want;
       ctx.toast(t("pushFailed"));
     } finally {
@@ -436,6 +438,7 @@ export function createSettingsView(ctx) {
       ctx.toast(res.ok ? t("pushTestSent") : t("pushTestFailed"), res.ok);
     } catch (error) {
       console.error("[push] test failed:", error);
+      ctx.logError?.("push", "test notification failed", error);
       ctx.toast(t("pushTestFailed"));
     } finally {
       setPushBusy(false);
@@ -454,6 +457,7 @@ export function createSettingsView(ctx) {
       sizes.querySelector("input:checked")?.focus();
       ctx.loadProfiles();
       void refreshPushState();
+      void ctx.refreshDebugLogConfig?.();
     });
   }
   $("settings-close").addEventListener("click", closeSettings);
@@ -467,7 +471,10 @@ export function createSettingsView(ctx) {
   // Keep the app's Escape shortcut away from the open dialog while letting
   // native dialog controls keep their default key handling.
   globalThis.addEventListener("keydown", (event) => {
-    if (!dialog.open || event.key !== "Escape" || event.isComposing) return;
+    if (
+      !dialog.open || $("log-viewer")?.open || event.key !== "Escape" ||
+      event.isComposing
+    ) return;
     event.preventDefault();
     event.stopPropagation();
     closeSettings();

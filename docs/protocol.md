@@ -354,6 +354,9 @@ for client localization):
 | `sync` | none | `{ chats, link, at }` |
 | `events` | `sinceSeq?` (default 0), `limit?` (1–1000, default 200), `chat?`, `kinds?` (event kind names) | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`: ring entries after `sinceSeq` |
 | `subscribe` | same as `events`, plus `includeChats?` | same as `events`. The connection then stays open and receives [push frames](#push-frames) filtered by `chat`/`kinds`; chat-row frames arrive only with `includeChats: true` |
+| `logsQuery` | `level?`, `source?` (`"all"` \| `"daemon"` \| `"web"`), `scope?`, `query?`, `sinceSeq?`, `sinceTs?`, `limit?` (1–500, default 200) | `{ config, headSeq, truncated, entries }`: redacted local debug log records (available before LINE sign-in) |
+| `logsConfig` | `level?`, `ttlMs?`, `reset?` | `{ level, baseLevel, debugUntil, maxBytes, maxFiles, headSeq, droppedWebEvents }` |
+| `logsIngest` | `entries` (array of up to 30 sanitized web client entries) | `{ accepted, dropped, level }` (rate-limited at 120 accepted entries / 60 s) |
 
 `ping` answers `{ok:true}` without a LINE session or network call. Recovery
 accepts a matching reply from older daemons too, even if they refuse this

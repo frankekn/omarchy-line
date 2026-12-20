@@ -13,6 +13,7 @@ export interface EnvReader {
 }
 
 export type ReadReceiptMode = "default" | "manual" | "off";
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface DaemonPaths {
   BASE_STATE_DIR: string;
@@ -40,6 +41,7 @@ export interface DaemonPaths {
   CATEGORIES_PATH: string;
   DRAFTS_PATH: string;
   RESTRICTION_PATH: string;
+  LOGS_DIR: string;
 }
 
 export interface DaemonConfig {
@@ -48,6 +50,7 @@ export interface DaemonConfig {
   MEDIA_AUTO_DOWNLOAD_MODE: MediaAutoDownloadMode;
   MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES: number;
   READ_RECEIPT_MODE: ReadReceiptMode;
+  LOG_LEVEL: LogLevel;
   DEVICE: never;
   LEGY: { encrypted: false | "auto" };
   HEARTBEAT_MS: number;
@@ -129,6 +132,18 @@ export function parseReadReceiptMode(raw: string | undefined): ReadReceiptMode {
   if (raw === "manual" || raw === "off") return raw;
   console.error("[env] ENIL_READ_RECEIPT_MODE ignored");
   return "default";
+}
+
+export function parseLogLevel(raw: string | undefined): LogLevel {
+  if (raw === undefined || raw === "") return "info";
+  const norm = raw.trim().toLowerCase();
+  if (
+    norm === "debug" || norm === "info" || norm === "warn" || norm === "error"
+  ) {
+    return norm;
+  }
+  console.error("[env] ENIL_LOG_LEVEL ignored");
+  return "info";
 }
 
 export function shouldSendReadReceipt(
@@ -227,6 +242,7 @@ export function resolveStatePaths(env: EnvReader = Deno.env): DaemonPaths {
     CATEGORIES_PATH: `${stateDir}/categories.json`,
     DRAFTS_PATH: `${stateDir}/drafts.json`,
     RESTRICTION_PATH: `${stateDir}/restriction.json`,
+    LOGS_DIR: `${stateDir}/logs`,
   };
 }
 
@@ -249,6 +265,7 @@ export function loadDaemonConfig(env: EnvReader = Deno.env): DaemonConfig {
   const READ_RECEIPT_MODE = parseReadReceiptMode(
     env.get("ENIL_READ_RECEIPT_MODE"),
   );
+  const LOG_LEVEL = parseLogLevel(env.get("ENIL_LOG_LEVEL"));
   const DEVICE = (env.get("ENIL_DEVICE") ?? "ANDROIDSECONDARY") as never;
   const LEGY = legyMode(env.get("ENIL_LEGY"));
   const CHAT_LIMIT = envInt("ENIL_CHAT_LIMIT", 500, env);
@@ -275,6 +292,7 @@ export function loadDaemonConfig(env: EnvReader = Deno.env): DaemonConfig {
       ? Infinity
       : mediaAutoDownloadVideoMaxMb * 1024 * 1024,
     READ_RECEIPT_MODE,
+    LOG_LEVEL,
     DEVICE,
     LEGY,
     HEARTBEAT_MS: 90_000,

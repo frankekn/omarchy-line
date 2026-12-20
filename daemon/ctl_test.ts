@@ -1108,3 +1108,247 @@ Deno.test("MCP send_message refunds quota on ok:false and enforces limit after o
     await Deno.remove(base, { recursive: true });
   }
 });
+
+Deno.test("enil-ctl logs queries, exports, formats plain output, and guards logs level mutations", async () => {
+  const stateHome = await Deno.makeTempDir({ prefix: "enil-ctl-logs-" });
+  const sockDir = `${stateHome}/enil`;
+  await Deno.mkdir(sockDir, { recursive: true });
+  const listener = Deno.listen({ transport: "unix", path: `${sockDir}/sock` });
+  const received: Array<Record<string, unknown>> = [];
+  const conns = new Set<Deno.UnixConn>();
+  const sampleEntries = [
+    {
+      seq: 6,
+      ts: 1_700_000_000_000,
+      iso: "2023-11-14T22:13:20.000Z",
+      level: "warn",
+      source: "web",
+      scope: "upload",
+      msg: "upload failed",
+      data: { status: 413 },
+    },
+  ];
+  const acceptLoop = (async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    for await (const conn of listener) {
+      conns.add(conn);
+      void (async () => {
+        try {
+          const buf = new Uint8Array(16_384);
+          let text = "";
+          for (;;) {
+            const n = await conn.read(buf);
+            if (n === null) break;
+            text += decoder.decode(buf.subarray(0, n), { stream: true });
+            let nl: number;
+            while ((nl = text.indexOf("\n")) >= 0) {
+              const raw = text.slice(0, nl).trim();
+              text = text.slice(nl + 1);
+              if (!raw) continue;
+              const req = JSON.parse(raw) as Record<string, unknown>;
+              received.push(req);
+              const data = req.cmd === "logsQuery"
+                ? {
+                  config: {
+                    level: "info",
+                    baseLevel: "info",
+                    debugUntil: null,
+                    maxBytes: 4_194_304,
+                    maxFiles: 3,
+                    headSeq: 6,
+                    droppedWebEvents: 0,
+                  },
+                  headSeq: 6,
+                  truncated: false,
+                  entries: sampleEntries,
+                }
+                : {
+                  level: req.reset === true
+                    ? "info"
+                    : typeof req.level === "string"
+                    ? req.level
+                    : "info",
+                  baseLevel: "info",
+                  debugUntil: typeof req.ttlMs === "number"
+                    ? 1_700_000_900_000
+                    : null,
+                  maxBytes: 4_194_304,
+                  maxFiles: 3,
+                  headSeq: 6,
+                  droppedWebEvents: 0,
+                };
+              await writeAll(
+                conn,
+                encoder.encode(
+                  JSON.stringify({ id: req.id, ok: true, data }) + "\n",
+                ),
+              );
+            }
+          }
+        } catch {
+          /* listener closed */
+        } finally {
+          conns.delete(conn);
+          try {
+            conn.close();
+          } catch { /* closed */ }
+        }
+      })();
+    }
+  })();
+
+  const runCtl = async (
+    args: string[],
+    extraEnv: Record<string, string> = {},
+  ) => {
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "run",
+        "--allow-read",
+        "--allow-write",
+        "--allow-net",
+        "--allow-env",
+        new URL("./enil-ctl.ts", import.meta.url).pathname,
+        ...args,
+      ],
+      env: { XDG_STATE_HOME: stateHome, ...extraEnv },
+    }).output();
+    return {
+      code: out.code,
+      stdout: new TextDecoder().decode(out.stdout),
+      stderr: new TextDecoder().decode(out.stderr),
+    };
+  };
+
+  try {
+    const queryJson = await runCtl([
+      "logs",
+      "--level",
+      "warn",
+      "--source",
+      "web",
+      "--scope",
+      "upload",
+      "-q",
+      "failed",
+      "--since",
+      "5",
+      "--limit",
+      "10",
+    ]);
+    assertEquals(queryJson.code, 0);
+    const parsedQuery = JSON.parse(queryJson.stdout);
+    assertEquals(parsedQuery.ok, true);
+    assertEquals(parsedQuery.data.entries.length, 1);
+
+    const queryPlain = await runCtl(["logs", "--plain"]);
+    assertEquals(queryPlain.code, 0);
+    assertEquals(
+      queryPlain.stdout.includes(
+        '2023-11-14T22:13:20.000Z [WARN] [web:upload] upload failed {"status":413}',
+      ),
+      true,
+    );
+
+    const readConfig = await runCtl(["logs", "level"], { ENIL_READONLY: "1" });
+    assertEquals(readConfig.code, 0);
+
+    const roQuery = await runCtl(["logs", "--level", "info"], {
+      ENIL_READONLY: "1",
+    });
+    assertEquals(roQuery.code, 0);
+
+    const roBlocked = await runCtl(["logs", "level", "debug"], {
+      ENIL_READONLY: "1",
+    });
+    assertEquals(roBlocked.code, 1);
+    assertEquals(roBlocked.stderr.includes("ENIL_READONLY"), true);
+
+    const roResetBlocked = await runCtl(["logs", "level", "reset"], {
+      ENIL_READONLY: "1",
+    });
+    assertEquals(roResetBlocked.code, 1);
+    assertEquals(roResetBlocked.stderr.includes("ENIL_READONLY"), true);
+
+    for (
+      const badArg of ["abc", "0.000001", "0.00001", "1440.000001", "1e308"]
+    ) {
+      const badTtl = await runCtl(["logs", "level", "debug", "--ttl", badArg]);
+      assertEquals(badTtl.code, 2, `--ttl ${badArg}`);
+      assertEquals(badTtl.stderr.includes("Invalid --ttl"), true);
+    }
+
+    const resetWithTtl = await runCtl([
+      "logs",
+      "level",
+      "reset",
+      "--ttl",
+      "30",
+    ]);
+    assertEquals(resetWithTtl.code, 2);
+    assertEquals(resetWithTtl.stderr.includes("--ttl"), true);
+
+    const setTtl = await runCtl(["logs", "level", "debug", "--ttl", "15"]);
+    assertEquals(setTtl.code, 0);
+
+    const resetLevel = await runCtl(["logs", "level", "reset"]);
+    assertEquals(resetLevel.code, 0);
+
+    const exported = await runCtl(["logs", "export", "--level", "warn"]);
+    assertEquals(exported.code, 0);
+    const parsedExport = JSON.parse(exported.stdout);
+    assertEquals(parsedExport.format, "enil-debug-v1");
+    assertEquals(parsedExport.profile, "default");
+    assertEquals(parsedExport.count, 1);
+    assertEquals(parsedExport.entries[0].msg, "upload failed");
+
+    assertEquals(
+      received.map((r) => r.cmd),
+      [
+        "logsQuery",
+        "logsQuery",
+        "logsConfig",
+        "logsQuery",
+        "logsConfig",
+        "logsConfig",
+        "logsQuery",
+      ],
+    );
+    const stripId = ({ id, ...rest }: Record<string, unknown>) => {
+      assertEquals(typeof id === "string" && id.startsWith("ctl-"), true);
+      return rest;
+    };
+    assertEquals(stripId(received[0]), {
+      cmd: "logsQuery",
+      level: "warn",
+      source: "web",
+      scope: "upload",
+      query: "failed",
+      sinceSeq: 5,
+      limit: 10,
+    });
+    assertEquals(stripId(received[4]), {
+      cmd: "logsConfig",
+      level: "debug",
+      ttlMs: 900_000,
+    });
+    assertEquals(stripId(received[5]), { cmd: "logsConfig", reset: true });
+    assertEquals(stripId(received[6]), {
+      cmd: "logsQuery",
+      limit: 500,
+      level: "warn",
+    });
+  } finally {
+    try {
+      listener.close();
+    } catch { /* closed */ }
+    for (const c of conns) {
+      try {
+        c.close();
+      } catch { /* closed */ }
+    }
+    await acceptLoop.catch(() => {});
+    await Deno.remove(stateHome, { recursive: true });
+  }
+});

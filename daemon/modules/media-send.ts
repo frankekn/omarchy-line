@@ -16,7 +16,7 @@ import {
   videoLength,
   videoThumbnail,
 } from "./video.ts";
-import { MEDIA_DIR, sentRequests } from "./env.ts";
+import { debugLog, errorSummary, MEDIA_DIR, sentRequests } from "./env.ts";
 import {
   fileTargetRefusal,
   isHeifBytes,
@@ -178,7 +178,18 @@ async function readAndUpload(
   const payload = kind === "video"
     ? new Blob([bytes as BlobPart], { type: videoMimeType(uploadName, bytes) })
     : new Blob([bytes as BlobPart]);
+  const sizeBytes = bytes.byteLength;
+  const mime = payload.type || undefined;
   bytes = new Uint8Array(0);
+  debugLog.emit("debug", "media", "sendFile upload started", {
+    kind,
+    heif,
+    original,
+    sizeBytes,
+    hasPreview: jpeg !== null,
+    ...(durationMs !== null ? { durationMs } : {}),
+    ...(mime ? { mime } : {}),
+  });
   let result: Awaited<ReturnType<typeof uploadMedia>>;
   try {
     result = await uploadMedia(owner, {
@@ -189,18 +200,33 @@ async function readAndUpload(
       ...uploadExtras(jpeg, durationMs),
     }, () => sessionIsCurrent(owner, generation));
   } catch (error) {
+    debugLog.emit("error", "media", "sendFile upload failed", {
+      kind,
+      sizeBytes,
+      ...errorSummary(error),
+    });
     sentRequests.settle(ticket, uploadOutcome({ error }));
     throw error;
   }
   sentRequests.settle(ticket, uploadOutcome({ result }));
   if (!result.sent) return { ok: false, error: "尚未登入" };
+  debugLog.emit("info", "media", "sendFile upload finished", {
+    kind,
+    sizeBytes,
+    hasPreviewError: Boolean(result.previewError),
+  });
   // Once sent, a thumbnail failure or logout cannot invite a duplicate retry.
   const restricted = restrictionCode(result.previewError) !== null;
   if (result.previewError) {
     if (restricted && sessionIsCurrent(owner, generation)) {
       haltForRestriction(result.previewError);
     }
-    console.error("[sendFile] preview:", errorLine(result.previewError));
+    const err = errorLine(result.previewError);
+    console.error("[sendFile] preview:", err);
+    debugLog.capture("error", "media", "sendFile preview failed", {
+      kind,
+      ...errorSummary(result.previewError),
+    });
   }
   if (!restricted && sessionIsCurrent(owner, generation)) refreshChat(to);
   return { ok: true };

@@ -190,6 +190,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `web-push.json` | Web Push 的 VAPID 金鑰對與瀏覽器推播訂閱憑證，權限 `0600`。 |
 | `tls/cert.pem`、`tls/key.pem` | Tailscale HTTPS 憑證與私鑰（`key.pem` 權限 `0600`）。 |
 | `profiles/<名稱>/notices.json` | 子帳號寫入的通知標題與預覽，由主網頁伺服器的多帳號 Web Push 監看。該帳號登出 LINE 時清空（登出後立刻停止 daemon 也一樣），沒有已存 session 的啟動也會清空。 |
+| `logs/debug.jsonl`（`logs/debug.1.jsonl`、`logs/debug.2.jsonl`） | 去識別化後的結構化本機除錯日誌（位於 `0700` 目錄下、檔案權限 `0600`，單檔 4 MiB × 3 份共 12 MiB 上限輪轉），彙整 daemon 與已驗證網頁／PWA 的除錯與錯誤事件（`ENIL_LOG_LEVEL`，預設 `info`）。自動遮罩 LINE `mid`、token、cookie、web key、PIN、QR 網址、家目錄路徑與訊息內文，絕不對外上報 telemetry。 |
 
 每個瀏覽器也會存網頁登入 cookie、本機草稿、回覆目標、mention 和未確認的傳送，
 在 IndexedDB 保留最近聊天和歷史訊息的離線副本，並可能在媒體快取裡保留縮圖和大頭貼。

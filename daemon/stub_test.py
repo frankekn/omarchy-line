@@ -2933,5 +2933,78 @@ class SubscribeTest(unittest.TestCase):
         self.assertEqual(False, self.s.call(cmd="subscribe", kinds=["BAD!"])["ok"])
 
 
+class DebugLogsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Stub("--fixture", "default")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.close()
+
+    def test_logs_config_query_and_ingest_parity(self):
+        # Null, bool, negative, oversized, or orphaned ttlMs must be rejected.
+        for bad_req in [
+            {"cmd": "logsConfig", "level": "debug", "ttlMs": None},
+            {"cmd": "logsConfig", "level": "debug", "ttlMs": True},
+            {"cmd": "logsConfig", "level": "debug", "ttlMs": 0},
+            {"cmd": "logsConfig", "level": "debug", "ttlMs": 86_400_001},
+            {"cmd": "logsConfig", "reset": True, "ttlMs": 1000},
+            {"cmd": "logsConfig", "ttlMs": 1000},
+        ]:
+            reply = self.s.call(**bad_req)
+            self.assertEqual(False, reply["ok"], bad_req)
+
+        # Short 1ms TTL expires and immediately reports debugUntil=None on first read.
+        short = self.s.call(cmd="logsConfig", level="debug", ttlMs=1)
+        self.assertTrue(short["ok"], short)
+        time.sleep(0.02)
+        snap = self.s.call(cmd="logsConfig")
+        self.assertTrue(snap["ok"], snap)
+        self.assertEqual("info", snap["data"]["level"])
+        self.assertIsNone(snap["data"]["debugUntil"])
+
+        # Ingest >30 items counts dropped in reply AND cumulative droppedWebEvents.
+        batch = [{"level": "warn", "scope": "ui", "msg": f"w-{i}"} for i in range(33)]
+        ingest = self.s.call(cmd="logsIngest", entries=batch)
+        self.assertTrue(ingest["ok"], ingest)
+        self.assertEqual(30, ingest["data"]["accepted"])
+        self.assertEqual(3, ingest["data"]["dropped"])
+        after_cfg = self.s.call(cmd="logsConfig")["data"]
+        self.assertGreaterEqual(after_cfg["droppedWebEvents"], 3)
+
+        # Whitespace-only msg is rejected as dropped (P2-5).
+        ws_ingest = self.s.call(
+            cmd="logsIngest",
+            entries=[{"level": "warn", "scope": "ui", "msg": "  \t\n  "}],
+        )
+        self.assertTrue(ws_ingest["ok"], ws_ingest)
+        self.assertEqual(0, ws_ingest["data"]["accepted"])
+        self.assertEqual(1, ws_ingest["data"]["dropped"])
+
+        # Sliding 120/60s rate limit drops excess valid events (P2-5).
+        for _ in range(3):
+            r = self.s.call(
+                cmd="logsIngest",
+                entries=[{"level": "warn", "scope": "ui", "msg": "ok"} for _ in range(30)],
+            )
+            self.assertEqual(30, r["data"]["accepted"])
+            self.assertEqual(0, r["data"]["dropped"])
+        capped = self.s.call(
+            cmd="logsIngest",
+            entries=[{"level": "warn", "scope": "ui", "msg": "over"} for _ in range(30)],
+        )
+        self.assertEqual(0, capped["data"]["accepted"])
+        self.assertEqual(30, capped["data"]["dropped"])
+        after_cap = self.s.call(cmd="logsConfig")["data"]
+        self.assertGreaterEqual(after_cap["droppedWebEvents"], 34)
+
+        # sinceTs filters older records out.
+        future = int(time.time() * 1000) + 60_000
+        q_future = self.s.call(cmd="logsQuery", sinceTs=future)
+        self.assertTrue(q_future["ok"], q_future)
+        self.assertEqual([], q_future["data"]["entries"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

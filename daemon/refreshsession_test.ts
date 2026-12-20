@@ -142,6 +142,8 @@ let replacementResult = true;
 const cursors = new Map();
 function capCursors() {}
 const console = { log() {}, error() {} };
+const debugLog = { emit(..._args: unknown[]) {}, capture(..._args: unknown[]) {} };
+function errorSummary(_e: unknown) { return { errorClass: "Error" }; }
 function errorLine(e: unknown) { return String((e as { message?: unknown } | null)?.message ?? e); }
 let selfMid = "";
 function isMe(from: unknown) {

@@ -363,6 +363,16 @@ The keys work the same in all three placements, with one exception. Tab
 switches to the next bar panel, so it does nothing in `App window`, which is
 not a bar panel.
 
+## Debug logs
+
+By default the daemon logs at `info` level (`ENIL_LOG_LEVEL=debug|info|warn|error` overrides it). Redacted structured logs are written to rotating `debug.jsonl` files under `~/.local/state/enil/logs/` (mode `0600`, 12 MiB cap) in addition to `journalctl`. You can also inspect or export them with `enil-ctl`:
+
+```bash
+enil-ctl logs --plain --limit 100
+enil-ctl logs level debug --ttl 30   # temporary verbose mode for 30 minutes
+enil-ctl logs export > enil-debug.json
+```
+
 ## Known limits
 
 - This is an unofficial client, and using it puts your account at risk. See

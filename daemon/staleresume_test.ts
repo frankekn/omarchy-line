@@ -148,6 +148,8 @@ const QRCode = { async toFile() {} };
 async function setLogin(status, extra = {}) { states.push({ status, ...extra }); }
 async function clearEvents() {}
 function errorText(error) { return error.message; }
+const debugLog = { emit() {}, capture() {} };
+function errorSummary() { return { errorClass: "Error" }; }
 function errorLine(error) { return error.message; }
 function trackLogout(run) { return run; }
 // The parts of the real logoutClaimed() this sequence reaches: a revoke
