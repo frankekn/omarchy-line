@@ -129,6 +129,7 @@ provide(
       ),
     onFrame: (frame, recovery) => ctx.onFrame(frame, recovery),
     onStatus: (status) => ctx.connectionStatus(status),
+    onNetworkStatus: (online) => ctx.networkStatus(online),
     onRejected: (signal) => ctx.checkRejectedSession(signal),
     onExpired: () => {
       ctx.sessionExpired();

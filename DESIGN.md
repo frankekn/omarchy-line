@@ -14,8 +14,9 @@ the top of `app.css`. Check every change in a real browser.
   stays. Examples are the sign-out notes in Settings, the push status, and the
   connection status.
 - Floating surfaces that sit over content (menus, pickers, the toast, the
-  jump-to-latest button) keep a 1px hairline in `--line` and the soft
-  `--shadow`. Modal dialogs have a backdrop, so they have no border.
+  connection status pill, the jump-to-latest button) keep a 1px hairline in
+  `--line` and the soft `--shadow`. Modal dialogs have a backdrop, so they have
+  no border.
 
 ## Color
 

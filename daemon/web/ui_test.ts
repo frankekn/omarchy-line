@@ -8834,7 +8834,7 @@ Deno.test("network change suppresses 0ms bursts but wakes backoff and hung CONNE
   conn.stop();
 });
 
-Deno.test("login view suppresses daemonOffline banner while connecting even with stale state.updatedAt", () => {
+Deno.test("login view stages floating connection pill with grace period, escalation, offline detection, deduplication, and recovery", () => {
   const globals = globalThis as Record<string, unknown>;
   const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
   const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
@@ -8842,6 +8842,7 @@ Deno.test("login view suppresses daemonOffline banner while connecting even with
   const elements = new Map<string, Record<string, unknown>>();
   const makeNode = (tag: string, id = "") => {
     const target = new EventTarget() as unknown as Record<string, unknown>;
+    const classes = new Set<string>();
     target.tagName = tag.toUpperCase();
     target.id = id;
     target.hidden = true;
@@ -8850,7 +8851,17 @@ Deno.test("login view suppresses daemonOffline banner while connecting even with
     target.value = "";
     target.textContent = "";
     target.children = [] as unknown[];
-    target.classList = { toggle: () => {} };
+    target.classes = classes;
+    target.classList = {
+      toggle: (name: string, force?: boolean) => {
+        if (force === undefined) {
+          if (classes.has(name)) classes.delete(name);
+          else classes.add(name);
+        } else if (force) classes.add(name);
+        else classes.delete(name);
+      },
+      contains: (name: string) => classes.has(name),
+    };
     target.setAttribute = () => {};
     target.querySelector = () => ({ disabled: false });
     target.replaceChildren = (...nodes: unknown[]) => {
@@ -8869,6 +8880,9 @@ Deno.test("login view suppresses daemonOffline banner while connecting even with
       "line-logout",
       "sync",
       "notices",
+      "connection-pill",
+      "connection-pill-text",
+      "connection-pill-action",
       "connection",
       "connection-text",
       "corner-connection",
@@ -8894,6 +8908,9 @@ Deno.test("login view suppresses daemonOffline banner while connecting even with
   });
 
   try {
+    const timers = fakeTimers();
+    let onlineNow = true;
+    let reconnectCalls = 0;
     const model: Omit<ReturnType<typeof createModel>, "state"> & {
       state: Record<string, unknown> | null;
     } = createModel();
@@ -8905,37 +8922,186 @@ Deno.test("login view suppresses daemonOffline banner while connecting even with
       renderTitle: () => {},
       hydrateFromCache: () => {},
       clearAllLocalCache: () => Promise.resolve(),
+      clearAllProfilesLocalCache: () => Promise.resolve(),
       clearMediaCache: () => Promise.resolve(),
       start: () => {},
       stop: () => {},
-      reconnectNow: () => {},
+      reconnectNow: () => {
+        reconnectCalls++;
+      },
       displayError: () => {},
+    }, {
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+      isOnline: () => onlineNow,
     });
 
+    const pill = elements.get("connection-pill")!;
+    const pillClasses = pill.classes as Set<string>;
+    const pillText = elements.get("connection-pill-text")!;
+    const pillBtn = elements.get("connection-pill-action")!;
+    const notices = elements.get("notices")!;
+
+    // 1. Connecting suppresses pill even with stale updatedAt.
     view.connectionStatus("connecting");
-    assertEquals(elements.get("notices")!.hidden, true);
+    assertEquals(notices.hidden, true);
+    assertEquals(pill.hidden, true);
+
+    // 2. Transient disconnect (< 2.5s) keeps pill hidden and cancels timers on recovery.
+    model.state = { updatedAt: Date.now() };
+    view.connectionStatus("reconnecting");
+    assertEquals(pill.hidden, true);
+    assertEquals(timers.hasDelay(2500), true);
+    assertEquals(timers.hasDelay(8000), true);
+    model.connected = true;
+    view.connectionStatus("connected");
+    assertEquals(pill.hidden, true);
+    assertEquals(timers.active.size, 0);
+
+    // 3. Sustained outage triggers reconnecting -> non-flickering manual retry -> warn escalation -> backOnline fade.
+    model.connected = false;
+    view.connectionStatus("reconnecting");
+    assertEquals(timers.fireByDelay(2500), true);
+    assertEquals(pill.hidden, false);
+    assertEquals(pillText.textContent, "reconnectingShort");
+    assertEquals(pillClasses.has("is-reconnecting"), true);
+    assertEquals(pillClasses.has("has-action"), true);
+    assertEquals(pillBtn.textContent, "retryConnect");
+    assertEquals(pillBtn.disabled, false);
+
+    (pillBtn as unknown as EventTarget).dispatchEvent(new Event("click"));
+    assertEquals(reconnectCalls, 1);
+    assertEquals(pillBtn.disabled, true);
+    assertEquals(pillBtn.textContent, "connecting");
+    view.connectionStatus("connecting");
+    assertEquals(pill.hidden, false);
 
     view.connectionStatus("reconnecting");
-    assertEquals(elements.get("notices")!.hidden, false);
-    assert(
-      (elements.get("notices")!.children as Array<Record<string, unknown>>)
-        .some(
-          (n) => String(n.textContent || "").includes("daemonOffline"),
-        ),
-    );
-
-    view.connectionStatus("connecting");
-    assertEquals(elements.get("notices")!.hidden, true);
+    assertEquals(pillBtn.disabled, false);
+    assertEquals(pillBtn.textContent, "retryConnect");
+    assertEquals(timers.fireByDelay(8000), true);
+    assertEquals(pillClasses.has("is-warn"), true);
+    assertEquals(pillText.textContent, "daemonOffline");
 
     model.connected = true;
     view.connectionStatus("connected");
-    assertEquals(elements.get("notices")!.hidden, false);
+    assertEquals(pill.hidden, false);
+    assertEquals(pillClasses.has("is-ok"), true);
+    assertEquals(pillText.textContent, "backOnline");
+    assertEquals(pillBtn.hidden, true);
+    assertEquals(timers.fireByDelay(1500), true);
+    assertEquals(pill.hidden, true);
+    assertEquals(timers.active.size, 0);
+
+    // 4. Device offline triggers noInternet immediately without waiting 2.5s.
+    onlineNow = false;
+    model.connected = false;
+    view.networkStatus(false);
+    view.connectionStatus("reconnecting");
+    assertEquals(pill.hidden, false);
+    assertEquals(pillText.textContent, "noInternet");
+    assertEquals(pillClasses.has("is-warn"), true);
+    assertEquals(timers.active.size, 0);
+    onlineNow = true;
+    model.connected = true;
+    view.networkStatus(true);
+    view.connectionStatus("connected");
+    assertEquals(timers.fireByDelay(1500), true);
+
+    // 5. High-priority notices stay in #notices without stacking stale/pushDown; stale updatedAt routes to #connection-pill.
+    model.state = {
+      updatedAt: Date.now(),
+      link: { push: "down", reason: "restricted", code: "BANNED" },
+      refresh: { failures: 2 },
+    };
+    view.renderNotices();
+    assertEquals(notices.hidden, false);
+    assertEquals(pill.hidden, true);
+
+    model.state = {
+      updatedAt: Date.now(),
+      link: { push: "down" },
+      refresh: { failures: 2 },
+    };
+    view.renderNotices();
+    assertEquals(notices.hidden, true);
+    assertEquals(pill.hidden, false);
+    assertEquals(pillText.textContent, "pushDown");
+
+    model.state = {
+      updatedAt: Date.now(),
+      link: { push: "ok" },
+      refresh: { failures: 2 },
+    };
+    view.renderNotices();
+    assertEquals(pillText.textContent, "stale");
+
+    model.state = {
+      updatedAt: Date.now() - 300_000,
+      link: { push: "ok" },
+      refresh: { failures: 2 },
+    };
+    view.renderNotices();
+    assertEquals(notices.hidden, true);
+    assertEquals(pillClasses.has("is-warn"), true);
+    assertEquals(pillText.textContent, "daemonOffline");
+
+    // 6. Session expiry clears pill timers and hides pill while showing expiry banner in #notices.
+    view.sessionExpired();
+    assertEquals(notices.hidden, false);
+    assertEquals(pill.hidden, true);
+    assertEquals(timers.active.size, 0);
   } finally {
     if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
     else delete globals.document;
     if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
     else delete globals.location;
   }
+});
+
+Deno.test("connection emits onNetworkStatus for offline and online events and probes live sockets on offline", () => {
+  const sockets: FakeConnectionSocket[] = [];
+  class TrackedSocket extends FakeConnectionSocket {
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+  }
+  const timers = fakeTimers();
+  const network = new EventTarget();
+  const visibility = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+  });
+  const networkEvents: boolean[] = [];
+  const model = createModel();
+  const conn = createConnection({
+    model,
+    url: "wss://box.tail.ts.net:3441/api/ws",
+    WebSocketClass: TrackedSocket as unknown as typeof WebSocket,
+    schedule: timers.setTimer,
+    cancel: timers.clearTimer,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    network,
+    visibility,
+    onNetworkStatus: (online: boolean) => networkEvents.push(online),
+    connectTimeoutMs: 0,
+    probeTimeoutMs: 750,
+  });
+
+  conn.start();
+  sockets[0].emit(
+    "message",
+    JSON.stringify({ web: "state", state: { updatedAt: Date.now() } }),
+  );
+  network.dispatchEvent(new Event("offline"));
+  assertEquals(networkEvents.includes(false), true);
+  assertEquals(sockets[0].sent.includes('{"web":"ping"}'), true);
+
+  network.dispatchEvent(new Event("online"));
+  assertEquals(networkEvents.at(-1), true);
+  conn.stop();
+  assertEquals(timers.active.size, 0);
 });
 
 Deno.test("hidden resume and persisted pageshow preserve resumed and forceProbe for following visibilitychange", () => {

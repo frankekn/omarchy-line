@@ -313,9 +313,134 @@ a:focus-visible,
   font-size: calc(14rem / 14);
   line-height: 1.6;
 }
+.notices:not([hidden]) ~ .connection-pill-anchor,
 .notices:not([hidden]) ~ .workspace,
 .notices:not([hidden]) ~ .line-login {
   --safe-top: 0px;
+}
+.connection-pill-anchor {
+  flex: none;
+  height: 0;
+  position: relative;
+  z-index: 7;
+  overflow: visible;
+  pointer-events: none;
+}
+.connection-pill {
+  position: absolute;
+  top: calc(80px + var(--safe-top));
+  right: 24px;
+  left: auto;
+  width: max-content;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100% - 24px));
+  padding: 4px 8px 4px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: calc(13rem / 14);
+  font-weight: 500;
+  line-height: 1.4;
+  animation: pill-in 160ms ease-out;
+}
+.connection-pill[hidden] {
+  display: none;
+}
+.connection-pill:not(.has-action) {
+  padding: 8px 16px;
+}
+.connection-pill.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
+}
+.connection-pill-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.connection-pill.is-reconnecting .connection-pill-dot {
+  animation: pill-pulse 1.4s ease-in-out infinite;
+}
+.connection-pill.is-warn .connection-pill-dot {
+  background: var(--warn);
+}
+.connection-pill.is-ok .connection-pill-dot {
+  background: var(--accent);
+}
+.connection-pill-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.connection-pill-action {
+  position: relative;
+  flex: none;
+  padding: 4px 12px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+.connection-pill-action[hidden] {
+  display: none;
+}
+.connection-pill-action::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .connection-pill-action:hover:not(:disabled) {
+    background: var(--hover);
+  }
+}
+.connection-pill-action:active:not(:disabled) {
+  background: var(--hover);
+}
+.connection-pill-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.connection-pill-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+@keyframes pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes pill-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection-pill,
+  .connection-pill.is-reconnecting .connection-pill-dot {
+    animation: none;
+  }
 }
 .notice + .notice {
   margin-top: 4px;
@@ -2303,6 +2428,19 @@ button.mention {
 @media (max-width:700px) {
   .notices {
     padding: calc(8px + var(--safe-top)) 16px 8px;
+  }
+  .connection-pill {
+    top: calc(56px + var(--safe-top));
+    left: 0;
+    right: 0;
+    margin-inline: auto;
+    max-width: calc(100% - 16px);
+  }
+  .connection-pill-anchor:has(~ .workspace:not(.chat-open)) .connection-pill,
+  .connection-pill-anchor:has(~ .workspace[hidden]) .connection-pill {
+    position: fixed;
+    top: auto;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
   .workspace {
     position: relative;

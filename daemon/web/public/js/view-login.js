@@ -8,8 +8,18 @@ import { isRestricted } from "./model.js";
 const SESSION_RETRY_MIN_MS = 2000;
 const SESSION_RETRY_MAX_MS = 30000;
 
-export function createLoginView(ctx) {
+export function createLoginView(ctx, opts = {}) {
   const model = ctx.model, t = ctx.t;
+  const setTimer = opts.setTimer ?? globalThis.setTimeout;
+  const clearTimer = opts.clearTimer ?? globalThis.clearTimeout;
+  const isOnline = opts.isOnline ??
+    (() =>
+      typeof globalThis.navigator !== "undefined"
+        ? globalThis.navigator.onLine !== false
+        : true);
+  const reconnectGraceMs = opts.reconnectGraceMs ?? 2500;
+  const offlineEscalateMs = opts.offlineEscalateMs ?? 8000;
+  const recoveredHideMs = opts.recoveredHideMs ?? 1500;
   const url = new URL(location.href), linkLocked = url.searchParams.has("key");
   if (linkLocked) {
     url.searchParams.delete("key");
@@ -24,8 +34,21 @@ export function createLoginView(ctx) {
     }
   }
   let noticeSignature = "";
+  let pillSignature = "";
   let webSessionExpired = false;
   let connectionPhase = "connecting";
+  let disconnectShown = false;
+  let disconnectEscalated = false;
+  let manualRetrying = false;
+  let recoveredVisible = false;
+  let browserOffline = !isOnline();
+  let graceTimer = null;
+  let escalateTimer = null;
+  let recoveredTimer = null;
+  let pillActionHandler = null;
+  $("connection-pill-action")?.addEventListener("click", () => {
+    pillActionHandler?.();
+  });
   let syncGeneration = 0, syncAccount = model.account;
   // A logout that left its token in storage.json (LOGOUT_TOKEN_KEPT). The
   // daemon still ends the session, so the sign-in screen holds the reason and
@@ -64,17 +87,76 @@ export function createLoginView(ctx) {
   function displayError(error) {
     toast(error?.message || t("genericError"));
   }
+  function clearTimerRef(id) {
+    if (id !== null) clearTimer(id);
+    return null;
+  }
+  function clearOutageTimers() {
+    graceTimer = clearTimerRef(graceTimer);
+    escalateTimer = clearTimerRef(escalateTimer);
+  }
+  function clearPillTimers() {
+    clearOutageTimers();
+    recoveredTimer = clearTimerRef(recoveredTimer);
+  }
+  function isDaemonStale(state) {
+    const updatedAt = Number(state?.updatedAt);
+    return Boolean(updatedAt && Date.now() - updatedAt > 180000);
+  }
+  function triggerManualRetry() {
+    if (manualRetrying) return;
+    manualRetrying = true;
+    disconnectShown = true;
+    renderNotices();
+    ctx.reconnectNow();
+  }
+  function renderConnectionPill(spec) {
+    const pill = $("connection-pill");
+    const textEl = $("connection-pill-text");
+    const actionBtn = $("connection-pill-action");
+    const sig = spec
+      ? `${spec.tone}\0${spec.text}\0${spec.actionLabel ?? ""}\0${
+        Boolean(spec.disabled)
+      }`
+      : "hidden";
+    pillActionHandler = spec?.onAction ?? null;
+    if (sig === pillSignature) return;
+    pillSignature = sig;
+    if (!spec) {
+      pill.hidden = true;
+      pill.classList.toggle("is-warn", false);
+      pill.classList.toggle("is-ok", false);
+      pill.classList.toggle("is-reconnecting", false);
+      pill.classList.toggle("has-action", false);
+      textEl.textContent = "";
+      actionBtn.hidden = true;
+      actionBtn.textContent = "";
+      actionBtn.disabled = false;
+      return;
+    }
+    pill.classList.toggle("is-warn", spec.tone === "warn");
+    pill.classList.toggle("is-ok", spec.tone === "ok");
+    pill.classList.toggle("is-reconnecting", spec.tone === "reconnecting");
+    pill.classList.toggle("has-action", Boolean(spec.actionLabel));
+    textEl.textContent = spec.text;
+    if (spec.actionLabel) {
+      actionBtn.textContent = spec.actionLabel;
+      actionBtn.disabled = Boolean(spec.disabled);
+      actionBtn.hidden = false;
+    } else {
+      actionBtn.hidden = true;
+      actionBtn.textContent = "";
+      actionBtn.disabled = false;
+    }
+    pill.hidden = false;
+  }
   function renderNotices() {
     const notices = [], state = model.state;
     const staleDaemon = connectionPhase !== "connecting" &&
-      Boolean(
-        state?.updatedAt && Date.now() - Number(state.updatedAt) > 180000,
-      );
-    const offline = (!model.connected && connectionPhase !== "connecting") ||
-      staleDaemon;
+      isDaemonStale(state);
     const restricted = isRestricted(state);
     const pushDown = !restricted && state?.link?.push === "down";
-    const stale = Number(state?.refresh?.failures || 0) >= 2;
+    const stale = !restricted && Number(state?.refresh?.failures || 0) >= 2;
     // The daemon drops `call` after a minute at most. The age check only
     // guards a page that stopped hearing it, loosely, since this clock is
     // not the daemon's.
@@ -86,77 +168,101 @@ export function createLoginView(ctx) {
         model.chats.find((row) => String(row.mid) === call)?.name || "LINE",
       );
     const signature = webSessionExpired ? "expired" : JSON.stringify([
-      offline,
       restricted,
       restricted ? state?.link?.code : "",
-      pushDown,
-      stale,
       model.syncing,
       call,
       caller,
     ]);
-    if (signature === noticeSignature) return;
-    noticeSignature = signature;
-    if (webSessionExpired) {
-      const notice = el("div", "notice", t("sessionExpiredNotice"));
-      const link = el("a", "notice-action", t("signInAgain"));
-      const profile = currentProfile();
-      link.href = profile !== "default"
-        ? `/?profile=${encodeURIComponent(profile)}`
-        : "/";
-      notice.append(link);
-      $("notices").replaceChildren(notice);
-      $("notices").hidden = false;
-      return;
+    if (signature !== noticeSignature) {
+      noticeSignature = signature;
+      if (webSessionExpired) {
+        const notice = el("div", "notice", t("sessionExpiredNotice"));
+        const link = el("a", "notice-action", t("signInAgain"));
+        const profile = currentProfile();
+        link.href = profile !== "default"
+          ? `/?profile=${encodeURIComponent(profile)}`
+          : "/";
+        notice.append(link);
+        $("notices").replaceChildren(notice);
+        $("notices").hidden = false;
+      } else {
+        if (call) {
+          const button = el("button", "notice notice-call");
+          button.append(
+            icon("call"),
+            el("span", "", `${caller} ${t("incomingCall")}`),
+          );
+          button.type = "button";
+          button.addEventListener("click", () => ctx.openChat(call));
+          notices.push(button);
+        }
+        if (restricted) {
+          const button = el(
+            "button",
+            "notice notice-action",
+            `${t("restricted")} (${String(state.link.code || "?")}) — ${
+              t(model.syncing ? "syncing" : "retrySync")
+            }`,
+          );
+          button.type = "button";
+          button.disabled = model.syncing;
+          button.addEventListener("click", syncNow);
+          notices.push(button);
+        }
+        $("notices").replaceChildren(...notices);
+        $("notices").hidden = notices.length === 0;
+      }
     }
-    if (call) {
-      const button = el("button", "notice notice-call");
-      button.append(
-        icon("call"),
-        el("span", "", `${caller} ${t("incomingCall")}`),
-      );
-      button.type = "button";
-      button.addEventListener("click", () => ctx.openChat(call));
-      notices.push(button);
+    let pillSpec = null;
+    if (!webSessionExpired) {
+      if (
+        !model.connected && browserOffline &&
+        (connectionPhase !== "connecting" || disconnectShown || manualRetrying)
+      ) {
+        pillSpec = {
+          tone: "warn",
+          text: t("noInternet"),
+          actionLabel: manualRetrying ? t("connecting") : t("retryConnect"),
+          disabled: manualRetrying,
+          onAction: triggerManualRetry,
+        };
+      } else if (
+        staleDaemon || (!model.connected && (disconnectShown || manualRetrying))
+      ) {
+        pillSpec = {
+          tone: disconnectEscalated || staleDaemon ? "warn" : "reconnecting",
+          text: disconnectEscalated || staleDaemon
+            ? t("daemonOffline")
+            : t("reconnectingShort"),
+          actionLabel: manualRetrying ? t("connecting") : t("retryConnect"),
+          disabled: manualRetrying,
+          onAction: triggerManualRetry,
+        };
+      } else if (pushDown) {
+        pillSpec = {
+          tone: "warn",
+          text: t("pushDown"),
+          actionLabel: t(model.syncing ? "syncing" : "retrySync"),
+          disabled: model.syncing,
+          onAction: syncNow,
+        };
+      } else if (stale) {
+        pillSpec = {
+          tone: "reconnecting",
+          text: t("stale"),
+          actionLabel: t(model.syncing ? "syncing" : "sync"),
+          disabled: model.syncing,
+          onAction: syncNow,
+        };
+      } else if (recoveredVisible) {
+        pillSpec = {
+          tone: "ok",
+          text: t("backOnline"),
+        };
+      }
     }
-    if (offline) {
-      const button = el(
-        "button",
-        "notice notice-action",
-        `${t("daemonOffline")} — ${t("retrySync")}`,
-      );
-      button.type = "button";
-      button.addEventListener("click", () => ctx.reconnectNow());
-      notices.push(button);
-    }
-    if (restricted) {
-      const button = el(
-        "button",
-        "notice notice-action",
-        `${t("restricted")} (${String(state.link.code || "?")}) — ${
-          t(model.syncing ? "syncing" : "retrySync")
-        }`,
-      );
-      button.type = "button";
-      button.disabled = model.syncing;
-      button.addEventListener("click", syncNow);
-      notices.push(button);
-    } else if (pushDown) {
-      const button = el(
-        "button",
-        "notice notice-action",
-        `${t("pushDown")} — ${t(model.syncing ? "syncing" : "retrySync")}`,
-      );
-      button.type = "button";
-      button.disabled = model.syncing;
-      button.addEventListener("click", syncNow);
-      notices.push(button);
-    }
-    if (stale) notices.push(t("stale"));
-    $("notices").replaceChildren(
-      ...notices.map((s) => typeof s === "string" ? el("div", "notice", s) : s),
-    );
-    $("notices").hidden = notices.length === 0;
+    renderConnectionPill(pillSpec);
   }
   function setSyncLabel(key) {
     const label = t(key), button = $("sync");
@@ -203,6 +309,37 @@ export function createLoginView(ctx) {
     setSyncLabel("sync");
     renderNotices();
   }
+  function armOutageTimers() {
+    if (!disconnectShown && graceTimer === null) {
+      graceTimer = setTimer(() => {
+        graceTimer = null;
+        disconnectShown = true;
+        renderNotices();
+      }, reconnectGraceMs);
+    }
+    if (!disconnectEscalated && escalateTimer === null) {
+      escalateTimer = setTimer(() => {
+        escalateTimer = null;
+        disconnectShown = true;
+        disconnectEscalated = true;
+        renderNotices();
+      }, offlineEscalateMs);
+    }
+  }
+  function networkStatus(online) {
+    browserOffline = !online;
+    if (webSessionExpired) return;
+    if (browserOffline) {
+      if (!model.connected && connectionPhase !== "connecting") {
+        clearPillTimers();
+        disconnectShown = true;
+        recoveredVisible = false;
+      }
+    } else if (!model.connected && disconnectShown && !disconnectEscalated) {
+      armOutageTimers();
+    }
+    renderNotices();
+  }
   function connectionStatus(status) {
     connectionPhase = status;
     const text = webSessionExpired ? t("signInRequired") : t(status);
@@ -214,6 +351,42 @@ export function createLoginView(ctx) {
         "connected",
         !webSessionExpired && status === "connected",
       );
+    }
+    if (webSessionExpired) {
+      clearPillTimers();
+      disconnectShown = false;
+      disconnectEscalated = false;
+      manualRetrying = false;
+      recoveredVisible = false;
+    } else if (status === "connected") {
+      const hadVisibleOutage = disconnectShown || manualRetrying;
+      clearPillTimers();
+      disconnectShown = false;
+      disconnectEscalated = false;
+      manualRetrying = false;
+      if (hadVisibleOutage && !isDaemonStale(model.state)) {
+        recoveredVisible = true;
+        recoveredTimer = setTimer(() => {
+          recoveredTimer = null;
+          recoveredVisible = false;
+          renderNotices();
+        }, recoveredHideMs);
+      } else {
+        recoveredVisible = false;
+      }
+    } else if (status === "reconnecting") {
+      recoveredTimer = clearTimerRef(recoveredTimer);
+      recoveredVisible = false;
+      manualRetrying = false;
+      if (browserOffline) {
+        clearOutageTimers();
+        disconnectShown = true;
+      } else {
+        armOutageTimers();
+      }
+    } else if (status === "connecting") {
+      recoveredTimer = clearTimerRef(recoveredTimer);
+      recoveredVisible = false;
     }
     renderNotices();
     ctx.renderTitle();
@@ -455,6 +628,11 @@ export function createLoginView(ctx) {
   }
   function sessionExpired() {
     webSessionExpired = true;
+    clearPillTimers();
+    disconnectShown = false;
+    disconnectEscalated = false;
+    manualRetrying = false;
+    recoveredVisible = false;
     (ctx.clearAllProfilesLocalCache ?? ctx.clearAllLocalCache)();
     ctx.clearMediaCache();
     connectionStatus("reconnecting");
@@ -524,6 +702,7 @@ export function createLoginView(ctx) {
         (ctx.clearAllProfilesLocalCache ?? ctx.clearAllLocalCache)(),
         ctx.clearMediaCache(),
       ]);
+      clearPillTimers();
       ctx.stop();
       location.href = "/";
     } catch (error) {
@@ -600,6 +779,7 @@ export function createLoginView(ctx) {
     displayError,
     renderNotices,
     connectionStatus,
+    networkStatus,
     renderLogin,
     renderAccount,
     beginSession,
