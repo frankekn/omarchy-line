@@ -61,9 +61,12 @@ import {
 import {
   bridge,
   type BridgeDeps,
+  ingestLogs,
   type LocalBridgeBus,
   queryDownload,
   queryHistory,
+  queryLogs,
+  queryLogsConfig,
   StateFeed,
 } from "./bridge.ts";
 import { serveFile, Uploads } from "./files.ts";
@@ -79,12 +82,14 @@ export { pickCoding, startTailscaleHttps };
 const MAX_BRIDGES = 32;
 const MAX_HISTORY_PENDING = 8;
 const MAX_OPEN_PENDING = 8;
+const MAX_LOGS_PENDING = 16;
 const MAX_SIGNIN_BODY = 8192;
+const MAX_LOG_INGEST_BODY = 32_768;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const PUSH_COOKIE = "enil_push";
 const PROFILE_API_RE =
-  /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|open|upload|bootstrap|history))$/;
+  /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|open|upload|bootstrap|history|logs(?:\/(?:config|export))?))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
 const PROFILE_ACTION_RE =
   /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})\/(start|stop)$/;
@@ -128,6 +133,13 @@ export interface WebOptions {
   pushFetch?: typeof fetch;
   /** Optional in-process daemon bus bypassing per-tab Unix sockets. */
   localBus?: LocalBridgeBus;
+  /** Optional structured log sink supplied by daemon.ts. */
+  onLog?: (
+    level: "debug" | "info" | "warn" | "error",
+    scope: string,
+    msg: string,
+    data?: Record<string, string | number | boolean | null>,
+  ) => void;
   /** Optional in-memory state snapshot reader replacing disk polling. */
   readStateMemory?: () => { text: string; state: unknown } | null;
   /** Disable app-bundle.js serving and keep modulepreloaded ES modules. */
@@ -263,8 +275,9 @@ async function signinBody(
   req: Request,
   timeoutMs: number,
   readers: Set<ReadableStreamDefaultReader<Uint8Array>>,
+  maxBytes = MAX_SIGNIN_BODY,
 ): Promise<{ value?: unknown; error?: number }> {
-  if (Number(req.headers.get("content-length")) > MAX_SIGNIN_BODY) {
+  if (Number(req.headers.get("content-length")) > maxBytes) {
     return { error: 413 };
   }
   if (!req.body) return {};
@@ -286,7 +299,7 @@ async function signinBody(
       const part = await Promise.race([reader.read(), deadline]);
       if (part.done) break;
       size += part.value.length;
-      if (size > MAX_SIGNIN_BODY) return { error: 413 };
+      if (size > maxBytes) return { error: 413 };
       text += decoder.decode(part.value, { stream: true });
     }
     complete = true;
@@ -350,6 +363,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   const httpsConnections = new Set<() => void>();
   const profileConnections = new Map<string, Set<() => void>>();
   const removingProfiles = new Set<string>();
+  const serverAbort = new AbortController();
   const profileConnSet = (name: string): Set<() => void> => {
     let set = profileConnections.get(name);
     if (!set) {
@@ -362,6 +376,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   let signinPending = 0;
   let historyPending = 0;
   let openPending = 0;
+  let logsPending = 0;
   const bridgeDeps: BridgeDeps = {
     sockPath: `${opts.stateDir}/sock`,
     eventsPath: `${opts.stateDir}/events.json`,
@@ -392,6 +407,37 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       rt.feed.close();
       rt.uploads.close();
     }).catch(() => {});
+  };
+  const emitProfileLog = async (
+    rt: ProfileRuntime,
+    profile: string,
+    level: "debug" | "info" | "warn" | "error",
+    scope: string,
+    msg: string,
+    data?: Record<string, string | number | boolean | null>,
+  ): Promise<void> => {
+    const taggedData = { ...data, profile };
+    if (profile === "default") {
+      opts.onLog?.(level, scope, msg, taggedData);
+      return;
+    }
+    if (closed) return;
+    const ctrl = new AbortController();
+    const onClose = () => ctrl.abort();
+    serverAbort.signal.addEventListener("abort", onClose, { once: true });
+    const timer = setTimeout(() => ctrl.abort(), 250);
+    try {
+      await ingestLogs(
+        rt.bridgeDeps,
+        [{ ts: Date.now(), level, scope, msg, data: taggedData }],
+        ctrl.signal,
+      );
+    } catch {
+      // Child daemon may be stopped; drop best-effort diagnostic without touching default logs.
+    } finally {
+      clearTimeout(timer);
+      serverAbort.signal.removeEventListener("abort", onClose);
+    }
   };
   const runtimeFor = async (name: string): Promise<ProfileRuntime | null> => {
     if (name === "default") {
@@ -657,13 +703,26 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
           body.value,
           cookieValue(req, PUSH_COOKIE),
         );
-        if (!res.ok) return status(res.status, res.error);
+        if (!res.ok) {
+          if (res.status >= 500) {
+            opts.onLog?.("warn", "web-push", "push rotate failed", {
+              status: res.status,
+            });
+          }
+          return status(res.status, res.error);
+        }
         const response = json({ ok: true });
         response.headers.append("Set-Cookie", pushSubCookie(res.id, secure));
         return response;
       }
       const res = await push.sendTest(body.value);
       if (res.ok) return json({ ok: true });
+      opts.onLog?.("warn", "web-push", "push test failed", {
+        reason: res.error === "not subscribed" ||
+            res.error === "subscription expired"
+          ? res.error
+          : "push_failed",
+      });
       const code = res.error === "not subscribed"
         ? 404
         : res.error === "subscription expired"
@@ -710,7 +769,19 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
           count,
           req.signal,
         );
-        if (!res.ok) return status(res.status, res.error);
+        if (!res.ok) {
+          if (res.status >= 500) {
+            await emitProfileLog(
+              rt,
+              targetProfile,
+              "warn",
+              "web",
+              "history query failed",
+              { status: res.status },
+            );
+          }
+          return status(res.status, res.error);
+        }
         return compressedJson(
           req,
           JSON.stringify({ ok: true, data: res.data }),
@@ -776,7 +847,19 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
           req.signal,
         );
         if (closed) return status(503);
-        if (!res.ok) return status(res.status, res.error);
+        if (!res.ok) {
+          if (res.status >= 500) {
+            await emitProfileLog(
+              rt,
+              targetProfile,
+              "warn",
+              "web-media",
+              "media open failed",
+              { status: res.status },
+            );
+          }
+          return status(res.status, res.error);
+        }
         const fileUrl = new URL("/api/file", url);
         fileUrl.searchParams.set("path", res.path);
         const askedName = url.searchParams.get("name");
@@ -799,7 +882,168 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       }
     }
     if (req.method === "POST" && apiPath === "/api/upload") {
-      return rt.uploads.receive(req, url);
+      const response = await rt.uploads.receive(req, url);
+      if (response.status >= 400) {
+        await emitProfileLog(
+          rt,
+          targetProfile,
+          response.status >= 500 ? "error" : "warn",
+          "web-upload",
+          "upload staging failed",
+          { status: response.status },
+        );
+      }
+      return response;
+    }
+    if (
+      apiPath === "/api/logs" ||
+      apiPath === "/api/logs/config" ||
+      apiPath === "/api/logs/export"
+    ) {
+      if (logsPending >= MAX_LOGS_PENDING) return status(503);
+      logsPending++;
+      try {
+        if (apiPath === "/api/logs") {
+          if (get) {
+            if (!sameOriginFetch(req)) return status(403);
+            const sinceRaw = url.searchParams.get("sinceSeq");
+            const limitRaw = url.searchParams.get("limit");
+            const res = await queryLogs(
+              rt.bridgeDeps,
+              {
+                level: url.searchParams.get("level") ?? undefined,
+                source: url.searchParams.get("source") ?? undefined,
+                scope: url.searchParams.get("scope") ?? undefined,
+                query: url.searchParams.get("q") ?? undefined,
+                sinceSeq: sinceRaw !== null ? Number(sinceRaw) : undefined,
+                limit: limitRaw !== null ? Number(limitRaw) : undefined,
+              },
+              req.signal,
+            );
+            if (!res.ok) return status(res.status, res.error);
+            return json({ ok: true, data: res.data });
+          }
+          if (req.method === "POST") {
+            const body = await signinBody(
+              req,
+              opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
+              signinReaders,
+              MAX_LOG_INGEST_BODY,
+            );
+            if (closed) return status(503);
+            if (body.error) return status(body.error);
+            const value = body.value && typeof body.value === "object"
+              ? body.value as Record<string, unknown>
+              : null;
+            if (!value || !Array.isArray(value.entries)) {
+              return status(400, "invalid log batch");
+            }
+            const res = await ingestLogs(
+              rt.bridgeDeps,
+              value.entries,
+              req.signal,
+            );
+            if (!res.ok) return status(res.status, res.error);
+            return json({ ok: true, data: res.data });
+          }
+        }
+        if (apiPath === "/api/logs/config") {
+          if (get) {
+            if (!sameOriginFetch(req)) return status(403);
+            const res = await queryLogsConfig(rt.bridgeDeps, {}, req.signal);
+            if (!res.ok) return status(res.status, res.error);
+            return json({ ok: true, data: res.data });
+          }
+          if (req.method === "POST") {
+            const body = await signinBody(
+              req,
+              opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
+              signinReaders,
+            );
+            if (closed) return status(503);
+            if (body.error) return status(body.error);
+            const value = body.value && typeof body.value === "object"
+              ? body.value as Record<string, unknown>
+              : {};
+            if (
+              "level" in value && value.level !== undefined &&
+              typeof value.level !== "string"
+            ) {
+              return status(400, "invalid log level");
+            }
+            let ttlMs: number | undefined;
+            if ("ttlMs" in value && value.ttlMs !== undefined) {
+              if (
+                typeof value.ttlMs !== "number" ||
+                !Number.isSafeInteger(value.ttlMs) ||
+                value.ttlMs <= 0 ||
+                value.ttlMs > 86_400_000
+              ) {
+                return status(400, "invalid ttlMs");
+              }
+              ttlMs = value.ttlMs;
+            }
+            const res = await queryLogsConfig(
+              rt.bridgeDeps,
+              {
+                ...(typeof value.level === "string"
+                  ? { level: value.level }
+                  : {}),
+                ...(ttlMs !== undefined ? { ttlMs } : {}),
+                ...(value.reset === true ? { reset: true } : {}),
+              },
+              req.signal,
+            );
+            if (!res.ok) return status(res.status, res.error);
+            return json({ ok: true, data: res.data });
+          }
+        }
+        if (get && apiPath === "/api/logs/export") {
+          if (!sameOriginFetch(req)) return status(403);
+          const limitRaw = url.searchParams.get("limit");
+          const res = await queryLogs(
+            rt.bridgeDeps,
+            {
+              level: url.searchParams.get("level") ?? undefined,
+              source: url.searchParams.get("source") ?? undefined,
+              scope: url.searchParams.get("scope") ?? undefined,
+              query: url.searchParams.get("q") ?? undefined,
+              limit: limitRaw !== null ? Number(limitRaw) : 500,
+            },
+            req.signal,
+          );
+          if (!res.ok) return status(res.status, res.error);
+          const data = res.data && typeof res.data === "object"
+            ? res.data as Record<string, unknown>
+            : {};
+          const entries = Array.isArray(data.entries) ? data.entries : [];
+          const payload = JSON.stringify(
+            {
+              format: "enil-debug-v1",
+              exportedAt: new Date().toISOString(),
+              profile: targetProfile,
+              ...data,
+              count: entries.length,
+            },
+            null,
+            2,
+          );
+          const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(
+            0,
+            19,
+          );
+          return new Response(payload, {
+            status: 200,
+            headers: securityHeaders({
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Disposition":
+                `attachment; filename="enil-debug-${targetProfile}-${stamp}.json"`,
+            }),
+          });
+        }
+      } finally {
+        logsPending--;
+      }
     }
     return status(404);
   }
@@ -827,6 +1071,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     close() {
       if (closed) return;
       closed = true;
+      serverAbort.abort();
       push.close();
       for (const close of [...connections]) close();
       httpsConnections.clear();
@@ -892,9 +1137,11 @@ export async function startWeb(opts: WebOptions): Promise<void> {
           port: where.port,
           onListen: () => log(`[web] sign in: ${signIn}`),
           onError: (e) => {
-            console.error(
-              `[web] ${e instanceof Error ? e.message : String(e)}`,
-            );
+            const errorClass = e instanceof Error ? e.name : "Error";
+            console.error(`[web] ${errorClass}`);
+            opts.onLog?.("error", "web", "request handler error", {
+              errorClass,
+            });
             return status(500);
           },
         }, (req, info) => web.handle(req, info.remoteAddr.hostname));

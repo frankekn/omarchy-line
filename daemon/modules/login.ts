@@ -12,7 +12,9 @@
  * startLogin/logout/syncNow from here; nothing in this module reaches up.
  */
 import {
+  debugLog,
   draftStore,
+  errorSummary,
   linejsInit,
   retireClipboardStages,
   retirePanelMediaLane,
@@ -273,6 +275,7 @@ async function startLogin(): Promise<boolean> {
     // so nothing is left behind.
     if (stopRequested) return true;
     await setLogin("starting", { attempt: "manual" });
+    debugLog.emit("info", "login", "manual login started");
     if (stopRequested) return true;
     const c = await loginWithQR({
       onReceiveQRUrl(url: string): Promise<void> {
@@ -287,15 +290,24 @@ async function startLogin(): Promise<boolean> {
           await removeQrImages(png);
           if (ended) return;
           await setLogin("qr", { qrPng: png, url });
+          debugLog.emit("info", "login", "QR generated");
         })();
         qrWrites.add(write);
         // linejs drops the promise, so a failure here would be unhandled and
         // end the daemon. The error, not the URL: that is the login code.
-        return write.catch((e) =>
-          console.error("[login] QR image failed:", errorLine(e))
-        ).finally(() => qrWrites.delete(write));
+        return write.catch((e) => {
+          const err = errorLine(e);
+          console.error("[login] QR image failed:", err);
+          debugLog.capture(
+            "error",
+            "login",
+            "QR image write failed",
+            errorSummary(e),
+          );
+        }).finally(() => qrWrites.delete(write));
       },
       onPincodeRequest(pin: string) {
+        debugLog.emit("info", "login", "PIN requested");
         setLogin("pin", { pin });
       },
     }, session.init);
@@ -342,9 +354,15 @@ async function startLogin(): Promise<boolean> {
     // panel turns into advice. The teardown is transient, not settled: the
     // previous credentials survive any pre-commit failure, so the next boot
     // can still resume that account and its durable local state.
+    const reason = qrLoginReason(e);
+    debugLog.emit("error", "login", "manual login failed", {
+      reason,
+      terminal,
+      ...errorSummary(e),
+    });
     await setLogin("error", {
       error: errorText(e),
-      reason: qrLoginReason(e),
+      reason,
       attempt: "manual",
       settled: terminal,
     });
@@ -546,6 +564,7 @@ async function onLoggedIn(c: Client): Promise<void> {
   // this one. Set before setLogin so both land in the same state write.
   setLink({ push: "up", since: Date.now() });
   await setLogin("ok");
+  debugLog.emit("info", "login", "LINE session ready");
   if (!sessionIsCurrent(c, generation) || stopRequested) return;
 
   // Nothing else surfaces the push layer: without this listener a LegyPusher
@@ -730,6 +749,11 @@ async function tryResume(): Promise<"ok" | "none" | "error" | "busy"> {
       await logoutClaimed(terminal, terminal, candidate);
       const error = errorText(e);
       console.error("[resume] failed:", error);
+      debugLog.capture("error", "login", "session resume failed", {
+        reason: kind,
+        terminal,
+        ...errorSummary(e),
+      });
       await setLogin("error", {
         error,
         reason: kind,
@@ -852,6 +876,7 @@ async function afterLogouts(after: () => Promise<void>): Promise<void> {
 }
 
 async function logoutNow(): Promise<Json> {
+  debugLog.emit("info", "login", "logout requested");
   // A user logout supersedes an automatic resume, including the early window
   // where it is still reading the session store and login.status remains
   // unchanged.

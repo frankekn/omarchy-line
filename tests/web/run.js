@@ -36,6 +36,7 @@ import { official } from "./official.js";
 import { coverageGaps } from "./coverage-gaps.js";
 import { notifications } from "./notifications.js";
 import { logoutKept } from "./logout-kept.js";
+import { debugLogs } from "./debug-logs.js";
 
 const suites = {
   deletes,
@@ -74,6 +75,7 @@ const suites = {
   "coverage-gaps": coverageGaps,
   notifications,
   "logout-kept": logoutKept,
+  "debug-logs": debugLogs,
 };
 const UNBUNDLED_SUITES = new Set([
   "state-wire",

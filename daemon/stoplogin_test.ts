@@ -495,6 +495,8 @@ function classifyLoginError() { return failKind.value; }
 function qrLoginReason() { return "unknown"; }
 const RESTRICTED_TEXT = "synthetic restricted text";
 function errorText(e) { return String(e?.message ?? e); }
+const debugLog = { emit() {}, capture() {} };
+function errorSummary() { return { errorClass: "Error" }; }
 function errorLine(e) { return String(e?.message ?? e); }
 `;
   const exports = `

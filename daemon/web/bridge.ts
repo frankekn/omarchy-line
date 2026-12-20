@@ -361,6 +361,90 @@ export async function queryDownload(
   return { ok: true, path };
 }
 
+export interface LogQueryParams {
+  level?: string;
+  source?: string;
+  scope?: string;
+  query?: string;
+  sinceSeq?: number;
+  limit?: number;
+}
+
+/** Query recent redacted daemon and Web debug logs (`GET /api/logs`, `/api/logs/export`). */
+export async function queryLogs(
+  deps: Pick<BridgeDeps, "sockPath" | "localBus">,
+  params: LogQueryParams = {},
+  signal?: AbortSignal,
+): Promise<
+  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+> {
+  const req: Record<string, unknown> = { id: 1, cmd: "logsQuery" };
+  if (params.level) req.level = params.level;
+  if (params.source) req.source = params.source;
+  if (params.scope) req.scope = params.scope;
+  if (params.query) req.query = params.query;
+  if (
+    typeof params.sinceSeq === "number" &&
+    Number.isSafeInteger(params.sinceSeq) &&
+    params.sinceSeq >= 0
+  ) {
+    req.sinceSeq = params.sinceSeq;
+  }
+  if (
+    typeof params.limit === "number" &&
+    Number.isInteger(params.limit) &&
+    params.limit > 0
+  ) {
+    req.limit = Math.min(500, params.limit);
+  }
+  return await queryDaemon(deps, req, "logs", HISTORY_HTTP_TIMEOUT_MS, signal);
+}
+
+/** Read or update runtime debug logging level/TTL (`GET/POST /api/logs/config`). */
+export async function queryLogsConfig(
+  deps: Pick<BridgeDeps, "sockPath" | "localBus">,
+  opts: { level?: string; ttlMs?: number; reset?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<
+  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+> {
+  const req: Record<string, unknown> = { id: 1, cmd: "logsConfig" };
+  if (opts.reset === true) req.reset = true;
+  if (opts.level !== undefined) req.level = opts.level;
+  if (opts.ttlMs !== undefined) req.ttlMs = opts.ttlMs;
+  const res = await queryDaemon(
+    deps,
+    req,
+    "logsConfig",
+    HISTORY_HTTP_TIMEOUT_MS,
+    signal,
+  );
+  if (
+    !res.ok && res.status === 502 &&
+    (res.error.includes("不支援") || res.error.includes("ttlMs"))
+  ) {
+    return { ok: false, error: res.error, status: 400 };
+  }
+  return res;
+}
+
+/** Forward sanitized Web/PWA client log batches to the daemon (`POST /api/logs`). */
+export async function ingestLogs(
+  deps: Pick<BridgeDeps, "sockPath" | "localBus">,
+  entries: unknown[],
+  signal?: AbortSignal,
+): Promise<
+  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+> {
+  return await queryDaemon(
+    deps,
+    { id: 1, cmd: "logsIngest", entries },
+    "logsIngest",
+    HISTORY_HTTP_TIMEOUT_MS,
+    signal,
+  );
+}
+
 /** Upgrade `req` and bridge it; the caller has already checked who it is. */
 export function bridge(
   req: Request,

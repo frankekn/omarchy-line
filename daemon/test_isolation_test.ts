@@ -11,7 +11,7 @@ const writers = new Map([
   ["restriction", "haltForRestriction liftRestriction holdRestriction"],
   [
     "env",
-    "eventLog imageCache messageIndex messageStore draftStore localDeletes sentRequests",
+    "eventLog imageCache messageIndex messageStore draftStore localDeletes sentRequests debugLog",
   ],
   ["login", "startLogin logout logoutClaimed tryResume syncNow removeQrImages"],
   ["caches", "sweepMedia"],

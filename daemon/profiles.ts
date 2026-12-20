@@ -204,6 +204,7 @@ export function defaultProfileSpawner(
       "ENIL_MEDIA_AUTO_DOWNLOAD",
       "ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB",
       "ENIL_READ_RECEIPT_MODE",
+      "ENIL_LOG_LEVEL",
       "ENIL_WEB_ADDR",
       "ENIL_REMOTE_URL",
       "ENIL_REMOTE_KEY",
@@ -228,6 +229,7 @@ export function defaultProfileSpawner(
         "ENIL_MEDIA_AUTO_DOWNLOAD",
         "ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB",
         "ENIL_READ_RECEIPT_MODE",
+        "ENIL_LOG_LEVEL",
         "Q_DEBUG",
         "NODE_DEBUG",
       ]

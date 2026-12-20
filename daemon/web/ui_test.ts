@@ -56,6 +56,13 @@ import { PREVIEW_CACHE_MAX, putPreview } from "./public/js/preview-cache.js";
 import { makeHistoryCache } from "./public/js/history-cache.js";
 import { makeHistoryStore } from "./public/js/history-store.js";
 import { shouldAutoFocusComposer } from "./public/js/view-composer.js";
+import { createDebugLog } from "./public/js/debug-log.js";
+import { createLogsView } from "./public/js/view-logs.js";
+import {
+  sanitizeLogData,
+  sanitizeLogText,
+  sanitizeScope,
+} from "../modules/debuglog.ts";
 import { mediaSignatureFor } from "./public/js/view-messages.js";
 import { updateAppBadge } from "./public/js/view-switcher.js";
 import {
@@ -12581,4 +12588,976 @@ Deno.test("persisted gap watermark protects uncached chats across saveCachedHist
   assertEquals(await open().loadCachedHistory("a", "chatA"), [{
     id: "leader-wins",
   }]);
+});
+
+Deno.test("createDebugLog redacts client secrets, batches within byte limits, drops 413 payloads, and backs off without recursion", async () => {
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { pathname: "/" },
+  });
+
+  const calls: Array<{ url: string; entries: Array<Record<string, unknown>> }> =
+    [];
+  let mode: "ok" | "413" | "503" | "throw" = "ok";
+  let replyLevel = "info";
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+      entries?: Array<Record<string, unknown>>;
+    };
+    calls.push({ url: String(input), entries: parsed.entries ?? [] });
+    if (mode === "throw") return Promise.reject(new TypeError("offline"));
+    if (mode === "503") {
+      return Promise.resolve(new Response(null, { status: 503 }));
+    }
+    if (mode === "413") {
+      return Promise.resolve(new Response(null, { status: 413 }));
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({ ok: true, data: { level: replyLevel } }),
+        { status: 200 },
+      ),
+    );
+  };
+
+  const model = { signedIn: false };
+  const dbg = createDebugLog({ model });
+  try {
+    // 1. Signed-out debug is skipped; info/warn stay local in ring and never invoke fetch.
+    dbg.logDebug("boot", "skipped debug at info level");
+    dbg.logWarn(
+      "auth",
+      "bad url https://box.test/?key=k1 Bearer tok2 u0123456789abcdef0123456789abcdef /home/frank/p",
+      { profile: "default", token: "secret-x", message: "private" },
+    );
+    await dbg.flushDebugLogs();
+    assertEquals(calls.length, 0);
+    const local = dbg.localDebugEntries();
+    assertEquals(local.length, 1);
+    assertEquals(local[0].msg.includes("k1"), false);
+    assertEquals(local[0].msg.includes("tok2"), false);
+    assertEquals(
+      local[0].msg.includes("u0123456789abcdef0123456789abcdef"),
+      false,
+    );
+    assertEquals(local[0].msg.includes("/home/frank"), false);
+    assertEquals(local[0].data, {
+      profile: "default",
+    });
+
+    // 2. Signed-in batches & clears timer cleanly on explicit flush.
+    model.signedIn = true;
+    dbg.syncDebugLogLevel("debug", Date.now() + 60_000, "warn");
+    dbg.logDebug("upload", "chunk trace", { sizeBytes: 512 });
+    dbg.logInfo("ws", "connected");
+    replyLevel = "warn";
+    await dbg.flushDebugLogs();
+    assertEquals(calls.length, 1);
+    assertEquals(calls[0].url, "/api/logs");
+    assertEquals(calls[0].entries.map((e) => e.scope), ["upload", "ws"]);
+    // Adaptive level downgraded from debug -> warn drops subsequent debug entries
+    // and clears temporary debugUntil.
+    dbg.logDebug("upload", "should be dropped after server warn reply");
+    await dbg.flushDebugLogs();
+    assertEquals(calls.length, 1);
+
+    // 3. Multi-entry batch > 24 KB splits cleanly into smaller requests.
+    dbg.syncDebugLogLevel("info", null, "info");
+    for (let i = 0; i < 12; i++) {
+      dbg.logInfo("bulk", `bulk-${i}-${"中".repeat(280)}`, {
+        profile: "中".repeat(135),
+        logLevel: "中".repeat(135),
+        reason: "中".repeat(135),
+        terminal: "中".repeat(135),
+        kind: "中".repeat(135),
+        mime: "中".repeat(135),
+        cmd: "中".repeat(135),
+        errorClass: "中".repeat(135),
+        code: "中".repeat(135),
+        level: "中".repeat(135),
+      });
+    }
+    await dbg.flushDebugLogs();
+    assertEquals(calls.length > 2, true);
+    for (const c of calls.slice(1)) {
+      const bytes = new TextEncoder().encode(
+        JSON.stringify({ entries: c.entries }),
+      ).length;
+      assertEquals(bytes <= 24_000 || c.entries.length === 1, true);
+    }
+
+    // 4. 413 drops unsendable batch cleanly without wedging queue.
+    const before413 = calls.length;
+    mode = "413";
+    dbg.logWarn("bulk", "too big once");
+    await dbg.flushDebugLogs();
+    assertEquals(calls.length, before413 + 1);
+    mode = "ok";
+    await dbg.flushDebugLogs();
+    assertEquals(calls.length, before413 + 1);
+
+    // 5. 503 backs off and ignores extra flushes during backoff without logging recursively.
+    const ringCountBeforeErr = dbg.localDebugEntries().length;
+    mode = "503";
+    dbg.logError("send", new Error("net error with secret token=abc"));
+    await dbg.flushDebugLogs();
+    const after503 = calls.length;
+    await dbg.flushDebugLogs();
+    assertEquals(calls.length, after503);
+    assertEquals(dbg.localDebugEntries().length, ringCountBeforeErr + 1);
+  } finally {
+    model.signedIn = false;
+    await dbg.flushDebugLogs();
+    globalThis.fetch = origFetch;
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+  }
+});
+
+Deno.test("createDebugLog redacts global errors, preserves queue items under concurrent overflow, retries automatically, and reverts TTL to baseLevel", async () => {
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origFetch = globalThis.fetch;
+  const origDateNow = Date.now;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  const origAdd = globalThis.addEventListener;
+
+  let fakeNow = 1_700_000_000_000;
+  let nextTimerId = 1;
+  const scheduled = new Map<number, { fn: () => void; delay: number }>();
+
+  Date.now = () => fakeNow;
+  globalThis.setTimeout = ((fn: () => void, delay = 0) => {
+    const id = nextTimerId++;
+    scheduled.set(id, { fn, delay });
+    return id;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: number) => {
+    if (typeof id === "number") scheduled.delete(id);
+  }) as unknown as typeof clearTimeout;
+  globalThis.addEventListener = ((
+    type: string,
+    fn: (ev: unknown) => void,
+  ) => {
+    const arr = listeners.get(type) ?? [];
+    arr.push(fn);
+    listeners.set(type, arr);
+  }) as unknown as typeof globalThis.addEventListener;
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { pathname: "/" },
+  });
+
+  const sentMsgs: string[] = [];
+  let releaseFirst!: () => void;
+  let holdFirst = false;
+  let failNext = false;
+  let serverLevel = "info";
+  let refreshedConfig = 0;
+
+  globalThis.fetch = (_input: RequestInfo | URL, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+      entries?: Array<{ msg: string }>;
+    };
+    const batchMsgs = (parsed.entries ?? []).map((e) => e.msg);
+    if (holdFirst) {
+      holdFirst = false;
+      return new Promise<Response>((resolve) => {
+        releaseFirst = () => {
+          sentMsgs.push(...batchMsgs);
+          resolve(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                data: {
+                  level: serverLevel,
+                  baseLevel: serverLevel,
+                  debugUntil: null,
+                },
+              }),
+              { status: 200 },
+            ),
+          );
+        };
+      });
+    }
+    if (failNext) {
+      failNext = false;
+      return Promise.resolve(new Response(null, { status: 503 }));
+    }
+    sentMsgs.push(...batchMsgs);
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            level: serverLevel,
+            baseLevel: serverLevel,
+            debugUntil: null,
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+  };
+
+  try {
+    const model = { signedIn: true };
+    const dbg = createDebugLog({
+      model,
+      refreshDebugLogConfig: () => {
+        refreshedConfig++;
+      },
+    });
+    dbg.syncDebugLogLevel("debug", fakeNow + 60_000, "warn");
+
+    // 1. Global error/unhandledrejection omit event.message, privateKey, Windows path (P1-2).
+    for (const fn of listeners.get("error") ?? []) {
+      fn({
+        message: "raw privateKey=secret123 C:\\Users\\bob\\p.txt",
+        error: Object.assign(
+          new Error("leaked text C:\\Users\\bob\\p.txt"),
+          { name: "TypeError", code: "E_FAIL" },
+        ),
+        lineno: 42,
+        colno: 7,
+      });
+    }
+    for (const fn of listeners.get("unhandledrejection") ?? []) {
+      fn({ reason: "secret rejection C:\\Users\\alice\\x.key" });
+    }
+    const localAfterErr = dbg.localDebugEntries();
+    assertEquals(
+      JSON.stringify(localAfterErr).includes("secret123"),
+      false,
+    );
+    assertEquals(
+      JSON.stringify(localAfterErr).includes("alice"),
+      false,
+    );
+    assertEquals(localAfterErr[0].msg, "Unhandled script error");
+    assertEquals(localAfterErr[0].data, {
+      errorClass: "TypeError",
+      code: "E_FAIL",
+      lineno: 42,
+      colno: 7,
+    });
+    assertEquals(localAfterErr[1].msg, "Unhandled promise rejection");
+    assertEquals(localAfterErr[1].data, { errorClass: "Error" });
+
+    // Drain the immediate error flushes first.
+    await dbg.flushDebugLogs();
+    sentMsgs.length = 0;
+    dbg.syncDebugLogLevel("info", null, "info");
+
+    // 2. Pause 1st batch (1..20), push items 21..140 while in flight -> items 21..40 are NOT deleted (P2-8).
+    holdFirst = true;
+    for (let i = 1; i <= 20; i++) dbg.logInfo("q", `item-${i}`);
+    const firstFlush = dbg.flushDebugLogs();
+    for (let i = 21; i <= 140; i++) dbg.logInfo("q", `item-${i}`);
+    releaseFirst();
+    await firstFlush;
+    await dbg.flushDebugLogs();
+    assertEquals(sentMsgs.length, 140);
+    assertEquals(sentMsgs[0], "item-1");
+    assertEquals(sentMsgs[20], "item-21");
+    assertEquals(sentMsgs[139], "item-140");
+
+    // 3. Auto retry timer recovers queued record after 503 backoff without new events (P2-9).
+    sentMsgs.length = 0;
+    scheduled.clear();
+    failNext = true;
+    dbg.logInfo("retry", "after-503");
+    await dbg.flushDebugLogs();
+    assertEquals(sentMsgs.length, 0);
+    assertEquals(scheduled.size, 1);
+    const retryEntry = [...scheduled.values()][0];
+    assertEquals(retryEntry.delay, 5_000);
+    fakeNow += 5_001;
+    retryEntry.fn();
+    // Wait a microtask tick for the async flush invoked by retry timer.
+    await Promise.resolve();
+    await dbg.flushDebugLogs();
+    assertEquals(sentMsgs, ["after-503"]);
+
+    // 4. TTL expiry reverts activeLevel back to baseLevel ("warn") and triggers config refresh (P2-11).
+    serverLevel = "warn";
+    dbg.syncDebugLogLevel("debug", fakeNow + 10_000, "warn");
+    fakeNow += 10_001;
+    const beforeRefresh = refreshedConfig;
+    dbg.logInfo("ttl", "info dropped under warn baseLevel");
+    assertEquals(refreshedConfig, beforeRefresh + 1);
+    await dbg.flushDebugLogs();
+    assertEquals(sentMsgs.includes("info dropped under warn baseLevel"), false);
+
+    // 5. Idle TTL expiry timer reverts UI/level without requiring pushEntry() (P2-I).
+    scheduled.clear();
+    dbg.syncDebugLogLevel("debug", fakeNow + 5_000, "warn");
+    assertEquals(scheduled.size, 1);
+    const expiryEntry = [...scheduled.values()][0];
+    fakeNow += 5_060;
+    expiryEntry.fn();
+    assertEquals(refreshedConfig, beforeRefresh + 2);
+    dbg.logInfo("ttl", "dropped by idle expiry timer");
+    assertEquals(
+      dbg.localDebugEntries().some((e) =>
+        e.msg === "dropped by idle expiry timer"
+      ),
+      false,
+    );
+
+    // 6. Delayed ingest response with older configEpoch does not overwrite newer toggle change (P2-H).
+    scheduled.clear();
+    serverLevel = "info";
+    dbg.syncDebugLogLevel("info", null, "info");
+    holdFirst = true;
+    dbg.logInfo("epoch", "first-under-info");
+    const staleFlush = dbg.flushDebugLogs();
+    dbg.debugLogConfigEpoch(true);
+    dbg.syncDebugLogLevel("debug", fakeNow + 30_000, "info");
+    releaseFirst();
+    await staleFlush;
+    dbg.logDebug("epoch", "kept-after-stale-ingest");
+    assertEquals(
+      dbg.localDebugEntries().some((e) => e.msg === "kept-after-stale-ingest"),
+      true,
+    );
+
+    // 7. Browser clock ahead of server debugUntil must not trigger 1ms expiry refresh loop (P2-3).
+    scheduled.clear();
+    const beforeSkewRefresh = refreshedConfig;
+    dbg.syncDebugLogLevel("debug", fakeNow - 3_000, "info");
+    assertEquals(scheduled.size, 0);
+    assertEquals(refreshedConfig, beforeSkewRefresh);
+  } finally {
+    Date.now = origDateNow;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    globalThis.addEventListener = origAdd;
+    globalThis.fetch = origFetch;
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+  }
+});
+
+Deno.test("daemon and browser share identical privacy redaction parity across P1-A/B vectors", () => {
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { pathname: "/" },
+  });
+  try {
+    const dbg = createDebugLog({ model: { signedIn: false } });
+    const dangerousStrings = [
+      '{"token":"syntheticA","access_token":"syntheticB"}',
+      "token=syntheticC",
+      '"/home/demo/My Folder/private.pdf"',
+      '"/home/O\'Brien/My Folder/report.pdf"',
+      "'/home/My \"Doc\"/secret.pdf'",
+      'open "/home/My \\"Doc\\"/escaped.pdf" next',
+      'open "~/alice/My Folder/secret.pdf" next',
+      "open '~/alice/secret.pdf' next",
+      'open "file:///home/alice/My Folder/secret.pdf" next',
+      'open "C:\\\\Users\\\\alice\\\\" after status=200',
+      '"C:\\\\Users\\\\Demo User\\\\private.pdf"',
+      "/data/demo/private.pdf",
+      "file:///home/alice/fileurl.pdf",
+      "https://user:pass@example.com/secret",
+      "~/alice/tilde_secret",
+      "text=Meet me, bring the documents",
+      "text=meet at 12:30 tomorrow",
+      "token=a,text=meet at 12:30 tomorrow",
+      "token=a,Cookie: sid=private; other=two",
+      'token=a,secret="top secret value"',
+      'token=a;password="my pass"',
+      'token=a,enil_web="cookie val"',
+      'token=a,text="b",secret="top secret"',
+      'Authorization: Bearer "syntheticAuth"',
+      "ENIL_WEB_KEY=syntheticWebKey",
+      "ENIL_REMOTE_KEY=syntheticRemoteKey",
+      "url=https://example.test/a?foo=one&bar=two",
+      "Cookie: session=one; other=two",
+      'prefix {"text":"truncatedSecret\\',
+    ];
+    for (const s of dangerousStrings) {
+      dbg.logWarn("u0123456789abcdef0123456789abcdef", s, {
+        "co de": "secretCode",
+        token: "secretTok",
+        profile: "work",
+      });
+      const daemonText = sanitizeLogText(s);
+      for (
+        const leak of [
+          "syntheticA",
+          "syntheticB",
+          "syntheticC",
+          "syntheticAuth",
+          "syntheticWebKey",
+          "syntheticRemoteKey",
+          "Folder",
+          "O'Brien",
+          "report.pdf",
+          "secret.pdf",
+          "escaped.pdf",
+          "fileurl.pdf",
+          "tilde_secret",
+          "Demo User",
+          "private.pdf",
+          "documents",
+          "12:30",
+          "tomorrow",
+          "bar=two",
+          "session",
+          "other=two",
+          "private",
+          "top secret",
+          "my pass",
+          "cookie val",
+          "alice",
+          "user:pass",
+          "truncatedSecret",
+        ]
+      ) {
+        assertEquals(daemonText.includes(leak), false, `daemon leaked ${leak}`);
+      }
+      assertEquals(sanitizeScope("u0123456789abcdef0123456789abcdef"), "mid");
+      assertEquals(sanitizeScope("token=synthetic"), "token-redacted");
+      assertEquals(
+        sanitizeScope('"/home/O\'Brien/My Folder/report.pdf"'),
+        "path",
+      );
+      assertEquals(
+        sanitizeScope('"file:///home/alice/My Folder/secret.pdf"'),
+        "path",
+      );
+      assertEquals(sanitizeScope("file:///home/alice/fileurl.pdf"), "path");
+      assertEquals(sanitizeScope("~/alice/tilde_secret"), "path");
+      assertEquals(
+        sanitizeLogData({
+          "co de": "secretCode",
+          token: "secretTok",
+          profile: "work",
+        }),
+        { profile: "work" },
+      );
+    }
+    dbg.logWarn("token=synthetic", "scope-check");
+    dbg.logWarn("file:///home/alice/fileurl.pdf", "scope-fileurl");
+    dbg.logWarn("~/alice/tilde_secret", "scope-tilde");
+    const browserEntries = dbg.localDebugEntries();
+    assertEquals(browserEntries.length, dangerousStrings.length + 3);
+    assertEquals(
+      browserEntries[browserEntries.length - 3].scope,
+      "token-redacted",
+    );
+    assertEquals(browserEntries[browserEntries.length - 2].scope, "path");
+    assertEquals(browserEntries[browserEntries.length - 1].scope, "path");
+    for (const rec of browserEntries.slice(0, dangerousStrings.length)) {
+      assertEquals(rec.scope, "mid");
+      assertEquals(rec.data, { profile: "work" });
+      for (
+        const leak of [
+          "syntheticA",
+          "syntheticB",
+          "syntheticC",
+          "syntheticAuth",
+          "syntheticWebKey",
+          "syntheticRemoteKey",
+          "Folder",
+          "O'Brien",
+          "report.pdf",
+          "secret.pdf",
+          "escaped.pdf",
+          "fileurl.pdf",
+          "tilde_secret",
+          "Demo User",
+          "private.pdf",
+          "documents",
+          "12:30",
+          "tomorrow",
+          "bar=two",
+          "session",
+          "other=two",
+          "private",
+          "top secret",
+          "my pass",
+          "cookie val",
+          "alice",
+          "user:pass",
+          "truncatedSecret",
+        ]
+      ) {
+        assertEquals(rec.msg.includes(leak), false, `browser leaked ${leak}`);
+      }
+    }
+  } finally {
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+  }
+});
+
+Deno.test("createLogsView handles overlapping poll offline recovery (P2-G), export filter snapshot (P2-J), and stalled flush timeout (P2-K)", async () => {
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origFetch = globalThis.fetch;
+  const origUrlCreate = URL.createObjectURL;
+  const origUrlRevoke = URL.revokeObjectURL;
+
+  const nodes = new Map<string, Record<string, unknown>>();
+  let downloadedText = "";
+  const makeNode = (id: string) => {
+    const n = new EventTarget() as unknown as Record<string, unknown>;
+    n.id = id;
+    n.open = false;
+    n.checked = id === "log-viewer-live";
+    n.value = "";
+    n.hidden = false;
+    n.disabled = false;
+    n.textContent = "";
+    n.scrollHeight = 100;
+    n.clientHeight = 100;
+    n.scrollTop = 0;
+    n.focus = () => {};
+    n.showModal = () => {
+      n.open = true;
+    };
+    n.close = () => {
+      n.open = false;
+    };
+    n.append = () => {};
+    n.replaceChildren = (...children: unknown[]) => {
+      n._children = children;
+    };
+    return n;
+  };
+  for (
+    const id of [
+      "debug-log-toggle",
+      "debug-log-hint",
+      "debug-log-open",
+      "debug-log-download",
+      "log-viewer",
+      "log-viewer-close",
+      "log-viewer-query",
+      "log-viewer-live",
+      "log-viewer-refresh",
+      "log-viewer-download",
+      "log-viewer-status",
+      "log-viewer-list",
+    ]
+  ) nodes.set(id, makeNode(id));
+
+  const daemonRadio = Object.assign(makeNode("r-daemon"), {
+    value: "daemon",
+    checked: true,
+  });
+  const allRadio = Object.assign(makeNode("r-all"), {
+    value: "all",
+    checked: false,
+  });
+  const infoRadio = Object.assign(makeNode("r-info"), {
+    value: "info",
+    checked: true,
+  });
+
+  const docStub = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    body: {
+      append: () => {},
+    },
+    getElementById: (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, makeNode(id));
+      return nodes.get(id)!;
+    },
+    querySelectorAll: (sel: string) => {
+      if (sel.includes("log-source")) return [allRadio, daemonRadio];
+      if (sel.includes("log-level")) return [infoRadio];
+      return [];
+    },
+    createElement: (tag: string) => {
+      const n = makeNode(tag);
+      n.dataset = {};
+      n.click = () => {};
+      n.remove = () => {};
+      n.append = () => {};
+      return n;
+    },
+  });
+
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: docStub,
+  });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { pathname: "/" },
+  });
+  URL.createObjectURL = (blob: Blob) => {
+    void blob.text().then((t) => {
+      downloadedText = t;
+    });
+    return "blob:test";
+  };
+  URL.revokeObjectURL = () => {};
+
+  const requestUrls: string[] = [];
+  let rejectExport!: () => void;
+  let flushStalled = false;
+  let epoch = 0;
+
+  globalThis.fetch = (input: RequestInfo | URL) => {
+    const u = String(input);
+    requestUrls.push(u);
+    if (u.startsWith("/api/logs/export")) {
+      return new Promise<Response>((_res, rej) => {
+        rejectExport = () => rej(new TypeError("offline export"));
+      });
+    }
+    if (u.startsWith("/api/logs?")) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              headSeq: 50,
+              entries: [{
+                seq: 50,
+                ts: 1000,
+                level: "info",
+                source: "daemon",
+                scope: "boot",
+                msg: "remote-50",
+              }],
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 }),
+    );
+  };
+
+  try {
+    createLogsView({
+      t: (k: string) => k,
+      model: { signedIn: true },
+      toast: () => {},
+      syncDebugLogLevel: () => {},
+      debugLogConfigEpoch: (b = false) => (b ? ++epoch : epoch),
+      localDebugEntries: () => [
+        {
+          seq: 1,
+          ts: 100,
+          level: "info",
+          source: "daemon",
+          scope: "b",
+          msg: "d-only",
+        },
+        {
+          seq: 2,
+          ts: 200,
+          level: "warn",
+          source: "web",
+          scope: "w",
+          msg: "w-only",
+        },
+      ],
+      flushDebugLogs: () =>
+        flushStalled ? new Promise<void>(() => {}) : Promise.resolve(),
+      logError: () => {},
+    });
+
+    // Open viewer (picks Source=daemon), test P2-K stalled flush timeout + P2-J export snapshot.
+    flushStalled = true;
+    (nodes.get("debug-log-open") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+    (nodes.get("log-viewer-download") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+    // Close viewer WHILE export flush/fetch is pending (P2-J), wait past 1500ms flush cap (P2-K).
+    (nodes.get("log-viewer-close") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+    const deadline = Date.now() + 3_000;
+    while (!rejectExport && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assertEquals(typeof rejectExport, "function", "stalled flush timed out");
+    assertEquals(
+      requestUrls.some((u) =>
+        u.includes("/api/logs/export") && u.includes("source=daemon")
+      ),
+      true,
+    );
+    rejectExport();
+    await new Promise((r) => setTimeout(r, 20));
+    const parsedOffline = JSON.parse(downloadedText);
+    assertEquals(
+      parsedOffline.entries.map((e: { source: string }) => e.source),
+      ["daemon"],
+    );
+  } finally {
+    URL.createObjectURL = origUrlCreate;
+    URL.revokeObjectURL = origUrlRevoke;
+    globalThis.fetch = origFetch;
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+  }
+});
+
+Deno.test("logs view blocks overlapping poll during flush (P2-6), syncs ingest updates with hint timer (P2-7), and reports env-pinned debug (P2-8)", async () => {
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const origFetch = globalThis.fetch;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+
+  const nodes = new Map<
+    string,
+    EventTarget & Record<string, unknown>
+  >();
+  const makeNode = (id: string) => {
+    const n = new EventTarget() as EventTarget & Record<string, unknown>;
+    n.id = id;
+    n.value = "";
+    n.checked = id === "log-viewer-live";
+    n.disabled = false;
+    n.open = false;
+    n.hidden = false;
+    n.textContent = "";
+    n.dataset = {};
+    n.focus = () => {};
+    n.showModal = () => {
+      n.open = true;
+    };
+    n.close = () => {
+      n.open = false;
+    };
+    n.append = () => {};
+    n.replaceChildren = (...children: unknown[]) => {
+      n._children = children;
+    };
+    return n;
+  };
+  for (
+    const id of [
+      "debug-log-toggle",
+      "debug-log-hint",
+      "debug-log-open",
+      "debug-log-download",
+      "log-viewer",
+      "log-viewer-close",
+      "log-viewer-query",
+      "log-viewer-live",
+      "log-viewer-refresh",
+      "log-viewer-download",
+      "log-viewer-status",
+      "log-viewer-list",
+    ]
+  ) nodes.set(id, makeNode(id));
+
+  const allRadio = Object.assign(makeNode("r-all"), {
+    value: "all",
+    checked: true,
+  });
+  const infoRadio = Object.assign(makeNode("r-info"), {
+    value: "info",
+    checked: true,
+  });
+  const docStub = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    body: { append: () => {} },
+    getElementById: (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, makeNode(id));
+      return nodes.get(id)!;
+    },
+    querySelectorAll: (sel: string) => {
+      if (sel.includes("log-source")) return [allRadio];
+      if (sel.includes("log-level")) return [infoRadio];
+      return [];
+    },
+    createElement: (tag: string) => makeNode(tag),
+  });
+
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: docStub,
+  });
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { pathname: "/" },
+  });
+
+  let nextTimerId = 1;
+  const timeouts = new Map<number, () => void>();
+  const intervals = new Map<number, () => void>();
+  globalThis.setTimeout = ((fn: unknown) => {
+    const id = nextTimerId++;
+    if (typeof fn === "function") timeouts.set(id, fn as () => void);
+    return id;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: number) => {
+    if (typeof id === "number") timeouts.delete(id);
+  }) as unknown as typeof clearTimeout;
+  globalThis.setInterval = ((fn: unknown) => {
+    const id = nextTimerId++;
+    if (typeof fn === "function") intervals.set(id, fn as () => void);
+    return id;
+  }) as unknown as typeof setInterval;
+  globalThis.clearInterval = ((id?: number) => {
+    if (typeof id === "number") intervals.delete(id);
+  }) as unknown as typeof clearInterval;
+
+  let getCount = 0;
+  let configReply = {
+    level: "debug",
+    baseLevel: "info",
+    debugUntil: Date.now() + 90_000 as number | null,
+  };
+  const ingestReply = {
+    accepted: 1,
+    dropped: 0,
+    level: "info",
+    baseLevel: "info",
+    debugUntil: null as number | null,
+  };
+  const resetConfigReply = {
+    level: "debug",
+    baseLevel: "debug",
+    debugUntil: null as number | null,
+  };
+  const toasts: Array<{ msg: string; ok?: boolean }> = [];
+  let releaseFlush!: () => void;
+  let flushPending = false;
+
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = String(input);
+    if (u === "/api/logs/config" && (!init?.method || init.method === "GET")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true, data: configReply }), {
+          status: 200,
+        }),
+      );
+    }
+    if (u === "/api/logs/config" && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true, data: resetConfigReply }), {
+          status: 200,
+        }),
+      );
+    }
+    if (u === "/api/logs" && init?.method === "POST") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true, data: ingestReply }), {
+          status: 200,
+        }),
+      );
+    }
+    if (u.startsWith("/api/logs?")) {
+      getCount++;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: { headSeq: 10, entries: [] },
+          }),
+          { status: 200 },
+        ),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 }),
+    );
+  };
+
+  try {
+    const lateCtx: Record<string, unknown> = {
+      model: { signedIn: true },
+      t: (k: string) => k,
+      toast: (msg: string, ok?: boolean) => {
+        toasts.push({ msg, ok });
+      },
+      localDebugEntries: () => [],
+    };
+    const dbg = createDebugLog(lateCtx);
+    Object.assign(lateCtx, dbg, {
+      flushDebugLogs: () =>
+        flushPending
+          ? new Promise<void>((r) => (releaseFlush = r))
+          : dbg.flushDebugLogs(),
+    });
+    const view = createLogsView(lateCtx);
+    Object.assign(lateCtx, view);
+
+    // 1. P2-6: polling timer firing while manual refresh is waiting on flush cannot overlap.
+    flushPending = true;
+    (nodes.get("debug-log-open") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+    await Promise.resolve();
+    assertEquals(intervals.size, 1);
+    const pollFn = [...intervals.values()][0];
+    pollFn();
+    assertEquals(getCount, 0);
+    flushPending = false;
+    releaseFlush();
+    await new Promise((r) => origSetTimeout(r, 20));
+    assertEquals(getCount, 1);
+    (nodes.get("log-viewer-close") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+
+    // 2. P2-7: GET config arms expiry + hint timers -> POST ingest resets to info -> clears both & stays info.
+    timeouts.clear();
+    await view.refreshDebugLogConfig();
+    assertEquals(nodes.get("debug-log-toggle")!.checked, true);
+    assertEquals(timeouts.size, 2);
+    const savedTimerFns = [...timeouts.values()];
+
+    dbg.logInfo("sync", "trigger-ingest");
+    await dbg.flushDebugLogs();
+    assertEquals(nodes.get("debug-log-toggle")!.checked, false);
+    assertEquals(nodes.get("debug-log-hint")!.hidden, true);
+    assertEquals(timeouts.size, 0);
+
+    // Even if old timer callbacks somehow ran, browser logger debug remains off.
+    for (const fn of savedTimerFns) fn();
+    dbg.logDebug("sync", "must-stay-dropped");
+    assertEquals(
+      dbg.localDebugEntries().some((e) => e.msg === "must-stay-dropped"),
+      false,
+    );
+
+    // 3. P2-8: ENIL_LOG_LEVEL=debug prevents disabling debug and reports env-pinned toast.
+    configReply = resetConfigReply;
+    await view.refreshDebugLogConfig();
+    const toggle = nodes.get("debug-log-toggle")!;
+    assertEquals(toggle.checked, true);
+    assertEquals(toggle.disabled, true);
+    toggle.checked = false;
+    (toggle as unknown as EventTarget).dispatchEvent(new Event("change"));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    assertEquals(toggle.checked, true);
+    assertEquals(toggle.disabled, true);
+    assertEquals(toasts[toasts.length - 1]?.msg, "debugLogEnvPinnedToast");
+    assertEquals(
+      toasts.some((item) => item.msg === "debugLogDisabledToast"),
+      false,
+    );
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
+    globalThis.fetch = origFetch;
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    if (origLoc) Object.defineProperty(globalThis, "location", origLoc);
+  }
 });

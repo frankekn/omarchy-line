@@ -77,6 +77,7 @@ export function createConnection(
     onReady = () => {},
     onRejected,
     onExpired = () => {},
+    onLog = () => {},
     offlineMessage = () => "Disconnected",
     errorMessage = () => "Request failed",
     formatError = (frame) => String(frame.error || errorMessage()),
@@ -554,6 +555,7 @@ export function createConnection(
       model,
       { quiet, resyncing },
     );
+    onLog("debug", "ws", "connecting", { reconnect, quiet });
     const socket = new WebSocketClass(url, protocols);
     const decodeState = makeStateDecoder();
     numberedProbes = false;
@@ -567,6 +569,7 @@ export function createConnection(
         !model.signedIn || model.socket !== socket ||
         syncEngine.isSnapshotReady()
       ) return;
+      onLog("warn", "ws", "socket connect/probe timed out");
       teardownSocket(socket);
       onStatus("reconnecting");
       checkRejectedSession();
@@ -575,6 +578,7 @@ export function createConnection(
     }
     socket.addEventListener("open", () => {
       if (model.socket !== socket || syncEngine.isSnapshotReady()) return;
+      onLog("debug", "ws", "socket opened");
       clearConnectTimer();
       opened = performance.now();
       measure("handshake", started);
@@ -696,6 +700,9 @@ export function createConnection(
         : null;
       const firstFrame = Boolean(stateTransition);
       if (firstFrame) {
+        onLog("info", "ws", "connected", {
+          reconnect: Boolean(stateTransition?.reconnect),
+        });
         measure("first-frame", opened);
         measure("reconnect", recoveryStarted);
         recoveryStarted = null;
@@ -737,6 +744,7 @@ export function createConnection(
     socket.addEventListener("close", () => {
       if (model.socket !== socket) return;
       const wasReady = syncEngine.isSnapshotReady();
+      onLog(wasReady ? "warn" : "info", "ws", "socket closed", { wasReady });
       teardownSocket(socket, {
         resync: false,
         resetBackoff: false,
@@ -822,6 +830,7 @@ export function createConnection(
         sessionCheck = null;
         if (expired && model.signedIn && !model.connected) {
           stop();
+          onLog("warn", "ws", "session rejected");
           onExpired();
         }
       },

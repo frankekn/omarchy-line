@@ -13,6 +13,8 @@ import {
   envInt,
   legyMode,
   loadDaemonConfig,
+  type LogLevel,
+  parseLogLevel,
   parseMediaAutoDownloadMode,
   parseNonNegInt,
   parseReadReceiptMode,
@@ -47,10 +49,39 @@ const {
   CATEGORIES_PATH,
   DRAFTS_PATH,
   RESTRICTION_PATH,
+  LOGS_DIR,
 } = paths;
 
-const services = createDaemonServices(paths);
 const {
+  MEDIA_RETENTION_MAX_AGE_MS,
+  MEDIA_RETENTION_MAX_BYTES,
+  MEDIA_AUTO_DOWNLOAD_MODE,
+  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
+  READ_RECEIPT_MODE,
+  LOG_LEVEL,
+  DEVICE,
+  LEGY,
+  HEARTBEAT_MS,
+  CHAT_LIMIT,
+  PUSH_STALE_MS,
+  WATCHDOG_MS,
+  RECONNECT_BASE_MS,
+  RECONNECT_CAP_MS,
+  PUSH_REINIT_GRACE_MS,
+  RESUME_DELAY_MS,
+  POLL_MS,
+  REQUEST_TIMEOUT_MS,
+  UPLOAD_TIMEOUT_MS,
+  REFRESH_RETRY_MS,
+  INCREMENTAL_REFRESH,
+  DECRYPT_WIDTH,
+  guardedFetch,
+  linejsInit,
+} = loadDaemonConfig(Deno.env);
+
+const services = createDaemonServices(paths, { logLevel: LOG_LEVEL });
+const {
+  debugLog,
   eventLog,
   imageCache,
   panelMediaLane,
@@ -78,33 +109,9 @@ const {
   sentRequests,
 } = services;
 
-const {
-  MEDIA_RETENTION_MAX_AGE_MS,
-  MEDIA_RETENTION_MAX_BYTES,
-  MEDIA_AUTO_DOWNLOAD_MODE,
-  MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
-  READ_RECEIPT_MODE,
-  DEVICE,
-  LEGY,
-  HEARTBEAT_MS,
-  CHAT_LIMIT,
-  PUSH_STALE_MS,
-  WATCHDOG_MS,
-  RECONNECT_BASE_MS,
-  RECONNECT_CAP_MS,
-  PUSH_REINIT_GRACE_MS,
-  RESUME_DELAY_MS,
-  POLL_MS,
-  REQUEST_TIMEOUT_MS,
-  UPLOAD_TIMEOUT_MS,
-  REFRESH_RETRY_MS,
-  INCREMENTAL_REFRESH,
-  DECRYPT_WIDTH,
-  guardedFetch,
-  linejsInit,
-} = loadDaemonConfig(Deno.env);
-
 const BOOT_ID = crypto.randomUUID();
+
+export { errorSummary } from "./debuglog.ts";
 
 export {
   AVATAR_DIR,
@@ -113,6 +120,7 @@ export {
   BOOT_ID,
   CATEGORIES_PATH,
   CHAT_LIMIT,
+  debugLog,
   DECRYPT_WIDTH,
   DELETES_PATH,
   DEVICE,
@@ -132,6 +140,8 @@ export {
   linejsInit,
   localDeletes,
   LOCK_PATH,
+  LOG_LEVEL,
+  LOGS_DIR,
   MEDIA_AUTO_DOWNLOAD_MODE,
   MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_BYTES,
   MEDIA_DIR,
@@ -143,6 +153,7 @@ export {
   NAMES_PATH,
   NOTICES_PATH,
   panelMediaLane,
+  parseLogLevel,
   parseMediaAutoDownloadMode,
   parseNonNegInt,
   parseReadReceiptMode,
@@ -187,7 +198,7 @@ export {
 };
 
 export { envInt, guardedFetch };
-export type { ReadReceiptMode };
+export type { LogLevel, ReadReceiptMode };
 
 // The media lane's retirement signal: one per process, re-armed per logout so
 // a retired session's queued media work is aborted at the lane boundary.

@@ -22,6 +22,8 @@ import { createMentionsView } from "./view-mentions.js";
 import { createStickersView } from "./view-stickers.js";
 import { createUploadView } from "./view-upload.js";
 import { createSettingsView } from "./view-settings.js";
+import { createLogsView } from "./view-logs.js";
+import { createDebugLog } from "./debug-log.js";
 import { createSwitcherView } from "./view-switcher.js";
 import { createStatusView } from "./view-status.js";
 import { createMessageActionsView } from "./view-message-actions.js";
@@ -41,6 +43,7 @@ const sync = createSyncEngine();
 const { assembling, provide, finish } = makeRegistry();
 let ctx = assembling;
 provide("app", { model, t, english, sync });
+provide("debug-log", createDebugLog(ctx));
 // The phone app's notification taps land here. Read once and dropped from the
 // address, so a reload or a shared link does not reopen it. The id rule is
 // also in frankekn/omarchy-line-android's Links.kt (docs/web.md).
@@ -91,6 +94,7 @@ provide("view-mentions", createMentionsView(ctx));
 provide("view-stickers", createStickersView(ctx));
 provide("view-upload", createUploadView(ctx));
 provide("view-settings", createSettingsView(ctx));
+provide("view-logs", createLogsView(ctx));
 provide("view-switcher", createSwitcherView(ctx));
 provide("view-status", createStatusView(ctx));
 provide("view-message-actions", createMessageActionsView(ctx));
@@ -130,7 +134,16 @@ provide(
       ctx.sessionExpired();
       ctx.flushSendQueue();
     },
-    onReady: () => ctx.retryDeferredPreviews?.(),
+    onReady: () => {
+      ctx.retryDeferredPreviews?.();
+      void ctx.refreshDebugLogConfig?.();
+    },
+    onLog: (level, scope, msg, data) => {
+      if (level === "debug") ctx.logDebug(scope, msg, data);
+      else if (level === "warn") ctx.logWarn(scope, msg, data);
+      else if (level === "error") ctx.logError(scope, msg, data);
+      else ctx.logInfo(scope, msg, data);
+    },
   }),
 );
 ctx = finish();

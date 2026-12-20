@@ -29,6 +29,7 @@ async function handle(_req: Json, _signal?: AbortSignal) {
   return {ok: true, data: [{mid: "ustub-retired", name: "Old stub member"}]};
 }
 const timings = {record(_key: string, _ms: number) {}};
+const debugLog = { emit(..._args: unknown[]) {}, capture(..._args: unknown[]) {} };
 function classifyLoginError(_error: unknown) { return "unknown"; }
 function haltForRestriction(_error: unknown) {}
 function errorLine(error: unknown) { return String(error); }

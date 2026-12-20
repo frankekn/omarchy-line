@@ -41,6 +41,7 @@ import { enrichWireError } from "../wire-errors.ts";
 import { handleCategoryCommand } from "./categories.ts";
 import { handleDraftCommand } from "./draftcommands.ts";
 import { type EventPushFilter, handleEventCommand } from "./eventcommands.ts";
+import { handleLogCommand } from "./logcommands.ts";
 import {
   handleProfileCommand,
   type ProfileCommandManager,
@@ -61,8 +62,10 @@ import {
 import {
   BOOT_ID,
   consumeClipboardForSend,
+  debugLog,
   discardClipboardStage,
   draftStore,
+  errorSummary,
   eventLog,
   localDeletes,
   MEDIA_DIR,
@@ -325,6 +328,9 @@ async function handle(
 
   const profileReply = handleProfileCommand(req, profileManager);
   if (profileReply) return await profileReply;
+
+  const logReply = handleLogCommand(req, debugLog);
+  if (logReply) return await logReply;
 
   if (cmd === "login") {
     // A stop refuses every login: the process exits within 2 s, and "a login
@@ -840,6 +846,11 @@ function reportCommandFailure(
       errorLine(error)
     }`,
   );
+  debugLog.capture("error", "cmd", `${cmd} failed`, {
+    cmd,
+    background,
+    ...errorSummary(error),
+  });
 }
 
 /**
@@ -903,6 +914,12 @@ async function servePanel(
       },
       recordTiming(key, elapsedMs) {
         timings.record(key, elapsedMs);
+        if (key !== "cmd.logsQuery" && key !== "cmd.logsIngest") {
+          debugLog.emit("debug", "cmd", "command completed", {
+            cmd: key,
+            elapsedMs: Math.round(elapsedMs * 10) / 10,
+          });
+        }
       },
     });
   } finally {
@@ -965,7 +982,14 @@ export function createLocalBridgeBus(): LocalBridgeBus {
             error: refusalText(error),
           });
         } finally {
-          timings.record(`cmd.${cmd}`, performance.now() - started);
+          const elapsedMs = performance.now() - started;
+          timings.record(`cmd.${cmd}`, elapsedMs);
+          if (cmd !== "logsQuery" && cmd !== "logsIngest") {
+            debugLog.emit("debug", "cmd", "command completed", {
+              cmd: `cmd.${cmd}`,
+              elapsedMs: Math.round(elapsedMs * 10) / 10,
+            });
+          }
         }
       };
 

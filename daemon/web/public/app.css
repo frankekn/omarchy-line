@@ -2869,15 +2869,22 @@ button.mention {
     env(safe-area-inset-right, 0px)));
   scroll-padding-top: 72px;
 }
+#log-viewer {
+  width: min(44rem, calc(100vw - 24px - env(safe-area-inset-left, 0px) -
+    env(safe-area-inset-right, 0px)));
+}
 @media (max-width: 400px) {
-  #settings .settings-body {
+  #settings .settings-body,
+  #log-viewer .log-viewer-body {
     padding-inline: 16px;
   }
-  #settings > .settings-header {
+  #settings > .settings-header,
+  #log-viewer > .settings-header {
     padding-inline: 16px 8px;
   }
 }
-#settings > .settings-header {
+#settings > .settings-header,
+#log-viewer > .settings-header {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -3098,9 +3105,155 @@ button.mention {
   background: var(--panel2);
 }
 @media (hover:hover) and (pointer:fine) {
-  .push-actions .text-button:hover:not(:disabled) {
+  .push-actions .text-button:hover:not(:disabled),
+  .debug-log-actions .text-button:hover:not(:disabled),
+  .log-viewer-actions .text-button:hover:not(:disabled) {
     background: var(--hover);
   }
+}
+.debug-logs-section {
+  display: grid;
+  gap: 8px;
+}
+.debug-logs-section h3 {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: calc(14rem / 14);
+  font-weight: 600;
+}
+.debug-logs-section .settings-hint[hidden] {
+  display: none;
+}
+.debug-log-actions,
+.log-viewer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.debug-log-actions .text-button,
+.log-viewer-actions .text-button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: calc(14rem / 14);
+  background: var(--panel2);
+  color: var(--text);
+}
+.log-viewer-body {
+  display: grid;
+  gap: 12px;
+  padding: 8px 24px 24px;
+}
+.log-viewer-filters {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+.log-viewer-filters fieldset,
+.log-viewer-search {
+  min-width: 0;
+}
+.text-sizes.log-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+}
+.text-sizes.log-filter-chips label {
+  flex: 1 1 auto;
+  padding: 0 12px;
+  font-size: calc(14rem / 14);
+}
+.log-viewer-search input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel2);
+  color: var(--text);
+}
+.log-viewer-search input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.log-viewer-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.log-viewer-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12rem / 14);
+  font-variant-numeric: tabular-nums;
+}
+.log-viewer-list {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 160px;
+  max-height: 48dvh;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+.log-empty {
+  margin: 12px 0;
+}
+.log-row {
+  min-width: 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--panel2);
+  display: grid;
+  gap: 4px;
+}
+.log-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: calc(12rem / 14);
+}
+.log-row-level {
+  font-weight: 600;
+  color: var(--accent);
+}
+.log-row[data-level="debug"] .log-row-level {
+  color: var(--muted);
+}
+.log-row[data-level="warn"] .log-row-level {
+  color: var(--warn);
+}
+.log-row[data-level="error"] .log-row-level {
+  color: var(--danger);
+}
+.log-row-source {
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.log-row-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.log-row-msg {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(14rem / 14);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.log-row-data {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12rem / 14);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 /* Daemon status in the settings dialog. */
 .daemon-status h3 {

@@ -5990,3 +5990,644 @@ Deno.test("serveFile returns 503 Retry-After when thumbnail transcode queue is f
     await Deno.remove(stateDir, { recursive: true });
   }
 });
+
+Deno.test("/api/logs, /api/logs/config, and /api/logs/export enforce auth, CSRF, size limits, and profile scoping", async () => {
+  const baseDir = await Deno.makeTempDir({ prefix: "enil-web-logs-" });
+  const workDir = `${baseDir}/profiles/work`;
+  await Deno.mkdir(`${baseDir}/media`, { recursive: true });
+  await Deno.mkdir(`${workDir}/media`, { recursive: true });
+  await Deno.writeTextFile(
+    `${baseDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  await Deno.writeTextFile(
+    `${workDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+
+  const defaultCalls: Array<Record<string, unknown>> = [];
+  const workCalls: Array<Record<string, unknown>> = [];
+
+  const listenLogsSock = (
+    path: string,
+    profileTag: string,
+    calls: Array<Record<string, unknown>>,
+  ) => {
+    const listener = Deno.listen({ transport: "unix", path });
+    const conns = new Set<Deno.UnixConn>();
+    const loop = (async () => {
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      for await (const conn of listener) {
+        conns.add(conn);
+        void (async () => {
+          try {
+            const buf = new Uint8Array(65_536);
+            let text = "";
+            for (;;) {
+              const n = await conn.read(buf);
+              if (n === null) break;
+              text += decoder.decode(buf.subarray(0, n), { stream: true });
+              let nl: number;
+              while ((nl = text.indexOf("\n")) >= 0) {
+                const raw = text.slice(0, nl).trim();
+                text = text.slice(nl + 1);
+                if (!raw) continue;
+                const req = JSON.parse(raw) as Record<string, unknown>;
+                calls.push(req);
+                let reply: Record<string, unknown>;
+                if (req.cmd === "logsQuery") {
+                  reply = {
+                    ok: true,
+                    data: {
+                      config: {
+                        level: "debug",
+                        baseLevel: "info",
+                        debugUntil: 1_700_000_060_000,
+                        maxBytes: 4_194_304,
+                        maxFiles: 3,
+                        headSeq: 2,
+                        droppedWebEvents: 0,
+                      },
+                      headSeq: 2,
+                      truncated: false,
+                      entries: [{
+                        seq: 2,
+                        ts: 1_700_000_000_000,
+                        iso: "2023-11-14T22:13:20.000Z",
+                        level: "info",
+                        source: "daemon",
+                        scope: profileTag,
+                        msg: `hello-${profileTag}`,
+                      }],
+                    },
+                  };
+                } else if (req.cmd === "logsConfig") {
+                  if (req.level === "trace") {
+                    reply = { ok: false, error: "不支援的 log 等級" };
+                  } else {
+                    reply = {
+                      ok: true,
+                      data: {
+                        level: req.reset === true
+                          ? "info"
+                          : typeof req.level === "string"
+                          ? req.level
+                          : "info",
+                        baseLevel: "info",
+                        debugUntil: typeof req.ttlMs === "number"
+                          ? 1_700_000_060_000
+                          : null,
+                        maxBytes: 4_194_304,
+                        maxFiles: 3,
+                        headSeq: 2,
+                        droppedWebEvents: 0,
+                      },
+                    };
+                  }
+                } else if (req.cmd === "logsIngest") {
+                  const arr = Array.isArray(req.entries) ? req.entries : [];
+                  reply = {
+                    ok: true,
+                    data: {
+                      accepted: arr.length,
+                      dropped: 0,
+                      level: "info",
+                    },
+                  };
+                } else {
+                  reply = { ok: false, error: "unknown cmd" };
+                }
+                const payload = encoder.encode(
+                  JSON.stringify({ id: req.id, ...reply }) + "\n",
+                );
+                let off = 0;
+                while (off < payload.length) {
+                  off += await conn.write(payload.subarray(off));
+                }
+              }
+            }
+          } catch {
+            /* listener closed */
+          } finally {
+            conns.delete(conn);
+            try {
+              conn.close();
+            } catch { /* closed */ }
+          }
+        })();
+      }
+    })();
+    return async () => {
+      try {
+        listener.close();
+      } catch { /* closed */ }
+      for (const c of conns) {
+        try {
+          c.close();
+        } catch { /* closed */ }
+      }
+      await loop.catch(() => {});
+    };
+  };
+
+  const stopDefaultSock = listenLogsSock(
+    `${baseDir}/sock`,
+    "default",
+    defaultCalls,
+  );
+  const stopWorkSock = listenLogsSock(`${workDir}/sock`, "work", workCalls);
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir: baseDir,
+    profiles: {
+      stateDirOf: (name) => (name === "work" ? workDir : null),
+      list: () => Promise.resolve([]),
+      add: () => Promise.resolve({}),
+      remove: () => Promise.resolve(),
+    },
+    log: () => {},
+  });
+
+  try {
+    // 1. Unauthenticated requests return 401.
+    for (
+      const [method, path] of [
+        ["GET", "/api/logs"],
+        ["POST", "/api/logs"],
+        ["GET", "/api/logs/config"],
+        ["POST", "/api/logs/config"],
+        ["GET", "/api/logs/export"],
+      ] as const
+    ) {
+      const res = await web.handle(
+        get(path, {
+          method,
+          headers: { host: ADDR, origin: `http://${ADDR}` },
+          ...(method === "POST" ? { body: "{}" } : {}),
+        }),
+      );
+      assertEquals(res.status, 401, `${method} ${path}`);
+    }
+
+    const cookie = await signedInCookie(web);
+
+    // 2. Cross-site GET and cross-origin POST return 403.
+    for (
+      const path of ["/api/logs", "/api/logs/config", "/api/logs/export"]
+    ) {
+      const res = await web.handle(
+        get(path, {
+          headers: {
+            cookie,
+            host: ADDR,
+            "sec-fetch-site": "cross-site",
+          },
+        }),
+      );
+      assertEquals(res.status, 403, `cross-site ${path}`);
+    }
+    const crossPost = await web.handle(
+      get("/api/logs", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: "https://evil.example" },
+        body: JSON.stringify({ entries: [] }),
+      }),
+    );
+    assertEquals(crossPost.status, 403);
+
+    // 3. GET /api/logs forwards filter params.
+    const queryRes = await web.handle(
+      get(
+        "/api/logs?level=warn&source=web&scope=upload&q=fail&sinceSeq=1&limit=25",
+        { headers: { cookie, host: ADDR } },
+      ),
+    );
+    assertEquals(queryRes.status, 200);
+    const queryBody = await queryRes.json();
+    assertEquals(queryBody.ok, true);
+    assertEquals(queryBody.data.entries[0].msg, "hello-default");
+    assertEquals(defaultCalls.at(-1), {
+      id: 1,
+      cmd: "logsQuery",
+      level: "warn",
+      source: "web",
+      scope: "upload",
+      query: "fail",
+      sinceSeq: 1,
+      limit: 25,
+    });
+
+    // 4. POST /api/logs validates array and enforces 32_768 byte body limit.
+    const badBatch = await web.handle(
+      get("/api/logs", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({ entries: "nope" }),
+      }),
+    );
+    assertEquals(badBatch.status, 400);
+
+    const tooBig = await web.handle(
+      get("/api/logs", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({
+          entries: [{ level: "info", scope: "ui", msg: "x".repeat(33_000) }],
+        }),
+      }),
+    );
+    assertEquals(tooBig.status, 413);
+
+    const okBatch = await web.handle(
+      get("/api/logs", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({
+          entries: [{ level: "info", scope: "ws", msg: "connected" }],
+        }),
+      }),
+    );
+    assertEquals(okBatch.status, 200);
+    assertEquals((await okBatch.json()).data.accepted, 1);
+
+    // 5. GET & POST /api/logs/config plus invalid level -> 400.
+    const cfgGet = await web.handle(
+      get("/api/logs/config", { headers: { cookie, host: ADDR } }),
+    );
+    assertEquals(cfgGet.status, 200);
+
+    const cfgSet = await web.handle(
+      get("/api/logs/config", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({ level: "debug", ttlMs: 1_800_000 }),
+      }),
+    );
+    assertEquals(cfgSet.status, 200);
+    assertEquals((await cfgSet.json()).data.level, "debug");
+
+    const cfgBad = await web.handle(
+      get("/api/logs/config", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({ level: "trace" }),
+      }),
+    );
+    assertEquals(cfgBad.status, 400);
+
+    for (
+      const badTtlBody of [
+        { level: "debug", ttlMs: -1 },
+        { level: "debug", ttlMs: 0 },
+        { level: "debug", ttlMs: "10" },
+        { level: "debug", ttlMs: 86_400_001 },
+      ]
+    ) {
+      const res = await web.handle(
+        get("/api/logs/config", {
+          method: "POST",
+          headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+          body: JSON.stringify(badTtlBody),
+        }),
+      );
+      assertEquals(res.status, 400, JSON.stringify(badTtlBody));
+    }
+
+    // 5b. HTTP POST /api/logs forwards >30 items intact so daemon tracks drops.
+    const bigBatchEntries = Array.from({ length: 33 }, (_, i) => ({
+      level: "info",
+      scope: "ui",
+      msg: `m-${i}`,
+    }));
+    const bigBatchRes = await web.handle(
+      get("/api/logs", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({ entries: bigBatchEntries }),
+      }),
+    );
+    assertEquals(bigBatchRes.status, 200);
+    const forwarded = defaultCalls.at(-1)?.entries as unknown[] | undefined;
+    assertEquals(forwarded?.length, 33);
+
+    // 6. GET /api/logs/export returns attachment + enil-debug-v1 payload.
+    const expRes = await web.handle(
+      get("/api/logs/export", { headers: { cookie, host: ADDR } }),
+    );
+    assertEquals(expRes.status, 200);
+    assertEquals(
+      expRes.headers.get("content-type"),
+      "application/json; charset=utf-8",
+    );
+    assertMatchExportHeaders(expRes, "default");
+    const expJson = await expRes.json();
+    assertEquals(expJson.format, "enil-debug-v1");
+    assertEquals(expJson.profile, "default");
+    assertEquals(expJson.count, 1);
+
+    // 7. Profile-scoped /p/work/api/logs* routes to work socket.
+    const workIngest = await web.handle(
+      get("/p/work/api/logs", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({
+          entries: [{ level: "warn", scope: "upload", msg: "work-warn" }],
+        }),
+      }),
+    );
+    assertEquals(workIngest.status, 200);
+
+    const workCfg = await web.handle(
+      get("/p/work/api/logs/config", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: JSON.stringify({ reset: true }),
+      }),
+    );
+    assertEquals(workCfg.status, 200);
+
+    const workQuery = await web.handle(
+      get("/p/work/api/logs", { headers: { cookie, host: ADDR } }),
+    );
+    assertEquals(workQuery.status, 200);
+    assertEquals((await workQuery.json()).data.entries[0].msg, "hello-work");
+
+    const workExp = await web.handle(
+      get("/p/work/api/logs/export", { headers: { cookie, host: ADDR } }),
+    );
+    assertEquals(workExp.status, 200);
+    assertMatchExportHeaders(workExp, "work");
+    const workExpJson = await workExp.json();
+    assertEquals(workExpJson.profile, "work");
+    assertEquals(workCalls.map((c) => c.cmd), [
+      "logsIngest",
+      "logsConfig",
+      "logsQuery",
+      "logsQuery",
+    ]);
+  } finally {
+    web.close();
+    await stopDefaultSock();
+    await stopWorkSock();
+    await Deno.remove(baseDir, { recursive: true });
+  }
+});
+
+function assertMatchExportHeaders(res: Response, profile: string): void {
+  const disp = res.headers.get("content-disposition") ?? "";
+  assert(
+    disp.startsWith(`attachment; filename="enil-debug-${profile}-`) &&
+      disp.endsWith('.json"'),
+    `unexpected Content-Disposition: ${disp}`,
+  );
+  assertEquals(res.headers.get("cache-control"), "no-store");
+}
+
+Deno.test("/api/logs returns 503 when MAX_LOGS_PENDING (16) requests are in flight", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-web-logs-cap-" });
+  await Deno.mkdir(`${stateDir}/media`, { recursive: true });
+  await Deno.writeTextFile(
+    `${stateDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  const releases: Array<() => void> = [];
+  const listener = Deno.listen({
+    transport: "unix",
+    path: `${stateDir}/sock`,
+  });
+  const conns = new Set<Deno.UnixConn>();
+  const acceptLoop = (async () => {
+    const encoder = new TextEncoder();
+    for await (const conn of listener) {
+      conns.add(conn);
+      void (async () => {
+        try {
+          const buf = new Uint8Array(4096);
+          const n = await conn.read(buf);
+          if (n === null) return;
+          const req = JSON.parse(
+            new TextDecoder().decode(buf.subarray(0, n)).trim(),
+          ) as { id: number };
+          await new Promise<void>((r) => releases.push(r));
+          const reply = encoder.encode(
+            JSON.stringify({
+              id: req.id,
+              ok: true,
+              data: {
+                config: {
+                  level: "info",
+                  baseLevel: "info",
+                  debugUntil: null,
+                  maxBytes: 4_194_304,
+                  maxFiles: 3,
+                  headSeq: 0,
+                  droppedWebEvents: 0,
+                },
+                headSeq: 0,
+                truncated: false,
+                entries: [],
+              },
+            }) + "\n",
+          );
+          await conn.write(reply);
+        } catch {
+          /* closed */
+        } finally {
+          conns.delete(conn);
+          try {
+            conn.close();
+          } catch { /* closed */ }
+        }
+      })();
+    }
+  })();
+
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir,
+    log: () => {},
+  });
+  const pending: Array<Promise<Response>> = [];
+  try {
+    const cookie = await signedInCookie(web);
+    for (let i = 0; i < 16; i++) {
+      pending.push(
+        web.handle(get("/api/logs", { headers: { cookie, host: ADDR } })),
+      );
+    }
+    const deadline = Date.now() + 2_000;
+    while (releases.length < 16 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const res17 = await web.handle(
+      get("/api/logs", { headers: { cookie, host: ADDR } }),
+    );
+    assertEquals(res17.status, 503);
+    await res17.body?.cancel();
+  } finally {
+    while (releases.length) releases.shift()!();
+    await Promise.allSettled(
+      pending.map((p) => p.then((r) => r.body?.cancel().catch(() => {}))),
+    );
+    web.close();
+    try {
+      listener.close();
+    } catch { /* closed */ }
+    for (const c of conns) {
+      try {
+        c.close();
+      } catch { /* closed */ }
+    }
+    await acceptLoop.catch(() => {});
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("/p/work server diagnostics route to work daemon without leaking into default onLog (P2-L)", async () => {
+  const baseDir = await Deno.makeTempDir({ prefix: "enil-web-proflog-" });
+  const workDir = `${baseDir}/profiles/work`;
+  await Deno.mkdir(`${baseDir}/media`, { recursive: true });
+  await Deno.mkdir(`${workDir}/media`, { recursive: true });
+  await Deno.writeTextFile(
+    `${baseDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  await Deno.writeTextFile(
+    `${workDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+
+  const workLogs: Array<Record<string, unknown>> = [];
+  const defaultLogs: Array<Record<string, unknown>> = [];
+  const listener = Deno.listen({
+    transport: "unix",
+    path: `${workDir}/sock`,
+  });
+  const conns = new Set<Deno.UnixConn>();
+  const acceptLoop = (async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    for await (const conn of listener) {
+      conns.add(conn);
+      void (async () => {
+        try {
+          const buf = new Uint8Array(16_384);
+          let text = "";
+          for (;;) {
+            const n = await conn.read(buf);
+            if (n === null) break;
+            text += decoder.decode(buf.subarray(0, n), { stream: true });
+            let nl: number;
+            while ((nl = text.indexOf("\n")) >= 0) {
+              const raw = text.slice(0, nl).trim();
+              text = text.slice(nl + 1);
+              if (!raw) continue;
+              const req = JSON.parse(raw) as Record<string, unknown>;
+              if (req.cmd === "logsIngest") {
+                const entries = Array.isArray(req.entries)
+                  ? req.entries as Array<Record<string, unknown>>
+                  : [];
+                workLogs.push(...entries);
+                await conn.write(
+                  encoder.encode(
+                    JSON.stringify({
+                      id: req.id,
+                      ok: true,
+                      data: { accepted: entries.length, dropped: 0 },
+                    }) + "\n",
+                  ),
+                );
+              } else {
+                // Force 5xx path on history/download so emitProfileLog fires.
+                await conn.write(
+                  encoder.encode(
+                    JSON.stringify({
+                      id: req.id,
+                      ok: false,
+                      error: "boom",
+                    }) + "\n",
+                  ),
+                );
+              }
+            }
+          }
+        } catch {
+          /* closed */
+        } finally {
+          conns.delete(conn);
+          try {
+            conn.close();
+          } catch { /* closed */ }
+        }
+      })();
+    }
+  })();
+
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir: baseDir,
+    profiles: {
+      stateDirOf: (name) => (name === "work" ? workDir : null),
+      list: () => Promise.resolve([]),
+      add: () => Promise.resolve({}),
+      remove: () => Promise.resolve(),
+    },
+    onLog: (level, scope, msg, data) => {
+      defaultLogs.push({ level, scope, msg, data });
+    },
+    log: () => {},
+  });
+
+  try {
+    const cookie = await signedInCookie(web);
+
+    const up = await web.handle(
+      get("/p/work/api/upload", {
+        method: "POST",
+        headers: { cookie, host: ADDR, origin: `http://${ADDR}` },
+        body: new Uint8Array(0),
+      }),
+    );
+    assert(up.status >= 400);
+
+    const hist = await web.handle(
+      get("/p/work/api/history?chat=u1&count=10", {
+        headers: { cookie, host: ADDR },
+      }),
+    );
+    assert(hist.status >= 500);
+
+    const open = await web.handle(
+      get("/p/work/api/open?chat=u1&messageId=m1", {
+        headers: { cookie, host: ADDR },
+      }),
+    );
+    assert(open.status >= 500);
+
+    assertEquals(defaultLogs.length, 0);
+    assertEquals(workLogs.length, 3);
+    assertEquals(
+      workLogs.map((e) => e.scope),
+      ["web-upload", "web", "web-media"],
+    );
+    for (const e of workLogs) {
+      assertEquals((e.data as { profile?: string })?.profile, "work");
+    }
+  } finally {
+    web.close();
+    try {
+      listener.close();
+    } catch { /* closed */ }
+    for (const c of conns) {
+      try {
+        c.close();
+      } catch { /* closed */ }
+    }
+    await acceptLoop.catch(() => {});
+    await Deno.remove(baseDir, { recursive: true });
+  }
+});

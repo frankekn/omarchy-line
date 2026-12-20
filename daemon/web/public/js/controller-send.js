@@ -88,6 +88,10 @@ export function createSendController(ctx) {
         renderMessages,
       });
     }).catch((error) => {
+      ctx.logWarn?.("send", "message send failed", {
+        cmd: message.cmd,
+        ...(typeof error?.code === "string" ? { code: error.code } : {}),
+      });
       settleSendFailure(model, flight, error, {
         pendingFor,
         writePending,

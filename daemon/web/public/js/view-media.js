@@ -105,6 +105,9 @@ export function createMediaView(ctx) {
       link.click();
       link.remove();
     } catch (error) {
+      ctx.logWarn?.("media", "download failed", {
+        errorClass: error instanceof Error ? error.name : "Error",
+      });
       displayError(error);
     }
   }
@@ -1050,7 +1053,10 @@ export function createMediaView(ctx) {
     }
     const path = await requestOriginal(account, chat, message, null).promise;
     const response = await fetch(fileUrl(path));
-    if (!response.ok) throw new Error(t("mediaFailed"));
+    if (!response.ok) {
+      ctx.logWarn?.("media", "audio fetch failed", { status: response.status });
+      throw new Error(t("mediaFailed"));
+    }
     const bytes = await response.arrayBuffer();
     const type = response.headers.get("content-type") === "video/mp4"
       ? "audio/mp4"

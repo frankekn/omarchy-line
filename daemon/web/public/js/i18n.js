@@ -323,6 +323,61 @@ const strings = {
   statusSynced: ["上次同步", "Last sync"],
   statusFailures: ["連續同步失敗", "Sync failures in a row"],
   statusUpdated: ["狀態更新", "State updated"],
+  // Debug logs & diagnostic export.
+  debugLogs: ["除錯日誌", "Debug logs"],
+  debugLogEnable: [
+    "暫時開啟詳細除錯（30 分鐘）",
+    "Enable verbose debug logs (30 min)",
+  ],
+  debugLogView: ["查看日誌", "View logs"],
+  debugLogDownload: ["下載診斷檔", "Download diagnostics"],
+  debugLogUntilHint: [
+    "詳細除錯中（剩餘約 {min} 分鐘）",
+    "Verbose logging active (~{min} min left)",
+  ],
+  debugLogPersistentHint: [
+    "詳細除錯中（由環境變數啟用）",
+    "Verbose logging active (via environment)",
+  ],
+  debugLogEnabledToast: [
+    "已開啟 30 分鐘詳細除錯",
+    "Verbose logging enabled for 30 min",
+  ],
+  debugLogDisabledToast: [
+    "已恢復一般除錯等級",
+    "Restored normal log level",
+  ],
+  debugLogEnvPinnedToast: [
+    "詳細除錯由環境變數啟用，無法從設定關閉",
+    "Verbose logging is pinned by environment",
+  ],
+  debugLogUpdateFailed: ["無法更新除錯設定", "Could not update log level"],
+  debugLogEmpty: ["沒有符合條件的日誌。", "No matching log entries."],
+  debugLogCount: ["顯示 {count} 筆", "{count} entries"],
+  debugLogModeDebug: ["詳細除錯中", "Debug mode"],
+  debugLogOfflineFallback: [
+    "僅顯示瀏覽器本機暫存",
+    "Browser buffer only",
+  ],
+  debugLogExportReady: ["已下載診斷檔", "Diagnostics downloaded"],
+  debugLogOfflineExport: [
+    "daemon 離線，已下載瀏覽器暫存",
+    "Daemon offline; downloaded browser buffer",
+  ],
+  debugLogSource: ["來源", "Source"],
+  debugLogSourceAll: ["全部", "All"],
+  debugLogSourceDaemon: ["Daemon", "Daemon"],
+  debugLogSourceWeb: ["Web", "Web"],
+  debugLogMinLevel: ["等級", "Level"],
+  debugLogLevelDebug: ["Debug+", "Debug+"],
+  debugLogLevelInfo: ["Info+", "Info+"],
+  debugLogLevelWarn: ["Warn+", "Warn+"],
+  debugLogLevelError: ["Error", "Error"],
+  debugLogSearchPlaceholder: [
+    "篩選模組或訊息關鍵字",
+    "Filter scope or message",
+  ],
+  debugLogLive: ["自動更新", "Auto-refresh"],
   // Message actions, voice and location.
   copy: ["複製", "Copy"],
   copied: ["已複製", "Copied"],

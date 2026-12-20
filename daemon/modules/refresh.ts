@@ -7,7 +7,9 @@ import { RefreshDebouncer, systemTimers } from "../refreshcontrol.ts";
 import { summaryMessageIsCurrent } from "../chatsummary.ts";
 import {
   CHAT_LIMIT,
+  debugLog,
   DECRYPT_WIDTH,
+  errorSummary,
   INCREMENTAL_REFRESH,
   localDeletes,
   REFRESH_RETRY_MS,
@@ -366,6 +368,13 @@ async function runRefresh(
       `[chats] decrypt hits=${hits} miss=${misses.length} failed=${failed} ` +
         `noid=${noId} width=${DECRYPT_WIDTH}`,
     );
+    debugLog.capture("debug", "refresh", "chats decrypt summary", {
+      hits,
+      miss: misses.length,
+      failed,
+      noId,
+      width: DECRYPT_WIDTH,
+    });
     for (let i = 0; i < built.length; i++) {
       const row = built[i];
       if (!row) return false;
@@ -530,8 +539,13 @@ async function runRefresh(
       haltIfCurrent(c, generation, e);
       return false;
     }
-    console.error("[chats] refresh failed:", errorLine(e));
+    const err = errorLine(e);
+    console.error("[chats] refresh failed:", err);
     const kind = classifyLoginError(e);
+    debugLog.capture("error", "refresh", "chats refresh failed", {
+      reason: kind,
+      ...errorSummary(e),
+    });
     noteRefreshFailed(kind);
     if (kind === "restricted" && !restriction) haltForRestriction(e);
     // guardedFetch now makes a dead post-suspend connection fail within 30s

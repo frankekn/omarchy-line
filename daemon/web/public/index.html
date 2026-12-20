@@ -52,6 +52,8 @@
     <link rel="modulepreload" href="/js/view-mentions.js">
     <link rel="modulepreload" href="/js/view-messages.js">
     <link rel="modulepreload" href="/js/view-settings.js">
+    <link rel="modulepreload" href="/js/view-logs.js">
+    <link rel="modulepreload" href="/js/debug-log.js">
     <link rel="modulepreload" href="/js/view-stickers.js">
     <link rel="modulepreload" href="/js/view-upload.js">
     <link rel="modulepreload" href="/js/view-switcher.js">
@@ -462,6 +464,19 @@
           <h3 id="daemon-status-title" data-i18n="daemonStatus">狀態</h3>
           <dl id="daemon-status-list"></dl>
         </section>
+        <section id="debug-logs-section" class="debug-logs-section"
+          aria-labelledby="debug-logs-title">
+          <h3 id="debug-logs-title" data-i18n="debugLogs">除錯日誌</h3>
+          <label class="settings-toggle"><input id="debug-log-toggle"
+              type="checkbox"><span data-i18n="debugLogEnable">暫時開啟詳細除錯（30 分鐘）</span></label>
+          <p id="debug-log-hint" class="settings-hint" hidden></p>
+          <div class="debug-log-actions">
+            <button id="debug-log-open" class="text-button" type="button"
+              data-i18n="debugLogView">查看日誌</button>
+            <button id="debug-log-download" class="text-button" type="button"
+              data-i18n="debugLogDownload">下載診斷檔</button>
+          </div>
+        </section>
         <fieldset id="profile-bar" class="profile-section" hidden>
           <legend data-i18n="profiles">多帳號</legend>
           <div class="profile-bar">
@@ -663,6 +678,57 @@
           </div>
           <div id="album-photo-stage" class="album-photo-stage"></div>
         </div>
+      </div>
+    </dialog>
+    <dialog id="log-viewer" class="settings log-viewer"
+      aria-labelledby="log-viewer-title">
+      <div class="settings-header">
+        <h2 id="log-viewer-title" data-i18n="debugLogs">除錯日誌</h2>
+        <button id="log-viewer-close" class="icon-button" type="button"
+          data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="log-viewer-body">
+        <div class="log-viewer-filters">
+          <fieldset>
+            <legend data-i18n="debugLogSource">來源</legend>
+            <div class="text-sizes log-filter-chips">
+              <label><input type="radio" name="log-source" value="all" checked><span data-i18n="debugLogSourceAll">全部</span></label>
+              <label><input type="radio" name="log-source" value="daemon"><span data-i18n="debugLogSourceDaemon">Daemon</span></label>
+              <label><input type="radio" name="log-source" value="web"><span data-i18n="debugLogSourceWeb">Web</span></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend data-i18n="debugLogMinLevel">等級</legend>
+            <div class="text-sizes log-filter-chips">
+              <label><input type="radio" name="log-level" value="debug"><span data-i18n="debugLogLevelDebug">Debug+</span></label>
+              <label><input type="radio" name="log-level" value="info" checked><span data-i18n="debugLogLevelInfo">Info+</span></label>
+              <label><input type="radio" name="log-level" value="warn"><span data-i18n="debugLogLevelWarn">Warn+</span></label>
+              <label><input type="radio" name="log-level" value="error"><span data-i18n="debugLogLevelError">Error</span></label>
+            </div>
+          </fieldset>
+          <div class="log-viewer-search">
+            <label for="log-viewer-query" class="sr-only"
+              data-i18n="debugLogSearchPlaceholder">篩選模組或訊息關鍵字</label>
+            <input id="log-viewer-query" type="search" autocomplete="off"
+              spellcheck="false" enterkeyhint="search"
+              data-placeholder="debugLogSearchPlaceholder"
+              placeholder="篩選模組或訊息關鍵字">
+          </div>
+          <div class="log-viewer-toolbar">
+            <label class="settings-toggle"><input id="log-viewer-live"
+                type="checkbox" checked><span data-i18n="debugLogLive">自動更新</span></label>
+            <div class="log-viewer-actions">
+              <button id="log-viewer-refresh" class="text-button" type="button"
+                data-i18n="refresh">重新整理</button>
+              <button id="log-viewer-download" class="text-button" type="button"
+                data-i18n="debugLogDownload">下載診斷檔</button>
+            </div>
+          </div>
+          <p id="log-viewer-status" class="log-viewer-status" role="status"></p>
+        </div>
+        <div id="log-viewer-list" class="log-viewer-list" role="log"
+          aria-live="polite" aria-labelledby="log-viewer-title"></div>
       </div>
     </dialog>
   </body>
