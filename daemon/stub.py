@@ -1839,12 +1839,14 @@ def _stub_logs_ingest(req):
     entries = req.get("entries")
     if not isinstance(entries, list):
         return {"ok": False, "error": "entries 必須是陣列"}
+    source = "daemon" if req.get("source") == "daemon" else "web"
     accepted = 0
     dropped = max(0, len(entries) - 30)
     with lock:
         now_ms = int(time.time() * 1000)
-        cutoff = now_ms - _STUB_WEB_RATE_WINDOW_MS
-        _stub_web_hits[:] = [t for t in _stub_web_hits if t >= cutoff]
+        if source == "web":
+            cutoff = now_ms - _STUB_WEB_RATE_WINDOW_MS
+            _stub_web_hits[:] = [t for t in _stub_web_hits if t >= cutoff]
         current = _stub_effective_log_level()
         min_rank = _LOG_RANKS[current]
         for item in entries[:30]:
@@ -1856,7 +1858,7 @@ def _stub_logs_ingest(req):
                 level = "info"
             if _LOG_RANKS[level] < min_rank:
                 continue
-            if len(_stub_web_hits) >= _STUB_WEB_RATE_LIMIT:
+            if source == "web" and len(_stub_web_hits) >= _STUB_WEB_RATE_LIMIT:
                 dropped += 1
                 continue
             msg = _stub_clean_msg(item.get("msg"))
@@ -1870,8 +1872,8 @@ def _stub_logs_ingest(req):
                 "iso": time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
                                      time.gmtime(now_ms / 1000)),
                 "level": level,
-                "source": "web",
-                "scope": str(item.get("scope") or "web")[:40],
+                "source": source,
+                "scope": str(item.get("scope") or source)[:40],
                 "msg": msg,
             }
             if isinstance(item.get("data"), dict):
@@ -1879,9 +1881,11 @@ def _stub_logs_ingest(req):
             _stub_logs.append(rec)
             if len(_stub_logs) > 500:
                 _stub_logs.pop(0)
-            _stub_web_hits.append(now_ms)
+            if source == "web":
+                _stub_web_hits.append(now_ms)
             accepted += 1
-        _stub_log_config["droppedWebEvents"] += dropped
+        if source == "web":
+            _stub_log_config["droppedWebEvents"] += dropped
         return {
             "ok": True,
             "data": {

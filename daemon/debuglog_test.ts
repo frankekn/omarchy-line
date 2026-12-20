@@ -854,8 +854,9 @@ Deno.test("debuglog preserves valid trailing JSON without newline (P2-B), holds 
       await sameInstance.close();
       const rawSame = (await Deno.readTextFile(`${dirPartial}/debug.jsonl`))
         .trim().split("\n");
-      assertEquals(rawSame.length, 3);
-      assertEquals(JSON.parse(rawSame[2]).msg, "fourth-ok-same-instance");
+      assertEquals(rawSame.length, 4);
+      assertEquals(JSON.parse(rawSame[2]).msg, "third-fails");
+      assertEquals(JSON.parse(rawSame[3]).msg, "fourth-ok-same-instance");
     } finally {
       Object.defineProperty(Deno, "open", origOpenDesc);
       await sameInstance.close();
@@ -1046,5 +1047,236 @@ Deno.test("debuglog resists rotation races during query (P2-1), preserves valid 
   } finally {
     Object.defineProperty(Deno, "stat", origStatDesc);
     await Deno.remove(dirStatFail, { recursive: true });
+  }
+});
+
+Deno.test("debuglog batches opens per flush, preserves archives on partial rotation, requeues up to maxQueue, and supports daemon ingest", async () => {
+  const origOpenDesc = Object.getOwnPropertyDescriptor(Deno, "open")!;
+  const origChmodDesc = Object.getOwnPropertyDescriptor(Deno, "chmod")!;
+  const origRenameDesc = Object.getOwnPropertyDescriptor(Deno, "rename")!;
+
+  // 1. Single Deno.open and Deno.chmod per flushed batch + burst flush coalescing.
+  const dirBatch = await Deno.makeTempDir({ prefix: "enil-dbg-batch-" });
+  try {
+    let openCalls = 0;
+    let chmodCalls = 0;
+    Object.defineProperty(Deno, "open", {
+      configurable: true,
+      value: (path: string | URL, opts?: Deno.OpenOptions) => {
+        if (
+          String(path) === `${dirBatch}/debug.jsonl` &&
+          opts?.write &&
+          opts?.append
+        ) {
+          openCalls++;
+        }
+        return origOpenDesc.value(path, opts);
+      },
+    });
+    Object.defineProperty(Deno, "chmod", {
+      configurable: true,
+      value: (path: string | URL, mode: number) => {
+        if (String(path) === `${dirBatch}/debug.jsonl`) chmodCalls++;
+        return origChmodDesc.value(path, mode);
+      },
+    });
+    const batchLogger = createDebugLogger({
+      dir: dirBatch,
+      baseLevel: "info",
+      flushIntervalMs: 60_000,
+    });
+    try {
+      for (let i = 0; i < 10; i++) {
+        batchLogger.capture("info", "batch", `entry-${i}`);
+      }
+      await batchLogger.flush();
+      assertEquals(openCalls, 1);
+      assertEquals(chmodCalls, 1);
+
+      for (let i = 0; i < 100; i++) {
+        batchLogger.capture("info", "burst", `burst-${i}`);
+      }
+      await batchLogger.flush();
+      const lines = (await Deno.readTextFile(`${dirBatch}/debug.jsonl`))
+        .trim().split("\n");
+      assertEquals(lines.length, 110);
+    } finally {
+      Object.defineProperty(Deno, "open", origOpenDesc);
+      Object.defineProperty(Deno, "chmod", origChmodDesc);
+      await batchLogger.close();
+    }
+  } finally {
+    Object.defineProperty(Deno, "open", origOpenDesc);
+    Object.defineProperty(Deno, "chmod", origChmodDesc);
+    await Deno.remove(dirBatch, { recursive: true });
+  }
+
+  // 2. Partial rotation failure leaves .1 vacant; retry preserves .2 (old .1) and requeues pending item.
+  const dirRot = await Deno.makeTempDir({ prefix: "enil-dbg-rotvac-" });
+  try {
+    const mkLine = (msg: string) =>
+      JSON.stringify({
+        seq: 1,
+        ts: 1,
+        iso: "2026-01-01T00:00:00.000Z",
+        level: "info",
+        source: "daemon",
+        scope: "boot",
+        msg,
+      }) + "\n";
+    await Deno.writeTextFile(
+      `${dirRot}/debug.jsonl`,
+      mkLine("active-fill-" + "a".repeat(320)),
+    );
+    await Deno.writeTextFile(
+      `${dirRot}/debug.1.jsonl`,
+      mkLine("old-archive-1"),
+    );
+    await Deno.writeTextFile(
+      `${dirRot}/debug.2.jsonl`,
+      mkLine("old-archive-2"),
+    );
+
+    let failActiveRename = true;
+    Object.defineProperty(Deno, "rename", {
+      configurable: true,
+      value: (oldPath: string | URL, newPath: string | URL) => {
+        if (
+          failActiveRename && String(oldPath) === `${dirRot}/debug.jsonl` &&
+          String(newPath) === `${dirRot}/debug.1.jsonl`
+        ) {
+          return Promise.reject(new Deno.errors.PermissionDenied("busy"));
+        }
+        return origRenameDesc.value(oldPath, newPath);
+      },
+    });
+    const rotLogger = createDebugLogger({
+      dir: dirRot,
+      baseLevel: "info",
+      maxBytes: 512,
+      maxFiles: 3,
+      flushIntervalMs: 60_000,
+    });
+    try {
+      rotLogger.capture("info", "boot", "post-rot-requeued-" + "b".repeat(80));
+      await rotLogger.flush();
+      assert(
+        JSON.parse(await Deno.readTextFile(`${dirRot}/debug.2.jsonl`)).msg ===
+          "old-archive-1",
+      );
+
+      failActiveRename = false;
+      Object.defineProperty(Deno, "rename", origRenameDesc);
+      await rotLogger.flush();
+
+      const archive2 = JSON.parse(
+        (await Deno.readTextFile(`${dirRot}/debug.2.jsonl`)).trim(),
+      );
+      const archive1 = JSON.parse(
+        (await Deno.readTextFile(`${dirRot}/debug.1.jsonl`)).trim(),
+      );
+      const active = JSON.parse(
+        (await Deno.readTextFile(`${dirRot}/debug.jsonl`)).trim(),
+      );
+      assertEquals(archive2.msg, "old-archive-1");
+      assert(archive1.msg.startsWith("active-fill-"));
+      assert(active.msg.startsWith("post-rot-requeued-"));
+    } finally {
+      Object.defineProperty(Deno, "rename", origRenameDesc);
+      await rotLogger.close();
+    }
+  } finally {
+    Object.defineProperty(Deno, "rename", origRenameDesc);
+    await Deno.remove(dirRot, { recursive: true });
+  }
+
+  // 3. Requeued batch on failed write is bounded by maxQueue (minimum 64).
+  const dirCap = await Deno.makeTempDir({ prefix: "enil-dbg-cap-" });
+  try {
+    let blockOpen = true;
+    Object.defineProperty(Deno, "open", {
+      configurable: true,
+      value: (path: string | URL, opts?: Deno.OpenOptions) => {
+        if (blockOpen && String(path) === `${dirCap}/debug.jsonl`) {
+          return Promise.reject(new Deno.errors.PermissionDenied("disk ro"));
+        }
+        return origOpenDesc.value(path, opts);
+      },
+    });
+    const capLogger = createDebugLogger({
+      dir: dirCap,
+      baseLevel: "info",
+      maxQueue: 64,
+      flushIntervalMs: 60_000,
+    });
+    try {
+      for (let i = 0; i < 70; i++) {
+        capLogger.capture("info", "cap", `m-${i}`);
+      }
+      await capLogger.flush();
+      blockOpen = false;
+      Object.defineProperty(Deno, "open", origOpenDesc);
+      await capLogger.flush();
+      const lines = (await Deno.readTextFile(`${dirCap}/debug.jsonl`))
+        .trim().split("\n");
+      assertEquals(lines.length, 64);
+      assertEquals(JSON.parse(lines[0]).msg, "m-6");
+      assertEquals(JSON.parse(lines[63]).msg, "m-69");
+    } finally {
+      Object.defineProperty(Deno, "open", origOpenDesc);
+      await capLogger.close();
+    }
+  } finally {
+    Object.defineProperty(Deno, "open", origOpenDesc);
+    await Deno.remove(dirCap, { recursive: true });
+  }
+
+  // 4. Daemon-source ingest bypasses web rate limit & droppedWebEvents while web stays enforced.
+  const dirSrc = await Deno.makeTempDir({ prefix: "enil-dbg-src-" });
+  const stderrLines: string[] = [];
+  const srcLogger = createDebugLogger({
+    dir: dirSrc,
+    baseLevel: "info",
+    webRateLimit: 1,
+    stderr: (line) => stderrLines.push(line),
+  });
+  try {
+    const dRes = srcLogger.ingest([
+      { level: "info", scope: "web", msg: "child-1" },
+      { level: "warn", scope: "web", msg: "child-2" },
+      { level: "info", scope: "web", msg: "child-3" },
+    ], "daemon");
+    assertEquals(dRes.accepted, 3);
+    assertEquals(dRes.dropped, 0);
+    assertEquals(srcLogger.getConfig().droppedWebEvents, 0);
+    assertEquals(stderrLines.length, 1);
+    assert(stderrLines[0].startsWith("[warn][web] child-2"));
+
+    const cmdRes = await handleLogCommand(
+      {
+        id: "c1",
+        cmd: "logsIngest",
+        source: "daemon",
+        entries: [{ level: "info", scope: "ctl", msg: "cmd-daemon" }],
+      },
+      srcLogger,
+    );
+    assert(cmdRes !== null);
+    assertEquals(cmdRes.ok, true);
+
+    const wRes = srcLogger.ingest([
+      { level: "info", scope: "ui", msg: "w1" },
+      { level: "info", scope: "ui", msg: "w2" },
+    ]);
+    assertEquals(wRes.accepted, 1);
+    assertEquals(wRes.dropped, 1);
+    assertEquals(srcLogger.getConfig().droppedWebEvents, 1);
+
+    const qDaemon = await srcLogger.query({ source: "daemon" });
+    assertEquals(qDaemon.entries.length, 4);
+    assert(qDaemon.entries.every((e) => e.source === "daemon"));
+  } finally {
+    await srcLogger.close();
+    await Deno.remove(dirSrc, { recursive: true });
   }
 });

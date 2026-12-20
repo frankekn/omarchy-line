@@ -1339,6 +1339,21 @@ Deno.test("enil-ctl logs queries, exports, formats plain output, and guards logs
       limit: 500,
       level: "warn",
     });
+
+    for (
+      const badArgs of [
+        ["logs", "--limit", "0"],
+        ["logs", "-n", "abc"],
+        ["logs", "--limit"],
+        ["logs", "--since", "-1"],
+        ["logs", "--since", ""],
+        ["logs", "--since"],
+      ]
+    ) {
+      const bad = await runCtl(badArgs);
+      assertEquals(bad.code, 2, badArgs.join(" "));
+    }
+    assertEquals(received.length, 7);
   } finally {
     try {
       listener.close();

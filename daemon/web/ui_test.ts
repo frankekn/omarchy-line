@@ -13124,7 +13124,10 @@ Deno.test("createLogsView handles overlapping poll offline recovery (P2-G), expo
     n.close = () => {
       n.open = false;
     };
-    n.append = () => {};
+    n.append = (...items: unknown[]) => {
+      if (!Array.isArray(n._children)) n._children = [];
+      (n._children as unknown[]).push(...items);
+    };
     n.replaceChildren = (...children: unknown[]) => {
       n._children = children;
     };
@@ -13338,7 +13341,10 @@ Deno.test("logs view blocks overlapping poll during flush (P2-6), syncs ingest u
     n.close = () => {
       n.open = false;
     };
-    n.append = () => {};
+    n.append = (...items: unknown[]) => {
+      if (!Array.isArray(n._children)) n._children = [];
+      (n._children as unknown[]).push(...items);
+    };
     n.replaceChildren = (...children: unknown[]) => {
       n._children = children;
     };
@@ -13382,6 +13388,7 @@ Deno.test("logs view blocks overlapping poll during flush (P2-6), syncs ingest u
       return [];
     },
     createElement: (tag: string) => makeNode(tag),
+    createDocumentFragment: () => makeNode("fragment"),
   });
 
   Object.defineProperty(globalThis, "document", {
@@ -13414,6 +13421,8 @@ Deno.test("logs view blocks overlapping poll during flush (P2-6), syncs ingest u
   }) as unknown as typeof clearInterval;
 
   let getCount = 0;
+  const getUrls: string[] = [];
+  let restartedMode = false;
   let configReply = {
     level: "debug",
     baseLevel: "info",
@@ -13460,11 +13469,28 @@ Deno.test("logs view blocks overlapping poll during flush (P2-6), syncs ingest u
     }
     if (u.startsWith("/api/logs?")) {
       getCount++;
+      getUrls.push(u);
+      const data = !restartedMode
+        ? { headSeq: 10, entries: [] }
+        : u.includes("sinceSeq=")
+        ? { headSeq: 2, entries: [] }
+        : {
+          headSeq: 2,
+          entries: [{
+            seq: 2,
+            ts: Date.now(),
+            iso: new Date().toISOString(),
+            level: "info",
+            source: "daemon",
+            scope: "boot",
+            msg: "restarted-entry",
+          }],
+        };
       return Promise.resolve(
         new Response(
           JSON.stringify({
             ok: true,
-            data: { headSeq: 10, entries: [] },
+            data,
           }),
           { status: 200 },
         ),
@@ -13551,6 +13577,36 @@ Deno.test("logs view blocks overlapping poll during flush (P2-6), syncs ingest u
       toasts.some((item) => item.msg === "debugLogDisabledToast"),
       false,
     );
+
+    // 4. HeadSeq regression on incremental poll triggers full reload and closeViewer clears searchTimer.
+    timeouts.clear();
+    intervals.clear();
+    restartedMode = false;
+    (nodes.get("debug-log-open") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+    await new Promise((r) => origSetTimeout(r, 20));
+    const pollFn2 = [...intervals.values()][0];
+    restartedMode = true;
+    pollFn2();
+    await new Promise((r) => origSetTimeout(r, 25));
+    assert(getUrls.some((u) => u.includes("sinceSeq=10")));
+    assertEquals(getUrls[getUrls.length - 1].includes("sinceSeq="), false);
+    assert(
+      JSON.stringify(nodes.get("log-viewer-list")!._children).includes(
+        "restarted-entry",
+      ),
+    );
+
+    const beforeSearchTimeouts = timeouts.size;
+    (nodes.get("log-viewer-query") as unknown as EventTarget).dispatchEvent(
+      new Event("input"),
+    );
+    assertEquals(timeouts.size, beforeSearchTimeouts + 1);
+    (nodes.get("log-viewer-close") as unknown as EventTarget).dispatchEvent(
+      new Event("click"),
+    );
+    assertEquals(timeouts.size, beforeSearchTimeouts);
   } finally {
     globalThis.setTimeout = origSetTimeout;
     globalThis.clearTimeout = origClearTimeout;

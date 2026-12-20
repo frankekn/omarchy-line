@@ -6501,6 +6501,7 @@ Deno.test("/p/work server diagnostics route to work daemon without leaking into 
   );
 
   const workLogs: Array<Record<string, unknown>> = [];
+  const workIngestSources: unknown[] = [];
   const defaultLogs: Array<Record<string, unknown>> = [];
   const listener = Deno.listen({
     transport: "unix",
@@ -6527,6 +6528,7 @@ Deno.test("/p/work server diagnostics route to work daemon without leaking into 
               if (!raw) continue;
               const req = JSON.parse(raw) as Record<string, unknown>;
               if (req.cmd === "logsIngest") {
+                workIngestSources.push(req.source);
                 const entries = Array.isArray(req.entries)
                   ? req.entries as Array<Record<string, unknown>>
                   : [];
@@ -6593,6 +6595,7 @@ Deno.test("/p/work server diagnostics route to work daemon without leaking into 
       }),
     );
     assert(up.status >= 400);
+    await up.body?.cancel();
 
     const hist = await web.handle(
       get("/p/work/api/history?chat=u1&count=10", {
@@ -6600,6 +6603,7 @@ Deno.test("/p/work server diagnostics route to work daemon without leaking into 
       }),
     );
     assert(hist.status >= 500);
+    await hist.body?.cancel();
 
     const open = await web.handle(
       get("/p/work/api/open?chat=u1&messageId=m1", {
@@ -6607,9 +6611,16 @@ Deno.test("/p/work server diagnostics route to work daemon without leaking into 
       }),
     );
     assert(open.status >= 500);
+    await open.body?.cancel();
+
+    const deadline = Date.now() + 1_000;
+    while (workLogs.length < 3 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
     assertEquals(defaultLogs.length, 0);
     assertEquals(workLogs.length, 3);
+    assertEquals(workIngestSources, ["daemon", "daemon", "daemon"]);
     assertEquals(
       workLogs.map((e) => e.scope),
       ["web-upload", "web", "web-media"],
@@ -6617,6 +6628,143 @@ Deno.test("/p/work server diagnostics route to work daemon without leaking into 
     for (const e of workLogs) {
       assertEquals((e.data as { profile?: string })?.profile, "work");
     }
+
+    // Browser POST /api/logs cannot spoof trusted source: "daemon".
+    const spoofRes = await web.handle(
+      get("/p/work/api/logs", {
+        method: "POST",
+        headers: {
+          cookie,
+          host: ADDR,
+          origin: `http://${ADDR}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          source: "daemon",
+          entries: [{ level: "warn", scope: "ui", msg: "spoof-attempt" }],
+        }),
+      }),
+    );
+    assertEquals(spoofRes.status, 200);
+    await spoofRes.body?.cancel();
+    assertEquals(workIngestSources.length, 4);
+    assertEquals(workIngestSources[3], undefined);
+  } finally {
+    web.close();
+    try {
+      listener.close();
+    } catch { /* closed */ }
+    for (const c of conns) {
+      try {
+        c.close();
+      } catch { /* closed */ }
+    }
+    await acceptLoop.catch(() => {});
+    await Deno.remove(baseDir, { recursive: true });
+  }
+});
+
+Deno.test("/p/work fire-and-forget emitProfileLog never delays error responses on hung socket and cleans up on close", async () => {
+  const baseDir = await Deno.makeTempDir({ prefix: "enil-web-profhang-" });
+  const hangDir = `${baseDir}/profiles/hang`;
+  await Deno.mkdir(`${baseDir}/media`, { recursive: true });
+  await Deno.mkdir(`${hangDir}/media`, { recursive: true });
+  await Deno.writeTextFile(
+    `${baseDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+  await Deno.writeTextFile(
+    `${hangDir}/state.json`,
+    JSON.stringify({ login: { status: "ok" }, chats: [] }),
+  );
+
+  let sawHungIngest = 0;
+  const listener = Deno.listen({
+    transport: "unix",
+    path: `${hangDir}/sock`,
+  });
+  const conns = new Set<Deno.UnixConn>();
+  const acceptLoop = (async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    for await (const conn of listener) {
+      conns.add(conn);
+      void (async () => {
+        try {
+          const buf = new Uint8Array(16_384);
+          let text = "";
+          for (;;) {
+            const n = await conn.read(buf);
+            if (n === null) break;
+            text += decoder.decode(buf.subarray(0, n));
+            let nl: number;
+            while ((nl = text.indexOf("\n")) !== -1) {
+              const raw = text.slice(0, nl).trim();
+              text = text.slice(nl + 1);
+              if (!raw) continue;
+              const req = JSON.parse(raw) as Record<string, unknown>;
+              if (req.cmd === "logsIngest") {
+                sawHungIngest++;
+                // Intentionally never reply to simulate a wedged child daemon socket.
+              } else {
+                await conn.write(
+                  encoder.encode(
+                    JSON.stringify({
+                      id: req.id,
+                      ok: false,
+                      error: "boom",
+                    }) + "\n",
+                  ),
+                );
+              }
+            }
+          }
+        } catch {
+          /* closed */
+        } finally {
+          conns.delete(conn);
+          try {
+            conn.close();
+          } catch { /* closed */ }
+        }
+      })();
+    }
+  })();
+
+  const web = await createWeb({
+    addr: ADDR,
+    key: KEY,
+    stateDir: baseDir,
+    profiles: {
+      stateDirOf: (name) => (name === "hang" ? hangDir : null),
+      list: () => Promise.resolve([]),
+      add: () => Promise.resolve({}),
+      remove: () => Promise.resolve(),
+    },
+    log: () => {},
+  });
+
+  try {
+    const cookie = await signedInCookie(web);
+    const t0 = Date.now();
+    const hist = await web.handle(
+      get("/p/hang/api/history?chat=u1&count=10", {
+        headers: { cookie, host: ADDR },
+      }),
+    );
+    const elapsed = Date.now() - t0;
+    assert(hist.status >= 500);
+    await hist.body?.cancel();
+    assert(
+      elapsed < 200,
+      `expected fast error response without waiting for hung logsIngest, got ${elapsed}ms`,
+    );
+
+    const deadline = Date.now() + 500;
+    while (sawHungIngest < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assertEquals(sawHungIngest, 1);
   } finally {
     web.close();
     try {

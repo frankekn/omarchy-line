@@ -636,13 +636,25 @@ async function main(): Promise<void> {
       else if (arg === "--query" || arg === "-q") {
         payload.query = rest[++i] ?? "";
       } else if (arg === "--since") {
-        const parsed = Number(rest[++i]);
-        if (Number.isSafeInteger(parsed) && parsed >= 0) {
-          payload.sinceSeq = parsed;
+        const raw = rest[++i];
+        const parsed = raw !== undefined && /^\d+$/.test(raw.trim())
+          ? Number(raw.trim())
+          : NaN;
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          console.error("Invalid --since seq");
+          Deno.exit(2);
         }
+        payload.sinceSeq = parsed;
       } else if (arg === "--limit" || arg === "-n") {
-        const parsed = Number(rest[++i]);
-        if (Number.isInteger(parsed) && parsed > 0) payload.limit = parsed;
+        const raw = rest[++i];
+        const parsed = raw !== undefined && /^\d+$/.test(raw.trim())
+          ? Number(raw.trim())
+          : NaN;
+        if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+          console.error("Invalid --limit count");
+          Deno.exit(2);
+        }
+        payload.limit = parsed;
       } else if (arg === "--plain") plain = true;
     }
     const res = await sendSocketCommand(sock, payload);

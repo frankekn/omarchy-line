@@ -169,10 +169,16 @@ async function queryDaemon(
   | { ok: false; error: string; errorCode?: string; status: number }
 > {
   if (deps.localBus) {
+    if (signal?.aborted) {
+      return { ok: false, error: `${label} aborted`, status: 504 };
+    }
     const timeout = new AbortController();
-    const onAbort = () => timeout.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      timeout.abort();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const timedOut = new Promise<
       { ok: false; error: string; status: number }
     >((resolve) => {
@@ -217,12 +223,18 @@ async function queryDaemon(
       signal?.removeEventListener("abort", onAbort);
     }
   }
+  if (signal?.aborted) {
+    return { ok: false, error: `${label} aborted`, status: 504 };
+  }
   let conn: Deno.UnixConn | null = null;
   let reader: ReadableStreamDefaultReader<string> | null = null;
   const timeout = new AbortController();
-  const onAbort = () => timeout.abort();
-  signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => timeout.abort(), timeoutMs);
+  const onAbort = () => {
+    clearTimeout(timer);
+    timeout.abort();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     conn = await Deno.connect({ transport: "unix", path: deps.sockPath });
     if (timeout.signal.aborted) {
@@ -250,7 +262,11 @@ async function queryDaemon(
     for (;;) {
       const next = await Promise.race([reader.read(), abortPromise]);
       if (timeout.signal.aborted) {
-        return { ok: false, error: `${label} timed out`, status: 504 };
+        return {
+          ok: false,
+          error: signal?.aborted ? `${label} aborted` : `${label} timed out`,
+          status: 504,
+        };
       }
       if (next.done) {
         return { ok: false, error: "daemon offline", status: 503 };
@@ -433,14 +449,18 @@ export async function ingestLogs(
   deps: Pick<BridgeDeps, "sockPath" | "localBus">,
   entries: unknown[],
   signal?: AbortSignal,
+  opts?: { source?: "web" | "daemon"; timeoutMs?: number },
 ): Promise<
   { ok: true; data: unknown } | { ok: false; error: string; status: number }
 > {
+  const req = opts?.source === "daemon"
+    ? { id: 1, cmd: "logsIngest", entries, source: "daemon" as const }
+    : { id: 1, cmd: "logsIngest", entries };
   return await queryDaemon(
     deps,
-    { id: 1, cmd: "logsIngest", entries },
+    req,
     "logsIngest",
-    HISTORY_HTTP_TIMEOUT_MS,
+    opts?.timeoutMs ?? HISTORY_HTTP_TIMEOUT_MS,
     signal,
   );
 }
