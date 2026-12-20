@@ -829,8 +829,8 @@ export function createConnection(
         if (sessionCheck !== check) return;
         sessionCheck = null;
         if (expired && model.signedIn && !model.connected) {
-          onLog("warn", "ws", "session rejected");
           stop();
+          onLog("warn", "ws", "session rejected");
           onExpired();
         }
       },

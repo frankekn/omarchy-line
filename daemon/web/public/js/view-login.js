@@ -381,7 +381,6 @@ export function createLoginView(ctx) {
     // browser session is authenticated, keeping #app hidden on unverified loads.
     ctx.hydrateFromCache();
     ctx.start();
-    void ctx.refreshDebugLogConfig?.();
     if (useBootstrap) void ctx.hydrateFromBootstrap?.();
   }
   async function beginSession() {

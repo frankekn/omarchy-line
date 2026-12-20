@@ -113,8 +113,7 @@ const DQ_FILE_URL_RE =
 const SQ_FILE_URL_RE =
   /(^|[\s(\[=:,])'file:\/\/(?:\\[\s\S]|\\$|[^'\\\r\n])+(?:'|$)/gi;
 const FILE_URL_RE = /\bfile:\/\/[^\s"'<>]+/gi;
-const URL_USERINFO_RE =
-  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+(?::[^\s/@"'<>]*)?@/gi;
+const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+@/gi;
 const QUERY_SECRET_RE =
   /([?&](?:key|token|auth|access_token|refresh_token|ticket|pin|code|secret|sig)=)[^&\s"'#]+/gi;
 const BEARER_RE =
