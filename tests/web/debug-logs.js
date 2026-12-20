@@ -3,7 +3,8 @@ import axe from "npm:axe-core@4.10.3";
 import { assert, until } from "./harness.js";
 
 async function injectLogs(h, entries) {
-  await h.request({ cmd: "logsIngest", entries });
+  const data = await h.request({ cmd: "logsIngest", entries });
+  assert.equal(data.accepted, entries.length, "seeded logs accepted");
 }
 
 async function checkTargets(page, rootSelector, label) {
@@ -84,22 +85,45 @@ export async function debugLogs(h) {
     assert.equal(await toggle.isChecked(), false);
     assert.equal(await hint.isHidden(), true);
 
-    await page.locator('label:has(#debug-log-toggle)').click();
-    await until(async () => await toggle.isChecked(), "debug toggle enabled");
+    await page.locator("label:has(#debug-log-toggle)").click();
     await hint.waitFor({ state: "visible" });
+    await until(
+      async () => !(await toggle.isDisabled()),
+      "debug toggle enabled settled",
+    );
+    assert.equal(await toggle.isChecked(), true);
     assert.match(await hint.textContent(), /Verbose logging active/);
 
-    await page.locator('label:has(#debug-log-toggle)').click();
-    await until(async () => !(await toggle.isChecked()), "debug toggle reset");
+    await page.locator("label:has(#debug-log-toggle)").click();
     await hint.waitFor({ state: "hidden" });
+    await until(
+      async () => !(await toggle.isDisabled()),
+      "debug toggle reset settled",
+    );
+    assert.equal(await toggle.isChecked(), false);
     h.step("settings-debug-toggle-on-off");
 
     // Re-enable debug briefly and seed daemon + web entries of all severities.
-    await page.locator('label:has(#debug-log-toggle)').click();
-    await until(async () => await toggle.isChecked(), "debug toggle re-enabled");
+    await page.locator("label:has(#debug-log-toggle)").click();
+    await hint.waitFor({ state: "visible" });
+    await until(
+      async () => !(await toggle.isDisabled()),
+      "debug toggle re-enable settled",
+    );
+    assert.equal(await toggle.isChecked(), true);
     await injectLogs(h, [
-      { level: "debug", scope: "upload", msg: "synthetic debug trace", data: { sizeBytes: 256 } },
-      { level: "warn", scope: "upload", msg: "synthetic upload warning", data: { status: 413 } },
+      {
+        level: "debug",
+        scope: "upload",
+        msg: "synthetic debug trace",
+        data: { sizeBytes: 256 },
+      },
+      {
+        level: "warn",
+        scope: "upload",
+        msg: "synthetic upload warning",
+        data: { status: 413 },
+      },
       { level: "error", scope: "send", msg: "synthetic send error" },
     ]);
 
@@ -107,35 +131,46 @@ export async function debugLogs(h) {
     const viewer = page.locator("#log-viewer");
     await page.locator("#log-viewer[open]").waitFor();
     await viewer.getByText("daemon ready", { exact: true }).waitFor();
-    await viewer.getByText("synthetic upload warning", { exact: true }).waitFor();
+    await viewer.getByText("synthetic upload warning", { exact: true })
+      .waitFor();
     assert.match(
       await page.locator("#log-viewer-status").textContent(),
       /entries/,
     );
 
     // Source filter: Daemon vs Web vs All.
-    await viewer.locator('label:has(input[name="log-source"][value="daemon"])').click();
-    await viewer.getByText("synthetic upload warning", { exact: true }).waitFor({
-      state: "detached",
-    });
+    await viewer.locator('label:has(input[name="log-source"][value="daemon"])')
+      .click();
+    await viewer.getByText("synthetic upload warning", { exact: true }).waitFor(
+      {
+        state: "detached",
+      },
+    );
     await viewer.getByText("daemon ready", { exact: true }).waitFor();
 
-    await viewer.locator('label:has(input[name="log-source"][value="web"])').click();
+    await viewer.locator('label:has(input[name="log-source"][value="web"])')
+      .click();
     await viewer.getByText("daemon ready", { exact: true }).waitFor({
       state: "detached",
     });
-    await viewer.getByText("synthetic upload warning", { exact: true }).waitFor();
+    await viewer.getByText("synthetic upload warning", { exact: true })
+      .waitFor();
 
     // Level filter: Error vs Debug+ + search query.
-    await viewer.locator('label:has(input[name="log-source"][value="all"])').click();
+    await viewer.locator('label:has(input[name="log-source"][value="all"])')
+      .click();
     await viewer.getByText("daemon ready", { exact: true }).waitFor();
-    await viewer.locator('label:has(input[name="log-level"][value="error"])').click();
-    await viewer.getByText("synthetic upload warning", { exact: true }).waitFor({
-      state: "detached",
-    });
+    await viewer.locator('label:has(input[name="log-level"][value="error"])')
+      .click();
+    await viewer.getByText("synthetic upload warning", { exact: true }).waitFor(
+      {
+        state: "detached",
+      },
+    );
     await viewer.getByText("synthetic send error", { exact: true }).waitFor();
 
-    await viewer.locator('label:has(input[name="log-level"][value="debug"])').click();
+    await viewer.locator('label:has(input[name="log-level"][value="debug"])')
+      .click();
     await viewer.getByText("synthetic debug trace", { exact: true }).waitFor();
 
     const search = page.locator("#log-viewer-query");
@@ -144,7 +179,8 @@ export async function debugLogs(h) {
     await viewer.getByText("synthetic send error", { exact: true }).waitFor({
       state: "detached",
     });
-    await viewer.getByText("synthetic upload warning", { exact: true }).waitFor();
+    await viewer.getByText("synthetic upload warning", { exact: true })
+      .waitFor();
 
     await search.fill("");
     await search.press("Enter");
@@ -157,7 +193,8 @@ export async function debugLogs(h) {
     ]);
     await viewer.getByText("live-poll-entry-99", { exact: true }).waitFor();
     assert.equal(
-      await viewer.getByText("synthetic upload warning", { exact: true }).count(),
+      await viewer.getByText("synthetic upload warning", { exact: true })
+        .count(),
       1,
     );
     h.step("log-viewer-live-sinceSeq-poll");
@@ -194,7 +231,10 @@ export async function debugLogs(h) {
       page.waitForEvent("download"),
       page.locator("#debug-log-download").click(),
     ]);
-    assert.match(settingsDl.suggestedFilename(), /^enil-debug-default-.*\.json$/);
+    assert.match(
+      settingsDl.suggestedFilename(),
+      /^enil-debug-default-.*\.json$/,
+    );
     const settingsExport = JSON.parse(
       await Deno.readTextFile(await settingsDl.path()),
     );
@@ -245,9 +285,10 @@ export async function debugLogs(h) {
       .waitFor();
     await until(
       async () =>
-        !(await page.locator("#log-viewer-status").textContent() || "").includes(
-          "Browser buffer only",
-        ),
+        !(await page.locator("#log-viewer-status").textContent() || "")
+          .includes(
+            "Browser buffer only",
+          ),
       "online recovery cleared offline notice",
     );
 
@@ -278,7 +319,11 @@ export async function debugLogs(h) {
   for (
     const { viewport, isMobile, tag } of [
       { viewport: { width: 390, height: 844 }, isMobile: true, tag: "mobile" },
-      { viewport: { width: 1280, height: 800 }, isMobile: false, tag: "desktop" },
+      {
+        viewport: { width: 1280, height: 800 },
+        isMobile: false,
+        tag: "desktop",
+      },
     ]
   ) {
     for (const colorScheme of ["light", "dark"]) {
