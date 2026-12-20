@@ -177,8 +177,28 @@ export async function edge(h) {
   }));
   await page.getByText(/account is restricted/).waitFor();
   const notices = await page.locator("#notices").textContent();
-  assert.ok(notices.includes("chat list may be stale"));
-  assert.ok(notices.includes("daemon is offline"));
+  assert.equal(notices.includes("chat list may be stale"), false);
+  assert.equal(notices.includes("Can't reach enil"), false);
+  await page.locator("#connection-pill:not([hidden])").waitFor();
+  const pillRestricted = await page.locator("#connection-pill-text")
+    .textContent();
+  assert.ok(pillRestricted.includes("Can't reach enil"));
+  tap.socket.send(JSON.stringify({
+    web: "state",
+    state: {
+      ...state,
+      link: { push: "ok" },
+      refresh: { failures: 2 },
+      updatedAt: Date.now(),
+    },
+  }));
+  await page.locator("#notices").waitFor({ state: "hidden" });
+  await until(
+    async () =>
+      (await page.locator("#connection-pill-text").textContent())
+        ?.includes("chat list may be stale"),
+    "stale fallback in connection pill",
+  );
   h.step("offline-restricted-stale-notices");
   const loginState = (status, fields = {}) =>
     tap.socket.send(JSON.stringify({
@@ -251,6 +271,102 @@ export async function edge(h) {
   console.log(`  reconnect after online: ${recovered} ms`);
   await quick.close();
   h.step("reconnect-online-skips-backoff");
+
+  // Staged floating pill: brief drops stay hidden (2.5s grace), sustained drops float without layout shift, Retry stays visible, and recovery fades after Back online.
+  const pillPage = await context.newPage();
+  let pillMode = "live";
+  let pillSocket = null;
+  let heldRetrySocket = null;
+  await pillPage.routeWebSocket("**/api/ws", async (socket) => {
+    if (pillMode === "drop") {
+      await socket.close({ code: 4001, reason: "offline" });
+      return;
+    }
+    if (pillMode === "hold") {
+      heldRetrySocket = socket;
+      return;
+    }
+    pillSocket = socket;
+    socket.connectToServer();
+  });
+  await pillPage.goto(h.base);
+  await pillPage.locator("#connection.connected").waitFor();
+  await pillPage.locator("#chat-list .chat-row").first().click();
+  await pillPage.locator("#messages .message-row").first().waitFor();
+  assert.equal(await pillPage.locator("#connection-pill").isHidden(), true);
+
+  const beforeRects = await pillPage.evaluate(() => ({
+    listTop: document.getElementById("chat-list").getBoundingClientRect().top,
+    messagesTop: document.getElementById("messages").getBoundingClientRect().top,
+  }));
+
+  // Brief foreground drop recovers before 2.5s without showing the pill.
+  await pillSocket.close({ code: 4001, reason: "brief glitch" });
+  await pillPage.locator("#connection.connected").waitFor();
+  assert.equal(await pillPage.locator("#connection-pill").isHidden(), true);
+
+  // Sustained drop shows floating pill after grace without moving #chat-list or #messages.
+  pillMode = "drop";
+  await pillSocket.close({ code: 4001, reason: "sustained outage" });
+  await pillPage.locator("#connection:not(.connected)").waitFor();
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(await pillPage.locator("#connection-pill").isHidden(), true);
+
+  await pillPage.locator("#connection-pill:not([hidden])").waitFor({
+    timeout: 6000,
+  });
+  assert.equal(
+    await pillPage.locator("#connection-pill-text").textContent(),
+    "Reconnecting…",
+  );
+  assert.equal(
+    await pillPage.locator("#connection-pill-action").textContent(),
+    "Retry",
+  );
+  const duringRects = await pillPage.evaluate(() => {
+    const pill = document.getElementById("connection-pill")
+      .getBoundingClientRect();
+    const hdr = document.querySelector("#chat-view .chat-header")
+      .getBoundingClientRect();
+    return {
+      listTop: document.getElementById("chat-list").getBoundingClientRect().top,
+      messagesTop:
+        document.getElementById("messages").getBoundingClientRect().top,
+      clearsHeader: pill.top >= hdr.bottom,
+    };
+  });
+  assert.equal(duringRects.listTop, beforeRects.listTop);
+  assert.equal(duringRects.messagesTop, beforeRects.messagesTop);
+  assert.equal(duringRects.clearsHeader, true);
+
+  // Clicking Retry keeps the pill visible with disabled Connecting button until connected.
+  pillMode = "hold";
+  await pillPage.locator("#connection-pill-action").click();
+  await until(() => heldRetrySocket !== null, "held manual retry socket");
+  assert.equal(await pillPage.locator("#connection-pill").isVisible(), true);
+  assert.equal(
+    await pillPage.locator("#connection-pill-action").textContent(),
+    "Connecting",
+  );
+  assert.equal(
+    await pillPage.locator("#connection-pill-action").isDisabled(),
+    true,
+  );
+
+  pillMode = "live";
+  heldRetrySocket.connectToServer();
+  await pillPage.locator("#connection.connected").waitFor();
+  await pillPage.getByText("Back online").waitFor({ timeout: 2000 });
+  assert.equal(
+    await pillPage.locator("#connection-pill-action").isHidden(),
+    true,
+  );
+  await pillPage.locator("#connection-pill").waitFor({
+    state: "hidden",
+    timeout: 4000,
+  });
+  await pillPage.close();
+  h.step("connection-pill-grace-retry-recovery");
 
   for (let i = 0; i < 10; i++) {
     const response = await fetch(`${h.base}/?key=wrong-${i}`);

@@ -628,7 +628,7 @@ async function phone(h) {
       web: "state",
       state: {
         ...baseState,
-        refresh: { ...(baseState.refresh || {}), failures: 2 },
+        link: { push: "down", reason: "restricted", code: "BANNED" },
       },
     }));
     await page.locator("#notices:not([hidden])").waitFor();

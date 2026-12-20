@@ -46,13 +46,14 @@ const FOCUS_HEARTBEAT_MS = 20000;
  * @param {() => number} [options.now]
  * @param {(frame: object, recovery?: {current: boolean}) => void} [options.onFrame]
  * @param {(status: string) => void} [options.onStatus]
+ * @param {(online: boolean) => void} [options.onNetworkStatus]
  * @param {() => void} [options.onReady]
  * @param {(signal: AbortSignal) => Promise<boolean>} [options.onRejected]
  * @param {() => void} [options.onExpired]
  * @param {() => string} [options.offlineMessage]
  * @param {() => string} [options.errorMessage]
  * @param {(frame: object) => string} [options.formatError]
- * @param {EventTarget} [options.network] fires `online`/`focus`: the window
+ * @param {EventTarget} [options.network] fires `online`/`offline`/`focus`: the window
  * @param {EventTarget & {visibilityState?: string}} [options.visibility]
  *   fires `visibilitychange`: the document
  * @param {EventTarget & {type?: string, effectiveType?: string}} [options.netInfo]
@@ -74,6 +75,7 @@ export function createConnection(
     now = Date.now,
     onFrame = () => {},
     onStatus = () => {},
+    onNetworkStatus = () => {},
     onReady = () => {},
     onRejected,
     onExpired = () => {},
@@ -247,7 +249,12 @@ export function createConnection(
     wake();
   }
   function onNetworkChange() {
+    onNetworkStatus(true);
     wake(true);
+  }
+  function onNetworkOffline() {
+    onNetworkStatus(false);
+    if (isTransportReady()) probeLiveSocket();
   }
   function onNetInfoChange() {
     const hasMeta = netInfo != null &&
@@ -761,6 +768,7 @@ export function createConnection(
   function listen(on) {
     if (on) {
       network?.addEventListener("online", onNetworkChange);
+      network?.addEventListener("offline", onNetworkOffline);
       network?.addEventListener("focus", onWindowFocus);
       network?.addEventListener("pageshow", onPageShow);
       network?.addEventListener("pagehide", clearFocusNow);
@@ -770,6 +778,7 @@ export function createConnection(
       netInfo?.addEventListener?.("change", onNetInfoChange);
     } else {
       network?.removeEventListener("online", onNetworkChange);
+      network?.removeEventListener("offline", onNetworkOffline);
       network?.removeEventListener("focus", onWindowFocus);
       network?.removeEventListener("pageshow", onPageShow);
       network?.removeEventListener("pagehide", clearFocusNow);
@@ -806,6 +815,9 @@ export function createConnection(
     currentConnectTimeoutMs = connectTimeoutMs;
     lastNetSig = netSignature();
     listen(true);
+    if (typeof globalThis.navigator?.onLine === "boolean") {
+      onNetworkStatus(globalThis.navigator.onLine);
+    }
     connect();
   }
   let sessionCheck;
