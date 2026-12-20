@@ -92,6 +92,7 @@ export function handleLogCommand(
   if (!Array.isArray(req.entries)) {
     return Promise.resolve({ ok: false, error: "entries 必須是陣列" });
   }
-  const result = logger.ingest(req.entries);
+  const source = req.source === "daemon" ? "daemon" : "web";
+  const result = logger.ingest(req.entries, source);
   return Promise.resolve({ ok: true, data: result });
 }

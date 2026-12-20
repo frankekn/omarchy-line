@@ -377,6 +377,8 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   let historyPending = 0;
   let openPending = 0;
   let logsPending = 0;
+  const MAX_PROFILE_LOG_PENDING = 8;
+  let profileLogPending = 0;
   const bridgeDeps: BridgeDeps = {
     sockPath: `${opts.stateDir}/sock`,
     eventsPath: `${opts.stateDir}/events.json`,
@@ -408,36 +410,32 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       rt.uploads.close();
     }).catch(() => {});
   };
-  const emitProfileLog = async (
+  const emitProfileLog = (
     rt: ProfileRuntime,
     profile: string,
     level: "debug" | "info" | "warn" | "error",
     scope: string,
     msg: string,
     data?: Record<string, string | number | boolean | null>,
-  ): Promise<void> => {
+  ): void => {
     const taggedData = { ...data, profile };
     if (profile === "default") {
       opts.onLog?.(level, scope, msg, taggedData);
       return;
     }
-    if (closed) return;
-    const ctrl = new AbortController();
-    const onClose = () => ctrl.abort();
-    serverAbort.signal.addEventListener("abort", onClose, { once: true });
-    const timer = setTimeout(() => ctrl.abort(), 250);
-    try {
-      await ingestLogs(
-        rt.bridgeDeps,
-        [{ ts: Date.now(), level, scope, msg, data: taggedData }],
-        ctrl.signal,
-      );
-    } catch {
+    if (closed || serverAbort.signal.aborted) return;
+    if (profileLogPending >= MAX_PROFILE_LOG_PENDING) return;
+    profileLogPending++;
+    void ingestLogs(
+      rt.bridgeDeps,
+      [{ ts: Date.now(), level, scope, msg, data: taggedData }],
+      serverAbort.signal,
+      { source: "daemon", timeoutMs: 250 },
+    ).catch(() => {
       // Child daemon may be stopped; drop best-effort diagnostic without touching default logs.
-    } finally {
-      clearTimeout(timer);
-      serverAbort.signal.removeEventListener("abort", onClose);
-    }
+    }).finally(() => {
+      profileLogPending = Math.max(0, profileLogPending - 1);
+    });
   };
   const runtimeFor = async (name: string): Promise<ProfileRuntime | null> => {
     if (name === "default") {
@@ -771,7 +769,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         );
         if (!res.ok) {
           if (res.status >= 500) {
-            await emitProfileLog(
+            emitProfileLog(
               rt,
               targetProfile,
               "warn",
@@ -849,7 +847,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         if (closed) return status(503);
         if (!res.ok) {
           if (res.status >= 500) {
-            await emitProfileLog(
+            emitProfileLog(
               rt,
               targetProfile,
               "warn",
@@ -884,7 +882,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (req.method === "POST" && apiPath === "/api/upload") {
       const response = await rt.uploads.receive(req, url);
       if (response.status >= 400) {
-        await emitProfileLog(
+        emitProfileLog(
           rt,
           targetProfile,
           response.status >= 500 ? "error" : "warn",

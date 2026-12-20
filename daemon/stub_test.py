@@ -3017,6 +3017,25 @@ class DebugLogsTest(unittest.TestCase):
         self.assertTrue(q_future["ok"], q_future)
         self.assertEqual([], q_future["data"]["entries"])
 
+        # source="daemon" bypasses web rate limit & droppedWebEvents while storing source="daemon".
+        before_dropped = self.s.call(cmd="logsConfig")["data"]["droppedWebEvents"]
+        daemon_res = self.s.call(
+            cmd="logsIngest",
+            source="daemon",
+            entries=[{"level": "warn", "scope": "web", "msg": "child-prof-event"}],
+        )
+        self.assertTrue(daemon_res["ok"], daemon_res)
+        self.assertEqual(1, daemon_res["data"]["accepted"])
+        self.assertEqual(0, daemon_res["data"]["dropped"])
+        self.assertEqual(
+            before_dropped,
+            self.s.call(cmd="logsConfig")["data"]["droppedWebEvents"],
+        )
+        q_daemon = self.s.call(cmd="logsQuery", source="daemon", query="child-prof-event")
+        self.assertTrue(q_daemon["ok"], q_daemon)
+        self.assertEqual(1, len(q_daemon["data"]["entries"]))
+        self.assertEqual("daemon", q_daemon["data"]["entries"][0]["source"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

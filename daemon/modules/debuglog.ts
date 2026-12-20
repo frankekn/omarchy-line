@@ -386,6 +386,7 @@ export class DebugLogger {
   #rotatePromise: Promise<void> | null = null;
   #writing: Promise<void> = Promise.resolve();
   #flushTimer: ReturnType<typeof setTimeout> | null = null;
+  #flushScheduled = false;
   #closed = false;
 
   constructor(opts: DebugLoggerOptions) {
@@ -482,7 +483,7 @@ export class DebugLogger {
     this.#record("daemon", level, scope, msg, data);
   }
 
-  ingest(rawEntries: unknown): LogIngestResult {
+  ingest(rawEntries: unknown, source: LogSource = "web"): LogIngestResult {
     const current = this.effectiveLevel();
     if (!Array.isArray(rawEntries)) {
       return {
@@ -494,7 +495,7 @@ export class DebugLogger {
       };
     }
     const now = this.#now();
-    this.#pruneWebRate(now);
+    if (source === "web") this.#pruneWebRate(now);
     let accepted = 0;
     let dropped = 0;
     const slice = rawEntries.slice(0, MAX_WEB_BATCH);
@@ -509,7 +510,7 @@ export class DebugLogger {
       const entry = item as WebLogInput;
       const level = normalizeLogLevel(entry.level, "info");
       if (LEVEL_RANK[level] < LEVEL_RANK[current]) continue;
-      if (this.#webHits.length >= this.#webRateLimit) {
+      if (source === "web" && this.#webHits.length >= this.#webRateLimit) {
         dropped++;
         continue;
       }
@@ -523,16 +524,19 @@ export class DebugLogger {
         : now;
       // Bound client-reported timestamps within +-5 minutes of daemon clock.
       const ts = Math.abs(rawTs - now) <= 5 * 60_000 ? rawTs : now;
-      const rec = this.#record("web", level, entry.scope, msg, entry.data, ts);
-      this.#webHits.push(now);
+      const rec = this.#record(source, level, entry.scope, msg, entry.data, ts);
+      if (source === "web") this.#webHits.push(now);
       accepted++;
       if (level === "warn" || level === "error") {
-        this.#stderr(
-          `[web-client][${rec.scope}] ${rec.msg}${formatDataInline(rec.data)}`,
-        );
+        const line = source === "web"
+          ? `[web-client][${rec.scope}] ${rec.msg}${formatDataInline(rec.data)}`
+          : `[${rec.level}][${rec.scope}] ${rec.msg}${
+            formatDataInline(rec.data)
+          }`;
+        this.#stderr(line);
       }
     }
-    this.#droppedWebEvents += dropped;
+    if (source === "web") this.#droppedWebEvents += dropped;
     return {
       accepted,
       dropped,
@@ -637,7 +641,7 @@ export class DebugLogger {
       this.#flushTimer = null;
     }
     if (this.#queued.length > 0) {
-      this.#writing = this.#writing.then(() => this.#flushBatch());
+      this.#enqueueFlush();
     }
     await this.#writing;
   }
@@ -649,7 +653,7 @@ export class DebugLogger {
       this.#flushTimer = null;
     }
     if (this.#queued.length > 0) {
-      this.#writing = this.#writing.then(() => this.#flushBatch());
+      this.#enqueueFlush();
     }
     return this.#writing;
   }
@@ -692,19 +696,28 @@ export class DebugLogger {
     return rec;
   }
 
+  #enqueueFlush(): void {
+    if (this.#flushScheduled) return;
+    this.#flushScheduled = true;
+    this.#writing = this.#writing.then(async () => {
+      this.#flushScheduled = false;
+      await this.#flushBatch();
+    });
+  }
+
   #scheduleFlush(): void {
     if (this.#queued.length >= 32) {
       if (this.#flushTimer !== null) {
         clearTimeout(this.#flushTimer);
         this.#flushTimer = null;
       }
-      this.#writing = this.#writing.then(() => this.#flushBatch());
+      this.#enqueueFlush();
       return;
     }
     if (this.#flushTimer !== null) return;
     this.#flushTimer = setTimeout(() => {
       this.#flushTimer = null;
-      this.#writing = this.#writing.then(() => this.#flushBatch());
+      this.#enqueueFlush();
     }, this.#flushIntervalMs);
   }
 
@@ -884,16 +897,32 @@ export class DebugLogger {
         this.#currentBytes = 0;
         return true;
       }
-      const oldest = `${this.#dir}/${fileNameForIndex(this.#maxFiles - 1)}`;
-      try {
-        await Deno.remove(oldest);
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) {
+      let vacant = -1;
+      for (let slot = 1; slot < this.#maxFiles; slot++) {
+        try {
+          await Deno.stat(`${this.#dir}/${fileNameForIndex(slot)}`);
+        } catch (error) {
+          if (error instanceof Deno.errors.NotFound) {
+            vacant = slot;
+            break;
+          }
           await this.#safeRefreshCurrentBytes();
           return false;
         }
       }
-      for (let idx = this.#maxFiles - 2; idx >= 0; idx--) {
+      if (vacant === -1) {
+        const oldest = `${this.#dir}/${fileNameForIndex(this.#maxFiles - 1)}`;
+        try {
+          await Deno.remove(oldest);
+        } catch (error) {
+          if (!(error instanceof Deno.errors.NotFound)) {
+            await this.#safeRefreshCurrentBytes();
+            return false;
+          }
+        }
+        vacant = this.#maxFiles - 1;
+      }
+      for (let idx = vacant - 1; idx >= 0; idx--) {
         const from = `${this.#dir}/${fileNameForIndex(idx)}`;
         const to = `${this.#dir}/${fileNameForIndex(idx + 1)}`;
         try {
@@ -930,6 +959,18 @@ export class DebugLogger {
     this.#inFlight = batch;
     const encoder = new TextEncoder();
     const activePath = `${this.#dir}/${ACTIVE_FILE}`;
+    let file: Deno.FsFile | null = null;
+    let needsChmod = false;
+    const closeActiveFile = () => {
+      if (file) {
+        try {
+          file.close();
+        } catch {
+          // Ignore close failures during cleanup.
+        }
+        file = null;
+      }
+    };
     try {
       for (const rec of batch) {
         if (rec.seq <= this.#flushedSeq) continue;
@@ -939,30 +980,35 @@ export class DebugLogger {
           this.#currentBytes > 0 &&
           this.#currentBytes + bytes.byteLength > this.#maxBytes
         ) {
+          closeActiveFile();
+          if (needsChmod) {
+            await Deno.chmod(activePath, 0o600).catch(() => {});
+            needsChmod = false;
+          }
           const rotated = await this.#rotateFiles();
           if (!rotated) break;
         }
-        const startBytes = this.#currentBytes;
-        let offset = 0;
-        let writeAttempted = false;
-        try {
-          const file = await Deno.open(activePath, {
+        if (!file) {
+          file = await Deno.open(activePath, {
             write: true,
             create: true,
             append: true,
             mode: 0o600,
           });
-          try {
-            while (offset < bytes.byteLength) {
-              writeAttempted = true;
-              const written = await file.write(bytes.subarray(offset));
-              if (written <= 0) throw new Error("short write");
-              offset += written;
-            }
-          } finally {
-            file.close();
+          needsChmod = true;
+        }
+        const startBytes = this.#currentBytes;
+        let offset = 0;
+        let writeAttempted = false;
+        try {
+          while (offset < bytes.byteLength) {
+            writeAttempted = true;
+            const written = await file.write(bytes.subarray(offset));
+            if (written <= 0) throw new Error("short write");
+            offset += written;
           }
         } catch (err) {
+          closeActiveFile();
           if (writeAttempted && offset < bytes.byteLength) {
             try {
               await Deno.truncate(activePath, startBytes);
@@ -973,13 +1019,25 @@ export class DebugLogger {
           }
           throw err;
         }
-        await Deno.chmod(activePath, 0o600).catch(() => {});
         this.#currentBytes += bytes.byteLength;
         this.#flushedSeq = Math.max(this.#flushedSeq, rec.seq);
       }
     } catch {
       // Keep running in memory if disk persistence fails.
     } finally {
+      closeActiveFile();
+      if (needsChmod) {
+        await Deno.chmod(activePath, 0o600).catch(() => {});
+      }
+      const remaining = this.#inFlight.filter((rec) =>
+        rec.seq > this.#flushedSeq
+      );
+      if (remaining.length > 0) {
+        const merged = [...remaining, ...this.#queued];
+        this.#queued = merged.length > this.#maxQueue
+          ? merged.slice(merged.length - this.#maxQueue)
+          : merged;
+      }
       this.#inFlight = [];
     }
   }

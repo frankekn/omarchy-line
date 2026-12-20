@@ -288,6 +288,7 @@ export function createLogsView(ctx) {
     loadInFlight = true;
     syncFiltersFromControls();
     const useIncremental = incremental && !inOfflineFallback && headSeq > 0;
+    let shouldReload = false;
 
     try {
       if (!incremental) {
@@ -314,6 +315,15 @@ export function createLogsView(ctx) {
       if (!viewer.open || gen !== loadGen || controller.signal.aborted) return;
       inOfflineFallback = false;
       const data = payload?.data ?? {};
+      if (
+        useIncremental &&
+        typeof data.headSeq === "number" &&
+        data.headSeq < headSeq
+      ) {
+        headSeq = 0;
+        shouldReload = true;
+        return;
+      }
       if (data.config && (ctx.debugLogConfigEpoch?.() ?? 0) === reqEpoch) {
         ctx.debugLogConfigEpoch?.(true);
         applyConfig(data.config);
@@ -354,6 +364,9 @@ export function createLogsView(ctx) {
         loadAbort = null;
         loadInFlight = false;
       }
+      if (shouldReload && viewer.open && gen === loadGen) {
+        void loadLogs(false);
+      }
     }
   }
 
@@ -393,6 +406,10 @@ export function createLogsView(ctx) {
   function closeViewer() {
     if (!viewer.open) return;
     stopPolling();
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
     loadGen++;
     loadAbort?.abort();
     loadAbort = null;
