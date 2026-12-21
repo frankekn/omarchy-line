@@ -34,12 +34,17 @@ Deno.test("plain-groups: missing or malformed files mean no exceptions", () => {
 
 Deno.test("plain-groups: an unreadable file is logged and ignored", async () => {
   const dir = await Deno.makeTempDir();
-  await Deno.mkdir(`${dir}/plain-groups.json`);
-  const logged = captureErrors(() => {
-    assertEquals(loadPlainGroups(dir).size, 0);
-  });
-  assertEquals(logged.length, 1);
-  await Deno.remove(dir, { recursive: true });
+  try {
+    await Deno.mkdir(`${dir}/plain-groups.json`);
+    const logged = captureErrors(() => {
+      assertEquals(loadPlainGroups(dir).size, 0);
+    });
+    assertEquals(logged.length, 1);
+    assert(logged[0].startsWith("[e2ee] plain-groups.json ignored:"));
+    assert(!logged[0].includes(dir));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("plain-groups: only exact group MIDs are accepted", () => {
