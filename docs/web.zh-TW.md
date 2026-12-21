@@ -15,6 +15,7 @@ LINE 帳號裡多出裝置。
 | `ENIL_WEB_ADDR` | 要監聽的 `host:port`。請用這台機器的 Tailscale IP，例如 `100.64.0.1:3440`。不要用 `0.0.0.0`：對機器實際 IP 的請求會被拒絕。 |
 | `ENIL_WEB_KEY` | 登入用的 key：16 個以上的 `A-Z a-z 0-9 - . _ ~`。沒設定或格式不對時，每次啟動都會產生新的 key。 |
 | `ENIL_WEB_TAILSCALE_LOGIN` | 哪個 Tailscale 帳號的裝置可以免 key 使用網頁。不設定：擁有這台機器的帳號。完整 `LoginName`（例如 `owner@example.com` 或 `owner@github`）：該帳號。`off`：不開放，所有裝置都要輸入 key。 |
+| `ENIL_WEB_PUBLIC_ORIGIN` | 穿透通道對外提供網頁的 `https://host[:port]`。見[走自己的穿透通道](#走自己的穿透通道)。不設定：只接受 `ENIL_WEB_ADDR`。 |
 
 設定有效的 `ENIL_WEB_KEY` 時，daemon 啟動會記錄
 `[web] sign in: http://100.64.0.1:3440/`，不會顯示 key。daemon 自行產生新 key 時，
@@ -30,7 +31,8 @@ HTTP，因此 cookie 沒有 `Secure` 屬性。請使用可信任的 Tailscale �
 十次錯誤 key，就會暫時阻止該方式登入，正確 key 也受阻，直到其中一次錯誤超過十分鐘。
 若只有連結被鎖定，請在登入頁面輸入 key；若只有表單被鎖定，仍可使用登入連結。
 兩種方式合計最多允許十分鐘內輸入 20 次錯誤 key。
-`Host` 與 `ENIL_WEB_ADDR` 不符的請求會回 421。帶有
+`Host` 與 `ENIL_WEB_ADDR` 不符的請求會回 421，`ENIL_WEB_PUBLIC_ORIGIN` 指定的網域除外
+（見[走自己的穿透通道](#走自己的穿透通道)）。帶有
 `Sec-Fetch-Site: cross-site` 或 `same-site` 的登入請求會回 403，且不計入鎖定次數。
 帶有 `Origin` 的 POST 和 WebSocket 請求必須與網頁同源；沒有 `Origin` 的請求也會允許，以支援非
 瀏覽器 client。這項檢查不取代身分驗證。伺服器最多同時接受 32 條 WebSocket 連線。
@@ -274,7 +276,7 @@ daemon 沒有寫的欄位就不顯示。`state.json` 沒有 daemon 版本或 com
   `debug` 等級，30 分鐘後自動恢復（關閉開關可立即恢復）。
 - **查看日誌**：開啟可即時篩選的日誌視窗（`GET /api/logs`），依來源（全部／Daemon／Web）、
   最低等級（`Debug+`～`Error`）與關鍵字搜尋，並可切換 2.5 秒自動輪詢；按下 Esc 或關閉鈕只會關閉日誌視窗、保留設定面板。登入期間瀏覽器會將前端未捕捉例外、WebSocket 重連、傳送／媒體／上傳錯誤批次送到 `POST /api/logs`，離線時則於視窗顯示瀏覽器本機暫存。
-- **下載診斷檔**：由 `GET /api/logs/export` 下載已去識別化的 `enil-debug-v1` JSON 報告（離線時改下載瀏覽器暫存）。所有日誌皆留在本機或你的 tailnet 內，絕不傳給第三方。
+- **下載診斷檔**：由 `GET /api/logs/export` 下載已去識別化的 `enil-debug-v1` JSON 報告（離線時改下載瀏覽器暫存）。所有日誌皆留在本機或你的 tailnet 內，絕不傳給第三方；你透過自己的通道（`ENIL_WEB_PUBLIC_ORIGIN`）開網頁時，下載會經過該通道。
 
 ### 帳號
 
@@ -363,12 +365,14 @@ App 那邊要一起改：
   App 的 `Links.kt` 組網址前會檢查同一條規則。
 - `[notices]` 的 journal 格式，App 的對帳腳本會讀它。
 - `/api/file?download=1` 的 `Content-Disposition`。App 存檔時用 `filename*=` 的檔名。
-- 沒有 `Origin` 標頭時靠 Tailscale 登入（App 自己發的請求）。
+- 沒有 `Origin` 標頭時靠 Tailscale 登入（App 自己發的請求）。設定
+  `ENIL_WEB_PUBLIC_ORIGIN` 會關閉 Tailscale 登入，這些請求就需要 web key。
 
 ## 已知限制
 
 - 網頁只能透過 `ENIL_WEB_ADDR` 設定的位址連到 daemon。請用該 IP 開啟，不要用
-  MagicDNS 或其他主機名稱；使用其他主機名稱的請求會被拒絕。
+  MagicDNS 或其他主機名稱；使用其他主機名稱的請求會被拒絕。唯一的例外是
+  `ENIL_WEB_PUBLIC_ORIGIN` 指定的網域。
 - 不要在同一個 IP 位址上執行其他 HTTP 服務。瀏覽器不按 port 區分 cookie，所以同一
   位址上其他 port 提供的網頁可以讀取並送出 enil 登入 cookie。cookie 有 `HttpOnly`
   屬性：這裡的「讀取」是指其他服務會從 HTTP 請求收到它；頁面的 script 無法透過
@@ -476,6 +480,50 @@ launchd 設定沒有 macOS 原生通知或休眠整合。daemon 只在 Linux 上
 接收休眠事件，通知則需要 `notify-send`；在 macOS 上，watchdog 仍然會重建停滯的
 push 連線。
 
+## 走自己的穿透通道
+
+要在 tailnet 以外使用網頁，請在 daemon 前面放一條會終止 TLS 的穿透通道，並把
+`ENIL_WEB_PUBLIC_ORIGIN` 設成通道的網址，寫成 `https://host[:port]`，後面不加任何
+東西。`http` 網址、帶路徑或其他寫法都會被忽略，並記錄一次；因為你表明了要走通道，
+Tailscale 免 key 登入仍然會關閉。
+
+```sh
+ENIL_WEB_ADDR=127.0.0.1:3440
+ENIL_WEB_KEY=<openssl rand -hex 32 的輸出>
+ENIL_WEB_PUBLIC_ORIGIN=https://line.example.com
+```
+
+- 把 `ENIL_WEB_ADDR` 綁在 `127.0.0.1`，讓通道指向它。daemon 自己不開任何對外的
+  port。
+- 通道必須把瀏覽器送出的 `Host`（公開網域）原樣交給 daemon。daemon 的 scheme 來自
+  這個設定，不會來自 `X-Forwarded-*` 標頭。如果通道把 `Host` 改寫成 daemon 自己的
+  位址，daemon 會回 421，並在日誌記一次原因。它靠代理加上的 `Forwarded` 或
+  `X-Forwarded-*` 標頭認出這種請求，所以設定期間，會加這些標頭的代理都不能用
+  `ENIL_WEB_ADDR` 開網頁。改寫 `Host` 又不加這些標頭的通道看起來就像本機用戶端：
+  頁面打得開，登入表單和即時連線會回 403，而 `?key=` 連結登得進去，但 cookie 不帶
+  `Secure`。請修正通道，不要改用連結。
+- 通道必須用一般的 HTTP/1.1 連 daemon，或用標明 `http` scheme 的 HTTP/2。在一般
+  監聽埠上標明 `https` 的請求會回 421。
+- 通道必須拒絕公開網域的 `http://` 請求，或把它轉到 https。daemon 分不出兩者，
+  用一般 HTTP 輸入或帶在連結裡的 key 會以明文經過網路。公開來源沒有寫 port 時，
+  頁面也會送出 `Strict-Transport-Security`（一年，只限這個網域），瀏覽器開過一次
+  頁面之後，對這個網域的所有 port 都改用 HTTPS。第一次造訪不在保護範圍內，所以
+  通道本身的規則仍然需要。
+- 公開網域的請求會和 `ENIL_WEB_ADDR` 的請求一樣被接受。其他網域仍然回 421。
+  `Origin` 不是這個公開來源的 POST 和 WebSocket 仍然回 403。
+- 透過公開網域設定的 cookie 帶有 `Secure`。
+- 設定期間 Tailscale 免 key 登入一律關閉，不論 `ENIL_WEB_TAILSCALE_LOGIN` 的值。
+  在通道後面，來源位址是通道的，不是瀏覽器的，所以每個瀏覽器都要輸入 web key。
+  遠端面板（`ENIL_REMOTE_KEY`）也一樣；手機 App 自己發的請求沒有 key 會回 401。
+
+替通道終止 TLS 的一方看得到所有經過的內容：訊息、上傳的檔案、web key 和登入
+cookie。請使用你信任的通道，並在登入頁面輸入 key，不要開 `?key=` 連結，連結可能
+留在服務商的紀錄裡。
+
+在公開網址上，web key 是唯一的門，請用夠長的隨機 key。十分鐘內輸錯十次會讓所有人
+都無法登入，正確 key 也一樣，所以知道網址的人可以讓你暫時登不進去。在意這一點的話，
+請在前面加上通道服務自己的存取控制。
+
 ## 純 Client 代理模式（讓 QML Panel / CLI 連遠端 Host Daemon）
 
 如果 LINE session 只想集中在單一主機（例如 Mac mini），另一台桌面機（例如
@@ -497,7 +545,7 @@ Omarchy Linux）不需要再登入第二份 LINE daemon，也**不需要手動�
 | 變數 | 作用 |
 |---|---|
 | `ENIL_REMOTE_URL` | 遠端 Host Daemon 的網頁位址，例如 `http://100.64.0.1:3440`（會覆寫 `remote.json`）。 |
-| `ENIL_REMOTE_KEY` | 選填，遠端主機的 `ENIL_WEB_KEY`（搭配 `ENIL_REMOTE_URL` 或 `remote.json` 皆有效）。若已啟用 `ENIL_WEB_TAILSCALE_LOGIN` 且本機屬於同一 Tailscale 擁有者，可留空免 key。 |
+| `ENIL_REMOTE_KEY` | 選填，遠端主機的 `ENIL_WEB_KEY`（搭配 `ENIL_REMOTE_URL` 或 `remote.json` 皆有效）。若已啟用 `ENIL_WEB_TAILSCALE_LOGIN` 且本機屬於同一 Tailscale 擁有者，可留空免 key；遠端主機設定了 `ENIL_WEB_PUBLIC_ORIGIN` 時一律要填。 |
 | `ENIL_PROFILE` | 選填，要鏡像的遠端帳號 profile 名稱（預設 `default`）。 |
 
 在無 UI 的 Linux 環境可用 systemd drop-in 設定（`systemctl --user edit enil.service`）：

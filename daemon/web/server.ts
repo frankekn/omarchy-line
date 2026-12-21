@@ -31,6 +31,14 @@
  * reach the page. Sign-ins marked as cross-site are refused before counting;
  * link and form attempts have separate caps when browsers omit that marking.
  *
+ * ENIL_WEB_PUBLIC_ORIGIN (https://host[:port]) names one more origin, for a
+ * tunnel that ends TLS and passes the public Host through to this listener.
+ * That Host and Origin are then accepted beside ENIL_WEB_ADDR's, cookies set
+ * through it are Secure, and keyless Tailscale sign-in is off, because the
+ * source address is the tunnel's. Forwarded headers grant nothing: while the
+ * setting is present they only refuse a proxied request that names
+ * ENIL_WEB_ADDR itself, which is a tunnel that rewrote Host.
+ *
  * Runs inside the daemon (daemon.ts calls startWeb) or alone against a
  * running daemon or stub.py: `deno run -A web/server.ts`.
  *
@@ -74,7 +82,7 @@ import { json, securityHeaders, status } from "./http.ts";
 import { BIND_RETRY_MS, startTailscaleHttps } from "./https.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
 import { WebPushManager } from "./push.ts";
-import { tailnetIp, TailscaleAuth } from "./tailscale.ts";
+import { tailnetIp, TAILSCALE_LOGIN_OFF, TailscaleAuth } from "./tailscale.ts";
 import { parseHttpsSetting, type TailscaleRunner } from "./tls.ts";
 
 export { pickCoding, startTailscaleHttps };
@@ -88,6 +96,13 @@ const MAX_LOG_INGEST_BODY = 32_768;
 const MAX_SIGNIN_PENDING = 16;
 const SIGNIN_BODY_TIMEOUT_MS = 10_000;
 const PUSH_COOKIE = "enil_push";
+/** What a proxy adds to the requests it passes on. */
+const FORWARDING_HEADERS = [
+  "forwarded",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+];
 const PROFILE_API_RE =
   /^\/p\/([a-z0-9][a-z0-9_-]{0,31})(\/api\/(?:ws|file|open|upload|bootstrap|history|logs(?:\/(?:config|export))?))$/;
 const PROFILE_DELETE_RE = /^\/api\/profiles\/([a-z0-9][a-z0-9_-]{0,31})$/;
@@ -114,6 +129,13 @@ export interface WebOptions {
   tailscaleLogin?: string;
   /** Local identity lookup; tests supply fixtures instead of the CLI. */
   tailscaleLookup?: (ip: string) => Promise<unknown>;
+  /**
+   * ENIL_WEB_PUBLIC_ORIGIN: `https://host[:port]` a tunnel serves this page
+   * under. Its Host and Origin are accepted beside `addr`'s, its cookies are
+   * Secure, and keyless Tailscale sign-in is off while it is set, usable or
+   * not.
+   */
+  publicOrigin?: string;
   /** Where the page's files are; tests point it elsewhere. */
   publicDir?: URL;
   log?: (line: string) => void;
@@ -240,10 +262,36 @@ function crossSite(req: Request): boolean {
   return site === "cross-site" || site === "same-site";
 }
 
-function sameOriginFetch(req: Request): boolean {
+function sameOriginFetch(req: Request, pageOrigin?: string): boolean {
   const site = req.headers.get("sec-fetch-site");
-  return originAllowed(req) &&
+  return originAllowed(req, pageOrigin) &&
     (site === null || site === "same-origin" || site === "none");
+}
+
+/**
+ * ENIL_WEB_PUBLIC_ORIGIN: the one https origin a tunnel serves this page
+ * under, as `https://host[:port]` with nothing after it, or null. Only https,
+ * because the sign-in cookie on that origin is marked Secure.
+ */
+export function parsePublicOrigin(
+  raw: string | undefined,
+): { origin: string; host: string } | null {
+  const text = (raw ?? "").trim();
+  // Checked as written: the URL parser would fold "/a/..", "\\" and an empty
+  // userinfo away and accept them.
+  if (!/^https:\/\/[^\s/?#@\\]+\/?$/i.test(text)) return null;
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || !url.hostname || url.port === "0") {
+    return null;
+  }
+  // The same folding handle() applies to an incoming Host.
+  const host = canonicalHost(url.host, "https");
+  return host ? { origin: `https://${host}`, host } : null;
 }
 
 function signedInRedirect(auth: WebAuth, secure = false): Response {
@@ -330,8 +378,33 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   await versionAssets(assets, assetsVersion, { bundle: !opts.unbundled, log });
   if (opts.prewarm) void prewarmAssets(assets);
   const auth = await WebAuth.create(opts.key);
+  const publicOriginSet = Boolean(opts.publicOrigin?.trim());
+  let publicOrigin = parsePublicOrigin(opts.publicOrigin);
+  if (publicOriginSet && !publicOrigin) {
+    log("[web] ENIL_WEB_PUBLIC_ORIGIN ignored: use https://host[:port]");
+  } else if (
+    publicOrigin &&
+    (publicOrigin.host === ownHost ||
+      publicOrigin.host === canonicalHost(opts.addr, "https"))
+  ) {
+    log("[web] ENIL_WEB_PUBLIC_ORIGIN ignored: it names ENIL_WEB_ADDR itself");
+    publicOrigin = null;
+  }
+  if (publicOrigin) log(`[web] public origin: ${publicOrigin.origin}`);
+  // HSTS binds every port of the host, so the page sends it only when the
+  // public origin is the host's default HTTPS port.
+  const publicHsts = publicOrigin !== null &&
+    new URL(publicOrigin.origin).port === "";
+  if (publicOriginSet) {
+    // Behind a tunnel the source address is the tunnel's, not the browser's,
+    // and a tunnel that forwards the client's Host can name this listener
+    // itself. The key is then the only way in. A value that could not be
+    // used still says a tunnel is intended, so it turns keyless off too.
+    log("[web] tailscale keyless sign-in: off (ENIL_WEB_PUBLIC_ORIGIN is set)");
+  }
+  let rewrittenHostLogged = false;
   const tailscale = new TailscaleAuth(
-    opts.tailscaleLogin ?? "",
+    publicOriginSet ? TAILSCALE_LOGIN_OFF : opts.tailscaleLogin ?? "",
     opts.tailscaleLookup,
     undefined,
     parseAddr(opts.addr)?.hostname,
@@ -355,6 +428,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     log,
     fetch: opts.pushFetch,
   });
+  // The public page is a secure context, so Web Push works there without the
+  // Tailscale HTTPS listener that otherwise supplies the VAPID subject.
+  if (publicOrigin) push.setSubject(publicOrigin.origin);
   const feed = new StateFeed(
     `${opts.stateDir}/state.json`,
     opts.readStateMemory,
@@ -492,25 +568,51 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   ): Promise<Response> {
     if (closed) return status(503);
     const url = new URL(req.url);
-    const secure = url.protocol === "https:";
-    const scheme = secure ? "https" : "http";
-    const allowedHost = expectedHost
+    // The companion Tailscale HTTPS listener; its connections close with it.
+    // Only that listener passes `expectedHost`. The request URL does not
+    // decide: an absolute-form request line lets a client pick its scheme.
+    const viaHttps = expectedHost !== undefined;
+    const scheme = viaHttps ? "https" : "http";
+    if (url.protocol !== `${scheme}:`) return status(421);
+    const allowedHost = viaHttps
       ? canonicalHost(expectedHost, scheme)
       : ownHost;
     const host = req.headers.get("host") ?? url.host;
-    if (allowedHost === null || canonicalHost(host, scheme) !== allowedHost) {
+    const own = allowedHost !== null &&
+      canonicalHost(host, scheme) === allowedHost;
+    // A tunnel ends TLS and hands the plain listener the public Host. The
+    // scheme comes from the setting, never from the request or its headers.
+    const viaPublic = !own && !viaHttps && publicOrigin !== null &&
+      canonicalHost(host, "https") === publicOrigin.host;
+    if (!own && !viaPublic) return status(421);
+    // A proxied request that names this listener itself is a tunnel that
+    // rewrote Host. Served, it would sign in as a local request: no Secure
+    // cookie, no public Origin rule. The headers only ever refuse a request.
+    if (
+      own && !viaHttps && publicOriginSet &&
+      FORWARDING_HEADERS.some((name) => req.headers.has(name))
+    ) {
+      if (!rewrittenHostLogged) {
+        rewrittenHostLogged = true;
+        log(
+          "[web] ENIL_WEB_PUBLIC_ORIGIN: refused a proxied request for " +
+            "ENIL_WEB_ADDR; the tunnel must pass the public Host unchanged",
+        );
+      }
       return status(421);
     }
+    const pageOrigin = viaPublic ? publicOrigin?.origin : undefined;
+    const secure = viaHttps || viaPublic;
     const path = url.pathname;
     const get = req.method === "GET";
-    if (!get && !originAllowed(req)) return status(403);
+    if (!get && !originAllowed(req, pageOrigin)) return status(403);
 
     if (get && path === "/") {
       const given = url.searchParams.get("key");
       if (given === null) {
         const preloadBootstrap = auth.signedIn(req) &&
           !url.searchParams.has("profile");
-        return serveAsset(
+        const page = await serveAsset(
           assets,
           "/index.html",
           req,
@@ -518,6 +620,10 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
           false,
           preloadBootstrap,
         );
+        if (viaPublic && publicHsts) {
+          page.headers.set("Strict-Transport-Security", "max-age=31536000");
+        }
+        return page;
       }
       if (crossSite(req)) return status(403, "open the sign-in link directly");
       const result = auth.signin(given, "link");
@@ -596,7 +702,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       return new Response(null, { status: 204, headers });
     }
     if (get && path === "/api/profiles") {
-      if (!sameOriginFetch(req)) return status(403);
+      if (!sameOriginFetch(req, pageOrigin)) return status(403);
       const profiles = opts.profiles
         ? await opts.profiles.list()
         : [{ name: "default", isDefault: true, enabled: true, running: true }];
@@ -658,7 +764,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       }
     }
     if (get && path === "/api/push/key") {
-      if (!sameOriginFetch(req)) return status(403);
+      if (!sameOriginFetch(req, pageOrigin)) return status(403);
       return json({ publicKey: push.publicKey });
     }
     if (
@@ -733,7 +839,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (get && path === "/api/notices") {
       // The cookie is SameSite=Strict, but a Tailscale owner needs none, so
       // another page's request is refused here as it is for the socket.
-      if (!opts.notices || !sameOriginFetch(req)) {
+      if (!opts.notices || !sameOriginFetch(req, pageOrigin)) {
         return status(opts.notices ? 403 : 404);
       }
       if (connections.size >= MAX_BRIDGES) return status(503);
@@ -741,7 +847,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         req,
         opts.notices,
         connections,
-        secure ? httpsConnections : undefined,
+        viaHttps ? httpsConnections : undefined,
       );
     }
     const targetProfile = profileRoute ? profileRoute[1] : "default";
@@ -749,12 +855,12 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     const rt = await runtimeFor(targetProfile);
     if (!rt) return status(404);
     if (get && apiPath === "/api/bootstrap") {
-      if (!sameOriginFetch(req)) return status(403);
+      if (!sameOriginFetch(req, pageOrigin)) return status(403);
       const stateText = await rt.feed.snapshot();
       return compressedJson(req, stateText ? `{"state":${stateText}}` : "{}");
     }
     if (get && apiPath === "/api/history") {
-      if (!sameOriginFetch(req)) return status(403);
+      if (!sameOriginFetch(req, pageOrigin)) return status(403);
       if (historyPending >= MAX_HISTORY_PENDING) return status(503);
       historyPending++;
       try {
@@ -789,7 +895,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       }
     }
     if (get && apiPath === "/api/ws") {
-      if (!originAllowed(req)) return status(403);
+      if (!originAllowed(req, pageOrigin)) return status(403);
       if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         return status(400);
       }
@@ -797,7 +903,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       const pushId = cookieValue(req, PUSH_COOKIE);
       const connId = Symbol("ws");
       const extraConnections: Array<Set<() => void>> = [];
-      if (secure) extraConnections.push(httpsConnections);
+      if (viaHttps) extraConnections.push(httpsConnections);
       if (targetProfile !== "default") {
         extraConnections.push(profileConnSet(targetProfile));
       }
@@ -819,18 +925,18 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     // them privately for up to a week instead of fetching them again on a
     // phone.
     if (get && apiPath === "/api/file") {
-      if (!sameOriginFetch(req)) return status(403);
+      if (!sameOriginFetch(req, pageOrigin)) return status(403);
       return serveFile(
         rt.stateDir,
         url,
         undefined,
         undefined,
         req,
-        secure ? httpsConnections : undefined,
+        viaHttps ? httpsConnections : undefined,
       );
     }
     if (get && apiPath === "/api/open") {
-      if (!sameOriginFetch(req)) {
+      if (!sameOriginFetch(req, pageOrigin)) {
         return status(403);
       }
       if (openPending >= MAX_OPEN_PENDING) return status(503);
@@ -873,7 +979,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
           undefined,
           undefined,
           req,
-          secure ? httpsConnections : undefined,
+          viaHttps ? httpsConnections : undefined,
         );
       } finally {
         openPending--;
@@ -903,7 +1009,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       try {
         if (apiPath === "/api/logs") {
           if (get) {
-            if (!sameOriginFetch(req)) return status(403);
+            if (!sameOriginFetch(req, pageOrigin)) return status(403);
             const sinceRaw = url.searchParams.get("sinceSeq");
             const limitRaw = url.searchParams.get("limit");
             const res = await queryLogs(
@@ -947,7 +1053,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         }
         if (apiPath === "/api/logs/config") {
           if (get) {
-            if (!sameOriginFetch(req)) return status(403);
+            if (!sameOriginFetch(req, pageOrigin)) return status(403);
             const res = await queryLogsConfig(rt.bridgeDeps, {}, req.signal);
             if (!res.ok) return status(res.status, res.error);
             return json({ ok: true, data: res.data });
@@ -997,7 +1103,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
           }
         }
         if (get && apiPath === "/api/logs/export") {
-          if (!sameOriginFetch(req)) return status(403);
+          if (!sameOriginFetch(req, pageOrigin)) return status(403);
           const limitRaw = url.searchParams.get("limit");
           const res = await queryLogs(
             rt.bridgeDeps,
@@ -1051,7 +1157,8 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     handle,
     key: auth.key,
     setPushSubject(subjectOrDomain: string) {
-      push.setSubject(subjectOrDomain);
+      // A public origin, when set, stays the subject over the tailnet name.
+      if (!publicOrigin) push.setSubject(subjectOrDomain);
     },
     closeHttpsConnections() {
       for (const close of [...httpsConnections]) close();
@@ -1173,6 +1280,7 @@ if (import.meta.main) {
     addr: Deno.env.get("ENIL_WEB_ADDR") ?? "127.0.0.1:3440",
     key: Deno.env.get("ENIL_WEB_KEY"),
     tailscaleLogin: Deno.env.get("ENIL_WEB_TAILSCALE_LOGIN"),
+    publicOrigin: Deno.env.get("ENIL_WEB_PUBLIC_ORIGIN"),
     https: httpsCfg.enabled,
     httpsPort: httpsCfg.port,
     stateDir,

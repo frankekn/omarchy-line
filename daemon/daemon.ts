@@ -265,6 +265,7 @@ async function main() {
       addr: webAddr,
       key: Deno.env.get("ENIL_WEB_KEY"),
       tailscaleLogin: Deno.env.get("ENIL_WEB_TAILSCALE_LOGIN"),
+      publicOrigin: Deno.env.get("ENIL_WEB_PUBLIC_ORIGIN"),
       https: httpsCfg.enabled,
       httpsPort: httpsCfg.port,
       stateDir: STATE_DIR,

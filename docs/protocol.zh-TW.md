@@ -304,7 +304,8 @@ daemon 對未知指令的拒絕，只要是這個請求的對應回覆。它檢�
 LINE 連線正常。`login.reason: "qr_expired"` 只代表 QR/PIN 輪詢額度已耗盡；掃碼後
 載入 profile 等一般請求逾時仍是 `network`。
 
-web server 會檢查請求的 `Host` 是否符合 `ENIL_WEB_ADDR`，不符時回 421。比較前會將
+web server 會檢查請求的 `Host` 是否符合 `ENIL_WEB_ADDR`（有設定時也接受
+`ENIL_WEB_PUBLIC_ORIGIN`），不符時回 421。請求 URL 的 scheme 與監聽埠不同時也回 421。比較前會將
 URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 `Sec-Fetch-Site: cross-site` 或 `same-site` 時會回 403，不計入錯誤 key 次數。
 帶有 `Origin` 的 POST 和 WebSocket 請求也必須與網頁同源。登入需要 web key；即使
