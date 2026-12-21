@@ -47,6 +47,8 @@ const NAME_CACHE_MAX = 10;
 function capMap() {}
 function noteAvatar() {}
 async function loadKeptNames() {}
+const STATE_DIR = "/nonexistent";
+function loadPlainGroups() { return new Set(); }
 function errorLine(e) { return String(e?.message ?? e); }
 const console = { error(...args) { logged.push(args.join(" ")); } };
 `;

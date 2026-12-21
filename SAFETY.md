@@ -103,6 +103,16 @@ of them must update this page in the same commit.
   may leave an encrypted object on LINE without a corresponding chat message.
   History reads still accept both older encryption conventions. The daemon
   reports a warning on the chat row without exposing keys or key identifiers.
+- **Groups you verified as never sealed.** A group listed in
+  `plain-groups.json` is checked with LINE again on every send until sealing evidence is seen. Only
+  when LINE answers that the group has no key (`NOT_FOUND`) and no local
+  sealing evidence exists does the daemon send in plaintext, without registering
+  a key. A key on LINE or locally, an encrypted message, a decrypted key or a
+  key-generation signal switches the group back to the strict policy, and the
+  encrypted-message signal is kept in `storage.json` across restarts. Any other
+  answer cancels the send. Text, replies, drafts and stickers then go out
+  unencrypted; attachments to a listed group are still refused. There is no
+  file by default, so the list is empty; the file is read at login.
 - **Contacts and older multi-person rooms.** The daemon remembers a contact's
   Letter Sealing capability and public key. It negotiates unknown contacts and
   can retry an explicit E2EE refusal in the mode LINE requests, up to three
@@ -254,6 +264,7 @@ login.
 | `restriction.json` | Only while LINE has restricted the account: the restriction code and when it started, so a restart does not log in on its own. Removed when you sync, log in, or log out; a login that fails, or a logout that could not delete the token, keeps it. Mode `0600`. |
 | `names.json` | The display names of people and chats the daemon looked up, including the nicknames you gave people, so chats open with names after a restart, and whether each person is an official account. Only the account that saved it reads it. After each daemon start, a saved name is confirmed with LINE in the background the first time it is shown, and names that no chat has shown for 90 days are dropped. |
 | `hidden.json` | The chats you hid. |
+| `plain-groups.json` | Optional, written only by you: a JSON array of group mids you verified as never using Letter Sealing. Read at login; a missing or malformed file means empty, and entries that are not group mids are ignored. Deleting it and logging in again restores strict group sends. |
 | `categories.json` | Your chat categories (names you typed and the chats in each), mode `0600`. They stay on this machine: nothing is sent to LINE, and LINE's own chat categories on your phone or LINE desktop are not read or changed. |
 | `deleted.json` | Local-only deletion markers (deleted chat cutoffs and deleted message ids scoped by account, mode `0600`). Deleting locally removes local JSONL, `index.db`, drafts, and cached media without changing LINE servers or other devices (unlike `unsend`). A session change stops further cleanup and event publication. Work already started for the old account can finish. An interrupted deletion can hide a chat before cleanup finishes. JSONL and SQLite plaintext, drafts and media may remain on disk. Indexed search, the JSONL fallback and the recalled query exclude records covered by persisted deletion markers. There is no automatic retry, and the UI cannot repeat the deletion while the chat is hidden. |
 | `sock` | The socket the panel talks to. |
