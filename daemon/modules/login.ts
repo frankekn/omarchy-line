@@ -72,6 +72,7 @@ import {
   restriction,
 } from "./restriction.ts";
 import { forgetNames, loadKeptNames } from "./names.ts";
+import { loadPlainGroups } from "./plain-groups.ts";
 import {
   backoffDelay,
   markPushAlive,
@@ -485,6 +486,7 @@ async function onLoggedIn(c: Client): Promise<void> {
   if (c.base.e2ee) {
     const ownerGeneration = sessionGeneration;
     c.base.e2ee.guardGroupSends = true;
+    c.base.e2ee.plainGroups = loadPlainGroups(STATE_DIR);
     c.base.e2ee.onGroupKeyWarning = (chat, warning) => {
       if (!sessionIsCurrent(c, ownerGeneration) || automaticWorkCancelled()) {
         return false;
