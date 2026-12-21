@@ -365,8 +365,9 @@ unknown command. It tests local responsiveness, not LINE connectivity.
 a general request timeout, including profile loading after a scan, remains
 `network` instead.
 
-The web server checks the request `Host` against `ENIL_WEB_ADDR` and returns
-421 for a mismatch. It normalizes URL host forms, including IPv4-mapped IPv6
+The web server checks the request `Host` against `ENIL_WEB_ADDR`, and against
+`ENIL_WEB_PUBLIC_ORIGIN` when that is set, and returns 421 for a mismatch. It
+also returns 421 when the request URL's scheme is not the listener's. It normalizes URL host forms, including IPv4-mapped IPv6
 addresses, before comparing them. It returns 403 for sign-ins with
 `Sec-Fetch-Site` set to `cross-site` or `same-site`, before counting a wrong
 key. POST and WebSocket requests with an `Origin` must also match the page

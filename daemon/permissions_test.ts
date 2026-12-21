@@ -164,7 +164,7 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   ) {
     if (
       name === "ENIL_WEB_KEY" || name === "ENIL_WEB_TAILSCALE_LOGIN" ||
-      name === "ENIL_WEB_HTTPS"
+      name === "ENIL_WEB_HTTPS" || name === "ENIL_WEB_PUBLIC_ORIGIN"
     ) {
       continue;
     }

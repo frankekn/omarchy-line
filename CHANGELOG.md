@@ -37,6 +37,13 @@ Chen, so this project starts at 2.x.
   terminal client, unless you put them in a category. Chat rows carry
   `official: true`; the daemon learns it from the contact lookups it already
   makes for names and keeps it in `names.json`.
+- `ENIL_WEB_PUBLIC_ORIGIN` lets a TLS-ending tunnel serve the web page on a
+  public `https://host[:port]`. That Host and Origin are accepted beside
+  `ENIL_WEB_ADDR`, cookies set through it are `Secure`, Web Push uses it as
+  the VAPID subject, and keyless Tailscale sign-in is off while it is set.
+  The page sends `Strict-Transport-Security` when that origin has no port,
+  and a proxied request that names `ENIL_WEB_ADDR` itself (a tunnel that
+  rewrote `Host`) gets 421. Unset, nothing changes.
 
 ### Changed
 
@@ -56,6 +63,11 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- The web page takes its scheme from the listener a request arrived on, not
+  from the request URL. A request line written as `GET https://host/…` no
+  longer makes the plain listener set `Secure` cookies or tie the connection
+  to the Tailscale HTTPS listener; a request URL whose scheme is not the
+  listener's gets 421.
 - In proxy mode the panel no longer shows initials and logs `Cannot open`
   for a group sender's avatar. The proxy now fetches each message's
   `fromAvatar` from the host into its local cache, as it already did for

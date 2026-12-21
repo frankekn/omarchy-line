@@ -17,6 +17,7 @@ The page is off by default. It starts when `ENIL_WEB_ADDR` is set.
 | `ENIL_WEB_KEY` | The sign-in key: 16 or more of `A-Z a-z 0-9 - . _ ~`. If missing or invalid, each start makes a new key. |
 | `ENIL_WEB_TAILSCALE_LOGIN` | Which Tailscale account's devices can use the page without a key. Unset: the account that owns this machine. An exact `LoginName`, such as `owner@example.com` or `owner@github`: that account. `off`: nobody; every device needs the key. |
 | `ENIL_WEB_HTTPS` | Controls the automatic companion Tailscale HTTPS listener (default enabled on tailnet IPs, listening on `port + 1`). Set to `0` to disable, or a port number (e.g. `8443`) to override the port. |
+| `ENIL_WEB_PUBLIC_ORIGIN` | The `https://host[:port]` a tunnel serves the page under. See [Behind your own tunnel](#behind-your-own-tunnel). Unset: only `ENIL_WEB_ADDR` is accepted. |
 
 With a valid `ENIL_WEB_KEY`, the daemon logs
 `[web] sign in: http://100.64.0.1:3440/` at start, without showing the key.
@@ -36,7 +37,8 @@ key, until one of those failures is more than ten minutes old. If links are
 locked and the form is not, enter the key on the sign-in page; if only the
 form is locked, a sign-in link can still work. Together the two methods allow
 up to 20 wrong keys in ten minutes. Requests with a `Host` that does not match
-`ENIL_WEB_ADDR` receive 421. Sign-ins with `Sec-Fetch-Site: cross-site` or
+`ENIL_WEB_ADDR` receive 421, unless it is the name in
+`ENIL_WEB_PUBLIC_ORIGIN` ([Behind your own tunnel](#behind-your-own-tunnel)). Sign-ins with `Sec-Fetch-Site: cross-site` or
 `same-site` receive 403 and do not count toward the lock. POST and WebSocket
 requests with an `Origin` must match the page's origin. Requests without it
 are also allowed, for non-browser clients; this check does not replace
@@ -123,7 +125,8 @@ toggle **Hide message preview** independently):
   alongside browser subscriptions in `<stateDir>/web-push.json` (mode `0600`).
   Automatic Tailscale HTTPS sets the VAPID subject to
   `https://<machine>.<tailnet>.ts.net`; standalone or custom-TLS deployments
-  fall back to `mailto:enil@example.com`.
+  fall back to `mailto:enil@example.com`. `ENIL_WEB_PUBLIC_ORIGIN`, when
+  set, is the subject instead of either.
 - Every notification payload is end-to-end encrypted with RFC 8291
   (`aes128gcm`) before leaving the daemon; only official browser push relays
   (FCM, Apple APNs, Mozilla Autopush, Microsoft WNS, Samsung Push) are accepted,
@@ -434,7 +437,8 @@ daemon and the browser:
   or the close button returns focus to Settings without closing Settings.
 - **Download diagnostics** saves a sanitized `enil-debug-v1` JSON report from
   `GET /api/logs/export` (falling back to the browser's local buffer offline).
-  Nothing is ever sent off your tailnet/host.
+  Nothing is ever sent off your tailnet/host, except through a tunnel of
+  your own (`ENIL_WEB_PUBLIC_ORIGIN`) when you open the page that way.
 
 ### Account
 
@@ -552,12 +556,15 @@ of these changes. Change them together with the app:
 - `Content-Disposition` on `/api/file?download=1`. The app saves under the
   `filename*=` name.
 - Signing in by Tailscale with no `Origin` header (the app's own requests).
+  `ENIL_WEB_PUBLIC_ORIGIN` turns Tailscale sign-in off, so these requests
+  then need the web key.
 
 ## Known limitations
 
 - The page reaches the daemon only through the exact address in
   `ENIL_WEB_ADDR`. Open it by that IP address, not by a MagicDNS or other
-  host name; requests for any other host name are refused.
+  host name; requests for any other host name are refused. The one exception
+  is the name in `ENIL_WEB_PUBLIC_ORIGIN`.
 - Do not run any other HTTP service on the same IP address. Browsers do not
   separate cookies by port, so a page served from another port on that address
   can read and send the enil sign-in cookie. Here, "read" means that the other
@@ -682,6 +689,62 @@ The daemon listens for suspend through logind only on Linux, and
 notifications need `notify-send`. On macOS, the watchdog still rebuilds a
 stale push connection.
 
+## Behind your own tunnel
+
+To use the page from outside your tailnet, put a tunnel that ends TLS in
+front of the daemon and set `ENIL_WEB_PUBLIC_ORIGIN` to the tunnel's address,
+written as `https://host[:port]` with nothing after it. An `http` address, a
+path, or any other form is ignored and logged once; keyless Tailscale sign-in
+is still turned off, because a tunnel was intended.
+
+```sh
+ENIL_WEB_ADDR=127.0.0.1:3440
+ENIL_WEB_KEY=<output of: openssl rand -hex 32>
+ENIL_WEB_PUBLIC_ORIGIN=https://line.example.com
+```
+
+- Bind `ENIL_WEB_ADDR` to `127.0.0.1` and point the tunnel at it. The daemon
+  opens no public port of its own.
+- The tunnel must pass the browser's `Host` (the public name) to the daemon
+  unchanged. The daemon takes the scheme from this setting, never from
+  `X-Forwarded-*` headers. If the tunnel rewrites `Host` to the daemon's own
+  address, the daemon answers 421 and logs the reason once. It knows such a
+  request by the `Forwarded` or `X-Forwarded-*` header a proxy adds, so while
+  this is set, nothing that adds those headers can reach the page by
+  `ENIL_WEB_ADDR`. A tunnel that rewrites `Host` and adds none of them looks
+  like a local client: the page loads, the sign-in form and the live
+  connection get 403, and a `?key=` link signs in with a cookie that is not
+  `Secure`. Fix the tunnel instead of using the link.
+- The tunnel must speak plain HTTP/1.1 to the daemon, or HTTP/2 that states
+  the `http` scheme. A request that states `https` on the plain listener
+  gets 421.
+- The tunnel must refuse or redirect plain `http://` requests for the public
+  name. The daemon cannot tell them from https ones, and a key typed or
+  linked over plain HTTP crosses the network unencrypted. When the public
+  origin has no port, the page also sends `Strict-Transport-Security` (one
+  year, this host only), so a browser that has opened the page once uses
+  HTTPS for that host afterwards, on every port. That does not cover a first
+  visit, so the tunnel's own rule is still needed.
+- Requests for the public name are accepted beside those for
+  `ENIL_WEB_ADDR`. Every other name still gets 421. A POST or WebSocket whose
+  `Origin` is not exactly the public origin still gets 403.
+- Cookies set through the public name carry `Secure`.
+- Keyless Tailscale sign-in is off while this is set, whatever
+  `ENIL_WEB_TAILSCALE_LOGIN` says. Behind a tunnel the source address is the
+  tunnel's, not the browser's, so every browser needs the web key. So does
+  a remote panel (`ENIL_REMOTE_KEY`), and so do the phone app's own requests,
+  which get 401 without it.
+
+Whoever ends TLS for the tunnel can read everything that passes: messages,
+uploads, the web key and the sign-in cookie. Use a tunnel you trust, and type
+the key into the sign-in page instead of opening a `?key=` link, which can
+stay in the provider's logs.
+
+On a public address the web key is the only gate, so use a long random one.
+Ten wrong keys in ten minutes block sign-in for everyone, the correct key
+included, so anyone who finds the address can lock you out for a while. Put
+the tunnel provider's own access control in front if that matters to you.
+
 ## Remote proxy mode (pure client for QML Panel / CLI)
 
 To keep a single LINE session on one host machine (for example, a Mac mini)
@@ -710,7 +773,7 @@ variables:
 | Variable | Role |
 |---|---|
 | `ENIL_REMOTE_URL` | Base URL of the remote host daemon's web gateway, e.g. `http://100.64.0.1:3440` (overrides `remote.json`). |
-| `ENIL_REMOTE_KEY` | Optional `ENIL_WEB_KEY` of the remote host (works alongside either `ENIL_REMOTE_URL` or `remote.json`). Omit when Tailscale owner auto-auth (`ENIL_WEB_TAILSCALE_LOGIN`) covers the client device. |
+| `ENIL_REMOTE_KEY` | Optional `ENIL_WEB_KEY` of the remote host (works alongside either `ENIL_REMOTE_URL` or `remote.json`). Omit when Tailscale owner auto-auth (`ENIL_WEB_TAILSCALE_LOGIN`) covers the client device; it never does while the host sets `ENIL_WEB_PUBLIC_ORIGIN`. |
 | `ENIL_PROFILE` | Optional remote profile name to mirror (defaults to `default`). |
 
 On Linux without the QML UI, configure a systemd drop-in (`systemctl --user edit enil.service`):

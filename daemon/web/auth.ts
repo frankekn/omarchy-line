@@ -64,8 +64,12 @@ export function cookieValue(req: Request, name: string): string | null {
  * Over HTTP/2, browsers send `:authority` instead of `Host`, so Deno populates
  * `req.url` from `:authority` and leaves `req.headers.get("host")` null. When
  * a `Host` header is present it must still agree with the request URL.
+ *
+ * `pageOrigin` replaces the request URL's origin when a tunnel ended TLS
+ * before the request reached this listener: the browser's Origin is then the
+ * public https one, while the request URL is plain HTTP on the same host.
  */
-export function originAllowed(req: Request): boolean {
+export function originAllowed(req: Request, pageOrigin?: string): boolean {
   const origin = req.headers.get("origin");
   if (origin === null) return true;
   const host = req.headers.get("host");
@@ -76,7 +80,10 @@ export function originAllowed(req: Request): boolean {
       return false;
     }
     const from = new URL(origin);
-    if (from.origin !== target.origin || from.href !== `${from.origin}/`) {
+    if (
+      from.origin !== (pageOrigin ?? target.origin) ||
+      from.href !== `${from.origin}/`
+    ) {
       return false;
     }
     // HTTP/2: :authority already became req.url, and handle() bound it to

@@ -86,7 +86,11 @@
   替你傳訊息。位址是 Tailscale 位址時，擁有這台機器的 Tailscale 帳號名下、沒有 tag
   的裝置也能免 key 進入；設定 `ENIL_WEB_TAILSCALE_LOGIN=off` 可要求所有裝置都輸入 key。請綁在 Tailscale 位址上，不要用 `0.0.0.0`，也不要在同一 IP 上執行
   其他 HTTP 服務：瀏覽器會在不同 port 共用 cookie。登入連結也可能留在瀏覽器歷史紀錄，
-  一般 HTTP 上的跨站登入檢查也不可靠。
+  一般 HTTP 上的跨站登入檢查也不可靠。設定 `ENIL_WEB_PUBLIC_ORIGIN` 後，穿透通道可以
+  用公開的 https 網址提供網頁：這時 web key 是任何知道網址的人面前唯一的門，
+  Tailscale 免 key 登入會關閉，陌生人輸錯 key 也能讓登入暫時鎖住。替通道終止 TLS
+  的一方看得到你的訊息、web key 和登入 cookie；通道也必須拒絕一般 HTTP，因為
+  daemon 分不出它和 https。
   細節見
   [docs/web.zh-TW.md](docs/web.zh-TW.md)。
 - **不把憑證放進 repo。** LINE session token 與金鑰存在

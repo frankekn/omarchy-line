@@ -142,7 +142,13 @@ of them must update this page in the same commit.
   address, not `0.0.0.0`, and do not run another HTTP service on the same IP:
   browsers share cookies across its ports. A sign-in link can also remain in
   browser history, and the cross-site sign-in check is not reliable on plain
-  HTTP. [docs/web.md](docs/web.md) has the details.
+  HTTP. Setting `ENIL_WEB_PUBLIC_ORIGIN` lets a tunnel serve the page on a
+  public https address: the web key is then the only gate for anyone who
+  finds that address, keyless Tailscale sign-in is off, and wrong keys from
+  strangers can lock sign-in for a while. Whoever ends TLS for that tunnel
+  can read your messages, the web key and the sign-in cookie, and the tunnel
+  must refuse plain HTTP, which the daemon cannot tell from https.
+  [docs/web.md](docs/web.md) has the details.
 - **It does not put credentials in the repository.** The LINE session token
   and keys live in `~/.local/state/enil/storage.json` (or under
   `$XDG_STATE_HOME/enil/`). The browser also holds a separate web cookie.
