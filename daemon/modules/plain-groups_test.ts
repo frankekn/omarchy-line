@@ -1,13 +1,45 @@
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { loadPlainGroups, parsePlainGroups } from "./plain-groups.ts";
 
 const A = "c4d3698b26feb6315425564e01cbb2623";
 
+function captureErrors(run: () => void): string[] {
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...a: unknown[]) => logged.push(a.join(" "));
+  try {
+    run();
+  } finally {
+    console.error = original;
+  }
+  return logged;
+}
+
 Deno.test("plain-groups: missing or malformed files mean no exceptions", () => {
-  assertEquals(parsePlainGroups(undefined).size, 0);
-  assertEquals(parsePlainGroups("{").size, 0);
-  assertEquals(parsePlainGroups('{"a":1}').size, 0);
-  assertEquals(loadPlainGroups("/nonexistent-enil-dir").size, 0);
+  const logged = captureErrors(() => {
+    assertEquals(parsePlainGroups(undefined).size, 0);
+    assertEquals(loadPlainGroups("/nonexistent-enil-dir").size, 0);
+  });
+  assertEquals(logged, []);
+  const bad = captureErrors(() => {
+    assertEquals(parsePlainGroups(`["${A}"`).size, 0);
+    assertEquals(parsePlainGroups(`{"a":"${A}"}`).size, 0);
+  });
+  assertEquals(bad.length, 2);
+  for (const line of bad) {
+    assert(line.startsWith("[e2ee] plain-groups.json ignored:"));
+    assert(!line.includes(A));
+  }
+});
+
+Deno.test("plain-groups: an unreadable file is logged and ignored", async () => {
+  const dir = await Deno.makeTempDir();
+  await Deno.mkdir(`${dir}/plain-groups.json`);
+  const logged = captureErrors(() => {
+    assertEquals(loadPlainGroups(dir).size, 0);
+  });
+  assertEquals(logged.length, 1);
+  await Deno.remove(dir, { recursive: true });
 });
 
 Deno.test("plain-groups: only exact group MIDs are accepted", () => {

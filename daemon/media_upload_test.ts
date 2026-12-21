@@ -684,3 +684,34 @@ Deno.test("OBS __ud-hash HTTP 500 failure settles as notSent so sentRequests dro
   assertEquals(uploadOutcome({ error }), { notSent: true });
   assertEquals(talks, 0);
 });
+
+Deno.test("media to an operator-listed plain group is refused before any lookup or upload", async () => {
+  let fetches = 0;
+  let lookups = 0;
+  const base = new BaseClient({
+    device: "IOSIPAD",
+    fetch: () => {
+      fetches++;
+      return Promise.resolve(new Response(null, { status: 200 }));
+    },
+  });
+  base.e2ee.guardGroupSends = true;
+  // A listed group whose key LINE reports as absent is not guarded.
+  base.e2ee.requiresGroupKey = () => Promise.resolve(false);
+  base.e2ee.getE2EELocalPublicKey = () => {
+    lookups++;
+    return Promise.reject(plainRefusal());
+  };
+  base.e2ee.groupSendKey = () => {
+    lookups++;
+    return Promise.reject(new Error("unexpected"));
+  };
+
+  const error = await assertRejects(() =>
+    uploadMedia({ base } as unknown as Client, args(), () => true)
+  );
+  assert(error instanceof Error && error.name === "GroupKeyUnsafe");
+  assert(uploadNeverSent(error));
+  assertEquals(lookups, 0);
+  assertEquals(fetches, 0);
+});

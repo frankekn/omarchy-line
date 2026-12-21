@@ -141,6 +141,15 @@ export async function uploadMedia(
     });
   const guarded = await requiresKey();
   if (!isCurrent()) return { sent: false };
+  // Only an operator-listed plain group reaches here unguarded. Plain sends
+  // there cover text only; never let a media negotiation answer downgrade it.
+  if (e2ee.guardGroupSends && args.to.startsWith("c") && !guarded) {
+    throw notSent(
+      Object.assign(new Error("Plain group media is disabled"), {
+        name: "GroupKeyUnsafe",
+      }),
+    );
+  }
   try {
     // Reject unsafe groups before staging bytes. Encryption rechecks after
     // upload because group membership can change in the meantime.
