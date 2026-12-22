@@ -104,7 +104,7 @@ data and restore patched APIs in `finally`.
 | Area changed | Cases to exercise | Starting points |
 |---|---|---|
 | Session and background work | Logout during a request, account switch, restriction followed by manual lift | `stoplogin_test.ts`, `modules/session_lifecycle_test.ts`, `refreshsession_test.ts` |
-| Archive and index | Partial reads, failed writes, lock or rollback, restart, recalls and local deletes after rebuild | `store_test.ts`, `index_test.ts` |
+| Archive and index | Partial reads, failed writes, lock or rollback, restart, recalls and local deletes after rebuild | `store_test.ts`, `index_test.ts`, `modules/deletecleanup_test.ts` |
 | Event replay | Gaps, malformed rows, interrupted logout, profile isolation | `eventlog_test.ts`, `modules/eventlog_clear_test.ts`, `web/bridge_replay_test.ts` |
 | Media | Last subscriber cancellation, stale completion, retry after reconnect | `mediacache_test.ts`, `media_archive_test.ts`, `web/controller_recovery_test.ts` |
 | Browser | Delayed replies, quiet reconnect, slow link, IME, multiple tabs and scroll retention | `web/sync_engine_test.ts`, `web/ui_test.ts`, `tests/web/run.js` in both browsers |

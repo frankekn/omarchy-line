@@ -63,6 +63,11 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- Deleting a chat or message no longer reports success when it failed. If the
+  deletion record cannot be saved, nothing is deleted and the client says so.
+  If some local files cannot be removed, the client says that too. A chat
+  deletion that was interrupted is finished the next time the daemon starts,
+  keeping messages that arrived after it.
 - The web page takes its scheme from the listener a request arrived on, not
   from the request URL. A request line written as `GET https://host/…` no
   longer makes the plain listener set `Secure` cookies or tie the connection

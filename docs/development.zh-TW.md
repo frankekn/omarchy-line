@@ -86,7 +86,7 @@ systemctl --user restart enil         # 改了 daemon 之後
 | 修改範圍 | 驗證案例 | 相關測試 |
 |---|---|---|
 | 登入與背景工作 | 請求中登出、切換帳號、受限後手動解除 | `stoplogin_test.ts`、`modules/session_lifecycle_test.ts`、`refreshsession_test.ts` |
-| 封存與索引 | 部分讀取、寫入失敗、鎖定或交易回滾、重啟、重建後的收回和本機刪除 | `store_test.ts`、`index_test.ts` |
+| 封存與索引 | 部分讀取、寫入失敗、鎖定或交易回滾、重啟、重建後的收回和本機刪除 | `store_test.ts`、`index_test.ts`、`modules/deletecleanup_test.ts` |
 | 事件回放 | 缺口、損毀資料、登出中斷、帳號隔離 | `eventlog_test.ts`、`modules/eventlog_clear_test.ts`、`web/bridge_replay_test.ts` |
 | 媒體 | 最後一個訂閱者取消、過期回覆、重連後重試 | `mediacache_test.ts`、`media_archive_test.ts`、`web/controller_recovery_test.ts` |
 | 瀏覽器 | 延遲回覆、靜默重連、慢速連線、輸入法、多分頁與捲動位置 | `web/sync_engine_test.ts`、`web/ui_test.ts`、兩種瀏覽器的 `tests/web/run.js` |

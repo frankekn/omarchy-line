@@ -10,6 +10,8 @@
  *   chat disappears from the list until a strictly newer message arrives or is
  *   sent, while retaining the pre-deletion cutoff so older history never
  *   resurrects.
+ * - `chats[chatMid].cleanup` stays true from the marker's own write until the
+ *   chat's archive is gone, so an interrupted deletion is finished at startup.
  * - `messages[chatMid]` tracks individually deleted message ids (capped per
  *   account) so deleted messages never resurface from history re-fetches or
  *   reconciliations.
@@ -29,6 +31,16 @@ export interface DeletedChatEntry {
   deletedAt: number;
   lastId?: string;
   hiddenFromList: boolean;
+  /** The files behind this marker may still be on disk. */
+  cleanup?: boolean;
+}
+
+/** Both apply only while the marker they came from is still the current one. */
+export interface ChatDeletion {
+  /** Take the marker back, with whatever it replaced. */
+  undo(): void;
+  /** The chat's files are gone. */
+  cleaned(): void;
 }
 
 interface AccountBucket {
@@ -39,13 +51,20 @@ interface AccountBucket {
 
 export interface LocalDeletesStore {
   load(path?: string): Promise<void>;
-  save(path?: string): Promise<void>;
+  /** False when the file could not be written; the reason is logged. */
+  save(path?: string): Promise<boolean>;
   deleteChat(
     myMid: string,
     chat: string,
     cutoff: { deletedAt: number; lastId?: string },
-  ): void;
+  ): ChatDeletion;
+  /** Chats whose files an earlier run did not finish removing. */
+  pendingCleanups(): Array<
+    { myMid: string; chat: string; cleaned: () => void }
+  >;
   deleteMessage(myMid: string, chat: string, messageId: string): boolean;
+  /** Take back a marker that `deleteMessage` just added. */
+  undoDeleteMessage(myMid: string, chat: string, messageId: string): void;
   isMessageHidden(
     myMid: string,
     chat: string,
@@ -69,7 +88,7 @@ export interface LocalDeletesStore {
 
 export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
   const accounts = new Map<string, AccountBucket>();
-  let writing: Promise<void> = Promise.resolve();
+  let writing: Promise<unknown> = Promise.resolve();
 
   function bucketFor(myMid: string, create = false): AccountBucket | null {
     if (!SEGMENT_RE.test(myMid)) return null;
@@ -197,6 +216,7 @@ export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
                 : 0,
               ...(lastId ? { lastId } : {}),
               hiddenFromList: rec.hiddenFromList === true,
+              ...(rec.cleanup === true ? { cleanup: true } : {}),
             });
           }
         }
@@ -218,7 +238,7 @@ export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
       }
     },
 
-    save(path = defaultPath): Promise<void> {
+    save(path = defaultPath): Promise<boolean> {
       const serializedAccounts: Record<string, {
         chats: Record<string, DeletedChatEntry>;
         messages: Record<string, string[]>;
@@ -230,6 +250,7 @@ export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
             deletedAt: entry.deletedAt,
             ...(entry.lastId ? { lastId: entry.lastId } : {}),
             hiddenFromList: entry.hiddenFromList,
+            ...(entry.cleanup ? { cleanup: true } : {}),
           };
         }
         const messagesObj: Record<string, string[]> = {};
@@ -251,17 +272,21 @@ export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
         accounts: serializedAccounts,
       }) + "\n";
       const run = writing.then(() => writeAtomic(path, text, 0o600))
-        .catch((e) => {
+        .then(() => true, (e) => {
           console.error("[deletes] write failed:", errorLine(e));
+          return false;
         });
       writing = run;
       return run;
     },
 
     deleteChat(myMid, chat, cutoff) {
-      if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) return;
+      if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) {
+        return { undo() {}, cleaned() {} };
+      }
       const bucket = bucketFor(myMid, true)!;
       const prev = bucket.chats.get(chat);
+      const prevMessages = [...bucket.messages.get(chat) ?? []];
       const deletedAt = Number.isFinite(cutoff.deletedAt) &&
           cutoff.deletedAt > 0
         ? Math.trunc(cutoff.deletedAt)
@@ -270,18 +295,56 @@ export function createLocalDeletes(defaultPath: string): LocalDeletesStore {
         ? Math.max(prev.deletedAt, deletedAt)
         : deletedAt;
       const nextLastId = maxId(prev?.lastId, cutoff.lastId);
-      bucket.chats.set(chat, {
+      const entry: DeletedChatEntry = {
         deletedAt: nextDeletedAt,
         ...(nextLastId ? { lastId: nextLastId } : {}),
         hiddenFromList: true,
-      });
+        cleanup: true,
+      };
+      bucket.chats.set(chat, entry);
       clearChatMessages(bucket, chat);
+      return {
+        undo() {
+          if (bucket.chats.get(chat) !== entry) return;
+          if (prev) bucket.chats.set(chat, prev);
+          else bucket.chats.delete(chat);
+          for (const id of prevMessages) addMessageToBucket(bucket, chat, id);
+        },
+        cleaned() {
+          delete entry.cleanup;
+        },
+      };
+    },
+
+    pendingCleanups() {
+      const pending = [];
+      for (const [myMid, bucket] of accounts) {
+        for (const [chat, entry] of bucket.chats) {
+          if (!entry.cleanup) continue;
+          pending.push({
+            myMid,
+            chat,
+            cleaned: () => void delete entry.cleanup,
+          });
+        }
+      }
+      return pending;
     },
 
     deleteMessage(myMid, chat, messageId) {
       const bucket = bucketFor(myMid, true);
       if (!bucket) return false;
       return addMessageToBucket(bucket, chat, messageId);
+    },
+
+    undoDeleteMessage(myMid, chat, messageId) {
+      const bucket = bucketFor(myMid);
+      const set = bucket?.messages.get(chat);
+      if (!bucket || !set?.delete(messageId)) return;
+      if (set.size === 0) bucket.messages.delete(chat);
+      bucket.messageOrder = bucket.messageOrder.filter((entry) =>
+        entry.chat !== chat || entry.id !== messageId
+      );
     },
 
     isMessageHidden(myMid, chat, messageId, createdTime) {

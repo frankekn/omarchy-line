@@ -30,6 +30,7 @@ import {
   MEDIA_RETENTION_MAX_AGE_MS,
   MEDIA_RETENTION_MAX_BYTES,
   messageIndex,
+  MESSAGES_DIR,
   messageStore,
   NOTICES_PATH,
   POLL_MS,
@@ -50,6 +51,7 @@ import {
 } from "./profiles.ts";
 import { loadAvatarIndex, sweepAvatars } from "./modules/avatars.ts";
 import { sweepAlbumMedia } from "./modules/albums.ts";
+import { finishInterruptedDeletes } from "./modules/deletecleanup.ts";
 import { errorLine } from "./modules/text.ts";
 import { sweepStateLeftovers } from "./atomicfile.ts";
 import { sweepSessionLeftovers } from "./sessionstore.ts";
@@ -190,6 +192,12 @@ async function main() {
   await categoryStore.load();
   await draftStore.load();
   await localDeletes.load();
+  await finishInterruptedDeletes({
+    localDeletes,
+    messagesDir: MESSAGES_DIR,
+    mediaDir: MEDIA_DIR,
+    forgetIndexed: messageIndex.deleteChat,
+  });
   // Before the socket opens and before the resume: a refusal an earlier run
   // recorded must be in force before anything can log in, or a login that
   // succeeds first would be marked restricted after the fact.

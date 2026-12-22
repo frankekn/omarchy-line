@@ -220,6 +220,14 @@ export const WIRE_ERROR_CATALOG = {
     zh: "貼圖清單讀不到：{detail}",
     en: "Couldn't load stickers: {detail}",
   },
+  DELETE_NOT_SAVED: {
+    zh: "刪除紀錄寫不進磁碟，沒有刪除",
+    en: "Not deleted: the deletion record couldn't be saved",
+  },
+  DELETE_FILES_LEFT: {
+    zh: "已從清單刪除，但有些本機檔案刪不掉",
+    en: "Removed from the list, but some local files couldn't be deleted",
+  },
   UNSUPPORTED_CHAT: { zh: "不支援的聊天室", en: "Unsupported chat" },
   UNSUPPORTED_REACTION: { zh: "不支援的表情", en: "Unsupported reaction" },
   DOWNLOAD_FAILED: { zh: "下載失敗", en: "Download failed" },

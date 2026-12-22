@@ -242,7 +242,7 @@ Deno.test("large cold replay spans UTF-8 boundaries, overlays and a final line w
         "5",
         "6",
       ]);
-      assertEquals((await store.deleteChat(ME, CHAT)).sort(), [
+      assertEquals((await store.deleteChat(ME, CHAT)).ids.sort(), [
         "1",
         "2",
         "3",
@@ -489,7 +489,7 @@ Deno.test("dropping old rows refunds bytes and compaction preserves the entire a
       ["7999", "8000"],
     );
     assertEquals(await diskLines(dir), 8001);
-    assertEquals((await store.deleteChat(ME, CHAT)).length, 8001);
+    assertEquals((await store.deleteChat(ME, CHAT)).ids.length, 8001);
   });
 });
 
@@ -1157,7 +1157,7 @@ for (const appendAgain of [false, true]) {
         if (appendAgain) store.append(ME, CHAT, [msg(4, "new")]);
         Deno.writeTextFile = write;
         release.resolve();
-        const [, , ids] = await Promise.all([old, queued, deleting]);
+        const [, , { ids }] = await Promise.all([old, queued, deleting]);
         // The in-flight id is needed for media cleanup even on a cold cache.
         assertEquals(ids.sort(), ["1", "2", "3", "5"]);
         await store.flush();

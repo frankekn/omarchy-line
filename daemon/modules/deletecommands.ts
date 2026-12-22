@@ -4,10 +4,13 @@
  * Deletion never contacts LINE servers or invokes `unsend`; it persists
  * `deleted.json` tombstones, strips JSONL/SQLite/media artifacts, updates
  * live chat state, and emits durable `deleteChat` / `deleteMessage` events.
+ * A tombstone that cannot be written is taken back and nothing is erased.
  */
 import type { Client } from "@evex/linejs";
 import { pooledMap } from "../pool.ts";
+import type { ChatDeletion } from "./deletes.ts";
 import { idCompare, SEGMENT_RE } from "./jsonl.ts";
+import type { DeletedArchive } from "./store.ts";
 import { UNSENT_TEXT } from "./text.ts";
 import type {
   Json,
@@ -35,19 +38,24 @@ export interface DeleteCommandDeps {
       myMid: string,
       chat: string,
       cutoff: { deletedAt: number; lastId?: string },
-    ): void;
+    ): ChatDeletion;
     deleteMessage(myMid: string, chat: string, messageId: string): boolean;
+    undoDeleteMessage(myMid: string, chat: string, messageId: string): void;
     isMessageHidden(
       myMid: string,
       chat: string,
       messageId: string,
       time: number,
     ): boolean;
-    save(): Promise<void>;
+    save(): Promise<boolean>;
   };
   messageStore: {
     tail(myMid: string, chat: string, count: number): Promise<Json[] | null>;
-    deleteChat(myMid: string, chat: string): Promise<string[]>;
+    deleteChat(
+      myMid: string,
+      chat: string,
+      beforeRemove?: (ids: ReadonlySet<string>) => Promise<boolean>,
+    ): Promise<DeletedArchive>;
     deleteMessage(myMid: string, chat: string, id: string): void;
   };
   draftStore: {
@@ -98,13 +106,29 @@ export interface DeleteCommandDeps {
   ): string;
 }
 
+const MARKER_NOT_SAVED = "刪除紀錄寫不進磁碟，沒有刪除";
+const FILES_LEFT = "已從清單刪除，但有些本機檔案刪不掉";
+
 const DELETE_COMMANDS = new Set(["deleteChat", "deleteMessage"]);
 
+async function removeIfPresent(
+  path: string,
+  options?: Deno.RemoveOptions,
+): Promise<boolean> {
+  try {
+    await Deno.remove(path, options);
+  } catch (e) {
+    return e instanceof Deno.errors.NotFound;
+  }
+  return true;
+}
+
+/** False when a cached file is still on disk. */
 export async function removeCachedMessageMedia(
   mediaDir: string,
   messageId: string,
-): Promise<void> {
-  if (!SEGMENT_RE.test(messageId)) return;
+): Promise<boolean> {
+  if (!SEGMENT_RE.test(messageId)) return true;
   const targets = [
     `${mediaDir}/${messageId}`,
     `${mediaDir}/${messageId}.thumb.jpg`,
@@ -113,7 +137,29 @@ export async function removeCachedMessageMedia(
     `${mediaDir}/${messageId}-preview.thumb.jpg`,
     `${mediaDir}/${messageId}-preview.web.jpg`,
   ];
-  await Promise.all(targets.map((p) => Deno.remove(p).catch(() => {})));
+  const removed = await Promise.all(targets.map((p) => removeIfPresent(p)));
+  return removed.every(Boolean);
+}
+
+/** Every cached picture, video and file of one chat. */
+export async function removeChatMedia(
+  mediaDir: string,
+  chat: string,
+  ids: Iterable<string>,
+  current: () => boolean = () => true,
+): Promise<boolean> {
+  let removed = true;
+  await pooledMap(
+    [...ids],
+    8,
+    async (id) => {
+      if (!await removeCachedMessageMedia(mediaDir, id)) removed = false;
+    },
+    current,
+  );
+  if (!current()) return false;
+  const albums = `${mediaDir}/albums/${chat}`;
+  return await removeIfPresent(albums, { recursive: true }) && removed;
 }
 
 /** Returns null for commands outside the local-delete family. */
@@ -155,27 +201,39 @@ async function runDeleteCommand(
       if (!lastId || idCompare(cand, lastId) > 0) lastId = cand;
     }
     const deletedAt = Math.max(Date.now(), Number(existingRow?.lastTime ?? 0));
-    deps.localDeletes.deleteChat(myMid, chat, { deletedAt, lastId });
-    await deps.localDeletes.save();
+    const deletion = deps.localDeletes.deleteChat(myMid, chat, {
+      deletedAt,
+      lastId,
+    });
+    if (!await deps.localDeletes.save()) {
+      deletion.undo();
+      // A save queued meanwhile may have written the marker.
+      void deps.localDeletes.save();
+      return current() ? { ok: false, error: MARKER_NOT_SAVED } : retired;
+    }
     if (!current()) return retired;
-    const deletedIds = await deps.messageStore.deleteChat(myMid, chat);
-    if (!current()) return retired;
-    await pooledMap(
-      deletedIds,
-      8,
-      (id) => removeCachedMessageMedia(deps.mediaDir, id),
-      current,
-    );
-    if (!current()) return retired;
-    await Deno.remove(`${deps.mediaDir}/albums/${chat}`, { recursive: true })
-      .catch(() => {});
-    if (!current()) return retired;
+    // Drafts are outside the startup cleanup, so they go before the slow part.
     const chatDrafts = deps.draftStore.list(chat);
     let draftDirty = deps.draftStore.clearDraft(chat);
     for (const s of chatDrafts.suggestions) {
       if (deps.draftStore.dismiss(chat, s.id)) draftDirty = true;
     }
     if (draftDirty) await deps.draftStore.save();
+    if (!current()) return retired;
+    let mediaRemoved = true;
+    const archive = await deps.messageStore.deleteChat(
+      myMid,
+      chat,
+      async (ids) => {
+        mediaRemoved = await removeChatMedia(deps.mediaDir, chat, ids, current);
+        // A session change stops here. The archive still lists what is left.
+        return current();
+      },
+    );
+    if (archive.removed) {
+      deletion.cleaned();
+      void deps.localDeletes.save();
+    }
     if (!current()) return retired;
     if (deps.setHidden(chat, false)) await deps.saveHidden();
     if (!current()) return retired;
@@ -193,7 +251,7 @@ async function runDeleteCommand(
     deps.chatSummaryStore.chatSummaryMessageIds.delete(chat);
     deps.dirtyMids.delete(chat);
     deps.publishedHistory.delete(chat);
-    for (const id of deletedIds) {
+    for (const id of archive.ids) {
       deps.rawsById.delete(id);
       deps.replySources.delete(id);
       deps.reactionsByMessage.delete(id);
@@ -203,6 +261,9 @@ async function runDeleteCommand(
     await deps.writeState();
     if (!current()) return retired;
     deps.pushEvent({ kind: "deleteChat", chat });
+    if (!archive.removed || !mediaRemoved) {
+      return { ok: false, error: FILES_LEFT };
+    }
     return { ok: true };
   }
 
@@ -213,8 +274,14 @@ async function runDeleteCommand(
   const currentSummaryId = deps.chatSummaryStore.chatSummaryMessageIds.get(
     chat,
   );
-  deps.localDeletes.deleteMessage(myMid, chat, messageId);
-  await deps.localDeletes.save();
+  const added = deps.localDeletes.deleteMessage(myMid, chat, messageId);
+  if (!await deps.localDeletes.save()) {
+    if (added) {
+      deps.localDeletes.undoDeleteMessage(myMid, chat, messageId);
+      void deps.localDeletes.save();
+    }
+    return current() ? { ok: false, error: MARKER_NOT_SAVED } : retired;
+  }
   if (!current()) return retired;
   deps.messageStore.deleteMessage(myMid, chat, messageId);
   await removeCachedMessageMedia(deps.mediaDir, messageId);
