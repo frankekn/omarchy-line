@@ -58,6 +58,7 @@ MSG_REQUIRED = {
 }
 MSG_OPTIONAL = {
     "mediaPath": str, "altText": str, "flexImages": list,
+    "flexText": str, "flexLinks": list,
     "stickerUrl": str, "fileName": str, "fileSize": int, "expiresAt": int,
     "mentions": list, "replyTo": dict, "reactions": list, "readBy": dict,
     "fromAvatar": str, "requestId": str, "previewable": bool,

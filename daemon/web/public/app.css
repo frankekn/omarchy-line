@@ -1427,6 +1427,21 @@ button.mention {
 .message-state.failed {
   color: var(--danger);
 }
+/* Most sends finish before this shows, so a normal send stays still. */
+.message-state.sending {
+  display: inline-flex;
+  opacity: 0;
+  animation: show-slow-send 140ms ease-out 1s forwards;
+}
+.message-state.sending .icon {
+  width: 12px;
+  height: 12px;
+}
+@keyframes show-slow-send {
+  to {
+    opacity: 1;
+  }
+}
 .message-actions {
   display: flex;
   position: absolute;
@@ -2379,6 +2394,7 @@ button.mention {
     min-width: 44px;
     min-height: 44px;
   }
+  .flex-link,
   .location-link,
   .post-link {
     display: inline-flex;
@@ -4032,6 +4048,17 @@ button.mention {
   font-size: calc(14rem / 14);
   overflow-wrap: anywhere;
 }
+.flex-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 8px;
+}
+.flex-link {
+  overflow-wrap: anywhere;
+}
+.flex-link,
 .location-link {
   color: var(--accent);
   text-decoration: underline;

@@ -444,6 +444,8 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
 最多四筆的背景通道，回覆仍靠 `id` 對應，所以可能比後送出的互動指令晚回來。
 傳訊息、回覆、收回等會改變狀態的指令仍照
 接收順序執行。
+帶 `overtakeSends: true` 的 `history` 不等同一條連線上先前的傳送、草稿更新與 `markRead`，
+所以回傳的頁面可能還沒有正在傳送的訊息；其他先前的指令仍會等。沒帶這個欄位時，會等全部指令。
 背景通道及各連線的佇列都有上限；滿載時，這些指令可能回覆
 `媒體請求過多，請稍後再試`，而不繼續等待。
 
@@ -666,6 +668,8 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `previewable` | boolean | 附件可用低成本縮圖；目前是 `IMAGE` 與有獨立縮圖的 `VIDEO`。縮圖不隨 history 走：可預覽的那幾則由面板再送 `preview` 換本機路徑 |
 | `altText` | string | `FLEX` 且拆得出版面 |
 | `flexImages` | string[] | 同上，只收絕對 `https://` 圖片 |
+| `flexText` | string | `FLEX` 卡片裡有文字；每個區塊一行 |
+| `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://` |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
 | `fileName` | string | metadata 有 `FILE_NAME` |
 | `postEvent` | object | 解得出來的 `POSTNOTIFICATION`：`{kind: "album", album, count, albumId?}`（`count` 為 0 表示 LINE 沒給數量，只是更新了相簿）或 `{kind: "note", text}`（`text` 可能是空字串）。從 `contentMetadata` 的 `serviceType` AB／GB／NT 解出；`text` 是中文 fallback。可能帶 `url`：在 LINE app 打開這篇貼文的 `https://line.me/R/…` 連結（`line://` 會改寫成這個形式，其他網址一律丟掉）。記事本貼文的第一張圖在 `privnote/post` 或 `scrap/s` 時會標 `previewable`，`preview` 拿到的是 OBS 的 480 寬縮圖；帶有有效 `albumId` 與 `album/a` 預覽圖的相簿通知也會標為 `previewable` 並改由 MoaService 取得。 |

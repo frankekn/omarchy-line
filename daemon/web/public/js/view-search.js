@@ -206,7 +206,8 @@ export function createSearchView(ctx) {
       }
       if (model.noOlder) break;
       if (page === 1) ctx.toast(t("searchJumping"), true);
-      await ctx.loadOlder();
+      // The failure already has its own message.
+      if (await ctx.loadOlder() === false) return;
     }
     if (current()) ctx.toast(t("searchMissing"));
   }

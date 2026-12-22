@@ -1,0 +1,108 @@
+import "../statehome_helper.ts";
+import { assert, assertEquals } from "@std/assert";
+import type { Client } from "@evex/linejs";
+import { TalkMessage } from "../vendor/linejs/packages/linejs/client/features/message/talk.ts";
+import { parseFlex } from "./flex.ts";
+import { toPluginMessage } from "./messages.ts";
+
+const card = {
+  type: "bubble",
+  hero: { type: "image", url: "https://example.com/hero.png" },
+  body: {
+    type: "box",
+    layout: "vertical",
+    contents: [
+      { type: "text", text: "Dinner on Friday" },
+      {
+        type: "box",
+        layout: "baseline",
+        contents: [
+          { type: "icon", url: "https://example.com/star.png" },
+          { type: "text", text: "19:00" },
+          { type: "text", text: "Table for 4" },
+        ],
+      },
+      { type: "text", contents: [{ text: "See " }, { text: "you" }] },
+    ],
+  },
+  footer: {
+    type: "box",
+    layout: "vertical",
+    contents: [
+      {
+        type: "button",
+        action: { type: "uri", label: "Map", uri: "https://example.com/map" },
+      },
+      {
+        type: "button",
+        action: { type: "message", label: "I will come", text: "yes" },
+      },
+    ],
+  },
+};
+
+Deno.test("a FLEX card delivered as LINE's JSON string keeps pictures, words and links", async () => {
+  const tm = new TalkMessage({
+    client: {} as Client,
+    raw: {
+      id: "42",
+      from: "peer",
+      to: "me",
+      toType: "USER",
+      createdTime: 1,
+      contentType: "FLEX",
+      contentMetadata: { FLEX_JSON: JSON.stringify(card), ALT_TEXT: "alt" },
+    } as never,
+  });
+  const message = await toPluginMessage(tm as never, "u1", false, null);
+  assertEquals(message.altText, "alt");
+  assertEquals(message.flexImages, ["https://example.com/hero.png"]);
+  assertEquals(
+    message.flexText,
+    "Dinner on Friday\n19:00 Table for 4\nSee you\nI will come",
+  );
+  assertEquals(message.flexLinks, [
+    { label: "Map", url: "https://example.com/map" },
+  ]);
+});
+
+Deno.test("FLEX parsing drops unsafe targets and survives malformed or oversized cards", () => {
+  const empty = { images: [], text: "", links: [] };
+  for (const bad of ["{", "null", "[]", null, undefined, 3, { type: "x" }]) {
+    assertEquals(parseFlex(bad), empty);
+  }
+  const link = (uri: string) => ({
+    type: "button",
+    action: { type: "uri", label: "Go", uri },
+  });
+  const unsafe = parseFlex({
+    type: "bubble",
+    body: {
+      type: "box",
+      contents: [
+        link("javascript:alert(1)"),
+        link("http://example.com/"),
+        link("line://ti/p/x"),
+        link("https://user:pass@example.com/"),
+        { type: "image", url: "http://example.com/a.png" },
+        { type: "image", url: "data:image/png;base64,AA" },
+      ],
+    },
+  });
+  assertEquals(unsafe.images, []);
+  assertEquals(unsafe.links, []);
+
+  let deep: Record<string, unknown> = { type: "text", text: "too deep" };
+  for (let i = 0; i < 5_000; i++) deep = { type: "box", contents: [deep] };
+  assertEquals(parseFlex(deep), empty);
+  const wide = parseFlex({
+    type: "carousel",
+    contents: Array.from({ length: 6_000 }, (_, i) => ({
+      type: "bubble",
+      hero: { type: "image", url: `https://example.com/${i}.png` },
+      body: { type: "text", text: "word ".repeat(10) },
+    })),
+  });
+  assert(wide.images.length <= 50);
+  assert(Array.from(wide.text).length <= 4_001);
+});

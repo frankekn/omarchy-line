@@ -91,6 +91,10 @@ interface PluginMessage {
   previewable?: boolean;
   altText?: string;
   flexImages?: string[];
+  /** The words on a FLEX card, one block per line. */
+  flexText?: string;
+  /** The pages a FLEX card's buttons open, https:// only. */
+  flexLinks?: { label: string; url: string }[];
   stickerUrl?: string;
   fileName?: string;
   fileSize?: number;

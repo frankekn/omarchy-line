@@ -89,6 +89,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     });
   }
   let replaceHistory = false;
+  let staleUnread = "";
   function clearHistoryCache(replace = false, reloading = false, position) {
     historyStore.clear();
     if (!replace) return;
@@ -292,6 +293,10 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     const row = model.chats.find((item) => String(item.mid) === chat);
     model.unreadMarkCount = Number(row?.unread || 0);
     model.unreadMarkId = "";
+    // A saved list may hold an old count. Read it again with the first page.
+    const deferred = model.hydrated ||
+      (model.connected && ctx.isTransportReady?.() === false);
+    staleUnread = deferred ? chat : "";
     model.chatOpen = true;
     const optimisticByKey = new Map();
     for (
@@ -359,9 +364,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.renderSuggestions?.();
     ctx.renderActiveHeader();
     ctx.renderChats(true);
-    if (
-      model.hydrated || (model.connected && ctx.isTransportReady?.() === false)
-    ) {
+    if (deferred) {
       ctx.renderMessages("bottom");
       sync.markMembersNeeded(chat);
     } else {
@@ -394,6 +397,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.saveComposer({ allowComposing: true });
     model.chatOpen = false;
     if (globalThis.innerWidth <= 700) {
+      staleUnread = "";
       model.unreadMarkCount = 0;
       model.unreadMarkId = "";
     }
@@ -433,6 +437,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     httpHistoryAbort = null;
     httpHistoryChat = "";
     stoppedBefore = null;
+    if (staleUnread === chat && !model.hydrated) {
+      const row = model.chats.find((item) => String(item.mid) === chat);
+      model.unreadMarkCount = Number(row?.unread || 0);
+    }
+    staleUnread = "";
     const generation = ++model.historyGeneration;
     sync.onHistoryLoading();
     model.loading = true;
@@ -479,6 +488,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         chat,
         count: 50,
         markRead: Boolean(markRead) && !isRestricted(model.state),
+        overtakeSends: true,
       });
     if (model.active === chat) reloadMembers();
     let httpSucceeded = false;
@@ -550,8 +560,15 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       }
       if (generation === model.historyGeneration && model.active === chat) {
         replaceHistory = false;
-        cachedIds = new Set();
+        // The cached rows are still unconfirmed. Keep them marked, so the next
+        // page replaces them instead of joining them across missing messages.
+        // Rows a live event delivered meanwhile are confirmed.
         const events = model.historyEvents.slice();
+        for (const { event } of events) {
+          for (const row of [event.message, ...(event.messages || [])]) {
+            if (row?.id) cachedIds.delete(String(row.id));
+          }
+        }
         const hydratingSame = Boolean(
           model.account && historyStore.isHydrating(model.account, chat),
         );
@@ -594,6 +611,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       }
     }
   }
+  /** Resolves to false when the page could not be read. */
   async function loadOlder() {
     refreshOlderAvailability();
     if (
@@ -613,12 +631,17 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         count: 50,
         before: String(first.id),
         markRead: false,
+        overtakeSends: true,
       });
       if (generation !== model.historyGeneration || model.active !== chat) {
         return;
       }
       const fresh = Array.isArray(rows) ? rows : [];
       ctx.reconcilePending(chat, fresh);
+      // A page older than unconfirmed cached rows only connects to those.
+      if (cachedIds.has(String(first.id))) {
+        for (const row of fresh) cachedIds.add(String(row.id || ""));
+      }
       model.messages = mergeHistory(model.messages, fresh, model.account);
       // Live events were already shown, but the older page may predate them.
       // Project them again without repeating side effects such as markRead.
@@ -646,6 +669,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       if (generation === model.historyGeneration && model.active === chat) {
         ctx.displayError(error);
       }
+      return false;
     } finally {
       if (generation === model.historyGeneration && model.active === chat) {
         model.loadingOlder = false;

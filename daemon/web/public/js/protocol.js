@@ -60,6 +60,48 @@ export function applyChatPush(snapshot, row, revision, boot) {
   };
 }
 
+const OUTGOING_LABEL = {
+  STICKER: "[貼圖]",
+  IMAGE: "[圖片]",
+  VIDEO: "[影片]",
+  AUDIO: "[語音]",
+};
+
+/**
+ * The chat list as it will look once LINE echoes the sends still under way:
+ * their chats show the outgoing message and move up at once. The daemon's rows
+ * stay untouched, so a refused send only has to leave `outgoing`. Wording
+ * follows the daemon's own previews, which replace these rows.
+ */
+export function projectOutgoing(chats, outgoing) {
+  const latest = new Map();
+  for (const message of outgoing) {
+    const mid = String(message?.chat || ""), time = Number(message?.time || 0);
+    if (mid && time >= Number(latest.get(mid)?.time || 0)) {
+      latest.set(mid, message);
+    }
+  }
+  if (!latest.size) return chats;
+  let changed = false;
+  const rows = chats.map((chat) => {
+    const message = latest.get(String(chat.mid));
+    if (!message || Number(message.time) <= Number(chat.lastTime || 0)) {
+      return chat;
+    }
+    changed = true;
+    return {
+      ...chat,
+      lastFrom: "我",
+      lastText: OUTGOING_LABEL[message.contentType] || message.text ||
+        message.fileName || "",
+      lastTime: message.time,
+    };
+  });
+  return changed
+    ? rows.sort((a, b) => Number(b.lastTime || 0) - Number(a.lastTime || 0))
+    : chats;
+}
+
 // The daemon's category names in display order; absent when there are none.
 export function categoryNames(state) {
   return Array.isArray(state?.categories)
@@ -304,6 +346,8 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
           mediaState: "unsent",
           stickerUrl: undefined,
           flexImages: undefined,
+          flexText: undefined,
+          flexLinks: undefined,
           altText: undefined,
           mentions: undefined,
           sticons: undefined,
