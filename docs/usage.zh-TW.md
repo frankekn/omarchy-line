@@ -254,14 +254,15 @@ omarchy bar set io.github.frankekn.line historyPage 100
 
 ### 面板位置
 
-`placement` 有三個值。按鈕在搜尋框旁；清單較窄時會移到搜尋框下方。它顯示目前的值，
-每按一下換到下一個。下表列出設定值和中文介面上的按鈕文字。
+`placement` 有四個值。按鈕在搜尋框旁；清單較窄時會移到搜尋框下方。它顯示目前的值，
+每按一下換到下一個。按鈕會跳過 `Web page`，這個值要在外掛設定或用下面的指令選。下表列出設定值和中文介面上的按鈕文字。
 
 | 設定值 | 按鈕文字 | 版面 | 適合 |
 |---|---|---|---|
 | `Below the bar`（預設） | 貼齊 bar | 在 bar 圖示下方開成單欄，列表和聊天室互相切換。 | 快速看一下未讀訊息。 |
 | `Center of screen` | 置中 | 開在螢幕正中央，左邊是列表，右邊是聊天室。 | 回幾則訊息。 |
 | `App window` | 視窗 | 一般的 Hyprland 視窗，分成兩欄。 | 一直開著當聊天軟體用。 |
+| `Web page` | 網頁 | 用獨立的瀏覽器視窗開 LINE [網頁](web.zh-TW.md)，bar 上留圖示和未讀數。 | 把網頁當聊天軟體用。 |
 
 ```bash
 omarchy bar set io.github.frankekn.line placement "App window"
@@ -288,7 +289,22 @@ omarchy bar set io.github.frankekn.line windowWidth 1280
 omarchy bar set io.github.frankekn.line windowHeight 860
 ```
 
-三種位置的按鍵操作都一樣，只有一個例外：Tab 會切換到 bar 上的下一個面板，而
+選 `Web page` 時，點圖示會打開網頁；網頁視窗已經開著，就把它叫到前面。在圖示上按
+右鍵會打開面板，可以改設定或換回別的位置。daemon 離線或沒有設定網址時，也會打開
+面板。網址是 `webUrl`，留空就用遠端主機的網址：
+
+```bash
+omarchy bar set io.github.frankekn.line placement "Web page"
+omarchy bar set io.github.frankekn.line webUrl http://100.64.0.1:3440
+```
+
+網頁要先啟用，見 [web.zh-TW.md](web.zh-TW.md)。它用 `omarchy-launch-webapp` 打開，需要
+Chromium 系列的瀏覽器。網址裡的登入金鑰不會帶過去，所以要在那個瀏覽器登入一次。點
+桌面通知會用新視窗打開那個聊天室，因為已經開著的視窗沒辦法換聊天室。網頁開著時，
+這台電腦上的 daemon 還是會發桌面通知。使用遠端主機時，daemon 不會在這台電腦發通知，
+請改在網頁裡開啟通知。
+
+面板的三種位置按鍵操作都一樣，只有一個例外：Tab 會切換到 bar 上的下一個面板，而
 `App window` 不是 bar 面板，所以在那裡按 Tab 不會有反應。
 
 ## 除錯日誌

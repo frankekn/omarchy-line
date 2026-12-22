@@ -58,7 +58,7 @@ const PanelKit = new Function(
   kitSrc.replace(/^\.pragma library\s*/, "") +
     "; return { placementMode, clampWindowSize, clampScroll, clampHistory," +
     " clampTextScale," +
-    " placementLabel, nextStep, scrollLabel, historyLabel, wheelDistance," +
+    " placementLabel, webPageUrl, webWindowPattern, nextStep, scrollLabel, historyLabel, wheelDistance," +
     " wheelTargetY, chatRows, rowSubtitle, mediaUsable, mediaLabel," +
     " pictureList, zoomAt, clampPan, isDrag, outsidePicture, lightboxCaption," +
     " escapeAction, agoText, escapeHtml, linkify, markupBody, mentionRanges," +
@@ -5240,14 +5240,14 @@ ok(
 
 // ------------------------------------------- (n) U38: the App window placement
 group(
-  "(n1) the placement setting picks one of three modes, unknown falls back",
+  "(n1) the placement setting picks one of four modes, unknown falls back",
 );
 e = makeEnv({});
 const mode = (v) => e.placementMode(v);
 ok(
   mode("Below the bar") === "bar" && mode("Center of screen") === "center" &&
-    mode("App window") === "app",
-  "the three manifest options map to the three modes",
+    mode("App window") === "app" && mode("Web page") === "web",
+  "the four manifest options map to the four modes",
 );
 ok(
   mode("APP WINDOW") === "app" && mode("center of screen") === "center",
@@ -5311,13 +5311,19 @@ ok(e.settingWriter.running === true, "and the writer is actually started");
 // The values land in shell.json verbatim, so a typo here would silently mean
 // "unrecognised" -> Below the bar. Check them against the manifest itself.
 ok(
-  placementSchema.options.length === 3 &&
+  placementSchema.options.length === 4 &&
     written.every((v) => placementSchema.options.indexOf(v) >= 0),
   "every value written is one of the manifest's options",
 );
 ok(
-  placementSchema.options.map(mode).join(",") === "bar,center,app",
-  "and the manifest's three options are three distinct modes",
+  placementSchema.options.map(mode).join(",") === "bar,center,app,web",
+  "and the manifest's four options are four distinct modes",
+);
+// Its button is inside the panel, which a left click no longer opens in web
+// mode, so the cycle does not lead there; from there it leads back.
+ok(
+  written.indexOf("Web page") < 0 && e.nextPlacement("web") === "Below the bar",
+  "the button leaves the Web page position but never enters it",
 );
 ok(
   e.placementLabel("bar") === "貼齊 bar" &&
@@ -5325,6 +5331,114 @@ ok(
     e.placementLabel("app") === "視窗",
   "the button names the mode it is in -- a cycle of three cannot be labelled by its next step",
 );
+
+group("(n2w) Web page: the address, the window it finds, and what a click opens");
+{
+  const url = PanelKit.webPageUrl;
+  const base = "http://100.64.0.1:3440";
+  ok(url(base, "", "") === base + "/", "a bare host opens the page root");
+  ok(
+    url(base + "/?key=SECRET&profile=stella#x", "", "") ===
+      base + "/?profile=stella",
+    "a pasted link keeps its profile and drops the sign-in key",
+  );
+  ok(
+    url(base + "/?profile=stella", "work", "c1") ===
+        base + "/?profile=work&chat=c1" &&
+      url(base + "/?profile=stella", "default", "") === base + "/",
+    "the profile setting overrides the link, and default means none",
+  );
+  ok(
+    url("", "", "") === "" && url("file:///etc/passwd", "", "") === "" &&
+      url(base, "", "a b&c=d") === base + "/",
+    "only http(s) addresses and well-formed chat ids get through",
+  );
+  // omarchy-launch-or-focus wraps the pattern in \\b ... \\b, ignoring case.
+  const finds = (page, cls) =>
+    new RegExp("\\b" + PanelKit.webWindowPattern(page) + "\\b", "i").test(cls);
+  ok(
+    finds(base + "/?profile=x", "chrome-100.64.0.1__-Default") &&
+      finds("https://line.example.com/", "brave-line.example.com__-Profile_1") &&
+      finds("https://a.example/line/", "chrome-a.example__line_-Default"),
+    "the pattern finds a Chromium app window of that page",
+  );
+  ok(
+    !finds(base + "/", "chrome-100.64.0.10__-Default") &&
+      !finds(base + "/", "chrome-100a64.0.1__-Default") &&
+      !finds(base + "/", "google-chrome") &&
+      !finds(base + "/", "chrome-100.64.0.1__other-Default"),
+    "and no other window",
+  );
+
+  const names = ["root", "bar", "DaemonSupervisor", "PanelKit", "Quickshell", "tr", "webOpenDelay"];
+  const press = (opts, how, arg) => {
+    const log = [];
+    const root = Object.assign({
+      opened: false,
+      online: true,
+      webPlacement: true,
+      webUrlSetting: "",
+      activeRemoteUrl: base,
+      remoteProfileSetting: "",
+      notice: "",
+      bar: null,
+      validRemoteUrl: (u) => u === "" || /^https?:/.test(u),
+      controller: { show: () => log.push("panel") },
+      close: () => log.push("close"),
+      openWebPage: (chat) => run("openWebPage", ["chat"], chat),
+    }, opts);
+    const run = (name, params, value) =>
+      new Function(...names, ...params, body(`  function ${name}(${params}) {`))(
+        root,
+        root.bar,
+        { remoteLoaded: true, remoteProfile: "" },
+        PanelKit,
+        { execDetached: (argv) => log.push(argv.join(" ")) },
+        Tzh,
+        { restart: () => log.push("delay") },
+        value,
+      );
+    run(how, arg === undefined ? [] : ["chat"], arg);
+    return log.join("|") + (root.notice ? "|notice" : "");
+  };
+  ok(
+    press({}, "toggle") ===
+      "omarchy-launch-or-focus-webapp " + PanelKit.webWindowPattern(base + "/") +
+        " " + base + "/",
+    "a click focuses the page's window or opens it",
+  );
+  ok(
+    press({ webUrlSetting: "https://line.example.com" }, "toggle").endsWith(
+      " https://line.example.com/",
+    ),
+    "Web page URL wins over the remote host",
+  );
+  ok(
+    press({}, "openWebPage", "c1") ===
+      "omarchy-launch-webapp " + base + "/?chat=c1",
+    "a notification's chat gets a window of its own: a focused one would not switch",
+  );
+  ok(
+    press({ activeRemoteUrl: "" }, "toggle") === "panel|notice",
+    "without an address the panel opens and says what to set",
+  );
+  ok(
+    press({ online: false }, "toggle") === "panel" &&
+      press({ online: false }, "open") === "panel",
+    "offline opens the panel, which shows why and wakes the daemon",
+  );
+  ok(press({ opened: true }, "toggle") === "close", "an open panel closes");
+  ok(
+    press({}, "open") === "delay" &&
+      press({ bar: { activePopout: {} } }, "open") === "panel",
+    "open waits for the wanted chat; Tab from another panel stays in the bar",
+  );
+  ok(
+    press({ webPlacement: false }, "toggle") === "panel" &&
+      press({ webPlacement: false }, "open") === "panel",
+    "the other three positions open the panel as before",
+  );
+}
 
 group("(n3) App window mode never closes itself to open a file");
 e = makeEnv({

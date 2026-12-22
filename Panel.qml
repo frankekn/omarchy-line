@@ -145,6 +145,53 @@ Panel {
   // 吊在 bar 下時寬度不夠擺兩欄，維持原本的單欄切換。
   readonly property bool twoPane: centeredPanel || appWindow
 
+  // Web page：左鍵開網頁，這裡只剩圖示和未讀。內建面板還在（右鍵、離線、沒設
+  // 網址時），擺法跟貼齊 bar 一樣。
+  readonly property bool webPlacement: placement === "web"
+  readonly property string webUrlSetting: String(setting("webUrl", "") || "").trim()
+
+  // 點圖示和 IPC 的 toggle。離線時開面板：它看得到原因，也會去叫 daemon。
+  function toggle() {
+    if (root.opened) root.close()
+    else if (root.webPlacement && root.online) root.openWebPage("")
+    else root.controller.show()
+  }
+
+  // 通知和 IPC 的 open。Tab 從別的面板換過來也走這裡，那時還有面板開著，
+  // 不該跳出瀏覽器。
+  function open() {
+    if (root.webPlacement && root.online && !root.opened && !(root.bar && root.bar.activePopout))
+      webOpenDelay.restart()
+    else root.controller.show()
+  }
+
+  // 點通知時 daemon 先寫 state.wanted 再叫 open，但檔案是非同步讀的，等它一下。
+  Timer {
+    id: webOpenDelay
+    interval: 250
+    onTriggered: {
+      var chat = root.pendingWanted
+      root.pendingWanted = ""
+      root.openWebPage(chat)
+    }
+  }
+
+  function openWebPage(chat) {
+    var own = root.webUrlSetting
+    var base = own || root.activeRemoteUrl
+    var profile = own ? "" : (DaemonSupervisor.remoteLoaded
+      ? DaemonSupervisor.remoteProfile : root.remoteProfileSetting)
+    var url = root.validRemoteUrl(base) ? PanelKit.webPageUrl(base, profile, chat) : ""
+    if (!url) {
+      root.controller.show()
+      root.notice = tr("web.noUrl")
+      return
+    }
+    // 已經開著的視窗只能叫到前面，換不了聊天室，所以指定聊天室時另開一個。
+    Quickshell.execDetached(chat ? ["omarchy-launch-webapp", url]
+      : ["omarchy-launch-or-focus-webapp", PanelKit.webWindowPattern(url), url])
+  }
+
   // App 視窗的大小記在設定裡。範圍要自己夾 —— `omarchy bar set` 不驗 schema，
   // shell.json 裡真的可能是任何數字（或不是數字）。
   function clampWindowSize(value, fallback, min) {
@@ -5174,7 +5221,10 @@ Panel {
     active: root.online && !root.loggedIn
     fontSize: Style.font.bodySmall
     horizontalMargin: 3.5
-    onPressed: function(buttonCode) { root.toggle() }
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton && !root.opened) root.controller.show()
+      else root.toggle()
+    }
   }
 
   // ----------------------------------------------------------------- panel
