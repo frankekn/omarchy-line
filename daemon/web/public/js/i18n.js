@@ -627,6 +627,14 @@ export const wireErrors = {
     "貼圖清單讀不到：{detail}",
     "Couldn't load stickers: {detail}",
   ],
+  DELETE_NOT_SAVED: [
+    "刪除紀錄寫不進磁碟，沒有刪除",
+    "Not deleted: the deletion record couldn't be saved",
+  ],
+  DELETE_FILES_LEFT: [
+    "已從清單刪除，但有些本機檔案刪不掉",
+    "Removed from the list, but some local files couldn't be deleted",
+  ],
   UNSUPPORTED_CHAT: ["不支援的聊天室", "Unsupported chat"],
   UNSUPPORTED_REACTION: ["不支援的表情", "Unsupported reaction"],
   DOWNLOAD_FAILED: ["下載失敗", "Download failed"],

@@ -63,6 +63,11 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- Deleting a chat or message no longer reports success when it failed. If the
+  deletion record cannot be saved, nothing is deleted and the client says so.
+  If some local files cannot be removed, the client says that too. A chat
+  deletion that was interrupted is finished the next time the daemon starts,
+  keeping messages that arrived after it.
 - FLEX cards showed only their one-line fallback: the card arrives as a JSON
   string that was never parsed, so its pictures were always missing. Clients
   now get the pictures, and the web page also shows the card's words and links.

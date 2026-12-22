@@ -150,7 +150,7 @@ Deno.test("deletes: messageStore + messageIndex suppress deleted messages across
     // deleteChat removes JSONL, SQLite rows, and blocks pre-cutoff resurrection.
     localDeletes.deleteChat(ME, CHAT_A, { deletedAt: 5_000, lastId: "150" });
     await localDeletes.save();
-    const removedIds = await store.deleteChat(ME, CHAT_A);
+    const { ids: removedIds } = await store.deleteChat(ME, CHAT_A);
     assert(removedIds.includes("100"));
     assertEquals(await store.tail(ME, CHAT_A, 10), null);
     assertEquals(

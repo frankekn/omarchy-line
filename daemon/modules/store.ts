@@ -359,10 +359,24 @@ export interface MessageStore {
   ): Promise<Json[] | null>;
   /** Record a local-only deletion tombstone; never resurfaces. */
   deleteMessage(myMid: string, chat: string, id: string): void;
-  /** Remove an entire chat's JSONL file and in-memory index, returning known ids. */
-  deleteChat(myMid: string, chat: string): Promise<string[]>;
+  /**
+   * Remove an entire chat's JSONL file and in-memory index. `beforeRemove`
+   * gets every known id while the file, the only durable list of them, still
+   * exists; when it answers false the file stays.
+   */
+  deleteChat(
+    myMid: string,
+    chat: string,
+    beforeRemove?: (ids: ReadonlySet<string>) => Promise<boolean>,
+  ): Promise<DeletedArchive>;
   /** Force every pending append to disk (tests and shutdown). */
   flush(): Promise<void>;
+}
+
+export interface DeletedArchive {
+  ids: string[];
+  /** False when the file is still on disk. */
+  removed: boolean;
 }
 
 export interface MessageStoreObserver {
@@ -1014,8 +1028,8 @@ export function createMessageStore(
         }
       }
     },
-    async deleteChat(myMid, chat) {
-      if (!storable(myMid, chat)) return [];
+    async deleteChat(myMid, chat, beforeRemove) {
+      if (!storable(myMid, chat)) return { ids: [], removed: true };
       const f = fileFor(myMid, chat);
       if (f.timer !== null) {
         clearTimeout(f.timer);
@@ -1054,6 +1068,7 @@ export function createMessageStore(
       }
       if (!callSetPending(f, true)) observerFailed = true;
       if (observerFailed) notifyFileDirty(f, ids);
+      let removed = true;
       await queueWork(f, async () => {
         try {
           await scanJsonl(f.path, (line) => {
@@ -1061,9 +1076,9 @@ export function createMessageStore(
             if (id) ids.add(id);
           });
         } catch { /* file may not exist yet */ }
-        let removed = true;
         try {
-          await Deno.remove(f.path);
+          if (await beforeRemove?.(ids) === false) removed = false;
+          else await Deno.remove(f.path);
         } catch (error) {
           if (!(error instanceof Deno.errors.NotFound)) removed = false;
         }
@@ -1083,7 +1098,7 @@ export function createMessageStore(
         }
       });
       if (files.get(f.key) === f && idle(f)) files.delete(f.key);
-      return [...ids];
+      return { ids: [...ids], removed };
     },
     async flush() {
       // Snapshot the LRU. An append during an await moves its file to the

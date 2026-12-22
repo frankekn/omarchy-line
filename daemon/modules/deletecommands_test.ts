@@ -61,14 +61,15 @@ function fakeDeps(
       return { seq: events.length, at: 1, ...ev };
     },
     localDeletes: {
-      deleteChat: () => {},
+      deleteChat: () => ({ undo() {}, cleaned() {} }),
       deleteMessage: () => true,
+      undoDeleteMessage: () => {},
       isMessageHidden: () => false,
-      save: () => Promise.resolve(),
+      save: () => Promise.resolve(true),
     },
     messageStore: {
       tail: () => Promise.resolve([]),
-      deleteChat: () => Promise.resolve([]),
+      deleteChat: () => Promise.resolve({ ids: [], removed: true }),
       deleteMessage: () => {},
     },
     draftStore: {
@@ -140,7 +141,7 @@ for (const cmd of ["deleteChat", "deleteMessage"]) {
         name === stage ? pause() : Promise.resolve();
       deps.messageStore.deleteChat = () => {
         if (!current) writes.push("archive");
-        return Promise.resolve([]);
+        return Promise.resolve({ ids: [], removed: true });
       };
       deps.messageStore.deleteMessage = () => {
         if (!current) writes.push("archive");
@@ -159,7 +160,7 @@ for (const cmd of ["deleteChat", "deleteMessage"]) {
         save: persist("category"),
       };
       if (stage === "marker" || stage === "identity") {
-        deps.localDeletes.save = pause;
+        deps.localDeletes.save = () => pause().then(() => true);
       }
       if (stage === "state") deps.writeState = pause;
       const result = handleDeleteCommand(
@@ -313,7 +314,7 @@ Deno.test("deleteChat removes chat row, clears caches, and emits deleteChat even
     ...deps,
     messageStore: {
       ...deps.messageStore,
-      deleteChat: () => Promise.resolve(["101"]),
+      deleteChat: () => Promise.resolve({ ids: ["101"], removed: true }),
     },
   });
   assertEquals(res, { ok: true });

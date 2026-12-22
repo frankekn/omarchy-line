@@ -35,7 +35,7 @@ export interface SendCommandDeps {
   sentRequests: Pick<SentRequestStore, "track">;
   localDeletes: {
     reviveChat(myMid: string, chat: string): boolean;
-    save(): Promise<void>;
+    save(): Promise<unknown>;
   };
   refreshChat(chat: string, reason?: string): void;
   stickerPackages(refresh: boolean): Promise<unknown[]>;
