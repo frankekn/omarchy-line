@@ -1015,7 +1015,10 @@ def fixture_default():
     messages["cstub-work"] = [
         msg("cstub-work", 1, "ustub-bot", "STUB CI", "", 90, contentType="FLEX",
             altText="STUB deploy #4821 succeeded",
-            flexImages=[FLEX_IMAGE_URL, FLEX_IMAGE_URL + "?2"]),
+            flexImages=[FLEX_IMAGE_URL, FLEX_IMAGE_URL + "?2"],
+            flexText="STUB deploy #4821\nAll 42 checks passed",
+            flexLinks=[{"label": "Open the build",
+                        "url": "https://example.com/builds/4821"}]),
         # Everyone in the group has read it, and LINE still says 已讀 3: the
         # plain 已讀 belongs to a 1:1 only.
         msg("cstub-work", 2, ME, "我", "看到了，謝謝", 88,
@@ -2282,6 +2285,7 @@ def handle(req):
             target.update({"text": UNSENT_TEXT, "unsent": True,
                            "mediaState": "unsent", "hasMedia": False})
             for gone in ("reactions", "mediaPath", "stickerUrl", "flexImages",
+                         "flexText", "flexLinks",
                          "readBy", "sticons"):
                 target.pop(gone, None)
             reactors.pop(message_id, None)

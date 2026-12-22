@@ -63,6 +63,17 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- FLEX cards showed only their one-line fallback: the card arrives as a JSON
+  string that was never parsed, so its pictures were always missing. Clients
+  now get the pictures, and the web page also shows the card's words and links.
+- The web page shows a sent message in the chat list at once, keeps the same
+  bubble when LINE confirms it, shows a sending clock only after a second, and
+  opens another chat without waiting for the send.
+- The web page no longer joins saved messages to newer ones across a gap when
+  the connection drops while a chat first loads. The unread divider uses the
+  live count when a chat opens from a notification or before the page has
+  connected, a search jump stops at the first failed page, and messages
+  replayed after a reconnect no longer play the sound.
 - The web page takes its scheme from the listener a request arrived on, not
   from the request URL. A request line written as `GET https://host/…` no
   longer makes the plain listener set `Secure` cookies or tie the connection

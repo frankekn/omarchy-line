@@ -44,6 +44,15 @@ function inFlightSend(model, account, chat, requestId) {
     : null;
 }
 
+/** This account's sends that LINE has not echoed back yet. */
+export function outgoingMessages(model) {
+  return [
+    ...(model.queued?.values() ?? []),
+    ...[...(model.sending?.values() ?? [])].map((flight) => flight.message),
+    ...(model.sent?.values() ?? []),
+  ].filter((message) => message?.from === model.account);
+}
+
 export function beginSend(model, chat, account, message) {
   const flight = {
     chat,

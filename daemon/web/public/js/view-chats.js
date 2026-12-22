@@ -8,8 +8,14 @@ import {
   searchHighlighter,
   setAvatar,
 } from "./dom.js";
-import { categoryNames, flattenGroups, groupChats } from "./protocol.js";
+import {
+  categoryNames,
+  flattenGroups,
+  groupChats,
+  projectOutgoing,
+} from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
+import { outgoingMessages } from "./send-reconcile.js";
 import { isGroupChat } from "./sync-engine.js";
 // The pin and mute marks come from the icon sprite in index.html.
 const MARK_SYMBOLS = { pinned: "pin", muted: "mute" };
@@ -281,7 +287,7 @@ export function createChatsView(ctx) {
       query = $("search").value.trim(),
       highlight = searchHighlighter(query),
       groups = groupChats(
-        model.chats,
+        projectOutgoing(model.chats, outgoingMessages(model)),
         query,
         unreadOnly,
         model.active,

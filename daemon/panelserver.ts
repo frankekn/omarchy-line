@@ -10,6 +10,7 @@ import {
   BRIDGE_ORDINARY_QUEUE_MAX,
   BRIDGE_SESSION_INDEPENDENT_COMMANDS,
   bridgeMustAdmitRequest,
+  createOrdinaryQueue,
 } from "./bridge-contract.ts";
 import { enrichWireError } from "./wire-errors.ts";
 
@@ -194,7 +195,7 @@ export async function servePanelConnection(
     .pipeThrough(new TextLineStream());
   const reader = lines.getReader();
   let writing = Promise.resolve();
-  let ordinary = Promise.resolve();
+  const ordinary = createOrdinaryQueue();
   let ordinaryDepth = 0;
   let closed = false;
   let closeReported = false;
@@ -287,15 +288,17 @@ export async function servePanelConnection(
     const sessionIndependent = options.sessionIndependentCommands?.has(cmd) ??
       false;
     ordinaryDepth++;
-    const job = ordinary.then(() =>
-      sessionIndependent || stillValid() || options.allowStaleCommand?.(cmd)
-        ? dispatch(req, queuedAt)
-        : dispatch(req, queuedAt, undefined, {
-          ok: false,
-          error: options.staleRequestError ?? "request is stale",
-        })
+    const job = ordinary.run(
+      req,
+      () =>
+        sessionIndependent || stillValid() || options.allowStaleCommand?.(cmd)
+          ? dispatch(req, queuedAt)
+          : dispatch(req, queuedAt, undefined, {
+            ok: false,
+            error: options.staleRequestError ?? "request is stale",
+          }),
     );
-    ordinary = job.catch((error) => {
+    void job.catch((error) => {
       options.reportFailure(cmd, error, false);
     }).finally(() => {
       ordinaryDepth--;
@@ -676,15 +679,14 @@ export async function servePanelConnection(
           // place it behind every ordinary reply already accepted. Keep one
           // read pending for EOF, but apply backpressure before retaining any
           // more requests behind a stalled handler or socket write.
-          ordinary = ordinary.then(() =>
+          ordinary.run(req, () =>
             dispatch(req, queuedAt, undefined, {
               ok: false,
               error: PANEL_COMMAND_BUSY_TEXT,
-            })
-          ).catch((error) => {
-            options.reportFailure(cmd, error, false);
-          });
-          const waited = await waitForReplyOrInputEnd(ordinary);
+            })).catch((error) => {
+              options.reportFailure(cmd, error, false);
+            });
+          const waited = await waitForReplyOrInputEnd(ordinary.idle());
           if (!waited.open) break;
           if (waited.input) heldReads.push(...waited.input);
           continue;

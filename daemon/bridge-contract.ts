@@ -119,6 +119,50 @@ export const BRIDGE_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
   "markRead",
 ]);
 
+/**
+ * Commands a page read may overtake when the client asks for it. A send waits
+ * on LINE, and draft and receipt updates queue behind that send, but none of
+ * them decides which stored messages a page contains. Everything else, such
+ * as a local delete, an unsend or a logout, still comes first.
+ */
+const READ_OVERTAKES: ReadonlySet<string> = new Set([
+  ...BRIDGE_MESSAGE_COMMANDS,
+  "draftSet",
+  "draftClear",
+  "draftSuggest",
+  "draftDismiss",
+  "draftsList",
+  "markRead",
+]);
+
+/**
+ * One connection's ordinary commands, in receive order. The only exception is
+ * a `history` carrying `overtakeSends: true`: it skips the commands above, so
+ * opening another chat does not wait for LINE to accept a message. Reads keep
+ * their own order, and later commands still wait for every earlier one.
+ */
+export function createOrdinaryQueue() {
+  let all: Promise<void> = Promise.resolve();
+  let reads: Promise<void> = Promise.resolve();
+  return {
+    run(
+      req: Record<string, unknown>,
+      work: () => Promise<void>,
+    ): Promise<void> {
+      const cmd = String(req.cmd ?? "");
+      const overtakes = cmd === "history" && req.overtakeSends === true;
+      const earlier = all;
+      const job = (overtakes ? reads : earlier).then(work);
+      const settled = job.catch(() => {});
+      all = overtakes ? earlier.then(() => settled) : settled;
+      if (!READ_OVERTAKES.has(cmd)) reads = settled;
+      return job;
+    },
+    /** Resolves once everything queued so far has finished. */
+    idle: (): Promise<void> => all,
+  };
+}
+
 export const BRIDGE_ORDINARY_QUEUE_MAX = 64;
 export const BRIDGE_MEDIA_QUEUE_MAX = 16;
 export const BRIDGE_MEMBERS_QUEUE_MAX = 16;

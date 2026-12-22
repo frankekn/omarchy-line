@@ -421,7 +421,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       return;
     }
     if (event.kind === "message") {
-      ctx.messageSound(chat, event.message);
+      if (!replay) ctx.messageSound(chat, event.message);
       reconcileOwnMessage(model, chat, event.message, {
         pendingFor: (c) => ctx.pendingFor?.(c),
         forgetPending: (c, id) => ctx.forgetPending(c, id),

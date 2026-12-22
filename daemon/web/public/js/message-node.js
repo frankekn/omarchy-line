@@ -36,6 +36,7 @@ export function mediaSignatureFor(
     message.hasMedia,
     message.stickerUrl,
     message.flexImages,
+    message.flexLinks,
     message.fileName,
     message.fileSize,
     message.audioMs,
@@ -183,8 +184,8 @@ export function makeMessageNodeBuilder(deps) {
         ? t("postNote").replace("{text}", () => post.text)
         : t("postNoteBare");
     }
-    const body = message.contentType === "FLEX" && message.altText
-      ? String(message.altText)
+    const body = message.contentType === "FLEX"
+      ? String(message.flexText || message.altText || message.text || "")
       : String(message.text || "");
     // LINE repeats a place's title as the message text.
     if (
@@ -357,13 +358,21 @@ export function makeMessageNodeBuilder(deps) {
         : message.status === "sent"
         ? t("sent")
         : t("sending");
-      meta.append(
-        el(
-          "span",
-          `message-state${message.status === "failed" ? " failed" : ""}`,
-          status,
-        ),
+      const label = el(
+        "span",
+        `message-state${message.status === "failed" ? " failed" : ""}`,
       );
+      // An ordinary send needs no caption: the bubble is already there. The
+      // clock only appears when LINE is slow to answer.
+      if (message.status === "sending" || message.status === "sent") {
+        label.append(el("span", "sr-only", status));
+        if (message.status === "sending") {
+          label.classList.add("sending");
+          label.title = status;
+          label.append(icon("clock"));
+        }
+      } else label.textContent = status;
+      meta.append(label);
       if (message.status === "failed" || message.status === "uncertain") {
         const retry = el("button", "retry-button", t("retry"));
         retry.type = "button";

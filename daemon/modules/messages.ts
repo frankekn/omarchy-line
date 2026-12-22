@@ -44,6 +44,7 @@ import {
   unsentOf,
 } from "./text.ts";
 import { SEGMENT_RE } from "./jsonl.ts";
+import { parseFlex } from "./flex.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import {
   albumPreviewSource,
@@ -204,7 +205,10 @@ async function toPluginMessage(
     try {
       const flex = tm.getFlex();
       out.altText = flex.altText ?? "";
-      out.flexImages = collectFlexImages(flex.flexJson);
+      const card = parseFlex(flex.flexJson);
+      out.flexImages = card.images;
+      if (card.text) out.flexText = card.text;
+      if (card.links.length) out.flexLinks = card.links;
     } catch { /* not every FLEX carries a usable payload */ }
   }
 
@@ -352,23 +356,6 @@ function finalizeMessageState(
     from: out.from,
   });
   capCursors();
-}
-
-/** The plugin renders these URLs directly, so only absolute https ones. */
-function collectFlexImages(node: unknown, acc: string[] = []): string[] {
-  if (Array.isArray(node)) {
-    for (const n of node) collectFlexImages(n, acc);
-  } else if (node && typeof node === "object") {
-    const o = node as Json;
-    if (
-      o.type === "image" && typeof o.url === "string" &&
-      o.url.startsWith("https://")
-    ) {
-      acc.push(o.url);
-    }
-    for (const v of Object.values(o)) collectFlexImages(v, acc);
-  }
-  return acc;
 }
 
 /**
@@ -1195,7 +1182,6 @@ export {
   cachedPreviewPath,
   cacheMedia,
   callText,
-  collectFlexImages,
   downloadMedia,
   e2eeFilePayload,
   fileNameOf,

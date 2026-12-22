@@ -328,6 +328,33 @@ export function createMessagesView(ctx) {
     record.node.remove();
     records.delete(key);
   }
+  // LINE's echo has a new id. Hand it the row of the send it answers, so the
+  // bubble is updated in place instead of being removed and drawn again.
+  function adoptConfirmedRows(desired) {
+    const waiting = new Map();
+    for (const key of order) {
+      const message = records.get(key)?.message;
+      if (message?.pending && message.requestId) {
+        waiting.set(String(message.requestId), key);
+      }
+    }
+    if (!waiting.size) return;
+    const wanted = new Set(desired.map((item) => item.key));
+    for (const { type, key, message } of desired) {
+      if (
+        type !== "message" || message.pending || !message.requestId ||
+        message.from !== model.account || records.has(key)
+      ) continue;
+      const pendingKey = waiting.get(String(message.requestId));
+      if (!pendingKey || wanted.has(pendingKey)) continue;
+      waiting.delete(String(message.requestId));
+      const record = records.get(pendingKey);
+      records.delete(pendingKey);
+      records.set(key, record);
+      record.node.dataset.messageId = String(message.id);
+      order[order.indexOf(pendingKey)] = key;
+    }
+  }
   function setOlderAvailable(node, available) {
     if (node.disabled === !available) return;
     node.disabled = !available;
@@ -854,6 +881,7 @@ export function createMessagesView(ctx) {
     const keys = changedStart
       ? order.concat(desired.slice(order.length).map((item) => item.key))
       : desired.map((item) => item.key);
+    adoptConfirmedRows(desired);
     const changes = planKeyChanges(order, keys);
     for (const key of changes.removed) {
       removeRecord(key);
