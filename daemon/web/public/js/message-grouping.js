@@ -2,8 +2,11 @@
 export function continuesMessageRun(previous, current) {
   if (previous?.type !== "message" || current.type !== "message") return false;
   const before = previous.message, message = current.message;
+  // An ordinary send already sits where its echo will, so spacing stays put.
+  const needsAttention = (row) =>
+    row.pending && !["sending", "sent"].includes(row.status);
   const breaksRun = (row) =>
-    row.pending || row.unsent || row.decryptFailed || row.replyTo ||
+    needsAttention(row) || row.unsent || row.decryptFailed || row.replyTo ||
     ["CHATEVENT", "POSTNOTIFICATION"].includes(row.contentType);
   if (
     !before.from || before.from !== message.from ||

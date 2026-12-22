@@ -194,6 +194,16 @@ const PLUGIN_MESSAGE_FIELDS: Record<
       value,
       (images) => Array.isArray(images) && images.every(isNonEmptyString),
     ),
+  flexText: (value) => isOptional(value, isString),
+  flexLinks: (value) =>
+    isOptional(
+      value,
+      (links) =>
+        Array.isArray(links) &&
+        links.every((link) =>
+          isRecord(link) && isString(link.label) && isNonEmptyString(link.url)
+        ),
+    ),
   stickerUrl: (value) => isOptional(value, isString),
   fileName: (value) => isOptional(value, isString),
   fileSize: (value) => isOptional(value, isNonNegativeFinite),

@@ -185,6 +185,8 @@ daemon connects to its own socket. These are different from the panel:
   page checks the file's contents and name before uploading it.
 - The browser loads stickers and FLEX images directly from their HTTPS URLs.
   Those hosts can see the browser's IP address and the requested URL.
+- A FLEX card shows its pictures, words and `https://` links, not its original
+  layout. Buttons that do anything else appear as plain text.
 
 The sidebar heading shows the number of visible chats and contains **Sync**.
 Use it to refresh the chat list and the open conversation. The LINE disconnected
@@ -211,10 +213,14 @@ This cue is local to the open conversation and clears when you return to the
 bottom.
 
 Adjacent messages from the same author within five minutes form a visual run.
-Dates, unread dividers, replies, system events, unsent messages, pending sends
-and decryption errors break runs. Every message retains its time and read status. Day headings show Today
+Dates, unread dividers, replies, system events, unsent messages, sends that
+are queued, uploading, failed or unconfirmed, and decryption errors break runs. Every message retains its time and read status. Day headings show Today
 or Yesterday when applicable, with the full date in their accessible name and
 hover text.
+
+A sent message appears at once, and its chat moves up the list without waiting
+for LINE. A clock appears beside the time only when LINE takes longer than a
+second. Opening another chat does not wait for the send.
 
 Unconfirmed sends remain visible for review and manual retry. If the outcome
 is unknown, retrying can send the same message twice. Recent acknowledged

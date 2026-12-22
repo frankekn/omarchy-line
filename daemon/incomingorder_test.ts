@@ -289,7 +289,7 @@ Deno.test("reaction operations survive an ordered message publication queue", as
   );
   const finalizeBody = source.slice(
     source.indexOf("function finalizeMessageState("),
-    source.indexOf("function collectFlexImages("),
+    source.indexOf("async function postPreviewBlob("),
   );
   assert(finalizeBody.includes("delete out.reactions"));
   assert(finalizeBody.includes("delete out.readBy"));

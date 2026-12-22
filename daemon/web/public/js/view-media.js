@@ -887,6 +887,20 @@ export function createMediaView(ctx) {
         bubble.append(img);
       }
     }
+    if (type === "FLEX" && Array.isArray(message.flexLinks)) {
+      const links = el("div", "flex-links");
+      for (const item of message.flexLinks) {
+        const url = httpsUrl(item?.url);
+        if (!url) continue;
+        const link = el("a", "flex-link", item.label || new URL(url).hostname);
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.title = url;
+        links.append(link);
+      }
+      if (links.children.length) bubble.append(links);
+    }
     if (message.pending) {
       if (type === "IMAGE") {
         const reqId = String(message.requestId || "");

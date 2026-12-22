@@ -51,6 +51,7 @@ import {
   BRIDGE_MESSAGE_COMMANDS,
   BRIDGE_ORDINARY_QUEUE_MAX,
   bridgeMustAdmitRequest,
+  createOrdinaryQueue,
   type LocalBridgeBus as BridgeBusContract,
 } from "../bridge-contract.ts";
 import { classifyWireError, enrichWireError } from "../wire-errors.ts";
@@ -545,7 +546,7 @@ export function bridge(
   // order: a sendFile resolving its path must not let a later command pass it.
   let ready!: () => void;
   let inbound = new Promise<void>((resolve) => ready = resolve);
-  let localOrdinary: Promise<void> = Promise.resolve();
+  const localOrdinary = createOrdinaryQueue();
   let localOrdinaryDepth = 0;
   const localBackground = new Set<Promise<void>>();
   const localMembers = new Set<Promise<void>>();
@@ -695,15 +696,17 @@ export function bridge(
           ) {
             await dispatchLocal(undefined, undefined, refusal);
           } else {
-            localOrdinary = localOrdinary.then(() =>
-              dispatchLocal(undefined, undefined, refusal)
+            void localOrdinary.run(
+              req,
+              () => dispatchLocal(undefined, undefined, refusal),
             );
           }
           return;
         }
         localOrdinaryDepth++;
-        localOrdinary = localOrdinary.then(() =>
-          dispatchLocal(localAbort.signal, requestValid)
+        void localOrdinary.run(
+          req,
+          () => dispatchLocal(localAbort.signal, requestValid),
         ).finally(() => {
           localOrdinaryDepth--;
         });

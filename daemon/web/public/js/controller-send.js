@@ -13,6 +13,7 @@ export function createSendController(ctx) {
   const pendingFor = (...args) => ctx.pendingFor(...args);
   const forgetPending = (...args) => ctx.forgetPending(...args);
   const renderMessages = (...args) => ctx.renderMessages(...args);
+  const renderChats = () => ctx.renderChats?.();
   const command = (...args) => ctx.command(...args);
   const displayError = (error) => ctx.displayError(error);
   const toast = (message) => ctx.toast(message);
@@ -77,6 +78,8 @@ export function createSendController(ctx) {
   function dispatchOptimistic(chat, message) {
     const account = message.from;
     const flight = beginSend(model, chat, account, message);
+    // Move the chat up now rather than when LINE echoes the message.
+    renderChats();
     return command(message.cmd, {
       chat,
       ...message.payload,
@@ -98,6 +101,8 @@ export function createSendController(ctx) {
         renderMessages,
         displayError,
       });
+      // The chat list stops showing a send that did not go out.
+      renderChats();
     });
   }
   function sendOptimistic(chat, message) {
@@ -136,6 +141,7 @@ export function createSendController(ctx) {
       }
     }
     if (activeChanged) renderMessages("preserve");
+    if (items.length) renderChats();
     if (notifyAccount) toast(t("offlineAction"));
   }
   function promoteToSending(chat, account, message) {
@@ -176,6 +182,7 @@ export function createSendController(ctx) {
       queues.set(key, state);
     }
     model.queued.set(message.requestId, message);
+    renderChats();
     state.items.push({ chat, account, message });
     if (state.draining) return;
     state.draining = true;

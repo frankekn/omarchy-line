@@ -39,6 +39,8 @@ Deno.test("conversation boundaries preserve exceptional messages and local days"
   for (
     const boundary of [
       { pending: true },
+      { pending: true, status: "failed" },
+      { pending: true, status: "uncertain" },
       { unsent: true },
       { decryptFailed: true },
       { replyTo: { id: "origin" } },
@@ -56,4 +58,19 @@ Deno.test("conversation boundaries preserve exceptional messages and local days"
     continuesMessageRun(item({ time: midnight - 1 }), item({ time: midnight })),
     false,
   );
+});
+
+Deno.test("a send in progress keeps the spacing its echo will have", () => {
+  const item = (extra: object) => ({
+    type: "message",
+    day: "d",
+    time: 1000,
+    message: { from: "me", time: 1000, contentType: "NONE", ...extra },
+  });
+  for (const status of ["sending", "sent"]) {
+    assertEquals(
+      continuesMessageRun(item({}), item({ pending: true, status })),
+      true,
+    );
+  }
 });

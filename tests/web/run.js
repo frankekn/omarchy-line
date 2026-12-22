@@ -37,8 +37,10 @@ import { coverageGaps } from "./coverage-gaps.js";
 import { notifications } from "./notifications.js";
 import { logoutKept } from "./logout-kept.js";
 import { debugLogs } from "./debug-logs.js";
+import { sendFeel } from "./send-feel.js";
 
 const suites = {
+  "send-feel": sendFeel,
   deletes,
   albums,
   "lightbox-fit": lightboxFit,

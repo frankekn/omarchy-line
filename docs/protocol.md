@@ -555,6 +555,10 @@ share one background lane of at most four across the daemon, with replies
 still matched by `id`.
 They may come back after interactive commands sent later. State-changing
 commands (send, reply, unsend, …) still run in receive order.
+A `history` with `overtakeSends: true` does not wait for earlier sends, draft
+updates or `markRead` on its connection, so its page can lack a message still
+being sent. It waits for every other earlier command. Without the field it
+waits for all of them.
 The lane and each connection have bounded queues; when full, these commands
 may answer `媒體請求過多，請稍後再試` instead of waiting.
 
@@ -844,6 +848,8 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `previewable` | boolean | the attachment can be thumbnailed cheaply; currently `IMAGE` and `VIDEO` with a separate thumbnail. Thumbnails don't ride history: the panel sends `preview` for previewable rows to get a local path |
 | `altText` | string | `FLEX` and the layout parsed |
 | `flexImages` | string[] | same, absolute `https://` images only |
+| `flexText` | string | `FLEX` whose card has words; one block per line |
+| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
 | `fileName` | string | metadata has `FILE_NAME` |
 | `fileSize` | number | metadata has `FILE_SIZE` |

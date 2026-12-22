@@ -2834,7 +2834,12 @@ Deno.test("autoRead disabled skips markRead on openChat while manual markCurrent
     await Promise.resolve();
     assertEquals(commands, [{
       cmd: "history",
-      args: { chat: "u1", count: 50, markRead: false },
+      args: {
+        chat: "u1",
+        count: 50,
+        markRead: false,
+        overtakeSends: true,
+      },
     }]);
     // Automatic markCurrentRead respects isViewingChat() === false.
     chat.markCurrentRead();
@@ -3190,7 +3195,7 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   chat.openChat("u1");
   assertEquals(model.messages[0]?.readBy, { count: 1, all: true });
 
-  // First history fetch rejects (offline): cached message remains, cachedIds cleared.
+  // First history fetch rejects (offline): the cached message remains on screen.
   pendingHistory.shift()!.reject(new Error("offline"));
   await Promise.resolve();
   await Promise.resolve();
@@ -3211,13 +3216,14 @@ Deno.test("failed cached history preserves live messages across a short reconnec
   assertEquals(model.messages.map((m) => m.id), ["1", "10"]);
 
   // Reconnect triggers loadHistory which returns only a short head page:
-  // the live message must NOT be dropped.
+  // the live message must NOT be dropped. The cached row was never confirmed
+  // and may have missing messages after it, so the page replaces it.
   const resync = chat.loadHistory("u1", false);
   pendingHistory.shift()!.resolve([
     { id: "11", from: "peer", time: 11, text: "head" },
   ]);
   await resync;
-  assertEquals(model.messages.map((m) => m.id), ["1", "10", "11"]);
+  assertEquals(model.messages.map((m) => m.id), ["10", "11"]);
 
   // A confirmed replay gap invalidates all pre-gap rows. A failed reload
   // must not re-cache them alongside the next live message.
