@@ -19041,6 +19041,23 @@ group("announcement notices localize structured events in both languages");
   ok(EventLog.systemEventText({ ...event,
     chatEvent: { kind: "announcement", actor: "" } }, Ten) ===
     "A member set an announcement", "unknown actors use a localized fallback");
+  const said = (chatEvent, lang) => EventLog.systemEventText(
+    { contentType: "CHATEVENT", text: "中文 fallback", chatEvent }, lang);
+  const people = { actor: "Ann", members: ["Bo", ""], count: 4 };
+  ok(said({ kind: "join", actor: "Ann" }, Ten) === "Ann joined the group" &&
+    said({ kind: "leave", actor: "" }, Ten) === "A member left the group" &&
+    said({ kind: "rename", actor: "Ann", name: "%1 $& Trip" }, Ten) ===
+      "Ann renamed the group to “%1 $& Trip”",
+    "joins, departures and new names read in English");
+  ok(said({ kind: "invite", ...people }, Ten) === "Ann invited Bo and 3 more" &&
+    said({ kind: "invite", ...people }, Tzh) === "Ann邀請Bo等 4 人加入群組" &&
+    said({ kind: "remove", actor: "Ann", members: [""], count: 1 }, Ten) ===
+      "Ann removed a member from the group" &&
+    said({ kind: "cancelInvite", actor: "Ann", members: ["Bo", "Cy"], count: 2 }, Tzh) ===
+      "Ann取消了對Bo、Cy的邀請",
+    "the people an event happened to are named or counted");
+  ok(said({ kind: "toString", actor: "Ann" }, Ten) === "中文 fallback",
+    "an event this panel does not know keeps the daemon's text");
 }
 
 group("post notifications localize the daemon's structured event");

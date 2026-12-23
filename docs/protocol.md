@@ -552,8 +552,8 @@ A chat with neither a cursor nor stored messages, such as a group member
 outside the chat list, answers an empty page without a request. With
 `recent: true` and no `before`, which the web page sends when a person is
 opened, the daemon asks LINE with `getRecentMessagesV2`, at most once per chat
-and login. LINE refusing that one chat means there is no conversation yet, and
-the answer is an empty page. While the account is restricted the page is empty
+and login. `NOT_FOUND` from LINE means there is no conversation yet, and the
+answer is an empty page; any other error is reported as a failure. While the account is restricted the page is empty
 without a request.
 
 `history` answers text and message fields without waiting for image

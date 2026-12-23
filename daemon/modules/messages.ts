@@ -18,6 +18,7 @@ import {
   cursors,
   goneMedia,
   isMe,
+  nameCache,
   REACTION_CACHE_MAX,
   reactionsBeforePublication,
   reactionsByMessage,
@@ -30,7 +31,7 @@ import {
 } from "./caches.ts";
 import { isChatMid, me } from "./state.ts";
 import { downloadAlbumPhotoBytes } from "./albums.ts";
-import { resolveName } from "./names.ts";
+import { resolveName, warmNames } from "./names.ts";
 import { avatarNow } from "./avatars.ts";
 import {
   classifyLoginError,
@@ -44,7 +45,7 @@ import {
   unsentOf,
 } from "./text.ts";
 import { SEGMENT_RE } from "./jsonl.ts";
-import { chatEventText, readChatEvent } from "./chatevent.ts";
+import { chatEventPeople, chatEventText, readChatEvent } from "./chatevent.ts";
 import { parseFlex } from "./flex.ts";
 import { parseRichImage } from "./richimage.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
@@ -165,10 +166,16 @@ async function toPluginMessage(
     (!out.text || out.text.toUpperCase() === "CHATEVENT") &&
     owner && sessionIsCurrent(owner, generation)
   ) {
+    // A history page has asked for all its people in one batch by now.
+    if (!deferOrderedState) await warmNames(chatEventPeople(meta, out.from));
     const event = await readChatEvent(
       meta,
       out.from,
       (mid) => resolveName(mid, owner, generation),
+      (mid) =>
+        nameCache.has(mid) || isMe(mid)
+          ? resolveName(mid, owner, generation)
+          : "",
     );
     if (event && sessionIsCurrent(owner, generation)) {
       out.chatEvent = event;

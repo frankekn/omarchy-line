@@ -421,6 +421,12 @@ function refusalText(e: unknown): string {
   return errorText(e);
 }
 
-export { classifyLoginError, qrLoginReason, refusalText, restrictionCode };
+export {
+  classifyLoginError,
+  errorChainText,
+  qrLoginReason,
+  refusalText,
+  restrictionCode,
+};
 
 export type { MediaState };

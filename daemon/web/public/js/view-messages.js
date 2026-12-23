@@ -1,7 +1,7 @@
 // Message list DOM, actions and scroll anchoring. Uses protocol and DOM
 // helpers.
 import { $, el, icon, isTyping, stopMediaIn } from "./dom.js";
-import { compareMessages, trimHistory } from "./protocol.js";
+import { compareMessages, personName, trimHistory } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 import { continuesMessageRun, placePictures } from "./message-grouping.js";
 import { makeMessageNodeBuilder, mediaSignatureFor } from "./message-node.js";
@@ -1249,7 +1249,7 @@ export function createMessagesView(ctx) {
       t("latestArrival");
     const name = model.active.startsWith("u") || message.chatEvent
       ? ""
-      : String(message.fromName || "");
+      : personName(message.fromName);
     return `${name && `${name}: `}${text}`.replace(/\s+/g, " ").slice(0, 120);
   }
   function isAtBottom() {
@@ -1372,11 +1372,14 @@ export function createMessagesView(ctx) {
    * list back while it works out the sizes, even if it ends as tall as before.
    */
   function holdPlace(swap) {
+    // The last scroll event can be older than the offset, but a list that has
+    // just changed its height may already have been pulled back.
+    const top = list.clientHeight === size.height ? list.scrollTop : lastTop;
     swap();
     if (programmaticScroll || size.chat !== renderedChat) return;
     list.scrollTop = followedTop !== null
       ? list.scrollHeight
-      : lastTop + size.height - list.clientHeight;
+      : top + size.height - list.clientHeight;
   }
   list.addEventListener("scroll", () => {
     // A taller list can end too soon for its offset. The browser then pulls it

@@ -290,11 +290,30 @@ function isSystemEvent(m) {
   return m.contentType === "CHATEVENT" || m.contentType === "POSTNOTIFICATION"
 }
 
+// 群組事件：誰做了什麼。欄位不齊就回空字串，交給 text 的中文 fallback。
+function chatEventText(e, tr) {
+  var actor = e.actor || tr("sys.member")
+  if (e.kind === "announcement") return tr("sys.announcement", actor)
+  if (e.kind === "join") return tr("sys.join", actor)
+  if (e.kind === "leave") return tr("sys.leave", actor)
+  if (e.kind === "rename") return e.name ? tr("sys.rename", actor, e.name) : ""
+  var line = { invite: "sys.invite", cancelInvite: "sys.cancelInvite", remove: "sys.remove" }
+  if (!Object.prototype.hasOwnProperty.call(line, e.kind || "")) return ""
+  // daemon 只給前幾個人的名字，其餘只有人數；沒查到的名字是空的。
+  var known = (Array.isArray(e.members) ? e.members : []).filter(function (n) { return !!n })
+  var count = Number(e.count) || known.length
+  var names = known.join(tr("sys.nameSep"))
+  var people = known.length > 0 && known.length >= count ? names
+    : known.length > 0 ? tr("sys.morePeople", names, count, count - known.length)
+    : count > 1 ? tr("sys.people", count) : tr("sys.onePerson")
+  return tr(line[e.kind], actor, people)
+}
+
 // 這兩種事件的 text 幾乎都是空的，走 bodyText 會印出 [CHATEVENT] 這種內部代號。
 function systemEventText(m, tr) {
-  if (m.contentType === "CHATEVENT" && !m.unsent && !m.decryptFailed &&
-      m.chatEvent && m.chatEvent.kind === "announcement")
-    return tr("sys.announcement", m.chatEvent.actor || tr("sys.member"))
+  var event = m.contentType === "CHATEVENT" && !m.unsent && !m.decryptFailed && m.chatEvent
+    ? chatEventText(m.chatEvent, tr) : ""
+  if (event) return event
   // daemon 解出的貼文通知：結構化欄位在這裡翻譯，text 只是中文 fallback。
   var p = m.contentType === "POSTNOTIFICATION" && !m.unsent && !m.decryptFailed
     ? m.postEvent : null

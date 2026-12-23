@@ -349,6 +349,12 @@ Deno.test("a chat with no cursor and no stored rows asks LINE once, and only whe
     // no answer either, so the next open asks again.
     recent = async () => { throw new Error("fetch failed"); };
     const offline = await handle({ cmd: "history", chat: "${peerRefused}", recent: true }).then(() => "answered", () => "failed");
+    // So is a server error nobody has classified.
+    const broken = [];
+    for (const text of ["INTERNAL_ERROR", "SERVER_BUSY", "HTTP 503", "Unexpected end of input", "MESSAGE_NOT_FOUND"]) {
+      recent = async () => { throw new Error(text); };
+      broken.push(await handle({ cmd: "history", chat: "${peerRefused}", recent: true }).then(() => "answered", () => "failed"));
+    }
     // LINE refuses a chat it never had: an empty conversation, not an error.
     recent = async () => { throw new Error("TalkException NOT_FOUND"); };
     const refusedBefore = recentCalls.length;
@@ -418,6 +424,7 @@ Deno.test("a chat with no cursor and no stored rows asks LINE once, and only whe
       emptyAgain,
       emptyAgainAsked,
       refusedAsked,
+      broken,
       afterEmptyRange,
       afterEmptyFetch,
       afterEmptyRecent,
@@ -462,6 +469,7 @@ Deno.test("a chat with no cursor and no stored rows asks LINE once, and only whe
       emptyAgain: { ok: true, data: [] },
       emptyAgainAsked: 0,
       refusedAsked: 1,
+      broken: Array(5).fill("failed"),
       afterEmptyRange: 1,
       afterEmptyFetch: 0,
       afterEmptyRecent: 1,

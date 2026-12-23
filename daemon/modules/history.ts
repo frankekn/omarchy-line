@@ -36,7 +36,13 @@ import { loadReadRange, mediaArchiveQueue } from "./push.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { client, sessionIsCurrent } from "./session.ts";
 import { isChatMid, me, pushEvent } from "./state.ts";
-import { classifyLoginError, errorLine, RESTRICTED_TEXT } from "./text.ts";
+import {
+  classifyLoginError,
+  errorChainText,
+  errorLine,
+  RESTRICTED_TEXT,
+} from "./text.ts";
+import { chatEventPeople } from "./chatevent.ts";
 import type { Json, PluginMessage, TalkMsg } from "./types.ts";
 
 /**
@@ -179,10 +185,15 @@ function rememberPlaintext(
 // The block between the enil:pagenames markers is sliced out verbatim by
 // pagenames_test.ts.
 // enil:pagenames-begin
+/** People in group events LINE gave no name for: asked once per session. */
+const unnamedPeople = new Set<string>();
+
 /**
  * Names for a page's senders in as few round trips as LINE allows: one
  * getContactsV2 batch for all of them, then the few it could not answer in
  * parallel through the per-mid path resolveName would have taken anyway.
+ * The people in group events join the batch but are never asked for one by
+ * one: a page of invitations can hold hundreds, and those are counted instead.
  */
 async function warmPageNames(
   page: TalkMsg[],
@@ -195,9 +206,28 @@ async function warmPageNames(
   // A restricted account sends nothing automatic; the page falls back to
   // whatever the per-message lookups below still get to answer.
   const live = () => sessionIsCurrent(owner, generation) && !restriction;
-  if (!cold.length || !live()) return;
-  await warmNames(cold);
+  const senders = new Set(cold);
+  const people = [
+    ...new Set(
+      page.filter((tm) => String(tm.raw.contentType) === "CHATEVENT")
+        .flatMap((tm) =>
+          chatEventPeople(
+            (tm.raw.contentMetadata ?? {}) as Json,
+            String(tm.raw.from ?? ""),
+          )
+        ),
+    ),
+  ].filter((mid) =>
+    !nameCache.has(mid) && !senders.has(mid) && !unnamedPeople.has(mid)
+  );
+  const asked = [...cold, ...people];
+  if (!asked.length || !live()) return;
+  await warmNames(asked);
   if (!live()) return;
+  // No name at all can also mean that the request failed: ask again then.
+  if (asked.some((mid) => nameCache.has(mid))) {
+    for (const mid of people) if (!nameCache.has(mid)) unnamedPeople.add(mid);
+  }
   const left = cold.filter((mid) => !nameCache.has(mid));
   await pooledMap(
     left,
@@ -407,6 +437,7 @@ export { publishedHistory, wrap };
 export function clearHistorySession(): void {
   historyRevalidations.clear();
   askedRecent.clear();
+  unnamedPeople.clear();
   publishedHistory.clear();
 }
 
@@ -444,9 +475,12 @@ async function recentMessages(
     });
     return Array.isArray(page) ? page : [];
   } catch (error) {
-    // A refusal about this one chat means there is no such conversation yet.
-    // Anything wider is a real failure and must not look like an empty chat.
-    if (classifyLoginError(error) !== "unknown") throw error;
+    // Only LINE saying that there is no such conversation makes it empty. Any
+    // other failure, known or not, must not read as "no messages yet".
+    if (
+      classifyLoginError(error) !== "unknown" ||
+      !/\bNOT_FOUND\b/.test(errorChainText(error))
+    ) throw error;
     console.error("[history] no recent page:", errorLine(error));
     return [];
   }

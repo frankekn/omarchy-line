@@ -12,7 +12,7 @@
 import type { Json, PluginChatEvent } from "./types.ts";
 
 const MEMBER = /^u[0-9a-f]{32}$/;
-/** Each unknown name can cost a LINE lookup; the rest are only counted. */
+/** The first few are named; the rest are only counted. */
 const MAX_NAMED_MEMBERS = 5;
 const MAX_NAME_CHARS = 200;
 
@@ -86,17 +86,32 @@ function parseChatEvent(meta: Json, from: string): RawChatEvent | null {
   return null;
 }
 
-/** Reads the event and the names in it. Null when it is not a known one. */
+/** The people an event names besides its sender, to look up in one batch. */
+export function chatEventPeople(meta: Json, from: string): string[] {
+  const event = parseChatEvent(meta, from);
+  if (!event) return [];
+  return [event.actor, ...event.members?.slice(0, MAX_NAMED_MEMBERS) ?? []]
+    .filter((mid) => mid !== from);
+}
+
+/**
+ * Reads the event and the names in it. Null when it is not a known one.
+ * `knownName` must not ask LINE: a page can hold hundreds of members, and one
+ * lookup each would be a burst. Unknown ones are counted.
+ */
 export async function readChatEvent(
   meta: Json,
   from: string,
   nameOf: (mid: string) => Promise<string>,
+  knownName: (mid: string) => Promise<string> | string,
 ): Promise<PluginChatEvent | null> {
   const event = parseChatEvent(meta, from);
   if (!event) return null;
   const named = event.members?.slice(0, MAX_NAMED_MEMBERS) ?? [];
   const [actor, ...members] = await Promise.all(
-    [event.actor, ...named].map(async (mid) => shownName(await nameOf(mid))),
+    [nameOf(event.actor), ...named.map(knownName)].map(async (name) =>
+      shownName(await name)
+    ),
   );
   if (event.kind === "rename") {
     return { kind: event.kind, actor, name: event.name ?? "" };

@@ -1,6 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import { loadBlocks } from "../slice_helper.ts";
-import { chatEventText, readChatEvent } from "./chatevent.ts";
+import { chatEventPeople, chatEventText, readChatEvent } from "./chatevent.ts";
 import type { PluginMessage } from "./types.ts";
 
 const ACTOR = "u" + "a".repeat(32);
@@ -18,6 +18,8 @@ interface Fixture {
 }
 interface ConversionModule {
   convert(message: Fixture): Promise<PluginMessage>;
+  convertFromHistory(message: Fixture): Promise<PluginMessage>;
+  batches: string[][];
   lookups: string[];
   setName(name: string): void;
   switchAccount(): void;
@@ -59,12 +61,19 @@ async function resolveName(mid, owner, generation) {
   if (switchDuringLookup) switchAccount();
   return sessionIsCurrent(owner, generation) ? name : mid;
 }
+export const nameCache = new Map();
+export const batches = [];
+async function warmNames(mids) {
+  if (!mids.length) return;
+  batches.push(mids);
+  for (const mid of mids) nameCache.set(mid, name);
+}
 const goneMedia = new Set();
 function rememberRaw() {}
 import { messageRequestId, parseSticonMeta } from ${
     JSON.stringify(new URL("./protocol.ts", import.meta.url).href)
   };
-import { chatEventText, readChatEvent } from ${
+import { chatEventPeople, chatEventText, readChatEvent } from ${
     JSON.stringify(new URL("./chatevent.ts", import.meta.url).href)
   };
 export const bindings = new Map();
@@ -81,6 +90,9 @@ function avatarNow() {}
 function finalizeMessageState() {}
 export function convert(message) {
   return toPluginMessage(message, "c-test", false);
+}
+export function convertFromHistory(message) {
+  return toPluginMessage(message, "c-test", false, client, 1, true);
 }
 `;
   return await loadBlocks<ConversionModule>(
@@ -268,14 +280,43 @@ Deno.test("a legacy metadata token counts only on this account's own message", a
 });
 
 const OTHER = "u" + "c".repeat(32);
+
+Deno.test("members cost one batch when an event arrives and none in a page", async () => {
+  const invite = event({
+    LOC_KEY: "C_MI",
+    LOC_ARGS: `${SENDER}\x1e${ACTOR}\x1f${OTHER}`,
+  });
+  const live = await converter();
+  live.becomeAccount("u" + "f".repeat(32));
+  assertEquals(
+    (await live.convert(invite)).text,
+    "Sender邀請小葵、小葵加入群組",
+  );
+  assertEquals(live.batches, [[ACTOR, OTHER]]);
+  const page = await converter();
+  page.becomeAccount("u" + "f".repeat(32));
+  assertEquals(
+    (await page.convertFromHistory(invite)).text,
+    "Sender邀請2 位成員加入群組",
+  );
+  assertEquals(page.batches, []);
+  assertEquals([...new Set(page.lookups)], [SENDER]);
+});
+
 const names = new Map([
   [SENDER, "小明"],
   [ACTOR, "小葵"],
   [OTHER, "小華"],
 ]);
 const nameOf = (mid: string) => Promise.resolve(names.get(mid) ?? mid);
+const knownName = (mid: string) => names.get(mid) ?? "";
 async function read(LOC_KEY: string, LOC_ARGS?: unknown, from = SENDER) {
-  const found = await readChatEvent({ LOC_KEY, LOC_ARGS }, from, nameOf);
+  const found = await readChatEvent(
+    { LOC_KEY, LOC_ARGS },
+    from,
+    nameOf,
+    knownName,
+  );
   return found && { ...found, text: chatEventText(found) };
 }
 
@@ -311,7 +352,7 @@ Deno.test("joining, leaving, inviting, removing and renaming read as sentences",
   });
 });
 
-Deno.test("a large invitation looks up a few names and counts the rest", async () => {
+Deno.test("a large invitation names a few people and counts the rest", async () => {
   const people = Array.from(
     { length: 40 },
     (_, i) => "u" + String(i).padStart(32, "0"),
@@ -320,12 +361,20 @@ Deno.test("a large invitation looks up a few names and counts the rest", async (
   const event = await readChatEvent(
     { LOC_KEY: "C_MI", LOC_ARGS: `${SENDER}\x1e${people.join("\x1f")}` },
     SENDER,
+    () => Promise.resolve("小明"),
     (mid) => {
       looked.push(mid);
-      return Promise.resolve(mid === SENDER ? "小明" : `M${looked.length}`);
+      return `M${looked.length + 1}`;
     },
   );
-  assertEquals(looked.length, 6);
+  assertEquals(looked, people.slice(0, 5));
+  assertEquals(
+    chatEventPeople(
+      { LOC_KEY: "C_MI", LOC_ARGS: `${SENDER}\x1e${people.join("\x1f")}` },
+      SENDER,
+    ),
+    people.slice(0, 5),
+  );
   assertEquals(
     event && chatEventText(event),
     "小明邀請M2、M3、M4、M5、M6等 40 人加入群組",
