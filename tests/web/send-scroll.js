@@ -354,13 +354,29 @@ export async function sendScroll(h) {
         });
       }
       const before = await gap();
+      if (scrollAway) {
+        // Rows far above get their real height in the frame the keyboard
+        // opens. Where the browser keeps the words in place, so must we.
+        await page.locator("#messages").evaluate((list) => {
+          if (!CSS.supports("overflow-anchor", "auto")) return;
+          const row = list.querySelectorAll(".message-row")[2];
+          row.style.contentVisibility = "visible";
+          row.style.minHeight = "160px";
+          void list.scrollHeight;
+          addEventListener("resize", () => row.style.minHeight = "", {
+            once: true,
+          });
+        });
+        await page.waitForTimeout(100);
+        assert.equal(await gap(), before, "the taller row is far above");
+      }
       await page.getByLabel("Message", { exact: true }).focus();
       await page.setViewportSize({ width: 412, height: 500 });
       if (scrollAway) {
         await page.waitForTimeout(300);
         assert.ok(
-          await gap() >= before,
-          `keyboard pulled a scrolled-up reader down: ${before} -> ${await gap()}`,
+          Math.abs(await gap() - before) <= 2,
+          `keyboard moved a scrolled-up reader: ${before} -> ${await gap()}`,
         );
       } else {
         await until(

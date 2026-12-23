@@ -1077,11 +1077,13 @@ export function createMessageStore(
           });
         } catch (error) {
           // The archive is the only list of its media. One that cannot be read
-          // stays, so that the next start can still remove both.
+          // stays, so that the next start can still remove what it lists.
           if (!(error instanceof Deno.errors.NotFound)) removed = false;
         }
         try {
-          if (removed && await beforeRemove?.(ids) === false) removed = false;
+          // What memory knows goes now: rows that never reached the archive
+          // are listed nowhere else.
+          if (await beforeRemove?.(ids) === false) removed = false;
           if (removed) await Deno.remove(f.path);
         } catch (error) {
           if (!(error instanceof Deno.errors.NotFound)) removed = false;

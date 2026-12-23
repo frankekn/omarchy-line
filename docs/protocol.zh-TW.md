@@ -679,7 +679,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `altText` | string | `FLEX` 且拆得出版面；`RICH` 也有，LINE 沒附文字時是空字串 |
 | `flexImages` | string[] | `FLEX` 且拆得出版面；只收絕對 `https://` 圖片 |
 | `flexText` | string | `FLEX` 卡片裡有文字；每個區塊一行 |
-| `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://`，最多 20 筆。指向同一網頁的按鈕，每種標籤各列一筆；超過上限的按鈕，標籤留在 `flexText` |
+| `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://`，最多 20 個不同網頁。指向同一網頁的按鈕，每種標籤各列一筆，這類額外標籤最多 40 筆；超過上限的按鈕，標籤留在 `flexText` |
 | `richImage` | object | `RICH` 且有可讀的 `https://` 圖片；`{ image, width, height, areas }`。每個區域是 `{ label, url, x, y, width, height }`，單位和 `width` × `height` 相同，只收 `https://` 網頁，最多 50 個。`image` 由 client 直接載入，daemon 不快取 |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
 | `photoGroup` | object | LINE 標記為同一次傳送的 `IMAGE`／`VIDEO`；`{ id, index, total }`，`index` 從 1 起算。`id` 相同的訊息是同一組。不是每個傳送端都會標記 |

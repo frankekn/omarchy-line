@@ -24,7 +24,9 @@ export interface FlexContent {
 const MAX_DEPTH = 32;
 const MAX_NODES = 5_000;
 const MAX_IMAGES = 50;
-const MAX_LINKS = 20;
+/** Different pages. Further labels for them have a limit of their own. */
+const MAX_PAGES = 20;
+const MAX_EXTRA_LABELS = 40;
 const MAX_TEXT_CHARS = 4_000;
 const MAX_LABEL_CHARS = 100;
 
@@ -66,16 +68,13 @@ export function parseFlex(raw: unknown): FlexContent {
   const images: string[] = [];
   const links: FlexLink[] = [];
   const linked = new Set<string>();
+  /** Links that show only a host name, until a button says more. */
+  const unnamed = new Map<string, FlexLink>();
   let budget = MAX_NODES;
 
   function addImage(value: unknown): void {
     const url = httpsUrl(value);
     if (url && images.length < MAX_IMAGES) images.push(url);
-  }
-
-  function pushLink(url: string, label: string): void {
-    linked.add(url);
-    links.push({ label, url });
   }
 
   function linkLabel(text: string): string {
@@ -86,11 +85,12 @@ export function parseFlex(raw: unknown): FlexContent {
   function addAreaLink(action: unknown, fallback: string): void {
     if (!isNode(action) || action.type !== "uri") return;
     const url = httpsUrl(action.uri);
-    if (!url || linked.has(url) || links.length >= MAX_LINKS) return;
-    pushLink(
-      url,
-      linkLabel(words(action.label) || fallback || new URL(url).hostname),
-    );
+    if (!url || linked.has(url) || linked.size >= MAX_PAGES) return;
+    const label = linkLabel(words(action.label) || fallback);
+    const link = { label: label || new URL(url).hostname, url };
+    linked.add(url);
+    links.push(link);
+    if (!label) unnamed.set(url, link);
   }
 
   /**
@@ -107,11 +107,22 @@ export function parseFlex(raw: unknown): FlexContent {
       return "";
     }
     const label = linkLabel(text);
+    const bare = unnamed.get(url);
+    if (bare) {
+      bare.label = label;
+      unnamed.delete(url);
+      return "";
+    }
     if (links.some((link) => link.url === url && link.label === label)) {
       return "";
     }
-    if (links.length >= MAX_LINKS) return text;
-    pushLink(url, label);
+    // A new page never competes with one more label for a listed page.
+    const full = linked.has(url)
+      ? links.length - linked.size >= MAX_EXTRA_LABELS
+      : linked.size >= MAX_PAGES;
+    if (full) return text;
+    linked.add(url);
+    links.push({ label, url });
     return "";
   }
 

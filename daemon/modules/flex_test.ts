@@ -154,3 +154,39 @@ Deno.test("a button past the link limit keeps its label in the text", () => {
   assertEquals(parsed.links.length, 20);
   assertEquals(parsed.text, "Page 20\nPage 21");
 });
+
+Deno.test("every bubble of a carousel keeps its page, however many buttons it has", () => {
+  const pages = Array.from(
+    { length: 12 },
+    (_, i) => `https://shop.example/${i}`,
+  );
+  const carousel = (buttons: string[]) =>
+    parseFlex({
+      type: "carousel",
+      contents: pages.map((uri) => ({
+        type: "bubble",
+        hero: {
+          type: "image",
+          url: "https://example.com/a.png",
+          action: { type: "uri", uri },
+        },
+        footer: {
+          type: "box",
+          contents: buttons.map((label) => linkButton(label, uri)),
+        },
+      })),
+    });
+  for (const count of [1, 2, 8]) {
+    const buttons = Array.from({ length: count }, (_, i) => `Button ${i}`);
+    const { links } = carousel(buttons);
+    assertEquals([...new Set(links.map((link) => link.url))], pages);
+    // The picture's host name gives way to the first button's words.
+    assertEquals(links[0], { label: "Button 0", url: pages[0] });
+    assert(links.every((link) => link.label !== "shop.example"));
+    assert(links.length <= 52);
+  }
+  assertEquals(carousel([]).links[0], {
+    label: "shop.example",
+    url: pages[0],
+  });
+});

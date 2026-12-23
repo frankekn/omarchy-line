@@ -861,7 +861,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `altText` | string | `FLEX` and the layout parsed; also `RICH`, empty when LINE sent no words |
 | `flexImages` | string[] | `FLEX` and the layout parsed; absolute `https://` images only |
 | `flexText` | string | `FLEX` whose card has words; one block per line |
-| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20. Buttons for one page are listed once per label; a button past the limit keeps its label in `flexText` |
+| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20 different pages. Buttons for one page are listed once per label, at most 40 such extra labels; a button past a limit keeps its label in `flexText` |
 | `richImage` | object | `RICH` with a readable `https://` picture; `{ image, width, height, areas }`. An area is `{ label, url, x, y, width, height }` in the units of `width` × `height`, `https://` pages only, at most 50. Clients load `image` directly; the daemon does not cache it |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
 | `photoGroup` | object | `IMAGE`/`VIDEO` that LINE marks as sent in one go; `{ id, index, total }`, `index` from 1. Messages with the same `id` belong together. Not every sender marks them |
