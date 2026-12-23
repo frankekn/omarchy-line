@@ -145,6 +145,77 @@ Panel {
   // 吊在 bar 下時寬度不夠擺兩欄，維持原本的單欄切換。
   readonly property bool twoPane: centeredPanel || appWindow
 
+  // Web page：左鍵開網頁，這裡只剩圖示和未讀。內建面板還在（右鍵、離線、沒設
+  // 網址時），擺法跟貼齊 bar 一樣。
+  readonly property bool webPlacement: placement === "web"
+  readonly property string webUrlSetting: String(setting("webUrl", "") || "").trim()
+
+  // 點圖示和 IPC 的 toggle。離線時開面板：它看得到原因，也會去叫 daemon。
+  function toggle() {
+    // 還在等的那次 open 作廢，不然一秒後會再開一次。
+    webOpenDelay.stop()
+    if (root.opened) root.close()
+    else if (root.webPlacement && root.online) root.openWebPage("")
+    else root.controller.show()
+  }
+
+  // 通知和 IPC 的 open。Tab 從別的面板換過來也走這裡，那時還有面板開著，
+  // 不該跳出瀏覽器。
+  function open() {
+    if (root.webPlacement && root.online && !root.opened && !(root.bar && root.bar.activePopout)) {
+      if (root.pendingWanted) root.openWantedPage()
+      else webOpenDelay.restart()
+    } else root.controller.show()
+  }
+
+  // 點通知時 daemon 寫 state.wanted 和叫 open 誰先到不一定。open 先到就等 state，
+  // parseState 一認到就開；這個計時器只管「根本沒有 wanted」的 open。
+  Timer {
+    id: webOpenDelay
+    interval: 1000
+    onTriggered: root.openWantedPage()
+  }
+
+  // 每個螢幕的面板都會讀到同一筆 wanted，但 open 只叫其中一個。沒被叫到的、
+  // 太晚到的都要丟掉，不然下次按右鍵開面板會跳進那間舊的。
+  Timer {
+    id: webWantedExpiry
+    interval: 2000
+    onTriggered: if (root.webPlacement && !root.opened) root.pendingWanted = ""
+  }
+
+  function openWantedPage() {
+    webOpenDelay.stop()
+    webWantedExpiry.stop()
+    var chat = root.pendingWanted
+    root.pendingWanted = ""
+    root.openWebPage(chat)
+  }
+
+  function webWantedArrived() {
+    if (!root.webPlacement || root.opened) return
+    if (webOpenDelay.running) root.openWantedPage()
+    else webWantedExpiry.restart()
+  }
+
+  function openWebPage(chat) {
+    var own = root.webUrlSetting
+    var base = own || root.activeRemoteUrl
+    var profile = own ? "" : (DaemonSupervisor.remoteLoaded
+      ? DaemonSupervisor.remoteProfile : root.remoteProfileSetting)
+    var url = root.validRemoteUrl(base) ? PanelKit.webPageUrl(base, profile, chat) : ""
+    if (!url) {
+      // 開不了網頁就讓面板接手，那一間照樣跳過去。
+      root.pendingWanted = chat
+      root.controller.show()
+      root.notice = tr("web.noUrl")
+      return
+    }
+    // 已經開著的視窗只能叫到前面，換不了聊天室，所以指定聊天室時另開一個。
+    Quickshell.execDetached(chat ? ["omarchy-launch-webapp", url]
+      : ["omarchy-launch-or-focus-webapp", PanelKit.webWindowPattern(url), url])
+  }
+
   // App 視窗的大小記在設定裡。範圍要自己夾 —— `omarchy bar set` 不驗 schema，
   // shell.json 裡真的可能是任何數字（或不是數字）。
   function clampWindowSize(value, fallback, min) {
@@ -981,6 +1052,7 @@ Panel {
         root.wantedBootId = wantBoot
         root.honouredWanted = Number(want.seq)
         root.pendingWanted = String(want.chat || "")
+        root.webWantedArrived()
       }
     }
     // 認下和跳過去是兩件事：面板還沒開、或 socket 還沒接上的時候跳不了，
@@ -5174,7 +5246,10 @@ Panel {
     active: root.online && !root.loggedIn
     fontSize: Style.font.bodySmall
     horizontalMargin: 3.5
-    onPressed: function(buttonCode) { root.toggle() }
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton && !root.opened) root.controller.show()
+      else root.toggle()
+    }
   }
 
   // ----------------------------------------------------------------- panel

@@ -320,9 +320,10 @@ starts over.
 
 ### Panel position
 
-`placement` has three values. Its button is beside the search box, or below it
+`placement` has four values. Its button is beside the search box, or below it
 when the list is narrow. It shows the current value; each click moves to the
-next. The table shows the setting value and the button label in the English
+next. The button skips `Web page`, which you set in the plugin settings or
+with the command below. The table shows the setting value and the button label in the English
 panel.
 
 | Setting value | Button label | Layout | Use it for |
@@ -330,6 +331,7 @@ panel.
 | `Below the bar` (default) | Below the bar | Opens under the bar icon in one column. The list and the chat replace each other. | A quick look at unread messages. |
 | `Center of screen` | Centered | Opens in the middle of the screen with the list on the left and the chat on the right. | Answering a few messages. |
 | `App window` | Window | A normal Hyprland window with two columns. | Keeping LINE open as a chat app. |
+| `Web page` | Web page | The LINE [web page](web.md) in its own browser window. The bar keeps the icon and the unread count. | Using the web page as your chat app. |
 
 ```bash
 omarchy bar set io.github.frankekn.line placement "App window"
@@ -359,7 +361,33 @@ omarchy bar set io.github.frankekn.line windowWidth 1280
 omarchy bar set io.github.frankekn.line windowHeight 860
 ```
 
-The keys work the same in all three placements, with one exception. Tab
+With `Web page`, a click on the icon opens the page, or brings its window to
+the front. Right-click the icon to open the panel, for example to change
+settings or go back to another position. The panel also opens when the daemon
+is offline or no address is set. The address is `webUrl`; when it is blank,
+the panel uses the remote host's address:
+
+```bash
+omarchy bar set io.github.frankekn.line placement "Web page"
+omarchy bar set io.github.frankekn.line webUrl http://100.64.0.1:3440
+```
+
+The page must already be on; see [web.md](web.md). It opens with
+`omarchy-launch-webapp`, which needs a Chromium-based browser. A sign-in key
+in the address is not passed on, so sign in once in that browser. An address
+with a user name and password, or with characters outside plain host names and
+paths, is refused; write an international host name in its `xn--` form. The
+window name holds neither the profile nor the port. After you change `profile`,
+close the old window first; otherwise the icon brings that one to the front.
+The same happens with another web app at the same host and path but on another
+port. Clicking a
+desktop notification opens the chat in a new window, because a window that is
+already open cannot be told to switch chats. While the page is open, the
+daemon on this computer still sends desktop notifications. With a remote host,
+this computer gets none from the daemon; turn on notifications in the page
+instead.
+
+The keys work the same in the panel's three placements, with one exception. Tab
 switches to the next bar panel, so it does nothing in `App window`, which is
 not a bar panel.
 

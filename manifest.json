@@ -31,6 +31,7 @@
       "windowHeight": 720,
       "scrollSpeed": 100,
       "historyPage": 60,
+      "webUrl": "",
       "remoteUrl": "",
       "remoteProfile": ""
     },
@@ -54,10 +55,18 @@
         "options": [
           "Below the bar",
           "Center of screen",
-          "App window"
+          "App window",
+          "Web page"
         ],
         "defaultValue": "Below the bar",
-        "description": "Where the LINE panel opens. Center of screen puts it in the middle of the monitor instead of hanging off the bar icon. App window opens it as a normal Hyprland window (class org.quickshell, title LINE) that tiles, alt-tabs and keeps external viewers on top."
+        "description": "Where the LINE panel opens. Center of screen puts it in the middle of the monitor instead of hanging off the bar icon. App window opens it as a normal Hyprland window (class org.quickshell, title LINE) that tiles, alt-tabs and keeps external viewers on top. Web page opens the LINE web page in its own browser window; right-click the icon for this panel."
+      },
+      {
+        "key": "webUrl",
+        "type": "string",
+        "label": "Web page URL",
+        "defaultValue": "",
+        "description": "Address the Web page position opens, for example http://100.64.0.1:3440. Leave blank to use Remote host URL."
       },
       {
         "key": "windowWidth",

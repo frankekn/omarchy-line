@@ -64,7 +64,7 @@ network requests it makes.
   panel in that chat.
 - Hide chats on this computer only.
 - Three placements: below the bar, in the center of the screen, or as a
-  normal app window.
+  normal app window. Or let the icon open the web page instead.
 - When the chat list is narrow, the display controls next to the search box
   move below it and wrap onto a second line instead of being cut off.
 - A Traditional Chinese or English interface.
