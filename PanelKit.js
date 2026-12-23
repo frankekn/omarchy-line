@@ -66,7 +66,7 @@ function webWindowPattern(url) {
   var m = /^https?:\/\/(\[[^\]]+\]|[^\/?#:]+)(?::\d+)?([^?#]*)/i.exec(String(url || ""))
   if (!m) return ""
   var name = m[1].toLowerCase().replace(/:/g, "_") + "_" + m[2].replace(/\//g, "_")
-  return "[a-z]+-" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-"
+  return "^[a-z]+-" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-"
 }
 
 function placementLabel(mode, tr) {

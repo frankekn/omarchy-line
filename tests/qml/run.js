@@ -5390,7 +5390,8 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
     !finds(base + "/", "chrome-100.64.0.10__-Default") &&
       !finds(base + "/", "chrome-100a64.0.1__-Default") &&
       !finds(base + "/", "google-chrome") &&
-      !finds(base + "/", "chrome-100.64.0.1__other-Default"),
+      !finds(base + "/", "chrome-100.64.0.1__other-Default") &&
+      !finds("https://line.example/", "chrome-my-line.example__-Default"),
     "and no other window",
   );
 
@@ -5408,6 +5409,7 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
   const press = (opts, how, arg, more) => {
     const log = [];
     const delay = timer("delay", log), expiry = timer("expiry", log);
+    delay.running = Boolean(opts.waiting);
     const root = Object.assign({
       opened: false,
       online: true,
@@ -5499,6 +5501,63 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
     press({ activeRemoteUrl: "", pendingWanted: "C2" }, "open", undefined, (s) =>
         after = s) === "panel|notice" && after.root.pendingWanted === "C2",
     "without an address the panel takes over the chat",
+  );
+  ok(
+    press({ waiting: true }, "toggle", undefined, (s) => after = s).startsWith(
+      "omarchy-launch-or-focus-webapp",
+    ) && !after.delay.running,
+    "a click opens the page once",
+  );
+
+  // The wiring: settings, the state file, the timers and the right button.
+  const wired = makeEnv({});
+  let arrived = 0;
+  wired.root.webWantedArrived = () => arrived++;
+  const handOff = JSON.stringify({ bootId: "b", wanted: { chat: "C2", seq: 1 } });
+  wired.parseState(handOff);
+  wired.parseState(handOff);
+  ok(arrived === 1, "parseState reports a new hand-off once");
+  const handler = (id) =>
+    new RegExp(`id: ${id}\\n\\s+interval: \\d+\\n\\s+onTriggered: (.+)`).exec(src)?.[1] ?? "";
+  const fire = (id, opts) => {
+    const root = { pendingWanted: "C2", webPlacement: true, opened: false, log: "", ...opts };
+    root.openWantedPage = () => root.log = "page";
+    new Function("root", handler(id))(root);
+    return root.log + root.pendingWanted;
+  };
+  ok(fire("webOpenDelay") === "pageC2", "open without a chat still opens the page");
+  ok(
+    fire("webWantedExpiry") === "" &&
+      fire("webWantedExpiry", { opened: true }) === "C2" &&
+      fire("webWantedExpiry", { webPlacement: false }) === "C2",
+    "an unclaimed chat is dropped only while the panel is closed in web mode",
+  );
+  const binding = (name) =>
+    new RegExp(`readonly property \\w+ ${name}: (.+)`).exec(src)?.[1] ?? "''";
+  const bound = (name, scope) =>
+    new Function(...Object.keys(scope), `return ${binding(name)}`)(...Object.values(scope));
+  ok(
+    bound("webPlacement", { placement: mode("Web page") }) === true &&
+      bound("webPlacement", { placement: mode("App window") }) === false &&
+      bound("webUrlSetting", {
+          setting: (key, fallback) => key === "webUrl" ? " " + base + " " : fallback,
+        }) === base,
+    "the placement and webUrl settings reach the web mode",
+  );
+  const clicked = (button, opened) => {
+    let what = "";
+    const at = src.indexOf("if (buttonCode === Qt.RightButton && !root.opened)");
+    new Function("buttonCode", "Qt", "root", src.slice(at, src.indexOf("\n    }", at)))(
+      button,
+      { RightButton: 2 },
+      { opened, controller: { show: () => what = "panel" }, toggle: () => what = "toggle" },
+    );
+    return what;
+  };
+  ok(
+    clicked(2, false) === "panel" && clicked(2, true) === "toggle" &&
+      clicked(1, false) === "toggle",
+    "right-click opens the panel, a left click toggles",
   );
   ok(
     press({ webPlacement: false }, "toggle") === "panel" &&

@@ -152,6 +152,8 @@ Panel {
 
   // 點圖示和 IPC 的 toggle。離線時開面板：它看得到原因，也會去叫 daemon。
   function toggle() {
+    // 還在等的那次 open 作廢，不然一秒後會再開一次。
+    webOpenDelay.stop()
     if (root.opened) root.close()
     else if (root.webPlacement && root.online) root.openWebPage("")
     else root.controller.show()

@@ -376,9 +376,11 @@ The page must already be on; see [web.md](web.md). It opens with
 `omarchy-launch-webapp`, which needs a Chromium-based browser. A sign-in key
 in the address is not passed on, so sign in once in that browser. An address
 with a user name and password, or with characters outside plain host names and
-paths, is refused; write an international host name in its `xn--` form. All
-profiles on one host share a window name, so after you change `profile`, close
-the old window first; otherwise the icon brings that one to the front. Clicking a
+paths, is refused; write an international host name in its `xn--` form. The
+window name holds neither the profile nor the port. After you change `profile`,
+close the old window first; otherwise the icon brings that one to the front.
+The same happens with another web app at the same host and path but on another
+port. Clicking a
 desktop notification opens the chat in a new window, because a window that is
 already open cannot be told to switch chats. While the page is open, the
 daemon on this computer still sends desktop notifications. With a remote host,
