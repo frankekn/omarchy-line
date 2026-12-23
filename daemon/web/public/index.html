@@ -33,6 +33,7 @@
     <link rel="modulepreload" href="/js/keyed.js">
     <link rel="modulepreload" href="/js/local-cache.js">
     <link rel="modulepreload" href="/js/media-kind.js">
+    <link rel="modulepreload" href="/js/row-gestures.js">
     <link rel="modulepreload" href="/js/message-grouping.js">
     <link rel="modulepreload" href="/js/message-node.js">
     <link rel="modulepreload" href="/js/model.js">
@@ -43,6 +44,7 @@
     <link rel="modulepreload" href="/js/registry.js">
     <link rel="modulepreload" href="/js/send-reconcile.js">
     <link rel="modulepreload" href="/js/state-wire.js">
+    <link rel="modulepreload" href="/js/sticker-recents.js">
     <link rel="modulepreload" href="/js/sync-engine.js">
     <link rel="modulepreload" href="/js/text.js">
     <link rel="modulepreload" href="/js/view-chats.js">
@@ -59,7 +61,7 @@
     <link rel="modulepreload" href="/js/view-switcher.js">
     <link rel="modulepreload" href="/js/view-status.js">
     <link rel="modulepreload" href="/js/view-message-actions.js">
-    <link rel="modulepreload" href="/js/view-message-menu.js">
+    <link rel="modulepreload" href="/js/row-menu.js">
     <link rel="modulepreload" href="/js/view-search.js">
     <link rel="modulepreload" href="/js/view-profiles.js">
     <link rel="modulepreload" href="/js/view-albums.js">
@@ -133,6 +135,10 @@
           d="M21.93 12.86C21.91 13.05 21.88 13.23 21.83 13.41C20.79 12.53 19.44 12 17.97 12C14.66 12 11.97 14.69 11.97 18C11.97 19.47 12.5 20.82 13.38 21.86C13.2 21.91 13.02 21.94 12.83 21.96C11.98 22.04 11.11 22 10.21 21.85C6.09 21.15 2.78 17.82 2.10 13.7C0.97 6.85 6.81 1.01 13.67 2.14C17.79 2.82 21.12 6.13 21.82 10.24C21.97 11.14 22.01 12.01 21.93 12.86Z" />
         <path
           d="M21.83 13.41C21.69 13.9 21.43 14.34 21.06 14.71L14.68 21.09C14.31 21.46 13.87 21.72 13.38 21.86C12.5 20.82 11.97 19.47 11.97 18C11.97 14.69 14.66 12 17.97 12C19.44 12 20.79 12.53 21.83 13.41Z" />
+      </symbol>
+      <symbol id="i-refresh" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M22 12C22 17.52 17.52 22 12 22C6.48 22 3.11 16.44 3.11 16.44M3.11 16.44H7.63M3.11 16.44V21.44M2 12C2 6.48 6.44 2 12 2C18.67 2 22 7.56 22 7.56M22 7.56V2.56M22 7.56H17.56" />
       </symbol>
       <symbol id="i-download" viewBox="-1.333 -1.333 26.667 26.667">
         <path d="M9.31 11.67L11.87 14.23L14.43 11.67" />
@@ -219,6 +225,32 @@
           d="M2 10.15V14.15C2 16.15 3 17.15 5 17.15H6.43C6.8 17.15 7.17 17.26 7.49 17.45L10.41 19.28C12.93 20.86 15 19.71 15 16.74V7.56C15 4.58 12.93 3.44 10.41 5.02L7.49 6.85C7.17 7.04 6.8 7.15 6.43 7.15H5C3 7.15 2 8.15 2 10.15Z" />
         <path d="M22 14.11L18.04 10.15" />
         <path d="M21.96 10.19L18 14.15" />
+      </symbol>
+      <symbol id="i-read" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M12 22C17.5 22 22 17.5 22 12C22 6.5 17.5 2 12 2C6.5 2 2 6.5 2 12C2 17.5 6.5 22 12 22Z" />
+        <path d="M7.75 12L10.58 14.83L16.25 9.17" />
+      </symbol>
+      <symbol id="i-hide" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M14.53 9.47L9.47 14.53C8.82 13.88 8.42 12.99 8.42 12C8.42 10.02 10.02 8.42 12 8.42C12.99 8.42 13.88 8.82 14.53 9.47Z" />
+        <path
+          d="M17.82 5.77C16.07 4.45 14.07 3.73 12 3.73C8.47 3.73 5.18 5.81 2.89 9.41C1.99 10.82 1.99 13.19 2.89 14.6C3.68 15.84 4.6 16.91 5.6 17.77" />
+        <path
+          d="M8.42 19.53C9.56 20.01 10.77 20.27 12 20.27C15.53 20.27 18.82 18.19 21.11 14.59C22.01 13.18 22.01 10.81 21.11 9.4C20.78 8.88 20.42 8.39 20.05 7.93" />
+        <path d="M15.51 12.7C15.25 14.11 14.1 15.26 12.69 15.52" />
+        <path d="M9.47 14.53L2 22" />
+        <path d="M22 2L14.53 9.47" />
+      </symbol>
+      <symbol id="i-category" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M5 10H7C9 10 10 9 10 7V5C10 3 9 2 7 2H5C3 2 2 3 2 5V7C2 9 3 10 5 10Z" />
+        <path
+          d="M17 10H19C21 10 22 9 22 7V5C22 3 21 2 19 2H17C15 2 14 3 14 5V7C14 9 15 10 17 10Z" />
+        <path
+          d="M17 22H19C21 22 22 21 22 19V17C22 15 21 14 19 14H17C15 14 14 15 14 17V19C14 21 15 22 17 22Z" />
+        <path
+          d="M5 22H7C9 22 10 21 10 19V17C10 15 9 14 7 14H5C3 14 2 15 2 17V19C2 21 3 22 5 22Z" />
       </symbol>
     </svg>
     <main id="signin-screen" class="auth-screen" hidden>
@@ -384,7 +416,7 @@
           </div>
           <div id="chat-view" class="chat-view" hidden>
             <header
-              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><h2 id="active-name"></h2><span id="active-subtitle" class="muted"></span><time id="reading-day" hidden></time></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
+              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><div class="chat-title"><h2 id="active-name"></h2><span id="active-count"></span></div><span id="active-subtitle" class="muted"></span><time id="reading-day" hidden></time></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
             <p id="group-key-warning" class="chat-warning" role="status"></p>
             <div id="messages" class="messages" role="log" aria-live="polite"
               aria-relevant="additions text" aria-labelledby="active-name"
@@ -408,11 +440,6 @@
                 hidden></div>
               <div id="reply-target" class="reply-target"
                 hidden><span id="reply-label"></span><button id="cancel-reply" class="icon-button" type="button" data-i18n-title="cancelReply" aria-label="取消回覆"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-              <div id="sticker-picker" class="sticker-picker" hidden>
-                <div
-                  class="picker-header"><strong data-i18n="stickers">貼圖</strong><button id="refresh-stickers" class="text-button" type="button" data-i18n="refresh">重新整理</button><button id="close-stickers" class="icon-button" type="button" data-i18n-title="close" aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-                <div id="sticker-content" class="sticker-content"></div>
-              </div>
               <div id="attach-menu" class="attach-menu" hidden>
                 <button id="attach-menu-photo" class="attach-menu-item"
                   type="button"><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg><span data-i18n="attachPhoto">相簿</span></button>
@@ -420,7 +447,16 @@
                   type="button"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="attach">附加檔案</span></button>
               </div>
               <form id="composer"
-                class="composer"><div class="composer-tools"><button id="attach-photo" class="tool-button" type="button" data-i18n-title="attachPhoto" aria-label="相簿"><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg></button><button id="attach" class="tool-button" type="button" data-i18n-title="attach" aria-label="附加檔案"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="stickers" class="tool-button sticker-toggle" type="button" data-i18n-title="stickers" aria-label="貼圖"><svg class="icon" aria-hidden="true"><use href="#i-sticker"/></svg></button><input id="photo-input" type="file" accept="image/*,video/*" multiple hidden><input id="file-input" type="file" multiple hidden></div><label class="sr-only" for="message-input" data-i18n="messageLabel">訊息</label><textarea id="message-input" rows="1" data-placeholder="messagePlaceholder" placeholder="輸入訊息…"></textarea><button id="send" class="send-button" type="submit" data-i18n-title="send" aria-label="送出"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></form>
+                class="composer"><div class="composer-tools"><button id="attach-photo" class="tool-button" type="button" data-i18n-title="attachPhoto" aria-label="相簿"><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg></button><button id="attach" class="tool-button" type="button" data-i18n-title="attach" aria-label="附加檔案"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="stickers" class="tool-button sticker-toggle" type="button" aria-controls="sticker-picker" aria-expanded="false" data-i18n-title="stickers" aria-label="貼圖"><svg class="icon" aria-hidden="true"><use href="#i-sticker"/></svg></button><input id="photo-input" type="file" accept="image/*,video/*" multiple hidden><input id="file-input" type="file" multiple hidden></div><label class="sr-only" for="message-input" data-i18n="messageLabel">訊息</label><textarea id="message-input" rows="1" data-placeholder="messagePlaceholder" placeholder="輸入訊息…"></textarea><button id="send" class="send-button" type="submit" data-i18n-title="send" aria-label="送出"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></form>
+              <div id="sticker-picker" class="sticker-picker" hidden>
+                <div
+                  class="picker-header"><strong id="sticker-title" data-i18n="stickers">貼圖</strong><button id="refresh-stickers" class="icon-button" type="button" data-i18n-title="refresh" aria-label="重新整理"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button><button id="close-stickers" class="icon-button" type="button" data-i18n-title="close" aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+                <div id="sticker-tabs" class="sticker-tabs" role="tablist"
+                  data-i18n-aria-label="stickers" aria-label="貼圖"></div>
+                <div id="sticker-content" class="sticker-content"></div>
+                <div id="sticker-preview" class="sticker-preview"
+                  hidden><button id="sticker-preview-send" class="sticker-preview-send" type="button" data-i18n-title="sendSticker" aria-label="送出貼圖"></button><button id="sticker-preview-close" class="icon-button" type="button" data-i18n-title="close" aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+              </div>
             </div>
           </div>
         </section>

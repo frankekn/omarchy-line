@@ -16,6 +16,9 @@ export function makeHistoryStore({
   const cache = makeHistoryCache(maxChats, maxMessages);
   const chatEpochs = new Map();
   const hydratingReads = new Map();
+  // The disk read behind each hydration, so opening a chat joins the read its
+  // press began.
+  const diskReads = new WeakMap();
   const writeChains = new Map();
   // Only complete snapshots waiting behind an earlier write are replaceable.
   // Hydration, cold projections and in-flight writes retain their order.
@@ -74,11 +77,13 @@ export function makeHistoryStore({
     const g = globalEpoch;
     const c = chatEpoch(key);
     const pendingWrite = writeChains.get(key);
+    // A write queued since that read began may hold newer rows.
     const rawRead = pendingWrite
       ? pendingWrite.then(() =>
         cache.get(account, chat) || loadCachedHistory(account, chat)
       )
-      : Promise.resolve(loadCachedHistory(account, chat));
+      : diskReads.get(hydratingReads.get(key)) ??
+        Promise.resolve(loadCachedHistory(account, chat));
     const job = rawRead.then((rows) => {
       if (!isCurrent(key, g, c) || !Array.isArray(rows) || !rows.length) {
         return;
@@ -92,7 +97,17 @@ export function makeHistoryStore({
       if (hydratingReads.get(key) === job) hydratingReads.delete(key);
     });
     hydratingReads.set(key, job);
+    diskReads.set(job, rawRead);
     return job;
+  }
+
+  /**
+   * Read a closed chat's saved rows into memory before it opens. This stays in
+   * the browser: a daemon read would also ask LINE, and a press is not an open.
+   */
+  function warm(account, chat) {
+    if (isHydrating(account, chat) || cache.get(account, chat)) return;
+    void hydrate(account, chat);
   }
 
   function enqueueWrite(account, chat, key, g, c, rows) {
@@ -275,6 +290,7 @@ export function makeHistoryStore({
     getSync,
     isHydrating,
     hydrate,
+    warm,
     applyEvent,
     replace,
     clearMediaPath,

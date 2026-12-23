@@ -45,11 +45,12 @@ are also allowed, for non-browser clients; this check does not replace
 authentication.
 The server allows up to 32 WebSocket connections at once.
 
-The browser stores drafts, reply targets, mentions and unconfirmed sends in
-its local storage, and may cache media. Leaving the web page does not clear
-those files. Clear the site's data and the browser cache to remove them; this
-also clears its cookie. A LINE logout clears that account's drafts when the
-page receives the logged-out state.
+The browser stores drafts, reply targets, mentions, unconfirmed sends and the
+ids of recently sent stickers in its local storage, and may cache media.
+Leaving the web page does not clear those files. Clear the site's data and the
+browser cache to remove them; this also clears its cookie. A LINE logout clears
+that account's drafts and recent stickers when the page receives the logged-out
+state.
 
 If the address does not exist yet (Tailscale is still starting), the daemon
 tries again every 10 seconds. LINE keeps working in the meantime.
@@ -187,6 +188,43 @@ daemon connects to its own socket. These are different from the panel:
   Those hosts can see the browser's IP address and the requested URL.
 - A FLEX card shows its pictures, words and `https://` links, not its original
   layout. Buttons that do anything else appear as plain text.
+- An official account's rich message shows its picture, and its areas open
+  their `https://` pages. If the picture does not load, its words and links
+  take its place.
+
+### In a conversation
+
+- Tap a sender's picture in a group to open your 1:1 chat with them, also when
+  they are not in the chat list. **Back** returns to the same place in the
+  group. Tap the sender's name to mention them.
+- Long-press a message on a touch screen, or right-click it, for its actions:
+  a row of reactions, reply, copy, forward and so on. With a mouse, links,
+  pictures and selected text keep the browser's own menu; hold Shift to get it
+  anywhere. By touch, text is copied from this menu instead of selected.
+- Swipe a message left to reply to it.
+- A reaction shows at once. If LINE refuses it, it goes away again and the
+  page shows the error.
+- A chat with more unread messages than fit on the screen opens at the first
+  unread one. A chat you return to from a person's 1:1 chat opens where you
+  left it.
+- Photos sent together appear as one block.
+- The sticker picker has a tab for each pack, and **Recent** for the last 16
+  stickers sent from this browser. Swipe to go to the next pack, or use the
+  arrow keys, Home and End while a tab has the focus. With a mouse, one click
+  sends a sticker and closes the picker.
+- On a touch screen the picker opens where the keyboard was. The first tap on a
+  sticker shows it, moving if it is animated, and the second one sends it. The
+  picker stays open for the next one. Tap the sticker button or the message
+  field to go back to the keyboard, or the messages to close the picker.
+- On a phone the keyboard stays open while you hold, answer or react to a
+  message. When it opens or closes, the last message you could see stays in
+  view.
+- On an Android phone, the back button closes an open panel, menu or search
+  before it leaves the chat or the list.
+
+Long-press or right-click a chat in the list to pin, mute, mark as read,
+categorize, hide or delete it without opening it. **Mark as read** sends a
+read receipt in the `manual` mode too, but not when receipts are `off`.
 
 The sidebar heading shows the number of visible chats and contains **Sync**.
 Use it to refresh the chat list and the open conversation. The LINE disconnected
@@ -205,6 +243,8 @@ see the sparse-cache limitation below. The page keeps the loaded history while
 you read above the bottom, and defers removal when it would disturb an unread
 marker, a selection, focus or media. After scrolling away from the bottom,
 **Jump to latest** returns to the newest loaded messages and resumes following.
+Older messages are requested about two screens before the top. They are added
+when you reach the top or stop scrolling, so your position does not move.
 When you pause while scrolling through history, the header shows the date of
 the first visible message. The date clears when you return to the latest messages.
 When a new incoming message arrives while you are reading older content,
@@ -241,10 +281,9 @@ then stop until you focus the list or messages again.
 
 Outside inputs, up/down also navigate. When navigating the list, Enter opens
 the selected chat if focus is on the list, a chat row or the page body. Esc
-closes an open message-action menu first, then reaction pickers, even from the
-message input. Outside inputs it
-then closes the sticker or mention picker, cancels a reply, returns to the
-list, or clears search.
+closes an open message or chat menu first, even from the message input.
+Outside inputs it then closes the sticker or mention picker, cancels a reply,
+returns to the list, or clears search.
 Esc also closes the mention picker from the message input. These shortcuts
 require the chat workspace and ignore Ctrl, Alt, Command and text composition.
 Use up/down, `j`/`k`, `/` and `r` without Shift.

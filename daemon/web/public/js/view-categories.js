@@ -33,7 +33,7 @@ export function createCategoriesView(ctx) {
   }
 
   // Every category, then "No category". The chat's own one is pressed.
-  function openCategoryPicker(mid) {
+  function openCategoryPicker(mid, opener = null) {
     const chat = model.chats.find((row) => String(row.mid) === mid);
     if (!chat) return;
     const names = categoryNames(model.state);
@@ -58,7 +58,7 @@ export function createCategoriesView(ctx) {
     input.value = "";
     openDialog(
       { chat: mid },
-      document.querySelector("#chat-options > summary"),
+      opener ?? document.querySelector("#chat-options > summary"),
       t("category"),
       t("newCategoryName"),
       t("addCategory"),
@@ -216,7 +216,14 @@ export function createCategoriesView(ctx) {
       items[next].focus({ preventScroll: true });
     } else if (event.key === "Tab") closeMenu();
   });
-  // Light dismiss: a click outside closes the popover itself.
+  // Light dismiss: a click outside closes the popover itself, on an iPhone
+  // only since iOS 18.3.
+  document.addEventListener("pointerup", (event) => {
+    if (
+      event.pointerType === "touch" && !menu.contains(event.target) &&
+      !owner?.contains(event.target)
+    ) closeMenu();
+  }, true);
   menu.addEventListener("beforetoggle", (event) => {
     if (event.newState !== "closed" || !owner) return;
     const trigger = owner, restore = menu.contains(document.activeElement);

@@ -140,9 +140,9 @@ export async function edge(h) {
       await Deno.readFile(`${h.stateDir}/media/stub-shot1.png`),
     ),
   });
-  const pending = page.locator("article.message-row").filter({
-    hasText: fileName,
-  });
+  const pending = page.locator("article.message-row.own").filter({
+    has: page.locator("img.media-image"),
+  }).last();
   await pending.getByRole("button", { name: "Retry" }).click();
   await pending.getByRole("button", { name: "Message actions" }).waitFor();
   assert.equal(filePaths.length, 2);
@@ -297,7 +297,8 @@ export async function edge(h) {
 
   const beforeRects = await pillPage.evaluate(() => ({
     listTop: document.getElementById("chat-list").getBoundingClientRect().top,
-    messagesTop: document.getElementById("messages").getBoundingClientRect().top,
+    messagesTop:
+      document.getElementById("messages").getBoundingClientRect().top,
   }));
 
   // Brief foreground drop recovers before 2.5s without showing the pill.

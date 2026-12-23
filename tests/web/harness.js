@@ -14,6 +14,9 @@ const browserName = Deno.env.get("ENIL_WEB_BROWSER") ?? "chromium";
 if (browserName !== "chromium" && browserName !== "webkit") {
   throw new Error("ENIL_WEB_BROWSER must be chromium or webkit");
 }
+/** `content-visibility` of a message far from the screen. Safari would move
+    the others when such a row takes its height, so it lays out every one. */
+export const farRow = browserName === "webkit" ? "visible" : "auto";
 const screenshotCspError =
   "Refused to apply a stylesheet because its hash, its nonce, or " +
   "'unsafe-inline' does not appear in the style-src directive of the " +
@@ -161,6 +164,155 @@ export async function tapSocket(page, hooks = {}) {
     });
   });
   return tap;
+}
+
+/** Touches in the page, for both browsers. A step is [type, x, y] or a pause
+    in milliseconds. Returns whether each event was cancelled. */
+export function touches(locator, steps) {
+  return locator.evaluate(async (node, steps) => {
+    const box = node.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const cancelled = [];
+    for (const step of steps) {
+      if (typeof step === "number") {
+        await new Promise((resolve) => setTimeout(resolve, step));
+        continue;
+      }
+      const [type, dx = 0, dy = 0] = step;
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "touches", {
+        value: type === "touchend" || type === "touchcancel"
+          ? []
+          : [{ identifier: 1, clientX: x + dx, clientY: y + dy }],
+      });
+      node.dispatchEvent(event);
+      cancelled.push(event.defaultPrevented);
+    }
+    return cancelled;
+  }, steps);
+}
+
+/** A tap on a part of the page that does nothing. An iPhone has no click for
+    it. Before iOS 18.3 it also leaves a popover open, as a "manual" one is. */
+export const oldIphoneTap = (page) =>
+  page.evaluate(() => {
+    for (const type of ["pointerdown", "pointerup"]) {
+      document.body.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerType: "touch" }),
+      );
+    }
+  });
+
+/**
+ * An on-screen keyboard; call it before the page loads. Chrome on Android makes
+ * the page shorter while a text field has the focus. An iPhone lays the
+ * keyboard over the page and moves the page up until the field shows. Only the
+ * visual viewport tells, or in some versions (`scrolls`) also the document. A
+ * real one needs some 250ms (`closing`) to go away.
+ */
+export async function phoneKeyboard(
+  page,
+  { iphone = browserName === "webkit", scrolls = false, closing = 0 } = {},
+) {
+  const keys = 336, { width, height } = page.viewportSize();
+  const keyboard = {
+    iphone,
+    open: false,
+    changes: 0,
+    /** Waits for a page that has made room for the open or closed keyboard. */
+    async settled(open) {
+      await until(() => keyboard.open === open, `a keyboard, open: ${open}`);
+      await page.waitForFunction(
+        (height) => globalThis.visualViewport.height === height,
+        height - (open ? keys : 0),
+      );
+    },
+    /** How far down the page the visible part starts. */
+    offset: () => page.evaluate(() => globalThis.visualViewport.offsetTop),
+  };
+  await page.exposeFunction("showKeyboard", async (open) => {
+    if (open === keyboard.open) return;
+    keyboard.open = open;
+    keyboard.changes++;
+    const taken = open ? keys : 0;
+    if (!open && closing) {
+      await delay(closing);
+      if (keyboard.open) return;
+    }
+    if (iphone) await page.evaluate((n) => globalThis.coverPage(n), taken);
+    else await page.setViewportSize({ width, height: height - taken });
+  });
+  if (iphone) {
+    await page.addInitScript((scrolls) => {
+      const real = globalThis.visualViewport, seen = new EventTarget();
+      let covered = 0, moved = 0;
+      const read = (target, name, get) =>
+        Object.defineProperty(target, name, { get, configurable: true });
+      for (const name of ["width", "offsetLeft", "scale"]) {
+        read(seen, name, () => real[name]);
+      }
+      read(seen, "height", () => real.height - covered);
+      read(seen, "offsetTop", () => real.offsetTop + moved);
+      read(globalThis, "visualViewport", () => seen);
+      const tell = (type) => seen.dispatchEvent(new Event(type));
+      real.addEventListener("resize", () => tell("resize"));
+      if (scrolls) {
+        read(globalThis, "scrollY", () => moved);
+        globalThis.scrollTo = (_left, top) => {
+          moved = top;
+          setTimeout(() => tell("scroll"));
+        };
+      }
+      globalThis.coverPage = (keys) => {
+        const field = document.activeElement.getBoundingClientRect();
+        covered = keys;
+        moved = keys && Math.max(0, field.bottom + 8 - innerHeight + keys);
+        tell("resize");
+        tell("scroll");
+      };
+    }, scrolls);
+  }
+  await page.addInitScript(() => {
+    const report = () =>
+      globalThis.showKeyboard(
+        document.activeElement?.matches(
+          "textarea:not([readonly]), input[type=text], input[type=search]",
+        ) ?? false,
+      );
+    document.addEventListener("focusin", report);
+    // The focus can go straight to another field; the keyboard then stays.
+    document.addEventListener("focusout", () => setTimeout(report));
+  });
+  return keyboard;
+}
+
+/** The back button of an Android phone: it closes what the page has open, and
+    goes back in the history when there is nothing. Call it before the page
+    loads. */
+export async function phoneBackButton(page) {
+  await page.addInitScript(() => {
+    const open = globalThis.closeWatchers = [];
+    globalThis.CloseWatcher = class extends EventTarget {
+      constructor() {
+        super();
+        open.push(this);
+      }
+      destroy() {
+        const at = open.indexOf(this);
+        if (at >= 0) open.splice(at, 1);
+      }
+    };
+  });
+  return {
+    /** Whether something is open that the button would close. */
+    closes: () => page.evaluate(() => globalThis.closeWatchers.length > 0),
+    press: () =>
+      page.evaluate(() => {
+        const top = globalThis.closeWatchers.pop();
+        if (top) top.dispatchEvent(new Event("close"));
+        else history.back();
+      }),
+  };
 }
 
 /** Start a fresh state directory, daemon stub, web server and browser. */

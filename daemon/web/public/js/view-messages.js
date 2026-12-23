@@ -1,17 +1,32 @@
 // Message list DOM, actions and scroll anchoring. Uses protocol and DOM
 // helpers.
-import { $, el, icon, stopMediaIn } from "./dom.js";
+import { $, el, icon, isTyping, stopMediaIn } from "./dom.js";
 import { compareMessages, trimHistory } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
-import { continuesMessageRun } from "./message-grouping.js";
+import { continuesMessageRun, placePictures } from "./message-grouping.js";
 import { makeMessageNodeBuilder, mediaSignatureFor } from "./message-node.js";
-import { makeMessageMenu } from "./view-message-menu.js";
+import { makeRowMenu } from "./row-menu.js";
+import { makeRowGestures } from "./row-gestures.js";
 export { mediaSignatureFor };
 const HISTORY_LIMIT = 500, TRIM_BATCH = 200;
+// Older messages load at the top. Ask for them this many screens before it, so
+// a steady scroll does not stop there and wait.
+const TOP_DISTANCE = 150, EARLY_SCREENS = 2;
+// These keep the browser's own menu, or act on a press themselves.
+const OWN_HOLD = "a[href], input, textarea, audio, video, " +
+  "button:not(.quote, .mention), " +
+  '[contenteditable]:not([contenteditable="false"])';
+const DANGER_ACTIONS = new Set(["deleteMessage", "unsend"]);
 export function createMessagesView(ctx) {
   const model = ctx.model, t = ctx.t, english = ctx.english;
   const records = new Map();
-  const actionMenu = makeMessageMenu(t, resumeMenuFollowing);
+  const actionMenu = makeRowMenu(t, {
+    id: "message-action-menu",
+    label: t("messageActions"),
+    pane: $("messages"),
+    onClose: resumeMenuFollowing,
+  });
+  const menuRow = () => actionMenu.trigger?.closest(".message-row");
   const rowMessages = new WeakMap();
   const selectionVisibility = new Map();
   let order = [], renderedChat = "", renderedAccount = "", renderedTail = null;
@@ -27,24 +42,28 @@ export function createMessagesView(ctx) {
   let followAfterProgrammatic = false;
   let touchPhase = "idle", touchTimer = 0;
   let touchPaging = false;
+  let lastTop = 0, scrollIdleTimer = 0, releaseOlderPage = null;
   let trimAfterTouch = false, followAfterTouch = false;
   const command = (...args) => ctx.command(...args);
-  // Like LINE: a mention opens the 1:1 chat with that person. Without a chat
-  // row yet, the header shows the mentioned name until the first send adds one.
+  // Like LINE: a mention opens the 1:1 chat with that person. Their picture is
+  // known when they have written here.
   function openMention(mid, name) {
-    model.newChat = { mid, name };
-    ctx.openChat(mid);
+    const theirs = model.messages.find((message) =>
+      message.from === mid && message.fromAvatar
+    );
+    ctx.openPerson(mid, name, theirs?.fromAvatar);
   }
   const displayError = (error) => ctx.displayError(error);
   const pendingFor = (...args) => ctx.pendingFor(...args);
   const addMedia = (...args) => ctx.addMedia(...args);
   const retrySend = (...args) => ctx.retrySend(...args);
   const {
+    messageBody,
     messageNode,
     updateMessageParts,
     updateReadLabel,
-    actionFocus,
     populateActions,
+    reactionChoices,
     setContinuation,
   } = makeMessageNodeBuilder({
     model,
@@ -54,20 +73,24 @@ export function createMessagesView(ctx) {
     rowMessages,
     command,
     openMention,
+    openPerson: (message) =>
+      ctx.openPerson(
+        String(message.from),
+        String(message.fromName),
+        message.fromAvatar,
+      ),
     openMessageMenu,
     scrollToMessage,
     displayError,
     addMedia,
     retrySend,
-    suspendPaging,
+    react: (id, type) => ctx.react(id, type),
     copyText: (text) => ctx.copyText(text),
     canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
     downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
     shareMessage: (chat, message) => ctx.shareMessage(chat, message),
     forwardText: (text, focus) => ctx.forwardText(text, focus),
     startReply: (message) => ctx.startReply(message),
-    closeReactionPicker: (id) => ctx.closeReactionPicker(id),
-    toggleReactionPicker: (id) => ctx.toggleReactionPicker(id),
     toast: (text, polite) => ctx.toast(text, polite),
   });
   function alignQuoteTarget(target) {
@@ -109,26 +132,12 @@ export function createMessagesView(ctx) {
     }
     setTimeout(() => target.classList.remove("quote-target"), 2000);
   }
-  function closeOpenReactions() {
-    for (const picker of $("messages").querySelectorAll(".reaction-picker")) {
-      const trigger = picker.parentElement.querySelector(
-        ".message-action[data-action='reaction']",
-      );
-      trigger?.setAttribute("aria-expanded", "false");
-      trigger?.removeAttribute("aria-controls");
-      if (picker.contains(document.activeElement)) {
-        actionFocus(trigger)?.focus({ preventScroll: true });
-      }
-      picker.remove();
-    }
-    ctx.resetReactionPickers();
-  }
   // Keep the named button in the tab order. Its decorative SVG only needs
   // a shadow tree once the row is hovered, focused or long-pressed.
   function ensureMenuIcon(button) {
     if (button && !button.firstElementChild) button.append(icon("more"));
   }
-  function openMessageMenu(trigger) {
+  function openMessageMenu(trigger, { at = null, beside = null } = {}) {
     const row = trigger.closest(".message-row");
     const message = rowMessages.get(row);
     if (!message || !list.contains(row)) return;
@@ -137,7 +146,7 @@ export function createMessagesView(ctx) {
     if (!actions.querySelector(".message-action")) {
       populateActions(actions, message);
     }
-    const owner = actionMenu.row;
+    const owner = menuRow();
     const resume = owner ? menuWasFollowing : isFollowing(list);
     if (owner && owner !== row) {
       actionMenu.close(false, false);
@@ -146,7 +155,21 @@ export function createMessagesView(ctx) {
     cancelTouchSettling();
     interruptFollowing();
     menuWasFollowing = resume;
-    actionMenu.open(trigger);
+    // The row keeps its own buttons and handlers, so updates still reach them.
+    const items = [...trigger.parentElement.querySelectorAll(".message-action")]
+      .map((button) => ({
+        label: button.title,
+        symbol: button.dataset.symbol,
+        danger: DANGER_ACTIONS.has(button.dataset.action),
+        disabled: button.disabled,
+        run: () => button.isConnected && button.click(),
+      }));
+    actionMenu.open(trigger, {
+      items,
+      faces: reactionChoices(row),
+      at,
+      beside,
+    });
     if (renderedChat) ctx.prepareShare?.(renderedChat, message);
     updateNavigation();
   }
@@ -253,7 +276,7 @@ export function createMessagesView(ctx) {
       if (row?.dataset.messageId) protectedIds.add(row.dataset.messageId);
     }
     protect(rowOf(document.activeElement));
-    protect(actionMenu.row);
+    protect(menuRow());
     for (const video of list.getElementsByTagName("video")) {
       if (!video.paused && !video.ended) protect(rowOf(video));
     }
@@ -290,12 +313,14 @@ export function createMessagesView(ctx) {
   // or Chrome's scroll anchoring), and a picture that loads before the event
   // must still follow.
   function isFollowing(list) {
-    if (actionMenu.row) return false;
+    if (actionMenu.trigger) return false;
     return list.scrollHeight - list.scrollTop - list.clientHeight <= 2 ||
       followedTop !== null;
   }
   function followBottom(list) {
-    if (actionMenu.row || programmaticScroll || touchPhase !== "idle") return;
+    if (actionMenu.trigger || programmaticScroll || touchPhase !== "idle") {
+      return;
+    }
     if (followFrame) cancelAnimationFrame(followFrame);
     // A tall last bubble can grow beyond the estimated bottom, so measure
     // before the first scroll even when the reader jumps during a burst.
@@ -320,10 +345,7 @@ export function createMessagesView(ctx) {
   function removeRecord(key) {
     const record = records.get(key);
     actionMenu.closeRow(record.node);
-    if (record.message) {
-      ctx.unobservePreviews(record.node);
-      ctx.closeReactionPicker(String(record.message.id || ""));
-    }
+    if (record.message) ctx.unobservePreviews(record.node);
     stopMediaIn(record.node);
     record.node.remove();
     records.delete(key);
@@ -354,6 +376,17 @@ export function createMessagesView(ctx) {
       record.node.dataset.messageId = String(message.id);
       order[order.indexOf(pendingKey)] = key;
     }
+  }
+  // Whether a block of pictures starts under its sender's name.
+  function showsSender(message) {
+    return message.from !== model.account && !model.active.startsWith("u") &&
+      Boolean(message.fromName);
+  }
+  function setTile(node, tile) {
+    for (const name of [...node.classList]) {
+      if (name.startsWith("tile")) node.classList.remove(name);
+    }
+    if (tile) node.classList.add(...tile.split(" "));
   }
   function setOlderAvailable(node, available) {
     if (node.disabled === !available) return;
@@ -505,6 +538,14 @@ export function createMessagesView(ctx) {
         previous = item;
         return true;
       });
+      placePictures(renderedDesired, 0, showsSender);
+      for (const item of renderedDesired) {
+        const record = item.type === "message" && records.get(item.key);
+        if (record && record.tile !== item.tile) {
+          record.tile = item.tile;
+          setTile(record.node, item.tile);
+        }
+      }
       if (!records.has("control:older")) {
         const node = el("button", "text-button", t("older"));
         node.type = "button";
@@ -651,7 +692,7 @@ export function createMessagesView(ctx) {
       if (trimFrame) cancelAnimationFrame(trimFrame);
       followFrame = 0;
       trimFrame = 0;
-      ctx.resetReactionPickers();
+      insertOlderPage();
       // #messages holds only managed record nodes (no static children).
       ctx.unobservePreviews(list);
       stopMediaIn(list);
@@ -679,7 +720,7 @@ export function createMessagesView(ctx) {
     // Read the outgoing tail before trimming or changing group corners.
     // Measuring it between removal and insertion forces an extra layout.
     const readingHistory = mode === "follow" && !following && appended &&
-      !programmaticScroll && !actionMenu.row &&
+      !programmaticScroll && !actionMenu.trigger &&
       list.scrollHeight - oldTop > 2 * list.clientHeight;
     const oldTail = appended && !tailTimer && records.get(order.at(-1));
     const oldTailHeight = oldTail?.message
@@ -825,6 +866,7 @@ export function createMessagesView(ctx) {
         desired.push({
           key: "control:empty",
           type: "empty",
+          loading: model.loading,
           text: model.loading ? t("loading") : t("noMessages"),
         });
       }
@@ -872,13 +914,16 @@ export function createMessagesView(ctx) {
           Math.floor(item.time / 60000) === Math.floor(next.time / 60000);
       }
     }
+    // A picture can join a block that began before the first changed row.
+    const appendOnly = changedStart > 0;
+    changedStart = placePictures(desired, changedStart, showsSender);
     renderedTail = lastConfirmed(rows);
     renderedRows = rows;
     renderedDesired = desired;
     const dayChanged = renderedToday !== today;
     renderedToday = today;
     renderedUnread = model.unreadMarkId;
-    const keys = changedStart
+    const keys = appendOnly
       ? order.concat(desired.slice(order.length).map((item) => item.key))
       : desired.map((item) => item.key);
     adoptConfirmedRows(desired);
@@ -897,7 +942,8 @@ export function createMessagesView(ctx) {
           prior.preview === preview && prior.hasPreview === hasPreview &&
           prior.continuation === item.continuation &&
           prior.continuesNext === item.continuesNext &&
-          prior.sharedMinute === item.sharedMinute;
+          prior.sharedMinute === item.sharedMinute &&
+          prior.tile === item.tile;
         if (unchanged) continue;
         const signature = messageSignature(item.message, preview, hasPreview);
         if (prior?.signature === signature) {
@@ -919,6 +965,8 @@ export function createMessagesView(ctx) {
           }
           prior.node.classList.toggle("shared-minute", item.sharedMinute);
           prior.sharedMinute = item.sharedMinute;
+          if (prior.tile !== item.tile) setTile(prior.node, item.tile);
+          prior.tile = item.tile;
           prior.message = item.message;
           prior.continuesNext = item.continuesNext;
           continue;
@@ -933,13 +981,13 @@ export function createMessagesView(ctx) {
         node.classList.toggle("continuation", item.continuation);
         node.classList.toggle("group-continued", item.continuesNext);
         node.classList.toggle("shared-minute", item.sharedMinute);
+        setTile(node, item.tile);
         if (prior) {
           if (!keepMedia) ctx.unobservePreviews(prior.node);
           updateMessageParts(
             prior.node,
             node,
             keepMedia,
-            id,
             prior.message,
             item.message,
           );
@@ -953,6 +1001,7 @@ export function createMessagesView(ctx) {
           continuation: item.continuation,
           continuesNext: item.continuesNext,
           sharedMinute: item.sharedMinute,
+          tile: item.tile,
           mediaSignature,
           preview,
           hasPreview,
@@ -991,7 +1040,13 @@ export function createMessagesView(ctx) {
           node.setAttribute("aria-label", `${caption} · ${node.title}`);
         } else if (item.type === "unread") {
           node = el("div", "unread-divider", t("unreadDivider"));
-        } else node = el("div", "loading-message", item.text);
+        } else {
+          node = el(
+            "div",
+            item.loading ? "loading-message waiting" : "loading-message",
+            item.text,
+          );
+        }
         if (prior) prior.node.replaceWith(node);
         records.set(item.key, { node, text: item.text, today });
       }
@@ -1015,7 +1070,7 @@ export function createMessagesView(ctx) {
     // offscreen burst starts, measure the tail once after a quiet interval
     // or before returning to the bottom. Never defer edits or prepends.
     if (
-      readingHistory && changedStart > 0 &&
+      readingHistory && appendOnly &&
       (tailTimer || changes.added.length > 1)
     ) {
       clearTimeout(tailTimer);
@@ -1034,9 +1089,15 @@ export function createMessagesView(ctx) {
     order = keys;
     if (bulkUpdate) list.removeAttribute("aria-busy");
     ctx.refreshLightbox();
+    const place = openingPlace();
     // A late preview redraws in "preserve" mode, often from cache with its
     // size known at once. A reader at the bottom stays there.
-    if (
+    if (place) {
+      interruptFollowing();
+      suspendPaging(200);
+      wasAtBottom = false;
+      settleAt(place.node, place.top);
+    } else if (
       mode === "bottom" ||
       ((mode === "follow" || mode === "preserve") && following)
     ) {
@@ -1062,33 +1123,72 @@ export function createMessagesView(ctx) {
           if (touchPhase === "idle") beginProgrammaticScroll();
           list.scrollTop = position;
         }
-      } else {
-        const chat = renderedChat, account = renderedAccount;
-        let expectedTop = list.scrollTop, frames = 3;
-        const settleAnchor = () => {
-          if (
-            chat !== renderedChat || account !== renderedAccount ||
-            !anchor.isConnected || Math.abs(list.scrollTop - expectedTop) > 2
-          ) return;
-          const distance = anchor.getBoundingClientRect().top - anchorTop;
-          if (distance) {
-            if (!programmaticScroll && touchPhase === "idle") {
-              beginProgrammaticScroll();
-            }
-            list.scrollTop += distance;
-          }
-          expectedTop = list.scrollTop;
-          if (--frames) requestAnimationFrame(settleAnchor);
-        };
-        settleAnchor();
-      }
+      } else settleAt(anchor, anchorTop);
     } else if (!programmaticScroll && touchPhase === "idle") {
       list.scrollTop = oldTop;
     }
     if (deferTrim) scheduleTrim(list);
     updateNavigation(dayChanged || mode === "anchor");
   }
+  // Hold a row at a height on the screen. Deferred rows change height as they
+  // are laid out, so check again for a few frames.
+  function settleAt(node, top) {
+    const chat = renderedChat, account = renderedAccount;
+    let expectedTop = list.scrollTop, frames = 3;
+    function settle() {
+      if (
+        chat !== renderedChat || account !== renderedAccount ||
+        !node.isConnected || Math.abs(list.scrollTop - expectedTop) > 2
+      ) return;
+      const distance = node.getBoundingClientRect().top - top;
+      if (distance) {
+        if (!programmaticScroll && touchPhase === "idle") {
+          beginProgrammaticScroll();
+        }
+        list.scrollTop += distance;
+      }
+      expectedTop = list.scrollTop;
+      if (--frames) requestAnimationFrame(settle);
+    }
+    settle();
+  }
+  // Like LINE: a chat opens at its first unread message, not below it. Coming
+  // back from someone's 1:1 chat returns to where the reader was. Null when
+  // the rest fits on the screen: that is simply the bottom.
+  function openingPlace() {
+    const place = model.openAt;
+    const node = place &&
+      records.get(place.unread ? "control:unread" : `message:${place.id}:0`)
+        ?.node;
+    if (!node) return null;
+    const top = list.getBoundingClientRect().top + place.top;
+    const target = list.scrollTop + node.getBoundingClientRect().top - top;
+    return target < list.scrollHeight - list.clientHeight - 2
+      ? { node, top }
+      : null;
+  }
+  /** The row being read, unless the reader is simply at the newest message. */
+  function readingPlace() {
+    if (!renderedChat || isFollowing(list)) return null;
+    const found = findVisibleAnchor(list);
+    const id = found?.anchor.dataset.messageId;
+    const index = id
+      ? model.messages.findIndex((message) => String(message.id) === id)
+      : -1;
+    return index < 0 ? null : {
+      id,
+      top: found.top - list.getBoundingClientRect().top,
+      rows: model.messages.length - index,
+    };
+  }
   const list = $("messages"), jumpLatest = $("jump-latest");
+  // A skipped row takes its real height when it comes near the screen, and the
+  // browser has to hold the reading place meanwhile. Safari does not, even with
+  // the scroll anchoring of version 27: on the way up the words jump back under
+  // the finger. So it lays out every row.
+  if (globalThis.navigator?.vendor !== "Apple Computer, Inc.") {
+    list.classList.add("skips-far-rows");
+  }
   list.addEventListener("pointerover", (event) => {
     if (event.pointerType === "touch" || !(event.target instanceof Element)) {
       return;
@@ -1132,6 +1232,26 @@ export function createMessagesView(ctx) {
     }
     readingDay.hidden = false;
   }
+  // Like LINE: who wrote and what, so the reader can decide to go there.
+  const mediaNames = {
+    IMAGE: "image",
+    VIDEO: "video",
+    AUDIO: "voiceMessage",
+    FILE: "file",
+    STICKER: "stickers",
+    LOCATION: "location",
+  };
+  function arrivalText(message) {
+    const type = String(message.contentType || "");
+    const text = messageBody(message) || String(message.fileName || "") ||
+      String(message.altText || "") ||
+      (Object.hasOwn(mediaNames, type) ? t(mediaNames[type]) : "") ||
+      t("latestArrival");
+    const name = model.active.startsWith("u") || message.chatEvent
+      ? ""
+      : String(message.fromName || "");
+    return `${name && `${name}: `}${text}`.replace(/\s+/g, " ").slice(0, 120);
+  }
   function isAtBottom() {
     return isFollowing(list) ||
       list.scrollHeight - list.scrollTop - list.clientHeight < 120;
@@ -1145,6 +1265,10 @@ export function createMessagesView(ctx) {
       (hidden || !records.has(arrival) || records.get(arrival).message.unsent)
     ) {
       arrival = null;
+    }
+    if (arrival) {
+      const text = arrivalText(records.get(arrival).message);
+      if (arrivalLabel.textContent !== text) arrivalLabel.textContent = text;
     }
     if (arrivalLabel.hidden !== !arrival) {
       arrivalLabel.hidden = !arrival;
@@ -1175,11 +1299,28 @@ export function createMessagesView(ctx) {
   });
   document.addEventListener("selectionchange", releaseSelectionVisibility);
   function loadNearTop() {
-    if (list.scrollTop < 150 && list.scrollHeight > list.clientHeight + 10) {
+    if (
+      list.scrollTop < TOP_DISTANCE &&
+      list.scrollHeight > list.clientHeight + 10
+    ) {
       ctx.loadOlder();
     }
   }
+  // Rows added above a moving finger can stop its momentum. Hold an early page
+  // until the reader needs it or the scroll pauses.
+  function olderPageFits() {
+    if (!scrollIdleTimer || list.scrollTop < TOP_DISTANCE) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => releaseOlderPage = resolve);
+  }
+  function insertOlderPage() {
+    releaseOlderPage?.();
+    releaseOlderPage = null;
+  }
   function resumePaging(up, touch = false) {
+    // The reader has taken over from the place the chat opened at.
+    model.openAt = null;
     endProgrammaticScroll();
     if (!touch) cancelTouchSettling();
     interruptFollowing();
@@ -1194,11 +1335,59 @@ export function createMessagesView(ctx) {
     }, true);
   }
   // A phone keyboard, a growing composer or a reply bar shortens the list
-  // without scrolling it. Keep the newest message in view when it was.
+  // without scrolling it. Keep the newest message in view when it was. Like
+  // LINE, a phone keeps the last line in view for a reader further up too, or
+  // the keyboard would cover the message being answered.
+  const coarse = globalThis.matchMedia("(pointer: coarse)");
+  let size = { chat: "", width: 0, height: 0 };
+  /** How much taller the list became under someone reading on a phone. */
+  function growth() {
+    const { chat, width, height } = size;
+    return coarse.matches && !programmaticScroll && height &&
+        list.clientHeight && chat === renderedChat && width === list.clientWidth
+      ? list.clientHeight - height
+      : 0;
+  }
   new ResizeObserver(() => {
-    if (isFollowing(list)) followBottom(list);
+    const grown = growth(), top = Math.max(lastTop, list.scrollTop);
+    size = {
+      chat: renderedChat,
+      width: list.clientWidth,
+      height: list.clientHeight,
+    };
+    const pulledBack = grown > 0 && top > list.scrollTop;
+    if (followedTop !== null || (!pulledBack && isFollowing(list))) {
+      followBottom(list);
+    } else if (grown) {
+      list.scrollTop = top - grown;
+      lastTop = list.scrollTop;
+    }
   }).observe(list);
+  /**
+   * Swaps what is below the list without moving the reader. Safari pulls the
+   * list back while it works out the sizes, even if it ends as tall as before.
+   */
+  function holdPlace(swap) {
+    swap();
+    if (programmaticScroll || size.chat !== renderedChat) return;
+    list.scrollTop = followedTop !== null
+      ? list.scrollHeight
+      : lastTop + size.height - list.clientHeight;
+  }
   list.addEventListener("scroll", () => {
+    // A taller list can end too soon for its offset. The browser then pulls it
+    // back, and the observer above still needs the place that was being read.
+    if (followedTop === null && list.scrollTop < lastTop && growth() > 0) {
+      return;
+    }
+    const movedUp = list.scrollTop < lastTop;
+    lastTop = list.scrollTop;
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = setTimeout(() => {
+      scrollIdleTimer = 0;
+      insertOlderPage();
+    }, 150);
+    if (lastTop < TOP_DISTANCE) insertOlderPage();
     // Settle after a reader reaches the bottom, including deferred layout.
     if (programmaticScroll) {
       if (Math.abs(list.scrollTop - programmaticTop) > 2) {
@@ -1233,6 +1422,12 @@ export function createMessagesView(ctx) {
       return;
     }
     loadNearTop();
+    // Only the reader's own move up. A list held at the bottom also moves up
+    // when its content shrinks.
+    if (
+      movedUp && !programmaticScroll && !isFollowing(list) &&
+      list.scrollTop < EARLY_SCREENS * list.clientHeight
+    ) ctx.loadOlder({ early: true });
   });
   list.addEventListener("wheel", (event) => resumePaging(event.deltaY < 0), {
     passive: true,
@@ -1296,38 +1491,86 @@ export function createMessagesView(ctx) {
     if (programmaticScroll && programmaticMoved) endProgrammaticScroll();
     finishTouchScroll();
   });
-  let lastPointer = "", lastPointerId = 0;
+  let lastPointer = "", lastPointerId = 0, selectedBefore = false;
   list.addEventListener("pointerdown", (event) => {
     lastPointer = event.pointerType;
     lastPointerId = event.pointerId;
-    if (event.target === list && event.pointerType === "mouse") {
-      resumePaging(false);
-    }
-  });
-  // Like LINE: a long press on a bubble opens its actions. Links, controls
-  // and players keep the browser's own menu; a mouse keeps it everywhere.
-  list.addEventListener("contextmenu", (event) => {
-    const pointer = event.pointerType ?? lastPointer;
-    if (pointer !== "touch" || !(event.target instanceof Element)) return;
-    if (
-      event.target.closest(
-        "a[href], button, input, textarea, audio, video, " +
-          '[contenteditable]:not([contenteditable="false"])',
-      )
-    ) return;
-    const more = event.target.closest(".message-row")?.querySelector(
-      ".message-more",
+    if (event.pointerType !== "mouse") return;
+    if (event.target === list) resumePaging(false);
+    const row = event.target instanceof Element &&
+      event.target.closest(".message-row");
+    selectedBefore = Boolean(
+      row && selectionIncludes(row, globalThis.getSelection()),
     );
-    if (!more) return;
+  });
+  const keepsOwnMenu = (target) => Boolean(target.closest(OWN_HOLD));
+  const gestures = makeRowGestures({
+    list,
+    // Only a message with actions of its own; not a notice or a pending send.
+    rowOf(target) {
+      const row = target.closest(".message-row");
+      return row?.querySelector(".message-more") ? row : null;
+    },
+    keepsHold: keepsOwnMenu,
+    isOpen: (row) => menuRow() === row,
+    onHold(row) {
+      const more = row.querySelector(".message-more");
+      if (!more) return;
+      openMessageMenu(more, { beside: row.querySelector(".bubble") });
+      actionMenu.keepOpen(lastPointerId);
+    },
+    swipe: {
+      dock: jumpLatest.parentElement,
+      onReply(row) {
+        const message = rowMessages.get(row);
+        if (message) ctx.startReply(message);
+      },
+    },
+  });
+  // Like LINE: a long press or a right click on a message opens its actions.
+  // Links, controls and players keep the browser's own menu. With a mouse so
+  // do pictures, selected text and a click with Shift held.
+  list.addEventListener("contextmenu", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const row = event.target.closest(".message-row"),
+      more = row?.querySelector(".message-more");
+    if (!more || keepsOwnMenu(event.target)) return;
+    const touch = (event.pointerType ?? lastPointer) === "touch";
+    if (
+      !touch &&
+      (event.shiftKey || selectedBefore ||
+        event.target.closest(".media-image"))
+    ) return;
     event.preventDefault();
+    if (touch && gestures.claimHold()) return;
+    // A Mac selects the word under a right click.
     globalThis.getSelection()?.removeAllRanges();
-    openMessageMenu(more);
-    // The finger is still down. Its release outside the menu would
-    // light-dismiss it, so let the menu receive that release.
-    try {
-      $("message-action-menu").setPointerCapture(lastPointerId);
-    } catch {
-      // The browser already cancelled the touch; nothing will be released.
+    openMessageMenu(
+      more,
+      touch
+        ? { beside: row.querySelector(".bubble") }
+        : { at: { x: event.clientX, y: event.clientY } },
+    );
+    actionMenu.keepOpen(lastPointerId);
+  });
+  // A tap on a name goes on typing, and one on a reaction does not stop it.
+  // Losing the focus in between would close a phone's keyboard.
+  list.addEventListener("mousedown", (event) => {
+    if (
+      lastPointer === "touch" && isTyping() &&
+      event.target instanceof Element &&
+      event.target.closest(".group-sender .sender, .reaction-pill")
+    ) event.preventDefault();
+  });
+  // Like LINE: a tap on a sender's name mentions them. The @ picker does the
+  // same from the keyboard.
+  list.addEventListener("click", (event) => {
+    const name = event.target instanceof Element &&
+      event.target.closest(".group-sender .sender");
+    if (!name || globalThis.getSelection()?.isCollapsed === false) return;
+    const message = rowMessages.get(name.closest(".message-row"));
+    if (message) {
+      ctx.mentionMember(String(message.from), String(message.fromName));
     }
   });
   document.addEventListener("keydown", (event) => {
@@ -1452,11 +1695,13 @@ export function createMessagesView(ctx) {
     if (label) label.textContent = `${pct}%`;
   }
   return {
+    holdPlace,
     isAtBottom,
+    olderPageFits,
+    readingPlace,
     renderMessages,
     updatePreviewRow,
     updateUploadProgress,
-    closeOpenReactions,
     scrollToMessage,
   };
 }

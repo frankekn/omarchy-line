@@ -300,10 +300,18 @@ a:focus-visible,
 }
 .app {
   --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* An iPhone moves the page up for its keyboard; see view-composer.js. */
+  position: relative;
+  top: var(--visible-top, 0px);
   height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+/* Phones still report the home indicator that the keyboard covers. */
+.app.keyboard-open {
+  --safe-bottom: 0px;
 }
 .notices {
   flex: none;
@@ -670,7 +678,6 @@ a:focus-visible,
   outline: 0;
   color: var(--text);
   padding: 12px 0;
-  font-size: calc(14rem / 14);
 }
 input::placeholder,
 textarea::placeholder {
@@ -704,6 +711,7 @@ textarea::placeholder {
   background: transparent;
 }
 .chat-row.keyboard-selected:focus-visible,
+.chat-row.menu-open,
 .chat-row:active {
   background: var(--hover);
 }
@@ -1073,7 +1081,22 @@ textarea::placeholder {
   font-size: calc(var(--message-font-size) * 18 / 14);
   font-weight: 600;
 }
-.chat-heading span {
+.chat-title {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+#active-count {
+  flex: none;
+  color: var(--muted);
+  font-size: calc(var(--message-font-size) * 16 / 14);
+  font-variant-numeric: tabular-nums;
+}
+#active-count:empty {
+  display: none;
+}
+#active-subtitle {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1095,12 +1118,37 @@ textarea::placeholder {
 .message-row {
   /* Keep each row's layout isolated even as it enters the measured tail. */
   contain: layout;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 100px;
   display: flex;
   margin: 0 0 12px;
   gap: 8px;
   align-items: end;
+}
+/* Rows far from the screen are not laid out until they come near it. The
+   browser must then keep the words in place; see view-messages.js. */
+:where(.skips-far-rows) > .message-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
+}
+/* A held finger opens the message's menu instead of selecting its words, and
+   a sideways one drags it to reply. Up and down still scroll. */
+@media (pointer: coarse) {
+  .message-row {
+    touch-action: pan-y pinch-zoom;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .message-row a[href] {
+    -webkit-touch-callout: default;
+  }
+}
+@media (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  .message-row {
+    transition: transform 140ms ease-out;
+  }
+  .message-row.swiping {
+    transition: none;
+  }
 }
 /* Measure the newest rows and explicit jump targets before scrolling.
    Opening a chat scrolls to the bottom; rows there must not be estimated, or
@@ -1114,7 +1162,46 @@ textarea::placeholder {
   width: 28px;
   height: 28px;
   font-size: calc(12rem / 14);
+}
+/* The picture opens the 1:1 chat with its sender. Its 44px target reaches
+   into the space around it; the row grows to the left so none is clipped. */
+.message-row.group-sender {
+  margin-inline-start: -8px;
+  padding-inline-start: 8px;
+}
+.sender-open {
+  flex: none;
   align-self: flex-start;
+  margin: 0 -8px -16px;
+  padding: 0 8px 16px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.sender-open:disabled {
+  cursor: default;
+}
+.sender-open:focus-visible {
+  outline: none;
+}
+.sender-open:focus-visible .avatar {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sender-open:active:not(:disabled) .avatar {
+  opacity: 0.7;
+}
+@media (hover:hover) and (pointer:fine) {
+  .sender-open:hover:not(:disabled) .avatar {
+    opacity: 0.8;
+  }
+  .group-sender .sender {
+    cursor: pointer;
+  }
+  .group-sender .sender:hover {
+    color: var(--text);
+  }
 }
 /* Align the run without creating a hidden avatar for every message. */
 .message-row.group-sender.continuation .message-column {
@@ -1126,61 +1213,42 @@ textarea::placeholder {
 .message-row.continuation {
   margin-top: -8px;
 }
-.message-row.unsent .message-column {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 8px;
+/* Like LINE: an unsent message or a chat event is a short centred notice, in
+   the shape of the date heading, rather than something someone said. */
+.message-row.unsent,
+.message-row.event-notice {
+  justify-content: center;
 }
-.message-row.unsent.own .message-column {
-  justify-content: flex-end;
-}
-.message-row.unsent .sender {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-size: calc(14rem / 14);
-  font-weight: 400;
-}
-.message-row.unsent .message-footer {
-  display: flex;
-  flex-basis: 100%;
-}
-.message-row.unsent .bubble {
-  padding: 0;
-  background: transparent;
-  font-size: calc(14rem / 14);
-  font-style: normal;
-}
-/* Chat events read as a compact notice, rather than a spoken message. */
+.message-row.unsent .message-column,
 .message-row.event-notice .message-column {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
+  justify-content: center;
   gap: 0 8px;
   max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 24px;
+  background: var(--panel);
+  text-align: center;
 }
+.message-row.unsent .sender,
 .message-row.event-notice .sender {
+  min-width: 0;
   margin: 0;
   font-weight: 400;
 }
+.message-row.unsent .bubble,
 .message-row.event-notice .bubble {
   min-width: 0;
   padding: 0;
   background: transparent;
-  font-size: calc(14rem / 14);
+  font-size: calc(12rem / 14);
   font-style: normal;
 }
+.message-row.unsent .message-footer,
 .message-row.event-notice .message-footer {
   display: flex;
-}
-.message-row.event-notice .message-meta {
-  flex-direction: row;
-  margin-top: 0;
-}
-.message-row.unsent .message-column,
-.message-row.event-notice .message-column {
-  padding-inline: 12px;
 }
 .message-row.unsent .message-meta,
 .message-row.event-notice .message-meta {
@@ -1228,6 +1296,7 @@ textarea::placeholder {
 }
 .message-row:not(.unsent):not(.event-notice) .sender {
   grid-column: 1 / -1;
+  justify-self: start;
 }
 .bubble {
   position: relative;
@@ -1251,7 +1320,7 @@ textarea::placeholder {
   align-content: center;
 }
 @container (min-width: 480px) {
-  .bubble:has(> .message-text:only-child) {
+  .message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-text:only-child) {
     padding-inline: 16px;
   }
 }
@@ -1385,10 +1454,6 @@ button.mention {
   justify-self: end;
   justify-content: flex-end;
 }
-.message-row:not(.unsent):not(.event-notice) .reaction-picker {
-  grid-column: 1 / -1;
-  grid-row: 4;
-}
 .message-meta {
   display: flex;
   flex-direction: column;
@@ -1431,13 +1496,13 @@ button.mention {
 .message-state.sending {
   display: inline-flex;
   opacity: 0;
-  animation: show-slow-send 140ms ease-out 1s forwards;
+  animation: show-when-slow 140ms ease-out 1s forwards;
 }
 .message-state.sending .icon {
   width: 12px;
   height: 12px;
 }
-@keyframes show-slow-send {
+@keyframes show-when-slow {
   to {
     opacity: 1;
   }
@@ -1502,13 +1567,22 @@ button.mention {
     opacity: 0;
   }
 }
-.message-row:has(.message-actions:focus-within) .message-more,
+.message-more:focus-visible,
 .message-more[aria-expanded="true"] {
   opacity: 1;
 }
-.message-row:has(.message-actions:focus-within) .message-meta:has(.message-more) > :not(.message-actions),
+.message-meta:has(.message-more:focus-visible) > :not(.message-actions),
 .message-meta:has(.message-more[aria-expanded="true"]) > :not(.message-actions) {
   opacity: 0;
+}
+/* A held finger already points at its message. */
+@media (pointer: coarse) {
+  .message-more[aria-expanded="true"]:not(:focus-visible) {
+    opacity: 0;
+  }
+  .message-meta:has(.message-more[aria-expanded="true"]:not(:focus-visible)) > :not(.message-actions) {
+    opacity: 1;
+  }
 }
 .message-meta time,
 .row-time,
@@ -1535,6 +1609,9 @@ button.mention {
   background: var(--panel);
   color: var(--text);
   box-shadow: var(--shadow);
+}
+.message-menu:focus {
+  outline: 0;
 }
 .message-menu-item,
 .category-menu-item {
@@ -1571,14 +1648,35 @@ button.mention {
     background: var(--hover);
   }
 }
-.reaction-picker {
-  scroll-margin-block: 8px;
+/* One row of faces above the actions, one tap from the message. */
+.message-menu-faces {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 8px;
+  justify-content: space-between;
+  margin-bottom: 4px;
 }
-.reaction-picker button,
+.message-menu-face {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  font-size: calc(22rem / 14);
+  line-height: 1;
+  cursor: pointer;
+}
+.message-menu-face.mine {
+  border-color: var(--accent);
+}
+.message-menu-face:active,
+.message-menu-face:focus-visible {
+  background: var(--hover);
+}
+@media (hover:hover) and (pointer:fine) {
+  .message-menu-face:hover {
+    background: var(--hover);
+  }
+}
 .reaction-pill {
   border: 1px solid transparent;
   border-radius: 12px;
@@ -1588,12 +1686,6 @@ button.mention {
 }
 .reaction-pill.mine {
   border-color: var(--accent);
-}
-.reaction-picker .icon {
-  width: 1.2em;
-  height: 1.2em;
-  vertical-align: -0.25em;
-  stroke-width: 2.4;
 }
 .reactions {
   display: flex;
@@ -1612,6 +1704,11 @@ button.mention {
   margin: 4px 0;
   cursor: pointer;
 }
+/* No width until it loads: hold the placeholder's box so the bubble does not
+   shrink and spring open. */
+.media-image.arriving {
+  width: 160px;
+}
 /* Reserve the same photo frame before and after decoding. On phones the
    time column would otherwise leave a very narrow strip for the picture. */
 @container (max-width: 480px) {
@@ -1620,41 +1717,57 @@ button.mention {
     display: flow-root;
   }
   .photo-preview > :is(.media-image, .media-placeholder:not(.failed)) {
-    width: 100%;
     height: var(--photo-height);
   }
   .message-text + .photo-preview {
     margin-top: 8px;
   }
-  .message-row:not(.unsent):not(.event-notice) .message-column:has(.photo-preview, .quote) {
+  .message-row:not(.unsent):not(.event-notice):not(.tile) .message-column:has(.photo-preview, .quote) {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     width: 100%;
   }
-  .message-row.own:not(.unsent):not(.event-notice) .message-column:has(.photo-preview, .quote) {
+  .message-row.own:not(.unsent):not(.event-notice):not(.tile) .message-column:has(.photo-preview, .quote) {
     align-items: flex-end;
   }
   .message-row:not(.unsent):not(.event-notice) .bubble:has(.photo-preview, .quote) {
     align-self: auto;
     max-width: 100%;
   }
-  .message-column .bubble:has(.photo-preview) {
-    width: 100%;
-  }
-  .message-row:not(.unsent):not(.event-notice) .message-column:has(.photo-preview, .quote) .message-footer {
+  .message-row:not(.unsent):not(.event-notice):not(.tile) .message-column:has(.photo-preview, .quote) .message-footer {
     display: flex;
     max-width: 100%;
   }
-  .message-column:has(.photo-preview, .quote) .message-meta {
+  .message-row:not(.tile) .message-column:has(.photo-preview, .quote) .message-meta {
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     max-width: 100%;
   }
-  .message-column:has(.photo-preview, .quote) .message-footer > .reactions {
+  .message-row:not(.tile) .message-column:has(.photo-preview, .quote) .message-footer > .reactions {
     margin-top: 0;
+  }
+}
+/* A finger needs no room for the "…": it holds the message. So the time sits
+   close below, and takes no line of its own while the next message shows it. */
+@media (pointer: coarse) {
+  @container (max-width: 480px) {
+    .message-row:not(.unsent):not(.event-notice):not(.tile) .message-column:has(.photo-preview, .quote) .message-meta {
+      min-height: 0;
+      margin-top: 4px;
+    }
+    .message-row.shared-minute:not(.unsent):not(.event-notice):not(.tile) .message-column:has(.photo-preview, .quote) .message-meta:not(:has(> .message-read, > .message-state)) {
+      height: 0;
+      margin-top: 0;
+    }
+    .message-column:has(.photo-preview, .quote) .message-actions:not(:focus-within) {
+      pointer-events: none;
+    }
+  }
+  .message-row.tile .message-actions:not(:focus-within) {
+    pointer-events: none;
   }
 }
 /* Card images include icons and logos; keep their own size. */
@@ -1662,10 +1775,167 @@ button.mention {
   height: auto;
   max-height: 320px;
 }
+/* An official account's picture fills its place without a bubble, as in LINE.
+   The areas on it are links. */
+.rich-image {
+  position: relative;
+  width: 320px;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--bubble);
+}
+.rich-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rich-area {
+  position: absolute;
+  border-radius: 8px;
+}
+.rich-area:focus-visible {
+  outline-offset: -2px;
+}
+.rich-area:active {
+  background: rgba(0, 0, 0, 0.12);
+}
+/* A photo, a sticker or a picture message needs no bubble around it. */
+.message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-media:only-child > :is(.sticker-image, .rich-image, .media-upload-wrap, .media-image:not(.flex-image), .media-placeholder:not(.failed)):only-child) {
+  padding: 0;
+  background: transparent;
+}
+.message-row:not(.unsent):not(.event-notice) .bubble > .message-media:only-child > :is(.media-image, .media-placeholder:not(.failed)):not(.flex-image):only-child {
+  margin: 0;
+}
+/* Pictures sent together share one block of square tiles, as in LINE. Every
+   tile is still its own message, with its own menu. */
+.messages > * {
+  clear: both;
+}
+.message-row.tile {
+  --tile-meta: calc(15rem / 14 + 4px);
+  --tile-name: 0px;
+  display: block;
+  float: left;
+  clear: none;
+  width: calc((min(100% - 36px, 360px) - 4px) / 2);
+  margin: 0 4px 4px 0;
+  padding: var(--tile-name) 0 0;
+}
+.message-row.tile.tile-of-3 {
+  width: calc((min(100% - 36px, 360px) - 8px) / 3);
+}
+.message-row.tile.tile-start {
+  clear: both;
+}
+.message-row.tile.tile-start.group-sender {
+  margin-inline-start: 36px;
+}
+.message-row.tile.tile-start.own {
+  margin-inline-start: max(36px, 100% - 360px);
+}
+.message-row.tile.tile-of-2:not(.tile-start),
+.message-row.tile.tile-of-3.tile-start + .tile + .tile {
+  margin-inline-end: 0;
+}
+.message-row.tile.tile-low {
+  margin-bottom: 12px;
+}
+.message-row.tile.tile-named {
+  --tile-name: calc(18rem / 14 + 4px);
+}
+/* The name and picture of the sender reach over the neighbouring tiles. */
+.message-row.tile.tile-first {
+  position: relative;
+  z-index: 1;
+  content-visibility: visible;
+}
+.tile .sender-open {
+  position: absolute;
+  inset: 0 auto auto -44px;
+  margin: 0;
+}
+.message-row.tile .sender {
+  position: absolute;
+  inset: calc(-1 * var(--tile-name)) auto auto 0;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.message-row.tile:not(.unsent):not(.event-notice) .message-column {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+.message-row.tile:not(.unsent):not(.event-notice) .bubble,
+.message-row.tile .message-media {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+}
+.message-row.tile .message-media > *,
+.message-row.tile .message-media .media-image {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.message-row.tile .media-placeholder {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.message-row.tile:not(.unsent):not(.event-notice) .message-footer {
+  display: block;
+}
+/* Only the last tile shows the time, below the block. */
+.message-row.tile:not(.unsent):not(.event-notice) .message-meta {
+  position: static;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-width: 0;
+  min-height: 0;
+  margin-top: 4px;
+}
+.message-row.tile:not(.tile-last) .message-meta > :not(.message-actions) {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.message-row.tile.tile-last .message-meta > :not(.message-actions) {
+  opacity: 1;
+}
+.message-row.tile:not(.tile-last):not(.unsent):not(.event-notice) .message-meta {
+  height: 0;
+  margin: 0;
+}
+.message-row.tile .message-actions {
+  inset: 0 0 auto auto;
+}
+.message-row.tile .message-more {
+  background: var(--panel);
+}
+.message-row.tile .message-footer > .reactions {
+  position: absolute;
+  inset: auto auto 4px 4px;
+  margin: 0;
+}
+.message-row.tile.tile-last .message-footer > .reactions {
+  bottom: calc(var(--tile-meta) + 4px);
+}
+/* A fixed box, so a sticker that loads late does not push the conversation. */
 .sticker-image {
-  max-width: 150px;
-  max-height: 150px;
-  object-fit: contain;
+  width: 150px;
+  height: 150px;
+  max-width: 100%;
+  object-fit: scale-down;
   display: block;
 }
 .media-placeholder {
@@ -1677,6 +1947,11 @@ button.mention {
   place-items: center;
   color: var(--muted);
   font-size: calc(12rem / 14);
+}
+/* A percentage inside min() counts as zero while the bubble shrinks to fit,
+   so the box needs a width of its own. */
+.media-placeholder:not(.failed) {
+  width: 160px;
 }
 /* Nothing will load into a failed box; old LINE pictures expire, and a
    long history can hold many. */
@@ -1694,6 +1969,14 @@ button.mention {
    pictures still open compactly on the next visit. */
 .media-placeholder.failed.keep-space {
   margin-block: calc((var(--photo-height, 240px) - 72px) / 2 + 4px);
+}
+/* Its words need the bubble again, which adds 8px above and below. */
+.bubble > .message-media:only-child > .media-placeholder.failed.keep-space:only-child {
+  margin-block: calc((var(--photo-height, 240px) - 72px) / 2 - 8px);
+}
+.message-row.tile .bubble > .message-media > .media-placeholder.failed:only-child {
+  margin: 0;
+  padding: 4px;
 }
 .media-upload-wrap {
   position: relative;
@@ -1871,6 +2154,12 @@ button.mention {
   font-size: calc(14rem / 14);
   padding: 24px;
 }
+/* Most loads finish before this shows, so the words do not flash by. */
+.loading-message.waiting,
+.media-placeholder:not(.failed) {
+  opacity: 0;
+  animation: show-when-slow 140ms ease-out 250ms forwards;
+}
 .drop-overlay {
   position: absolute;
   inset: calc(64px + var(--safe-top)) 24px 96px;
@@ -1888,6 +2177,31 @@ button.mention {
   flex: none;
   height: 0;
   z-index: 1;
+}
+/* Shown beside a message swiped left; filled once letting go will reply. */
+.swipe-reply {
+  position: absolute;
+  right: var(--conversation-gutter);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--muted);
+  pointer-events: none;
+}
+.swipe-reply[hidden] {
+  display: none;
+}
+.swipe-reply .icon {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+}
+.swipe-reply.armed {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 #jump-latest {
   position: absolute;
@@ -1925,6 +2239,13 @@ button.mention {
   font-size: calc(14rem / 14);
   font-weight: 600;
 }
+#latest-arrival {
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .composer-area {
   /* Pickers sit above this containing block. Subtract its actual height
      from the chat's height so replies and the on-screen keyboard also fit. */
@@ -1934,7 +2255,7 @@ button.mention {
   flex-direction: column;
   max-height: 65%;
   padding: 12px var(--conversation-gutter)
-    max(24px, env(safe-area-inset-bottom, 0px));
+    max(24px, var(--safe-bottom));
   background: var(--bg);
   position: relative;
 }
@@ -2231,21 +2552,75 @@ button.mention {
 .picker-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px 16px;
+  flex: none;
+  gap: 4px;
+  padding: 8px 8px 0 16px;
 }
 .picker-header strong {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
 }
-.sticker-content {
-  overflow: auto;
-  padding: 0 16px 16px;
+.sticker-tabs {
+  position: relative;
+  display: flex;
+  flex: none;
+  gap: 4px;
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 4px 12px 8px;
 }
-.sticker-pack-title {
-  font-size: calc(12rem / 14);
+.sticker-tab {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 36px;
+  padding: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--muted);
-  margin: 12px 0;
+}
+.sticker-tab img {
+  width: 36px;
+  height: 28px;
+  object-fit: contain;
+  filter: grayscale(1);
+  opacity: .6;
+}
+.sticker-tab[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  color: var(--accent);
+}
+.sticker-tab[aria-selected="true"] img {
+  filter: none;
+  opacity: 1;
+}
+/* One page for each pack, side by side: a swipe goes to the next one. */
+.sticker-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.sticker-content > * {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+.sticker-page {
+  overflow: hidden auto;
+  overscroll-behavior-y: contain;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  padding: 0 16px 16px;
 }
 .sticker-grid {
   display: grid;
@@ -2264,10 +2639,91 @@ button.mention {
     background: var(--hover);
   }
 }
+.sticker-cell[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
 .sticker-cell img {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+.sticker-preview {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  translate: -50%;
+  height: min(184px, var(--picker-space));
+  padding: 8px 48px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  z-index: 3;
+}
+.sticker-preview .icon-button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.sticker-preview-send {
+  display: block;
+  height: 100%;
+  aspect-ratio: 1;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+.sticker-preview-send img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+/* Like LINE: on a touch screen the picker lies where the keyboard was, and
+   as high, so the message field stays in place when they swap. */
+@media (pointer: coarse) {
+  .sticker-toggle[aria-expanded="true"] {
+    color: var(--accent);
+  }
+  .sticker-picker {
+    position: static;
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
+    flex: 0 1 auto;
+    width: auto;
+    max-width: none;
+    min-height: 0;
+    height: min(calc(var(--keyboard-height, 300px) - 8px), 48cqh);
+    margin: 8px calc(-1 * var(--conversation-gutter)) 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .picker-header {
+    display: contents;
+  }
+  .picker-header strong,
+  #close-stickers {
+    display: none;
+  }
+  .sticker-tabs {
+    grid-area: 1 / 1;
+    padding-top: 0;
+  }
+  .sticker-tab {
+    height: 44px;
+  }
+  #refresh-stickers {
+    grid-area: 1 / 2;
+    margin-right: 8px;
+  }
+  .sticker-content {
+    grid-column: 1 / -1;
+  }
+  .sticker-grid {
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  }
 }
 .toast {
   position: fixed;
@@ -2381,14 +2837,33 @@ button.mention {
   .composer textarea {
     min-height: 44px;
   }
-  .message-text a,
+  /* An iPhone zooms the page into a text field with smaller letters, and
+     leaves it that way. */
+  input {
+    font-size: max(16px, 1em);
+  }
+  .composer textarea {
+    font-size: max(16px, var(--message-font-size));
+  }
+  /* One line of words sits in the middle of that. */
+  .composer textarea {
+    padding-block: max(8px, (44px - 1.4em) / 2);
+  }
+  /* A link or mention keeps the line spacing of its sentence. Padding on an
+     inline box, and the mention's own backdrop, reach past the line without
+     moving it. */
+  .message-text a {
+    padding-block: 12px;
+  }
   .message-text button.mention {
-    display: inline-block;
-    min-width: 44px;
-    min-height: 44px;
-    max-width: 100%;
-    padding: 12px 0;
-    vertical-align: middle;
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+  }
+  .message-text button.mention::after {
+    content: "";
+    position: absolute;
+    inset: -12px 0;
   }
   .media-image[role="button"] {
     min-width: 44px;
@@ -2415,7 +2890,6 @@ button.mention {
     border-radius: 50%;
     background: var(--accent);
   }
-  .reaction-picker button,
   .reaction-pill {
     position: relative;
     isolation: isolate;
@@ -2425,7 +2899,6 @@ button.mention {
   .reaction-pill.mine {
     border-color: transparent;
   }
-  .reaction-picker button::before,
   .reaction-pill::before {
     content: "";
     position: absolute;
@@ -2691,7 +3164,7 @@ button.mention {
   }
   .composer-area {
     padding: 8px var(--conversation-gutter)
-      max(8px, env(safe-area-inset-bottom, 0px));
+      max(8px, var(--safe-bottom));
   }
   #attach-photo {
     display: none;
@@ -2731,11 +3204,9 @@ button.mention {
     background: var(--hover);
   }
   .toast {
-    inset: calc(12px + env(safe-area-inset-top, 0px)) 16px auto 16px;
+    inset: calc(12px + env(safe-area-inset-top, 0px) + var(--visible-top, 0px))
+      16px auto 16px;
     max-width: none;
-  }
-  .composer textarea {
-    font-size: max(16px, var(--message-font-size));
   }
   .drop-overlay {
     inset: calc(52px + var(--safe-top)) 12px 80px;
@@ -3570,7 +4041,6 @@ button.mention {
 .switcher input {
   margin: 16px 16px 8px;
   padding: 12px 16px;
-  font: inherit;
   color: var(--text);
   background: var(--panel2);
   border: 1px solid transparent;

@@ -1,4 +1,5 @@
 // Message row DOM construction and surgical patching for view-messages.js.
+import { isBarePicture } from "./message-grouping.js";
 import {
   $,
   el,
@@ -37,6 +38,7 @@ export function mediaSignatureFor(
     message.stickerUrl,
     message.flexImages,
     message.flexLinks,
+    message.richImage,
     message.fileName,
     message.fileSize,
     message.audioMs,
@@ -56,20 +58,19 @@ export function makeMessageNodeBuilder(deps) {
     rowMessages,
     command,
     openMention,
+    openPerson,
     openMessageMenu,
     scrollToMessage,
     displayError,
     addMedia,
     retrySend,
-    suspendPaging,
+    react,
     copyText,
     canShareMessage,
     downloadMessage,
     shareMessage,
     forwardText,
     startReply,
-    closeReactionPicker,
-    toggleReactionPicker,
     toast,
   } = deps;
 
@@ -154,18 +155,54 @@ export function makeMessageNodeBuilder(deps) {
     return current ? messageBody(current) : "";
   }
 
+  const eventLines = {
+    announcement: "announcementSet",
+    join: "eventJoin",
+    leave: "eventLeave",
+    invite: "eventInvite",
+    cancelInvite: "eventCancelInvite",
+    remove: "eventRemove",
+    rename: "eventRename",
+  };
+  // The people an event happened to. The daemon names the first few.
+  function eventPeople(event) {
+    const known = (event.members || []).filter(Boolean),
+      count = Number(event.count) || known.length;
+    const names = known.join(english ? ", " : "、");
+    if (known.length && known.length >= count) return names;
+    if (known.length) {
+      return t("eventMorePeople")
+        .replace("{count}", () => String(count))
+        .replace("{more}", () => String(count - known.length))
+        .replace("{members}", () => names);
+    }
+    return count > 1
+      ? t("eventPeople").replace("{count}", () => String(count))
+      : t("eventOnePerson");
+  }
+  function eventText(event) {
+    const line = Object.hasOwn(eventLines, event?.kind || "")
+      ? eventLines[event.kind]
+      : "";
+    // Function replacers, and names last: a name can hold a `$` or a `{`.
+    return line && t(line).replace(
+      /\{(actor|members|name)\}/g,
+      (_, part) =>
+        part === "members"
+          ? eventPeople(event)
+          : part === "name"
+          ? String(event.name || "")
+          : event.actor || t("eventMember"),
+    );
+  }
+
   function messageBody(message) {
     if (message.unsent) return t("unsent");
     if (message.decryptFailed) return t("decryptFailed");
-    if (
-      message.contentType === "CHATEVENT" &&
-      message.chatEvent?.kind === "announcement"
-    ) {
-      return t("announcementSet").replace(
-        "{actor}",
-        () => message.chatEvent.actor || t("eventMember"),
-      );
-    }
+    const event = message.contentType === "CHATEVENT"
+      ? eventText(message.chatEvent)
+      : "";
+    if (event) return event;
     const post = message.contentType === "POSTNOTIFICATION"
       ? message.postEvent
       : null;
@@ -187,6 +224,14 @@ export function makeMessageNodeBuilder(deps) {
     const body = message.contentType === "FLEX"
       ? String(message.flexText || message.altText || message.text || "")
       : String(message.text || "");
+    // The picture says it all; its file name would come and go with the upload.
+    if (
+      body && isBarePicture(message) &&
+      (message.previewable ||
+        model.localPreviews.has(String(message.requestId || "")))
+    ) return "";
+    // The same for an official account's picture, which has its own fallback.
+    if (message.contentType === "RICH" && message.richImage) return "";
     // LINE repeats a place's title as the message text.
     if (
       message.contentType === "LOCATION" && message.location &&
@@ -203,11 +248,28 @@ export function makeMessageNodeBuilder(deps) {
     return body;
   }
 
-  function senderAvatar(message) {
+  // Like LINE: a sender's picture leads to the 1:1 chat with them.
+  function senderButton(message) {
+    const button = el("button", "sender-open");
     const avatar = el("span", "avatar message-avatar");
     avatar.setAttribute("aria-hidden", "true");
-    setAvatar(avatar, message.fromAvatar, message.fromName);
-    return avatar;
+    button.type = "button";
+    button.append(avatar);
+    updateSender(button, message);
+    button.addEventListener("click", () => {
+      const current = rowMessages.get(button.closest(".message-row"));
+      if (current) openPerson(current);
+    });
+    return button;
+  }
+  function updateSender(button, message) {
+    const label = t("openPerson").replace("{name}", () => message.fromName);
+    if (button.title !== label) {
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    }
+    button.disabled = !String(message.from || "").startsWith("u");
+    setAvatar(button.firstElementChild, message.fromAvatar, message.fromName);
   }
 
   function setContinuation(record, continuation) {
@@ -215,8 +277,8 @@ export function makeMessageNodeBuilder(deps) {
     const row = record.node;
     row.classList.toggle("continuation", continuation);
     if (!row.classList.contains("group-sender")) return;
-    if (continuation) row.querySelector(":scope > .message-avatar")?.remove();
-    else row.prepend(senderAvatar(record.message));
+    if (continuation) row.querySelector(":scope > .sender-open")?.remove();
+    else row.prepend(senderButton(record.message));
   }
 
   function updateReadLabel(meta, message) {
@@ -258,9 +320,17 @@ export function makeMessageNodeBuilder(deps) {
     if (showGroupSender) {
       if (!system) {
         row.classList.add("group-sender");
-        if (!continuation) row.append(senderAvatar(message));
+        if (!continuation) row.append(senderButton(message));
       }
-      column.append(el("div", "sender", message.fromName));
+      const sender = el("div", "sender", message.fromName);
+      // A tap on it is handled in view-messages.js.
+      if (!system) {
+        sender.title = t("mentionPerson").replace(
+          "{name}",
+          () => message.fromName,
+        );
+      }
+      column.append(sender);
     }
     const bubble = el("div", `bubble${system ? " system" : ""}`);
     if (message.replyTo && !message.unsent) {
@@ -294,9 +364,9 @@ export function makeMessageNodeBuilder(deps) {
     }
     if (
       !message.unsent &&
-      (["STICKER", "FLEX", "IMAGE", "VIDEO", "FILE", "AUDIO"].includes(
-        message.contentType,
-      ) || (message.contentType === "POSTNOTIFICATION" && message.postEvent))
+      (["STICKER", "FLEX", "RICH", "IMAGE", "VIDEO", "FILE", "AUDIO"]
+        .includes(message.contentType) ||
+        (message.contentType === "POSTNOTIFICATION" && message.postEvent))
     ) {
       const media = el("div", "message-media");
       if (includeMedia) addMedia(media, message, chat);
@@ -334,11 +404,10 @@ export function makeMessageNodeBuilder(deps) {
         button.addEventListener(
           "click",
           () =>
-            command("react", {
-              chat,
-              messageId: String(message.id),
-              type: button.classList.contains("mine") ? "UNDO" : type,
-            }).catch(displayError),
+            react(
+              String(message.id),
+              button.classList.contains("mine") ? "UNDO" : type,
+            ),
         );
         reactions.append(button);
       }
@@ -403,66 +472,6 @@ export function makeMessageNodeBuilder(deps) {
       if (current) startReply(current);
     });
     actions.append(reply);
-    const react = messageAction("reaction", "sticker");
-    const reactionId = encodeURIComponent(String(message.id));
-    react.id = `reaction-trigger-${reactionId}`;
-    react.setAttribute("aria-expanded", "false");
-    const closePicker = (picker) => {
-      closeReactionPicker(String(message.id));
-      react.setAttribute("aria-expanded", "false");
-      react.removeAttribute("aria-controls");
-      actionFocus(react)?.focus({ preventScroll: true });
-      picker?.remove();
-    };
-    react.addEventListener("click", () => {
-      const currentColumn = react.closest(".message-column");
-      if (!currentColumn) return;
-      const id = String(message.id);
-      if (!toggleReactionPicker(id)) {
-        closePicker(currentColumn.querySelector(".reaction-picker"));
-        return;
-      }
-      const picker = el("div", "reaction-picker");
-      picker.id = `reaction-picker-${reactionId}`;
-      picker.setAttribute("role", "group");
-      picker.setAttribute("aria-labelledby", react.id);
-      react.setAttribute("aria-expanded", "true");
-      react.setAttribute("aria-controls", picker.id);
-      for (const [type, emoji] of Object.entries(reactionTypes)) {
-        const button = el("button", "", emoji);
-        button.type = "button";
-        button.title = t(`reaction${type}`);
-        button.setAttribute("aria-label", t(`reaction${type}`));
-        button.addEventListener("click", () => {
-          closePicker(picker);
-          command("react", { chat, messageId: String(message.id), type })
-            .catch(
-              displayError,
-            );
-        });
-        picker.append(button);
-      }
-      const undo = el("button");
-      undo.append(icon("close"));
-      undo.type = "button";
-      undo.title = t("undoReaction");
-      undo.setAttribute("aria-label", t("undoReaction"));
-      undo.addEventListener("click", () => {
-        closePicker(picker);
-        command("react", {
-          chat,
-          messageId: String(message.id),
-          type: "UNDO",
-        })
-          .catch(displayError);
-      });
-      picker.append(undo);
-      currentColumn.append(picker);
-      picker.firstElementChild.focus({ preventScroll: true });
-      suspendPaging(200);
-      picker.scrollIntoView({ block: "nearest", behavior: "instant" });
-    });
-    actions.append(react);
     appendMessageActions(
       actions,
       chat,
@@ -489,6 +498,25 @@ export function makeMessageNodeBuilder(deps) {
       }
     });
     actions.append(remove);
+  }
+
+  /** The faces above a message's menu. Choosing one's own takes it back. */
+  function reactionChoices(row) {
+    const isMine = (type) =>
+      Boolean(
+        rowMessages.get(row)?.reactions?.some((item) =>
+          item.mine && item.type === type
+        ),
+      );
+    return Object.entries(reactionTypes).map(([type, emoji]) => ({
+      emoji,
+      label: t(`reaction${type}`),
+      mine: isMine(type),
+      choose() {
+        const message = rowMessages.get(row);
+        if (message) react(String(message.id), isMine(type) ? "UNDO" : type);
+      },
+    }));
   }
 
   function messageActions() {
@@ -573,21 +601,16 @@ export function makeMessageNodeBuilder(deps) {
     oldRow,
     newRow,
     keepMedia,
-    id,
     oldMessage,
     message,
   ) {
     const oldColumn = oldRow.querySelector(":scope > .message-column");
     const newColumn = newRow.querySelector(":scope > .message-column");
-    const oldAvatar = oldRow.querySelector(":scope > .message-avatar");
-    const newAvatar = newRow.querySelector(":scope > .message-avatar");
-    if (oldAvatar && newAvatar) {
-      setAvatar(oldAvatar, message.fromAvatar, message.fromName);
-    } else if (oldAvatar) {
-      oldAvatar.remove();
-    } else if (newAvatar) {
-      oldRow.insertBefore(newAvatar, oldColumn);
-    }
+    const oldSender = oldRow.querySelector(":scope > .sender-open");
+    const newSender = newRow.querySelector(":scope > .sender-open");
+    if (oldSender && newSender) updateSender(oldSender, message);
+    else if (oldSender) oldSender.remove();
+    else if (newSender) oldRow.insertBefore(newSender, oldColumn);
     const oldBubble = oldColumn.querySelector(":scope > .bubble");
     const newBubble = newColumn.querySelector(":scope > .bubble");
     const oldFooter = oldColumn.querySelector(":scope > .message-footer");
@@ -604,14 +627,11 @@ export function makeMessageNodeBuilder(deps) {
       [...oldActions.children].every((button, index) =>
         button.textContent === newActions.children[index].textContent
       );
-    const picker = oldColumn.querySelector(":scope > .reaction-picker");
     if (!keepActions) {
       actionMenu.closeRow(oldRow);
       if (oldActions?.contains(document.activeElement)) {
         $("messages").focus({ preventScroll: true });
       }
-      closeReactionPicker(id);
-      picker?.remove();
     }
     const highlighted = oldRow.classList.contains("quote-target");
     oldRow.className = newRow.className;
@@ -666,10 +686,7 @@ export function makeMessageNodeBuilder(deps) {
       oldFooter.insertBefore(newReactions, keepActions ? oldMeta : newMeta);
     }
     for (const child of [...oldColumn.children]) {
-      if (
-        child !== oldBubble && child !== oldFooter &&
-        (!keepActions || child !== picker)
-      ) child.remove();
+      if (child !== oldBubble && child !== oldFooter) child.remove();
     }
     for (const child of [...newColumn.children]) {
       if (child === newBubble || child === newFooter) {
@@ -682,11 +699,12 @@ export function makeMessageNodeBuilder(deps) {
   }
 
   return {
+    messageBody,
     messageNode,
     updateMessageParts,
     updateReadLabel,
-    actionFocus,
     populateActions,
+    reactionChoices,
     setContinuation,
   };
 }

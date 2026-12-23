@@ -25,8 +25,13 @@ export function createModel() {
     seq: 0,
     eventsSeen: false,
     active: "",
-    // { mid, name } of a person opened from a mention, until a chat row exists.
+    // { mid, name, avatarPath } of a person opened from a group, until a chat
+    // row exists.
     newChat: null,
+    // Where the open chat starts reading, while its first page loads:
+    // { id, top, rows } is a message, its height on the screen and how many
+    // rows reach it; { unread, top } is the unread divider. Null: the newest.
+    openAt: null,
     // The chat a link (/?chat=<mid>) asked for, opened once the account is in.
     linkChat: "",
     chatOpen: false,
@@ -61,6 +66,8 @@ export function createModel() {
     mentionOpen: false,
     stickerPacks: null,
     stickerOpen: false,
+    // The pack last looked at; kept until the page is reloaded.
+    stickerTab: "",
     previews: new Map(),
     previewPending: new Set(),
     localPreviews: new Map(),
@@ -68,7 +75,6 @@ export function createModel() {
     uploads: new Map(),
     queued: new Map(),
     readerCount: 0,
-    openReactions: new Set(),
     files: new Map(),
     retryFile: null,
     uploadCount: 0,

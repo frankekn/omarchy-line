@@ -224,14 +224,13 @@ export async function sendScroll(h) {
       await sticker.click();
       const sentImage = page.locator(".message-row.own .sticker-image").last();
       await sentImage.waitFor({ state: "attached" });
-      if (outcome === "error") {
-        // A broken image can change the fallback's layout after the event.
-        await sentImage.evaluate((img) => {
-          img.addEventListener("error", () => img.style.height = "120px", {
-            once: true,
-          });
+      // A sticker has a fixed box. Grow this one after the event, as a card
+      // picture or a broken image's fallback can.
+      await sentImage.evaluate((img, type) => {
+        img.addEventListener(type, () => img.style.height = "270px", {
+          once: true,
         });
-      }
+      }, outcome);
       await page.waitForFunction(() => {
         const list = document.getElementById("messages");
         return list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
@@ -329,7 +328,8 @@ export async function sendScroll(h) {
       await h.signIn(page);
       await page.locator("#chat-list").getByText("Scroll row 39").first()
         .click();
-      await page.getByRole("log").getByText("Scroll row 39").waitFor();
+      await page.getByRole("log").getByText("Scroll row 39", { exact: true })
+        .waitFor();
       const gap = () =>
         page.locator("#messages").evaluate((list) =>
           Math.round(list.scrollHeight - list.scrollTop - list.clientHeight)

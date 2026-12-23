@@ -267,13 +267,17 @@ export async function a11y(h) {
     await contrast("chat");
     await page.getByRole("button", { name: "Message actions", exact: true })
       .first().click();
-    await page.getByRole("menuitem", { name: "React", exact: true }).click();
-    await page.getByRole("button", { name: "Like", exact: true }).waitFor();
-    await targets("reaction");
+    await page.getByRole("menuitemradio", { name: "Like", exact: true })
+      .waitFor();
+    await targets("message menu");
+    await contrast("message menu");
+    await page.keyboard.press("Escape");
     await page.locator("#stickers").click();
     await page.locator("#sticker-picker:not([hidden])").waitFor();
     await targets("stickers");
-    await page.locator("#close-stickers").click();
+    // On a phone the same button closes it and goes back to the message field.
+    await page.locator("#stickers").click();
+    await page.locator("#sticker-picker").waitFor({ state: "hidden" });
     await page.getByLabel("Message", { exact: true }).fill("@");
     await page.getByRole("option", { name: "@All" }).waitFor();
     await targets("mention");

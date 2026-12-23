@@ -141,7 +141,9 @@ try {
   }
   const env = {
     ...Object.fromEntries(
-      Object.entries(Deno.env.toObject()).filter(([key]) => !key.startsWith("ENIL_")),
+      Object.entries(Deno.env.toObject()).filter(([key]) =>
+        !key.startsWith("ENIL_")
+      ),
     ),
     XDG_STATE_HOME: state,
     ENIL_WEB_ADDR: `127.0.0.1:${port}`,

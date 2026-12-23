@@ -1,4 +1,4 @@
-// Exercise the reaction picker after incoming edits. This is not part of CI.
+// Exercise the message menu after incoming edits. This is not part of CI.
 // CHROMIUM=/usr/bin/chromium ENIL_WEB_TEST_PORT=18460 \
 //   deno run --frozen -A tests/web/soak-edit-actions.js
 import { assert, CHAT, runSuite, tapSocket } from "./harness.js";
@@ -25,14 +25,16 @@ await runSuite("soak-edit-actions", async (h) => {
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   const row = page.locator(`article[data-message-id="${original.id}"]`);
   await row.waitFor();
-  const react = async () => {
+  // The faces that show when the menu opens; it is closed again.
+  const countFaces = async () => {
     await row.getByRole("button", { name: "Message actions" }).click();
-    await page.getByRole("menuitem", { name: "React", exact: true }).click();
+    const faces = page.getByRole("menuitemradio");
+    await faces.first().waitFor();
+    const count = await faces.count();
+    await page.keyboard.press("Escape");
+    return count;
   };
-  await react();
-  const before = await row.locator(".reaction-picker").count();
-  const beforeVisible = await row.locator(".reaction-picker").isVisible();
-  await react();
+  const before = await countFaces();
   let seq = Math.max(0, ...state.events.map((event) => event.seq));
   async function snapshot(label) {
     await cdp.send("HeapProfiler.collectGarbage");
@@ -55,25 +57,12 @@ await runSuite("soak-edit-actions", async (h) => {
       await row.getByText(message.text, { exact: true }).waitFor();
       await snapshot(i + 1);
     }
-    if (i === 0) {
-      await react();
-      afterFirst = await row.locator(".reaction-picker").count();
-      await react();
-    }
+    if (i === 0) afterFirst = await countFaces();
   }
-  await react();
-  const afterRepeated = await row.locator(".reaction-picker").count();
-  const afterVisible = await row.locator(".reaction-picker").isVisible();
-  console.log(JSON.stringify({
-    before,
-    beforeVisible,
-    afterFirst,
-    afterRepeated,
-    afterVisible,
-  }));
-  assert.equal(before, 1, "reaction picker before edit");
-  assert.equal(beforeVisible, true, "reaction picker is visible before edit");
-  assert.equal(afterFirst, 1, "reaction picker after edit");
-  assert.equal(afterRepeated, 1, "reaction picker after repeated edits");
+  const afterRepeated = await countFaces();
+  console.log(JSON.stringify({ before, afterFirst, afterRepeated }));
+  assert.equal(before, 6, "reactions before edit");
+  assert.equal(afterFirst, 6, "reactions after edit");
+  assert.equal(afterRepeated, 6, "reactions after repeated edits");
   await cdp.detach();
 });

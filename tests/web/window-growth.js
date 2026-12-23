@@ -117,7 +117,9 @@ await runSuite("window-growth", async (h) => {
         samples.push(performance.now() - start);
       }
       const latest = String(2_000_000 + count + 49);
-      const latestInModel = model.messages.some((message) => message.id === latest);
+      const latestInModel = model.messages.some((message) =>
+        message.id === latest
+      );
       // State is synchronous. The burst must be visible by the next paint.
       await new Promise(requestAnimationFrame);
       return {

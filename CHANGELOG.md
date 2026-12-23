@@ -45,8 +45,36 @@ Chen, so this project starts at 2.x.
   and a proxied request that names `ENIL_WEB_ADDR` itself (a tunnel that
   rewrote `Host`) gets 421. Unset, nothing changes.
 
+- The web page behaves more like the LINE app. In a group, tap a sender's
+  picture to open your 1:1 chat with them, also when they are not in the chat
+  list, and their name to mention them. Long-press or right-click a message
+  for its actions with the reactions in one row, and swipe it left to reply.
+  Long-press or right-click a chat to pin, mute, mark as read, categorize,
+  hide or delete it without opening it. Reactions show before LINE answers.
+- The web page's sticker picker has a tab for each pack and one for the
+  stickers you sent last. On a touch screen it opens where the keyboard was,
+  shows a sticker before sending it, stays open for the next one, and changes
+  packs with a swipe. Sticker packs carry `iconUrl`, the picture on their tab.
+- Photos sent together appear as one block on the web page, and photos and
+  stickers no longer have a bubble around them. Messages carry `photoGroup`
+  when LINE marks such a set.
+- Rich messages from official accounts show their picture and its links
+  instead of an empty bubble. Messages carry `richImage`, and `altText` holds
+  the words.
+- Group events say what happened, in every client: joins, departures,
+  invitations, cancelled invitations, removals and new group names, besides
+  announcements.
+
 ### Changed
 
+- The web page opens a chat at its first unread message when the unread ones
+  do not fit on one screen. The chat header shows the size of a group, and the
+  chat list says "Yesterday" where it applies.
+- On a touch screen the web page no longer selects message text. **Copy** in
+  the message menu copies it.
+- On a phone, the web page keeps the keyboard open while you hold, answer or
+  react to a message, and a tap beside an open menu only closes it. The back
+  button of an Android phone closes an open panel, menu or search first.
 - The web page's chat list starts higher: less empty space under the search
   shortcuts and around the section headers.
 - The web page lets your own Tailscale devices in without a key by default:
@@ -74,6 +102,21 @@ Chen, so this project starts at 2.x.
 - The web page shows a sent message in the chat list at once, keeps the same
   bubble when LINE confirms it, shows a sending clock only after a second, and
   opens another chat without waiting for the send.
+- Opening a chat on the web page flickers less. A picture keeps its box while
+  it loads instead of shrinking to nothing and springing open, stickers no
+  longer push the conversation, and the loading text appears only when a load
+  is slow. A chat this browser has saved opens straight to its messages.
+- Scrolling up on the web page no longer stops at the top to wait for older
+  messages. They are requested about two screens earlier.
+- In Safari on an iPhone or a Mac, messages on the web page no longer jump back
+  while you scroll up.
+- On an iPhone, the header of a chat on the web page stays on the screen while
+  you type, and the message field sits right above the keyboard. The keyboard
+  used to push the header off the top. The page no longer zooms in when you tap
+  a search field.
+- On a phone, opening or closing the keyboard keeps your place in the
+  conversation on the web page. The keyboard used to cover the last messages
+  on the screen when you were not at the newest one.
 - The web page no longer joins saved messages to newer ones across a gap when
   the connection drops while a chat first loads. The unread divider uses the
   live count when a chat opens from a notification or before the page has

@@ -84,8 +84,7 @@ export async function main(h) {
     hasText: "即時測試：新訊息",
   });
   await incoming.getByRole("button", { name: "訊息動作" }).click();
-  await page.getByRole("menuitem", { name: "表情", exact: true }).click();
-  await incoming.getByRole("button", { name: "喜愛", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "喜愛", exact: true }).click();
   await incoming.getByRole("button", { name: "喜愛 1", exact: true }).waitFor();
   await incoming.getByRole("button", { name: "訊息動作" }).click();
   await page.getByRole("menuitem", { name: "回覆", exact: true }).click();
@@ -121,8 +120,12 @@ export async function main(h) {
       await Deno.readFile(`${h.stateDir}/media/stub-shot1.png`),
     ),
   });
-  await page.locator("article.message-row").filter({ hasText: "ui-test.png" })
-    .getByRole("button", { name: "訊息動作" }).waitFor();
+  const uploaded = page.locator("article.message-row.own").filter({
+    has: page.locator("img.media-image"),
+  }).last();
+  await uploaded.getByRole("button", { name: "訊息動作" }).waitFor();
+  // The picture is enough; its file name is not a caption.
+  assert.equal((await uploaded.innerText()).includes("ui-test.png"), false);
   assert.ok(tap.sent.some((frame) => frame.cmd === "sendFile"));
   h.step("file-upload");
   const sentId = await sentRow.getAttribute("data-message-id");
@@ -153,6 +156,10 @@ export async function main(h) {
   h.step("draft-switch-reload");
 
   blocked = "尚未確認送達的測試";
+  // A slow machine can save the draft first, with the same text.
+  const sendsOf = (text) =>
+    tap.sent.filter((frame) => frame.cmd === "send" && frame.text === text)
+      .length;
   await input.fill(blocked);
   await page.getByRole("button", { name: "送出", exact: true }).click();
   await log.getByText(blocked, { exact: true }).waitFor();
@@ -167,7 +174,7 @@ export async function main(h) {
       ),
     "history after reconnect",
   );
-  assert.equal(tap.sent.filter((frame) => frame.text === blocked).length, 1);
+  assert.equal(sendsOf(blocked), 1);
   await page.reload();
   await page.locator("#connection.connected").waitFor();
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
@@ -176,7 +183,7 @@ export async function main(h) {
     hasText: blocked,
   });
   await ambiguous.getByRole("button", { name: "重送" }).waitFor();
-  assert.equal(tap.sent.filter((frame) => frame.text === blocked).length, 1);
+  assert.equal(sendsOf(blocked), 1);
   blocked = "";
   await ambiguous.getByRole("button", { name: "重送" }).click();
   await ambiguous.getByRole("button", { name: "訊息動作" }).waitFor();

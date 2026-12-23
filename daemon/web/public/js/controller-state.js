@@ -263,7 +263,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       model.account = account;
       ctx.setLastAccount(account);
     } else if (loggedOut) {
-      ctx.clearLastAccount(previousAccount);
+      const forgotten = ctx.clearLastAccount(previousAccount);
+      ctx.forgetStickers?.(forgotten);
       if (previousAccount) ctx.clearAccountCache(previousAccount);
       else ctx.clearAllLocalCache();
       ctx.clearMediaCache();
@@ -446,7 +447,6 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   function applyEvent(event, render = true) {
     if (event.kind === "deleteMessage" && event.messageId) {
       const deletedId = String(event.messageId);
-      closeReactionPicker(deletedId);
       if (model.reply && String(model.reply.id) === deletedId) {
         ctx.cancelReply?.();
       }
@@ -500,20 +500,6 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     clearTimeout(model.toastTimer);
     model.toastTimer = setTimeout(callback, 6000);
   }
-  function toggleReactionPicker(id) {
-    if (model.openReactions.has(id)) {
-      model.openReactions.delete(id);
-      return false;
-    }
-    model.openReactions.add(id);
-    return true;
-  }
-  function closeReactionPicker(id) {
-    model.openReactions.delete(id);
-  }
-  function resetReactionPickers() {
-    model.openReactions.clear();
-  }
   return {
     hydrateFromCache,
     hydrateFromBootstrap,
@@ -522,8 +508,5 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     applyEvent,
     reconcilePending,
     scheduleToastHide,
-    toggleReactionPicker,
-    closeReactionPicker,
-    resetReactionPickers,
   };
 }

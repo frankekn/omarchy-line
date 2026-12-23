@@ -303,6 +303,24 @@ export function reconcilePending(pending, rows, myMid, keepRequestIds) {
     : pending;
 }
 
+/** A message's reactions once the reader picks `type`, or takes theirs back
+    with "UNDO". Everyone has one at most, so a new one replaces the last. */
+export function withOwnReaction(reactions, type) {
+  const rest = (Array.isArray(reactions) ? reactions : []).flatMap((item) => {
+    if (!item.mine) return [item];
+    const count = Number(item.count || 0) - 1;
+    return count > 0 ? [{ ...item, count, mine: false }] : [];
+  });
+  if (type === "UNDO") return rest;
+  return rest.some((item) => item.type === type)
+    ? rest.map((item) =>
+      item.type === type
+        ? { ...item, count: Number(item.count || 0) + 1, mine: true }
+        : item
+    )
+    : [...rest, { type, count: 1, mine: true }];
+}
+
 export function applyEvent(rows, event, myMid, readerCount = 0) {
   if (event.kind === "message" && event.message) {
     return mergeMessage(rows, event.message, myMid);
@@ -348,6 +366,7 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
           flexImages: undefined,
           flexText: undefined,
           flexLinks: undefined,
+          richImage: undefined,
           altText: undefined,
           mentions: undefined,
           sticons: undefined,

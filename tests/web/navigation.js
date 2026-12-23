@@ -35,9 +35,15 @@ export async function navigation(h) {
   // The switcher: Ctrl+K from the search box, ranking, keys and ARIA.
   const search = page.getByLabel("搜尋聊天");
   await search.fill("nav poke");
-  assert.equal(await page.locator(".row-preview mark").first().textContent(), "nav poke");
+  assert.equal(
+    await page.locator(".row-preview mark").first().textContent(),
+    "nav poke",
+  );
   await search.fill("alice");
-  assert.equal(await page.locator(".row-name mark").first().textContent(), "Alice");
+  assert.equal(
+    await page.locator(".row-name mark").first().textContent(),
+    "Alice",
+  );
   await search.fill("");
   assert.equal(await page.locator(".chat-row mark").count(), 0);
   await search.focus();
@@ -56,7 +62,8 @@ export async function navigation(h) {
   assert.equal((await names())[0], "STUB Alice");
   const marks = page.locator("#switcher-list .switcher-name mark");
   assert.equal(await marks.first().textContent(), "STUB A");
-  const alice = await page.locator("#switcher-list .avatar").first().elementHandle();
+  const alice = await page.locator("#switcher-list .avatar").first()
+    .elementHandle();
   await input.fill("stub alice");
   assert.deepEqual(await names(), ["STUB Alice"]);
   assert.equal(await alice.evaluate((node) => node.isConnected), true);

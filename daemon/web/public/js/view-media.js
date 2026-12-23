@@ -792,6 +792,18 @@ export function createMediaView(ctx) {
       }
     }, { once: true });
   }
+  // A picture has no width until it loads, so its bubble would shrink to
+  // nothing and spring open again. Keep the placeholder's box until then. A
+  // failed load keeps it too: the retry reuses this image.
+  function holdPictureBox(image) {
+    if (image.complete) return;
+    image.classList.add("arriving");
+    image.addEventListener(
+      "load",
+      () => image.classList.remove("arriving"),
+      { once: true },
+    );
+  }
   // A post notification: its note picture when the daemon can fetch one,
   // and a link that hands the post to the LINE app (a browser cannot show it).
   function addPost(bubble, message, chat) {
@@ -803,6 +815,7 @@ export function createMediaView(ctx) {
       if (path) {
         const url = fileUrl(path, false, "", true),
           image = safeImage(url, "media-image", t("image"));
+        holdPictureBox(image);
         attachPreviewError(image, id, chat, path, url);
         if (note) image.classList.add("note-preview");
         clickableImage(
@@ -859,10 +872,60 @@ export function createMediaView(ctx) {
       return "";
     }
   }
+  function pageLink(className, url, label) {
+    const link = el("a", className, label);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = url;
+    return link;
+  }
+  // An official account's picture whose areas open pages. Its words and links
+  // take its place when it does not load.
+  function addRich(bubble, message) {
+    const rich = message.richImage, source = httpsUrl(rich?.image);
+    const width = Number(rich?.width), height = Number(rich?.height);
+    if (!source || !(width > 0) || !(height > 0)) return;
+    const areas = (Array.isArray(rich.areas) ? rich.areas : []).flatMap(
+      (area) => {
+        const url = httpsUrl(area?.url);
+        return url ? [{ ...area, url, label: String(area.label || url) }] : [];
+      },
+    );
+    const words = String(message.altText || message.text || "");
+    const box = el("div", "rich-image");
+    // The shape is known before the picture is, so nothing moves later.
+    box.style.aspectRatio = `${width} / ${height}`;
+    const image = safeImage(source, "", words || t("image"));
+    image.addEventListener("error", () => {
+      const links = el("div", "flex-links");
+      for (const url of new Set(areas.map((area) => area.url))) {
+        const area = areas.find((item) => item.url === url);
+        links.append(pageLink("flex-link", url, area.label));
+      }
+      box.replaceWith(
+        el("div", "rich-words", words || t("mediaFailed")),
+        ...(links.childElementCount ? [links] : []),
+      );
+    }, { once: true });
+    box.append(image);
+    for (const area of areas) {
+      const link = pageLink("rich-area", area.url);
+      link.setAttribute("aria-label", area.label);
+      const share = (value, whole) => `${100 * Number(value) / whole}%`;
+      link.style.left = share(area.x, width);
+      link.style.top = share(area.y, height);
+      link.style.width = share(area.width, width);
+      link.style.height = share(area.height, height);
+      box.append(link);
+    }
+    bubble.append(box);
+  }
   function addMedia(bubble, message, chat) {
     const type = String(message.contentType || "");
     const state = message.mediaState || "ok";
     if (message.unsent) return;
+    if (type === "RICH") addRich(bubble, message);
     if (type === "STICKER") {
       const url = httpsUrl(message.stickerUrl);
       if (url) bubble.append(safeImage(url, "sticker-image", t("stickers")));
@@ -892,12 +955,9 @@ export function createMediaView(ctx) {
       for (const item of message.flexLinks) {
         const url = httpsUrl(item?.url);
         if (!url) continue;
-        const link = el("a", "flex-link", item.label || new URL(url).hostname);
-        link.href = url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.title = url;
-        links.append(link);
+        links.append(
+          pageLink("flex-link", url, item.label || new URL(url).hostname),
+        );
       }
       if (links.children.length) bubble.append(links);
     }
@@ -958,6 +1018,7 @@ export function createMediaView(ctx) {
             "media-image",
             type === "VIDEO" ? t("video") : t("image"),
           );
+        holdPictureBox(image);
         attachPreviewError(image, id, chat, path, url);
         const localUrl = type === "IMAGE" ? model.localPreviews.get(id) : "";
         if (localUrl) {
