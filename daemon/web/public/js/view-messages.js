@@ -1349,7 +1349,11 @@ export function createMessagesView(ctx) {
       : 0;
   }
   new ResizeObserver(() => {
-    const grown = growth(), top = Math.max(lastTop, list.scrollTop);
+    // Only a list that grew can have been pulled back. One that shrank may hold
+    // a newer offset than the last scroll event: rows above it got their real
+    // height and the browser kept the words in place.
+    const grown = growth();
+    const top = grown > 0 ? Math.max(lastTop, list.scrollTop) : list.scrollTop;
     size = {
       chat: renderedChat,
       width: list.clientWidth,

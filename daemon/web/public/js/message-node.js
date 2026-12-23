@@ -9,6 +9,7 @@ import {
   setAvatar,
   stopMediaIn,
 } from "./dom.js";
+import { personName } from "./protocol.js";
 
 export const reactionTypes = {
   NICE: "👍",
@@ -263,7 +264,8 @@ export function makeMessageNodeBuilder(deps) {
     return button;
   }
   function updateSender(button, message) {
-    const label = t("openPerson").replace("{name}", () => message.fromName);
+    const name = personName(message.fromName) || t("eventMember");
+    const label = t("openPerson").replace("{name}", () => name);
     if (button.title !== label) {
       button.title = label;
       button.setAttribute("aria-label", label);
@@ -322,13 +324,11 @@ export function makeMessageNodeBuilder(deps) {
         row.classList.add("group-sender");
         if (!continuation) row.append(senderButton(message));
       }
-      const sender = el("div", "sender", message.fromName);
+      const name = personName(message.fromName);
+      const sender = el("div", "sender", name || t("eventMember"));
       // A tap on it is handled in view-messages.js.
-      if (!system) {
-        sender.title = t("mentionPerson").replace(
-          "{name}",
-          () => message.fromName,
-        );
+      if (!system && name) {
+        sender.title = t("mentionPerson").replace("{name}", () => name);
       }
       column.append(sender);
     }

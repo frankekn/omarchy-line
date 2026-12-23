@@ -406,6 +406,7 @@ export { publishedHistory, wrap };
 /** Reset session-scoped history revalidation and delta state on logout. */
 export function clearHistorySession(): void {
   historyRevalidations.clear();
+  askedRecent.clear();
   publishedHistory.clear();
 }
 
@@ -419,6 +420,12 @@ export interface HistoryCommandDeps {
     upTo: string,
   ): Promise<boolean | null>;
 }
+
+/**
+ * Chats without a cursor or stored rows that LINE has answered for in this
+ * session. Later messages arrive as events, so asking again finds nothing new.
+ */
+const askedRecent = new Set<string>();
 
 /**
  * The newest page of a chat that has neither a cursor nor stored rows: someone
@@ -537,8 +544,12 @@ export async function handleHistoryCommand(
     if (!end && before) {
       return { ok: false, error: "沒有這個聊天室的游標" };
     }
-    if (restriction && !end) {
-      // Nothing is known about this chat, and nothing may be asked.
+    if (
+      !end &&
+      (restriction || req.recent !== true || askedRecent.has(chatMid))
+    ) {
+      // Nothing is known about this chat. Only opening a person asks LINE: a
+      // link, a reconnect or an agent naming any id must not cause traffic.
       out = [];
     } else if (restriction) {
       return { ok: false, error: RESTRICTED_TEXT };
@@ -572,6 +583,7 @@ export async function handleHistoryCommand(
         return { ok: false, error: "尚未登入" };
       }
       if (!fetched) return { ok: false, error: RESTRICTED_TEXT };
+      if (!end) askedRecent.add(chatMid);
       const [raws] = fetched;
       // LINE returns newest-first; the store and the panel both want
       // oldest-first.

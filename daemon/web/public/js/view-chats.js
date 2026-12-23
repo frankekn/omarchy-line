@@ -13,6 +13,7 @@ import {
   categoryNames,
   flattenGroups,
   groupChats,
+  personName,
   projectOutgoing,
 } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
@@ -129,7 +130,7 @@ export function createChatsView(ctx) {
   }
   function deleteChat(mid) {
     const chat = model.chats.find((row) => String(row.mid) === mid);
-    const name = String(chat?.name || mid);
+    const name = personName(chat?.name) || t("unnamedChat");
     if (!confirm(t("confirmDeleteChat").replace("{name}", () => name))) return;
     ctx.command("deleteChat", { chat: mid })
       .then(() => ctx.toast?.(t("chatDeleted"), true))

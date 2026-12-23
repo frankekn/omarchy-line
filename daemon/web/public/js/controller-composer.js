@@ -1,6 +1,7 @@
 // Draft, reply, mention, and collaborative suggestion state for the composer.
 // Uses the injected draft store and view actions.
 import { makeDraftSync } from "./draft-sync.js";
+import { personName } from "./protocol.js";
 import { createSyncEngine, isGroupChat } from "./sync-engine.js";
 
 // Match DRAFT_SUGGESTIONS_PER_CHAT_MAX in daemon/modules/drafts.ts.
@@ -253,7 +254,9 @@ export function createComposerController(ctx) {
   }
   /** Like LINE: mention someone at the cursor, from a tap on their name. */
   function mentionMember(mid, name) {
-    if (!isGroupChat(model.active) || !MEMBER_MID.test(mid) || !name) return;
+    if (!isGroupChat(model.active) || !MEMBER_MID.test(mid)) return;
+    // An id in place of a name must not end up in the message.
+    if (!personName(name)) return;
     const { text, cursor, end, composing } = ctx.readComposer();
     if (composing) return;
     const lead = cursor > 0 && !/\s/u.test(text[cursor - 1]) ? " " : "";

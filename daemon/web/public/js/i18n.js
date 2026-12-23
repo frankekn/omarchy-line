@@ -197,6 +197,7 @@ const strings = {
     "確定要刪除「{name}」的本機紀錄？（僅刪除本機紀錄並自清單移除，收到新訊息時會再顯示，不會影響 LINE 伺服器或其他裝置）",
     "Delete local history for “{name}”? (Only clears local history and removes it from the list until a new message arrives; LINE servers and other devices are not affected.)",
   ],
+  unnamedChat: ["這個聊天室", "this chat"],
   chatDeleted: ["已刪除聊天室紀錄", "Chat history deleted locally"],
   deleteMessage: ["刪除", "Delete"],
   confirmDeleteMessage: [

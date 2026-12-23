@@ -256,7 +256,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 
 | cmd | 參數 | 成功時的 `data` |
 |---|---|---|
-| `history` | `chat`, `count`（1–200，超界夾住、非數字當 30）, `before?`（往前翻頁的訊息 id）, `refresh?`, `markRead?` | 訊息陣列，舊的在前 |
+| `history` | `chat`, `count`（1–200，超界夾住、非數字當 30）, `before?`（往前翻頁的訊息 id）, `refresh?`, `markRead?`, `recent?` | 訊息陣列，舊的在前 |
 | `search` | `q`（1–100 個字）, `chat?`（一個聊天室 id）, `limit?`（1–100，預設 30）, `before?`（毫秒時間，只回比它舊的） | `{results, partial, more, scanned}`；見[搜尋](#搜尋) |
 | `markRead` | `chat`, `upTo`（已讀到最新訊息 id 的十進位字串） | `{ "marked": bool }`。若已讀位置已涵蓋 `upTo`、該列已是 0 未讀且沒有尚未計入的訊息，或 LINE 拒絕標記，就會是 `false` |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | 無 |
@@ -517,9 +517,10 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 `markRead`。新 history 請求取代進行中的請求時會保留緩衝事件，並忽略舊請求的遲到
 回覆。網頁的 history 與 members generation 計數器是本機狀態，不是 socket 協定欄位。
 
-沒有游標也沒有已存訊息的聊天室，例如不在聊天列表裡的群組成員，在沒有帶 `before`
-時會用 `getRecentMessagesV2` 問一次。LINE 只拒絕這個聊天室時代表還沒有對話，回空的
-一頁。帳號受限期間不發請求，直接回空的一頁。
+沒有游標也沒有已存訊息的聊天室，例如不在聊天列表裡的群組成員，會直接回空的一頁，不發
+請求。帶 `recent: true` 且沒有 `before` 時（網頁點開一個人時會帶），daemon 才用
+`getRecentMessagesV2` 問 LINE，每個聊天室每次登入最多問一次。LINE 只拒絕這個聊天室時代表
+還沒有對話，回空的一頁。帳號受限期間不發請求，直接回空的一頁。
 
 `members` 是 @ 用的群組成員名單，只有群組（`c…`）和 room（`r…`）能問；1:1（`u…`）回
 `{ok:false, error:"這不是群組，沒有成員名單"}`。名單裡不含自己。daemon 快取十分鐘，

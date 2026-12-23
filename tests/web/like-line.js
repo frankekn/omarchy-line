@@ -225,6 +225,10 @@ async function personAndNameOnDesktop(h) {
     depth,
     "side by side, a person adds no history entry",
   );
+  const asked = (chat) =>
+    tap.sent.filter((frame) => frame.cmd === "history" && frame.chat === chat);
+  assert.equal(asked(ANN)[0].recent, true, "a person may not be stored yet");
+  assert.ok(asked(CHAT).every((frame) => !("recent" in frame)));
   h.step("on a wide window a picture opens the chat in place");
   await context.close();
 }
@@ -425,7 +429,32 @@ async function rightClick(h) {
   await context.close();
 }
 
+// The daemon sends the id itself when it could not look a name up.
+async function unresolvedName(h) {
+  const id = "u" + "e".repeat(32);
+  const { context, page, tap, message } = await openGroup(h, {
+    rows: [row(0, { from: id, fromName: id })],
+  });
+  const sender = message(0).locator(".sender");
+  assert.equal(await sender.textContent(), "A member");
+  await sender.click();
+  assert.equal(
+    await page.getByLabel("Message", { exact: true }).textContent(),
+    "",
+    "an id is not put into the message",
+  );
+  await page.getByRole("button", { name: "Chat with A member" }).click();
+  await until(async () => await title(page) === "A member", "their chat");
+  assert.ok(
+    tap.sent.some((frame) => frame.cmd === "history" && frame.chat === id),
+  );
+  assert.ok(!(await page.locator("body").innerText()).includes(id));
+  h.step("someone without a known name is never shown as an id");
+  await context.close();
+}
+
 export async function likeLine(h) {
+  await unresolvedName(h);
   await personOnPhone(h);
   await personAndNameOnDesktop(h);
   await holdAndSwipe(h);

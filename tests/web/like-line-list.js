@@ -322,13 +322,22 @@ async function reactions(h) {
   refuse(4);
   await page.waitForTimeout(100);
   assert.deepEqual(await pills(), ["SAD 3 mine"]);
+  // Two choices, both refused: the first must not come back with the second.
+  await pick("Love");
+  await pick("Laugh");
+  refuse(5);
+  refuse(6);
+  await until(
+    async () => (await pills()).join() === "SAD 3 mine",
+    "both taken back",
+  );
   h.step("a refused reaction goes back to what LINE last said");
 
   // The answer belongs to the chat it was sent from.
   await pick("Love");
   await row(ALICE).click();
   await until(async () => await title() === "STUB Alice", "Alice's chat");
-  refuse(5);
+  refuse(7);
   await page.waitForTimeout(100);
   assert.equal(await page.locator("#messages .reaction-pill.mine").count(), 0);
   holding = false;

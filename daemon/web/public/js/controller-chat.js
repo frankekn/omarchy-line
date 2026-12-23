@@ -4,6 +4,7 @@ import {
   applyEvent,
   firstUnreadIndex,
   mergeHistory,
+  personName,
   withOwnReaction,
 } from "./protocol.js";
 import { makePreviewLoader } from "./preview-loader.js";
@@ -33,6 +34,8 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     clearMediaPath: (account, chat, id, stalePath) =>
       historyStore.clearMediaPath(account, chat, id, stalePath),
   });
+  // By the list that is shown early: the one LINE last sent for its message.
+  const confirmedReactions = new WeakMap();
   let membersGeneration = 0;
   let stoppedBefore = null;
   let earlyFailed = -1;
@@ -264,9 +267,14 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       ctx.renderMessages("preserve");
     }
     const shown = withOwnReaction(message.reactions, type);
+    // What LINE last said, however many choices are still waiting for it.
+    const confirmed = confirmedReactions.has(message.reactions)
+      ? confirmedReactions.get(message.reactions)
+      : message.reactions;
+    confirmedReactions.set(shown, confirmed);
     show(shown);
     ctx.command("react", { chat, messageId: id, type }).catch((error) => {
-      if (current()?.reactions === shown) show(message.reactions);
+      if (current()?.reactions === shown) show(confirmed);
       ctx.displayError(error);
     });
   }
@@ -372,7 +380,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       newChat: model.newChat,
       place: ctx.readingPlace?.() ?? null,
     };
-    model.newChat = { mid, name, avatarPath: avatarPath || "" };
+    model.newChat = {
+      mid,
+      name: personName(name) || ctx.t("eventMember"),
+      avatarPath: avatarPath || "",
+    };
     enterChat(mid);
     if (globalThis.innerWidth <= 700 && entries() && pushChatEntry()) {
       trail.push(from);
@@ -633,6 +645,8 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         count,
         markRead: Boolean(markRead) && !isRestricted(model.state),
         overtakeSends: true,
+        // Someone outside the list: LINE may have messages nobody stored.
+        ...(model.newChat?.mid === chat ? { recent: true } : {}),
       });
     if (model.active === chat) reloadMembers();
     let httpSucceeded = false, loaded = false;

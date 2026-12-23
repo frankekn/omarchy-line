@@ -195,10 +195,11 @@ read receipt and cannot lift an account restriction.
   messages directly from their HTTPS URLs. Their hosts can see the browser's
   IP address and the requested URL; the browser's own third-party cookie
   settings also apply.
-- Opening a person from a group asks LINE once for the newest messages with
-  them, also when they are not in the chat list. It is the same kind of read
-  as opening a chat, follows the read receipt setting, and is not sent while
-  the account is restricted.
+- Opening a person from a group whose messages are not stored here asks LINE
+  once per login for the newest messages with them, also when they are not in
+  the chat list, even if the answer was empty. It is the same kind of read as
+  opening a chat, follows the read receipt setting, and is not sent while the
+  account is restricted. Links, reconnects and Agents do not cause it.
 - When Web Push is enabled in the web page's Settings, the daemon sends
   encrypted HTTP `POST` payloads (`aes128gcm` per RFC 8291 with VAPID
   authentication) to your browser's push relay (FCM, APNs, Mozilla, WNS, or

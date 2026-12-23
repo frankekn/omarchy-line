@@ -315,7 +315,7 @@ for client localization):
 
 | cmd | Args | `data` on success |
 |---|---|---|
-| `history` | `chat`, `count` (1–200, clamped, non-numbers count as 30), `before?` (message id to page back from), `refresh?`, `markRead?` | message array, oldest first |
+| `history` | `chat`, `count` (1–200, clamped, non-numbers count as 30), `before?` (message id to page back from), `refresh?`, `markRead?`, `recent?` | message array, oldest first |
 | `search` | `q` (1–100 characters), `chat?` (one chat id), `limit?` (1–100, default 30), `before?` (ms time; only older hits) | `{results, partial, more, scanned}`; see [Search](#search) |
 | `markRead` | `chat`, `upTo` (newest message id read, as a decimal string) | `{ "marked": bool }`. It is `false` when nothing went to LINE: our own read cursor already covers `upTo`, the row already shows 0 unread with nothing uncounted, or LINE refused the check |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | none |
@@ -549,10 +549,12 @@ than `count`; that length does not prove that older messages do not exist.
 For a head page, the daemon revalidates the cache in the background.
 
 A chat with neither a cursor nor stored messages, such as a group member
-outside the chat list, is asked for once with `getRecentMessagesV2` when no
-`before` is given. LINE refusing that one chat means there is no conversation
-yet, and the answer is an empty page. While the account is restricted the
-page is empty without a request.
+outside the chat list, answers an empty page without a request. With
+`recent: true` and no `before`, which the web page sends when a person is
+opened, the daemon asks LINE with `getRecentMessagesV2`, at most once per chat
+and login. LINE refusing that one chat means there is no conversation yet, and
+the answer is an empty page. While the account is restricted the page is empty
+without a request.
 
 `history` answers text and message fields without waiting for image
 downloads. The `preview` request only goes out when a ListView delegate nears
