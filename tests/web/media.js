@@ -40,15 +40,16 @@ export async function media(h) {
     () => tap.sent.some((m) => m.cmd === "history" && m.count === 50),
     "one page of history",
   );
-  await log.evaluate((node) => {
-    node.scrollTop = 0;
-    node.dispatchEvent(new Event("scroll"));
-  });
+  // A reader keeps scrolling up. One bare scroll right after opening is taken
+  // for the page's own move to the bottom and asks for nothing.
+  await until(async () => {
+    await log.evaluate((node) => {
+      node.scrollTop = 0;
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+    });
+    return tap.sent.some((m) => m.cmd === "history" && m.before);
+  }, "an older page");
   await log.getByText("History fixture 0", { exact: true }).waitFor();
-  await until(
-    () => tap.sent.some((m) => m.cmd === "history" && m.before),
-    "an older page",
-  );
   h.step("history-pagination");
   const state = await h.state();
   const all = await h.request({
