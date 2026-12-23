@@ -849,7 +849,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `altText` | string | `FLEX` and the layout parsed |
 | `flexImages` | string[] | same, absolute `https://` images only |
 | `flexText` | string | `FLEX` whose card has words; one block per line |
-| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20. Buttons for one page are listed once per label; a button past the limit keeps its label in `flexText` |
+| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20 different pages. Buttons for one page are listed once per label, at most 40 such extra labels; a button past a limit keeps its label in `flexText` |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
 | `fileName` | string | metadata has `FILE_NAME` |
 | `fileSize` | number | metadata has `FILE_SIZE` |

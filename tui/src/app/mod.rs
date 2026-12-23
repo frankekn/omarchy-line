@@ -278,14 +278,14 @@ impl App {
                 self.status = "從這台電腦刪除中…".into();
                 self.spawn(move || match client::delete_message(&chat, &id) {
                     Ok(_) => Update::DeletedMessage(chat, id),
-                    Err(e) => Update::Error(format!("本機刪除失敗：{e}")),
+                    Err(e) => Update::Error(delete_error(e)),
                 });
             }
             Confirm::DeleteChat { mid, name } => {
                 self.status = format!("刪除 {name} 的本機紀錄中…");
                 self.spawn(move || match client::delete_chat(&mid) {
                     Ok(_) => Update::DeletedChat(mid, name),
-                    Err(e) => Update::Error(format!("本機刪除失敗：{e}")),
+                    Err(e) => Update::Error(delete_error(e)),
                 });
             }
             Confirm::Logout => {
@@ -377,6 +377,16 @@ impl App {
     }
 }
 
+/// 已經刪掉、只是有些檔案還留著時，daemon 也回錯誤。那句話自己說得清楚，
+/// 前面再寫「刪除失敗」就錯了。
+fn delete_error(e: String) -> String {
+    if e.starts_with("訊息已刪除") || e.starts_with("已從清單刪除") {
+        e
+    } else {
+        format!("本機刪除失敗：{e}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::composer::{local_path, mention_spans, percent_decode};
@@ -385,6 +395,14 @@ mod tests {
     use super::*;
     use crate::model;
     use serde_json::Value;
+
+    #[test]
+    fn a_finished_delete_is_not_called_a_failure() {
+        for done in ["訊息已刪除，但有些本機媒體檔刪不掉", "已從清單刪除，但有些本機檔案刪不掉"] {
+            assert_eq!(delete_error(done.into()), done);
+        }
+        assert_eq!(delete_error("尚未登入".into()), "本機刪除失敗：尚未登入");
+    }
 
     #[test]
     fn revalidated_rows_merge_by_id() {

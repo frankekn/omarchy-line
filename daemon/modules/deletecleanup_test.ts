@@ -278,6 +278,27 @@ Deno.test("an archive that cannot be read is kept, with its media, until the nex
   });
 });
 
+Deno.test("media known only from memory goes although the archive cannot be read", async () => {
+  await withWorld(async (w) => {
+    w.store.append(ME, CHAT, [msg(3, "three")]);
+    await Deno.writeTextFile(`${w.paths.media}/3`, "new picture");
+    const stat = Deno.stat;
+    Deno.stat = (path) =>
+      path === w.paths.archive
+        ? Promise.reject(new Deno.errors.PermissionDenied("simulated"))
+        : stat(path);
+    try {
+      const reply = await w.run(deleteChat);
+      assertEquals(reply.code, "DELETE_FILES_LEFT");
+      assertEquals(await exists(`${w.paths.media}/3`), false);
+      assert(await exists(w.paths.archive));
+      assertEquals(w.localDeletes.pendingCleanups().length, 1);
+    } finally {
+      Deno.stat = stat;
+    }
+  });
+});
+
 Deno.test("a message whose media cannot be removed is deleted and reported", async () => {
   await withWorld(async (w) => {
     await refusingRemoval(`${w.paths.media}/1`, async () => {

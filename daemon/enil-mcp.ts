@@ -383,7 +383,7 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
         {
           name: "delete_message",
           description:
-            "Delete one message locally from daemon storage/index/cache (does NOT unsend on LINE).",
+            "Delete one message locally from daemon storage/index/cache (does NOT unsend on LINE). DELETE_MEDIA_LEFT means the message is deleted but a cached file remains; do not retry.",
           inputSchema: {
             type: "object",
             required: ["chat", "messageId"],
@@ -397,7 +397,7 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
         {
           name: "delete_chat",
           description:
-            "Delete a chat locally from daemon storage/index/drafts/media cache and remove it from list until newer messages arrive (does NOT delete on LINE).",
+            "Delete a chat locally from daemon storage/index/drafts/media cache and remove it from list until newer messages arrive (does NOT delete on LINE). DELETE_FILES_LEFT means the chat is deleted but some files remain; do not retry.",
           inputSchema: {
             type: "object",
             required: ["chat"],
