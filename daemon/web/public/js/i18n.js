@@ -662,6 +662,10 @@ export const wireErrors = {
     "已從清單刪除，但有些本機檔案刪不掉",
     "Removed from the list, but some local files couldn't be deleted",
   ],
+  DELETE_MEDIA_LEFT: [
+    "訊息已刪除，但有些本機媒體檔刪不掉",
+    "Message deleted, but some of its local media files couldn't be deleted",
+  ],
   UNSUPPORTED_CHAT: ["不支援的聊天室", "Unsupported chat"],
   UNSUPPORTED_REACTION: ["不支援的表情", "Unsupported reaction"],
   DOWNLOAD_FAILED: ["下載失敗", "Download failed"],

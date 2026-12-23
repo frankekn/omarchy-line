@@ -323,7 +323,7 @@ for client localization):
 | `react` | `chat`, `messageId`, `type` | none |
 | `unsend` | `chat`, `messageId` | none |
 | `deleteChat` | `chat` | none (local-only: wipes local JSONL/`index.db`/drafts/cached media & removes from list until a new message arrives). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_FILES_LEFT`: the chat is deleted and the `deleteChat` event was sent, but some local files remain; a leftover message file is retried at the next start |
-| `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted |
+| `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_MEDIA_LEFT`: the message is deleted and the `deleteMessage` event was sent, but some of its cached media remains and is left to the media cache limits |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`, name-sorted |
 | `sendFile` | `chat`, `path`, `requestId?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }` (refusal when nothing sendable is on the clipboard) |
@@ -859,7 +859,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `altText` | string | `FLEX` and the layout parsed; also `RICH`, empty when LINE sent no words |
 | `flexImages` | string[] | `FLEX` and the layout parsed; absolute `https://` images only |
 | `flexText` | string | `FLEX` whose card has words; one block per line |
-| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only |
+| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20. Buttons for one page are listed once per label; a button past the limit keeps its label in `flexText` |
 | `richImage` | object | `RICH` with a readable `https://` picture; `{ image, width, height, areas }`. An area is `{ label, url, x, y, width, height }` in the units of `width` × `height`, `https://` pages only, at most 50. Clients load `image` directly; the daemon does not cache it |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
 | `photoGroup` | object | `IMAGE`/`VIDEO` that LINE marks as sent in one go; `{ id, index, total }`, `index` from 1. Messages with the same `id` belong together. Not every sender marks them |

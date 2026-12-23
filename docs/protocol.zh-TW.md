@@ -264,7 +264,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `react` | `chat`, `messageId`, `type` | 無 |
 | `unsend` | `chat`, `messageId` | 無 |
 | `deleteChat` | `chat` | 無（僅本機：清除本機 JSONL／`index.db`／草稿／媒體快取並自清單移除，直到收到新訊息）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_FILES_LEFT`：聊天室已刪除，也送出了 `deleteChat` 事件，但有些本機檔案還在；留下的訊息檔會在下次啟動時再刪 |
-| `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回）。`DELETE_NOT_SAVED`：什麼都沒刪 |
+| `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_MEDIA_LEFT`：訊息已刪除，也送出了 `deleteMessage` 事件，但有些媒體快取檔還在，之後依媒體快取上限清理 |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`，照名字排序 |
 | `sendFile` | `chat`, `path`, `requestId?` | 無（檔案太大或聊天室不支援時回拒絕訊息，見 [usage.zh-TW.md](usage.zh-TW.md#傳檔案與圖片)） |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }`（沒有可送圖片時回中文拒絕） |
@@ -678,7 +678,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `altText` | string | `FLEX` 且拆得出版面；`RICH` 也有，LINE 沒附文字時是空字串 |
 | `flexImages` | string[] | `FLEX` 且拆得出版面；只收絕對 `https://` 圖片 |
 | `flexText` | string | `FLEX` 卡片裡有文字；每個區塊一行 |
-| `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://` |
+| `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://`，最多 20 筆。指向同一網頁的按鈕，每種標籤各列一筆；超過上限的按鈕，標籤留在 `flexText` |
 | `richImage` | object | `RICH` 且有可讀的 `https://` 圖片；`{ image, width, height, areas }`。每個區域是 `{ label, url, x, y, width, height }`，單位和 `width` × `height` 相同，只收 `https://` 網頁，最多 50 個。`image` 由 client 直接載入，daemon 不快取 |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
 | `photoGroup` | object | LINE 標記為同一次傳送的 `IMAGE`／`VIDEO`；`{ id, index, total }`，`index` 從 1 起算。`id` 相同的訊息是同一組。不是每個傳送端都會標記 |
