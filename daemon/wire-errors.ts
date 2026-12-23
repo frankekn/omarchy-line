@@ -228,6 +228,11 @@ export const WIRE_ERROR_CATALOG = {
     zh: "已從清單刪除，但有些本機檔案刪不掉",
     en: "Removed from the list, but some local files couldn't be deleted",
   },
+  DELETE_MEDIA_LEFT: {
+    zh: "訊息已刪除，但有些本機媒體檔刪不掉",
+    en:
+      "Message deleted, but some of its local media files couldn't be deleted",
+  },
   UNSUPPORTED_CHAT: { zh: "不支援的聊天室", en: "Unsupported chat" },
   UNSUPPORTED_REACTION: { zh: "不支援的表情", en: "Unsupported reaction" },
   DOWNLOAD_FAILED: { zh: "下載失敗", en: "Download failed" },

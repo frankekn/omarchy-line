@@ -73,16 +73,46 @@ export function parseFlex(raw: unknown): FlexContent {
     if (url && images.length < MAX_IMAGES) images.push(url);
   }
 
-  function addLink(action: unknown, fallback: string): void {
+  function pushLink(url: string, label: string): void {
+    linked.add(url);
+    links.push({ label, url });
+  }
+
+  function linkLabel(text: string): string {
+    return clip(text.replace(/\s+/g, " "), MAX_LABEL_CHARS);
+  }
+
+  /** A tappable area. It adds nothing when its page is listed already. */
+  function addAreaLink(action: unknown, fallback: string): void {
     if (!isNode(action) || action.type !== "uri") return;
     const url = httpsUrl(action.uri);
     if (!url || linked.has(url) || links.length >= MAX_LINKS) return;
-    linked.add(url);
-    const label = words(action.label) || fallback || new URL(url).hostname;
-    links.push({
-      label: clip(label.replace(/\s+/g, " "), MAX_LABEL_CHARS),
+    pushLink(
       url,
-    });
+      linkLabel(words(action.label) || fallback || new URL(url).hostname),
+    );
+  }
+
+  /**
+   * Returns the button's label unless a link shows it. Buttons for one page
+   * can say different things, so each label is listed.
+   */
+  function readButton(action: unknown): string {
+    if (!isNode(action)) return "";
+    const text = words(action.label);
+    const url = action.type === "uri" ? httpsUrl(action.uri) : "";
+    if (!url) return text;
+    if (!text) {
+      addAreaLink(action, "");
+      return "";
+    }
+    const label = linkLabel(text);
+    if (links.some((link) => link.url === url && link.label === label)) {
+      return "";
+    }
+    if (links.length >= MAX_LINKS) return text;
+    pushLink(url, label);
+    return "";
   }
 
   /** Returns the node's own words. Pictures and links go to the lists. */
@@ -122,14 +152,10 @@ export function parseFlex(raw: unknown): FlexContent {
         read(node.altContent, depth + 1);
         break;
       case "button":
-        // A button that opens a page is listed as a link, not repeated here.
-        if (!isNode(node.action) || !httpsUrl(node.action.uri)) {
-          text = isNode(node.action) ? words(node.action.label) : "";
-        }
-        break;
+        return readButton(node.action);
     }
     // After the children, so a button's own label wins over the area it is in.
-    addLink(node.action, text);
+    addAreaLink(node.action, text);
     return text;
   }
 

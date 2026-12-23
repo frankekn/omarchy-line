@@ -106,3 +106,51 @@ Deno.test("FLEX parsing drops unsafe targets and survives malformed or oversized
   assert(wide.images.length <= 50);
   assert(Array.from(wide.text).length <= 4_001);
 });
+
+const linkButton = (label: string, uri: string) => ({
+  type: "button",
+  action: { type: "uri", label, uri },
+});
+
+Deno.test("buttons that open the same page keep their own labels", () => {
+  const page = "https://example.com/order";
+  const parsed = parseFlex({
+    type: "bubble",
+    body: {
+      type: "box",
+      layout: "vertical",
+      action: { type: "uri", uri: page },
+      contents: [{ type: "text", text: "Order 7" }],
+    },
+    footer: {
+      type: "box",
+      layout: "vertical",
+      // The area around the buttons opens the same page and adds nothing.
+      action: { type: "uri", label: "Open", uri: page },
+      contents: [
+        linkButton("View order", page),
+        linkButton("Book again", page),
+        linkButton("View order", page),
+      ],
+    },
+  });
+  assertEquals(parsed.links, [
+    { label: "Order 7", url: page },
+    { label: "View order", url: page },
+    { label: "Book again", url: page },
+  ]);
+  assertEquals(parsed.text, "Order 7");
+});
+
+Deno.test("a button past the link limit keeps its label in the text", () => {
+  const parsed = parseFlex({
+    type: "box",
+    layout: "vertical",
+    contents: Array.from(
+      { length: 22 },
+      (_, i) => linkButton(`Page ${i}`, `https://example.com/${i}`),
+    ),
+  });
+  assertEquals(parsed.links.length, 20);
+  assertEquals(parsed.text, "Page 20\nPage 21");
+});

@@ -323,7 +323,7 @@ for client localization):
 | `react` | `chat`, `messageId`, `type` | none |
 | `unsend` | `chat`, `messageId` | none |
 | `deleteChat` | `chat` | none (local-only: wipes local JSONL/`index.db`/drafts/cached media & removes from list until a new message arrives). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_FILES_LEFT`: the chat is deleted and the `deleteChat` event was sent, but some local files remain; a leftover message file is retried at the next start |
-| `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted |
+| `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_MEDIA_LEFT`: the message is deleted and the `deleteMessage` event was sent, but some of its cached media remains and is left to the media cache limits |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`, name-sorted |
 | `sendFile` | `chat`, `path`, `requestId?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }` (refusal when nothing sendable is on the clipboard) |
@@ -849,7 +849,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `altText` | string | `FLEX` and the layout parsed |
 | `flexImages` | string[] | same, absolute `https://` images only |
 | `flexText` | string | `FLEX` whose card has words; one block per line |
-| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only |
+| `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20. Buttons for one page are listed once per label; a button past the limit keeps its label in `flexText` |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
 | `fileName` | string | metadata has `FILE_NAME` |
 | `fileSize` | number | metadata has `FILE_SIZE` |

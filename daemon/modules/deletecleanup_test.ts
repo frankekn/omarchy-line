@@ -244,6 +244,57 @@ Deno.test("media that cannot be removed is reported, but the text still goes", a
   });
 });
 
+Deno.test("an archive that cannot be read is kept, with its media, until the next start", async () => {
+  await withWorld(async (w, dir) => {
+    // A cold store knows the message ids only from the archive.
+    const cold = await world(dir);
+    const stat = Deno.stat;
+    Deno.stat = (path) =>
+      path === cold.paths.archive
+        ? Promise.reject(new Deno.errors.PermissionDenied("simulated"))
+        : stat(path);
+    try {
+      const reply = await cold.run(deleteChat);
+      assertEquals(reply.code, "DELETE_FILES_LEFT");
+      assertEquals(cold.events, ["deleteChat"]);
+      assert(await exists(cold.paths.archive));
+      assert(await exists(`${cold.paths.media}/1`));
+      assertEquals(cold.localDeletes.pendingCleanups().length, 1);
+    } finally {
+      Deno.stat = stat;
+      await cold.store.flush();
+      cold.index.close();
+    }
+    const next = await world(dir);
+    try {
+      await next.boot();
+      assertEquals(await exists(next.paths.archive), false);
+      assertEquals(await exists(`${next.paths.media}/1`), false);
+      assertEquals(next.localDeletes.pendingCleanups(), []);
+    } finally {
+      next.index.close();
+    }
+    assertEquals(w.events, []);
+  });
+});
+
+Deno.test("a message whose media cannot be removed is deleted and reported", async () => {
+  await withWorld(async (w) => {
+    await refusingRemoval(`${w.paths.media}/1`, async () => {
+      const reply = await w.run({
+        cmd: "deleteMessage",
+        chat: CHAT,
+        messageId: 1,
+      });
+      assertEquals(reply.ok, false);
+      assertEquals(reply.code, "DELETE_MEDIA_LEFT");
+      // The message is gone for every client; only the file is late.
+      assertEquals(w.events, ["deleteMessage"]);
+      assertEquals(w.localDeletes.isMessageHidden(ME, CHAT, "1", 1000), true);
+    });
+  });
+});
+
 Deno.test("a session change during media removal keeps the archive for the next start", async () => {
   await withWorld(async (w, dir) => {
     const remove = Deno.remove;
