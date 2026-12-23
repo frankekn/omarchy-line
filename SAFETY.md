@@ -199,12 +199,15 @@ read receipt and cannot lift an account restriction.
   once per login for the newest messages with them, also when they are not in
   the chat list, even if the answer was empty. It is the same kind of read as
   opening a chat, follows the read receipt setting, and is not sent while the
-  account is restricted. Links, reconnects and Agents do not cause it.
+  account is restricted. Links and Agents do not cause it. A reconnect asks
+  again only when that person is still open and LINE has not answered yet.
 - Group events (invitations, removals) name people. The daemon asks LINE for
-  the names it does not have in batches of up to 100, together with the
-  senders of the page, and never one person at a time. At most five people per
-  event are looked up; the others, and those LINE gives no name for, are only
-  counted. Nothing is asked while the account is restricted.
+  the names it does not have in batches of up to 100, in a stored page
+  together with the senders of its messages. The members invited or
+  removed are never asked for one at a time; a sender, or whoever caused the
+  event, still is when the batch gives no name for them. At most five members
+  per event are looked up; the others, and those LINE gives no name for, are
+  only counted. Nothing is asked while the account is restricted.
 - When Web Push is enabled in the web page's Settings, the daemon sends
   encrypted HTTP `POST` payloads (`aes128gcm` per RFC 8291 with VAPID
   authentication) to your browser's push relay (FCM, APNs, Mozilla, WNS, or

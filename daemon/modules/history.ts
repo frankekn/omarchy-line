@@ -222,11 +222,11 @@ async function warmPageNames(
   );
   const asked = [...cold, ...people];
   if (!asked.length || !live()) return;
-  await warmNames(asked);
+  const answered = await warmNames(asked);
   if (!live()) return;
-  // No name at all can also mean that the request failed: ask again then.
-  if (asked.some((mid) => nameCache.has(mid))) {
-    for (const mid of people) if (!nameCache.has(mid)) unnamedPeople.add(mid);
+  // Those in a batch that failed got no answer: the next page asks again.
+  for (const mid of people) {
+    if (answered.has(mid) && !nameCache.has(mid)) unnamedPeople.add(mid);
   }
   const left = cold.filter((mid) => !nameCache.has(mid));
   await pooledMap(
@@ -437,6 +437,7 @@ export { publishedHistory, wrap };
 export function clearHistorySession(): void {
   historyRevalidations.clear();
   askedRecent.clear();
+  recentLoads.clear();
   unnamedPeople.clear();
   publishedHistory.clear();
 }
@@ -457,6 +458,8 @@ export interface HistoryCommandDeps {
  * session. Later messages arrive as events, so asking again finds nothing new.
  */
 const askedRecent = new Set<string>();
+/** The request on its way for such a chat: two opens share one. */
+const recentLoads = new Map<string, Promise<TalkMessage["raw"][]>>();
 
 /**
  * The newest page of a chat that has neither a cursor nor stored rows: someone
@@ -484,6 +487,21 @@ async function recentMessages(
     console.error("[history] no recent page:", errorLine(error));
     return [];
   }
+}
+
+function sharedRecentMessages(
+  owner: Client,
+  chatMid: string,
+  count: number,
+): Promise<TalkMessage["raw"][]> {
+  const running = recentLoads.get(chatMid);
+  if (running) return running;
+  const load = recentMessages(owner, chatMid, count).finally(() => {
+    // A later session may have its own request for this chat by now.
+    if (recentLoads.get(chatMid) === load) recentLoads.delete(chatMid);
+  });
+  recentLoads.set(chatMid, load);
+  return load;
 }
 
 /** Handle the `history` socket command. */
@@ -601,7 +619,7 @@ export async function handleHistoryCommand(
               messagesCount: count,
             },
           })
-          : recentMessages(owner, chatMid, count),
+          : sharedRecentMessages(owner, chatMid, count),
         readRangeLoad,
       ]).catch((error: unknown) => {
         // Do not let a retired account's refusal reach either transport's
@@ -618,10 +636,9 @@ export async function handleHistoryCommand(
       }
       if (!fetched) return { ok: false, error: RESTRICTED_TEXT };
       if (!end) askedRecent.add(chatMid);
-      const [raws] = fetched;
       // LINE returns newest-first; the store and the panel both want
-      // oldest-first.
-      raws.reverse();
+      // oldest-first. A copy: another open may share this answer.
+      const raws = [...fetched[0]].reverse();
       // The store's own records, so what is decrypted here is what the next
       // open from the store finds already done.
       let records: unknown[] = raws;

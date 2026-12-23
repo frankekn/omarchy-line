@@ -517,18 +517,22 @@ export async function resolveName(
  * of them for a big group -- and the picker has to be there by the time the
  * user has finished typing the name. Members are usually not friends, which is
  * exactly the case getContactsV2 answers and getUser's V3 path does not.
+ *
+ * Returns the mids LINE answered for, with a name or without. Those in a batch
+ * that failed are missing, so a caller can tell "no name" from "no answer".
  */
 // enil:members-warm-begin
-export async function warmNames(mids: string[]): Promise<void> {
+export async function warmNames(mids: string[]): Promise<Set<string>> {
+  const answered = new Set<string>();
   const owner = client;
   const generation = sessionGeneration;
-  if (!owner || restriction) return;
+  if (!owner || restriction) return answered;
   const cold = mids.filter((m) => !nameCache.has(m) && !isMe(m));
   for (let i = 0; i < cold.length; i += CONTACT_BATCH) {
     if (
       !sessionIsCurrent(owner, generation) || restriction ||
       automaticWorkCancelled()
-    ) return;
+    ) return answered;
     const batch = cold.slice(i, i + CONTACT_BATCH);
     const epochs = new Map(
       batch.map((mid) => [mid, nameCacheEpoch.get(mid) ?? 0]),
@@ -538,9 +542,10 @@ export async function warmNames(mids: string[]): Promise<void> {
       if (
         !sessionIsCurrent(owner, generation) || restriction ||
         automaticWorkCancelled()
-      ) return;
+      ) return answered;
       for (const mid of batch) {
         if ((nameCacheEpoch.get(mid) ?? 0) !== epochs.get(mid)) continue;
+        answered.add(mid);
         const entry = res?.contacts?.[mid];
         noteAvatar(mid, entry?.contact);
         noteOfficial(mid, entry?.contact);
@@ -555,14 +560,15 @@ export async function warmNames(mids: string[]): Promise<void> {
         if (name) rememberName(mid, String(name));
       }
     } catch (e) {
-      if (!sessionIsCurrent(owner, generation)) return;
+      if (!sessionIsCurrent(owner, generation)) return answered;
       // Cosmetic: resolveName still answers for every mid this missed, just
       // one round trip at a time.
       console.error("[name] bulk:", errorLine(e));
       noteNameFailure(e, owner, generation);
-      if (restriction) return;
+      if (restriction) return answered;
     }
   }
+  return answered;
 }
 // enil:members-warm-end
 

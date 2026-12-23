@@ -303,14 +303,14 @@ export function reconcilePending(pending, rows, myMid, keepRequestIds) {
     : pending;
 }
 
-/** A message's reactions once the reader picks `type`, or takes theirs back
-    with "UNDO". Everyone has one at most, so a new one replaces the last. */
 /** A person's name, or nothing: the daemon sends an id it could not resolve. */
 export function personName(name) {
   const text = String(name || "").trim();
   return /^[ucr][0-9a-f]{32}$/i.test(text) ? "" : text;
 }
 
+/** A message's reactions once the reader picks `type`, or takes theirs back
+    with "UNDO". Everyone has one at most, so a new one replaces the last. */
 export function withOwnReaction(reactions, type) {
   const rest = (Array.isArray(reactions) ? reactions : []).flatMap((item) => {
     if (!item.mine) return [item];

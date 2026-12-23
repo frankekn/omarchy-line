@@ -50,7 +50,8 @@ import {
   isE2eeRaw,
   planAutoDownloads,
 } from "./media-archive.ts";
-import { invalidateName, onNameChanged } from "./names.ts";
+import { chatEventPeople } from "./chatevent.ts";
+import { invalidateName, onNameChanged, warmNames } from "./names.ts";
 import { publishNotice } from "./notices.ts";
 import {
   bumpChatsRevision,
@@ -202,6 +203,13 @@ async function prepareIncomingMessage(
     const raw = tm.raw;
     chat = chatMidOf(raw, String(me.mid ?? "")) ?? "";
     if (!chat) return { prepared: null };
+    if (String(raw.contentType) === "CHATEVENT") {
+      await warmNames(chatEventPeople(
+        (raw.contentMetadata ?? {}) as Json,
+        String(raw.from ?? ""),
+      ));
+      if (!sessionIsCurrent(owner, generation)) return { prepared: null };
+    }
     const message = await toPluginMessage(
       tm,
       chat,
