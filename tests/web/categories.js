@@ -2,7 +2,7 @@
 // (rename, move, delete), the daemon's refusals in the toast, a second page,
 // the keyboard, contrast, English and a narrow touch screen.
 import axe from "npm:axe-core@4.10.3";
-import { assert, until } from "./harness.js";
+import { assert, oldIphoneTap, until } from "./harness.js";
 
 export async function categories(h) {
   await desktop(h);
@@ -555,6 +555,13 @@ async function phone(h) {
     nameBox.x + nameBox.width <= buttonBox.x + 1,
     "name ends before menu",
   );
+
+  const menu = page.locator(".category-menu");
+  await menu.evaluate((node) => node.popover = "manual");
+  await long.locator("button").tap();
+  await menu.waitFor();
+  await oldIphoneTap(page);
+  await menu.waitFor({ state: "hidden" });
 
   // The picker fits the screen, and every choice is a 44 px target.
   await page.getByRole("button", { name: /STUB 工作/ }).click();

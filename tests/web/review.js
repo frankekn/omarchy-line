@@ -515,7 +515,7 @@ async function chooseMessageAction(page, row, name) {
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
-async function reactionPickerAfterUpdates(h) {
+async function reactionsAfterUpdates(h) {
   const initial = await h.state();
   const message = {
     ...row("soak-image", "Original caption", Date.now()),
@@ -545,7 +545,8 @@ async function reactionPickerAfterUpdates(h) {
       boot: state.bootId,
       event: { seq: seq++, chat: CHAT, ...event },
     }));
-  const checkPicker = async () => {
+  const menu = page.getByRole("menu", { name: "Message actions" });
+  const checkMenu = async (chosen) => {
     assert.equal(
       await originalImage.evaluate((node) => node.isConnected),
       true,
@@ -554,29 +555,37 @@ async function reactionPickerAfterUpdates(h) {
       await image.evaluate((node, old) => node === old, originalImage),
       true,
     );
-    const react = imageRow.locator('[data-action="reaction"]');
-    const picker = imageRow.locator(".reaction-picker");
-    await chooseMessageAction(page, imageRow, "React");
-    await picker.waitFor({ state: "visible", timeout: 3000 });
-    await chooseMessageAction(page, imageRow, "React");
-    assert.equal(await picker.count(), 0);
+    await imageRow.getByRole("button", { name: "Message actions" }).click();
+    const faces = menu.getByRole("menuitemradio");
+    assert.equal(await faces.count(), 6);
+    assert.deepEqual(
+      await faces.evaluateAll((nodes) =>
+        nodes.filter((node) => node.getAttribute("aria-checked") === "true")
+          .map((node) => node.getAttribute("aria-label"))
+      ),
+      chosen,
+    );
+    await page.keyboard.press("Escape");
+    assert.equal(await menu.isVisible(), false);
   };
   push({ kind: "edit", message: { ...message, text: "Edited caption" } });
   await imageRow.getByText("Edited caption").waitFor();
-  await checkPicker();
+  await checkMenu([]);
   push({
     kind: "reaction",
     messageId: message.id,
-    reactions: [{ type: "LOVE", count: 1, mine: false }],
+    reactions: [
+      { type: "NICE", count: 2, mine: false },
+      { type: "LOVE", count: 1, mine: true },
+    ],
   });
-  await imageRow.locator(".reaction-pill").waitFor();
-  await checkPicker();
+  await imageRow.locator(".reaction-pill").nth(1).waitFor();
+  await checkMenu(["Love"]);
   push({ kind: "read", upTo: message.id, by: "u-peer" });
   await imageRow.getByText(/Read/).waitFor();
-  await checkPicker();
+  await checkMenu(["Love"]);
 
   await chooseMessageAction(page, imageRow, "Reply");
-  await chooseMessageAction(page, imageRow, "React");
   await image.click();
   await page.locator("#lightbox[open]").waitFor();
   await page.keyboard.press("Escape");
@@ -584,18 +593,17 @@ async function reactionPickerAfterUpdates(h) {
     await page.locator("#lightbox").evaluate((node) => node.open),
     false,
   );
-  assert.equal(await imageRow.locator(".reaction-picker").isVisible(), true);
-  await page.keyboard.press("Escape");
-  assert.equal(await imageRow.locator(".reaction-picker").count(), 0);
   assert.equal(await page.locator("#reply-target").isVisible(), true);
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#reply-target").isVisible(), false);
   assert.equal(await page.locator("#chat-view").isVisible(), true);
   await context.close();
-  h.step("reaction-picker-after-edit-reaction-read");
+  h.step(
+    "the menu shows the current reactions after an edit, reaction or read",
+  );
 }
 
-async function reactionPickerDuringUpdates(h) {
+async function reactionsDuringUpdates(h) {
   const context = await h.context({
     locale: "en-US",
     viewport: { width: 360, height: 780 },
@@ -632,16 +640,21 @@ async function reactionPickerDuringUpdates(h) {
   await page.getByRole("button", { name: family }).click();
   const messageRow = page.locator('article[data-message-id="reaction-update"]');
   await messageRow.getByText("First caption").waitFor();
-  const react = messageRow.locator('[data-action="reaction"]');
   const more = messageRow.getByRole("button", {
     name: "Message actions",
     exact: true,
   });
-  await more.focus();
-  await more.press("Enter");
-  const originalReact = await react.elementHandle();
-  const originalCopy = await messageRow.locator('[data-action="copy"]')
-    .elementHandle();
+  // On a phone a held finger opens the menu, and the button beside a picture
+  // lets taps through to the picture. Assistive technology still presses it.
+  const openMenu = () => more.dispatchEvent("click");
+  const menu = page.getByRole("menu", { name: "Message actions" });
+  const face = (name) => menu.getByRole("menuitemradio", { name, exact: true });
+  const focused = (locator) =>
+    locator.evaluate((node) => node === document.activeElement);
+  const sentReactions = () =>
+    tap.sent.filter((frame) =>
+      frame.cmd === "react" && frame.messageId === message.id
+    ).map((frame) => frame.type);
   await page.evaluate(() => {
     document.addEventListener("copy", (event) => {
       globalThis.lastMessageCopy = event.target.value;
@@ -655,85 +668,63 @@ async function reactionPickerDuringUpdates(h) {
       event: { seq: seq++, chat: CHAT, ...event },
     }));
 
-  assert.equal(await react.getAttribute("aria-expanded"), "false");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  const nice = messageRow.getByRole("button", { name: "Like", exact: true });
-  await nice.waitFor();
-  assert.equal(
-    await nice.evaluate((node) => node === document.activeElement),
-    true,
-  );
-  assert.equal(await react.getAttribute("aria-expanded"), "true");
-  const group = messageRow.getByRole("group", { name: "React", exact: true });
-  assert.equal(
-    await react.getAttribute("aria-controls"),
-    await group.getAttribute("id"),
-  );
-  await page.keyboard.press("Tab");
-  assert.equal(
-    await messageRow.getByRole("button", { name: "Love", exact: true })
-      .evaluate((node) => node === document.activeElement),
-    true,
-  );
-  await page.keyboard.press("Shift+Tab");
-  const originalPicker = await messageRow.locator(".reaction-picker")
+  await more.focus();
+  await more.press("Enter");
+  const originalCopy = await messageRow.locator('[data-action="copy"]')
     .elementHandle();
+  // Reply comes first: a stray second Enter must not send a reaction.
+  assert.equal(await menu.locator(":focus").textContent(), "Reply");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focused(face("Like")), true);
+  const originalFace = await face("Like").elementHandle();
   push({ kind: "edit", message: { ...message, text: "Other caption" } });
   await messageRow.getByText("Other caption").waitFor();
-  assert.equal(await originalPicker.evaluate((node) => node.isConnected), true);
-  assert.equal(
-    await nice.evaluate((node) => node === document.activeElement),
-    true,
-  );
-  assert.equal(await originalReact.evaluate((node) => node.isConnected), true);
+  assert.equal(await originalFace.evaluate((node) => node.isConnected), true);
+  assert.equal(await focused(face("Like")), true);
+  const bounds = await menu.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 360);
+  assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 780);
   await page.keyboard.press("Enter");
-  assert.equal(
-    await more.evaluate((node) => node === document.activeElement),
-    true,
-  );
-  assert.equal(await react.getAttribute("aria-expanded"), "false");
-  assert.equal(await react.getAttribute("aria-controls"), null);
-  await chooseMessageAction(page, messageRow, "React");
-  const pickerBounds = await messageRow.locator(".reaction-picker")
-    .boundingBox();
-  const logBounds = await page.locator("#messages").boundingBox();
-  assert.ok(pickerBounds && logBounds);
-  assert.ok(
-    pickerBounds.y >= logBounds.y - 1,
-    "reaction choices start inside the log",
-  );
-  assert.ok(
-    pickerBounds.y + pickerBounds.height <= logBounds.y + logBounds.height + 1,
-    "reaction choices stay above the composer",
-  );
-  await messageRow.getByRole("button", { name: "Remove reaction", exact: true })
-    .press("Enter");
-  assert.equal(
-    await more.evaluate((node) => node === document.activeElement),
-    true,
-  );
-  assert.equal(await react.getAttribute("aria-expanded"), "false");
+  assert.equal(await menu.isVisible(), false);
+  assert.equal(await focused(more), true);
+  assert.equal(await more.getAttribute("aria-expanded"), "false");
   await until(
-    () =>
-      tap.sent.some((frame) =>
-        frame.cmd === "react" && frame.messageId === message.id &&
-        frame.type === "NICE"
-      ),
+    () => sentReactions().join() === "NICE",
     "reaction after an edit",
   );
 
-  await more.click();
-  const box = await page.getByRole("menuitem", { name: "React", exact: true })
-    .boundingBox();
+  // Choosing one's own reaction takes it back.
+  push({
+    kind: "reaction",
+    messageId: message.id,
+    reactions: [{ type: "NICE", count: 1, mine: true }],
+  });
+  await messageRow.locator(".reaction-pill.mine").waitFor();
+  await openMenu();
+  assert.equal(await face("Like").getAttribute("aria-checked"), "true");
+  assert.equal(await face("Love").getAttribute("aria-checked"), "false");
+  await face("Like").click();
+  await until(
+    () => sentReactions().join() === "NICE,UNDO",
+    "one's own reaction taken back",
+  );
+  push({ kind: "reaction", messageId: message.id, reactions: [] });
+  await messageRow.locator(".reaction-pill").waitFor({ state: "detached" });
+
+  // An update between press and release leaves the pressed face in place.
+  await openMenu();
+  const box = await face("Love").boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   push({ kind: "edit", message: { ...message, text: "Later caption" } });
   await messageRow.getByText("Later caption").waitFor();
-  assert.equal(await originalReact.evaluate((node) => node.isConnected), true);
   await page.mouse.up();
-  await nice.waitFor();
+  await until(
+    () => sentReactions().join() === "NICE,UNDO,LOVE",
+    "reaction pressed during an edit",
+  );
 
+  await openMenu();
   const oldImage = await messageRow.locator("img.media-image").elementHandle();
   push({
     kind: "edit",
@@ -746,38 +737,24 @@ async function reactionPickerDuringUpdates(h) {
   await page.waitForFunction((node) => !node.isConnected, oldImage);
   await messageRow.locator("img.media-image").waitFor();
   assert.equal(await originalRow.evaluate((node) => node.isConnected), true);
-  assert.equal(await nice.isVisible(), true);
-
-  await chooseMessageAction(page, messageRow, "React");
-  await chooseMessageAction(page, messageRow, "Reply");
+  assert.equal(await menu.isVisible(), true);
+  await menu.getByRole("menuitem", { name: "Reply", exact: true }).click();
   assert.match(
     await page.locator("#reply-label").textContent(),
     /Later caption/,
   );
   assert.equal(await originalCopy.evaluate((node) => node.isConnected), true);
-  await chooseMessageAction(page, messageRow, "Copy");
+  await openMenu();
+  await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
   assert.equal(
     await page.evaluate(() => globalThis.lastMessageCopy),
     "Later caption",
   );
-  await chooseMessageAction(page, messageRow, "React");
-  await nice.waitFor();
-  await more.click();
-  await page.keyboard.press("Escape");
-  assert.equal(await nice.isVisible(), true, "menu Escape preserves reactions");
-  assert.equal(
-    await more.evaluate((node) => node === document.activeElement),
-    true,
-  );
-  await more.click();
+  await openMenu();
   push({ kind: "unsend", messageId: message.id });
   await messageRow.getByText("Message unsent").waitFor();
-  assert.equal(await messageRow.locator(".reaction-picker").count(), 0);
-  assert.equal(await page.getByRole("menu").isVisible(), false);
-  assert.equal(
-    await messageRow.getByRole("button", { name: "React" }).count(),
-    0,
-  );
+  assert.equal(await menu.isVisible(), false);
+  assert.equal(await more.count(), 0);
   const transitionRow = page.locator(
     'article[data-message-id="reaction-transition"]',
   );
@@ -794,7 +771,7 @@ async function reactionPickerDuringUpdates(h) {
   await chooseMessageAction(page, transitionRow, "Reply");
   assert.match(await page.locator("#reply-label").textContent(), /Latest text/);
   await context.close();
-  h.step("reaction controls survive edits until the message is unsent");
+  h.step("message actions survive edits until the message is unsent");
 }
 
 async function messageInteractionsDuringUpdates(h) {
@@ -887,7 +864,10 @@ async function messageInteractionsDuringUpdates(h) {
   await receipt.filter({ hasText: "Read 2" }).waitFor();
   assert.equal(await label.evaluate((node) => node.isConnected), true);
   assert.equal(await stamp.evaluate((node) => node.isConnected), true);
-  assert.equal(await page.evaluate(() => getSelection().toString()), message.text);
+  assert.equal(
+    await page.evaluate(() => getSelection().toString()),
+    message.text,
+  );
   h.step("reaction and read updates keep selected message text");
 
   await messageRow.locator(".message-more").click();
@@ -899,11 +879,19 @@ async function messageInteractionsDuringUpdates(h) {
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
   await page.keyboard.press("Escape");
   // A replacement snapshot can remove read metadata without editing the body.
-  push({ kind: "history", messages: [{ ...message, reactions: [{ ...reactions[0], count: 2 }, reactions[1]] }] });
+  push({
+    kind: "history",
+    messages: [{
+      ...message,
+      reactions: [{ ...reactions[0], count: 2 }, reactions[1]],
+    }],
+  });
   await receipt.waitFor({ state: "detached" });
   assert.equal(await stamp.evaluate((node) => node.isConnected), true);
   assert.equal(await originalText.evaluate((node) => node.isConnected), true);
-  h.step("read counts update in place with the menu open and clear on replacement");
+  h.step(
+    "read counts update in place with the menu open and clear on replacement",
+  );
 
   const box = await quote.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1007,8 +995,8 @@ async function messageInteractionsDuringUpdates(h) {
 
 export async function review(h) {
   await messageInteractionsDuringUpdates(h);
-  await reactionPickerAfterUpdates(h);
-  await reactionPickerDuringUpdates(h);
+  await reactionsAfterUpdates(h);
+  await reactionsDuringUpdates(h);
   await olderEvent(h);
   await olderSuperseded(h);
   await unreadSyncSupersession(h);

@@ -1,6 +1,26 @@
 // Small DOM and display helpers; depends on the pure text segmenter.
 import { avatarInitial, splitText } from "./text.js";
 export const $ = (id) => document.getElementById(id);
+/** Whether a text field has the focus: on a phone the keyboard is open. */
+export const isTyping = () =>
+  document.activeElement?.matches("input, textarea") ?? false;
+/** Lets an Android phone's back button close a panel before it leaves the
+    chat, as the browser does for a dialog. Call the result with whether the
+    panel is open. */
+export function makeBackButton(close) {
+  let watcher = null;
+  return (open) => {
+    if (open === Boolean(watcher)) return;
+    watcher?.destroy();
+    watcher = null;
+    if (
+      !open || !globalThis.CloseWatcher ||
+      !globalThis.matchMedia("(pointer: coarse)").matches
+    ) return;
+    watcher = new globalThis.CloseWatcher();
+    watcher.addEventListener("close", close);
+  };
+}
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -130,7 +150,7 @@ function formatter(english, kind) {
     format = new Intl.DateTimeFormat(
       english ? "en" : "zh-TW",
       kind === "clock"
-        ? { hour: "2-digit", minute: "2-digit" }
+        ? { hour: "numeric", minute: "2-digit" }
         : { month: "short", day: "numeric" },
     );
     formatters.set(key, format);

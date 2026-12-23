@@ -1,18 +1,8 @@
 // Reading older messages must not lose the route back to live following.
-import { assert } from "./harness.js";
+import { assert, farRow } from "./harness.js";
 
-export async function readingNavigation(h, exposeFollowContext) {
-  const context = await h.context({
-    locale: "en-US",
-    viewport: { width: 390, height: 844 },
-    isMobile: true,
-    hasTouch: true,
-  });
-  await exposeFollowContext(context);
-  const page = await context.newPage();
-  await page.clock.setFixedTime(new Date("2026-06-15T12:00:00Z"));
-  await h.signIn(page);
-  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+/** One earlier day and 61 rows a minute apart, shown at the bottom. */
+async function installReadingRows(page) {
   await page.waitForFunction(() => !globalThis.__followModel.loading);
   await page.evaluate(() => {
     const model = globalThis.__followModel, ctx = globalThis.__followCtx;
@@ -36,6 +26,87 @@ export async function readingNavigation(h, exposeFollowContext) {
     model.unreadMarkId = "";
     ctx.renderMessages("bottom");
   });
+}
+
+/** Rows `from` to 361 arrive in one frame while the first row is selected. */
+function burstWhileReading(page, from) {
+  return page.evaluate(async (from) => {
+    const model = globalThis.__followModel, ctx = globalThis.__followCtx;
+    const list = document.getElementById("messages");
+    const first = list.querySelector(".message-text");
+    const range = document.createRange();
+    range.selectNodeContents(first);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    const top = first.getBoundingClientRect().top;
+    for (let i = from; i <= 361; i++) {
+      const message = globalThis.__readingMessage(i);
+      // The fixture normally spaces rows a minute apart. Keep this burst
+      // on the same day so a new day heading does not require a full render.
+      message.time = globalThis.__readingMessage(from - 1).time + i;
+      if (i === 361) message.text = "Tall live message ".repeat(50);
+      ctx.onFrame({
+        boot: model.boot,
+        event: {
+          seq: model.seq + 1,
+          kind: "message",
+          chat: model.active,
+          message,
+        },
+      });
+    }
+    await new Promise(requestAnimationFrame);
+    const shift = first.getBoundingClientRect().top - top;
+    const selected = getSelection().toString() === first.textContent;
+    const tail = list.lastElementChild;
+    const deferred = getComputedStyle(tail).contentVisibility;
+    getSelection().removeAllRanges();
+    // Jump in the same frame, before the quiet interval can expire. Check
+    // the initial bottom too: a late correction can otherwise hide a jump.
+    document.getElementById("jump-latest").click();
+    const gap = list.scrollHeight - list.clientHeight - list.scrollTop;
+    return { shift, selected, last: tail.dataset.messageId, deferred, gap };
+  }, from);
+}
+
+/** Words can be selected with a mouse; a held finger opens the menu instead. */
+export async function selectionWhileReading(h, exposeFollowContext) {
+  const context = await h.context({
+    locale: "en-US",
+    viewport: { width: 1000, height: 700 },
+  });
+  await exposeFollowContext(context);
+  const page = await context.newPage();
+  await page.clock.setFixedTime(new Date("2026-06-15T12:00:00Z"));
+  await h.signIn(page);
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await installReadingRows(page);
+  await page.locator("#messages").evaluate((list) => list.scrollTop = 0);
+  await page.locator("#jump-latest").waitFor();
+  const reading = await burstWhileReading(page, 61);
+  assert.ok(
+    Math.abs(reading.shift) <= 1 && reading.selected,
+    JSON.stringify(reading),
+  );
+  assert.equal(reading.last, "900361");
+  assert.ok(Math.abs(reading.gap) <= 2, JSON.stringify(reading));
+  await context.close();
+  h.step("a selection survives a burst of new messages while reading");
+}
+
+export async function readingNavigation(h, exposeFollowContext) {
+  const context = await h.context({
+    locale: "en-US",
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  await exposeFollowContext(context);
+  const page = await context.newPage();
+  await page.clock.setFixedTime(new Date("2026-06-15T12:00:00Z"));
+  await h.signIn(page);
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await installReadingRows(page);
   const jump = page.getByRole("button", {
     name: "Jump to latest",
     exact: true,
@@ -86,7 +157,10 @@ export async function readingNavigation(h, exposeFollowContext) {
     return list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
   });
   assert.equal(await jump.isVisible(), false);
-  assert.equal(await page.locator("#jump-latest").getAttribute("aria-describedby"), null);
+  assert.equal(
+    await page.locator("#jump-latest").getAttribute("aria-describedby"),
+    null,
+  );
   assert.equal(await day.isVisible(), false);
   assert.equal(
     await page.locator("#messages").evaluate((node) =>
@@ -183,7 +257,9 @@ export async function readingNavigation(h, exposeFollowContext) {
     const before = measure();
     deliver(globalThis.__readingMessage(200));
     await new Promise(requestAnimationFrame);
-    if (!document.querySelector('[data-message-id="900200"]')) throw new Error("trailing row not painted");
+    if (!document.querySelector('[data-message-id="900200"]')) {
+      throw new Error("trailing row not painted");
+    }
     return { before, after: measure() };
   });
   assert.ok(before.height > 150);
@@ -191,7 +267,10 @@ export async function readingNavigation(h, exposeFollowContext) {
     Math.abs(after.height - before.height) <= 1,
     JSON.stringify({ before, after }),
   );
-  assert.ok(after.scrollHeight >= before.scrollHeight, JSON.stringify({before,after}));
+  assert.ok(
+    after.scrollHeight >= before.scrollHeight,
+    JSON.stringify({ before, after }),
+  );
   await jump.click();
   await settle();
   await receive(201);
@@ -234,54 +313,26 @@ export async function readingNavigation(h, exposeFollowContext) {
   await page.locator("#messages").evaluate((list) => list.scrollTop = 0);
   await jump.waitFor();
   await settle();
-  const reading = await page.evaluate(async () => {
-    const model = globalThis.__followModel, ctx = globalThis.__followCtx;
-    const list = document.getElementById("messages");
-    const first = list.querySelector(".message-text");
-    const range = document.createRange();
-    range.selectNodeContents(first);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-    const top = first.getBoundingClientRect().top;
-    for (let i = 202; i <= 361; i++) {
-      const message = globalThis.__readingMessage(i);
-      // The fixture normally spaces rows a minute apart. Keep this burst
-      // on the same day so a new day heading does not require a full render.
-      message.time = globalThis.__readingMessage(201).time + i;
-      if (i === 361) message.text = "Tall live message ".repeat(50);
-      ctx.onFrame({
-        boot: model.boot,
-        event: { seq: model.seq + 1, kind: "message", chat: model.active, message },
-      });
-    }
-    await new Promise(requestAnimationFrame);
-    const shift = first.getBoundingClientRect().top - top;
-    const selected = getSelection().toString() === first.textContent;
-    const tail = list.lastElementChild;
-    const deferred = getComputedStyle(tail).contentVisibility;
-    getSelection().removeAllRanges();
-    // Jump in the same frame, before the quiet interval can expire. Check
-    // the initial bottom too: a late correction can otherwise hide a jump.
-    document.getElementById("jump-latest").click();
-    const gap = list.scrollHeight - list.clientHeight - list.scrollTop;
-    return { shift, selected, last: tail.dataset.messageId, deferred, gap };
-  });
-  assert.ok(Math.abs(reading.shift) <= 1 && reading.selected, JSON.stringify(reading));
+  const reading = await burstWhileReading(page, 202);
+  assert.ok(Math.abs(reading.shift) <= 1, JSON.stringify(reading));
   assert.equal(reading.last, "900361");
   assert.ok(Math.abs(reading.gap) <= 2, JSON.stringify(reading));
-  if (reading.deferred) assert.equal(reading.deferred, "auto");
+  if (reading.deferred) assert.equal(reading.deferred, farRow);
   await settle();
   await page.waitForFunction(() => {
-    const list = document.getElementById("messages"), tail = list.lastElementChild;
+    const list = document.getElementById("messages"),
+      tail = list.lastElementChild;
     return tail.getBoundingClientRect().height > 150 &&
       list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
   });
   await receive(362);
   await settle();
   assert.equal(await jump.isVisible(), false);
-  assert.ok(await page.locator("#messages").evaluate((list) =>
-    list.scrollHeight - list.clientHeight - list.scrollTop <= 2
-  ));
+  assert.ok(
+    await page.locator("#messages").evaluate((list) =>
+      list.scrollHeight - list.clientHeight - list.scrollTop <= 2
+    ),
+  );
   await page.locator("#messages").evaluate((list) => list.scrollTop = 0);
   await jump.waitFor();
   await page.evaluate(() => {
@@ -301,12 +352,18 @@ export async function readingNavigation(h, exposeFollowContext) {
   await page.waitForFunction(() => {
     const tail = document.getElementById("messages").lastElementChild;
     const visibility = getComputedStyle(tail).contentVisibility;
-    return tail.dataset.messageId === "900370" && (!visibility || visibility === "visible");
+    return tail.dataset.messageId === "900370" &&
+      (!visibility || visibility === "visible");
   });
-  assert.equal(await page.locator("#messages").evaluate((list) => list.scrollTop), 0);
+  assert.equal(
+    await page.locator("#messages").evaluate((list) => list.scrollTop),
+    0,
+  );
   await jump.click();
   await settle();
   assert.equal(await jump.isVisible(), false);
-  h.step("offscreen bursts preserve selection and restore measured live following");
+  h.step(
+    "offscreen bursts preserve selection and restore measured live following",
+  );
   await context.close();
 }

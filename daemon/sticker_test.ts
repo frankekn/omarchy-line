@@ -26,6 +26,7 @@ export {
   sendSticker,
   stickerArgs,
   stickerImageUrl,
+  stickerTabUrl,
   stickerListRefusal,
   stickersFresh,
   shopVersion,
@@ -99,6 +100,7 @@ interface StickerModule {
     requestId?: string,
   ): Record<string, unknown>;
   stickerImageUrl(id: string, animated: boolean): string;
+  stickerTabUrl(id: string): string;
   stickerListRefusal(error: unknown): Record<string, unknown>;
   stickersFresh(at: number, now: number): boolean;
 }
@@ -118,6 +120,12 @@ Deno.test("a sticker URL is the file the panel already draws incoming ones from"
     m.stickerImageUrl("52002734", false),
     "https://stickershop.line-scdn.net/stickershop/v1/sticker/52002734/android/sticker.png",
   );
+});
+
+Deno.test("a pack's tab picture is beside its product JSON", async () => {
+  const m = await mod();
+  const folder = m.productInfoUrl("11537").replace(/[^/]+$/, "");
+  assertEquals(m.stickerTabUrl("11537"), `${folder}tab_on.png`);
 });
 
 Deno.test("an animated package points at the other file, same id", async () => {

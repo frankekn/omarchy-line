@@ -1,6 +1,8 @@
 // Sticker loading and sends. Uses connection and injected view actions.
+import { makeRecentStickers } from "./sticker-recents.js";
 export function createStickersController(ctx) {
   const model = ctx.model, t = ctx.t;
+  const recents = makeRecentStickers();
   function closeStickerPicker() {
     model.stickerOpen = false;
     ctx.setStickerVisible(false);
@@ -35,6 +37,23 @@ export function createStickersController(ctx) {
       ctx.showStickerError(error.message || t("genericError"));
     }
   }
+  /** The stickers sent last, as far as this account still owns them. */
+  function recentStickers() {
+    const found = [];
+    for (const { packageId, stickerId } of recents.read(model.account)) {
+      const pack = model.stickerPacks?.find((item) =>
+        String(item.id) === packageId
+      );
+      const sticker = pack?.stickers?.find((item) =>
+        String(item.id) === stickerId
+      );
+      if (sticker) found.push({ pack, sticker });
+    }
+    return found;
+  }
+  function forgetStickers(account) {
+    recents.forget(account);
+  }
   function selectSticker(pack, sticker, url) {
     const chat = model.active;
     const ready = ctx.isTransportReady
@@ -56,7 +75,15 @@ export function createStickersController(ctx) {
         stickerUrl: url,
       }),
     );
-    closeStickerPicker();
+    recents.add(model.account, payload.packageId, payload.stickerId);
+    ctx.stickerSent();
   }
-  return { loadStickers, selectSticker, closeStickerPicker, toggleStickers };
+  return {
+    loadStickers,
+    recentStickers,
+    forgetStickers,
+    selectSticker,
+    closeStickerPicker,
+    toggleStickers,
+  };
 }

@@ -514,11 +514,12 @@ async function contrast(h) {
     // Capture previews before switching themes: inheriting the active palette
     // would otherwise pass when checking the currently selected swatch.
     const previews = await page.locator("#themes .theme-swatch").evaluateAll(
-      (nodes) => Object.fromEntries(nodes.map((node) => [node.dataset.theme, [
-        getComputedStyle(node).backgroundColor,
-        getComputedStyle(node, "::before").backgroundColor,
-        getComputedStyle(node, "::after").backgroundColor,
-      ]])),
+      (nodes) =>
+        Object.fromEntries(nodes.map((node) => [node.dataset.theme, [
+          getComputedStyle(node).backgroundColor,
+          getComputedStyle(node, "::before").backgroundColor,
+          getComputedStyle(node, "::after").backgroundColor,
+        ]])),
     );
     for (const theme of themes) {
       await page.evaluate((theme) => {
@@ -530,7 +531,9 @@ async function contrast(h) {
         });
       }, theme);
       const contrast = await page.evaluate(() => {
-        const incoming = document.querySelector('[data-message-id="contrast-incoming"] .bubble');
+        const incoming = document.querySelector(
+          '[data-message-id="contrast-incoming"] .bubble',
+        );
         const luminance = (color) => {
           const [r, g, b] = color.match(/\d+/g).map((value) => {
             const c = Number(value) / 255;
@@ -541,10 +544,14 @@ async function contrast(h) {
         const fill = luminance(getComputedStyle(incoming).backgroundColor);
         function ratio(color) {
           const other = luminance(color);
-          return (Math.max(fill, other) + 0.05) / (Math.min(fill, other) + 0.05);
+          return (Math.max(fill, other) + 0.05) /
+            (Math.min(fill, other) + 0.05);
         }
         return {
-          background: ratio(getComputedStyle(document.querySelector(".conversation")).backgroundColor),
+          background: ratio(
+            getComputedStyle(document.querySelector(".conversation"))
+              .backgroundColor,
+          ),
           text: [".message-text", ".quote-excerpt", "a"].map((selector) =>
             ratio(getComputedStyle(incoming.querySelector(selector)).color)
           ),

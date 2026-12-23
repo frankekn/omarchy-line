@@ -38,9 +38,21 @@ import { notifications } from "./notifications.js";
 import { logoutKept } from "./logout-kept.js";
 import { debugLogs } from "./debug-logs.js";
 import { sendFeel } from "./send-feel.js";
+import { openFeel } from "./open-feel.js";
+import { likeLine } from "./like-line.js";
+import { likeLineView } from "./like-line-view.js";
+import { likeLineList } from "./like-line-list.js";
+import { likeLinePhone } from "./like-line-phone.js";
+import { likeLineStickers } from "./like-line-stickers.js";
 
 const suites = {
   "send-feel": sendFeel,
+  "open-feel": openFeel,
+  "like-line": likeLine,
+  "like-line-view": likeLineView,
+  "like-line-list": likeLineList,
+  "like-line-phone": likeLinePhone,
+  "like-line-stickers": likeLineStickers,
   deletes,
   albums,
   "lightbox-fit": lightboxFit,

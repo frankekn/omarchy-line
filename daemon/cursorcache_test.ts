@@ -153,8 +153,10 @@ Deno.test("history pins its returned oldest message and media uses its captured 
       finalizer.indexOf("cursors.set(out.id, {"),
     "reloading a message refreshes its Map insertion order before eviction",
   );
+  // What it does is pinned in historyopen_test.ts: a page never starts from
+  // another chat's cursor.
   assert(
-    source.includes("!end || end.chat !== chatMid"),
+    source.includes("cursor?.chat === chatMid ? cursor : undefined"),
   );
   assertEquals(
     source.match(/cursor\.chat !== String\(req\.chat \?\? ""\)/g)?.length,

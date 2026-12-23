@@ -1,6 +1,6 @@
 // Composer DOM and keyboard events. State changes are sent to controller
 // actions.
-import { $ } from "./dom.js";
+import { $, isTyping } from "./dom.js";
 export function shouldAutoFocusComposer(
   width = globalThis.innerWidth,
   match = globalThis.matchMedia,
@@ -48,6 +48,12 @@ export function createComposerView(ctx) {
   function focusComposer(auto = false) {
     if (auto && !shouldAutoFocusComposer()) return;
     $("message-input").focus();
+  }
+  /** Like the app: going back puts the keyboard away. */
+  function closeKeyboard() {
+    if (isTyping() && globalThis.matchMedia("(pointer: coarse)").matches) {
+      document.activeElement.blur();
+    }
   }
   function clearComposer() {
     composing = false;
@@ -115,27 +121,84 @@ export function createComposerView(ctx) {
     container.hidden = false;
   }
   const viewport = globalThis.visualViewport;
+  // The viewport while nobody is typing, to tell how much a keyboard takes.
+  let rest = null;
+  function keyboardHeight() {
+    return rest && rest.width === viewport.width
+      ? Math.round(rest.height - viewport.height)
+      : 0;
+  }
+  function measureKeyboard() {
+    if (!viewport || viewport.scale !== 1) return;
+    if (!isTyping() || rest?.width !== viewport.width) {
+      rest = { width: viewport.width, height: viewport.height };
+    } else if (keyboardHeight() > 100) {
+      // The sticker picker takes the keyboard's place.
+      document.documentElement.style.setProperty(
+        "--keyboard-height",
+        `${keyboardHeight()}px`,
+      );
+    }
+  }
+  /** Chrome on Android makes the page shorter for the keyboard. An iPhone only
+      lays it over the page. */
+  function isPageShortened() {
+    return Boolean(viewport) && keyboardHeight() > 100 &&
+      document.documentElement.clientHeight - viewport.height < 100;
+  }
+  let undone = 0, refit = 0, visibleTop = 0;
+  /**
+   * An iPhone also moves the page up until the field shows, and the header off
+   * the screen. Some versions scroll the document for that, which can be
+   * undone, though not against one that insists. The others only move the
+   * visible part.
+   */
+  function pageMovedUp() {
+    const before = globalThis.scrollY;
+    if (before > 0 && undone < 3) {
+      undone++;
+      globalThis.scrollTo(0, 0);
+    }
+    return viewport.offsetTop - (before - globalThis.scrollY);
+  }
+  function setVisibleTop(top) {
+    visibleTop = top;
+    const { style } = document.documentElement;
+    if (top) style.setProperty("--visible-top", `${top}px`);
+    else style.removeProperty("--visible-top");
+  }
+  /** Keep the header and the message field in the part the keyboard leaves. */
   function fitComposerViewport() {
+    clearTimeout(refit);
     const app = $("app");
-    if (
-      !viewport || document.activeElement !== $("message-input") ||
-      !globalThis.matchMedia("(max-width: 700px), (pointer: coarse)").matches ||
-      viewport.scale !== 1
-    ) {
+    const typing = Boolean(viewport) &&
+      document.activeElement === $("message-input") &&
+      globalThis.matchMedia("(max-width: 700px), (pointer: coarse)").matches &&
+      viewport.scale === 1 && viewport.height > 0;
+    app.classList.toggle("keyboard-open", typing && keyboardHeight() > 100);
+    if (!typing) {
+      undone = 0;
       app.style.height = "";
+      setVisibleTop(0);
       return;
     }
-    const bottom = viewport.offsetTop + viewport.height;
-    const height = Math.min(
-      globalThis.innerHeight,
-      bottom - app.getBoundingClientRect().top,
-    );
-    app.style.height = `${Math.max(0, height)}px`;
+    const moved = pageMovedUp();
+    const above = app.getBoundingClientRect().top - visibleTop;
+    const covered = document.documentElement.clientHeight - viewport.height;
+    app.style.height = `${viewport.height}px`;
+    setVisibleTop(Math.max(0, Math.min(moved - above, covered)));
   }
+  measureKeyboard();
+  viewport?.addEventListener("resize", measureKeyboard);
   viewport?.addEventListener("resize", fitComposerViewport);
   viewport?.addEventListener("scroll", fitComposerViewport);
   $("message-input").addEventListener("focus", fitComposerViewport);
-  $("message-input").addEventListener("blur", fitComposerViewport);
+  // A tap takes the focus before its click. Nothing may move until then, or
+  // the click misses what was tapped.
+  $("message-input").addEventListener("blur", () => {
+    clearTimeout(refit);
+    refit = setTimeout(fitComposerViewport, 50);
+  });
   $("cancel-reply").addEventListener("click", () => ctx.cancelReply());
   $("message-input").addEventListener("compositionstart", () => {
     composing = true;
@@ -209,6 +272,9 @@ export function createComposerView(ctx) {
     resizeComposer,
     updateReply,
     focusComposer,
+    closeKeyboard,
+    fitComposerViewport,
+    isPageShortened,
     clearComposer,
     renderSuggestions,
   };

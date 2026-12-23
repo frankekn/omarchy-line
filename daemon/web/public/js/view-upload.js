@@ -1,9 +1,10 @@
 // File picker, clipboard and drop DOM. Sends user actions to upload controller.
-import { $ } from "./dom.js";
+import { $, makeBackButton } from "./dom.js";
 export function createUploadView(ctx) {
   const model = ctx.model, t = ctx.t;
   const attach = $("attach");
   const attachMenu = $("attach-menu");
+  const closeOnBack = makeBackButton(() => setAttachMenuOpen(false));
   const narrowScreen = typeof globalThis.matchMedia === "function"
     ? globalThis.matchMedia("(max-width: 700px)")
     : null;
@@ -16,6 +17,7 @@ export function createUploadView(ctx) {
       ctx.setMentionOpen?.(false);
     }
     attachMenu.hidden = !next;
+    closeOnBack(next);
     if (narrow) {
       attach?.setAttribute("aria-controls", "attach-menu");
       attach?.setAttribute("aria-expanded", String(next));

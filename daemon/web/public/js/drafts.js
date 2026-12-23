@@ -344,6 +344,7 @@ export function createDraftStore(
     try {
       storage.removeItem(lastKey);
     } catch { /* storage is unavailable */ }
+    return account;
   }
   return {
     saveStorage,

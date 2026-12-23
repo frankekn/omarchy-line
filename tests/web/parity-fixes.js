@@ -227,11 +227,11 @@ function picture(h, id, file, time = Date.now()) {
   };
 }
 
-async function pictureFixture(h, messages, hooks = {}) {
+async function pictureFixture(h, messages, hooks = {}, hasTouch = true) {
   const context = await h.context({
     locale: "en-US",
     viewport: { width: 1200, height: 850 },
-    hasTouch: true,
+    hasTouch,
   });
   const page = await context.newPage();
   const histories = new Set();
@@ -621,47 +621,30 @@ export async function shortcutFocus(h) {
   h.step("character-shortcuts-require-focused-components");
 }
 
-export async function reactionEscape(h) {
+export async function escapePriority(h) {
   const now = Date.now();
   const messages = [
     picture(h, "reaction-1", "stub-shot1.png", now),
     picture(h, "reaction-2", "stub-shot2.png", now + 1),
   ];
-  const { context, page } = await pictureFixture(h, messages);
+  // A touch screen shows the stickers or the message field, never both.
+  const { context, page } = await pictureFixture(h, messages, {}, false);
   const first = page.locator('article[data-message-id="reaction-1"]');
   const second = page.locator('article[data-message-id="reaction-2"]');
   await first.getByRole("button", { name: "Message actions" }).click();
   await page.getByRole("menuitem", { name: "Reply", exact: true }).click();
   await page.locator("#stickers").click();
-  await first.getByRole("button", { name: "Message actions" }).click();
-  await page.getByRole("menuitem", { name: "React", exact: true }).click();
-  await second.getByRole("button", { name: "Message actions" }).click();
-  await page.getByRole("menuitem", { name: "React", exact: true }).click();
-  assert.equal(await page.locator(".reaction-picker").count(), 2);
-  assert.equal(
-    await first.locator('[data-action="reaction"]')
-      .getAttribute("aria-expanded"),
-    "true",
-  );
-  await second.getByRole("button", { name: "Love", exact: true }).focus();
+  const more = second.getByRole("button", { name: "Message actions" });
+  const menu = page.getByRole("menu", { name: "Message actions" });
+  await more.click();
+  await menu.getByRole("menuitemradio", { name: "Love", exact: true }).focus();
   await page.keyboard.press("Escape");
-  assert.equal(await page.locator(".reaction-picker").count(), 0);
+  assert.equal(await menu.isVisible(), false);
   assert.equal(
-    await second.getByRole("button", { name: "Message actions" }).evaluate(
-      (node) => node === document.activeElement,
-    ),
+    await more.evaluate((node) => node === document.activeElement),
     true,
   );
-  assert.equal(
-    await first.locator('[data-action="reaction"]')
-      .getAttribute("aria-expanded"),
-    "false",
-  );
-  assert.equal(
-    await second.locator('[data-action="reaction"]')
-      .getAttribute("aria-controls"),
-    null,
-  );
+  assert.equal(await more.getAttribute("aria-expanded"), "false");
   assert.equal(await page.locator("#sticker-picker").isVisible(), true);
   assert.equal(
     await page.locator("#workspace").evaluate((node) =>
@@ -669,9 +652,6 @@ export async function reactionEscape(h) {
     ),
     true,
   );
-  await first.getByRole("button", { name: "Message actions" }).click();
-  await page.getByRole("menuitem", { name: "React", exact: true }).click();
-  assert.equal(await page.locator(".reaction-picker").count(), 1);
   const input = page.locator("#message-input");
   await input.fill("@ST");
   await page.getByRole("option", { name: "@STUB 媽" }).waitFor();
@@ -686,9 +666,6 @@ export async function reactionEscape(h) {
     return event.defaultPrevented;
   });
   assert.equal(composing, false);
-  assert.equal(await page.locator(".reaction-picker").count(), 1);
-  await page.keyboard.press("Escape");
-  assert.equal(await page.locator(".reaction-picker").count(), 0);
   assert.equal(await page.locator("#mention-picker").isVisible(), true);
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#mention-picker").isHidden(), true);
@@ -711,7 +688,7 @@ export async function reactionEscape(h) {
     false,
   );
   await context.close();
-  h.step("reaction-escape-priority");
+  h.step("escape-priority");
 }
 
 export async function lightboxUpdates(h) {
@@ -1261,7 +1238,7 @@ export async function parityFixes(h) {
   await lightboxModifiers(h);
   await shortcutScope(h);
   await shortcutFocus(h);
-  await reactionEscape(h);
+  await escapePriority(h);
   await lightboxUpdates(h);
   await lightboxFailure(h);
   await lightboxOriginal(h);

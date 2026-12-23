@@ -2,7 +2,7 @@
 // No browser or application dependencies.
 import { applyEvent } from "./protocol.js";
 
-export const HISTORY_CACHE_MAX_CHATS = 10;
+export const HISTORY_CACHE_MAX_CHATS = 30;
 export const HISTORY_CACHE_MAX_MESSAGES = 50;
 
 function cacheKey(account, chat) {

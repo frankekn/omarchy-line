@@ -19,7 +19,8 @@ of them must update this page in the same commit.
   or an unsend reaches LINE only when you do it in the panel, on the
   [web page](docs/web.md), or through an explicit CLI/MCP action without
   `ENIL_READONLY=1` / `ENIL_AGENT_DRAFT_ONLY=1`. Read receipts go to LINE
-  only for the chat you are viewing, and can be switched to `manual` or
+  only for the chat you are viewing, or for one you mark as read from the web
+  page's chat list. They can be switched to `manual` or
   `off` across all clients via `ENIL_READ_RECEIPT_MODE`. In the
   `Center of screen` and `App window` placements, a chat stays in the right
   pane after you press Esc to go back to the list, but it gets no read
@@ -189,10 +190,21 @@ read receipt and cannot lift an account restriction.
   and roughly when the image was fetched. The request is a plain `GET` with
   no cookies and no LINE token. The daemon refuses `http:` addresses and
   hosts that resolve to private addresses.
-- The web page loads stickers, LINE emoji in messages, and FLEX images
-  directly from their HTTPS URLs. Their hosts can see the browser's IP address
-  and the requested URL; the browser's own third-party cookie settings also
-  apply.
+- The web page loads stickers and the pictures of their packs, LINE emoji in
+  messages, FLEX images, and the pictures official accounts send as rich
+  messages directly from their HTTPS URLs. Their hosts can see the browser's
+  IP address and the requested URL; the browser's own third-party cookie
+  settings also apply.
+- Opening a person from a group whose messages are not stored here asks LINE
+  once per login for the newest messages with them, also when they are not in
+  the chat list, even if the answer was empty. It is the same kind of read as
+  opening a chat, follows the read receipt setting, and is not sent while the
+  account is restricted. Links, reconnects and Agents do not cause it.
+- Group events (invitations, removals) name people. The daemon asks LINE for
+  the names it does not have in batches of up to 100, together with the
+  senders of the page, and never one person at a time. At most five people per
+  event are looked up; the others, and those LINE gives no name for, are only
+  counted. Nothing is asked while the account is restricted.
 - When Web Push is enabled in the web page's Settings, the daemon sends
   encrypted HTTP `POST` payloads (`aes128gcm` per RFC 8291 with VAPID
   authentication) to your browser's push relay (FCM, APNs, Mozilla, WNS, or
@@ -282,7 +294,8 @@ login.
 | `logs/debug.jsonl` (`logs/debug.1.jsonl`, `logs/debug.2.jsonl`) | Privacy-redacted structured local debug logs (mode `0600` inside `0700` dir, 4 MiB × 3 = 12 MiB rotation cap), combining daemon events and authenticated Web/PWA diagnostics (`ENIL_LOG_LEVEL`, default `info`). Redacts LINE mids, tokens, cookies, web keys, PINs, QR URLs, home paths, and message bodies; zero outbound telemetry. |
 
 Each browser also stores its web sign-in cookie and local drafts, reply
-targets, mentions and unconfirmed sends, keeps offline copies of recent
+targets, mentions and unconfirmed sends, keeps the ids of the last 16
+stickers sent from it for each account, keeps offline copies of recent
 chats and history in IndexedDB, and may keep thumbnails and profile pictures
 in its media cache. When a durable replay gap is confirmed, the browser clears
 cached histories for that account in the current profile, including closed chats.
@@ -308,8 +321,9 @@ storage record so other tabs can update their own records independently. While c
 syncs committed draft text with daemon `drafts.json` after IME composition
 finishes. It can
 review, edit, dismiss, or approve Agent suggested drafts. Leaving the web
-page clears its cookie but does not clear those drafts or revoke copied
-cookies. Clear the site's data and browser cache on each device to remove its
+page clears its cookie but does not clear those drafts or sticker ids, or
+revoke copied cookies. A LINE logout clears that account's drafts and sticker
+ids in the browser when the page receives the logged-out state. Clear the site's data and browser cache on each device to remove its
 browser data. Change the web key and restart the daemon to revoke copied
 cookies.
 

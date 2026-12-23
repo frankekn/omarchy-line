@@ -1,10 +1,13 @@
 // Draft, reply, mention, and collaborative suggestion state for the composer.
 // Uses the injected draft store and view actions.
 import { makeDraftSync } from "./draft-sync.js";
-import { createSyncEngine } from "./sync-engine.js";
+import { personName } from "./protocol.js";
+import { createSyncEngine, isGroupChat } from "./sync-engine.js";
 
 // Match DRAFT_SUGGESTIONS_PER_CHAT_MAX in daemon/modules/drafts.ts.
 const MAX_SUGGESTIONS = 20;
+// The only shape the daemon accepts for a mentioned person.
+const MEMBER_MID = /^u[0-9a-f]{32}$/;
 
 export function createComposerController(ctx) {
   const model = ctx.model;
@@ -202,7 +205,7 @@ export function createComposerController(ctx) {
     const choices = "all".includes(query) ? [{ name: "All", all: true }] : [];
     for (const item of model.members) {
       if (
-        item.name && /^u[0-9a-f]{32}$/.test(String(item.mid || "")) &&
+        item.name && MEMBER_MID.test(String(item.mid || "")) &&
         String(item.name).toLocaleLowerCase().includes(query)
       ) {
         choices.push(item);
@@ -244,6 +247,24 @@ export function createComposerController(ctx) {
       ...(item.all ? { all: true } : { mid: String(item.mid) }),
     });
     model.mentionIndex = 0;
+    showMentions(false);
+    ctx.resizeComposer();
+    saveComposer();
+    ctx.focusComposer();
+  }
+  /** Like LINE: mention someone at the cursor, from a tap on their name. */
+  function mentionMember(mid, name) {
+    if (!isGroupChat(model.active) || !MEMBER_MID.test(mid)) return;
+    // An id in place of a name must not end up in the message.
+    if (!personName(name)) return;
+    const { text, cursor, end, composing } = ctx.readComposer();
+    if (composing) return;
+    const lead = cursor > 0 && !/\s/u.test(text[cursor - 1]) ? " " : "";
+    const label = `@${name}`, start = cursor + lead.length;
+    ctx.replaceComposerRange(`${lead}${label} `, cursor, end);
+    const after = ctx.readComposer();
+    adjustMentions(text, after.text, after.cursor);
+    model.mentions.push({ start, end: start + label.length, label, mid });
     showMentions(false);
     ctx.resizeComposer();
     saveComposer();
@@ -392,6 +413,7 @@ export function createComposerController(ctx) {
     reopenMentionPicker,
     moveMention,
     chooseMention,
+    mentionMember,
     applyDraftEvent,
     refreshDaemonDrafts,
     useSuggestion,

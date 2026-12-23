@@ -14,6 +14,7 @@
 import type {
   Json,
   PluginMessage,
+  PluginPhotoGroup,
   PluginReaction,
   PluginReadBy,
 } from "./types.ts";
@@ -396,6 +397,22 @@ function reactionsFromRaw(list: unknown): Map<string, string> {
     out.set(mid, type);
   }
   return out;
+}
+
+/**
+ * Photos sent in one go share a `GID`; `GSEQ` is this one's place among
+ * `GTOTAL`. LINE's apps draw such a set as one grid. "0" is what a sender
+ * puts there before LINE has assigned the set its id.
+ */
+function photoGroupOf(meta: Record<string, unknown>): PluginPhotoGroup | null {
+  const id = String(meta.GID ?? "");
+  const index = Number(meta.GSEQ), total = Number(meta.GTOTAL);
+  if (
+    !/^[A-Za-z0-9_-]{1,64}$/.test(id) || id === "0" ||
+    !Number.isSafeInteger(index) || !Number.isSafeInteger(total) ||
+    total < 2 || total > 100 || index < 1 || index > total
+  ) return null;
+  return { id, index, total };
 }
 
 /** Moves one person's choice. UNDO (or nothing) drops their row. */
@@ -787,6 +804,7 @@ export {
   panelRequestId,
   parseMentionMeta,
   parseSticonMeta,
+  photoGroupOf,
   postPreviewSource,
   previewableMessage,
   RANGE_MAX_DEPTH,

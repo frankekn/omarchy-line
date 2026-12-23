@@ -272,11 +272,14 @@ Deno.test("a slower open's republish neither repeats nor rolls back a newer page
   assertEquals(m.errors, []);
 });
 
-Deno.test("history answers empty page without LINE RPCs when chat has no cursor and no stored rows", async () => {
+Deno.test("a chat with no cursor and no stored rows asks LINE once, and only when a person is opened", async () => {
   const dir = await Deno.makeTempDir({ prefix: "enil-history-empty-" });
   const daemonDir = new URL(".", import.meta.url).pathname;
   const peerEmpty = "u" + "0".repeat(31) + "7";
   const peerStored = "u" + "0".repeat(31) + "8";
+  const peerOutside = "u" + "0".repeat(31) + "9";
+  const peerRefused = "u" + "0".repeat(31) + "a";
+  const peerHeld = "u" + "0".repeat(31) + "b";
   const script = `
     import type { Client } from "@evex/linejs";
     import { eventLog, messageIndex, messageStore, STATE_DIR } from "./modules/env.ts";
@@ -289,9 +292,15 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
     setMe({ mid: "${ME}", displayName: "Me" });
     let readRangeCalls = 0;
     let fetchCalls = 0;
+    const recentCalls = [];
+    let recent = async () => [];
     const fakeClient = {
       base: {
         talk: {
+          getRecentMessagesV2: async (request) => {
+            recentCalls.push([request.messageBoxId, request.messagesCount]);
+            return await recent();
+          },
           getMessageReadRange: async () => {
             readRangeCalls++;
             return [];
@@ -306,13 +315,52 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
     } as unknown as Client;
     setClient(fakeClient);
 
-    const emptyRes = await handle({ cmd: "history", chat: "${peerEmpty}" });
+    // A link, a reconnect or an agent can name any id: no request.
+    const unasked = await handle({ cmd: "history", chat: "${peerEmpty}" });
+    const afterUnasked = recentCalls.length + fetchCalls + readRangeCalls;
+
+    const emptyRes = await handle({ cmd: "history", chat: "${peerEmpty}", recent: true });
     const afterEmptyRange = readRangeCalls;
     const afterEmptyFetch = fetchCalls;
+
+    const afterEmptyRecent = recentCalls.length;
+    const emptyAgain = await handle({ cmd: "history", chat: "${peerEmpty}", recent: true });
+    const emptyAgainAsked = recentCalls.length + fetchCalls + readRangeCalls -
+      afterEmptyRecent - afterEmptyFetch - afterEmptyRange;
 
     const beforeRes = await handle({ cmd: "history", chat: "${peerEmpty}", before: "100" });
     const afterBeforeRange = readRangeCalls;
     const afterBeforeFetch = fetchCalls;
+
+    // LINE still has messages with someone who is not in the chat list.
+    const row = (id, text) => ({ id, from: "${peerOutside}", to: "${ME}", createdTime: 1700000000000 + Number(id), contentType: "NONE", text });
+    recent = async () => [row("202", "newer"), row("201", "older")];
+    const outside = await handle({ cmd: "history", chat: "${peerOutside}", count: 30, recent: true });
+    const outsideCall = recentCalls.at(-1);
+    await messageStore.flush();
+    const outsideAgain = await handle({ cmd: "history", chat: "${peerOutside}", count: 30, recent: true });
+    const outsideCalls = recentCalls.length;
+    // A message of that chat cannot page back through another one.
+    const askedSoFar = recentCalls.length + fetchCalls + readRangeCalls;
+    const foreign = await handle({ cmd: "history", chat: "${peerEmpty}", before: "201" });
+    const foreignRepair = await handle({ cmd: "history", chat: "${peerEmpty}", before: "201", refresh: true });
+    const foreignAsked = recentCalls.length + fetchCalls + readRangeCalls - askedSoFar;
+    // A dead line is a failure, or it would read as "no messages yet". It is
+    // no answer either, so the next open asks again.
+    recent = async () => { throw new Error("fetch failed"); };
+    const offline = await handle({ cmd: "history", chat: "${peerRefused}", recent: true }).then(() => "answered", () => "failed");
+    // So is a server error nobody has classified.
+    const broken = [];
+    for (const text of ["INTERNAL_ERROR", "SERVER_BUSY", "HTTP 503", "Unexpected end of input", "MESSAGE_NOT_FOUND"]) {
+      recent = async () => { throw new Error(text); };
+      broken.push(await handle({ cmd: "history", chat: "${peerRefused}", recent: true }).then(() => "answered", () => "failed"));
+    }
+    // LINE refuses a chat it never had: an empty conversation, not an error.
+    recent = async () => { throw new Error("TalkException NOT_FOUND"); };
+    const refusedBefore = recentCalls.length;
+    const refused = await handle({ cmd: "history", chat: "${peerRefused}", recent: true });
+    await handle({ cmd: "history", chat: "${peerRefused}", recent: true });
+    const refusedAsked = recentCalls.length - refusedBefore;
 
     messageStore.append("${ME}", "${peerStored}", [{
       id: "101",
@@ -362,14 +410,35 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
     // The same refusal from the current account must still halt traffic.
     const current = await createLocalBridgeBus().dispatch({...page, id: 2, refresh:true});
     const held = current.ok === false && !!restriction;
+    const heldCalls = recentCalls.length;
+    const heldEmpty = await handle({ cmd: "history", chat: "${peerHeld}", recent: true });
+    const heldAsked = recentCalls.length - heldCalls;
     await flushStateFiles();
     setClient(null);
     eventLog.close();
     messageIndex.close();
     console.log(JSON.stringify({
+      unasked,
+      afterUnasked,
       emptyRes,
+      emptyAgain,
+      emptyAgainAsked,
+      refusedAsked,
+      broken,
       afterEmptyRange,
       afterEmptyFetch,
+      afterEmptyRecent,
+      outsideCall,
+      outside: outside.data.map((m) => [m.id, m.text]),
+      outsideAgain: outsideAgain.data.map((m) => m.id),
+      outsideCalls,
+      foreign,
+      foreignRepair,
+      foreignAsked,
+      refused,
+      offline,
+      heldEmpty,
+      heldAsked,
       beforeRes,
       afterBeforeRange,
       afterBeforeFetch,
@@ -394,11 +463,29 @@ Deno.test("history answers empty page without LINE RPCs when chat has no cursor 
     assertEquals(out.success, true, stderr);
     const lastLine = stdout.split("\n").pop() ?? "";
     assertEquals(JSON.parse(lastLine), {
+      unasked: { ok: true, data: [] },
+      afterUnasked: 0,
       emptyRes: { ok: true, data: [] },
-      afterEmptyRange: 0,
+      emptyAgain: { ok: true, data: [] },
+      emptyAgainAsked: 0,
+      refusedAsked: 1,
+      broken: Array(5).fill("failed"),
+      afterEmptyRange: 1,
       afterEmptyFetch: 0,
+      afterEmptyRecent: 1,
+      outsideCall: [peerOutside, 30],
+      outside: [["201", "older"], ["202", "newer"]],
+      outsideAgain: ["201", "202"],
+      outsideCalls: 2,
+      foreign: { ok: false, error: "沒有這個聊天室的游標" },
+      foreignRepair: { ok: false, error: "沒有這個聊天室的游標" },
+      foreignAsked: 0,
+      refused: { ok: true, data: [] },
+      offline: "failed",
+      heldEmpty: { ok: true, data: [] },
+      heldAsked: 0,
       beforeRes: { ok: false, error: "沒有這個聊天室的游標" },
-      afterBeforeRange: 0,
+      afterBeforeRange: 1,
       afterBeforeFetch: 0,
       repair: {
         cached: ["99"],

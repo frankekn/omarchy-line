@@ -158,10 +158,13 @@ async function desktop(h) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.keyboard.press("Tab");
   await page.locator("#empty-unread:focus-visible").waitFor();
-  assert.deepEqual(await page.locator(".art-next").evaluate((node) => {
-    const style = getComputedStyle(node);
-    return [style.opacity, style.transitionDuration];
-  }), ["1", "0s"]);
+  assert.deepEqual(
+    await page.locator(".art-next").evaluate((node) => {
+      const style = getComputedStyle(node);
+      return [style.opacity, style.transitionDuration];
+    }),
+    ["1", "0s"],
+  );
   await page.emulateMedia({ reducedMotion: null });
   h.step("list-header-buttons-and-empty-pane");
 

@@ -12,7 +12,9 @@ import { loadBlock } from "./slice_helper.ts";
 
 interface Module {
   warmPageNames(
-    page: Array<{ raw: { from?: string } }>,
+    page: Array<
+      { raw: { from?: string; contentType?: string; contentMetadata?: object } }
+    >,
     owner: object,
     generation: number,
   ): Promise<void>;
@@ -27,7 +29,13 @@ interface Module {
 
 const PRELUDE = `
 type Client = object;
-type TalkMsg = { raw: { from?: string } };
+type Json = Record<string, unknown>;
+type TalkMsg = {
+  raw: { from?: string; contentType?: string; contentMetadata?: Json };
+};
+import { chatEventPeople } from ${
+  JSON.stringify(new URL("./modules/chatevent.ts", import.meta.url).href)
+};
 export const calls = { batches: [] as string[][], single: [] as string[] };
 export const nameCache = new Map<string, string>();
 export const owner = {};
@@ -107,4 +115,50 @@ Deno.test("a refusal on the batch stops the per-mid lookups", async () => {
   await m.warmPageNames(page("a", "b", "c"), m.owner, 1);
   assertEquals(m.calls.batches.length, 1);
   assertEquals(m.calls.single, []);
+});
+
+const mid = (n: number) => "u" + String(n).padStart(32, "0");
+const invitation = (from: string, members: string[]) => ({
+  raw: {
+    from,
+    contentType: "CHATEVENT",
+    contentMetadata: {
+      LOC_KEY: "C_MI",
+      LOC_ARGS: `${from}\x1e${members.join("\x1f")}`,
+    },
+  },
+});
+
+Deno.test("a page of invitations asks for its people in the same batch, never one by one", async () => {
+  const m = await load();
+  const inviter = mid(1);
+  const events = Array.from(
+    { length: 50 },
+    (_, i) =>
+      invitation(
+        inviter,
+        Array.from({ length: 5 }, (_, k) => mid(100 + i * 5 + k)),
+      ),
+  );
+  m.v2Knows([inviter, mid(100)]);
+  await m.warmPageNames(events, m.owner, 1);
+  assertEquals(m.calls.batches.length, 1);
+  assertEquals(m.calls.batches[0].length, 251);
+  assertEquals(m.calls.single, []);
+  // Those LINE has no name for are not asked for on the next open.
+  await m.warmPageNames(events, m.owner, 1);
+  assertEquals(m.calls.batches.length, 1);
+});
+
+Deno.test("a failed batch asks for the people in events again", async () => {
+  const m = await load();
+  const inviter = mid(1);
+  m.nameCache.set(inviter, "Ann");
+  const events = [invitation(inviter, [mid(2)])];
+  await m.warmPageNames(events, m.owner, 1);
+  m.v2Knows([mid(2)]);
+  await m.warmPageNames(events, m.owner, 1);
+  assertEquals(m.calls.batches, [[mid(2)], [mid(2)]]);
+  assertEquals(m.calls.single, []);
+  assertEquals(m.nameCache.has(mid(2)), true);
 });

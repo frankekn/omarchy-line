@@ -86,27 +86,12 @@ await runSuite(`window-${variant}-${cpu}`, async (h) => {
   let delegatedActions = null;
   if (["delegated", "delegate-only"].includes(variant)) {
     delegatedActions = await page.evaluate(() => {
-      const row = [...document.querySelectorAll(".message-row")].find((item) =>
-        item.querySelectorAll(".message-actions button").length >= 2
-      );
-      const [reply, react] = row.querySelectorAll(".message-actions button");
-      reply.click();
+      document.querySelector(".message-actions button").click();
       const replied = !!globalThis.__windowModel.reply;
       globalThis.__windowCtx.cancelReply();
-      react.click();
-      const opened = !!row.querySelector(".reaction-picker");
-      react.click();
-      return {
-        replied,
-        opened,
-        closed: !row.querySelector(".reaction-picker"),
-      };
+      return { replied };
     });
-    assert.deepEqual(delegatedActions, {
-      replied: true,
-      opened: true,
-      closed: true,
-    });
+    assert.deepEqual(delegatedActions, { replied: true });
   }
 
   async function install(count) {

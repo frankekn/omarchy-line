@@ -5,6 +5,7 @@ import {
   el,
   formatTime,
   icon,
+  makeBackButton,
   searchHighlighter,
   setAvatar,
 } from "./dom.js";
@@ -12,9 +13,12 @@ import {
   categoryNames,
   flattenGroups,
   groupChats,
+  personName,
   projectOutgoing,
 } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
+import { makeRowMenu } from "./row-menu.js";
+import { makeRowGestures } from "./row-gestures.js";
 import { outgoingMessages } from "./send-reconcile.js";
 import { isGroupChat } from "./sync-engine.js";
 // The pin and mute marks come from the icon sprite in index.html.
@@ -57,14 +61,108 @@ export function createChatsView(ctx) {
     const next = Boolean(open);
     sidebarTop?.classList.toggle("tools-open", next);
     mobileSearchToggle?.setAttribute("aria-expanded", String(next));
+    watchTools();
     if (!next && clearSearch && $("search").value) {
       $("search").value = "";
       renderChats();
     }
     if (next && focus) $("search").focus();
   }
+  const closeToolsOnBack = makeBackButton(() =>
+    setMobileToolsOpen(false, { clearSearch: true })
+  );
+  /** Behind an open chat, back belongs to that chat. */
+  function watchTools() {
+    closeToolsOnBack(
+      isMobileToolsOpen() && !$("workspace").classList.contains("chat-open"),
+    );
+  }
+  // Like LINE: a right click or a long press on a chat offers its actions
+  // without opening it, so nothing is marked as read on the way.
+  const rowMenu = makeRowMenu(t, {
+    id: "chat-row-menu",
+    label: t("chatActions"),
+    pane: list,
+  });
+  function openRowMenu(row, place) {
+    const mid = row.dataset.chatId, account = model.account;
+    const chat = model.chats.find((item) => String(item.mid) === mid);
+    if (!chat) return;
+    const send = (command) =>
+      ctx.command(command, { chat: mid }).catch(ctx.displayError);
+    const flag = (on, symbol, set, unset) => ({
+      label: t(on ? unset : set),
+      symbol,
+      run: () => send(on ? unset : set),
+    });
+    const items = [
+      flag(chat.pinned, "pin", "pin", "unpin"),
+      flag(chat.muted, "mute", "mute", "unmute"),
+      ...(Number(chat.unread) > 0
+        ? [{
+          label: t("markRead"),
+          symbol: "read",
+          run: () => ctx.markChatRead(mid),
+        }]
+        : []),
+      {
+        label: t("category"),
+        symbol: "category",
+        run: () => ctx.openCategoryPicker(mid, row),
+      },
+      flag(chat.hidden, "hide", "hide", "unhide"),
+      {
+        label: t("deleteChat"),
+        symbol: "trash",
+        danger: true,
+        run: () => deleteChat(mid),
+      },
+    ];
+    rowMenu.open(row, {
+      items: items.map((item) => ({
+        ...item,
+        // The menu may outlast a change of account.
+        run: () => account === model.account && item.run(),
+      })),
+      ...place,
+    });
+    rowMenu.keepOpen(lastPointer.id);
+  }
+  function deleteChat(mid) {
+    const chat = model.chats.find((row) => String(row.mid) === mid);
+    const name = personName(chat?.name) || t("unnamedChat");
+    if (!confirm(t("confirmDeleteChat").replace("{name}", () => name))) return;
+    ctx.command("deleteChat", { chat: mid })
+      .then(() => ctx.toast?.(t("chatDeleted"), true))
+      .catch(ctx.displayError);
+  }
+  let lastPointer = { id: 0, type: "" };
+  const gestures = makeRowGestures({
+    list,
+    rowOf: (target) => target.closest(".chat-row"),
+    isOpen: (row) => rowMenu.trigger === row,
+    onHold(row) {
+      // The finger is not pulling the list down any more.
+      resetPullSync();
+      openRowMenu(row, { beside: row });
+    },
+  });
+  list.addEventListener("contextmenu", (event) => {
+    const row = event.target instanceof Element &&
+      event.target.closest(".chat-row");
+    if (!row || event.shiftKey) return;
+    event.preventDefault();
+    const touch = (event.pointerType ?? lastPointer.type) === "touch";
+    if (touch && gestures.claimHold()) return;
+    if (touch) resetPullSync();
+    openRowMenu(
+      row,
+      touch ? { beside: row } : { at: { x: event.clientX, y: event.clientY } },
+    );
+  });
   let pressed = null;
   list.addEventListener("pointerdown", (event) => {
+    lastPointer = { id: event.pointerId, type: event.pointerType };
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest(".chat-row");
     pressed = row && list.contains(row) && event.isPrimary && event.button === 0
@@ -77,6 +175,7 @@ export function createChatsView(ctx) {
         accountChanged: false,
       }
       : null;
+    if (pressed) ctx.warmChat?.(row.dataset.chatId);
   }, true);
   list.addEventListener("pointercancel", (event) => {
     if (pressed?.id === event.pointerId) pressed = null;
@@ -180,7 +279,14 @@ export function createChatsView(ctx) {
     record.node.classList.toggle("quiet", muted);
     record.badge.classList.toggle("quiet", muted);
   }
-  function updateChat(record, chat, today, times, query, highlight) {
+  // A 1:1 row already says who it is. Only the reader's own side is named.
+  function previewSender(chat) {
+    if (!chat.lastFrom) return "";
+    // The daemon writes its own side in Chinese.
+    if (chat.lastFrom === "我") return `${t("me")}: `;
+    return isGroupChat(String(chat.mid)) ? `${chat.lastFrom}: ` : "";
+  }
+  function updateChat(record, chat, today, timeLabel, query, highlight) {
     const active = record.mid === model.active;
     const selected = record.mid === model.selectedChat;
     // Chat patches replace one row and keep the other row objects intact.
@@ -200,9 +306,7 @@ export function createChatsView(ctx) {
       query,
       lastTime: Number(chat.lastTime || 0),
       today,
-      preview: `${chat.lastFrom ? `${chat.lastFrom}: ` : ""}${
-        chat.lastText || ""
-      }`,
+      preview: `${previewSender(chat)}${chat.lastText || ""}`,
       unread: unread > 0 ? unread : 0,
       pinned: !!chat.pinned,
       muted: !!chat.muted,
@@ -225,11 +329,7 @@ export function createChatsView(ctx) {
       !previous || previous.lastTime !== values.lastTime ||
       previous.today !== today
     ) {
-      const minute = values.lastTime ? Math.floor(values.lastTime / 60000) : "";
-      if (!times.has(minute)) {
-        times.set(minute, formatTime(values.lastTime, english, today));
-      }
-      const label = times.get(minute);
+      const label = timeLabel(values.lastTime);
       if (record.timeText.data !== label) record.timeText.data = label;
     }
     if (previous?.query !== query || previous.preview !== values.preview) {
@@ -350,10 +450,26 @@ export function createChatsView(ctx) {
       ? document.activeElement
       : null;
     for (const key of changes.removed) {
+      rowMenu.closeRow(records.get(key).node);
       records.get(key).node.remove();
       records.delete(key);
     }
-    const today = new Date().toDateString(), times = new Map();
+    const now = new Date(), today = now.toDateString(), times = new Map();
+    now.setDate(now.getDate() - 1);
+    const yesterday = now.toDateString();
+    // Many rows share a minute.
+    const timeLabel = (time) => {
+      const minute = time ? Math.floor(time / 60000) : "";
+      if (!times.has(minute)) {
+        times.set(
+          minute,
+          time && new Date(time).toDateString() === yesterday
+            ? t("yesterday")
+            : formatTime(time, english, today),
+        );
+      }
+      return times.get(minute);
+    };
     for (const { key, chat, section, category } of desired) {
       let record = records.get(key);
       if (!record) {
@@ -370,14 +486,15 @@ export function createChatsView(ctx) {
           };
         records.set(key, record);
       }
-      if (chat) updateChat(record, chat, today, times, query, highlight);
+      if (chat) updateChat(record, chat, today, timeLabel, query, highlight);
     }
     placeKeyedNodes(list, keys, records, changes);
     order = keys;
     drawnChats = model.chats;
     drawnActive = model.active;
-    if (focused?.isConnected && document.activeElement !== focused) {
-      focused.focus({ preventScroll: true });
+    // A row hidden or deleted from its own menu had the focus.
+    if (focused && document.activeElement !== focused) {
+      (focused.isConnected ? focused : list).focus({ preventScroll: true });
     }
     const count = String(rows.length);
     if ($("chat-count").textContent !== count) {
@@ -441,6 +558,14 @@ export function createChatsView(ctx) {
     if ($("active-subtitle").textContent !== subtitle) {
       $("active-subtitle").textContent = subtitle;
     }
+    // Like LINE, the group's size, the reader included.
+    const others = isGroupChat(model.active) ? model.readerCount : 0;
+    const count = others > 0 ? `(${others + 1})` : "";
+    if ($("active-count").textContent !== count) {
+      $("active-count").textContent = count;
+      $("active-count").title = count &&
+        t("memberCount").replace("{count}", String(others + 1));
+    }
     setAvatar($("active-avatar"), chat.avatarPath, chat.name);
     const action = chat.hidden ? t("unhide") : t("hide");
     if ($("hide-chat").textContent !== action) {
@@ -468,9 +593,14 @@ export function createChatsView(ctx) {
       (globalThis.innerWidth > 700 || model.chatOpen);
   }
   const chatOptions = $("chat-options");
+  const closeOptionsOnBack = makeBackButton(closeChatOptions);
   function closeChatOptions() {
     chatOptions.open = false;
   }
+  chatOptions.addEventListener(
+    "toggle",
+    () => closeOptionsOnBack(chatOptions.open),
+  );
   document.addEventListener("click", (event) => {
     if (!chatOptions.contains(event.target)) closeChatOptions();
   });
@@ -516,6 +646,7 @@ export function createChatsView(ctx) {
     closeChatOptions();
     ctx.closeAttachMenu();
     $("workspace").classList.add("chat-open");
+    watchTools();
     $("empty-chat").hidden = true;
     $("chat-view").hidden = false;
   }
@@ -527,6 +658,7 @@ export function createChatsView(ctx) {
     ctx.closeAttachMenu();
     renderGroupKeyWarning(null);
     $("workspace").classList.remove("chat-open");
+    watchTools();
     $("chat-view").hidden = true;
     $("empty-chat").hidden = false;
   }
@@ -536,6 +668,7 @@ export function createChatsView(ctx) {
     closeChatOptions();
     ctx.closeAttachMenu();
     $("workspace").classList.remove("chat-open");
+    watchTools();
     if (isNarrowScreen() && savedListScrollTop > 0) {
       list.scrollTop = savedListScrollTop;
     }
@@ -617,14 +750,9 @@ export function createChatsView(ctx) {
   });
   $("delete-chat")?.addEventListener("click", () => {
     closeChatOptions();
-    const chat = model.active;
-    if (!chat) return;
-    if (!confirm(t("confirmDeleteChat"))) return;
-    ctx.command("deleteChat", { chat })
-      .then(() => ctx.toast?.(t("chatDeleted"), true))
-      .catch(ctx.displayError);
+    if (model.active) deleteChat(model.active);
   });
-  $("back").addEventListener("click", () => ctx.backToList());
+  $("back").addEventListener("click", () => ctx.stepBack());
   for (
     const type of [
       "pointerdown",
@@ -646,17 +774,6 @@ export function createChatsView(ctx) {
   });
   document.addEventListener("keydown", (event) => {
     if (
-      event.key !== "Escape" || !model.openReactions.size ||
-      event.defaultPrevented || event.isComposing || event.ctrlKey ||
-      event.metaKey || event.altKey ||
-      Boolean(document.querySelector("dialog[open]")) || $("workspace").hidden
-    ) return;
-    ctx.closeOpenReactions();
-    event.preventDefault();
-    event.stopPropagation();
-  }, true);
-  document.addEventListener("keydown", (event) => {
-    if (
       event.defaultPrevented || event.isComposing || event.ctrlKey ||
       event.metaKey || event.altKey ||
       Boolean(document.querySelector("dialog[open]")) || $("workspace").hidden
@@ -672,7 +789,7 @@ export function createChatsView(ctx) {
       if (model.stickerOpen) ctx.closeStickerPicker();
       else if (model.mentionOpen) ctx.setMentionOpen(false);
       else if (model.reply) ctx.cancelReply();
-      else if (model.chatOpen) ctx.backToList();
+      else if (model.chatOpen) ctx.stepBack();
       else if ($("search").value) {
         $("search").value = "";
         renderChats();
@@ -831,7 +948,7 @@ export function createChatsView(ctx) {
     conversation?.addEventListener(type, () => {
       const goBack = type === "touchend" && swipeArmed && swipeDx >= 64;
       resetEdgeSwipe();
-      if (goBack) ctx.backToList();
+      if (goBack) ctx.stepBack();
     }, { passive: true });
   }
   return {

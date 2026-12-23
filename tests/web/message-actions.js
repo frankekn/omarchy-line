@@ -298,13 +298,26 @@ export async function messageActions(h) {
   await more.press("ArrowDown");
   const menu = page.getByRole("menu", { name: "Message actions" });
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
-  assert.equal(await menu.locator(":focus svg use").getAttribute("href"), "#i-reply");
+  assert.equal(
+    await menu.locator(":focus svg use").getAttribute("href"),
+    "#i-reply",
+  );
   assert.equal(await log.locator(".message-action svg").count(), 0);
   await page.keyboard.press("End");
   assert.equal(await menu.locator(":focus").textContent(), "Delete");
+  // The faces are one stop above the actions; left and right move among them.
   await page.keyboard.press("Home");
+  const focusedFace = () => menu.locator(":focus").getAttribute("aria-label");
+  assert.equal(await focusedFace(), "Like");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await focusedFace(), "Love");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await focusedFace(), "Shocked");
   await page.keyboard.press("ArrowDown");
-  assert.equal(await menu.locator(":focus").textContent(), "React");
+  assert.equal(await menu.locator(":focus").textContent(), "Reply");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedFace(), "Like");
   await page.keyboard.press("Escape");
   assert.equal(await more.evaluate((n) => document.activeElement === n), true);
   await more.click();
@@ -332,9 +345,9 @@ export async function messageActions(h) {
       .isDisabled(),
     true,
   );
-  assert.equal(await menu.locator(":focus").textContent(), "React");
-  await menu.locator(":focus").press("Home");
-  assert.equal(await menu.locator(":focus").textContent(), "React");
+  assert.equal(await menu.locator(":focus").textContent(), "Copy");
+  await menu.locator(":focus").press("ArrowUp");
+  assert.equal(await focusedFace(), "Like");
   await page.keyboard.press("Escape");
   await originalReply.evaluate((button) => button.disabled = false);
   h.step("menu-toggle-and-disabled-actions");
@@ -440,13 +453,23 @@ export async function messageActions(h) {
   await arrive("menu-before-switch");
   const openBox = await menu.boundingBox();
   const composer = await page.locator(".composer-area").boundingBox();
-  assert.ok(openBox.y + openBox.height <= composer.y, "menu leaves composer visible");
+  assert.ok(
+    openBox.y + openBox.height <= composer.y,
+    "menu leaves composer visible",
+  );
   const otherMore = page.locator(".message-more").nth(-5);
-  assert.equal(await otherMore.evaluate((button) => {
-    const rect = button.getBoundingClientRect();
-    const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    return button.contains(target);
-  }), true, "the open menu leaves adjacent actions reachable");
+  assert.equal(
+    await otherMore.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      const target = document.elementFromPoint(
+        rect.x + rect.width / 2,
+        rect.y + rect.height / 2,
+      );
+      return button.contains(target);
+    }),
+    true,
+    "the open menu leaves adjacent actions reachable",
+  );
   await otherMore.click();
   assert.equal(await menu.isVisible(), true);
   assert.equal(await otherMore.getAttribute("aria-expanded"), "true");
@@ -512,7 +535,7 @@ export async function messageActions(h) {
   const menuBounds = await menu.boundingBox();
   assert.ok(menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 320);
   assert.ok(menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= 640);
-  assert.equal(await page.locator(".message-menu").count(), 1);
+  assert.equal(await page.locator(".message-menu:popover-open").count(), 1);
   await page.keyboard.press("Escape");
   h.step("narrow-large-text");
 
@@ -592,9 +615,9 @@ export async function messageActions(h) {
   );
 
   // On a phone the "…" stays out of the way; a long press on a bubble opens
-  // the menu, while links and a mouse keep the browser's own menu. Headless
-  // browsers do not turn a held touch into contextmenu, so send what a long
-  // press produces.
+  // the menu, while links keep the browser's own menu. Headless browsers do
+  // not turn a held touch into contextmenu, so send what a long press on
+  // Android produces. The timed hold and right clicks are in like-line.js.
   {
     const phone = await h.context({
       locale: "en-US",
@@ -637,7 +660,6 @@ export async function messageActions(h) {
           return menu.defaultPrevented;
         }, pointerType);
       assert.equal(await press("a[href]", "touch"), false);
-      assert.equal(await press(".message-text", "mouse"), false);
       // Chromium: hold a real touch around the contextmenu and lift it, so
       // the release cannot light-dismiss the menu it opened.
       const cdp = h.browserName === "chromium"
@@ -664,7 +686,10 @@ export async function messageActions(h) {
         ),
         true,
       );
-      assert.equal(await row.locator(".message-more svg use").getAttribute("href"), "#i-more");
+      assert.equal(
+        await row.locator(".message-more svg use").getAttribute("href"),
+        "#i-more",
+      );
       assert.equal(
         await row.locator(".message-more").getAttribute("aria-expanded"),
         "true",

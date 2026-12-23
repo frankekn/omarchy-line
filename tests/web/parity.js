@@ -200,12 +200,15 @@ export async function parity(h) {
   await page.getByLabel("Search chats").fill("endmatch");
   const match = page.locator(".chat-row .row-preview mark");
   assert.equal(await match.textContent(), "EndMatch");
-  assert.ok(await match.evaluate((node) => {
-    const parent = node.parentElement.getBoundingClientRect();
-    const box = node.getBoundingClientRect();
-    return box.width > 0 && box.left >= parent.left - 1 &&
-      box.right <= parent.right + 1 && parent.height <= box.height + 1;
-  }), "a late hit stays visible inside a single preview line");
+  assert.ok(
+    await match.evaluate((node) => {
+      const parent = node.parentElement.getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.left >= parent.left - 1 &&
+        box.right <= parent.right + 1 && parent.height <= box.height + 1;
+    }),
+    "a late hit stays visible inside a single preview line",
+  );
   h.step("search-sender-preview");
   holdHistory = true;
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
@@ -523,7 +526,10 @@ export async function parity(h) {
     return { loaded, loading, failed };
   });
   assert.ok(frames.loaded > 0 && Math.abs(frames.loaded - frames.loading) < 1);
-  assert.ok(Math.abs(frames.loaded - frames.failed) < 1, JSON.stringify(frames));
+  assert.ok(
+    Math.abs(frames.loaded - frames.failed) < 1,
+    JSON.stringify(frames),
+  );
   for (const row of [picture, reply]) {
     const bubble = await row.locator(".bubble").boundingBox();
     const meta = await row.locator(".message-meta").boundingBox();

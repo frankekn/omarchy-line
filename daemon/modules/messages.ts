@@ -18,6 +18,7 @@ import {
   cursors,
   goneMedia,
   isMe,
+  nameCache,
   REACTION_CACHE_MAX,
   reactionsBeforePublication,
   reactionsByMessage,
@@ -30,7 +31,7 @@ import {
 } from "./caches.ts";
 import { isChatMid, me } from "./state.ts";
 import { downloadAlbumPhotoBytes } from "./albums.ts";
-import { resolveName } from "./names.ts";
+import { resolveName, warmNames } from "./names.ts";
 import { avatarNow } from "./avatars.ts";
 import {
   classifyLoginError,
@@ -44,7 +45,9 @@ import {
   unsentOf,
 } from "./text.ts";
 import { SEGMENT_RE } from "./jsonl.ts";
+import { chatEventPeople, chatEventText, readChatEvent } from "./chatevent.ts";
 import { parseFlex } from "./flex.ts";
+import { parseRichImage } from "./richimage.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import {
   albumPreviewSource,
@@ -53,6 +56,7 @@ import {
   messageRequestId,
   parseMentionMeta,
   parseSticonMeta,
+  photoGroupOf,
   postPreviewSource,
   previewableMessage,
   reactionsFromRaw,
@@ -160,18 +164,22 @@ async function toPluginMessage(
   if (
     contentType === "CHATEVENT" && !out.unsent && !out.decryptFailed &&
     (!out.text || out.text.toUpperCase() === "CHATEVENT") &&
-    meta.LOC_KEY === "C_MA" && typeof meta.LOC_ARGS === "string" &&
-    /^u[0-9a-f]{32}$/.test(meta.LOC_ARGS) &&
     owner && sessionIsCurrent(owner, generation)
   ) {
-    const name = await resolveName(meta.LOC_ARGS, owner, generation);
-    if (sessionIsCurrent(owner, generation)) {
-      const actor = name.length <= 200 && name.trim() &&
-          !/[ucr][0-9a-f]{32}/i.test(name) && !/\p{Cc}/u.test(name)
-        ? name.trim()
-        : "";
-      out.chatEvent = { kind: "announcement", actor };
-      out.text = `${actor || "成員"}設定了公告`;
+    // A history page has asked for all its people in one batch by now.
+    if (!deferOrderedState) await warmNames(chatEventPeople(meta, out.from));
+    const event = await readChatEvent(
+      meta,
+      out.from,
+      (mid) => resolveName(mid, owner, generation),
+      (mid) =>
+        nameCache.has(mid) || isMe(mid)
+          ? resolveName(mid, owner, generation)
+          : "",
+    );
+    if (event && sessionIsCurrent(owner, generation)) {
+      out.chatEvent = event;
+      out.text = chatEventText(event);
     }
   }
 
@@ -212,6 +220,12 @@ async function toPluginMessage(
     } catch { /* not every FLEX carries a usable payload */ }
   }
 
+  if (out.contentType === "RICH" && !out.unsent) {
+    out.altText = String(meta.ALT_TEXT ?? "");
+    const picture = parseRichImage(meta);
+    if (picture) out.richImage = picture;
+  }
+
   // getStickerURL() interpolates STKID without checking it (talk.ts:169), so a
   // sticker whose metadata never arrived would yield a .../undefined/... URL
   // that the plugin then tries to load; leave the field absent instead.
@@ -219,6 +233,11 @@ async function toPluginMessage(
     try {
       out.stickerUrl = String(tm.getStickerURL());
     } catch { /* older linejs, or metadata the library refuses */ }
+  }
+
+  if (out.contentType === "IMAGE" || out.contentType === "VIDEO") {
+    const group = photoGroupOf(meta);
+    if (group) out.photoGroup = group;
   }
 
   const fileName = meta.FILE_NAME

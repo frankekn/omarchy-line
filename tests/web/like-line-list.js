@@ -1,0 +1,361 @@
+// The chat list offers a chat's actions in place, and a reaction shows the
+// moment it is picked, like the LINE app.
+import {
+  assert,
+  CHAT,
+  phoneKeyboard,
+  tapSocket,
+  touches,
+  until,
+} from "./harness.js";
+
+const ALICE = "ustub-alice", WORK = "cstub-work", LUNCH = "rstub-lunch";
+
+async function openPage(h, { phone = false, hooks = {} } = {}) {
+  const context = await h.context({
+    locale: "en-US",
+    ...(phone
+      ? {
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      }
+      : { viewport: { width: 1200, height: 800 } }),
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const keyboard = phone ? await phoneKeyboard(page) : null;
+  const tap = await tapSocket(page, hooks);
+  await h.signIn(page);
+  const menu = page.getByRole("menu", { name: "Chat actions" });
+  return {
+    context,
+    page,
+    tap,
+    keyboard,
+    menu,
+    row: (chat) => page.locator(`.chat-row[data-chat-id="${chat}"]`),
+    item: (name) => menu.getByRole("menuitem", { name, exact: true }),
+    labels: () => menu.getByRole("menuitem").allTextContents(),
+    title: () => page.locator("#active-name").textContent(),
+    /** What the page asked of one chat, without its own bookkeeping. */
+    asked: (chat) =>
+      tap.sent.filter((frame) => frame.chat === chat && frame.cmd !== "focus"),
+    focused: () =>
+      page.evaluate(() =>
+        document.activeElement.dataset.chatId ?? document.activeElement.id
+      ),
+  };
+}
+
+async function listMenu(h) {
+  const opened = await openPage(h);
+  const { context, page, menu, row, item, labels, title, asked, focused } =
+    opened;
+  await row(ALICE).click();
+  await until(async () => await title() === "STUB Alice", "Alice's chat");
+  const family = row(CHAT);
+  await family.click({ button: "right", position: { x: 60, y: 20 } });
+  await menu.waitFor();
+  const box = await menu.boundingBox(), at = await family.boundingBox();
+  assert.ok(
+    Math.abs(box.x - at.x - 60) <= 1 && Math.abs(box.y - at.y - 20) <= 1,
+    JSON.stringify({ box, at }),
+  );
+  assert.deepEqual(await labels(), [
+    "Pin",
+    "Mute",
+    "Mark as read",
+    "Category",
+    "Hide",
+    "Delete chat",
+  ]);
+  // The row stays marked while the pointer is on its menu.
+  await item("Delete chat").hover();
+  assert.match(await family.getAttribute("class"), /menu-open/);
+  assert.notEqual(
+    await family.evaluate((node) => getComputedStyle(node).backgroundColor),
+    await row(WORK).evaluate((node) => getComputedStyle(node).backgroundColor),
+  );
+  assert.deepEqual(asked(CHAT), [], "opening the menu asks nothing");
+  assert.equal(await title(), "STUB Alice");
+  h.step("a right click on a chat offers its actions");
+
+  await item("Mark as read").click();
+  await family.locator(".badge").waitFor({ state: "detached" });
+  const [page1, read, ...more] = asked(CHAT);
+  assert.deepEqual([page1.cmd, page1.markRead], ["history", false]);
+  // Up to the newest message from someone else that is still there.
+  assert.deepEqual(
+    [read.cmd, read.upTo, read.force],
+    ["markRead", `${CHAT}-m6`, true],
+  );
+  assert.deepEqual(more, []);
+  assert.equal(await title(), "STUB Alice");
+  await family.click({ button: "right" });
+  assert.equal((await labels()).includes("Mark as read"), false);
+  h.step("mark as read works without opening the chat");
+
+  await item("Pin").click();
+  await family.locator(".row-mark-icon.pinned").waitFor();
+  assert.equal(
+    await page.locator(".chat-row").first().getAttribute("data-chat-id"),
+    CHAT,
+  );
+  assert.equal(await focused(), CHAT);
+  assert.equal(
+    await page.locator(".menu-open").count(),
+    0,
+    "a closed menu leaves no mark",
+  );
+  // From the keyboard the browser names no pointer.
+  const byKey = () =>
+    family.evaluate((node) =>
+      node.dispatchEvent(
+        new PointerEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          pointerType: "",
+          clientX: 40,
+          clientY: 120,
+        }),
+      )
+    );
+  await byKey();
+  assert.equal(await menu.locator(":focus").textContent(), "Unpin");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await menu.locator(":focus").textContent(), "Mute");
+  await page.keyboard.press("Enter");
+  await family.locator(".row-mark-icon.muted").waitFor();
+  assert.equal(await menu.isVisible(), false);
+  assert.equal(await title(), "STUB Alice", "Enter reached only the menu");
+  h.step("pin and mute, also from the keyboard");
+
+  await family.click({ button: "right" });
+  await item("Category").click();
+  await page.locator("#category-dialog[open]").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await focused(), CHAT);
+  // Shift keeps the browser's own menu.
+  assert.equal(
+    await family.evaluate((node) =>
+      node.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          shiftKey: true,
+        }),
+      )
+    ),
+    true,
+  );
+  assert.equal(await menu.isVisible(), false);
+  h.step(
+    "the category picker gives the focus back; Shift keeps the browser menu",
+  );
+
+  await row(WORK).click({ button: "right" });
+  await item("Hide").click();
+  await row(WORK).waitFor({ state: "detached" });
+  await until(async () => await focused() === "chat-list", "focus in the list");
+  let asks = "", accept = false;
+  page.removeAllListeners("dialog");
+  page.on("dialog", (dialog) => {
+    asks = dialog.message();
+    return accept ? dialog.accept() : dialog.dismiss();
+  });
+  await family.click({ button: "right" });
+  await item("Delete chat").click();
+  await until(() => asks !== "", "the question");
+  assert.match(asks, /“STUB 家庭群組”/);
+  assert.equal(asked(CHAT).some((frame) => frame.cmd === "deleteChat"), false);
+  accept = true;
+  await family.click({ button: "right" });
+  await item("Delete chat").click();
+  await family.waitFor({ state: "detached" });
+  assert.equal(await title(), "STUB Alice");
+  h.step("hiding and deleting a chat from the list");
+  await context.close();
+}
+
+async function listHold(h) {
+  const { context, page, keyboard, menu, row, item, tap, title } =
+    await openPage(h, { phone: true });
+  const lunch = row(LUNCH);
+  const inChat = () =>
+    page.locator("#workspace").evaluate((node) =>
+      node.classList.contains("chat-open")
+    );
+  // A scroll is not a hold.
+  await touches(lunch, [["touchstart"], ["touchmove", 2, 30], 560, [
+    "touchend",
+  ]]);
+  assert.equal(await menu.isVisible(), false);
+  // Nor does a hold turn into a pull to sync, or a tap.
+  const cancelled = await touches(lunch, [["touchstart"], 560, [
+    "touchmove",
+    0,
+    200,
+  ], ["touchend"]]);
+  // Only the release is claimed: scrolling must not wait for the page.
+  assert.deepEqual(cancelled, [false, false, true]);
+  assert.equal(await menu.isVisible(), true);
+  assert.equal(await page.locator("#pull-sync").isVisible(), false);
+  assert.equal(tap.sent.some((frame) => frame.cmd === "sync"), false);
+  assert.equal(await inChat(), false);
+  const box = await menu.boundingBox(), at = await lunch.boundingBox();
+  assert.ok(
+    box.y >= at.y + at.height || box.y + box.height <= at.y,
+    JSON.stringify({ box, at }),
+  );
+  assert.ok(box.x >= 0 && box.x + box.width <= 390);
+  await item("Mute").tap();
+  await lunch.locator(".row-mark-icon.muted").waitFor();
+  assert.equal(await inChat(), false);
+
+  // A tap on the held chat only closes its menu.
+  await touches(lunch, [["touchstart"], 560, ["touchend"]]);
+  await menu.waitFor();
+  await lunch.tap();
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await inChat(), false);
+
+  // From a search the keyboard is open, and stays so.
+  await page.locator("#mobile-search-toggle").tap();
+  await page.keyboard.type("STUB");
+  await keyboard.settled(true);
+  const before = keyboard.changes;
+  await touches(lunch, [["touchstart"], 560, ["touchend"]]);
+  await page.waitForTimeout(250);
+  assert.equal(await menu.isVisible(), true, "a menu over the keyboard");
+  await item("Unmute").tap();
+  await lunch.locator(".row-mark-icon.muted").waitFor({ state: "detached" });
+  await page.waitForTimeout(250);
+  assert.equal(keyboard.changes, before);
+  assert.equal(await page.locator("#search").inputValue(), "STUB");
+  await page.locator("#search").fill("");
+  await page.locator("#search").blur();
+  await keyboard.settled(false);
+  await row(WORK).tap();
+  await until(inChat, "a tap still opens the chat");
+  assert.match(await title(), /Deploy/);
+  h.step("holding a chat opens its actions beside it");
+  await context.close();
+}
+
+async function reactions(h) {
+  let holding = true;
+  const held = [];
+  const { context, page, tap, row, title } = await openPage(h, {
+    hooks: {
+      client(frame, connection) {
+        if (frame.cmd !== "react" || !holding) return true;
+        held.push({ frame, connection });
+        return false;
+      },
+    },
+  });
+  const refuse = (index) =>
+    held[index].connection.socket.send(JSON.stringify({
+      id: held[index].frame.id,
+      ok: false,
+      error: "LINE said no",
+    }));
+  await row(WORK).click();
+  const id = `${WORK}-m2`;
+  const message = page.locator(`article[data-message-id="${id}"]`);
+  await message.waitFor();
+  const pills = () =>
+    message.locator(".reaction-pill").evaluateAll((nodes) =>
+      nodes.map((node) =>
+        `${node.dataset.reactionType} ${node.textContent.split(" ").at(-1)}${
+          node.classList.contains("mine") ? " mine" : ""
+        }`
+      )
+    );
+  async function pick(name) {
+    await message.locator(".message-text").click({ button: "right" });
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+  }
+  await pick("Love");
+  assert.deepEqual(await pills(), ["LOVE 1 mine"]);
+  assert.equal(held.length, 1, "LINE has not answered");
+  // Everyone has one: another replaces it, and its own pill takes it back.
+  await pick("Laugh");
+  assert.deepEqual(await pills(), ["FUN 1 mine"]);
+  await message.locator(".reaction-pill").click();
+  assert.deepEqual(await pills(), []);
+  assert.deepEqual(held.map(({ frame }) => frame.type), [
+    "LOVE",
+    "FUN",
+    "UNDO",
+  ]);
+  h.step("a reaction shows before LINE answers");
+
+  const state = tap.received.findLast((frame) => frame.state)?.state ??
+    await h.state();
+  let seq = 3_000_000;
+  const deliver = (reactions) =>
+    tap.socket.send(JSON.stringify({
+      boot: state.bootId,
+      event: {
+        seq: ++seq,
+        at: Date.now(),
+        kind: "reaction",
+        chat: WORK,
+        messageId: id,
+        reactions,
+      },
+    }));
+  deliver([{ type: "NICE", count: 1, mine: false }]);
+  await until(async () => (await pills()).join() === "NICE 1", "LINE's list");
+  await pick("Like");
+  assert.deepEqual(await pills(), ["NICE 2 mine"]);
+  refuse(3);
+  await page.getByText("LINE said no").waitFor();
+  assert.deepEqual(await pills(), ["NICE 1"], "a refused one is taken back");
+  // Once LINE's list arrived, a late refusal changes nothing.
+  await pick("Sad");
+  assert.deepEqual(await pills(), ["NICE 1", "SAD 1 mine"]);
+  deliver([{ type: "SAD", count: 3, mine: true }]);
+  await until(async () => (await pills()).join() === "SAD 3 mine", "the event");
+  refuse(4);
+  await page.waitForTimeout(100);
+  assert.deepEqual(await pills(), ["SAD 3 mine"]);
+  // Two choices, both refused: the first must not come back with the second.
+  await pick("Love");
+  await pick("Laugh");
+  refuse(5);
+  refuse(6);
+  await until(
+    async () => (await pills()).join() === "SAD 3 mine",
+    "both taken back",
+  );
+  h.step("a refused reaction goes back to what LINE last said");
+
+  // The answer belongs to the chat it was sent from.
+  await pick("Love");
+  await row(ALICE).click();
+  await until(async () => await title() === "STUB Alice", "Alice's chat");
+  refuse(7);
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator("#messages .reaction-pill.mine").count(), 0);
+  holding = false;
+  await row(WORK).click();
+  await message.waitFor();
+  await until(async () => (await pills()).length === 0, "the daemon's rows");
+  await pick("Shocked");
+  await until(
+    async () => (await pills()).join() === "OMG 1 mine",
+    "one of ours",
+  );
+  h.step("a late answer leaves the next chat alone");
+  await context.close();
+}
+
+// They share one daemon, so each keeps to a chat of its own.
+export async function likeLineList(h) {
+  await reactions(h);
+  await listHold(h);
+  await listMenu(h);
+}

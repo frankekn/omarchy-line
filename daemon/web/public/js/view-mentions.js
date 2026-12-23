@@ -1,8 +1,9 @@
 // Mention suggestion DOM and keyboard events. Reads shared state and forwards
 // choices to the controller.
-import { $, el } from "./dom.js";
+import { $, el, makeBackButton } from "./dom.js";
 export function createMentionsView(ctx) {
   const model = ctx.model, t = ctx.t;
+  const closeOnBack = makeBackButton(() => ctx.setMentionOpen(false));
   function syncInputAria(open) {
     const input = $("message-input");
     if (!input) return;
@@ -35,6 +36,7 @@ export function createMentionsView(ctx) {
     const picker = $("mention-picker");
     const opening = visible && picker.hidden;
     picker.hidden = !visible;
+    closeOnBack(visible);
     syncInputAria(visible);
     // A list shown again keeps its buttons and scroll position, but not
     // always its selection (a chosen mention resets it to the first). Only

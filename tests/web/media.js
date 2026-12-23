@@ -21,17 +21,34 @@ export async function media(h) {
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
   const log = page.getByRole("log");
   await log.getByText("History fixture 64", { exact: true }).waitFor();
+  // All 65 are unread: the first page reaches the first of them.
   assert.ok(
     tap.sent.some((m) =>
-      m.cmd === "history" && m.count === 50 && m.markRead === true
+      m.cmd === "history" && m.count > 65 && m.markRead === true
     ),
+  );
+  await log.getByText("History fixture 0", { exact: true }).waitFor();
+  h.step("first-page-reaches-the-unread");
+  // Now that they are read, the next visit starts with one page.
+  await page.locator(".chat-row.active:not(:has(.badge))").waitFor();
+  await page.reload();
+  await page.locator("#connection.connected").waitFor();
+  tap.sent.length = 0;
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await log.getByText("History fixture 64", { exact: true }).waitFor();
+  await until(
+    () => tap.sent.some((m) => m.cmd === "history" && m.count === 50),
+    "one page of history",
   );
   await log.evaluate((node) => {
     node.scrollTop = 0;
     node.dispatchEvent(new Event("scroll"));
   });
   await log.getByText("History fixture 0", { exact: true }).waitFor();
-  assert.ok(tap.sent.some((m) => m.cmd === "history" && m.before));
+  await until(
+    () => tap.sent.some((m) => m.cmd === "history" && m.before),
+    "an older page",
+  );
   h.step("history-pagination");
   const state = await h.state();
   const all = await h.request({
@@ -72,6 +89,10 @@ export async function media(h) {
   const bytes = Array.from(
     await Deno.readFile(`${h.stateDir}/media/stub-shot1.png`),
   );
+  const uploads = page.locator("article.message-row.own").filter({
+    has: page.locator("img.media-image"),
+  });
+  const uploaded = await uploads.count();
   await page.getByLabel("Message", { exact: true }).evaluate((node, data) => {
     const clipboard = new DataTransfer();
     clipboard.items.add(
@@ -85,9 +106,10 @@ export async function media(h) {
       }),
     );
   }, bytes);
-  await page.locator("article.message-row").filter({
-    hasText: "paste-test.png",
-  }).waitFor();
+  await until(
+    async () => await uploads.count() === uploaded + 1,
+    "the pasted picture shows",
+  );
   await page.locator("#conversation").evaluate((node, data) => {
     const transfer = new DataTransfer();
     transfer.items.add(
@@ -101,8 +123,10 @@ export async function media(h) {
       }),
     );
   }, bytes);
-  await page.locator("article.message-row").filter({ hasText: "drop-test.png" })
-    .waitFor();
+  await until(
+    async () => await uploads.count() === uploaded + 2,
+    "the dropped picture shows",
+  );
   await until(
     () => tap.sent.filter((m) => m.cmd === "sendFile").length >= 2,
     "paste and drop sends",

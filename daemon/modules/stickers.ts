@@ -35,6 +35,8 @@ interface PluginStickerPackage {
   name: string;
   version: number;
   stickers: PluginSticker[];
+  /** The picture on the pack's tab, for a picker that shows tabs. */
+  iconUrl?: string;
 }
 
 const STICKER_CDN = "https://stickershop.line-scdn.net/stickershop/v1";
@@ -71,6 +73,11 @@ function isStickerId(v: string): boolean {
 function stickerImageUrl(stickerId: string, animated: boolean): string {
   const file = animated ? "sticker_animation.png" : "sticker.png";
   return `${STICKER_CDN}/sticker/${stickerId}/android/${file}`;
+}
+
+/** The small picture LINE puts on a pack's tab: 2-4 KB, beside the JSON. */
+function stickerTabUrl(packageId: string): string {
+  return `${STICKER_CDN}/product/${packageId}/android/tab_on.png`;
 }
 
 /** The public product JSON. No session: the shop serves it to anyone. */
@@ -497,6 +504,7 @@ async function loadStickerPackages(): Promise<PluginStickerPackage[]> {
       // publish none at all in their product JSON.
       version: s.version || d?.version || 0,
       stickers: d?.stickers ?? [],
+      iconUrl: stickerTabUrl(s.id),
     };
   });
   const empty = out.filter((p) => !p.stickers.length).length;

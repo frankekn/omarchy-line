@@ -148,7 +148,8 @@ export function createProfilesView(ctx) {
         throw new Error(text || `${res.status}`);
       }
       await ctx.clearAllLocalCache?.();
-      ctx.clearLastAccount?.(ctx.model?.account);
+      const forgotten = ctx.clearLastAccount?.(ctx.model?.account);
+      ctx.forgetStickers?.(forgotten);
       location.href = profileUrl("default");
     } catch (error) {
       ctx.displayError(error);

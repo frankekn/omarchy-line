@@ -78,6 +78,7 @@ const strings = {
   ],
   confirmLogout: ["確定要登出 LINE？", "Sign out of LINE?"],
   chats: ["聊天", "Chats"],
+  me: ["我", "You"],
   search: ["搜尋聊天", "Search chats"],
   toggleSearch: ["搜尋與捷徑", "Search and shortcuts"],
   pullToSync: ["下拉同步", "Pull to sync"],
@@ -90,6 +91,7 @@ const strings = {
   hide: ["隱藏", "Hide"],
   unhide: ["取消隱藏", "Unhide"],
   chatOptions: ["聊天室選項", "Chat options"],
+  chatActions: ["聊天室動作", "Chat actions"],
   // Pin and mute.
   pin: ["釘選", "Pin"],
   unpin: ["取消釘選", "Unpin"],
@@ -169,6 +171,8 @@ const strings = {
   zoomIn: ["放大", "Zoom in"],
   zoomOut: ["縮小", "Zoom out"],
   noStickers: ["沒有可用的貼圖。", "No stickers available."],
+  recentStickers: ["最近使用", "Recent"],
+  sendSticker: ["送出貼圖", "Send sticker"],
   messageActions: ["訊息動作", "Message actions"],
   reply: ["回覆", "Reply"],
   jumpToOrigin: ["跳到原訊息", "Jump to original message"],
@@ -190,9 +194,10 @@ const strings = {
   unsent: ["已收回訊息", "Message unsent"],
   deleteChat: ["刪除聊天室", "Delete chat"],
   confirmDeleteChat: [
-    "確定要刪除這個聊天室的本機紀錄？（僅刪除本機紀錄並自清單移除，收到新訊息時會再顯示，不會影響 LINE 伺服器或其他裝置）",
-    "Delete local history for this chat? (Only clears local history and removes it from the list until a new message arrives; LINE servers and other devices are not affected.)",
+    "確定要刪除「{name}」的本機紀錄？（僅刪除本機紀錄並自清單移除，收到新訊息時會再顯示，不會影響 LINE 伺服器或其他裝置）",
+    "Delete local history for “{name}”? (Only clears local history and removes it from the list until a new message arrives; LINE servers and other devices are not affected.)",
   ],
+  unnamedChat: ["這個聊天室", "this chat"],
   chatDeleted: ["已刪除聊天室紀錄", "Chat history deleted locally"],
   deleteMessage: ["刪除", "Delete"],
   confirmDeleteMessage: [
@@ -202,9 +207,32 @@ const strings = {
   messageDeleted: ["已在本機刪除訊息", "Message deleted locally"],
   decryptFailed: ["無法解密這則訊息", "Unable to decrypt this message"],
   message: ["訊息", "Message"],
+  // A person in a group chat. {name} is their display name.
+  openPerson: ["與 {name} 聊天", "Chat with {name}"],
+  mentionPerson: ["提及 {name}", "Mention {name}"],
+  memberCount: ["{count} 位成員", "{count} members"],
   systemEvent: ["尚未支援的聊天室事件", "Unsupported chat event"],
   announcementSet: ["{actor}設定了公告", "{actor} set an announcement"],
   eventMember: ["成員", "A member"],
+  eventJoin: ["{actor}加入了群組", "{actor} joined the group"],
+  eventLeave: ["{actor}退出了群組", "{actor} left the group"],
+  eventInvite: ["{actor}邀請{members}加入群組", "{actor} invited {members}"],
+  eventCancelInvite: [
+    "{actor}取消了對{members}的邀請",
+    "{actor} cancelled the invitation to {members}",
+  ],
+  eventRemove: [
+    "{actor}將{members}移出了群組",
+    "{actor} removed {members} from the group",
+  ],
+  eventRename: [
+    "{actor}將群組名稱改為「{name}」",
+    "{actor} renamed the group to “{name}”",
+  ],
+  // The people an event happened to: none known, or the first few named.
+  eventOnePerson: ["一位成員", "a member"],
+  eventPeople: ["{count} 位成員", "{count} members"],
+  eventMorePeople: ["{members}等 {count} 人", "{members} and {more} more"],
   postEvent: ["貼文動態", "Post activity"],
   postAlbumAdd: [
     "新增了 {count} 個項目到相簿「{album}」",

@@ -116,21 +116,57 @@ the top of `app.css`. Check every change in a real browser.
     read counts sit beside the bottom of each bubble. In conversation panes
     480px wide or narrower, they sit below photos and quoted replies to leave
     room for the content. Reserve the same photo height through loading and
-    failure while the photo is visible.
+    failure while the photo is visible, and keep the placeholder's width until
+    the photo loads. Stickers have a fixed 150px box. Photos and stickers have
+    no bubble around them.
+  - Photos sent together form one block of two or three square columns with 4px
+    gaps, like LINE. The block has one sender name, and the time sits at its
+    last photo.
+  - A sender's avatar opens the 1:1 chat with that person, and a tap on the
+    name mentions them. Group notices are centered pills. The chat header shows
+    the group's size after its name.
+  - A chat opens at its first unread message when the unread ones do not fit on
+    one screen, and otherwise at the newest message.
+  - Loading text in a conversation appears only after 250ms, so a quick load
+    does not flash it.
   - Pointer hover effects stay inside `@media (hover: hover) and (pointer: fine)`
     with explicit `:active` feedback and touch highlight/selection guards on UI
     chrome.
   - File and non-previewable media cards pair a primary full-card Open link
     (`/api/open`, showing a `Ready` badge when cached locally) with a 44px
     secondary Download icon link rather than nesting buttons inside links.
-  - The message actions button hides on every device. On a touch screen, a
-    long press on the message opens the same menu.
+  - The message actions button hides on every device. A right click or, on a
+    touch screen, a long press opens the same menu, with one row of reaction
+    faces above the actions. Swiping a message left replies to it. Rows in the
+    chat list open a menu of their own the same way.
+  - A menu opened by a right click starts at the pointer. One opened by a long
+    press sits beside the held row and leaves it in view, with no item
+    focused. The browser keeps its own menu for links, for selected text and
+    pictures under a mouse, and whenever Shift is held.
+  - While someone types with an on-screen keyboard, a menu leaves the focus in
+    the text field, so the keyboard stays open. A tap beside a menu opened by a
+    finger only closes it. When the keyboard opens or closes, the last visible
+    message keeps its place at the lower edge.
+  - An iPhone's keyboard lies over the page and moves the page up. The app then
+    fills the part that is left, so the chat header stays in view. Anything
+    fixed to the top of the screen adds `--visible-top`, and the space below
+    the message field uses `--safe-bottom`. Text fields on a touch screen are at
+    least 16px, or the iPhone zooms the page in and leaves it that way.
+  - The back button of an Android phone closes what is open before it leaves
+    the chat. The browser does this for dialogs and popovers. Any other panel
+    uses `makeBackButton`.
+  - The sticker picker has one row of tabs with a picture for each pack, and one
+    page for each that can be swiped. The grid shows still pictures. On a touch
+    screen the picker sits below the message field, where the keyboard was, and
+    the field does not move when one replaces the other. A tap shows the
+    sticker in a card above the picker, and animated ones move there. With a
+    mouse, the picker floats above the message field and a click sends.
 - Touch targets stay at least 44px. A smaller painted control sits inside the
   44px target.
 - A future multi-level menu on desktop needs an open delay, a close delay and
   a safe triangle toward the open submenu. The page has no such menu now: the
-  chat options are one panel, and the reaction choice replaces the message
-  menu's content.
+  chat options are one panel, and the reaction faces are a row of the message
+  menu.
 
 ## Check before you commit
 

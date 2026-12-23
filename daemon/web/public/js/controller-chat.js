@@ -1,11 +1,21 @@
 // Chat navigation and history requests. Uses protocol projections and injected
 // view actions.
-import { applyEvent, firstUnreadIndex, mergeHistory } from "./protocol.js";
+import {
+  applyEvent,
+  firstUnreadIndex,
+  mergeHistory,
+  personName,
+  withOwnReaction,
+} from "./protocol.js";
 import { makePreviewLoader } from "./preview-loader.js";
 import { makeHistoryStore } from "./history-store.js";
 import { currentProfile, profileApiBase } from "./dom.js";
 import { isRestricted } from "./model.js";
 import { createSyncEngine, isGroupChat } from "./sync-engine.js";
+// The newest page of a chat, and the most the daemon hands out at once.
+const PAGE = 50, PAGE_MAX = 200;
+// The unread divider opens this far below the top, under the message before it.
+const UNREAD_TOP = 56;
 export function createChatController(ctx, { fetchHistory } = {}) {
   const model = ctx.model;
   const sync = ctx.sync ?? createSyncEngine();
@@ -24,8 +34,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     clearMediaPath: (account, chat, id, stalePath) =>
       historyStore.clearMediaPath(account, chat, id, stalePath),
   });
+  // By the list that is shown early: the one LINE last sent for its message.
+  const confirmedReactions = new WeakMap();
   let membersGeneration = 0;
   let stoppedBefore = null;
+  let earlyFailed = -1;
   let cachedIds = new Set();
   let httpHistoryAbort = null;
   let httpHistoryChat = "";
@@ -116,23 +129,51 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     if (!reloading) ctx.renderMessages("history");
   }
   // An open chat is one history entry, so a phone's back gesture (and the
-  // app's back key) returns to the list instead of leaving the page. Our own
-  // backToList() drops that entry with history.back(); its popstate then
-  // finds the chat already closed, or reopened meanwhile and owed an entry.
-  let droppingEntry = false;
+  // app's back key) returns to the list instead of leaving the page. A person
+  // opened from a group adds another, so back returns to that group first.
+  // `trail` holds where each of those left off.
+  const entries = () => Number(globalThis.history?.state?.chat || 0);
+  let trail = [], entry = entries();
   function pushChatEntry() {
     try {
-      history.pushState({ ...history.state, chat: true }, "");
+      history.pushState({ ...history.state, chat: entries() + 1 }, "");
     } catch {
-      /* Back then leaves the page, as it did before. */
+      return false; // Back then leaves the page, as it did before.
     }
+    entry = entries();
+    return true;
+  }
+  // Our own way out drops the entries. history.go() answers later with one
+  // popstate, which finds the chat already closed, or reopened meanwhile and
+  // owed an entry. A second drop waits for that answer.
+  let dropping = false, keptEntries = 0;
+  function dropEntries(kept) {
+    keptEntries = kept;
+    if (dropping || entries() <= kept) return;
+    dropping = true;
+    history.go(kept - entries());
   }
   globalThis.addEventListener("popstate", () => {
-    if (droppingEntry) {
-      droppingEntry = false;
-      if (model.chatOpen && !history.state?.chat) pushChatEntry();
-    } else if (model.chatOpen && !history.state?.chat) showList();
+    const before = entry;
+    entry = entries();
+    if (dropping) {
+      dropping = false;
+      if (model.chatOpen && !entry) pushChatEntry();
+      else dropEntries(keptEntries);
+      return;
+    }
+    // Going forward again reopens nothing.
+    if (!model.chatOpen || (entry && entry >= before)) return;
+    const from = trail.pop();
+    if (from && (from.newChat || chatRow(from.chat))) {
+      model.newChat = from.newChat;
+      ctx.closeKeyboard?.();
+      enterChat(from.chat, from.place);
+    } else backToList();
   });
+  function chatRow(chat) {
+    return model.chats.find((row) => String(row.mid) === chat);
+  }
   function firstConfirmed() {
     return model.messages.find((m) => !m.pending && m.id);
   }
@@ -164,10 +205,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       return;
     }
     if (!force && ctx.deferReadUntilPaint?.()) return;
-    const latest = [...model.messages].reverse().find((message) =>
-      !message.pending && !message.unsent && message.from !== model.account &&
-      message.id
-    );
+    const latest = newestIncoming(model.messages);
     if (latest) {
       clearChatNotifications(model.active, String(latest.id));
       ctx.command("markRead", {
@@ -180,6 +218,65 @@ export function createChatController(ctx, { fetchHistory } = {}) {
           else console.debug("[markRead] failed");
         });
     }
+  }
+  function newestIncoming(rows) {
+    return rows.findLast((message) =>
+      !message.pending && !message.unsent && message.from !== model.account &&
+      message.id
+    );
+  }
+  /** From the chat list: read up to the newest message, without opening it. */
+  async function markChatRead(chat) {
+    if (chat === model.active) return markCurrentRead(true);
+    const account = model.account;
+    try {
+      const rows = await ctx.command("history", {
+        chat,
+        count: PAGE,
+        markRead: false,
+        overtakeSends: true,
+      });
+      if (account !== model.account) return;
+      const latest = Array.isArray(rows) ? newestIncoming(rows) : null;
+      if (!latest) return;
+      const upTo = String(latest.id);
+      clearChatNotifications(chat, upTo);
+      await ctx.command("markRead", { chat, upTo, force: true });
+    } catch (error) {
+      if (account === model.account) ctx.displayError(error);
+    }
+  }
+  /**
+   * Like LINE: a chosen reaction shows at once, and LINE's own list follows as
+   * an event. A refused one is taken back, unless that list came first.
+   */
+  function react(id, type) {
+    const chat = model.active, account = model.account;
+    const current = () =>
+      model.active === chat && model.account === account
+        ? model.messages.find((message) => String(message.id) === id)
+        : null;
+    const message = current();
+    if (!message) return;
+    function show(reactions) {
+      model.messages = applyEvent(
+        model.messages,
+        { kind: "reaction", messageId: id, reactions },
+        account,
+      );
+      ctx.renderMessages("preserve");
+    }
+    const shown = withOwnReaction(message.reactions, type);
+    // What LINE last said, however many choices are still waiting for it.
+    const confirmed = confirmedReactions.has(message.reactions)
+      ? confirmedReactions.get(message.reactions)
+      : message.reactions;
+    confirmedReactions.set(shown, confirmed);
+    show(shown);
+    ctx.command("react", { chat, messageId: id, type }).catch((error) => {
+      if (current()?.reactions === shown) show(confirmed);
+      ctx.displayError(error);
+    });
   }
   function closeChat() {
     membersGeneration++;
@@ -195,7 +292,9 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     model.historyGeneration++;
     model.active = "";
     model.newChat = null;
+    model.openAt = null;
     model.chatOpen = false;
+    dropTrail();
     model.messages = [];
     model.unreadMarkCount = 0;
     model.unreadMarkId = "";
@@ -231,6 +330,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
           model.members = members;
           model.membersError = "";
           ctx.updateMentionPicker();
+          ctx.renderActiveHeader();
         }
       }
     }).catch((error) => {
@@ -253,13 +353,60 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ) return;
     loadMembers(chat, model.account, ++membersGeneration);
   }
+  /** The row is pressed; its click, if it comes, is some 80 ms away. */
+  function warmChat(chat) {
+    if (model.account && chat && chat !== model.active) {
+      historyStore.warm(model.account, chat);
+    }
+  }
+  function dropTrail() {
+    if (!trail.length) return;
+    trail = [];
+    dropEntries(1);
+  }
   function openChat(chat) {
+    dropTrail();
+    enterChat(chat);
+  }
+  /**
+   * Like LINE: a person in this conversation leads to the 1:1 chat with them.
+   * It may have no row in the list yet, so the header needs their name and
+   * picture. On a phone, back returns to where the reader was.
+   */
+  function openPerson(mid, name, avatarPath = "") {
+    if (!mid || mid === model.active || mid === model.account) return;
+    const from = {
+      chat: model.active,
+      newChat: model.newChat,
+      place: ctx.readingPlace?.() ?? null,
+    };
+    model.newChat = {
+      mid,
+      name: personName(name) || ctx.t("eventMember"),
+      avatarPath: avatarPath || "",
+    };
+    enterChat(mid);
+    if (globalThis.innerWidth <= 700 && entries() && pushChatEntry()) {
+      trail.push(from);
+    }
+  }
+  // Saved rows that reach the newest message already show where reading stopped.
+  function markSavedUnread(chat, rows) {
+    if (!(model.unreadMarkCount > 0) || staleUnread === chat) return;
+    const reached = Number(rows.at(-1)?.time || 0) >=
+      Number(chatRow(chat)?.lastTime || 0);
+    const index = reached
+      ? firstUnreadIndex(rows, model.unreadMarkCount, model.account)
+      : -1;
+    if (index >= 0) model.unreadMarkId = String(rows[index].id || "");
+  }
+  function enterChat(chat, place = null) {
     const generation = ++membersGeneration, account = model.account;
     // Narrow only, like showList(): side by side, closing a chat shows
     // nothing new, and a back that does nothing looks broken.
-    if (
-      !model.chatOpen && !history.state?.chat && globalThis.innerWidth <= 700
-    ) pushChatEntry();
+    if (!model.chatOpen && !entries() && globalThis.innerWidth <= 700) {
+      pushChatEntry();
+    }
     if (httpHistoryChat && httpHistoryChat !== chat) {
       httpHistoryAbort?.abort();
       httpHistoryAbort = null;
@@ -290,9 +437,10 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     }
     model.historyGeneration++;
     model.active = chat;
-    const row = model.chats.find((item) => String(item.mid) === chat);
-    model.unreadMarkCount = Number(row?.unread || 0);
+    model.unreadMarkCount = Number(chatRow(chat)?.unread || 0);
     model.unreadMarkId = "";
+    model.openAt = place ??
+      (model.unreadMarkCount > 0 ? { unread: true, top: UNREAD_TOP } : null);
     // A saved list may hold an old count. Read it again with the first page.
     const deferred = model.hydrated ||
       (model.connected && ctx.isTransportReady?.() === false);
@@ -330,6 +478,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       ? new Set(cached.map((m) => String(m.id || "")).filter(Boolean))
       : new Set();
     model.messages = cached ? mergeHistory(sent, cached, model.account) : sent;
+    if (cached) markSavedUnread(chat, cached);
     if (!cached && account) {
       historyStore.hydrate(account, chat, (rows) => {
         if (
@@ -339,6 +488,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         cachedIds = new Set(
           rows.map((m) => String(m.id || "")).filter(Boolean),
         );
+        markSavedUnread(chat, rows);
         syncHydratedMessages(account, chat, rows);
       });
     }
@@ -386,20 +536,25 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.focusComposer(true);
   }
   function backToList() {
+    trail = [];
     showList();
-    if (history.state?.chat) {
-      droppingEntry = true;
-      history.back();
-    }
+    dropEntries(0);
+  }
+  /** One step back: to the group a person was opened from, else the list. */
+  function stepBack() {
+    if (trail.length && !dropping) history.back();
+    else backToList();
   }
   function showList() {
     snapshotActiveHistory();
     ctx.saveComposer({ allowComposing: true });
+    ctx.closeStickerPicker();
     model.chatOpen = false;
     if (globalThis.innerWidth <= 700) {
       staleUnread = "";
       model.unreadMarkCount = 0;
       model.unreadMarkId = "";
+      model.openAt = null;
     }
     ctx.showChatList();
     ctx.reportFocus();
@@ -438,10 +593,12 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     httpHistoryChat = "";
     stoppedBefore = null;
     if (staleUnread === chat && !model.hydrated) {
-      const row = model.chats.find((item) => String(item.mid) === chat);
-      model.unreadMarkCount = Number(row?.unread || 0);
+      model.unreadMarkCount = Number(chatRow(chat)?.unread || 0);
     }
     staleUnread = "";
+    // The first page has to reach the place the chat opens at.
+    const reach = Math.max(model.openAt?.rows || 0, model.unreadMarkCount);
+    const count = reach ? Math.min(PAGE_MAX, Math.max(PAGE, reach + 10)) : PAGE;
     const generation = ++model.historyGeneration;
     sync.onHistoryLoading();
     model.loading = true;
@@ -467,15 +624,14 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     }
     const historyReq = useHttpBootstrap
       ? (async () => {
-        const res =
-          await (fetchHistory
-            ? fetchHistory(chat, 50, httpAbort.signal)
-            : fetch(
-              `${profileApiBase()}/api/history?chat=${
-                encodeURIComponent(chat)
-              }&count=50`,
-              { cache: "no-store", signal: httpAbort.signal },
-            ));
+        const res = await (fetchHistory
+          ? fetchHistory(chat, count, httpAbort.signal)
+          : fetch(
+            `${profileApiBase()}/api/history?chat=${
+              encodeURIComponent(chat)
+            }&count=${count}`,
+            { cache: "no-store", signal: httpAbort.signal },
+          ));
         if (!res.ok) {
           void res.body?.cancel?.().catch(() => {});
           throw new Error(ctx.t("genericError"));
@@ -486,12 +642,14 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       })()
       : ctx.command("history", {
         chat,
-        count: 50,
+        count,
         markRead: Boolean(markRead) && !isRestricted(model.state),
         overtakeSends: true,
+        // Someone outside the list: LINE may have messages nobody stored.
+        ...(model.newChat?.mid === chat ? { recent: true } : {}),
       });
     if (model.active === chat) reloadMembers();
-    let httpSucceeded = false;
+    let httpSucceeded = false, loaded = false;
     try {
       const rows = await historyReq;
       if (httpAbort && httpHistoryAbort === httpAbort) {
@@ -544,6 +702,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         if (markRead && ctx.isViewingChat()) markCurrentRead();
         if (model.active === chat) reloadMembers();
       }
+      loaded = true;
     } catch (error) {
       if (httpAbort && httpHistoryAbort === httpAbort) {
         httpHistoryAbort = null;
@@ -596,6 +755,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       if (generation === model.historyGeneration && model.active === chat) {
         model.loading = false;
         ctx.renderMessages("history");
+        if (loaded) model.openAt = null;
         if (
           httpSucceeded && revalidateAfterHttp && model.connected &&
           !isRestricted(model.state)
@@ -611,8 +771,17 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       }
     }
   }
-  /** Resolves to false when the page could not be read. */
-  async function loadOlder() {
+  /**
+   * Resolves to false when the page could not be read. An `early` page is asked
+   * for before the reader reaches the top, and its rows wait for a moment that
+   * does not disturb the scroll. If it fails, nothing is shown, and the next
+   * request waits for the top itself.
+   */
+  async function loadOlder({ early = false } = {}) {
+    if (
+      early &&
+      (earlyFailed === model.historyGeneration || isRestricted(model.state))
+    ) return;
     refreshOlderAvailability();
     if (
       model.loading || model.loadingOlder || model.noOlder || !model.active ||
@@ -628,11 +797,13 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     try {
       const rows = await ctx.command("history", {
         chat,
-        count: 50,
+        count: PAGE,
         before: String(first.id),
         markRead: false,
         overtakeSends: true,
       });
+      earlyFailed = -1;
+      if (early) await ctx.olderPageFits?.();
       if (generation !== model.historyGeneration || model.active !== chat) {
         return;
       }
@@ -667,7 +838,8 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       ctx.renderMessages("anchor");
     } catch (error) {
       if (generation === model.historyGeneration && model.active === chat) {
-        ctx.displayError(error);
+        if (early) earlyFailed = generation;
+        else ctx.displayError(error);
       }
       return false;
     } finally {
@@ -690,9 +862,14 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   return {
     reloadMembers,
     markCurrentRead,
+    markChatRead,
+    react,
     closeChat,
+    warmChat,
     openChat,
+    openPerson,
     backToList,
+    stepBack,
     loadHistory,
     loadOlder,
     refreshOlderAvailability,

@@ -36,7 +36,13 @@ import { loadReadRange, mediaArchiveQueue } from "./push.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { client, sessionIsCurrent } from "./session.ts";
 import { isChatMid, me, pushEvent } from "./state.ts";
-import { classifyLoginError, errorLine, RESTRICTED_TEXT } from "./text.ts";
+import {
+  classifyLoginError,
+  errorChainText,
+  errorLine,
+  RESTRICTED_TEXT,
+} from "./text.ts";
+import { chatEventPeople } from "./chatevent.ts";
 import type { Json, PluginMessage, TalkMsg } from "./types.ts";
 
 /**
@@ -179,10 +185,15 @@ function rememberPlaintext(
 // The block between the enil:pagenames markers is sliced out verbatim by
 // pagenames_test.ts.
 // enil:pagenames-begin
+/** People in group events LINE gave no name for: asked once per session. */
+const unnamedPeople = new Set<string>();
+
 /**
  * Names for a page's senders in as few round trips as LINE allows: one
  * getContactsV2 batch for all of them, then the few it could not answer in
  * parallel through the per-mid path resolveName would have taken anyway.
+ * The people in group events join the batch but are never asked for one by
+ * one: a page of invitations can hold hundreds, and those are counted instead.
  */
 async function warmPageNames(
   page: TalkMsg[],
@@ -195,9 +206,28 @@ async function warmPageNames(
   // A restricted account sends nothing automatic; the page falls back to
   // whatever the per-message lookups below still get to answer.
   const live = () => sessionIsCurrent(owner, generation) && !restriction;
-  if (!cold.length || !live()) return;
-  await warmNames(cold);
+  const senders = new Set(cold);
+  const people = [
+    ...new Set(
+      page.filter((tm) => String(tm.raw.contentType) === "CHATEVENT")
+        .flatMap((tm) =>
+          chatEventPeople(
+            (tm.raw.contentMetadata ?? {}) as Json,
+            String(tm.raw.from ?? ""),
+          )
+        ),
+    ),
+  ].filter((mid) =>
+    !nameCache.has(mid) && !senders.has(mid) && !unnamedPeople.has(mid)
+  );
+  const asked = [...cold, ...people];
+  if (!asked.length || !live()) return;
+  await warmNames(asked);
   if (!live()) return;
+  // No name at all can also mean that the request failed: ask again then.
+  if (asked.some((mid) => nameCache.has(mid))) {
+    for (const mid of people) if (!nameCache.has(mid)) unnamedPeople.add(mid);
+  }
   const left = cold.filter((mid) => !nameCache.has(mid));
   await pooledMap(
     left,
@@ -406,6 +436,8 @@ export { publishedHistory, wrap };
 /** Reset session-scoped history revalidation and delta state on logout. */
 export function clearHistorySession(): void {
   historyRevalidations.clear();
+  askedRecent.clear();
+  unnamedPeople.clear();
   publishedHistory.clear();
 }
 
@@ -418,6 +450,40 @@ export interface HistoryCommandDeps {
     chatMid: string,
     upTo: string,
   ): Promise<boolean | null>;
+}
+
+/**
+ * Chats without a cursor or stored rows that LINE has answered for in this
+ * session. Later messages arrive as events, so asking again finds nothing new.
+ */
+const askedRecent = new Set<string>();
+
+/**
+ * The newest page of a chat that has neither a cursor nor stored rows: someone
+ * outside the chat list, opened from their name or picture in a group. The
+ * list only holds active chats, so LINE may still have messages with them.
+ */
+async function recentMessages(
+  owner: Client,
+  chatMid: string,
+  count: number,
+): Promise<TalkMessage["raw"][]> {
+  try {
+    const page = await owner.base.talk.getRecentMessagesV2({
+      messageBoxId: chatMid,
+      messagesCount: count,
+    });
+    return Array.isArray(page) ? page : [];
+  } catch (error) {
+    // Only LINE saying that there is no such conversation makes it empty. Any
+    // other failure, known or not, must not read as "no messages yet".
+    if (
+      classifyLoginError(error) !== "unknown" ||
+      !/\bNOT_FOUND\b/.test(errorChainText(error))
+    ) throw error;
+    console.error("[history] no recent page:", errorLine(error));
+    return [];
+  }
 }
 
 /** Handle the `history` socket command. */
@@ -507,30 +573,35 @@ export async function handleHistoryCommand(
     if (!sessionIsCurrent(owner, generation)) {
       return { ok: false, error: "尚未登入" };
     }
-    const end = before ? cursors.get(before) : cursors.get(`box:${chatMid}`);
-    if (!end || end.chat !== chatMid) {
-      // A chat opened before any cursor or stored rows exist (e.g. from a
-      // @mention) has no head history yet; page-back still requires a cursor.
-      if (!before) {
-        out = [];
-      } else {
-        return { ok: false, error: "沒有這個聊天室的游標" };
-      }
+    const cursor = before ? cursors.get(before) : cursors.get(`box:${chatMid}`);
+    const end = cursor?.chat === chatMid ? cursor : undefined;
+    if (!end && before) {
+      return { ok: false, error: "沒有這個聊天室的游標" };
+    }
+    if (
+      !end &&
+      (restriction || req.recent !== true || askedRecent.has(chatMid))
+    ) {
+      // Nothing is known about this chat. Only opening a person asks LINE: a
+      // link, a reconnect or an agent naming any id must not cause traffic.
+      out = [];
     } else if (restriction) {
       return { ok: false, error: RESTRICTED_TEXT };
     } else {
       readRangeLoad = startReadRange();
       const fetched = await Promise.all([
-        owner.base.talk.getPreviousMessagesV2WithRequest({
-          request: {
-            messageBoxId: chatMid,
-            endMessageId: {
-              messageId: end.messageId,
-              deliveredTime: end.deliveredTime,
+        end
+          ? owner.base.talk.getPreviousMessagesV2WithRequest({
+            request: {
+              messageBoxId: chatMid,
+              endMessageId: {
+                messageId: end.messageId,
+                deliveredTime: end.deliveredTime,
+              },
+              messagesCount: count,
             },
-            messagesCount: count,
-          },
-        }),
+          })
+          : recentMessages(owner, chatMid, count),
         readRangeLoad,
       ]).catch((error: unknown) => {
         // Do not let a retired account's refusal reach either transport's
@@ -546,6 +617,7 @@ export async function handleHistoryCommand(
         return { ok: false, error: "尚未登入" };
       }
       if (!fetched) return { ok: false, error: RESTRICTED_TEXT };
+      if (!end) askedRecent.add(chatMid);
       const [raws] = fetched;
       // LINE returns newest-first; the store and the panel both want
       // oldest-first.

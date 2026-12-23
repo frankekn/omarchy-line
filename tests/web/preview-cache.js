@@ -294,15 +294,17 @@ export async function previewCache(h) {
   const recoveredImg = recoverPage.locator(
     'article[data-message-id="disk-swept"] img.media-image',
   );
+  // Its box is on the page before the picture is.
   await recoveredImg.waitFor();
-  assert.ok(
-    await recoveredImg.evaluate(
-      (img, expected) =>
-        img.complete && img.naturalHeight > 0 &&
-        img.src.includes(encodeURIComponent(expected)),
-      path,
-    ),
-    "recovered image must load restored path",
+  await until(
+    () =>
+      recoveredImg.evaluate(
+        (img, expected) =>
+          img.complete && img.naturalHeight > 0 &&
+          img.src.includes(encodeURIComponent(expected)),
+        path,
+      ),
+    "recovered image from the restored path",
   );
   assert.ok(
     finishMissing() >= 1,

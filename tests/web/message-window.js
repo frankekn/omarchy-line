@@ -1,6 +1,9 @@
 // Exercise trimming, paging and protected interactions in the real page.
-import { assert, CHAT, tapSocket, until } from "./harness.js";
-import { readingNavigation } from "./reading-navigation.js";
+import { assert, CHAT, farRow, tapSocket, until } from "./harness.js";
+import {
+  readingNavigation,
+  selectionWhileReading,
+} from "./reading-navigation.js";
 
 async function exposeFollowContext(context) {
   const appUrl = new URL("../../daemon/web/public/js/app.js", import.meta.url);
@@ -64,12 +67,12 @@ async function reactDuringEmptyPage(h) {
   });
   await until(() => release, "held empty older page");
   const row = page.locator('article[data-message-id="100"]');
-  const react = row.getByRole("button", {
+  const actions = row.getByRole("button", {
     name: "Message actions",
     exact: true,
   });
-  await react.scrollIntoViewIfNeeded();
-  const before = await react.boundingBox();
+  await actions.scrollIntoViewIfNeeded();
+  const before = await actions.boundingBox();
   await page.mouse.move(
     before.x + before.width / 2,
     before.y + before.height / 2,
@@ -80,21 +83,17 @@ async function reactDuringEmptyPage(h) {
     state: "hidden",
   });
   await page.evaluate(() => new Promise(requestAnimationFrame));
-  const after = await react.boundingBox();
+  const after = await actions.boundingBox();
   await page.mouse.up();
-  await page.getByRole("menuitem", { name: "React", exact: true }).click();
-  assert.ok(Math.abs(after.y - before.y) <= 1, "React moves during the press");
-  await row.getByRole("button", { name: "Like", exact: true }).waitFor();
-  await react.tap();
-  await page.getByRole("menuitem", { name: "React", exact: true }).tap();
-  await row.getByRole("button", { name: "Like", exact: true }).waitFor({
-    state: "hidden",
-  });
-  await react.tap();
-  await page.getByRole("menuitem", { name: "React", exact: true }).tap();
-  await row.getByRole("button", { name: "Like", exact: true }).waitFor();
+  const like = page.getByRole("menuitemradio", { name: "Like", exact: true });
+  await like.waitFor();
+  assert.ok(Math.abs(after.y - before.y) <= 1, "actions move during the press");
+  await actions.tap();
+  await like.waitFor({ state: "hidden" });
+  await actions.tap();
+  await like.waitFor();
   await context.close();
-  h.step("empty older page keeps React stable during pointer and touch input");
+  h.step("empty older page keeps actions stable for pointer and touch input");
 }
 
 async function touchDuringAccountChange(h) {
@@ -220,7 +219,7 @@ async function touchPagingNearTop(h) {
     hasTouch: true,
   });
   const page = await context.newPage();
-  const messages = Array.from({ length: 30 }, (_, i) => ({
+  const messages = Array.from({ length: 120 }, (_, i) => ({
     id: String(7000 + i),
     chat: CHAT,
     from: "u-window-peer",
@@ -243,11 +242,18 @@ async function touchPagingNearTop(h) {
   });
   await h.signIn(page);
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
-  await page.getByText("Touch paging message 29", { exact: true }).waitFor();
-  await page.locator("#messages").evaluate((list) => {
-    list.scrollTop = 200;
-  });
+  await page.getByText("Touch paging message 119", { exact: true }).waitFor();
+  // Too far from the top to ask for older messages early: only the touch does.
+  await page.locator("#messages").evaluate((list) =>
+    new Promise((resolve) => {
+      list.addEventListener("scroll", () => setTimeout(resolve), {
+        once: true,
+      });
+      list.scrollTop = 2 * list.clientHeight + 200;
+    })
+  );
   const before = requests.length;
+  assert.ok(!requests.some((frame) => frame.before), "nothing older yet");
   await page.locator("#messages").evaluate((list) => {
     const touch = (type, touches) => {
       const event = new Event(type, { bubbles: true });
@@ -274,7 +280,7 @@ async function quoteDuringOlder(h) {
   );
   let view = await Deno.readTextFile(viewUrl);
   const marker =
-    "  return {\n    isAtBottom,\n    renderMessages,\n    updatePreviewRow,\n    updateUploadProgress,\n    closeOpenReactions,\n    scrollToMessage,\n  };";
+    "  return {\n    holdPlace,\n    isAtBottom,\n    olderPageFits,\n    readingPlace,\n    renderMessages,\n    updatePreviewRow,\n    updateUploadProgress,\n    scrollToMessage,\n  };";
   assert.equal(view.split(marker).length, 2);
   view = view.replace(
     marker,
@@ -847,7 +853,7 @@ async function scrollFollow(h) {
     await page.waitForFunction(
       () => {
         const list = document.getElementById("messages");
-        return list.scrollHeight - list.clientHeight - list.scrollTop > 50 &&
+        return list.scrollHeight - list.clientHeight - list.scrollTop > 20 &&
           performance.now() - globalThis.__followLastScroll > 300;
       },
       null,
@@ -1171,15 +1177,18 @@ async function conversationGrouping(h) {
     getSelection().removeAllRanges();
     getSelection().addRange(range);
     const avatar = (id) => row(id).querySelector(".message-avatar");
-    const aligned = (a, b) => Math.abs(
-      row(a).querySelector(".bubble").getBoundingClientRect().left -
-        row(b).querySelector(".bubble").getBoundingClientRect().left,
-    ) <= 1;
-    const initial = !grouped(2) && grouped(3) && avatar(2)?.textContent === "P" &&
+    const aligned = (a, b) =>
+      Math.abs(
+        row(a).querySelector(".bubble").getBoundingClientRect().left -
+          row(b).querySelector(".bubble").getBoundingClientRect().left,
+      ) <= 1;
+    const initial = !grouped(2) && grouped(3) &&
+      avatar(2)?.textContent === "P" &&
       !avatar(3) && aligned(2, 3);
     model.messages = [message(1), ...model.messages];
     ctx.renderMessages("anchor");
-    const prepend = grouped(2) && !avatar(2) && aligned(1, 2) && row(2) === retained &&
+    const prepend = grouped(2) && !avatar(2) && aligned(1, 2) &&
+      row(2) === retained &&
       retained.querySelector(".sender") === sender &&
       retained.querySelector("time") === stamp && media.isConnected &&
       retained.querySelector(".message-more") === action &&
@@ -1193,7 +1202,8 @@ async function conversationGrouping(h) {
     ctx.renderMessages("preserve");
     const tighter = runGap < retained.getBoundingClientRect().top -
         row(1).getBoundingClientRect().bottom;
-    const unsend = !grouped(2) && avatar(2)?.textContent === "P" && grouped(3) &&
+    const unsend = !grouped(2) && avatar(2)?.textContent === "P" &&
+      grouped(3) &&
       retained.querySelector("time") === stamp && media.isConnected;
     model.unreadMarkId = "3";
     ctx.renderMessages("preserve");
@@ -1290,6 +1300,7 @@ async function conversationGrouping(h) {
 }
 
 export async function messageWindow(h) {
+  await selectionWhileReading(h, exposeFollowContext);
   await readingNavigation(h, exposeFollowContext);
   await conversationGrouping(h);
   await reactDuringEmptyPage(h);
@@ -1317,6 +1328,20 @@ export async function messageWindow(h) {
     assert.equal(app.split(old).length, 2);
     app = app.replace(old, replacement);
   }
+  // Words are selected with a mouse, since a held finger opens the menu. The
+  // checks below need both touch and a selection, so allow it here.
+  const styles = await Deno.readTextFile(
+    new URL("../../daemon/web/public/app.css", import.meta.url),
+  );
+  await context.route(
+    "**/app.css*",
+    (route) =>
+      route.fulfill({
+        contentType: "text/css",
+        body: `${styles}
+.message-row { user-select: text !important; }`,
+      }),
+  );
   await context.route(
     "**/js/app.js",
     (route) => route.fulfill({ contentType: "text/javascript", body: app }),
@@ -1544,7 +1569,9 @@ export async function messageWindow(h) {
     await deliver([message]);
     // The watermark advances before the trailing paint of a burst. Check
     // selection and trimming only once this fixture row is in the DOM.
-    await page.locator(`article[data-message-id="${message.id}"]`).waitFor({ state: "attached" });
+    await page.locator(`article[data-message-id="${message.id}"]`).waitFor({
+      state: "attached",
+    });
     return message.id;
   }
 
@@ -1663,7 +1690,7 @@ export async function messageWindow(h) {
       await page.locator(".message-row").first().evaluate((node) =>
         getComputedStyle(node).contentVisibility
       ),
-      "auto",
+      farRow,
     );
     assert.equal(
       await page.locator(".message-row").last().evaluate((node) =>
@@ -2287,12 +2314,13 @@ export async function messageWindow(h) {
     "visible",
   );
   await page.evaluate(() => getSelection().removeAllRanges());
-  await page.waitForFunction(() => {
+  await page.waitForFunction((farRow) => {
     const row = document.querySelector(
       `article[data-message-id="${globalThis.__windowSelectedId}"]`,
     );
-    return getComputedStyle(row).contentVisibility === "auto";
-  });
+    return !row.style.contentVisibility &&
+      getComputedStyle(row).contentVisibility === farRow;
+  }, farRow);
   h.step("top trimming keeps selected text and retained image nodes");
 
   await fixture();

@@ -30,6 +30,16 @@ export async function composerLayout(h) {
   await page.locator(`[data-chat-id="${CHAT}"]`).click();
   const input = page.locator("#message-input");
   const picker = page.locator("#mention-picker");
+  const offCentre = await input.evaluate((node) => {
+    const style = getComputedStyle(node), box = node.getBoundingClientRect();
+    const button = document.getElementById("stickers").getBoundingClientRect();
+    return box.top + parseFloat(style.paddingTop) +
+      parseFloat(style.lineHeight) / 2 - (button.top + button.height / 2);
+  });
+  assert.ok(
+    Math.abs(offCentre) <= 0.5,
+    `the words are level with the buttons: ${offCentre}`,
+  );
   await input.fill("@");
   await picker.getByRole("option", { name: "@Member 19" }).waitFor();
   assert.equal(await picker.getByRole("option").count(), 20);
@@ -169,6 +179,10 @@ export async function composerLayout(h) {
       return img.naturalWidth > 0;
     }),
   );
+  // On a phone the first tap only shows the sticker.
+  await firstSticker.click();
+  const shown = await page.locator("#sticker-preview").boundingBox();
+  assert.ok(shown.y >= 0, JSON.stringify(shown));
   await firstSticker.click();
   await page.locator(".message-row.own .sticker-image").first().waitFor();
   await context.close();
