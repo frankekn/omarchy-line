@@ -517,6 +517,10 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 `markRead`。新 history 請求取代進行中的請求時會保留緩衝事件，並忽略舊請求的遲到
 回覆。網頁的 history 與 members generation 計數器是本機狀態，不是 socket 協定欄位。
 
+沒有游標也沒有已存訊息的聊天室，例如不在聊天列表裡的群組成員，在沒有帶 `before`
+時會用 `getRecentMessagesV2` 問一次。LINE 只拒絕這個聊天室時代表還沒有對話，回空的
+一頁。帳號受限期間不發請求，直接回空的一頁。
+
 `members` 是 @ 用的群組成員名單，只有群組（`c…`）和 room（`r…`）能問；1:1（`u…`）回
 `{ok:false, error:"這不是群組，沒有成員名單"}`。名單裡不含自己。daemon 快取十分鐘，
 所以同一間聊天室來回開關只會真的抓一次。room 的名單多半拿不到，那時回
@@ -593,9 +597,13 @@ match}`。`snippet` 是命中處前後約 120 個 UTF-16 單位的文字，換�
       { "id": "4",
         "url": "https://stickershop.line-scdn.net/stickershop/v1/sticker/4/android/sticker.png",
         "animated": false }
-    ] }
+    ],
+    // LINE 在貼圖包分頁上顯示的小圖
+    "iconUrl": "https://stickershop.line-scdn.net/stickershop/v1/product/1/android/tab_on.png" }
 ] }
 ```
+
+daemon 不檢查 `iconUrl` 的檔案是否存在；讀不到時，請改用該貼圖包的第一張貼圖。
 
 daemon 快取一小時，`{"cmd":"stickers","refresh":true}` 會重抓（同一刻只會有一輪在跑，
 兩個面板同時開不會變成兩倍的請求）。清單來自 LINE 貼圖小舖的
@@ -666,11 +674,14 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `mediaState` | string | 一律；`ok`／`unsent`／`expired`，附件打不開的原因 |
 | `expiresAt` | number | `FILE` 的 metadata 有 `FILE_EXPIRE_TIMESTAMP`；毫秒 |
 | `previewable` | boolean | 附件可用低成本縮圖；目前是 `IMAGE` 與有獨立縮圖的 `VIDEO`。縮圖不隨 history 走：可預覽的那幾則由面板再送 `preview` 換本機路徑 |
-| `altText` | string | `FLEX` 且拆得出版面 |
-| `flexImages` | string[] | 同上，只收絕對 `https://` 圖片 |
+| `chatEvent` | object | 解得出來的 `CHATEVENT`，見[群組事件](#群組事件)；`text` 是中文 fallback |
+| `altText` | string | `FLEX` 且拆得出版面；`RICH` 也有，LINE 沒附文字時是空字串 |
+| `flexImages` | string[] | `FLEX` 且拆得出版面；只收絕對 `https://` 圖片 |
 | `flexText` | string | `FLEX` 卡片裡有文字；每個區塊一行 |
 | `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://` |
+| `richImage` | object | `RICH` 且有可讀的 `https://` 圖片；`{ image, width, height, areas }`。每個區域是 `{ label, url, x, y, width, height }`，單位和 `width` × `height` 相同，只收 `https://` 網頁，最多 50 個。`image` 由 client 直接載入，daemon 不快取 |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
+| `photoGroup` | object | LINE 標記為同一次傳送的 `IMAGE`／`VIDEO`；`{ id, index, total }`，`index` 從 1 起算。`id` 相同的訊息是同一組。不是每個傳送端都會標記 |
 | `fileName` | string | metadata 有 `FILE_NAME` |
 | `postEvent` | object | 解得出來的 `POSTNOTIFICATION`：`{kind: "album", album, count, albumId?}`（`count` 為 0 表示 LINE 沒給數量，只是更新了相簿）或 `{kind: "note", text}`（`text` 可能是空字串）。從 `contentMetadata` 的 `serviceType` AB／GB／NT 解出；`text` 是中文 fallback。可能帶 `url`：在 LINE app 打開這篇貼文的 `https://line.me/R/…` 連結（`line://` 會改寫成這個形式，其他網址一律丟掉）。記事本貼文的第一張圖在 `privnote/post` 或 `scrap/s` 時會標 `previewable`，`preview` 拿到的是 OBS 的 480 寬縮圖；帶有有效 `albumId` 與 `album/a` 預覽圖的相簿通知也會標為 `previewable` 並改由 MoaService 取得。 |
 | `fileSize` | number | metadata 有 `FILE_SIZE` |
@@ -683,6 +694,24 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `readBy` | object | **只有自己傳的**訊息才有；`{ count, all }` |
 | `fromAvatar` | string | 送出者有大頭貼而且已經抓下來了；本機檔案路徑 |
 | `requestId` | string | 這則訊息對應這個 daemon 一次帶非空 `requestId` 的傳送（見上方傳送約定） |
+
+### 群組事件
+
+`chatEvent` 說明群組裡發生了什麼事。LINE 不附文字，只給 `LOC_KEY` 和 `LOC_ARGS`；
+daemon 認不得的事件不會有 `chatEvent`，client 顯示為尚未支援。
+
+| `kind` | 其他欄位 | `LOC_KEY` |
+|---|---|---|
+| `announcement` | `actor` | `C_MA` |
+| `join` | `actor` | `C_MJ`、`A_MJ`、`A_MC` |
+| `leave` | `actor` | `C_ML`、`A_ML` |
+| `invite` | `actor`、`members`、`count` | `C_MI`、`C_GI`、`A_MI` |
+| `cancelInvite` | `actor`、`members`、`count` | `C_IC` |
+| `remove` | `actor`、`members`、`count` | `C_MR`、`A_MR` |
+| `rename` | `actor`、`name` | `C_PN` |
+
+名字都是顯示名稱，拿不到時是空字串，不會出現 mid。`count` 是這個事件涉及的人數，
+`members` 最多列出前五人。
 
 `replyTo` 的 `fromName`／`text` 是**盡力而為**：LINE 不會把被引用的那則跟著送過來，
 每一則都去補抓等於一個泡泡一趟往返，所以 daemon 只從自己這輪渲染過的訊息裡查

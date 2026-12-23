@@ -548,6 +548,12 @@ return fewer messages than requested.
 than `count`; that length does not prove that older messages do not exist.
 For a head page, the daemon revalidates the cache in the background.
 
+A chat with neither a cursor nor stored messages, such as a group member
+outside the chat list, is asked for once with `getRecentMessagesV2` when no
+`before` is given. LINE refusing that one chat means there is no conversation
+yet, and the answer is an empty page. While the account is restricted the
+page is empty without a request.
+
 `history` answers text and message fields without waiting for image
 downloads. The `preview` request only goes out when a ListView delegate nears
 the screen. `image`, `preview`, original `download`, and `albumPhoto`
@@ -755,9 +761,13 @@ shop returns, at most 100:
       { "id": "4",
         "url": "https://stickershop.line-scdn.net/stickershop/v1/sticker/4/android/sticker.png",
         "animated": false }
-    ] }
+    ],
+    "iconUrl": "https://stickershop.line-scdn.net/stickershop/v1/product/1/android/tab_on.png" }
 ] }
 ```
+
+`iconUrl` is the small picture LINE shows on the pack's tab. The daemon does
+not check that the file exists, so fall back to the pack's first sticker.
 
 The daemon caches an hour. `{"cmd":"stickers","refresh":true}` refetches
 (only one round runs at a time, so two open panels don't double the requests).
@@ -838,7 +848,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `text` | string | always; undecryptable E2EE is "" |
 | `time` | number | always, ms |
 | `contentType` | string | always; `NONE`/`IMAGE`/`VIDEO`/`STICKER`/`FLEX`… |
-| `chatEvent` | object | optional decoded event: `{kind: "announcement", actor: string}`; `actor` is a display name, or empty when unavailable. Currently decodes `CHATEVENT` / `C_MA` with one valid member argument; `text` contains a Chinese fallback for clients without event localization. |
+| `chatEvent` | object | a decoded `CHATEVENT`; see [Group events](#group-events). `text` holds a Chinese fallback line |
 | `postEvent` | object | optional decoded `POSTNOTIFICATION`: `{kind: "album", album: string, count: number, albumId?: string}` (count 0 when LINE gave none: the album was updated) or `{kind: "note", text: string}` (`text` may be empty). Decoded from `contentMetadata` `serviceType` AB / GB / NT. `text` holds a Chinese fallback line. Optional `url`: a `https://line.me/R/…` link that opens the post in the LINE app (`line://` links are rewritten to that form; anything else is dropped). A note post whose first picture lives in `privnote/post` or `scrap/s` is `previewable`; its `preview` is the 480-wide rendition from OBS. Album notifications with a valid `albumId` and `album/a` preview item are also `previewable` via MoaService. |
 | `decryptFailed` | boolean | always; `true` when E2EE couldn't be decrypted |
 | `hasMedia` | boolean | always; unsent messages are always `false` |
@@ -846,11 +856,13 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `mediaState` | string | always; `ok`/`unsent`/`expired`, saying why an attachment won't open |
 | `expiresAt` | number | a `FILE` whose metadata has `FILE_EXPIRE_TIMESTAMP`; ms |
 | `previewable` | boolean | the attachment can be thumbnailed cheaply; currently `IMAGE` and `VIDEO` with a separate thumbnail. Thumbnails don't ride history: the panel sends `preview` for previewable rows to get a local path |
-| `altText` | string | `FLEX` and the layout parsed |
-| `flexImages` | string[] | same, absolute `https://` images only |
+| `altText` | string | `FLEX` and the layout parsed; also `RICH`, empty when LINE sent no words |
+| `flexImages` | string[] | `FLEX` and the layout parsed; absolute `https://` images only |
 | `flexText` | string | `FLEX` whose card has words; one block per line |
 | `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only |
+| `richImage` | object | `RICH` with a readable `https://` picture; `{ image, width, height, areas }`. An area is `{ label, url, x, y, width, height }` in the units of `width` × `height`, `https://` pages only, at most 50. Clients load `image` directly; the daemon does not cache it |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
+| `photoGroup` | object | `IMAGE`/`VIDEO` that LINE marks as sent in one go; `{ id, index, total }`, `index` from 1. Messages with the same `id` belong together. Not every sender marks them |
 | `fileName` | string | metadata has `FILE_NAME` |
 | `fileSize` | number | metadata has `FILE_SIZE` |
 | `audioMs` | number | `AUDIO` whose metadata has a positive `AUDLEN` or `DURATION`; ms |
@@ -862,6 +874,26 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `readBy` | object | **own messages only**; `{ count, all }` |
 | `fromAvatar` | string | the sender has an avatar already cached; local file path |
 | `requestId` | string | the message answers a send from this daemon that carried a non-empty `requestId` (see the send contract above) |
+
+### Group events
+
+`chatEvent` says what happened in a group. LINE sends no text for these, only
+`LOC_KEY` and `LOC_ARGS`; anything the daemon does not recognize has no
+`chatEvent`, and a client shows it as unsupported.
+
+| `kind` | Other fields | `LOC_KEY` |
+|---|---|---|
+| `announcement` | `actor` | `C_MA` |
+| `join` | `actor` | `C_MJ`, `A_MJ`, `A_MC` |
+| `leave` | `actor` | `C_ML`, `A_ML` |
+| `invite` | `actor`, `members`, `count` | `C_MI`, `C_GI`, `A_MI` |
+| `cancelInvite` | `actor`, `members`, `count` | `C_IC` |
+| `remove` | `actor`, `members`, `count` | `C_MR`, `A_MR` |
+| `rename` | `actor`, `name` | `C_PN` |
+
+Names are display names, and empty when they are unavailable. A mid never
+appears in them. `count` is how many people the event happened to; `members`
+names at most the first five.
 
 `replyTo`'s `fromName`/`text` is **best effort**: LINE doesn't send the quoted
 message along, and fetching per message means a round trip per bubble, so the

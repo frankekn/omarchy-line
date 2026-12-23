@@ -133,9 +133,37 @@ function isPostEvent(value: unknown): boolean {
 }
 
 function isChatEvent(value: unknown): boolean {
-  return isRecord(value) &&
-    value.kind === "announcement" &&
-    isString(value.actor);
+  if (!isRecord(value) || !isString(value.actor)) return false;
+  switch (value.kind) {
+    case "announcement":
+    case "join":
+    case "leave":
+      return true;
+    case "invite":
+    case "cancelInvite":
+    case "remove":
+      return Array.isArray(value.members) && value.members.every(isString) &&
+        isNonNegativeInt(value.count);
+    case "rename":
+      return isNonEmptyString(value.name);
+  }
+  return false;
+}
+
+function isRichImage(value: unknown): boolean {
+  return isRecord(value) && isNonEmptyString(value.image) &&
+    isNonNegativeFinite(value.width) && isNonNegativeFinite(value.height) &&
+    Array.isArray(value.areas) &&
+    value.areas.every((area) =>
+      isRecord(area) && isString(area.label) && isNonEmptyString(area.url) &&
+      isNonNegativeFinite(area.x) && isNonNegativeFinite(area.y) &&
+      isNonNegativeFinite(area.width) && isNonNegativeFinite(area.height)
+    );
+}
+
+function isPhotoGroup(value: unknown): boolean {
+  return isRecord(value) && isNonEmptyString(value.id) &&
+    isNonNegativeInt(value.index) && isNonNegativeInt(value.total);
 }
 
 function isReplyTo(value: unknown): boolean {
@@ -204,7 +232,9 @@ const PLUGIN_MESSAGE_FIELDS: Record<
           isRecord(link) && isString(link.label) && isNonEmptyString(link.url)
         ),
     ),
+  richImage: (value) => isOptional(value, isRichImage),
   stickerUrl: (value) => isOptional(value, isString),
+  photoGroup: (value) => isOptional(value, isPhotoGroup),
   fileName: (value) => isOptional(value, isString),
   fileSize: (value) => isOptional(value, isNonNegativeFinite),
   mentions: (value, ctx) =>

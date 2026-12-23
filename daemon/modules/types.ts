@@ -95,7 +95,11 @@ interface PluginMessage {
   flexText?: string;
   /** The pages a FLEX card's buttons open, https:// only. */
   flexLinks?: { label: string; url: string }[];
+  /** RICH: a picture whose areas open pages. `altText` holds its words. */
+  richImage?: PluginRichImage;
   stickerUrl?: string;
+  /** IMAGE/VIDEO sent in one go with others: which set, and its place in it. */
+  photoGroup?: PluginPhotoGroup;
   fileName?: string;
   fileSize?: number;
   mentions?: PluginMention[];
@@ -103,11 +107,8 @@ interface PluginMessage {
   sticons?: Sticon[];
   /** A decoded POSTNOTIFICATION; `text` holds the Chinese fallback. */
   postEvent?: PluginPostEvent;
-  chatEvent?: {
-    kind: "announcement";
-    /** Empty when the member name could not be resolved. */
-    actor: string;
-  };
+  /** A decoded CHATEVENT; `text` holds the Chinese fallback. */
+  chatEvent?: PluginChatEvent;
   replyTo?: PluginReplyTo;
   reactions?: PluginReaction[];
   readBy?: PluginReadBy;
@@ -120,6 +121,47 @@ interface PluginMessage {
   audioMs?: number;
   /** LOCATION: the shared place. Absent when the payload had no position. */
   location?: PluginLocation;
+}
+
+/**
+ * What happened in a group. Names are empty when they could not be resolved.
+ * `members` names the first few of the `count` people it happened to.
+ */
+type PluginChatEvent =
+  | { kind: "announcement" | "join" | "leave"; actor: string }
+  | {
+    kind: "invite" | "cancelInvite" | "remove";
+    actor: string;
+    members: string[];
+    count: number;
+  }
+  | { kind: "rename"; actor: string; name: string };
+
+/** One tappable area, in the picture's own units. */
+interface PluginRichArea {
+  label: string;
+  /** https:// only. */
+  url: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface PluginRichImage {
+  /** https:// only; clients load it directly. */
+  image: string;
+  /** The size the areas are measured in, and the picture's shape. */
+  width: number;
+  height: number;
+  areas: PluginRichArea[];
+}
+
+interface PluginPhotoGroup {
+  id: string;
+  /** From 1. */
+  index: number;
+  total: number;
 }
 
 /** A shared place. The page links to a map; it never embeds one. */
@@ -247,14 +289,18 @@ export type {
   PluginAlbum,
   PluginAlbumPhoto,
   PluginChat,
+  PluginChatEvent,
   PluginEvent,
   PluginLocation,
   PluginMember,
   PluginMention,
   PluginMessage,
+  PluginPhotoGroup,
   PluginPostEvent,
   PluginReaction,
   PluginReadBy,
   PluginReplyTo,
+  PluginRichArea,
+  PluginRichImage,
   TalkMsg,
 };

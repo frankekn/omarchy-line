@@ -30,11 +30,11 @@ const MAX_LABEL_CHARS = 100;
 
 type Node = Record<string, unknown>;
 
-function isNode(value: unknown): value is Node {
+export function isNode(value: unknown): value is Node {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function httpsUrl(value: unknown): string {
+export function httpsUrl(value: unknown): string {
   if (typeof value !== "string" || !value.startsWith("https://")) return "";
   try {
     const url = new URL(value);
@@ -44,11 +44,11 @@ function httpsUrl(value: unknown): string {
   }
 }
 
-function words(value: unknown): string {
+export function words(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function clip(text: string, max: number): string {
+export function clip(text: string, max: number): string {
   const chars = Array.from(text);
   return chars.length <= max ? text : chars.slice(0, max).join("") + "…";
 }

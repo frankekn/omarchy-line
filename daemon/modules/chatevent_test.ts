@@ -1,5 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import { loadBlocks } from "../slice_helper.ts";
+import { chatEventText, readChatEvent } from "./chatevent.ts";
 import type { PluginMessage } from "./types.ts";
 
 const ACTOR = "u" + "a".repeat(32);
@@ -62,6 +63,9 @@ const goneMedia = new Set();
 function rememberRaw() {}
 import { messageRequestId, parseSticonMeta } from ${
     JSON.stringify(new URL("./protocol.ts", import.meta.url).href)
+  };
+import { chatEventText, readChatEvent } from ${
+    JSON.stringify(new URL("./chatevent.ts", import.meta.url).href)
   };
 export const bindings = new Map();
 const sentRequests = { lookup(id) { return bindings.get(id); } };
@@ -261,4 +265,107 @@ Deno.test("a legacy metadata token counts only on this account's own message", a
   // A message stored with the token keeps it even if a binding names it too.
   m.bindings.set("1", "req-local");
   assertEquals((await m.convert(ownText(ACTOR, meta))).requestId, "req-legacy");
+});
+
+const OTHER = "u" + "c".repeat(32);
+const names = new Map([
+  [SENDER, "小明"],
+  [ACTOR, "小葵"],
+  [OTHER, "小華"],
+]);
+const nameOf = (mid: string) => Promise.resolve(names.get(mid) ?? mid);
+async function read(LOC_KEY: string, LOC_ARGS?: unknown, from = SENDER) {
+  const found = await readChatEvent({ LOC_KEY, LOC_ARGS }, from, nameOf);
+  return found && { ...found, text: chatEventText(found) };
+}
+
+Deno.test("joining, leaving, inviting, removing and renaming read as sentences", async () => {
+  for (const key of ["C_MJ", "A_MJ", "A_MC"]) {
+    assertEquals((await read(key))?.text, "小明加入了群組");
+  }
+  for (const key of ["C_ML", "A_ML"]) {
+    assertEquals((await read(key))?.text, "小明退出了群組");
+  }
+  for (const key of ["C_MI", "C_GI", "A_MI"]) {
+    assertEquals(await read(key, `${SENDER}\x1e${ACTOR}\x1f${OTHER}`), {
+      kind: "invite",
+      actor: "小明",
+      members: ["小葵", "小華"],
+      count: 2,
+      text: "小明邀請小葵、小華加入群組",
+    });
+  }
+  assertEquals(
+    (await read("C_IC", `${SENDER}\x1e${ACTOR}`))?.text,
+    "小明取消了對小葵的邀請",
+  );
+  // The one who removed them can be repeated beside the removed person.
+  for (const args of [ACTOR, `${SENDER}\x1e${ACTOR}`]) {
+    assertEquals((await read("C_MR", args))?.text, "小明將小葵移出了群組");
+  }
+  assertEquals(await read("C_PN", `${SENDER}\x1e 週末 $& 登山 `), {
+    kind: "rename",
+    actor: "小明",
+    name: "週末 $& 登山",
+    text: "小明將群組名稱改為「週末 $& 登山」",
+  });
+});
+
+Deno.test("a large invitation looks up a few names and counts the rest", async () => {
+  const people = Array.from(
+    { length: 40 },
+    (_, i) => "u" + String(i).padStart(32, "0"),
+  );
+  const looked: string[] = [];
+  const event = await readChatEvent(
+    { LOC_KEY: "C_MI", LOC_ARGS: `${SENDER}\x1e${people.join("\x1f")}` },
+    SENDER,
+    (mid) => {
+      looked.push(mid);
+      return Promise.resolve(mid === SENDER ? "小明" : `M${looked.length}`);
+    },
+  );
+  assertEquals(looked.length, 6);
+  assertEquals(
+    event && chatEventText(event),
+    "小明邀請M2、M3、M4、M5、M6等 40 人加入群組",
+  );
+});
+
+Deno.test("unknown members are counted and never shown as an ID", async () => {
+  const stranger = "u" + "d".repeat(32);
+  assertEquals(
+    (await read("C_MR", stranger))?.text,
+    "小明將一位成員移出了群組",
+  );
+  assertEquals(
+    (await read("C_MI", `${SENDER}\x1e${stranger}\x1f${ACTOR}`))?.text,
+    "小明邀請小葵等 2 人加入群組",
+  );
+  assertEquals(
+    (await read("C_MJ", undefined, stranger))?.text,
+    "成員加入了群組",
+  );
+});
+
+Deno.test("a layout that was never seen stays undecoded", async () => {
+  for (
+    const [key, args, from] of [
+      ["C_MI", ACTOR],
+      ["C_MI", `${SENDER}\x1e`],
+      ["C_MI", `${SENDER}\x1e${ACTOR}\x1e${OTHER}`],
+      ["C_MI", `${SENDER}\x1ename`],
+      ["C_MR", SENDER],
+      ["C_MR", `${ACTOR}\x1e${OTHER}`],
+      ["C_PN", SENDER],
+      ["C_PN", `${SENDER}\x1e  `],
+      ["C_PN", `${SENDER}\x1ea\nb`],
+      ["C_PN", `${SENDER}\x1e${ACTOR}`],
+      ["C_MJ", undefined, "not-a-member"],
+      ["C_XX", `${SENDER}\x1e${ACTOR}`],
+      ["C_MI", "x".repeat(9000)],
+    ] as [string, unknown, string?][]
+  ) {
+    assertEquals(await read(key, args, from), null, `${key} ${args}`);
+  }
 });

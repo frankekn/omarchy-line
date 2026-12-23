@@ -250,6 +250,7 @@ def stub_package(pkg_id, name, version, ids, animated):
         "id": pkg_id, "name": name, "version": version,
         "stickers": [{"id": i, "url": sticker_url(i, animated),
                       "animated": animated} for i in ids],
+        "iconUrl": "%s/product/%s/android/tab_on.png" % (STICKER_CDN, pkg_id),
     }
 
 
@@ -2384,6 +2385,7 @@ def handle(req):
             # Only an IMAGE gets a thumbnail: the daemon leaves an E2EE VIDEO
             # with the 📎 fallback, because its "preview" is the whole file.
             if kind == "IMAGE":
+                extra["previewable"] = True
                 extra["previewSource"] = path
             sent = msg(mid, n, ME, "我", "", 0, **extra)
             preview_source = sent.pop("previewSource", None)

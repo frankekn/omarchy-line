@@ -420,6 +420,31 @@ export interface HistoryCommandDeps {
   ): Promise<boolean | null>;
 }
 
+/**
+ * The newest page of a chat that has neither a cursor nor stored rows: someone
+ * outside the chat list, opened from their name or picture in a group. The
+ * list only holds active chats, so LINE may still have messages with them.
+ */
+async function recentMessages(
+  owner: Client,
+  chatMid: string,
+  count: number,
+): Promise<TalkMessage["raw"][]> {
+  try {
+    const page = await owner.base.talk.getRecentMessagesV2({
+      messageBoxId: chatMid,
+      messagesCount: count,
+    });
+    return Array.isArray(page) ? page : [];
+  } catch (error) {
+    // A refusal about this one chat means there is no such conversation yet.
+    // Anything wider is a real failure and must not look like an empty chat.
+    if (classifyLoginError(error) !== "unknown") throw error;
+    console.error("[history] no recent page:", errorLine(error));
+    return [];
+  }
+}
+
 /** Handle the `history` socket command. */
 export async function handleHistoryCommand(
   req: Json,
@@ -507,30 +532,31 @@ export async function handleHistoryCommand(
     if (!sessionIsCurrent(owner, generation)) {
       return { ok: false, error: "尚未登入" };
     }
-    const end = before ? cursors.get(before) : cursors.get(`box:${chatMid}`);
-    if (!end || end.chat !== chatMid) {
-      // A chat opened before any cursor or stored rows exist (e.g. from a
-      // @mention) has no head history yet; page-back still requires a cursor.
-      if (!before) {
-        out = [];
-      } else {
-        return { ok: false, error: "沒有這個聊天室的游標" };
-      }
+    const cursor = before ? cursors.get(before) : cursors.get(`box:${chatMid}`);
+    const end = cursor?.chat === chatMid ? cursor : undefined;
+    if (!end && before) {
+      return { ok: false, error: "沒有這個聊天室的游標" };
+    }
+    if (restriction && !end) {
+      // Nothing is known about this chat, and nothing may be asked.
+      out = [];
     } else if (restriction) {
       return { ok: false, error: RESTRICTED_TEXT };
     } else {
       readRangeLoad = startReadRange();
       const fetched = await Promise.all([
-        owner.base.talk.getPreviousMessagesV2WithRequest({
-          request: {
-            messageBoxId: chatMid,
-            endMessageId: {
-              messageId: end.messageId,
-              deliveredTime: end.deliveredTime,
+        end
+          ? owner.base.talk.getPreviousMessagesV2WithRequest({
+            request: {
+              messageBoxId: chatMid,
+              endMessageId: {
+                messageId: end.messageId,
+                deliveredTime: end.deliveredTime,
+              },
+              messagesCount: count,
             },
-            messagesCount: count,
-          },
-        }),
+          })
+          : recentMessages(owner, chatMid, count),
         readRangeLoad,
       ]).catch((error: unknown) => {
         // Do not let a retired account's refusal reach either transport's

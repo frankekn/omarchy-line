@@ -33,13 +33,34 @@ Deno.test("persisted messages, edits and history accept the daemon's converted p
           },
         }),
       }],
-      ["IMAGE", {}],
+      ["IMAGE", { GID: "123", GSEQ: "1", GTOTAL: "2" }],
       ["AUDIO", { AUDLEN: "1000" }],
       ["FILE", { FILE_NAME: "sample", FILE_SIZE: "42" }],
       ["VIDEO", { UNSENT: "true" }],
       ["LOCATION", {}],
       ["STICKER", { STKID: "1" }],
       ["FLEX", {}],
+      ["RICH", {
+        ALT_TEXT: "sample",
+        DOWNLOAD_URL: "https://example.org/rich",
+        MARKUP_JSON: JSON.stringify({
+          canvas: { width: 1040, height: 520, initialScene: "one" },
+          actions: {
+            open: {
+              type: "web",
+              text: "Open",
+              params: { linkUri: "https://example.org/page" },
+            },
+          },
+          scenes: {
+            one: {
+              listeners: [
+                { type: "touch", params: [0, 0, 1040, 520], action: "open" },
+              ],
+            },
+          },
+        }),
+      }],
     ] as const
   ) {
     const tm = {
@@ -60,6 +81,10 @@ Deno.test("persisted messages, edits and history accept the daemon's converted p
     if (contentType === "NONE") {
       assertEquals(message.mentions?.length, 1);
       assertEquals(message.sticons?.length, 1);
+    }
+    if (contentType === "IMAGE") assertEquals(message.photoGroup?.total, 2);
+    if (contentType === "RICH") {
+      assertEquals(message.richImage?.areas.length, 1);
     }
     for (const kind of ["message", "edit", "history"] as const) {
       const event = {
@@ -260,6 +285,20 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
       }
       const message = ev(2, "message").message!;
       const reaction = { type: "LOVE", count: 1, mine: true };
+      const area = {
+        label: "Open",
+        url: "https://example.org/page",
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+      };
+      const rich = {
+        image: "https://example.org/rich/1040",
+        width: 1040,
+        height: 520,
+        areas: [area],
+      };
       const partial = { chat: "c1", id: "2" };
       for (
         const patch of [
@@ -282,6 +321,19 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
             { readBy: { count: -1, all: false } },
             { postEvent: { kind: "album", album: "", count: 1 } },
             { chatEvent: { kind: "unknown", actor: "" } },
+            { chatEvent: { kind: "join" } },
+            { chatEvent: { kind: "invite", actor: "", members: [""] } },
+            {
+              chatEvent: { kind: "remove", actor: "", members: [1], count: 1 },
+            },
+            { chatEvent: { kind: "rename", actor: "", name: "" } },
+            { photoGroup: { id: "", index: 1, total: 2 } },
+            { photoGroup: { id: "a", index: "1", total: 2 } },
+            { richImage: { ...rich, image: "" } },
+            { richImage: { ...rich, width: "1040" } },
+            { richImage: { ...rich, areas: undefined } },
+            { richImage: { ...rich, areas: [{ ...area, url: "" }] } },
+            { richImage: { ...rich, areas: [{ ...area, x: null }] } },
             { flexImages: [null] },
             {
               location: { title: "", address: "", latitude: 91, longitude: 0 },
@@ -315,7 +367,20 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
           { kind: "reaction", messageId: "2", reactions: [] },
           {
             kind: "history",
-            messages: [{ ...message, reactions: [reaction] }],
+            messages: [
+              { ...message, reactions: [reaction] },
+              { ...message, richImage: rich },
+              { ...message, photoGroup: { id: "a", index: 1, total: 2 } },
+              ...[
+                { kind: "announcement", actor: "" },
+                { kind: "join", actor: "A" },
+                { kind: "leave", actor: "A" },
+                { kind: "invite", actor: "A", members: ["", "B"], count: 7 },
+                { kind: "cancelInvite", actor: "A", members: [], count: 1 },
+                { kind: "remove", actor: "A", members: ["B"], count: 1 },
+                { kind: "rename", actor: "A", name: "N" },
+              ].map((chatEvent) => ({ ...message, chatEvent })),
+            ],
           },
           {
             kind: "draft",

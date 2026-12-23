@@ -64,7 +64,9 @@ MSG_OPTIONAL = {
     "fromAvatar": str, "requestId": str, "previewable": bool,
 }
 # README 契約: one row of `stickers`, and one sticker inside it.
-PACKAGE_TYPES = {"id": str, "name": str, "version": int, "stickers": list}
+PACKAGE_TYPES = {
+    "id": str, "name": str, "version": int, "stickers": list, "iconUrl": str,
+}
 STICKER_TYPES = {"id": str, "url": str, "animated": bool}
 # README 契約: the click hand-off the panel opens a conversation from.
 WANTED_TYPES = {"chat": str, "at": int, "seq": int}
