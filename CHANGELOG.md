@@ -54,6 +54,7 @@ Chen, so this project starts at 2.x.
   for its actions with the reactions in one row, and swipe it left to reply.
   Long-press or right-click a chat to pin, mute, mark as read, categorize,
   hide or delete it without opening it. Reactions show before LINE answers.
+  Pictures beside group messages are 36px instead of 28px.
 - The web page's sticker picker has a tab for each pack and one for the
   stickers you sent last. On a touch screen it opens where the keyboard was,
   shows a sticker before sending it, stays open for the next one, and changes

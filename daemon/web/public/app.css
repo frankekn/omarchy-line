@@ -1114,6 +1114,9 @@ textarea::placeholder {
   overflow: auto;
   overscroll-behavior: contain;
   padding: 24px var(--conversation-gutter);
+  /* The sender's picture, and where the bubbles beside it start. */
+  --sender-avatar: 36px;
+  --sender-indent: calc(var(--sender-avatar) + 8px);
 }
 .message-row {
   /* Keep each row's layout isolated even as it enters the measured tail. */
@@ -1159,9 +1162,9 @@ textarea::placeholder {
   content-visibility: visible;
 }
 .message-avatar {
-  width: 28px;
-  height: 28px;
-  font-size: calc(12rem / 14);
+  width: var(--sender-avatar);
+  height: var(--sender-avatar);
+  font-size: 1rem;
 }
 /* The picture opens the 1:1 chat with its sender. Its 44px target reaches
    into the space around it; the row grows to the left so none is clipped. */
@@ -1172,8 +1175,8 @@ textarea::placeholder {
 .sender-open {
   flex: none;
   align-self: flex-start;
-  margin: 0 -8px -16px;
-  padding: 0 8px 16px;
+  margin: 0 -8px -8px;
+  padding: 0 8px 8px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1205,7 +1208,7 @@ textarea::placeholder {
 }
 /* Align the run without creating a hidden avatar for every message. */
 .message-row.group-sender.continuation .message-column {
-  margin-inline-start: 36px;
+  margin-inline-start: var(--sender-indent);
 }
 .message-row.own {
   justify-content: flex-end;
@@ -1273,7 +1276,7 @@ textarea::placeholder {
   min-width: 0;
 }
 .message-row.group-sender .message-column {
-  max-width: min(calc(100% - 36px), 680px);
+  max-width: min(calc(100% - var(--sender-indent)), 680px);
 }
 .message-row:not(.unsent):not(.event-notice) .message-column {
   display: grid;
@@ -1820,21 +1823,21 @@ button.mention {
   display: block;
   float: left;
   clear: none;
-  width: calc((min(100% - 36px, 360px) - 4px) / 2);
+  width: calc((min(100% - var(--sender-indent), 360px) - 4px) / 2);
   margin: 0 4px 4px 0;
   padding: var(--tile-name) 0 0;
 }
 .message-row.tile.tile-of-3 {
-  width: calc((min(100% - 36px, 360px) - 8px) / 3);
+  width: calc((min(100% - var(--sender-indent), 360px) - 8px) / 3);
 }
 .message-row.tile.tile-start {
   clear: both;
 }
 .message-row.tile.tile-start.group-sender {
-  margin-inline-start: 36px;
+  margin-inline-start: var(--sender-indent);
 }
 .message-row.tile.tile-start.own {
-  margin-inline-start: max(36px, 100% - 360px);
+  margin-inline-start: max(var(--sender-indent), 100% - 360px);
 }
 .message-row.tile.tile-of-2:not(.tile-start),
 .message-row.tile.tile-of-3.tile-start + .tile + .tile {
@@ -1854,7 +1857,7 @@ button.mention {
 }
 .tile .sender-open {
   position: absolute;
-  inset: 0 auto auto -44px;
+  inset: 0 auto auto calc(-8px - var(--sender-indent));
   margin: 0;
 }
 .message-row.tile .sender {
@@ -3160,7 +3163,7 @@ button.mention {
     max-width: 100%;
   }
   .message-row.group-sender .message-column {
-    max-width: calc(100% - 36px);
+    max-width: calc(100% - var(--sender-indent));
   }
   .composer-area {
     padding: 8px var(--conversation-gutter)

@@ -111,7 +111,8 @@ the top of `app.css`. Check every change in a real browser.
     pickers into `+` (`#attach-menu`), swipe-right from the left edge returns
     to the list, and toasts anchor below the top safe area so they do not cover
     the composer.
-  - Group conversations display cached sender avatars beside incoming bubbles.
+  - Group conversations display cached 36px sender avatars beside incoming
+    bubbles.
     Consecutive bubbles tighten inner corners on the 4px grid. Timestamps and
     read counts sit beside the bottom of each bubble. In conversation panes
     480px wide or narrower, they sit below photos and quoted replies to leave

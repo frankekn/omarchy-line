@@ -603,7 +603,7 @@ async function phone(h) {
   const msgAvatar = await incomingRow.locator(".message-avatar").boundingBox();
   const msgBubble = await incomingRow.locator(".bubble").boundingBox();
   const msgMeta = await incomingRow.locator(".message-meta").boundingBox();
-  assert.ok(msgAvatar && msgAvatar.width === 28, "group sender avatar shown");
+  assert.ok(msgAvatar && msgAvatar.width === 36, "group sender avatar shown");
   assert.ok(
     msgBubble && msgMeta && msgMeta.x >= msgBubble.x + msgBubble.width,
     "message metadata sits beside the bubble",
