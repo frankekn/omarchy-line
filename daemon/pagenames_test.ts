@@ -25,6 +25,7 @@ interface Module {
   retire(): void;
   restrict(): void;
   batchGetsRefused(): void;
+  batchFailsFor(mids: string[]): void;
 }
 
 const PRELUDE = `
@@ -45,6 +46,8 @@ let restriction: unknown = null;
 export function restrict() { restriction = { code: "ABUSE_BLOCK" }; }
 let restrictOnBatch = false;
 export function batchGetsRefused() { restrictOnBatch = true; }
+let failing = new Set<string>();
+export function batchFailsFor(mids: string[]) { failing = new Set(mids); }
 export function v2Knows(mids: string[]) { known = new Set(mids); }
 export function retire() { current++; }
 function sessionIsCurrent(c: unknown, g: number) { return c === owner && g === current; }
@@ -52,8 +55,10 @@ const DECRYPT_WIDTH = 8;
 async function warmNames(mids: string[]) {
   calls.batches.push(mids);
   // names.ts halts on a refusal; that is all this needs to see.
-  if (restrictOnBatch) { restriction = { code: "ABUSE_BLOCK" }; return; }
-  for (const mid of mids) if (known.has(mid)) nameCache.set(mid, "name-" + mid);
+  if (restrictOnBatch) { restriction = { code: "ABUSE_BLOCK" }; return new Set<string>(); }
+  const answered = mids.filter((mid) => !failing.has(mid));
+  for (const mid of answered) if (known.has(mid)) nameCache.set(mid, "name-" + mid);
+  return new Set(answered);
 }
 async function resolveName(mid: string) {
   calls.single.push(mid);
@@ -155,10 +160,29 @@ Deno.test("a failed batch asks for the people in events again", async () => {
   const inviter = mid(1);
   m.nameCache.set(inviter, "Ann");
   const events = [invitation(inviter, [mid(2)])];
+  m.batchFailsFor([mid(2)]);
   await m.warmPageNames(events, m.owner, 1);
+  m.batchFailsFor([]);
   m.v2Knows([mid(2)]);
   await m.warmPageNames(events, m.owner, 1);
   assertEquals(m.calls.batches, [[mid(2)], [mid(2)]]);
   assertEquals(m.calls.single, []);
   assertEquals(m.nameCache.has(mid(2)), true);
+});
+
+Deno.test("one failed batch of several leaves only its own people to ask again", async () => {
+  const m = await load();
+  const inviter = mid(1);
+  m.nameCache.set(inviter, "Ann");
+  const events = [invitation(inviter, [mid(2), mid(3), mid(4)])];
+  // LINE names 2, has no name for 3, and never answers for 4.
+  m.v2Knows([mid(2)]);
+  m.batchFailsFor([mid(4)]);
+  await m.warmPageNames(events, m.owner, 1);
+  m.batchFailsFor([]);
+  m.v2Knows([mid(4)]);
+  await m.warmPageNames(events, m.owner, 1);
+  assertEquals(m.calls.batches, [[mid(2), mid(3), mid(4)], [mid(4)]]);
+  assertEquals(m.nameCache.has(mid(4)), true);
+  assertEquals(m.calls.single, []);
 });

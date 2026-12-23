@@ -279,6 +279,7 @@ Deno.test("a chat with no cursor and no stored rows asks LINE once, and only whe
   const peerStored = "u" + "0".repeat(31) + "8";
   const peerOutside = "u" + "0".repeat(31) + "9";
   const peerRefused = "u" + "0".repeat(31) + "a";
+  const peerTwice = "u" + "0".repeat(31) + "c";
   const peerHeld = "u" + "0".repeat(31) + "b";
   const script = `
     import type { Client } from "@evex/linejs";
@@ -345,6 +346,19 @@ Deno.test("a chat with no cursor and no stored rows asks LINE once, and only whe
     const foreign = await handle({ cmd: "history", chat: "${peerEmpty}", before: "201" });
     const foreignRepair = await handle({ cmd: "history", chat: "${peerEmpty}", before: "201", refresh: true });
     const foreignAsked = recentCalls.length + fetchCalls + readRangeCalls - askedSoFar;
+    // Two opens at once, such as a reload on reconnect, share one request and
+    // both get the page in order; so does a failure, which clears the way.
+    const twice = { cmd: "history", chat: "${peerTwice}", recent: true };
+    const sharedBefore = recentCalls.length;
+    recent = async () => { throw new Error("fetch failed"); };
+    const sharedFailure = await Promise.allSettled([handle(twice), handle(twice)]);
+    const sharedFailed = recentCalls.length - sharedBefore;
+    recent = async () => [
+      { ...row("302", "newer"), from: "${peerTwice}" },
+      { ...row("301", "older"), from: "${peerTwice}" },
+    ];
+    const shared = await Promise.all([handle(twice), handle(twice)]);
+    const sharedAsked = recentCalls.length - sharedBefore - sharedFailed;
     // A dead line is a failure, or it would read as "no messages yet". It is
     // no answer either, so the next open asks again.
     recent = async () => { throw new Error("fetch failed"); };
@@ -432,6 +446,10 @@ Deno.test("a chat with no cursor and no stored rows asks LINE once, and only whe
       outside: outside.data.map((m) => [m.id, m.text]),
       outsideAgain: outsideAgain.data.map((m) => m.id),
       outsideCalls,
+      sharedFailure: sharedFailure.map((r) => r.status),
+      sharedFailed,
+      shared: shared.map((r) => r.data.map((m) => m.id)),
+      sharedAsked,
       foreign,
       foreignRepair,
       foreignAsked,
@@ -477,6 +495,10 @@ Deno.test("a chat with no cursor and no stored rows asks LINE once, and only whe
       outside: [["201", "older"], ["202", "newer"]],
       outsideAgain: ["201", "202"],
       outsideCalls: 2,
+      sharedFailure: ["rejected", "rejected"],
+      sharedFailed: 1,
+      shared: [["301", "302"], ["301", "302"]],
+      sharedAsked: 1,
       foreign: { ok: false, error: "沒有這個聊天室的游標" },
       foreignRepair: { ok: false, error: "沒有這個聊天室的游標" },
       foreignAsked: 0,

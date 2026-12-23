@@ -551,10 +551,11 @@ For a head page, the daemon revalidates the cache in the background.
 A chat with neither a cursor nor stored messages, such as a group member
 outside the chat list, answers an empty page without a request. With
 `recent: true` and no `before`, which the web page sends when a person is
-opened, the daemon asks LINE with `getRecentMessagesV2`, at most once per chat
-and login. `NOT_FOUND` from LINE means there is no conversation yet, and the
-answer is an empty page; any other error is reported as a failure. While the account is restricted the page is empty
-without a request.
+opened, the daemon asks LINE with `getRecentMessagesV2` until LINE has answered
+once for that chat and login. Requests that arrive while one is on its way share
+it. `NOT_FOUND` from LINE means there is no conversation yet, and the answer is
+an empty page; any other error is reported as a failure, and the next request
+asks again. While the account is restricted the page is empty without a request.
 
 `history` answers text and message fields without waiting for image
 downloads. The `preview` request only goes out when a ListView delegate nears

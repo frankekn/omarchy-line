@@ -18,8 +18,7 @@ interface Fixture {
 }
 interface ConversionModule {
   convert(message: Fixture): Promise<PluginMessage>;
-  convertFromHistory(message: Fixture): Promise<PluginMessage>;
-  batches: string[][];
+  nameCache: Map<string, string>;
   lookups: string[];
   setName(name: string): void;
   switchAccount(): void;
@@ -62,18 +61,12 @@ async function resolveName(mid, owner, generation) {
   return sessionIsCurrent(owner, generation) ? name : mid;
 }
 export const nameCache = new Map();
-export const batches = [];
-async function warmNames(mids) {
-  if (!mids.length) return;
-  batches.push(mids);
-  for (const mid of mids) nameCache.set(mid, name);
-}
 const goneMedia = new Set();
 function rememberRaw() {}
 import { messageRequestId, parseSticonMeta } from ${
     JSON.stringify(new URL("./protocol.ts", import.meta.url).href)
   };
-import { chatEventPeople, chatEventText, readChatEvent } from ${
+import { chatEventText, readChatEvent } from ${
     JSON.stringify(new URL("./chatevent.ts", import.meta.url).href)
   };
 export const bindings = new Map();
@@ -90,9 +83,6 @@ function avatarNow() {}
 function finalizeMessageState() {}
 export function convert(message) {
   return toPluginMessage(message, "c-test", false);
-}
-export function convertFromHistory(message) {
-  return toPluginMessage(message, "c-test", false, client, 1, true);
 }
 `;
   return await loadBlocks<ConversionModule>(
@@ -281,26 +271,18 @@ Deno.test("a legacy metadata token counts only on this account's own message", a
 
 const OTHER = "u" + "c".repeat(32);
 
-Deno.test("members cost one batch when an event arrives and none in a page", async () => {
+Deno.test("converting an event never asks LINE for its members", async () => {
   const invite = event({
     LOC_KEY: "C_MI",
     LOC_ARGS: `${SENDER}\x1e${ACTOR}\x1f${OTHER}`,
   });
-  const live = await converter();
-  live.becomeAccount("u" + "f".repeat(32));
-  assertEquals(
-    (await live.convert(invite)).text,
-    "Sender邀請小葵、小葵加入群組",
-  );
-  assertEquals(live.batches, [[ACTOR, OTHER]]);
-  const page = await converter();
-  page.becomeAccount("u" + "f".repeat(32));
-  assertEquals(
-    (await page.convertFromHistory(invite)).text,
-    "Sender邀請2 位成員加入群組",
-  );
-  assertEquals(page.batches, []);
-  assertEquals([...new Set(page.lookups)], [SENDER]);
+  const m = await converter();
+  m.becomeAccount("u" + "f".repeat(32));
+  assertEquals((await m.convert(invite)).text, "Sender邀請2 位成員加入群組");
+  assertEquals([...new Set(m.lookups)], [SENDER]);
+  // Whoever converts it has put the names there first.
+  for (const mid of [ACTOR, OTHER]) m.nameCache.set(mid, "小葵");
+  assertEquals((await m.convert(invite)).text, "Sender邀請小葵、小葵加入群組");
 });
 
 const names = new Map([

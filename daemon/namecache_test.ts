@@ -159,7 +159,10 @@ Deno.test("every name lookup that fails hands a refusal to the restriction halt"
   );
   assertEquals(halted < resolve.indexOf("rememberName("), true);
   const warm = source.slice(source.indexOf("export async function warmNames("));
-  assertEquals(warm.includes("if (!owner || restriction) return;"), true);
+  assertEquals(
+    warm.includes("if (!owner || restriction) return answered;"),
+    true,
+  );
 });
 
 Deno.test("a rename seen live is dropped from names.json too", async () => {
