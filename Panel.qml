@@ -160,20 +160,40 @@ Panel {
   // 通知和 IPC 的 open。Tab 從別的面板換過來也走這裡，那時還有面板開著，
   // 不該跳出瀏覽器。
   function open() {
-    if (root.webPlacement && root.online && !root.opened && !(root.bar && root.bar.activePopout))
-      webOpenDelay.restart()
-    else root.controller.show()
+    if (root.webPlacement && root.online && !root.opened && !(root.bar && root.bar.activePopout)) {
+      if (root.pendingWanted) root.openWantedPage()
+      else webOpenDelay.restart()
+    } else root.controller.show()
   }
 
-  // 點通知時 daemon 先寫 state.wanted 再叫 open，但檔案是非同步讀的，等它一下。
+  // 點通知時 daemon 寫 state.wanted 和叫 open 誰先到不一定。open 先到就等 state，
+  // parseState 一認到就開；這個計時器只管「根本沒有 wanted」的 open。
   Timer {
     id: webOpenDelay
-    interval: 250
-    onTriggered: {
-      var chat = root.pendingWanted
-      root.pendingWanted = ""
-      root.openWebPage(chat)
-    }
+    interval: 1000
+    onTriggered: root.openWantedPage()
+  }
+
+  // 每個螢幕的面板都會讀到同一筆 wanted，但 open 只叫其中一個。沒被叫到的、
+  // 太晚到的都要丟掉，不然下次按右鍵開面板會跳進那間舊的。
+  Timer {
+    id: webWantedExpiry
+    interval: 2000
+    onTriggered: if (root.webPlacement && !root.opened) root.pendingWanted = ""
+  }
+
+  function openWantedPage() {
+    webOpenDelay.stop()
+    webWantedExpiry.stop()
+    var chat = root.pendingWanted
+    root.pendingWanted = ""
+    root.openWebPage(chat)
+  }
+
+  function webWantedArrived() {
+    if (!root.webPlacement || root.opened) return
+    if (webOpenDelay.running) root.openWantedPage()
+    else webWantedExpiry.restart()
   }
 
   function openWebPage(chat) {
@@ -183,6 +203,8 @@ Panel {
       ? DaemonSupervisor.remoteProfile : root.remoteProfileSetting)
     var url = root.validRemoteUrl(base) ? PanelKit.webPageUrl(base, profile, chat) : ""
     if (!url) {
+      // 開不了網頁就讓面板接手，那一間照樣跳過去。
+      root.pendingWanted = chat
       root.controller.show()
       root.notice = tr("web.noUrl")
       return
@@ -1028,6 +1050,7 @@ Panel {
         root.wantedBootId = wantBoot
         root.honouredWanted = Number(want.seq)
         root.pendingWanted = String(want.chat || "")
+        root.webWantedArrived()
       }
     }
     // 認下和跳過去是兩件事：面板還沒開、或 socket 還沒接上的時候跳不了，

@@ -44,13 +44,16 @@ function clampHistory(value) {
 
 // 網頁的位址。只帶 profile 和 chat：遠端連結裡可能有登入用的 key，不能跟著
 // 進指令列。`profile` 有值就蓋過連結裡的，"default" 等於沒有。
+// 用白名單：Omarchy 4.6 之前的 omarchy-launch-or-focus 會 eval 這串網址，
+// 而它是使用者貼進來的。帳密（user:pw@）也因此進不去。非 ASCII 主機名要寫 punycode。
 function webPageUrl(base, profile, chat) {
-  var m = /^(https?:\/\/[^\/?#\s]+)([^?#\s]*)(?:\?([^#\s]*))?/i.exec(String(base || "").trim())
+  var m = /^(https?:\/\/(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::\d+)?)((?:\/[a-z0-9._~%\/-]*)?)(?:\?([^#\s]*))?(?:#.*)?$/i.exec(String(base || "").trim())
   if (!m) return ""
   var name = String(profile || "").trim().toLowerCase()
   var parts = (m[3] || "").split("&")
   for (var i = 0; i < parts.length && !name; i++)
     if (parts[i].indexOf("profile=") === 0) name = parts[i].slice(8).toLowerCase()
+  if (!/^[a-z0-9_%-]*$/.test(name)) return ""
   var query = []
   if (name && name !== "default") query.push("profile=" + name)
   if (/^[A-Za-z0-9_-]{1,128}$/.test(String(chat || ""))) query.push("chat=" + chat)
@@ -58,11 +61,11 @@ function webPageUrl(base, profile, chat) {
 }
 
 // Chromium 的 --app 視窗 class 是「<瀏覽器>-<主機>_<路徑>-<設定檔>」，沒有埠號，
-// 路徑的 / 寫成 _。omarchy-launch-or-focus 拿這個當正規式去比。
+// 路徑的 / 和 IPv6 的 : 寫成 _。omarchy-launch-or-focus 拿這個當正規式去比。
 function webWindowPattern(url) {
-  var m = /^https?:\/\/([^\/?#:]+|\[[^\]]+\])(?::\d+)?([^?#]*)/i.exec(String(url || ""))
+  var m = /^https?:\/\/(\[[^\]]+\]|[^\/?#:]+)(?::\d+)?([^?#]*)/i.exec(String(url || ""))
   if (!m) return ""
-  var name = m[1].toLowerCase() + "_" + m[2].replace(/\//g, "_")
+  var name = m[1].toLowerCase().replace(/:/g, "_") + "_" + m[2].replace(/\//g, "_")
   return "[a-z]+-" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-"
 }
 

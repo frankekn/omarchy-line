@@ -164,8 +164,8 @@ var STRINGS = {
 
   // PanelKit.js —— 面板 helper 的產出字
   "place.web":           { zh: "網頁", en: "Web page" },
-  "web.noUrl":           { zh: "還沒設定網頁位址，請在外掛設定填 Web page URL",
-                           en: "No web page address yet. Set Web page URL in the plugin settings" },
+  "web.noUrl":           { zh: "網頁位址沒設定或格式不對，請檢查外掛設定的 Web page URL",
+                           en: "The web page address is missing or not valid. Check Web page URL in the plugin settings" },
   "place.app":           { zh: "視窗", en: "Window" },
   "place.center":        { zh: "置中", en: "Centered" },
   "place.bar":           { zh: "貼齊 bar", en: "Below the bar" },

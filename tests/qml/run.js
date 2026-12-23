@@ -839,6 +839,7 @@ function makeEnv(opts) {
     wantedBootId: "",
     honouredWanted: 0,
     pendingWanted: "",
+    webWantedArrived: () => {},
     // U54. The plain properties are plain here too; recentStickers and
     // stickerGridModel are bindings in Panel.qml, written here as the same rule
     // once (like focusLanding above) and pinned against the source below.
@@ -5353,13 +5354,36 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
       url(base, "", "a b&c=d") === base + "/",
     "only http(s) addresses and well-formed chat ids get through",
   );
+  ok(
+    [
+      "http://h/$(touch${IFS}x)",
+      "http://$(id)/",
+      "http://h;id/",
+      "http://h/a;id",
+      "http://h/`id`",
+      "http://h/a&id",
+      "http://h/a|id",
+      "http://user:pw@h/",
+      "http://h/ x",
+      "http://h/?profile=$(id)",
+    ].every((bad) => url(bad, "", "") === "") &&
+      url(base, "$(id)", "") === "",
+    "an address or profile a shell could read as a command is refused",
+  );
+  ok(
+    url("http://[fd7a::1]:3440", "", "") === "http://[fd7a::1]:3440/" &&
+      url("https://line.example.com/a-b/~x/", "", "") ===
+        "https://line.example.com/a-b/~x/",
+    "IPv6 hosts and plain paths still pass",
+  );
   // omarchy-launch-or-focus wraps the pattern in \\b ... \\b, ignoring case.
   const finds = (page, cls) =>
     new RegExp("\\b" + PanelKit.webWindowPattern(page) + "\\b", "i").test(cls);
   ok(
     finds(base + "/?profile=x", "chrome-100.64.0.1__-Default") &&
       finds("https://line.example.com/", "brave-line.example.com__-Profile_1") &&
-      finds("https://a.example/line/", "chrome-a.example__line_-Default"),
+      finds("https://a.example/line/", "chrome-a.example__line_-Default") &&
+      finds("http://[fd7a::1]:3440/", "chrome-[fd7a__1]__-Default"),
     "the pattern finds a Chromium app window of that page",
   );
   ok(
@@ -5370,9 +5394,20 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
     "and no other window",
   );
 
-  const names = ["root", "bar", "DaemonSupervisor", "PanelKit", "Quickshell", "tr", "webOpenDelay"];
-  const press = (opts, how, arg) => {
+  const names = ["root", "bar", "DaemonSupervisor", "PanelKit", "Quickshell", "tr", "webOpenDelay", "webWantedExpiry"];
+  const timer = (name, log) => ({
+    running: false,
+    restart() {
+      this.running = true;
+      log.push(name);
+    },
+    stop() {
+      this.running = false;
+    },
+  });
+  const press = (opts, how, arg, more) => {
     const log = [];
+    const delay = timer("delay", log), expiry = timer("expiry", log);
     const root = Object.assign({
       opened: false,
       online: true,
@@ -5381,11 +5416,13 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
       activeRemoteUrl: base,
       remoteProfileSetting: "",
       notice: "",
+      pendingWanted: "",
       bar: null,
       validRemoteUrl: (u) => u === "" || /^https?:/.test(u),
       controller: { show: () => log.push("panel") },
       close: () => log.push("close"),
       openWebPage: (chat) => run("openWebPage", ["chat"], chat),
+      openWantedPage: () => run("openWantedPage", []),
     }, opts);
     const run = (name, params, value) =>
       new Function(...names, ...params, body(`  function ${name}(${params}) {`))(
@@ -5395,10 +5432,12 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
         PanelKit,
         { execDetached: (argv) => log.push(argv.join(" ")) },
         Tzh,
-        { restart: () => log.push("delay") },
+        delay,
+        expiry,
         value,
       );
     run(how, arg === undefined ? [] : ["chat"], arg);
+    more?.({ root, delay, log, wanted: () => run("webWantedArrived", []) });
     return log.join("|") + (root.notice ? "|notice" : "");
   };
   ok(
@@ -5432,6 +5471,34 @@ group("(n2w) Web page: the address, the window it finds, and what a click opens"
     press({}, "open") === "delay" &&
       press({ bar: { activePopout: {} } }, "open") === "panel",
     "open waits for the wanted chat; Tab from another panel stays in the bar",
+  );
+  const chatPage = "omarchy-launch-webapp " + base + "/?chat=C2";
+  let after = null;
+  ok(
+    press({ pendingWanted: "C2" }, "open", undefined, (s) => after = s) ===
+        chatPage && after.root.pendingWanted === "",
+    "a chat that is already known opens at once",
+  );
+  ok(
+    press({}, "open", undefined, (s) => {
+      after = s;
+      s.root.pendingWanted = "C2";
+      s.wanted();
+    }) === "delay|" + chatPage && !after.delay.running &&
+      after.root.pendingWanted === "",
+    "a chat that arrives after open is opened when it arrives, once",
+  );
+  ok(
+    press({ pendingWanted: "C2" }, "webWantedArrived") === "expiry" &&
+      press({ pendingWanted: "C2", opened: true }, "webWantedArrived") === "" &&
+      press({ pendingWanted: "C2", webPlacement: false }, "webWantedArrived") ===
+        "",
+    "a screen that was not asked to open lets the chat expire; the panel keeps it",
+  );
+  ok(
+    press({ activeRemoteUrl: "", pendingWanted: "C2" }, "open", undefined, (s) =>
+        after = s) === "panel|notice" && after.root.pendingWanted === "C2",
+    "without an address the panel takes over the chat",
   );
   ok(
     press({ webPlacement: false }, "toggle") === "panel" &&
