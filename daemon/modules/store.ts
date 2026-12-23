@@ -1075,10 +1075,16 @@ export function createMessageStore(
             const id = messageIdOf(line);
             if (id) ids.add(id);
           });
-        } catch { /* file may not exist yet */ }
+        } catch (error) {
+          // The archive is the only list of its media. One that cannot be read
+          // stays, so that the next start can still remove what it lists.
+          if (!(error instanceof Deno.errors.NotFound)) removed = false;
+        }
         try {
+          // What memory knows goes now: rows that never reached the archive
+          // are listed nowhere else.
           if (await beforeRemove?.(ids) === false) removed = false;
-          else await Deno.remove(f.path);
+          if (removed) await Deno.remove(f.path);
         } catch (error) {
           if (!(error instanceof Deno.errors.NotFound)) removed = false;
         }

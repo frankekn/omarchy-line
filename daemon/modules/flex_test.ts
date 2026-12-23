@@ -106,3 +106,87 @@ Deno.test("FLEX parsing drops unsafe targets and survives malformed or oversized
   assert(wide.images.length <= 50);
   assert(Array.from(wide.text).length <= 4_001);
 });
+
+const linkButton = (label: string, uri: string) => ({
+  type: "button",
+  action: { type: "uri", label, uri },
+});
+
+Deno.test("buttons that open the same page keep their own labels", () => {
+  const page = "https://example.com/order";
+  const parsed = parseFlex({
+    type: "bubble",
+    body: {
+      type: "box",
+      layout: "vertical",
+      action: { type: "uri", uri: page },
+      contents: [{ type: "text", text: "Order 7" }],
+    },
+    footer: {
+      type: "box",
+      layout: "vertical",
+      // The area around the buttons opens the same page and adds nothing.
+      action: { type: "uri", label: "Open", uri: page },
+      contents: [
+        linkButton("View order", page),
+        linkButton("Book again", page),
+        linkButton("View order", page),
+      ],
+    },
+  });
+  assertEquals(parsed.links, [
+    { label: "Order 7", url: page },
+    { label: "View order", url: page },
+    { label: "Book again", url: page },
+  ]);
+  assertEquals(parsed.text, "Order 7");
+});
+
+Deno.test("a button past the link limit keeps its label in the text", () => {
+  const parsed = parseFlex({
+    type: "box",
+    layout: "vertical",
+    contents: Array.from(
+      { length: 22 },
+      (_, i) => linkButton(`Page ${i}`, `https://example.com/${i}`),
+    ),
+  });
+  assertEquals(parsed.links.length, 20);
+  assertEquals(parsed.text, "Page 20\nPage 21");
+});
+
+Deno.test("every bubble of a carousel keeps its page, however many buttons it has", () => {
+  const pages = Array.from(
+    { length: 12 },
+    (_, i) => `https://shop.example/${i}`,
+  );
+  const carousel = (buttons: string[]) =>
+    parseFlex({
+      type: "carousel",
+      contents: pages.map((uri) => ({
+        type: "bubble",
+        hero: {
+          type: "image",
+          url: "https://example.com/a.png",
+          action: { type: "uri", uri },
+        },
+        footer: {
+          type: "box",
+          contents: buttons.map((label) => linkButton(label, uri)),
+        },
+      })),
+    });
+  for (const count of [1, 2, 8]) {
+    const buttons = Array.from({ length: count }, (_, i) => `Button ${i}`);
+    const { links } = carousel(buttons);
+    assertEquals([...new Set(links.map((link) => link.url))], pages);
+    // The picture's host name gives way to the first button's words.
+    assertEquals(links[0], { label: "Button 0", url: pages[0] });
+    assert(links.every((link) => link.label !== "shop.example"));
+    assert(links.length <= 52);
+  }
+  assertEquals(carousel([]).links[0], {
+    label: "shop.example",
+    url: pages[0],
+  });
+});

@@ -264,7 +264,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `react` | `chat`, `messageId`, `type` | 無 |
 | `unsend` | `chat`, `messageId` | 無 |
 | `deleteChat` | `chat` | 無（僅本機：清除本機 JSONL／`index.db`／草稿／媒體快取並自清單移除，直到收到新訊息）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_FILES_LEFT`：聊天室已刪除，也送出了 `deleteChat` 事件，但有些本機檔案還在；留下的訊息檔會在下次啟動時再刪 |
-| `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回）。`DELETE_NOT_SAVED`：什麼都沒刪 |
+| `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_MEDIA_LEFT`：訊息已刪除，也送出了 `deleteMessage` 事件，但有些媒體快取檔還在，之後依媒體快取上限清理 |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`，照名字排序 |
 | `sendFile` | `chat`, `path`, `requestId?` | 無（檔案太大或聊天室不支援時回拒絕訊息，見 [usage.zh-TW.md](usage.zh-TW.md#傳檔案與圖片)） |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }`（沒有可送圖片時回中文拒絕） |
@@ -669,7 +669,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `altText` | string | `FLEX` 且拆得出版面 |
 | `flexImages` | string[] | 同上，只收絕對 `https://` 圖片 |
 | `flexText` | string | `FLEX` 卡片裡有文字；每個區塊一行 |
-| `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://` |
+| `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://`，最多 20 個不同網頁。指向同一網頁的按鈕，每種標籤各列一筆，這類額外標籤最多 40 筆；超過上限的按鈕，標籤留在 `flexText` |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
 | `fileName` | string | metadata 有 `FILE_NAME` |
 | `postEvent` | object | 解得出來的 `POSTNOTIFICATION`：`{kind: "album", album, count, albumId?}`（`count` 為 0 表示 LINE 沒給數量，只是更新了相簿）或 `{kind: "note", text}`（`text` 可能是空字串）。從 `contentMetadata` 的 `serviceType` AB／GB／NT 解出；`text` 是中文 fallback。可能帶 `url`：在 LINE app 打開這篇貼文的 `https://line.me/R/…` 連結（`line://` 會改寫成這個形式，其他網址一律丟掉）。記事本貼文的第一張圖在 `privnote/post` 或 `scrap/s` 時會標 `previewable`，`preview` 拿到的是 OBS 的 480 寬縮圖；帶有有效 `albumId` 與 `album/a` 預覽圖的相簿通知也會標為 `previewable` 並改由 MoaService 取得。 |

@@ -108,6 +108,7 @@ export interface DeleteCommandDeps {
 
 const MARKER_NOT_SAVED = "刪除紀錄寫不進磁碟，沒有刪除";
 const FILES_LEFT = "已從清單刪除，但有些本機檔案刪不掉";
+const MEDIA_LEFT = "訊息已刪除，但有些本機媒體檔刪不掉";
 
 const DELETE_COMMANDS = new Set(["deleteChat", "deleteMessage"]);
 
@@ -284,7 +285,7 @@ async function runDeleteCommand(
   }
   if (!current()) return retired;
   deps.messageStore.deleteMessage(myMid, chat, messageId);
-  await removeCachedMessageMedia(deps.mediaDir, messageId);
+  const mediaRemoved = await removeCachedMessageMedia(deps.mediaDir, messageId);
   if (!current()) return retired;
   const prevCursor = deps.cursors.get(messageId);
   if (prevCursor && prevCursor.chat === chat) {
@@ -388,5 +389,5 @@ async function runDeleteCommand(
   }
   if (!current()) return retired;
   deps.pushEvent({ kind: "deleteMessage", chat, messageId });
-  return { ok: true };
+  return mediaRemoved ? { ok: true } : { ok: false, error: MEDIA_LEFT };
 }

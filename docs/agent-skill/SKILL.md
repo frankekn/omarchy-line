@@ -69,6 +69,7 @@ enil-ctl --profile stella album-photo <chatMid> <albumId> <oid> [--video]
 # Delete locally (daemon storage/index/cache only; never unsends or deletes on LINE)
 enil-ctl --profile stella delete-message <chatMid> <messageId>
 enil-ctl --profile stella delete-chat <chatMid>
+# DELETE_MEDIA_LEFT / DELETE_FILES_LEFT: deleted, but some local files remain. Do not retry.
 
 # Local chat categories (daemon preference, not synced with LINE)
 enil-ctl --profile stella categories
