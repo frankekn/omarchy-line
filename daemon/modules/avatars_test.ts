@@ -21,6 +21,23 @@ const picture = () =>
     }),
   );
 const timeout = () => Promise.reject(new DOMException("late", "TimeoutError"));
+const status = (code: number) => () =>
+  Promise.resolve(new Response("busy", { status: code }));
+const brokenBody = () => {
+  let sent = false;
+  return Promise.resolve(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (sent) c.error(new DOMException("late", "TimeoutError"));
+          else c.enqueue(new Uint8Array(8));
+          sent = true;
+        },
+      }),
+      { headers: { "content-type": "image/jpeg" } },
+    ),
+  );
+};
 
 async function withAvatars(
   body: (net: {
@@ -87,22 +104,27 @@ Deno.test("a picture nobody has is never asked for again", async () => {
   });
 });
 
-Deno.test(
-  "one unanswered candidate keeps the picture from being recorded as missing",
-  async () => {
+for (
+  const [digit, name, failure] of [
+    ["4", "no answer", timeout],
+    ["5", "a body that breaks off", brokenBody],
+    ["6", "a 429", status(429)],
+    ["7", "a 503", status(503)],
+  ] as const
+) {
+  Deno.test(`${name} is not recorded as a missing picture`, async () => {
     await withAvatars(async (net) => {
-      const mid = "u" + "2".repeat(32);
+      const mid = "u" + digit.repeat(32);
       net.restart(mid);
-      net.answer(timeout, html);
+      net.answer(failure, html);
       assertEquals(await net.resolve(mid), undefined);
       assertEquals(net.asked(), 4);
       net.restart(mid);
       net.answer(picture);
-      const path = await net.resolve(mid);
-      assertEquals((await Deno.stat(path!)).size, 8);
+      assertEquals((await Deno.stat((await net.resolve(mid))!)).size, 8);
     });
-  },
-);
+  });
+}
 
 Deno.test(
   "a failed download waits before the next try, then recovers",

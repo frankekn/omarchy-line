@@ -563,10 +563,11 @@ new photo must mean a new filename, or the old one would sit on screen
 forever. Fetches run **at most four at a time** (a cold start needs over a
 hundred, and firing them all at the CDN is a fetch storm), and the rest queue.
 Failures leave the field absent and never block the chat list or
-messages. Only an answer without a picture is remembered as "no picture"; a
-download that failed, for example on a timeout, is tried again after five
-minutes. The avatar lands in `state.json` later. Which CDN host and whether
-to append `/preview` are probed once and recorded in `avatars.json`, never
+messages. Only an answer without a picture is remembered as "no picture". A
+download that failed (a timeout, a body that broke off, a 429 or 5xx) can be
+tried again after five minutes, the next time the picture is needed. The
+avatar lands in `state.json` later. Which CDN host and whether to append
+`/preview` are probed once and recorded in `avatars.json`, never
 re-probed. This cache **ignores age** (the contact you haven't spoken to in a
 month is exactly the one whose face you need) with only a 20 MB cap, sweeping
 the oldest when full.
