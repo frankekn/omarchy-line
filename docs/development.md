@@ -458,6 +458,7 @@ invalid number is ignored with an `[env] <name> ignored` journal line.
 | Variable | Default | Effect |
 |---|---|---|
 | `ENIL_REQUEST_TIMEOUT_MS` | `30000` | Time to wait for a LINE response's headers. Uploads use 180 seconds. A login poll uses its `x-lst` plus 15 seconds. |
+| `ENIL_LINE_IPV4` | off | Set to `1` to connect to LINE over IPv4 only, for a host whose IPv6 address changes when its network drops. Avatar and public sticker downloads still follow the system order. |
 | `ENIL_PUSH_STALE_MS` | `180000` | How long the push connection may stay silent before the watchdog rebuilds it. |
 | `ENIL_CHAT_LIMIT` | `500` | How many chats one chat-list request asks for. |
 | `ENIL_INCREMENTAL` | on | Set to `0` to make every refresh a full chat-list fetch. |
