@@ -32,6 +32,10 @@ Chen, so this project starts at 2.x.
   `enil-ctl` and `enil-mcp` can list them and, unless read-only, assign a
   chat. They are not LINE's own chat categories: nothing is synced with the
   phone or LINE desktop.
+- `enil-ctl phone-notifications [on|off]` reads and changes the LINE account
+  setting that stops notifications on the phone while a secondary device,
+  such as enil, is connected. See
+  [docs/usage.md](docs/usage.md#your-phone-gets-no-line-notifications).
 - Official accounts (shops, banks, LINE's AI) get their own `官方帳號`
   section at the end of the chat list in the panel, the web page and the
   terminal client, unless you put them in a category. Chat rows carry

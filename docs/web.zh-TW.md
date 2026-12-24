@@ -592,4 +592,5 @@ Environment=ENIL_REMOTE_URL=http://100.64.0.1:3440
 
 代理程式會在本機維持標準的 `state.json`、`events.json` 與 `sock`，並自動快取遠端
 頭像／圖片與代傳本機檔案／Wayland 剪貼簿圖片；QML Panel、`DaemonSupervisor.qml`、
-`enil-ctl` 與 `enil-mcp` 都無須修改即可直接使用。
+`enil-ctl` 與 `enil-mcp` 都無須修改即可直接使用。例外是 `enil-ctl phone-notifications`，
+請在 daemon 主機上執行。

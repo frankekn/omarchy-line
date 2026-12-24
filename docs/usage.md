@@ -80,7 +80,8 @@ enil-ctl phone-notifications off   # silence the phone while enil is connected
 ```
 
 LINE stores the setting for the whole account, so a change also applies to
-your other LINE devices. If the value is already `false`, look at the
+your other LINE devices. Run the command on the computer that runs the daemon;
+with `ENIL_REMOTE_URL` set it is refused. If the value is already `false`, look at the
 notification settings of the phone and of LINE on the phone.
 
 ## Keyboard
