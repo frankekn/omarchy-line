@@ -6,12 +6,14 @@
  * (enil:sticker block).
  *
  * Dependency direction: imports from below -- session (client, generation),
- * caches (limiter), avatars (readCapped), text (errorText). socket.ts calls
- * stickerPackages/sendSticker/stickerListRefusal; login.ts resets the cache
- * on logout through resetStickerCache.
+ * caches (limiter), avatars (readCapped), env (publicFetch), text
+ * (errorText). socket.ts calls stickerPackages/sendSticker/
+ * stickerListRefusal; login.ts resets the cache on logout through
+ * resetStickerCache.
  */
 import { limiter } from "./caches.ts";
 import { readCapped } from "./avatars.ts";
+import { publicFetch } from "./env.ts";
 import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
 import { errorText } from "./text.ts";
 import { ShopService } from "./shopsvc.ts";
@@ -462,7 +464,7 @@ async function fetchProductInfo(
 ): Promise<PluginStickerPackage | null> {
   return await stickerLimit(async () => {
     try {
-      const res = await fetch(productInfoUrl(packageId), {
+      const res = await publicFetch(productInfoUrl(packageId), {
         signal: AbortSignal.timeout(STICKER_TIMEOUT_MS),
       });
       if (!res.ok) {

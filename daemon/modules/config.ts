@@ -68,6 +68,7 @@ export interface DaemonConfig {
   INCREMENTAL_REFRESH: boolean;
   DECRYPT_WIDTH: number;
   guardedFetch: typeof fetch;
+  publicFetch: typeof fetch;
   linejsInit<S>(storage: S): {
     device: never;
     storage: S;
@@ -197,7 +198,7 @@ export function createGuardedFetch(
   fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args),
   createHttpClient: () => Deno.HttpClient = () => Deno.createHttpClient({}),
 ): typeof fetch {
-  let current: Deno.HttpClient | undefined;
+  let current: { client: Deno.HttpClient; pending: number } | undefined;
   return async (
     input: RequestInfo | URL,
     init?: RequestInit,
@@ -209,20 +210,24 @@ export function createGuardedFetch(
       headerTimeoutMs(req, requestTimeoutMs, uploadTimeoutMs),
     );
     const signal = AbortSignal.any([req.signal, ctrl.signal]);
-    const client = current ??= createHttpClient();
+    const connection = current ??= { client: createHttpClient(), pending: 0 };
+    connection.pending++;
     try {
-      return await fetchImpl(new Request(req, { signal }), { client });
+      return await fetchImpl(new Request(req, { signal }), {
+        client: connection.client,
+      });
     } catch (e) {
       const timedOut = ctrl.signal.aborted ||
         (req.signal.reason instanceof DOMException &&
           req.signal.reason.name === "TimeoutError");
-      if (timedOut && current === client) {
-        current = undefined;
-        client.close();
-      }
+      if (timedOut && current === connection) current = undefined;
       throw e;
     } finally {
       clearTimeout(timer);
+      connection.pending--;
+      if (connection.pending === 0 && current !== connection) {
+        connection.client.close();
+      }
     }
   };
 }
@@ -293,12 +298,15 @@ export function loadDaemonConfig(env: EnvReader = Deno.env): DaemonConfig {
   const UPLOAD_TIMEOUT_MS = 180_000;
   const INCREMENTAL_REFRESH = (env.get("ENIL_INCREMENTAL") ?? "") !== "0";
   const LINE_IPV4 = lineIpv4Only(env.get("ENIL_LINE_IPV4"));
-  const guardedFetch = createGuardedFetch(
-    REQUEST_TIMEOUT_MS,
-    UPLOAD_TIMEOUT_MS,
-    undefined,
-    () => Deno.createHttpClient(LINE_IPV4 ? { localAddress: "0.0.0.0" } : {}),
-  );
+  const lineFetch = () =>
+    createGuardedFetch(
+      REQUEST_TIMEOUT_MS,
+      UPLOAD_TIMEOUT_MS,
+      undefined,
+      () => Deno.createHttpClient(LINE_IPV4 ? { localAddress: "0.0.0.0" } : {}),
+    );
+  const guardedFetch = lineFetch();
+  const publicFetch = lineFetch();
 
   return {
     MEDIA_RETENTION_MAX_AGE_MS: mediaMaxAgeDays === 0
@@ -332,6 +340,7 @@ export function loadDaemonConfig(env: EnvReader = Deno.env): DaemonConfig {
     INCREMENTAL_REFRESH,
     DECRYPT_WIDTH: 8,
     guardedFetch,
+    publicFetch,
     linejsInit<S>(storage: S) {
       return { device: DEVICE, storage, fetch: guardedFetch, legy: LEGY };
     },

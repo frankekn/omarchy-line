@@ -311,6 +311,7 @@ import { writeAtomic } from ${
 };
 const AVATAR_DIR = "/nonexistent/enil-avatars";
 const AVATAR_TIMEOUT_MS = 5_000;
+const publicFetch = (...args) => globalThis.fetch(...args);
 const AVATAR_MAX_FILE_BYTES = 4_096;
 const avatarShape = new Map();
 let avatarIndexDirty = false;

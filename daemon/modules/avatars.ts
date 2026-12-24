@@ -5,15 +5,15 @@
  * from being re-probed on every start. Pure module state plus fetch/Deno --
  * no LINE session beyond the generation guard.
  *
- * Dependency direction: imports env (AVATAR_DIR, AVATAR_INDEX_PATH), caches
- * (capMap, midKind, limiter), state (setChats, bumpChatsRevision,
- * scheduleStateWrite) and session (sessionIsCurrent). messages.ts and
- * notify.ts read avatarNow/avatarTokens from here; avatars.ts never reaches
- * back up.
+ * Dependency direction: imports env (AVATAR_DIR, AVATAR_INDEX_PATH,
+ * publicFetch), caches (capMap, midKind, limiter), state (setChats,
+ * bumpChatsRevision, scheduleStateWrite) and session (sessionIsCurrent).
+ * messages.ts and notify.ts read avatarNow/avatarTokens from here; avatars.ts
+ * never reaches back up.
  */
 import { writeAtomic } from "../atomicfile.ts";
 import { capMap, limiter, midKind, sweepMedia } from "./caches.ts";
-import { AVATAR_DIR, AVATAR_INDEX_PATH } from "./env.ts";
+import { AVATAR_DIR, AVATAR_INDEX_PATH, publicFetch } from "./env.ts";
 import {
   bumpChatsRevision,
   chats,
@@ -195,12 +195,16 @@ const AVATAR_MAX_BYTES = 20 * 1024 * 1024;
 // Mid plus token, one line of JSON each: the ceiling on avatars.json.
 const AVATAR_INDEX_MAX = 5000;
 const AVATAR_INDEX_SAVE_MS = 5_000;
+const AVATAR_RETRY_MS = 5 * 60_000;
 
 const avatarLimit = limiter(AVATAR_MAX_INFLIGHT);
 /** mid -> the picture token LINE last reported, filled by the name lookups. */
 const avatarTokens = new Map<string, string>();
-/** mid -> what that token settled on. No `path` means "there is no picture". */
-const avatars = new Map<string, { token: string; path?: string }>();
+/** mid -> what that token settled on, until `retryAt`. No `path`: no picture. */
+const avatars = new Map<
+  string,
+  { token: string; path?: string; retryAt: number }
+>();
 /** In flight, keyed by mid and token, so one picture is fetched once. */
 const avatarPending = new Map<string, Promise<string | undefined>>();
 /** The `<host>|<suffix>` that answered, per kind. Persisted. */
@@ -237,10 +241,15 @@ function avatarNow(
 ): string | undefined {
   const token = avatarTokens.get(mid);
   if (!token) return undefined;
-  const hit = avatars.get(mid);
-  if (hit && hit.token === token) return hit.path;
+  const hit = settledAvatar(mid, token);
+  if (hit) return hit.path;
   void resolveAvatar(mid, token, owner, generation).catch(() => {});
   return undefined;
+}
+
+function settledAvatar(mid: string, token: string) {
+  const hit = avatars.get(mid);
+  return hit?.token === token && Date.now() < hit.retryAt ? hit : undefined;
 }
 
 function resolveAvatar(
@@ -249,14 +258,26 @@ function resolveAvatar(
   owner: Client,
   generation: number,
 ): Promise<string | undefined> {
+  const hit = settledAvatar(mid, token);
+  if (hit) return Promise.resolve(hit.path);
   const key = `${generation} ${mid} ${token}`;
   let inFlight = avatarPending.get(key);
   if (!inFlight) {
     inFlight = fetchAvatar(mid, token, owner, generation)
-      // Settled either way, because avatarNow() asks again for anything that
-      // has no entry -- and a picture that keeps throwing (a full disk, a
-      // read-only cache) would otherwise be retried once per rendered bubble.
-      .catch(() => settleAvatar(mid, token, undefined, owner, generation))
+      // Settled for a while, because avatarNow() asks again for anything that
+      // has no entry -- and a picture that keeps throwing (no network, a full
+      // disk) would otherwise be retried once per rendered bubble.
+      .catch((e) => {
+        console.error("[avatar] download:", (e as Error).name);
+        return settleAvatar(
+          mid,
+          token,
+          undefined,
+          owner,
+          generation,
+          Date.now() + AVATAR_RETRY_MS,
+        );
+      })
       .finally(() => avatarPending.delete(key));
     avatarPending.set(key, inFlight);
   }
@@ -270,11 +291,12 @@ function settleAvatar(
   path: string | undefined,
   owner: Client,
   generation: number,
+  retryAt = Infinity,
 ): string | undefined {
   if (!sessionIsCurrent(owner, generation) || avatarTokens.get(mid) !== token) {
     return undefined;
   }
-  avatars.set(mid, { token, path });
+  avatars.set(mid, { token, path, retryAt });
   if (!path) return undefined;
   let touched = false;
   const next = chats.map((c) => {
@@ -332,15 +354,20 @@ async function fetchAvatar(
 // two constants, the remembered-shape map and the index flag, so it must not
 // reach for any other module state.
 // enil:avatarfetch-begin
-/** Tries the candidates in order; true when one of them left a file behind. */
+/**
+ * Tries the candidates in order; true when one of them left a file behind,
+ * false when every one answered without a picture. Throws when one never
+ * answered, because that says nothing about whether the picture exists.
+ */
 async function downloadAvatar(
   kind: AvatarKind,
   token: string,
   path: string,
 ): Promise<boolean> {
+  let failure: unknown;
   for (const c of avatarUrlCandidates(kind, token, avatarShape.get(kind))) {
     try {
-      const res = await fetch(c.url, {
+      const res = await publicFetch(c.url, {
         signal: AbortSignal.timeout(AVATAR_TIMEOUT_MS),
       });
       const type = res.headers.get("content-type") ?? "";
@@ -366,8 +393,11 @@ async function downloadAvatar(
         console.log(`[avatar] ${kind}: ${c.shape.split("|")[0]}`);
       }
       return true;
-    } catch { /* try the next candidate */ }
+    } catch (e) {
+      failure = e;
+    }
   }
+  if (failure) throw failure;
   return false;
 }
 // enil:avatarfetch-end

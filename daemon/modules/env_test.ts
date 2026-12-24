@@ -76,12 +76,12 @@ Deno.test("ENIL_LINE_IPV4 binds every LINE client to IPv4 and ignores other valu
     globalThis.fetch = () =>
       Promise.reject(new DOMException("late", "TimeoutError"));
     try {
-      const { guardedFetch } = loadDaemonConfig({
+      const { guardedFetch, publicFetch } = loadDaemonConfig({
         get: (k) => k === "ENIL_LINE_IPV4" ? value : undefined,
       });
-      for (let i = 0; i < 2; i++) {
+      for (const lineFetch of [guardedFetch, publicFetch]) {
         await assertRejects(() =>
-          guardedFetch("https://line.invalid/", {
+          lineFetch("https://line.invalid/", {
             signal: AbortSignal.abort(new DOMException("late", "TimeoutError")),
           })
         );
