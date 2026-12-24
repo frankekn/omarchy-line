@@ -32,6 +32,7 @@
  *   enil-ctl.ts [--profile <name>] delete-chat <chat>
  *   enil-ctl.ts [--profile <name>] categories
  *   enil-ctl.ts [--profile <name>] set-category <chat> [name]
+ *   enil-ctl.ts [--profile <name>] phone-notifications [on|off]
  *   enil-ctl.ts [--profile <name>] logs [--level <debug|info|warn|error>] [--source <all|daemon|web>] [--scope <name>] [--query <text>] [--since <seq>] [--limit <N>] [--plain]
  *   enil-ctl.ts [--profile <name>] logs level [debug|info|warn|error|reset] [--ttl <minutes>]
  *   enil-ctl.ts [--profile <name>] logs export [--level <debug|info|warn|error>] [--source <all|daemon|web>] [--scope <name>] [--query <text>] [--limit <N>]
@@ -582,6 +583,21 @@ async function main(): Promise<void> {
     const name = rest[2] ?? "";
     if (name.trim()) payload.category = name;
     await runSocket(sock, payload);
+  }
+  if (cmd === "phone-notifications") {
+    const wanted = rest[1];
+    if (wanted === undefined) {
+      await runSocket(sock, { cmd: "phoneNotifications" });
+    }
+    assertCanSend(policy, "phone-notifications", "");
+    if (wanted !== "on" && wanted !== "off") {
+      console.error("Usage: phone-notifications [on|off]");
+      Deno.exit(2);
+    }
+    await runSocket(sock, {
+      cmd: "setPhoneNotifications",
+      silencedWhileConnected: wanted === "off",
+    });
   }
   if (cmd === "logs") {
     const sub = rest[1] ?? "";

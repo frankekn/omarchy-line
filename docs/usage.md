@@ -66,6 +66,23 @@ it is missing, the daemon writes
 and sends no more notifications. Everything else keeps working. The daemon
 never writes notification content to the journal.
 
+### Your phone gets no LINE notifications
+
+LINE has an account setting that stops notifications on your phone while a
+secondary device is connected. The daemon is a secondary device and stays
+connected, so with that setting on your phone can stay silent all day. Read it
+with `enil-ctl`:
+
+```bash
+enil-ctl phone-notifications       # "silencedWhileConnected": true means the phone is silenced
+enil-ctl phone-notifications on    # notify the phone while enil is connected
+enil-ctl phone-notifications off   # silence the phone while enil is connected
+```
+
+LINE stores the setting for the whole account, so a change also applies to
+your other LINE devices. If the value is already `false`, look at the
+notification settings of the phone and of LINE on the phone.
+
 ## Keyboard
 
 Some keys work only after you leave the text box. To leave it, press Esc.

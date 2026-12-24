@@ -50,6 +50,20 @@ daemon 只在面板關著的時候發桌面通知。面板開著時，訊息本�
 journal 寫一次 `[notify] notify-send not found; notifications disabled`，之後就不再
 發通知，其他功能照常運作。daemon 不會把通知內容寫進 journal。
 
+### 手機收不到 LINE 通知
+
+LINE 有一個帳號設定：次要裝置連線時，手機不通知。daemon 就是次要裝置，而且一直
+連線，所以這個設定開著時，手機可能整天都沒有通知。用 `enil-ctl` 查看：
+
+```bash
+enil-ctl phone-notifications       # "silencedWhileConnected": true 代表手機被靜音
+enil-ctl phone-notifications on    # enil 連線時，手機照樣通知
+enil-ctl phone-notifications off   # enil 連線時，手機不通知
+```
+
+LINE 把這個設定存在帳號上，所以更改後也會套用到你其他的 LINE 裝置。如果值已經是
+`false`，請檢查手機系統的通知設定，以及手機上 LINE 的通知設定。
+
 ## 鍵盤操作
 
 有些鍵要先離開輸入框才有作用，按 Esc 就能離開。在輸入框裡，`/`、`L` 和 `r` 就只是

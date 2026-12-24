@@ -75,15 +75,19 @@ enil-ctl --profile stella delete-chat <chatMid>
 enil-ctl --profile stella categories
 enil-ctl --profile stella set-category <chatMid> "Work"   # creates the category if missing
 enil-ctl --profile stella set-category <chatMid>          # no name: clear the chat's category
+
+# Whether LINE notifies the phone while enil is connected (account-wide; change it only when the user asks)
+enil-ctl --profile stella phone-notifications             # silencedWhileConnected: true = phone silenced
+enil-ctl --profile stella phone-notifications on|off
 ```
 
 ## Guardrails (Environment Variables)
 
 - `ENIL_PROFILE=<name>`: default profile when `--profile` is omitted.
 - `ENIL_LOCK_PROFILE=<name>`: hard-lock to one profile; refuses overrides to any other profile.
-- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `delete-message`, `delete-chat`, `set-category`, `drafts set/suggest/approve`, `login`, profile edits).
-- `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `delete-message` / `delete-chat` / `set-category` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
-- `ENIL_ALLOW_CHATS=<mid1,mid2>`: restrict writes and draft actions to listed chat mids (fail-closed on unlisted chats); `categories` output only lists allowed chat mids.
+- `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `delete-message`, `delete-chat`, `set-category`, `phone-notifications on/off`, `drafts set/suggest/approve`, `login`, profile edits).
+- `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `delete-message` / `delete-chat` / `set-category` / `phone-notifications on/off` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
+- `ENIL_ALLOW_CHATS=<mid1,mid2>`: restrict writes and draft actions to listed chat mids (fail-closed on unlisted chats); `phone-notifications on/off` is refused because it is account-wide; `categories` output only lists allowed chat mids.
 - `ENIL_AGENT_RATE_LIMIT=<N>`: maximum outbound sends per 60-second rolling window (`0` disables client-side throttling).
 
 Daemon-wide read-receipt policy (configured on `enil` itself):

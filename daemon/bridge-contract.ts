@@ -117,6 +117,7 @@ export const BRIDGE_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
   "deleteMessage",
   "probeClipboardImage",
   "markRead",
+  "setPhoneNotifications",
 ]);
 
 /**

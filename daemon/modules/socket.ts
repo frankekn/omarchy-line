@@ -42,6 +42,7 @@ import { handleCategoryCommand } from "./categories.ts";
 import { handleDraftCommand } from "./draftcommands.ts";
 import { type EventPushFilter, handleEventCommand } from "./eventcommands.ts";
 import { handleLogCommand } from "./logcommands.ts";
+import { handlePhoneNotificationCommand } from "./phonenotificationcommands.ts";
 import {
   handleProfileCommand,
   type ProfileCommandManager,
@@ -635,6 +636,13 @@ async function handle(
     refusalText,
   });
   if (albumReply) return await albumReply;
+
+  const phoneNotificationReply = handlePhoneNotificationCommand(req, {
+    owner,
+    isCurrent: session.isCurrent,
+    restricted: () => restriction !== null,
+  });
+  if (phoneNotificationReply) return await phoneNotificationReply;
 
   const deleteReply = handleDeleteCommand(req, {
     owner,
