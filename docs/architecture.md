@@ -466,9 +466,13 @@ is a 30 s failure plus an automatic refetch 15 s later, without waiting for the 
 A timed-out request also retires the connection it used, so the next request
 opens a new one. Without that, a brief network drop that changed the host's
 address left every request on the dead connection until the kernel gave up on
-it: sends failed for minutes while push, on its own connection, could still
-deliver. The timed-out request itself is never sent again, and streams already
-open on the retired connection keep running.
+it: sends failed for minutes, while push could still deliver if it happened to
+be on another connection. Only a timeout before the response headers retires
+the connection; when a body stalls instead, one more request may have to time
+out first. The timed-out request itself is never sent again, and requests and
+streams already open on the retired connection keep running. Avatars and
+sticker lists use a second connection with the same rule, so a slow image host
+does not retire the one used for messages.
 The timeout itself (`TimeoutError`/`AbortError`) counts as a network problem
 and takes the same path as a severed connection: previously it was classified
 as an unknown error, where a single timed-out request nobody answered was
@@ -559,7 +563,9 @@ new photo must mean a new filename, or the old one would sit on screen
 forever. Fetches run **at most four at a time** (a cold start needs over a
 hundred, and firing them all at the CDN is a fetch storm), and the rest queue.
 Failures leave the field absent and never block the chat list or
-messages. The avatar lands in `state.json` later. Which CDN host and whether
+messages. Only an answer without a picture is remembered as "no picture"; a
+download that failed, for example on a timeout, is tried again after five
+minutes. The avatar lands in `state.json` later. Which CDN host and whether
 to append `/preview` are probed once and recorded in `avatars.json`, never
 re-probed. This cache **ignores age** (the contact you haven't spoken to in a
 month is exactly the one whose face you need) with only a 20 MB cap, sweeping

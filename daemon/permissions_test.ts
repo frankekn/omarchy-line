@@ -146,7 +146,10 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
     /const key of \[([\s\S]*?)\]/,
   );
   assert(forwardBlock, "profiles.ts defines child env forwarding list");
-  for (const [, key] of forwardBlock[1].matchAll(/"([A-Z0-9_]+)"/g)) {
+  const forwarded = new Set(
+    [...forwardBlock[1].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]),
+  );
+  for (const key of forwarded) {
     assert(
       childAllowed.has(key),
       `${key} is forwarded to child profile but missing from profiles.ts allowEnv`,
@@ -171,6 +174,11 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
     assert(
       childAllowed.has(name),
       `${name} is read at daemon startup but missing from profiles.ts child allowEnv`,
+    );
+    if (/^ENIL_(PROFILE$|WEB_|REMOTE_)/.test(name)) continue;
+    assert(
+      forwarded.has(name),
+      `${name} is read at daemon startup but not forwarded to child profiles`,
     );
   }
   assertEquals(byName.has("--allow-sys"), false);

@@ -7,12 +7,12 @@
  * its regex, because "the abort reason classifies as network" is the whole
  * contract between this block and the reconnect/retry paths.
  *
- * globalThis.fetch is stubbed in every test: this suite must never touch the
- * network.
+ * globalThis.fetch is stubbed, or a loopback server answers: this suite must
+ * never touch the outside network.
  *
  *   deno test -A fetchguard_test.ts
  */
-import { assert, assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   createGuardedFetch,
   headerTimeoutMs as rawHeaderTimeoutMs,
@@ -208,6 +208,7 @@ async function withBlackhole(
     connections: () => number;
     requests: () => number;
     blackhole: () => void;
+    clients: Deno.HttpClient[];
   }) => Promise<void>,
   requestTimeoutMs = 10_000,
 ): Promise<void> {
@@ -221,6 +222,10 @@ async function withBlackhole(
         await new Promise((r) =>
           req.signal.addEventListener("abort", r, { once: true })
         );
+      }
+      if (path === "/redirect") {
+        await new Promise((r) => setTimeout(r, 300));
+        return new Response(null, { status: 302, headers: { location: "/" } });
       }
       if (path === "/stream") {
         const chunks = ["a", "b", "c", "d"];
@@ -291,6 +296,7 @@ async function withBlackhole(
       connections: () => connections,
       requests: () => requests,
       blackhole: () => dead.add(connections),
+      clients,
     });
   } finally {
     clients.at(-1)?.close();
@@ -316,7 +322,10 @@ Deno.test("a caller timeout on a dead connection moves the next request to a new
         })
       ),
     );
-    assertEquals(results.map((r) => r.status), Array(3).fill("rejected"));
+    assertEquals(
+      results.map((r) => r.status === "rejected" && r.reason.name),
+      Array(3).fill("TimeoutError"),
+    );
     assertEquals(net.requests(), seen, "a timed out request was sent again");
     assertEquals(net.connections(), 1);
     const next = await Promise.all([
@@ -365,5 +374,32 @@ Deno.test("replacing the connection leaves an open stream running", async () => 
     assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
     assertEquals(net.connections(), 2);
     assertEquals(await stream.text(), "abcd");
+  });
+});
+
+Deno.test("a late timeout on the old connection leaves its replacement alone", async () => {
+  await withBlackhole(async (net) => {
+    const hang = (ms: number) =>
+      assertRejects(() =>
+        net.guardedFetch(`${net.url}/hang`, { signal: AbortSignal.timeout(ms) })
+      );
+    const late = hang(400);
+    await hang(100);
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    await late;
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    assertEquals(net.connections(), 2);
+  });
+});
+
+Deno.test("another request's timeout does not break a redirect in progress", async () => {
+  await withBlackhole(async (net) => {
+    const redirected = net.guardedFetch(`${net.url}/redirect`);
+    await assertRejects(() =>
+      net.guardedFetch(`${net.url}/hang`, { signal: AbortSignal.timeout(100) })
+    );
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    assertEquals(await (await redirected).text(), "ok");
+    assertThrows(() => net.clients[0].close(), Deno.errors.BadResource);
   });
 });

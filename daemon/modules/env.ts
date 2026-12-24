@@ -77,6 +77,7 @@ const {
   INCREMENTAL_REFRESH,
   DECRYPT_WIDTH,
   guardedFetch,
+  publicFetch,
   linejsInit,
 } = loadDaemonConfig(Deno.env);
 
@@ -199,7 +200,7 @@ export {
   wlPaste,
 };
 
-export { envInt, guardedFetch };
+export { envInt, guardedFetch, publicFetch };
 export type { LogLevel, ReadReceiptMode };
 
 // The media lane's retirement signal: one per process, re-armed per logout so
