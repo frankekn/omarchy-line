@@ -289,6 +289,8 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `renameCategory` | `name`, `to` | 無 |
 | `deleteCategory` | `name` | 無（裡面的聊天室變成未分類） |
 | `moveCategory` | `name`, `index`（整數，超出範圍會夾回清單內） | 無 |
+| `phoneNotifications` | 無 | `{ "silencedWhileConnected": bool }`，從 LINE 讀取。`true` 代表次要裝置連線時，LINE 不通知手機 |
+| `setPhoneNotifications` | `silencedWhileConnected`（布林值） | `{ "silencedWhileConnected": bool }`，更改後重新向 LINE 讀取的值。值已經相同時不寫入。LINE 沒有保留更改時會失敗。只能從 socket 使用，web bridge 會拒絕 |
 | `ping` | 無 | 無（只查本機事件迴圈是否回應，不向 LINE 發請求） |
 | `login` | 無 | 無 |
 | `logout` | 無 | 無 |

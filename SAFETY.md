@@ -31,6 +31,14 @@ of them must update this page in the same commit.
   to the latest messages. When the web page
   batches live updates, it rechecks the active chat, read policy and scroll
   position after updating the message list before acknowledging the batch.
+- **It does not change your LINE account settings on its own.** The one setting
+  it can change is whether LINE notifies your phone while a secondary device
+  is connected. That happens only when you run `enil-ctl phone-notifications
+  on` or `off`, or send the same command to the daemon's socket yourself. The
+  web page and the MCP server have no such command, and `ENIL_READONLY=1`,
+  `ENIL_AGENT_DRAFT_ONLY=1` and `ENIL_ALLOW_CHATS` make `enil-ctl` refuse the
+  change. To read the setting, the daemon fetches your LINE account settings
+  and returns only this one value. It neither stores nor logs them.
 - A visible web page can retry a lost connection to the daemon immediately,
   at most once every four seconds. Subsequent failures use exponential backoff.
   A visible tab measures each new connection with one numbered ping to the

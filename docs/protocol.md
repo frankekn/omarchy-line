@@ -348,6 +348,8 @@ for client localization):
 | `renameCategory` | `name`, `to` | none |
 | `deleteCategory` | `name` | none (its chats become uncategorized) |
 | `moveCategory` | `name`, `index` (integer, clamped to the list) | none |
+| `phoneNotifications` | none | `{ "silencedWhileConnected": bool }`, read from LINE. `true` means LINE sends no notifications to the phone while a secondary device is connected |
+| `setPhoneNotifications` | `silencedWhileConnected` (boolean) | `{ "silencedWhileConnected": bool }`, read again from LINE after the change. Nothing is written when the value already matches. It fails when LINE did not keep the change. Socket only; the web bridge refuses it |
 | `ping` | none | none (local event-loop health; no LINE request) |
 | `login` | none | none |
 | `logout` | none | none |
