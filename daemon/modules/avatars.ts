@@ -154,21 +154,15 @@ async function readCapped(
   if (!reader) return null;
   const chunks: Uint8Array[] = [];
   let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > max) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      return null;
     }
-  } catch {
-    // A body that died mid-stream leaves the connection to be let go of too.
-    await reader.cancel().catch(() => {});
-    return null;
+    chunks.push(value);
   }
   if (!total) return null;
   const out = new Uint8Array(total);
@@ -356,8 +350,8 @@ async function fetchAvatar(
 // enil:avatarfetch-begin
 /**
  * Tries the candidates in order; true when one of them left a file behind,
- * false when every one answered without a picture. Throws when one never
- * answered, because that says nothing about whether the picture exists.
+ * false when every one answered without a picture. Throws when one failed to
+ * answer, because that says nothing about whether the picture exists.
  */
 async function downloadAvatar(
   kind: AvatarKind,
@@ -375,6 +369,9 @@ async function downloadAvatar(
       // content type decides here, not the status on its own.
       if (!res.ok || !type.startsWith("image/")) {
         await res.body?.cancel();
+        if (res.status === 429 || res.status >= 500) {
+          failure = new Deno.errors.Http(`HTTP ${res.status}`);
+        }
         continue;
       }
       // The size cap lives here and nowhere else: content-length is absent on
