@@ -836,4 +836,5 @@ The proxy exposes the exact local `state.json`, `events.json`, and `sock`
 interface, mirrors remote media into `media/remote/`, handles Wayland clipboard
 staging and external image previews locally, and streams local file uploads to
 `/api/upload`, so `Panel.qml`, `DaemonSupervisor.qml`, `enil-ctl`, and
-`enil-mcp` work without modification.
+`enil-mcp` work without modification. `enil-ctl phone-notifications` is the
+exception: run it on the daemon host.

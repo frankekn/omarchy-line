@@ -162,6 +162,51 @@ Deno.test("a failed write reaches the caller and is not sent again", async () =>
   assertEquals(line.calls, [READ, write(false)]);
 });
 
+const UNCONFIRMED = "更改已送出，但無法確認結果，請再查一次";
+
+Deno.test("a change whose outcome is unknown says so and is not sent again", async () => {
+  const cases = {
+    "the write times out": { failAt: 2, value: true },
+    "the second read fails": { failAt: 3, value: true },
+    "the second read has no value": { failAt: 0, value: undefined },
+  };
+  for (const [name, { failAt, value }] of Object.entries(cases)) {
+    const { line, run } = fakeLine(true);
+    line.after = (call) => {
+      if (line.calls.length === failAt && call !== "getReqseq") {
+        throw new Error("timed out");
+      }
+      if (call === "update") line.value = value;
+    };
+    assertEquals(
+      (await run(set(false)))?.error,
+      UNCONFIRMED,
+      name,
+    );
+    assertEquals(
+      line.calls.filter((call) => (call as unknown[])[0] === "update").length,
+      1,
+      name,
+    );
+  }
+});
+
+Deno.test("a restriction on the second read still reaches the halt", async () => {
+  const { line, run } = fakeLine(true);
+  line.after = () => {
+    if (line.calls.length === 3) throw new Error("ABUSE_BLOCK");
+  };
+  await assertRejects(async () => await run(set(false)), Error, "ABUSE_BLOCK");
+});
+
+Deno.test("a write LINE refuses outright is not reported as sent", async () => {
+  const { line, run } = fakeLine(true);
+  line.after = (call) => {
+    if (call === "update") throw new Error("ILLEGAL_ARGUMENT");
+  };
+  await assertRejects(async () => await run(set(false)), Error, "ILLEGAL");
+});
+
 Deno.test("only the change counts as a mutation, and other commands pass by", () => {
   assertEquals(BRIDGE_MUTATION_COMMANDS.has("setPhoneNotifications"), true);
   assertEquals(BRIDGE_MUTATION_COMMANDS.has("phoneNotifications"), false);

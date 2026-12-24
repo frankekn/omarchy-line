@@ -177,7 +177,7 @@ async function main(): Promise<void> {
 
   if (!cmd || cmd === "-h" || cmd === "--help") {
     console.error(
-      "Usage: enil [--profile <name>] <profiles|state|chats|categories|history|search|events|watch|logs|drafts|recalled|albums|album-photos|album-photo|send|reply|send-file|download|delete-message|delete-chat|set-category|login|raw> ...",
+      "Usage: enil [--profile <name>] <profiles|state|chats|categories|history|search|events|watch|logs|drafts|recalled|albums|album-photos|album-photo|send|reply|send-file|download|delete-message|delete-chat|set-category|phone-notifications|login|raw> ...",
     );
     Deno.exit(cmd ? 0 : 2);
   }
@@ -594,10 +594,14 @@ async function main(): Promise<void> {
       console.error("Usage: phone-notifications [on|off]");
       Deno.exit(2);
     }
-    await runSocket(sock, {
-      cmd: "setPhoneNotifications",
-      silencedWhileConnected: wanted === "off",
-    });
+    await runSocket(
+      sock,
+      {
+        cmd: "setPhoneNotifications",
+        silencedWhileConnected: wanted === "off",
+      },
+      { timeoutMs: 120_000 },
+    );
   }
   if (cmd === "logs") {
     const sub = rest[1] ?? "";

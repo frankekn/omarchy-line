@@ -61,7 +61,8 @@ enil-ctl phone-notifications on    # enil 連線時，手機照樣通知
 enil-ctl phone-notifications off   # enil 連線時，手機不通知
 ```
 
-LINE 把這個設定存在帳號上，所以更改後也會套用到你其他的 LINE 裝置。如果值已經是
+LINE 把這個設定存在帳號上，所以更改後也會套用到你其他的 LINE 裝置。請在執行 daemon
+的電腦上使用；設了 `ENIL_REMOTE_URL` 的電腦會被拒絕。如果值已經是
 `false`，請檢查手機系統的通知設定，以及手機上 LINE 的通知設定。
 
 ## 鍵盤操作

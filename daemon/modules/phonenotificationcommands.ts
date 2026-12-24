@@ -1,5 +1,10 @@
 import type { Client } from "@evex/linejs";
-import { RESTRICTED_TEXT } from "./text.ts";
+import {
+  classifyLoginError,
+  errorLine,
+  refusal,
+  RESTRICTED_TEXT,
+} from "./text.ts";
 import type { Json } from "./types.ts";
 
 export interface PhoneNotificationDeps {
@@ -7,6 +12,8 @@ export interface PhoneNotificationDeps {
   isCurrent(): boolean;
   restricted(): boolean;
 }
+
+const UNCONFIRMED_TEXT = "更改已送出，但無法確認結果，請再查一次";
 
 const PHONE_NOTIFICATION_COMMANDS = new Set([
   "phoneNotifications",
@@ -24,14 +31,14 @@ export function handlePhoneNotificationCommand(
     : changeSetting(req.silencedWhileConnected, deps);
 }
 
-function refusal(deps: PhoneNotificationDeps): Json | null {
+function blocked(deps: PhoneNotificationDeps): Json | null {
   if (!deps.isCurrent()) return { ok: false, error: "尚未登入" };
   if (deps.restricted()) return { ok: false, error: RESTRICTED_TEXT };
   return null;
 }
 
 async function readSetting(deps: PhoneNotificationDeps): Promise<Json> {
-  const refused = refusal(deps);
+  const refused = blocked(deps);
   if (refused) return refused;
   const settings = await deps.owner.base.talk.getSettings({
     syncReason: "INTERNAL",
@@ -54,14 +61,26 @@ async function changeSetting(
   const before = await readSetting(deps);
   if (!before.ok || silenced(before) === wanted) return before;
   const reqSeq = await deps.owner.base.getReqseq();
-  const refused = refusal(deps);
+  const refused = blocked(deps);
   if (refused) return refused;
-  await deps.owner.base.talk.updateSettingsAttributes2({
-    reqSeq,
-    settings: { notificationDisabledWithSub: wanted },
-    attributesToUpdate: ["NOTIFICATION_DISABLED_WITH_SUB"],
-  });
-  const after = await readSetting(deps);
+  let accepted = false;
+  let after: Json;
+  try {
+    await deps.owner.base.talk.updateSettingsAttributes2({
+      reqSeq,
+      settings: { notificationDisabledWithSub: wanted },
+      attributesToUpdate: ["NOTIFICATION_DISABLED_WITH_SUB"],
+    });
+    accepted = true;
+    after = await readSetting(deps);
+  } catch (error) {
+    const kind = classifyLoginError(error);
+    if (kind === "restricted" || (!accepted && kind !== "network")) throw error;
+    return refusal(UNCONFIRMED_TEXT, errorLine(error));
+  }
+  if (!after.ok && deps.isCurrent()) {
+    return refusal(UNCONFIRMED_TEXT, String(after.error));
+  }
   if (after.ok && silenced(after) !== wanted) {
     return { ok: false, error: "LINE 沒有套用手機通知設定" };
   }
