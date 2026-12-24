@@ -188,7 +188,9 @@ export function createGuardedFetch(
   requestTimeoutMs = 30_000,
   uploadTimeoutMs = 180_000,
   fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args),
+  createHttpClient: () => Deno.HttpClient = () => Deno.createHttpClient({}),
 ): typeof fetch {
+  let current: Deno.HttpClient | undefined;
   return async (
     input: RequestInfo | URL,
     init?: RequestInit,
@@ -200,8 +202,18 @@ export function createGuardedFetch(
       headerTimeoutMs(req, requestTimeoutMs, uploadTimeoutMs),
     );
     const signal = AbortSignal.any([req.signal, ctrl.signal]);
+    const client = current ??= createHttpClient();
     try {
-      return await fetchImpl(new Request(req, { signal }));
+      return await fetchImpl(new Request(req, { signal }), { client });
+    } catch (e) {
+      const timedOut = ctrl.signal.aborted ||
+        (req.signal.reason instanceof DOMException &&
+          req.signal.reason.name === "TimeoutError");
+      if (timedOut && current === client) {
+        current = undefined;
+        client.close();
+      }
+      throw e;
     } finally {
       clearTimeout(timer);
     }
