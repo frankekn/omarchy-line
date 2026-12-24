@@ -462,6 +462,12 @@ signal, which meant no timeout at all. After a laptop woke, the keep-alive
 connection was long dead while the kernel disagreed, and one chat-list request
 sat there for ten minutes blocking every refresh behind it. Now the worst case
 is a 30 s failure plus an automatic refetch 15 s later, without waiting for the five-minute degraded-state backstop poll. Tune with `ENIL_REQUEST_TIMEOUT_MS` (milliseconds).
+A timed-out request also retires the connection it used, so the next request
+opens a new one. Without that, a brief network drop that changed the host's
+address left every request on the dead connection until the kernel gave up on
+it: sends failed for minutes while push, on its own connection, could still
+deliver. The timed-out request itself is never sent again, and streams already
+open on the retired connection keep running.
 The timeout itself (`TimeoutError`/`AbortError`) counts as a network problem
 and takes the same path as a severed connection: previously it was classified
 as an unknown error, where a single timed-out request nobody answered was

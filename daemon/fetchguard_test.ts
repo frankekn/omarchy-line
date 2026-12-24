@@ -200,3 +200,170 @@ Deno.test("the timer is cleared on resolve and on reject", async () => {
     },
   );
 });
+
+async function withBlackhole(
+  body: (net: {
+    guardedFetch: typeof fetch;
+    url: string;
+    connections: () => number;
+    requests: () => number;
+    blackhole: () => void;
+  }) => Promise<void>,
+  requestTimeoutMs = 10_000,
+): Promise<void> {
+  let requests = 0;
+  const origin = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    async (req) => {
+      requests++;
+      const path = new URL(req.url).pathname;
+      if (path === "/hang") {
+        await new Promise((r) =>
+          req.signal.addEventListener("abort", r, { once: true })
+        );
+      }
+      if (path === "/stream") {
+        const chunks = ["a", "b", "c", "d"];
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(c) {
+              await new Promise((r) => setTimeout(r, 100));
+              const chunk = chunks.shift();
+              if (chunk) c.enqueue(new TextEncoder().encode(chunk));
+              else c.close();
+            },
+          }),
+        );
+      }
+      return new Response("ok");
+    },
+  );
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const sockets: Deno.Conn[] = [];
+  const pumps: Promise<void>[] = [];
+  const dead = new Set<number>();
+  let connections = 0;
+  const pump = async (from: Deno.Conn, to: Deno.Conn, id: number) => {
+    const buf = new Uint8Array(65_536);
+    try {
+      for (;;) {
+        const n = await from.read(buf);
+        if (n === null) break;
+        if (dead.has(id)) continue;
+        for (let sent = 0; sent < n;) {
+          sent += await to.write(buf.subarray(sent, n));
+        }
+      }
+    } catch (e) {
+      if (
+        !(e instanceof Deno.errors.BadResource ||
+          e instanceof Deno.errors.Interrupted ||
+          e instanceof Deno.errors.BrokenPipe ||
+          e instanceof Deno.errors.ConnectionReset)
+      ) throw e;
+    }
+  };
+  const accepting = (async () => {
+    for await (const near of listener) {
+      const id = ++connections;
+      const far = await Deno.connect({
+        hostname: "127.0.0.1",
+        port: origin.addr.port,
+      });
+      sockets.push(near, far);
+      pumps.push(pump(near, far, id), pump(far, near, id));
+    }
+  })();
+  const clients: Deno.HttpClient[] = [];
+  try {
+    await body({
+      guardedFetch: createGuardedFetch(
+        requestTimeoutMs,
+        requestTimeoutMs,
+        undefined,
+        () => {
+          const client = Deno.createHttpClient({ http1: false });
+          clients.push(client);
+          return client;
+        },
+      ),
+      url: `http://127.0.0.1:${listener.addr.port}`,
+      connections: () => connections,
+      requests: () => requests,
+      blackhole: () => dead.add(connections),
+    });
+  } finally {
+    clients.at(-1)?.close();
+    listener.close();
+    await accepting;
+    for (const socket of sockets) socket.close();
+    await Promise.all(pumps);
+    await origin.shutdown();
+  }
+}
+
+Deno.test("a caller timeout on a dead connection moves the next request to a new one", async () => {
+  await withBlackhole(async (net) => {
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    net.blackhole();
+    const seen = net.requests();
+    const results = await Promise.allSettled(
+      [1, 2, 3].map(() =>
+        net.guardedFetch(net.url, {
+          method: "POST",
+          body: "send",
+          signal: AbortSignal.timeout(200),
+        })
+      ),
+    );
+    assertEquals(results.map((r) => r.status), Array(3).fill("rejected"));
+    assertEquals(net.requests(), seen, "a timed out request was sent again");
+    assertEquals(net.connections(), 1);
+    const next = await Promise.all([
+      net.guardedFetch(net.url, { signal: AbortSignal.timeout(2_000) }),
+      net.guardedFetch(net.url, { signal: AbortSignal.timeout(2_000) }),
+    ]);
+    assertEquals(await Promise.all(next.map((r) => r.text())), ["ok", "ok"]);
+    assertEquals(net.requests(), seen + 2);
+  });
+});
+
+Deno.test("the guard's own header timeout also replaces the dead connection", async () => {
+  await withBlackhole(async (net) => {
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    net.blackhole();
+    await assertRejects(
+      () => net.guardedFetch(net.url),
+      Error,
+      "timed out waiting for response headers",
+    );
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    assertEquals(net.connections(), 2);
+  }, 300);
+});
+
+Deno.test("a deliberate abort keeps the connection", async () => {
+  await withBlackhole(async (net) => {
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    const caller = new AbortController();
+    const hung = net.guardedFetch(`${net.url}/hang`, {
+      signal: caller.signal,
+    });
+    setTimeout(() => caller.abort(new Error("listen() stopped")), 50);
+    await assertRejects(() => hung, Error, "listen() stopped");
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    assertEquals(net.connections(), 1);
+  });
+});
+
+Deno.test("replacing the connection leaves an open stream running", async () => {
+  await withBlackhole(async (net) => {
+    const stream = await net.guardedFetch(`${net.url}/stream`);
+    await assertRejects(() =>
+      net.guardedFetch(`${net.url}/hang`, { signal: AbortSignal.timeout(100) })
+    );
+    assertEquals(await (await net.guardedFetch(net.url)).text(), "ok");
+    assertEquals(net.connections(), 2);
+    assertEquals(await stream.text(), "abcd");
+  });
+});
