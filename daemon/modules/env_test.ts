@@ -1,5 +1,5 @@
 /** State paths must agree with the shell permission flags even for empty XDG. */
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertRejects } from "@std/assert";
 import { loadDaemonConfig, resolveStatePaths } from "./config.ts";
 import { createDaemonServices } from "./services.ts";
 import { searchMessages } from "./search.ts";
@@ -59,6 +59,54 @@ Deno.test("resolveStatePaths and loadDaemonConfig compute isolated config withou
   assertEquals(cfg.MEDIA_AUTO_DOWNLOAD_MODE, "off");
   assertEquals(cfg.INCREMENTAL_REFRESH, false);
   assertEquals(cfg.LEGY, { encrypted: "auto" });
+});
+
+Deno.test("ENIL_LINE_IPV4 binds every LINE client to IPv4 and ignores other values", async () => {
+  const bound = async (value: string | undefined) => {
+    const realCreate = Deno.createHttpClient;
+    const realFetch = globalThis.fetch;
+    const addresses: (string | undefined)[] = [];
+    Object.defineProperty(Deno, "createHttpClient", {
+      configurable: true,
+      value: (options: Deno.CreateHttpClientOptions) => {
+        addresses.push(options.localAddress);
+        return realCreate(options);
+      },
+    });
+    globalThis.fetch = () =>
+      Promise.reject(new DOMException("late", "TimeoutError"));
+    try {
+      const { guardedFetch } = loadDaemonConfig({
+        get: (k) => k === "ENIL_LINE_IPV4" ? value : undefined,
+      });
+      for (let i = 0; i < 2; i++) {
+        await assertRejects(() =>
+          guardedFetch("https://line.invalid/", {
+            signal: AbortSignal.abort(new DOMException("late", "TimeoutError")),
+          })
+        );
+      }
+    } finally {
+      Object.defineProperty(Deno, "createHttpClient", {
+        configurable: true,
+        value: realCreate,
+      });
+      globalThis.fetch = realFetch;
+    }
+    return addresses;
+  };
+  assertEquals(await bound("1"), ["0.0.0.0", "0.0.0.0"]);
+  assertEquals(await bound("0"), [undefined, undefined]);
+  assertEquals(await bound(undefined), [undefined, undefined]);
+  const realError = console.error;
+  const lines: string[] = [];
+  console.error = (...args: unknown[]) => lines.push(args.join(" "));
+  try {
+    assertEquals(await bound("yes"), [undefined, undefined]);
+  } finally {
+    console.error = realError;
+  }
+  assertEquals(lines, ["[env] ENIL_LINE_IPV4 ignored"]);
 });
 
 Deno.test("persisted cutoffs protect search and recalled results before archive cleanup", async () => {

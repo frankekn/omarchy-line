@@ -165,6 +165,13 @@ export function legyMode(
   return { encrypted: false };
 }
 
+export function lineIpv4Only(raw: string | undefined): boolean {
+  if (raw === undefined || raw === "0") return false;
+  if (raw === "1") return true;
+  console.error("[env] ENIL_LINE_IPV4 ignored");
+  return false;
+}
+
 export const LONG_POLL_GRACE_MS = 15_000;
 
 export function headerTimeoutMs(
@@ -285,9 +292,12 @@ export function loadDaemonConfig(env: EnvReader = Deno.env): DaemonConfig {
   const REQUEST_TIMEOUT_MS = envInt("ENIL_REQUEST_TIMEOUT_MS", 30_000, env);
   const UPLOAD_TIMEOUT_MS = 180_000;
   const INCREMENTAL_REFRESH = (env.get("ENIL_INCREMENTAL") ?? "") !== "0";
+  const LINE_IPV4 = lineIpv4Only(env.get("ENIL_LINE_IPV4"));
   const guardedFetch = createGuardedFetch(
     REQUEST_TIMEOUT_MS,
     UPLOAD_TIMEOUT_MS,
+    undefined,
+    () => Deno.createHttpClient(LINE_IPV4 ? { localAddress: "0.0.0.0" } : {}),
   );
 
   return {

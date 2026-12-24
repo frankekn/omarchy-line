@@ -100,7 +100,7 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
     runtimeFiles.map((f) => Deno.readTextFile(f)),
   )).join("\n");
   const read = new Set(
-    [...env.matchAll(/(?:(?:Deno\.)?env\.get|envInt)\("([A-Z_]+)"/g)].map(
+    [...env.matchAll(/(?:(?:Deno\.)?env\.get|envInt)\("([A-Z0-9_]+)"/g)].map(
       (m) => m[1],
     ),
   );
@@ -140,13 +140,13 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   );
   assert(allowEnvBlock, "profiles.ts defines child allowEnv list");
   const childAllowed = new Set(
-    [...allowEnvBlock[1].matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]),
+    [...allowEnvBlock[1].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]),
   );
   const forwardBlock = profilesSrc.match(
     /const key of \[([\s\S]*?)\]/,
   );
   assert(forwardBlock, "profiles.ts defines child env forwarding list");
-  for (const [, key] of forwardBlock[1].matchAll(/"([A-Z_]+)"/g)) {
+  for (const [, key] of forwardBlock[1].matchAll(/"([A-Z0-9_]+)"/g)) {
     assert(
       childAllowed.has(key),
       `${key} is forwarded to child profile but missing from profiles.ts allowEnv`,
@@ -159,7 +159,7 @@ Deno.test("the permission set is explicit: no -A, writes confined to the state d
   )).join("\n");
   for (
     const [, name] of startupEnv.matchAll(
-      /(?:(?:Deno\.)?env\.get|envInt)\("([A-Z_]+)"/g,
+      /(?:(?:Deno\.)?env\.get|envInt)\("([A-Z0-9_]+)"/g,
     )
   ) {
     if (

@@ -385,6 +385,7 @@ daemon 會讀下面這些環境變數。要替 systemd unit 設定，執行 `sys
 | 變數 | 預設 | 作用 |
 |---|---|---|
 | `ENIL_REQUEST_TIMEOUT_MS` | `30000` | 等 LINE 回應標頭的時間。上傳用 180 秒。登入輪詢用它的 `x-lst` 加 15 秒。 |
+| `ENIL_LINE_IPV4` | 關 | 設成 `1` 會只用 IPv4 連 LINE，適合斷網後 IPv6 位址會換掉的主機。頭像和公開貼圖的下載仍照系統的順序。 |
 | `ENIL_PUSH_STALE_MS` | `180000` | push 連線安靜多久之後，watchdog 會重建它。 |
 | `ENIL_CHAT_LIMIT` | `500` | 一次聊天列表請求要幾個聊天室。 |
 | `ENIL_INCREMENTAL` | 開 | 設成 `0` 會讓每一次重新整理都整份重抓聊天列表。 |
