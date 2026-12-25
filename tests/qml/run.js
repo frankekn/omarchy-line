@@ -60,7 +60,7 @@ const PanelKit = new Function(
     " clampTextScale," +
     " placementLabel, webPageUrl, webWindowPattern, nextStep, scrollLabel, historyLabel, wheelDistance," +
     " wheelTargetY, chatRows, rowSubtitle, mediaUsable, mediaLabel," +
-    " pictureList, zoomAt, clampPan, isDrag, outsidePicture, lightboxCaption," +
+    " pictureList, pictureIndex, zoomAt, clampPan, isDrag, outsidePicture, lightboxCaption," +
     " escapeAction, agoText, escapeHtml, linkify, markupBody, mentionRanges," +
     " bodyText, bodyHtml, linkTarget, mentionQuery, mentionRank," +
     " mentionMatches, mentionInsert, deriveMentions, isSendCmd," +
@@ -590,6 +590,7 @@ function makeEnv(opts) {
     chatSnapshot: [],
     chatRevisionSeen: -1,
     chatBootSeen: "",
+    chatPatches: {},
     // issue #82: state.categories 的名字，與 listModel（頁面上由 binding 算出來，
     // 這裡是一般屬性，測試直接擺進去）。
     categoryNames: [],
@@ -4702,6 +4703,45 @@ ok(e.root.lightbox.index === 0, "and stops at the first one");
 e.stepPicture(1);
 e.stepPicture(1);
 ok(e.root.lightbox.index === 1, "right stops at the last one");
+// Older pictures land in front while the lightbox is open.
+e.root.messages = [
+  { id: "m0", contentType: "IMAGE", hasMedia: true, mediaPath: "/p/0.jpg" },
+].concat(e.root.messages);
+ok(/3 \/ 3$/.test(e.lightboxCaption()), "the caption follows the picture: " + e.lightboxCaption());
+e.stepPicture(-1);
+ok(
+  e.root.lightbox.source === "file:///p/a.jpg",
+  "left goes to the neighbour of the picture on screen, not of its old index",
+);
+ok(
+  PanelKit.pictureIndex(
+    [{ id: "", source: "u" }, { id: "", source: "v" }, { id: "", source: "u" }],
+    { id: "", source: "u", index: 2 },
+  ) === 2,
+  "a FLEX url shown twice resolves to the nearer one",
+);
+
+group("(pt) names and messages never reach an AutoText sink");
+{
+  // AutoText turns `<img src="http://...">` in a sender's name into a request.
+  const files = ["Panel.qml", "LinePanel.qml", "LineWindow.qml"]
+    .concat(fs.readdirSync(path.join(REPO, "qml")).filter((n) => n.endsWith(".qml"))
+      .map((n) => "qml/" + n));
+  const open = [];
+  let count = 0;
+  for (const file of files) {
+    const lines = fs.readFileSync(path.join(REPO, file), "utf8").split("\n");
+    lines.forEach((line, i) => {
+      const m = /^(\s*)(?:[\w.]+: )?Text \{/.exec(line);
+      if (!m) return;
+      count++;
+      const end = lines.findIndex((l, j) => j > i && l.startsWith(m[1] + "}"));
+      if (!lines.slice(i, end).includes(m[1] + "  textFormat: Text.PlainText"))
+        open.push(file + ":" + (i + 1));
+    });
+  }
+  ok(count > 40 && open.length === 0, "every Text sets PlainText: " + open.join(", "));
+}
 
 group("(l5) zoomAt clamps to 1x-4x and keeps the point under the cursor still");
 e = makeEnv({});
@@ -9937,6 +9977,34 @@ ok(
   );
 }
 
+group("(t2f) an events read that never answers does not hold live messages");
+{
+  const calls = [];
+  const r = {
+    eventsSyncing: true, sockConnected: true, loading: false, historyGen: 4,
+    historyReloadAfterGeneration: 0, historyReloadChat: "", historyCache: { C1: {} },
+    reconciliationEpoch: 2, reconciliationAttemptedEpoch: 1,
+    activeChat: { mid: "C1" },
+    viewingChat: () => false,
+    finishEventsSync() { this.eventsSyncing = false; calls.push("drain"); },
+    loadHistory: (mid, read) => calls.push("load " + mid + " " + read),
+  };
+  const timedOut = new Function("root", body("  function eventsReadTimedOut() {"));
+  timedOut(r);
+  ok(
+    calls.join() === "drain,load C1 false" && r.historyReloadAfterGeneration === 5 &&
+      Object.keys(r.historyCache).length === 0,
+    "queued pushes drain and the open chat is refetched: " + calls.join(),
+  );
+  calls.length = 0;
+  r.sockConnected = false;
+  timedOut(r);
+  ok(
+    calls.join() === "drain" && r.historyReloadChat === "C1",
+    "offline, the refetch is left for the reconnect",
+  );
+}
+
 group("(t2e) offline recovery waits for the actual state-file result");
 {
   const reloads = [];
@@ -10188,7 +10256,8 @@ ok(
   e.root.chatSnapshot[0].mid === "C9" && e.root.chatSnapshot.length === 3,
   "and a provisional row appears without waiting for the file either",
 );
-// A hidden row pushed by the daemon keeps its stamp through the merge.
+// The daemon stamps `hidden` on every pushed row that has it, so a row without
+// it is no longer hidden.
 e.root.chatSnapshot[0].hidden = true;
 e.onReply(
   JSON.stringify({
@@ -10198,9 +10267,9 @@ e.onReply(
   }),
 );
 ok(
-  e.root.chatSnapshot[0].hidden === true &&
+  e.root.chatSnapshot[0].hidden === undefined &&
     e.root.chatSnapshot[0].lastText === "later",
-  "a stamp-less field on the wire merges instead of erasing",
+  "a pushed row replaces the old one, so a cleared flag does not stick",
 );
 // Stale revision is dropped; so is a frame from a boot the file has not
 // shown yet -- the next state.json lands the whole list anyway.
@@ -10266,6 +10335,34 @@ ok(
     e.root.chatSnapshot[0].lastText === "settled",
   "and the next file revision still lands wholesale",
 );
+// Revision 15 was a full refresh, which is only written to the file. The push
+// for 16 must not make that file look already seen, whichever revision it has.
+for (const fileRevision of [15, 16]) {
+  e = makeEnv({ activeChat: { mid: "C1" } });
+  e.root.chatSnapshot = [
+    { mid: "C1", lastTime: 500, lastText: "old", unread: 0 },
+    { mid: "C2", lastTime: 400, lastText: "x", unread: 9 },
+  ];
+  e.root.chatRevisionSeen = 14;
+  e.root.chatBootSeen = "boot-1";
+  const pushed = { mid: "C1", lastTime: 900, lastText: "pushed", unread: 1 };
+  e.onReply(JSON.stringify({ chat: pushed, chatsRevision: 16, boot: "boot-1" }));
+  ok(e.root.chatSnapshot[0].lastText === "pushed", "a push across a gap shows at once");
+  e.parseState(evState({
+    chatsRevision: fileRevision,
+    chats: [
+      fileRevision === 16 ? pushed : { mid: "C1", lastTime: 500, lastText: "old", unread: 0 },
+      { mid: "C2", lastTime: 400, lastText: "x", unread: 0 },
+    ],
+  }));
+  ok(
+    e.root.chatSnapshot.find((c) => c.mid === "C2").unread === 0 &&
+      e.root.chatSnapshot[0].lastText === "pushed" &&
+      e.root.chatRevisionSeen === 16 && Object.keys(e.root.chatPatches).length === 0,
+    "file revision " + fileRevision + " brings the refresh and keeps the pushed row: " +
+      JSON.stringify(e.root.chatSnapshot),
+  );
+}
 
 group("(t3) message events: dedupe, and the optimistic bubble is replaced");
 e = makeEnv({ activeChat: { mid: "C1" } });
@@ -10774,7 +10871,7 @@ ok(e.sent.filter((r) => r.cmd === "markRead").length === 1,
    "single pane, chat open: the receipt still goes out");
 ok(/root\.viewingChat\(\)/.test(B.applyEvents) &&
      !/root\.view === "chat"/.test(B.applyEvents) &&
-     (src.match(/root\.loadHistory\([^)]*root\.viewingChat\(\)\)/g) || []).length === 5 &&
+     (src.match(/root\.loadHistory\([^)]*root\.viewingChat\(\)\)/g) || []).length === 6 &&
      !/loadHistory\([^)]*!root\.twoPane \|\| root\.view === "chat"\)/.test(src),
    "applyEvents and every gated loadHistory caller ask the one viewingChat() predicate");
 e = makeEnv({ activeChat: { mid: "C1" } });
@@ -13505,7 +13602,7 @@ ok(
     /listFlick\.positionViewAtIndex\(nextIndex, ListView\.Beginning\)/.test(
       src,
     ) &&
-    /root\.replaceChatSnapshot\(incoming\)/.test(B.parseState),
+    /root\.replaceChatSnapshot\(settled\.rows\)/.test(B.parseState),
   "chat revisions preserve the visible row and its viewport offset",
 );
 const replaceChatSnapshot = new Function(
@@ -18861,13 +18958,22 @@ const pumpDraftWriter = new Function(
 const finishDraftWriter = new Function(
   "root",
   "succeeded",
+  "Qt",
   draftWriterBody("  function finishSave(succeeded) {"),
 );
+const writerDeferred = [];
+writerRoot.saveNext = () =>
+  new Function("root", draftWriterBody("  function saveNext() {"))(writerRoot);
 writerRoot.pumpSave = () => pumpDraftWriter(writerRoot);
 writerRoot.pumpSave();
 writerRoot.saving = false; // onSaveFailed leaves `current` owned by the retry.
 writerRoot.pumpSave();
-finishDraftWriter(writerRoot, true);
+finishDraftWriter(writerRoot, true, { callLater: (fn) => writerDeferred.push(fn) });
+ok(
+  writerWrites.join() === "first,first" && writerRoot.saving === true,
+  "the next write waits for the save signal to unwind",
+);
+writerDeferred.forEach((fn) => fn());
 ok(
   writerWrites.join() === "first,first,second" &&
     writerRoot.current === "second" && writerRoot.saving === true,

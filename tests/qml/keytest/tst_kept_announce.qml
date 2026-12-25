@@ -31,6 +31,7 @@ Item {
 
     Text {
       id: logoutKeptReasonText
+      textFormat: Text.PlainText
       width: parent.width
       text: loginPane.panel.trErr(loginPane.panel.logoutKeptError)
       color: loginPane.panel.urgent
@@ -49,6 +50,7 @@ Item {
 
     Text {
       id: logoutRetryNoteText
+      textFormat: Text.PlainText
       width: parent.width
       visible: loginPane.panel.logoutRetryNote.length > 0
       text: loginPane.panel.logoutRetryNote

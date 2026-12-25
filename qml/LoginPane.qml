@@ -35,6 +35,7 @@ Column {
     fontFamily: loginPane.panel.fontFamily
     iconComponent: Component {
       Text {
+        textFormat: Text.PlainText
         text: "󰭹"
         color: Commons.Color.accent
         font.family: loginPane.panel.fontFamily
@@ -55,6 +56,7 @@ Column {
       : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
 
     Text {
+      textFormat: Text.PlainText
       anchors.centerIn: parent
       text: loginPane.panel.tr(loginPane.panel.loginStatus === "error" ? "login.retry" : "login.line")
       color: loginPane.panel.foreground
@@ -93,6 +95,7 @@ Column {
     // announced on its own.
     Text {
       id: logoutKeptReasonText
+      textFormat: Text.PlainText
       width: parent.width
       text: loginPane.panel.trErr(loginPane.panel.logoutKeptError)
       color: loginPane.panel.urgent
@@ -114,6 +117,7 @@ Column {
     // same answer twice is still a change.
     Text {
       id: logoutRetryNoteText
+      textFormat: Text.PlainText
       width: parent.width
       visible: loginPane.panel.logoutRetryNote.length > 0
       text: loginPane.panel.logoutRetryNote
@@ -135,6 +139,7 @@ Column {
       // retry is in flight the label says so; a click then does nothing.
       Text {
         id: logoutRetryLabel
+        textFormat: Text.PlainText
         text: loginPane.panel.logoutRetryPending ? loginPane.panel.tr("logout.againBusy") : loginPane.panel.tr("logout.again")
         color: (logoutRetryHover.containsMouse || logoutRetryLabel.activeFocus)
           ? Commons.Color.accent : loginPane.panel.dim
@@ -172,6 +177,7 @@ Column {
 
       Text {
         id: logoutDismissLabel
+        textFormat: Text.PlainText
         text: loginPane.panel.tr("logout.dismiss")
         // Dim and no hand while a retry is in flight: Close waits for it.
         // Disabled too, so assistive tech reads it as unavailable.
@@ -210,6 +216,7 @@ Column {
   }
 
   Text {
+    textFormat: Text.PlainText
     anchors.horizontalCenter: parent.horizontalCenter
     visible: loginPane.panel.loginStatus === "pin"
     text: loginPane.panel.loginInfo ? String(loginPane.panel.loginInfo.pin || "") : ""
@@ -219,6 +226,7 @@ Column {
   }
 
   Text {
+    textFormat: Text.PlainText
     width: parent.width
     visible: loginPane.panel.loginStatus === "qr"
     text: loginPane.panel.tr("login.qr.note")
@@ -235,6 +243,7 @@ Column {
     visible: loginPane.panel.loginStatus !== "qr" && loginPane.panel.loginStatus !== "pin"
 
     Text {
+      textFormat: Text.PlainText
       width: parent.width
       text: loginPane.panel.tr("remote.loginHint")
       color: loginPane.panel.dim
@@ -271,6 +280,7 @@ Column {
 
         Text {
           id: loginRemoteBtnLabel
+          textFormat: Text.PlainText
           anchors.centerIn: parent
           text: loginPane.panel.tr("remote.apply")
           color: loginPane.panel.foreground

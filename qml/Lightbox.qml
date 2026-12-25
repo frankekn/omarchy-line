@@ -123,6 +123,7 @@ Item {
 
   Text {
     id: lightCaption
+    textFormat: Text.PlainText
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: lightHint.top
@@ -136,6 +137,7 @@ Item {
 
   Text {
     id: lightHint
+    textFormat: Text.PlainText
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: parent.bottom

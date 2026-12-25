@@ -161,6 +161,7 @@ Item {
 
               Text {
                 id: stickerTabLabel
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 // 名字長的貼圖包不能把整列撐成一條，認得出來就夠了。
                 width: Math.min(implicitWidth, Style.space(120))
@@ -202,6 +203,7 @@ Item {
         Accessible.onPressAction: stickerTabStrip.scrollTabs(1)
 
         Text {
+          textFormat: Text.PlainText
           anchors.centerIn: parent
           text: "‹"
           color: stickerTabLeftHover.containsMouse ? Commons.Color.accent : stickerPicker.panel.foreground
@@ -232,6 +234,7 @@ Item {
         Accessible.onPressAction: stickerTabStrip.scrollTabs(-1)
 
         Text {
+          textFormat: Text.PlainText
           anchors.centerIn: parent
           text: "›"
           color: stickerTabRightHover.containsMouse ? Commons.Color.accent : stickerPicker.panel.foreground
@@ -250,6 +253,7 @@ Item {
 
       Text {
         id: stickerRefresh
+        textFormat: Text.PlainText
         anchors.right: parent.right
         anchors.rightMargin: Style.spacing.controlPaddingX
         anchors.verticalCenter: parent.verticalCenter

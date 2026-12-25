@@ -271,6 +271,19 @@ function pictureList(messages, tr) {
   return out
 }
 
+// 燈箱這張現在排第幾。開著的時候前面可能插進舊訊息，開的當下記的 index 會過期。
+// FLEX 圖沒有 id，只能比網址；同一個網址出現好幾次時取離原位最近的。
+function pictureIndex(list, lightbox) {
+  var at = Number(lightbox.index) || 0
+  var id = String(lightbox.id || "")
+  var best = -1
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id !== id || (id.length === 0 && list[i].source !== lightbox.source)) continue
+    if (best < 0 || Math.abs(i - at) < Math.abs(best - at)) best = i
+  }
+  return best < 0 ? at : best
+}
+
 // 縮放固定在 [1,4]：小於 1 就沒有放大的意義，大於 4 縮圖會糊成馬賽克。
 // cx/cy 是游標相對於燈箱中心的位置；回傳的 x/y 讓游標底下那一點不動。
 function zoomAt(scale, panX, panY, cx, cy, factor) {
@@ -311,8 +324,9 @@ function lightboxCaption(lightbox, messages, tr) {
       label = mediaLabel(list[i], tr)
       break
     }
-  var n = pictureList(list, tr).length
-  return n > 1 ? label + "   " + ((Number(lightbox.index) || 0) + 1) + " / " + n : label
+  var pictures = pictureList(list, tr)
+  var n = pictures.length
+  return n > 1 ? label + "   " + (pictureIndex(pictures, lightbox) + 1) + " / " + n : label
 }
 
 // Esc 的去向只有一個地方決定，免得燈箱、聊天室、面板三層各自搶著關。

@@ -333,6 +333,8 @@ Panel {
   property var chatSnapshot: []
   property double chatRevisionSeen: -1
   property string chatBootSeen: ""
+  // 版本中間有缺（整份重建不推）時收到的列：mid → { row, revision }。
+  property var chatPatches: ({})
   readonly property var chats: chatSnapshot
   // 分類名單（state.categories，daemon 排好順序）。跟 chatSnapshot 一樣只在內容真的
   // 變了才重指派（見 parseState）：每次 heartbeat 都換一個新陣列的話，listModel 每次
@@ -742,6 +744,28 @@ Panel {
     for (var i = 0; i < queued.length; i++) root.onPushedEvent(queued[i])
   }
 
+  // FileView can lose a completion callback. Pushes stay queued until the read
+  // settles, so without a deadline live messages would stop for good.
+  Timer {
+    interval: 10000
+    running: root.eventsSyncing
+    onTriggered: root.eventsReadTimedOut()
+  }
+
+  // The ring was never seen, so what it held is a gap: refetch the history.
+  function eventsReadTimedOut() {
+    root.historyCache = ({})
+    if (root.activeChat) {
+      root.historyReloadAfterGeneration = Math.max(root.historyReloadAfterGeneration,
+                                                   root.historyGen + 1)
+      root.historyReloadChat = String(root.activeChat.mid || "")
+    }
+    root.finishEventsSync()
+    if (!root.sockConnected || !root.activeChat || root.loading) return
+    root.reconciliationAttemptedEpoch = root.reconciliationEpoch
+    root.loadHistory(root.activeChat.mid, root.viewingChat())
+  }
+
   // A live event pushed over the socket: same shape as a ring entry. seq
   // only ever climbs within a boot, so skipping what the file path already
   // delivered (or vice versa) is free.
@@ -838,6 +862,7 @@ Panel {
     root.categoryNames = []
     root.chatRevisionSeen = -1
     root.chatBootSeen = ""
+    root.chatPatches = ({})
   }
 
   function replaceChatSnapshot(incoming) {
@@ -895,9 +920,13 @@ Panel {
     // 晚到的舊檔不能被允許把新列蓋回去。
     if (!isFinite(revision) || chatBoot !== root.chatBootSeen
         || revision > root.chatRevisionSeen) {
-      if (root.replaceChatSnapshot) root.replaceChatSnapshot(incoming)
-      else root.chatSnapshot = incoming
-      root.chatRevisionSeen = isFinite(revision) ? revision : -1
+      var settled = EventLog.replayChatPatches(
+        incoming, chatBoot === root.chatBootSeen && isFinite(revision) ? root.chatPatches : {},
+        isFinite(revision) ? revision : -1)
+      if (root.replaceChatSnapshot) root.replaceChatSnapshot(settled.rows)
+      else root.chatSnapshot = settled.rows
+      root.chatRevisionSeen = settled.revision
+      root.chatPatches = settled.patches
       root.chatBootSeen = chatBoot
     }
     // 分類名單跟清單同一輪，但門檻是 >= 不是 >：推播 patch 先把 watermark 推到檔案的
@@ -3204,6 +3233,7 @@ Panel {
     // 掛在 running 上而不是 exited，理由同 clipWriter：起不來的失敗沒有 exited。
     // callLater 讓下一條命令在這個訊號收完之後才起，不在 Process 自己的通知裡重入。
     onRunningChanged: if (!running) Qt.callLater(root.drainSettings)
+    onExited: function(exitCode) { if (exitCode !== 0) root.notice = tr("err.setting") }
   }
 
   function writeSetting(key, value) {
@@ -3689,7 +3719,7 @@ Panel {
   function stepPicture(dx) {
     if (!root.lightbox) return
     var list = root.pictureList(root.messages)
-    var idx = (Number(root.lightbox.index) || 0) + dx
+    var idx = PanelKit.pictureIndex(list, root.lightbox) + dx
     // 到頭就停，不繞回去：繞回去會讓人以為自己走錯方向。
     if (idx < 0 || idx >= list.length) return
     root.openPicture(list[idx].id, list[idx].source, list[idx].name, idx)
@@ -3707,7 +3737,8 @@ Panel {
   }
 
   function lightboxCaption() {
-    return PanelKit.lightboxCaption(root.lightbox, root.messages, tr)
+    return PanelKit.lightboxCaption(
+      root.lightbox, EventLog.withPreviewPaths(root.messages, root.previewPaths), tr)
   }
 
   // Esc 的去向只有一個地方決定，免得燈箱、聊天室、面板三層各自搶著關。
@@ -3841,18 +3872,19 @@ Panel {
     if (seenBoot.length === 0) return
     if (pushBoot.length > 0 && pushBoot !== seenBoot) return
     var rev = Number(revision)
-    if (isFinite(rev) && rev <= root.chatRevisionSeen) return
-    var list = root.chatSnapshot.slice()
-    var at = -1
-    for (var i = 0; i < list.length; i++) {
-      if (String(list[i].mid) === String(row.mid)) { at = i; break }
+    var held = root.chatPatches[String(row.mid)]
+    if (isFinite(rev) && (rev <= root.chatRevisionSeen || (held && rev <= held.revision))) return
+    root.chatSnapshot = EventLog.patchChats(root.chatSnapshot, row)
+    if (!isFinite(rev)) return
+    // 跳號代表中間有一次整份重建只寫在檔案裡。水位線不能跟著跳過去，不然那份
+    // 檔案會被當成看過的擋掉；這一列先記著，檔案到了再蓋回去。
+    if (rev === root.chatRevisionSeen + 1) {
+      root.chatRevisionSeen = rev
+      return
     }
-    var merged = at >= 0 ? Object.assign({}, list[at], row) : row
-    if (at >= 0) list.splice(at, 1)
-    list.push(merged)
-    list.sort(function(a, b) { return Number(b.lastTime || 0) - Number(a.lastTime || 0) })
-    root.chatSnapshot = list
-    if (isFinite(rev)) root.chatRevisionSeen = rev
+    var patches = Object.assign({}, root.chatPatches)
+    patches[String(row.mid)] = { row: row, revision: rev }
+    root.chatPatches = patches
   }
 
   // 事件只套在眼前這間聊天室上。清單那半邊是 daemon 寫 chats 時就更新的，
@@ -4616,6 +4648,7 @@ Panel {
     running: false
     stdinEnabled: true
     onStarted: root.copyStarted = true
+    onExited: function(exitCode) { if (exitCode !== 0) root.notice = tr("copy.failed") }
     // 排隊掛在 running 上而不是 exited：起不來的那種失敗沒有 exited 可以接。
     onRunningChanged: {
       if (clipWriter.running) return
@@ -5218,6 +5251,14 @@ Panel {
     stateFile.reload()
   }
 
+  // 讀檔的回呼可能不來。等不到就當作讀完了，不然 guardDaemon 會一直擋住自己，
+  // daemon 再也沒人去救。
+  Timer {
+    interval: 10000
+    running: root.stateReloadPending
+    onTriggered: root.finishStateReload()
+  }
+
   function finishStateReload() {
     if (!root.stateReloadPending) return
     root.stateReloadPending = false
@@ -5437,17 +5478,18 @@ Panel {
                : tr("summary.quiet", root.chats.length))
           // 連線時 meta 已經寫著幾個聊天、幾則未讀，這裡再寫一次只是重複，留空。
           // 離線時 meta 只說得出「離線」，把人救回來的那句指令沒有別的地方可以放。
-          // 剛踢過 daemon 的二十秒裡換成「啟動中」——restart 回來之前 hint 還是事實，
-          // 但人已經按過了，再叫他按一次只是讓人懷疑沒點到。
+          // supervisor 還在檢查或啟動時換成「啟動中」—— 這時再叫人按一次，
+          // 只是讓人懷疑沒點到。
           detail: root.online ? ""
-            : (root.nowMs - root.lastDaemonKickMs < 20000 ? tr("daemon.starting")
-                                                          : tr("daemon.notRunningHint"))
+            : (DaemonSupervisor.phase !== "idle" ? tr("daemon.starting")
+                                                 : tr("daemon.notRunningHint"))
           // daemon 沒接上時給一顆真能按的 —— detail 膠囊是 PanelHero 自己的字，
           // 按不下去，能按的東西只能走 trailingControl 這個槽。
           // 看 root.sockConnected 不看 online：心跳有 30 秒 lag，線接上了這顆就該收。
           trailingControl: Component {
             Text {
               id: startDaemonBtn
+              textFormat: Text.PlainText
               visible: !root.sockConnected
               text: root.tr("daemon.startBtn")
               color: (startDaemonHover.containsMouse || startDaemonBtn.activeFocus)
@@ -5490,6 +5532,7 @@ Panel {
           fontFamily: root.fontFamily
           iconComponent: Component {
             Text {
+              textFormat: Text.PlainText
               text: "󰭹"
               color: root.statusColor
               font.family: root.fontFamily
@@ -5518,6 +5561,7 @@ Panel {
 
           Text {
             id: linkNotice
+            textFormat: Text.PlainText
             anchors.left: parent.left
             anchors.right: parent.right
             visible: text !== ""
@@ -5574,6 +5618,7 @@ Panel {
           // 位置切換：貼齊 bar → 置中 → 視窗 → 貼齊 bar。標示的是現在這一種
           // （理由見 placementLabel）。
           Text {
+            textFormat: Text.PlainText
             text: root.placementLabel(root.placement)
             color: placeHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
@@ -5599,6 +5644,7 @@ Panel {
             model: [{ label: "A−", delta: -10 }, { label: "A+", delta: 10 }]
 
             Text {
+              textFormat: Text.PlainText
               required property var modelData
               text: modelData.label
               color: scaleHover.containsMouse ? Commons.Color.accent : root.dim
@@ -5620,6 +5666,7 @@ Panel {
           // 跟位置那顆一樣標「現在是哪一段」，而且一定要有讀數 —— 字級按下去當場
           // 看得出來，捲動速度不捲一下根本不知道自己在第幾段。
           Text {
+            textFormat: Text.PlainText
             text: tr("label.scroll", root.scrollLabel(root.scrollPercent))
             color: speedHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
@@ -5643,6 +5690,7 @@ Panel {
           // 讀取筆數：按一下換下一段（30 → 60 → 100 → 150 → 30）。開聊天室的第一頁
           // 和往上翻的每一頁都是這個數字。
           Text {
+            textFormat: Text.PlainText
             text: tr("label.history", root.historyLabel(root.historyPage))
             color: pageHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
@@ -5667,6 +5715,7 @@ Panel {
           // 但不需要「先給焦點再確認」那一道 —— 同步壞不了任何東西，多按只是多抓一次。
           Text {
             id: syncLabel
+            textFormat: Text.PlainText
             visible: root.loggedIn
             text: root.syncing ? tr("syncing") : tr("sync")
             color: (syncHover.containsMouse || syncLabel.activeFocus) ? Commons.Color.accent : root.dim
@@ -5706,6 +5755,7 @@ Panel {
 
           Text {
             id: remoteLabel
+            textFormat: Text.PlainText
             text: root.activeRemoteUrl ? tr("remote.btnOn") : tr("remote.btn")
             color: (remoteHover.containsMouse || remoteLabel.activeFocus || root.remoteEditorOpen)
               ? Commons.Color.accent : root.dim
@@ -5737,6 +5787,7 @@ Panel {
           // 工具完全碰不到「登出」。焦點是 keyCatcher 的 L 鍵給的，不是 tab chain。
           Text {
             id: logoutLabel
+            textFormat: Text.PlainText
             visible: root.loggedIn
             text: tr("logout")
             color: (logoutHover.containsMouse || logoutLabel.activeFocus) ? Commons.Color.accent : root.dim
@@ -5844,6 +5895,7 @@ Panel {
           visible: section.length > 0
 
           Text {
+            textFormat: Text.PlainText
             anchors.left: parent.left
             anchors.leftMargin: Style.space(4)
             anchors.right: parent.right
@@ -5922,6 +5974,7 @@ Panel {
                 spacing: Style.space(2)
 
                 Text {
+                  textFormat: Text.PlainText
                   width: parent.width
                   text: root.oneLine(modelData.name || modelData.mid)
                   color: root.foreground
@@ -5931,6 +5984,7 @@ Panel {
                   maximumLineCount: 1
                 }
                 Text {
+                  textFormat: Text.PlainText
                   width: parent.width
                   text: root.oneLine(root.rowSubtitle(modelData))
                   color: root.dim
@@ -5944,6 +5998,7 @@ Panel {
 
               Text {
                 id: rowBadge
+                textFormat: Text.PlainText
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.rightMargin: Style.space(10)
@@ -5994,6 +6049,7 @@ Panel {
 
             Text {
               id: remoteApplyText
+              textFormat: Text.PlainText
               anchors.centerIn: parent
               text: tr("remote.apply")
               color: root.foreground
@@ -6024,6 +6080,7 @@ Panel {
 
             Text {
               id: remoteLocalText
+              textFormat: Text.PlainText
               anchors.centerIn: parent
               text: tr("remote.local")
               color: root.dim
@@ -6067,6 +6124,7 @@ Panel {
 
         Text {
           id: chatHeader
+          textFormat: Text.PlainText
           anchors.top: parent.top
           anchors.left: parent.left
           anchors.right: parent.right
@@ -6091,6 +6149,7 @@ Panel {
         // 等於有訊息時失敗是靜默的 —— 那是最不該藏的東西。
         Text {
           id: noticeLine
+          textFormat: Text.PlainText
           anchors.bottom: replyBox.top
           anchors.bottomMargin: Style.space(4)
           anchors.left: parent.left
@@ -6220,6 +6279,7 @@ Panel {
           section.property: "sectionKey"
           section.criteria: ViewSection.FullString
           section.delegate: Text {
+            textFormat: Text.PlainText
             required property string section
             width: msgList.width
             horizontalAlignment: Text.AlignHCenter
@@ -6241,6 +6301,7 @@ Panel {
         // 空清單的佔位。ListView 沒有訊息時什麼都不畫，這一行只好掛在它外面。
         Text {
           id: msgEmpty
+          textFormat: Text.PlainText
           anchors.top: msgList.top
           anchors.left: msgList.left
           anchors.right: msgList.right
@@ -6257,6 +6318,7 @@ Panel {
 
         Text {
           id: attachButton
+          textFormat: Text.PlainText
           anchors.bottom: parent.bottom
           anchors.left: parent.left
           height: replyBox.height
@@ -6281,6 +6343,7 @@ Panel {
         // 而收起來的路是點在選單外面（上面那層 stickerScrim）。
         Text {
           id: stickerButton
+          textFormat: Text.PlainText
           anchors.bottom: parent.bottom
           anchors.left: attachButton.right
           anchors.leftMargin: Style.space(8)
@@ -6492,6 +6555,7 @@ Panel {
 
           Text {
             id: quoteStripLabel
+            textFormat: Text.PlainText
             anchors.left: quoteStripRule.right
             anchors.leftMargin: Style.space(6)
             anchors.right: quoteStripClose.left
@@ -6507,6 +6571,7 @@ Panel {
 
           Text {
             id: quoteStripClose
+            textFormat: Text.PlainText
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: "✕"
@@ -6806,6 +6871,7 @@ Panel {
 
               // 子選單的記號。
               Text {
+                textFormat: Text.PlainText
                 visible: modelData.submenu === true
                 anchors.right: parent.right
                 anchors.rightMargin: Style.spacing.controlPaddingX

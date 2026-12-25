@@ -56,6 +56,7 @@ Column {
 
     Text {
       id: unreadLabel
+      textFormat: Text.PlainText
       anchors.verticalCenter: parent.verticalCenter
       anchors.right: parent.right
       text: msgDelegate.panel.tr("chat.unreadDivider")
@@ -67,6 +68,7 @@ Column {
 
   // 系統事件沒有「誰說的」可言，給一行置中灰字就好。
   Text {
+    textFormat: Text.PlainText
     width: parent.width
     visible: msgDelegate.systemEvent
     text: msgDelegate.panel.systemEventText(msgDelegate.modelData)
@@ -96,6 +98,7 @@ Column {
     }
 
     Text {
+      textFormat: Text.PlainText
       // Row 只管 x，寬度要自己扣掉左邊那顆臉，不然長名字會超出去。
       width: Math.max(0, parent.width - x)
       anchors.verticalCenter: parent.verticalCenter
@@ -130,6 +133,7 @@ Column {
 
     Text {
       id: quoteLabel
+      textFormat: Text.PlainText
       anchors.left: quoteRule.right
       anchors.leftMargin: Style.space(6)
       anchors.right: parent.right
@@ -209,6 +213,7 @@ Column {
   }
 
   Text {
+    textFormat: Text.PlainText
     width: parent.width
     visible: msgDelegate.modelData.failed === true
     text: msgDelegate.panel.tr("send.failedKept")
@@ -333,6 +338,7 @@ Column {
   }
 
   Text {
+    textFormat: Text.PlainText
     width: parent.width
     visible: msgDelegate.modelData.hasMedia === true
       && (!msgDelegate.thumbPath || thumb.status === Image.Error)
@@ -394,6 +400,7 @@ Column {
 
         Text {
           id: pillLabel
+          textFormat: Text.PlainText
           anchors.centerIn: parent
           text: msgDelegate.panel.reactionEmoji(reactionPill.modelData.type)
             + " " + Number(reactionPill.modelData.count || 0)
@@ -417,6 +424,7 @@ Column {
   // 已讀。只有自己傳的訊息才有 —— LINE 回報的是「誰讀了我送的」，
   // 不是反過來。什麼都不知道的時候 readText 回空字串，這一列就不存在。
   Text {
+    textFormat: Text.PlainText
     width: parent.width
     horizontalAlignment: Text.AlignRight
     visible: text.length > 0
