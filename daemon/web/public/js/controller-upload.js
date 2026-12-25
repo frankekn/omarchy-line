@@ -17,6 +17,8 @@ const SNAPSHOT_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const SNAPSHOT_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 // Match the daemon's SEND_FILE_MAX_READS=2 and stay under server's UPLOAD_MAX_ACTIVE=4.
 const UPLOAD_CONCURRENCY = 2;
+// Other tabs and devices share the server's limit, which answers 503.
+const UPLOAD_BUSY_DELAYS_MS = [1000, 2000, 4000];
 const LOCAL_PREVIEW_MAX = 50;
 
 export function createUploadController(ctx) {
@@ -54,6 +56,71 @@ export function createUploadController(ctx) {
       model.messages = model.messages.filter((m) =>
         !(m.pending && m.requestId === requestId)
       );
+    }
+  }
+  /**
+   * Keeps a file that could not be uploaded as a failed row with Retry. A
+   * failed retry leaves the row it was replacing.
+   */
+  function keepFailedUpload(item, chat, original, retry) {
+    if (retry) {
+      removeUploadingBubble(item.requestId, chat);
+      model.files.set(retry.requestId, item.file);
+      if (model.active === chat) ctx.renderMessages("preserve");
+      return;
+    }
+    model.uploads.delete(item.requestId);
+    model.uploadProgress.delete(item.requestId);
+    model.files.set(item.requestId, item.file);
+    ctx.persistOptimistic(
+      chat,
+      ctx.optimistic(chat, "sendFile", {
+        path: "",
+        ...(original ? { original: true } : {}),
+      }, {
+        uploadId: item.requestId,
+        time: item.time,
+        contentType: messageTypeFor(item.kind),
+        text: item.file.name,
+        fileName: item.file.name,
+        fileSize: item.file.size,
+        status: "failed",
+      }),
+      "preserve",
+    );
+  }
+  // Overlapping sendFiles() calls share these slots. A slot covers only the
+  // transfer, never the wait for an earlier file, so batches cannot deadlock.
+  let freeSlots = UPLOAD_CONCURRENCY;
+  const slotWaiters = [];
+  async function withUploadSlot(run) {
+    if (freeSlots > 0) freeSlots--;
+    else await new Promise((resolve) => slotWaiters.push(resolve));
+    try {
+      return await run();
+    } finally {
+      const next = slotWaiters.shift();
+      if (next) next();
+      else freeSlots++;
+    }
+  }
+  async function uploadWhenFree(file, progress, signal) {
+    for (let attempt = 0;; attempt++) {
+      try {
+        return await uploadFile(file, progress, signal);
+      } catch (error) {
+        const delay = UPLOAD_BUSY_DELAYS_MS[attempt];
+        if (error?.status !== 503 || delay === undefined) throw error;
+        await new Promise((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+          };
+          const timer = setTimeout(done, delay);
+          signal.addEventListener("abort", done, { once: true });
+        });
+      }
     }
   }
   const activeUploads = new Map();
@@ -197,7 +264,7 @@ export function createUploadController(ctx) {
   }
   /**
    * @param {File[] | FileList} files
-   * @param {{ chat?: string, requestId?: string } | null} [retry]
+   * @param {{ chat?: string, requestId?: string, original?: boolean } | null} [retry]
    */
   async function sendFiles(files, retry = null) {
     const chat = retry?.chat || model.active, account = model.account;
@@ -206,7 +273,8 @@ export function createUploadController(ctx) {
       ctx.toast(t("offlineAction"));
       return;
     }
-    const original = ctx.sendOriginalPhotos();
+    // A retry keeps the choice made for the first attempt.
+    const original = retry?.original ?? ctx.sendOriginalPhotos();
     const items = await snapshotFiles(files, original);
     if (!items.length) return;
     if (model.account !== account) {
@@ -243,9 +311,12 @@ export function createUploadController(ctx) {
       ctx.renderMessages("bottom");
     }
     if (!await ensureConnected(account)) {
-      for (const item of items) removeUploadingBubble(item.requestId, chat);
-      if (model.account === account && model.active === chat) {
-        ctx.renderMessages("preserve");
+      for (let i = 0; i < items.length; i++) {
+        if (model.account !== account) {
+          removeUploadingBubble(items[i].requestId, chat);
+        } else {
+          keepFailedUpload(items[i], chat, original, i === 0 ? retry : null);
+        }
       }
       ctx.toast(t("offlineAction"));
       return;
@@ -287,14 +358,18 @@ export function createUploadController(ctx) {
         const controller = new AbortController();
         activeUploads.set(item.requestId, { chat, account, controller });
         try {
-          const path = await uploadFile(ready, (percent) => {
-            if (controller.signal.aborted || model.account !== account) return;
-            model.uploadProgress.set(item.requestId, percent);
-            if (model.active === chat) {
-              ctx.updateUploadProgress(item.requestId, percent);
-            }
-            ctx.showUploadStatus(ready.name, percent);
-          }, controller.signal);
+          const path = await withUploadSlot(() =>
+            uploadWhenFree(ready, (percent) => {
+              if (controller.signal.aborted || model.account !== account) {
+                return;
+              }
+              model.uploadProgress.set(item.requestId, percent);
+              if (model.active === chat) {
+                ctx.updateUploadProgress(item.requestId, percent);
+              }
+              ctx.showUploadStatus(ready.name, percent);
+            }, controller.signal)
+          );
           activeUploads.delete(item.requestId);
           await previousGate;
           if (controller.signal.aborted || model.account !== account) {
@@ -343,9 +418,11 @@ export function createUploadController(ctx) {
           if (!model.uploadCount) ctx.hideUploadStatus();
         }
       } catch (error) {
-        removeUploadingBubble(item.requestId, chat);
         await previousGate;
-        if (error?.aborted || model.account !== account) return;
+        if (error?.aborted || model.account !== account) {
+          removeUploadingBubble(item.requestId, chat);
+          return;
+        }
         ctx.logError?.("upload", "upload failed", {
           kind: item.kind,
           sizeBytes: item.file.size,
@@ -354,9 +431,7 @@ export function createUploadController(ctx) {
             : {}),
           errorClass: error instanceof Error ? error.name : "Error",
         });
-        if (model.account === account && model.active === chat) {
-          ctx.renderMessages("preserve");
-        }
+        keepFailedUpload(item, chat, original, index === 0 ? retry : null);
         ctx.displayError(error);
       } finally {
         releaseGate();

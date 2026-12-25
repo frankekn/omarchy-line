@@ -68,8 +68,26 @@ export function createLoginView(ctx, opts = {}) {
   let lastLogin = null;
   let lastLoginStatus = "";
   let loginGeneration = 0;
+  // An open modal makes the rest of the page inert, so a toast outside it is
+  // painted but not announced. Later dialogs in the page open over earlier.
+  function placeToast() {
+    const elToast = $("toast");
+    const host = [...document.querySelectorAll("dialog[open]")].at(-1) ??
+      $("app");
+    if (elToast.parentElement !== host) host.append(elToast);
+  }
+  // Closing the dialog would hide the toast with it. `close` does not bubble.
+  document.addEventListener("close", (event) => {
+    const elToast = $("toast");
+    if (elToast.parentElement !== event.target) return;
+    placeToast();
+    try {
+      if (!elToast.hidden) elToast.showPopover?.();
+    } catch { /* ignore unsupported popover */ }
+  }, true);
   function toast(message, success = false) {
     const elToast = $("toast");
+    placeToast();
     elToast.setAttribute("role", success ? "status" : "alert");
     elToast.classList.toggle("success", success);
     elToast.textContent = String(message || t("genericError"));
@@ -480,6 +498,7 @@ export function createLoginView(ctx, opts = {}) {
       : t("lineLogin");
     $("qr-image").hidden = login.status !== "qr" || !login.qrPng;
     if (!$("qr-image").hidden) $("qr-image").src = fileUrl(login.qrPng);
+    $("qr-image").alt = t("qrAlt");
     $("login-pin").hidden = login.status !== "pin";
     $("login-pin").textContent = String(login.pin || "");
   }

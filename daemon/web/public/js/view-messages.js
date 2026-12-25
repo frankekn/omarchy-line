@@ -253,9 +253,16 @@ export function createMessagesView(ctx) {
       row.style.setProperty("content-visibility", "visible");
     }
   }
+  // The unread marker leaves with its row. Keeping that row instead would
+  // stop trimming for as long as the chat stays open.
+  function dropTrimmedMarker(kept) {
+    if (
+      model.unreadMarkId &&
+      !kept.some((row) => String(row.id) === model.unreadMarkId)
+    ) model.unreadMarkId = "";
+  }
   function protectedMessageIds(list) {
     const protectedIds = new Set();
-    if (model.unreadMarkId) protectedIds.add(model.unreadMarkId);
     const pending = pendingFor();
     if (pending.length || model.sent.size) {
       const pendingIds = new Set(pending.map((row) => row.requestId));
@@ -497,8 +504,14 @@ export function createMessagesView(ctx) {
       const removed = new Set(model.messages);
       for (const row of kept) removed.delete(row);
       model.messages = kept;
+      dropTrimmedMarker(kept);
       model.noOlder = false;
       const removedKeys = new Set();
+      if (!model.unreadMarkId && records.has("control:unread")) {
+        removeRecord("control:unread");
+        removedKeys.add("control:unread");
+        renderedUnread = "";
+      }
       for (const [key, record] of records) {
         if (record.message && removed.has(record.message)) {
           removeRecord(key);
@@ -753,6 +766,7 @@ export function createMessagesView(ctx) {
         );
         if (kept !== model.messages) {
           model.messages = kept;
+          dropTrimmedMarker(kept);
           model.noOlder = false;
         }
       }
@@ -1620,12 +1634,23 @@ export function createMessagesView(ctx) {
       }
     }
     if (!targetRecord) return;
-    const message = targetRecord.message;
+    let message = targetRecord.message;
+    // The loader may have dropped a dead path from the model. Take only that:
+    // any other change still needs the full render to see the old row.
+    const current = model.active === renderedChat
+      ? model.messages.find((row) => String(row.id || "") === key)
+      : null;
+    if (current && current.mediaPath !== message.mediaPath) {
+      message = { ...message, mediaPath: current.mediaPath };
+    }
     const preview = model.previews.get(key),
       hasPreview = model.previews.has(key);
     if (
       targetRecord.preview === preview &&
-      targetRecord.hasPreview === hasPreview
+      targetRecord.hasPreview === hasPreview &&
+      (message === targetRecord.message ||
+        targetRecord.mediaSignature ===
+          mediaKeySignature(message, preview, hasPreview))
     ) return;
     const following = !programmaticScroll && isFollowing(list);
     const pinned = !following && !quoteJumpTarget

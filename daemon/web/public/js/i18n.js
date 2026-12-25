@@ -60,6 +60,7 @@ const strings = {
     "Group key unavailable. Sending paused. Check in the official LINE app.",
   ],
   lineTitle: ["登入 LINE", "Sign in to LINE"],
+  qrAlt: ["LINE 登入 QR code", "LINE login QR code"],
   lineLogin: ["登入 LINE", "Sign in to LINE"],
   lineRetry: ["重試", "Try again"],
   lineIdle: [

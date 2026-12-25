@@ -267,7 +267,8 @@ export function createSwitcherView(ctx) {
     renderResults();
   });
   input.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    // WebKit can report the confirming key after compositionend with code 229.
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       select(index + (event.key === "ArrowDown" ? 1 : -1));
       event.preventDefault();
@@ -289,7 +290,9 @@ export function createSwitcherView(ctx) {
   // WebKit can leave focus on the dialog itself and then skip the cancel
   // event for a repeated Escape, which left the switcher open.
   dialog.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.isComposing) return;
+    if (
+      event.key !== "Escape" || event.isComposing || event.keyCode === 229
+    ) return;
     event.preventDefault();
     close();
   });

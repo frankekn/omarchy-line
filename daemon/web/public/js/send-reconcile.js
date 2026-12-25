@@ -2,7 +2,7 @@
 // controller-state. While a send RPC is in flight, matching own-message echoes
 // or history rows are speculative (the daemon may unclaim them if LINE refuses)
 // and therefore never retire pending/sending state before the terminal reply.
-import { mergeMessage, reconcilePending } from "./protocol.js";
+import { dropRowQuote, mergeMessage, reconcilePending } from "./protocol.js";
 
 const MAX_SENT_CACHE = 500;
 
@@ -253,6 +253,20 @@ export function reconcileOwnHistory(
   }
   const remaining = reconcilePending(pending, rows, account, protectedIds);
   if (remaining !== pending) writePending(chat, remaining);
+}
+
+/** Drops recalled or deleted text quoted by this chat's outgoing replies. */
+export function dropOutgoingQuotes(model, chat, ids) {
+  for (const rows of [model.sent, model.queued]) {
+    for (const [id, message] of rows ?? []) {
+      if (message.chat === chat) rows.set(id, dropRowQuote(message, ids));
+    }
+  }
+  for (const flight of model.sending?.values() ?? []) {
+    if (flight.chat === chat) {
+      flight.message = dropRowQuote(flight.message, ids);
+    }
+  }
 }
 
 export function clearAccountSends(model, account) {

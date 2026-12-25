@@ -1124,6 +1124,200 @@ Deno.test("message deduplication and requestId sender boundary", () => {
   assertEquals(updated[0].text, "updated");
   assertEquals(sent.text, "delivered");
 });
+Deno.test("recalling or deleting a message drops its text from quotes", () => {
+  const rows = [
+    { id: "1", from: "a", text: "secret", time: 1 },
+    {
+      id: "2",
+      from: "b",
+      text: "reply",
+      time: 2,
+      replyTo: { id: "1", fromName: "A", text: "secret" },
+    },
+    {
+      id: "3",
+      from: "b",
+      text: "other",
+      time: 3,
+      replyTo: { id: "2", fromName: "B", text: "reply" },
+    },
+  ];
+  for (const kind of ["unsend", "deleteMessage"]) {
+    const next = applyEvent(rows, { kind, messageId: "1" }, "me");
+    assertEquals(JSON.stringify(next).includes("secret"), false, kind);
+    assertEquals(next.at(-2)?.replyTo, { id: "1" });
+    assertEquals(next.at(-1), rows[2]);
+  }
+});
+
+Deno.test("a recall clears quotes in drafts and unsent replies, across chats and reloads", () => {
+  const data = new Map<string, string>();
+  const storage = {
+    get length() {
+      return data.size;
+    },
+    key: (i: number) => [...data.keys()][i] ?? null,
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => void data.set(key, value),
+    removeItem: (key: string) => void data.delete(key),
+  };
+  const quote = { id: "1", fromName: "Ann", text: "secret" };
+  for (const kind of ["unsend", "deleteMessage"]) {
+    for (const active of ["c1", "c2"]) {
+      data.clear();
+      const model = createModel();
+      Object.assign(model, { account: "me", active, reply: null });
+      const store = createDraftStore(model, storage);
+      const row = {
+        id: "pending-r1",
+        requestId: "r1",
+        chat: "c1",
+        from: "me",
+        text: "my reply",
+        pending: true,
+        status: "failed",
+        replyTo: quote,
+      };
+      store.writePending("c1", [row]);
+      const draft = store.chatDraft("me", "c1")!;
+      Object.assign(draft, { text: "typing", reply: quote });
+      store.saveStorage("me", "c1");
+      (model.queued as Map<string, unknown>).set("r1", row);
+      if (active === "c1") Object.assign(model, { reply: quote });
+      let replyDrawn = 0;
+      const controller = createStateController({
+        model,
+        ...store,
+        updateReply: () => replyDrawn++,
+        cancelReply: () => Object.assign(model, { reply: null }),
+        cacheHistoryEvent() {},
+        isViewingChat: () => false,
+        renderMessages() {},
+      });
+      controller.onFrame({
+        event: { kind, seq: 1, chat: "c1", messageId: "1" },
+        boot: "b",
+      });
+      const label = `${kind} with ${active} open`;
+      assertEquals(JSON.stringify([...data]).includes("secret"), false, label);
+      assertEquals(JSON.stringify([...data]).includes("Ann"), false, label);
+      assertEquals(
+        JSON.stringify([model.drafts, model.reply, [...model.queued]])
+          .includes("secret"),
+        false,
+        label,
+      );
+      assertEquals(replyDrawn, active === "c1" ? 1 : 0, label);
+      // A reload reads the reply back, still marked as one.
+      const reloaded = createModel();
+      reloaded.account = "me";
+      const again = createDraftStore(reloaded, storage);
+      assertEquals(again.pendingFor("c1")[0].replyTo, { id: "1" }, label);
+      assertEquals(again.chatDraft("me", "c1")?.text, "typing", label);
+    }
+  }
+
+  // Another tab's newer draft is cleaned, not replaced by this tab's copy.
+  data.clear();
+  const model = createModel();
+  Object.assign(model, { account: "me", active: "c1" });
+  const store = createDraftStore(model, storage);
+  Object.assign(store.chatDraft("me", "c1")!, { text: "old", reply: quote });
+  store.saveStorage("me", "c1");
+  const key = [...data.keys()][0];
+  data.set(key, JSON.stringify({ text: "newer", reply: quote }));
+  store.dropDraftQuotes("me", "c1", new Set(["1"]));
+  assertEquals(JSON.parse(data.get(key)!), {
+    text: "newer",
+    reply: { id: "1" },
+  });
+});
+
+Deno.test("choosing a mention while composing keeps the mentions after it", () => {
+  const model = createModel();
+  Object.assign(model, {
+    account: "me",
+    active: "c-1",
+    mentionText: "@Bob ",
+    mentions: [{ start: 0, end: 4, label: "@Bob", mid: "u-bob" }],
+    mentionStart: 0,
+    mentionChoices: [{ name: "Ann", mid: "u-ann" }],
+  });
+  let text = "@An@Bob ", cursor = 3;
+  const composer = createComposerController({
+    model,
+    t: (key: string) => key,
+    ...createDraftStore(model),
+    readComposer: () => ({ text, cursor, end: cursor, composing: true }),
+    replaceComposerRange(value: string, start: number, end: number) {
+      text = text.slice(0, start) + value + text.slice(end);
+      cursor = start + value.length;
+    },
+    resizeComposer() {},
+    focusComposer() {},
+    setMentionVisibility() {},
+    toast() {},
+    command: () => Promise.resolve({}),
+  });
+  composer.chooseMention(0);
+  assertEquals(text, "@Ann @Bob ");
+  const mentions = model.mentions as { start: number; mid: string }[];
+  assertEquals(
+    mentions.map(({ start, mid }) => [start, mid]).sort(),
+    [[0, "u-ann"], [5, "u-bob"]],
+  );
+  composer.resetComposerSync();
+});
+
+Deno.test("mentions survive edits that leave the caret away from their end", () => {
+  const bob = { start: 0, end: 4, label: "@Bob", mid: "u-bob" };
+  const second = { start: 5, end: 9, label: "@Bob", mid: "u-bob" };
+  const adjust = (
+    previous: string,
+    next: string,
+    cursor: number,
+    mentions = [bob],
+  ) => {
+    const model = createModel();
+    Object.assign(model, {
+      account: "me",
+      active: "c-1",
+      mentionText: previous,
+      mentions,
+    });
+    const composer = createComposerController({
+      model,
+      t: (key: string) => key,
+      ...createDraftStore(model),
+      readComposer: () => ({
+        text: next,
+        cursor,
+        end: cursor,
+        composing: false,
+      }),
+      resizeComposer() {},
+      updateMentionPicker() {},
+      setMentionVisibility() {},
+      renderMentionChoices() {},
+      toast() {},
+      command: () => Promise.resolve({}),
+    });
+    composer.composerInput();
+    composer.resetComposerSync();
+    return model.mentions;
+  };
+  // Undo selects the restored text, or puts the caret before it.
+  assertEquals(adjust("@Bob ", "@Bob hello", 0), [bob]);
+  assertEquals(adjust("@Bob", "@Bob!", 4), [bob]);
+  // Leaving a composition with the caret inside it.
+  assertEquals(adjust("@Bob ", "@Bob にほん", 6), [bob]);
+  // The caret still decides which of two equal mentions was deleted.
+  assertEquals(adjust("@Bob @Bob", "@Bob", 0, [bob, second]), [bob]);
+  assertEquals(adjust("@Bob @Bob", "@Bob ", 5, [bob, second]), [bob]);
+  // Editing the label itself still drops the mention.
+  assertEquals(adjust("@Bob ", "@Bb ", 2), []);
+});
+
 Deno.test("edit, reaction, read and unsend events", () => {
   const original = [{
     id: "1",

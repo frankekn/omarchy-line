@@ -268,6 +268,19 @@ export async function messageActions(h) {
   await picker.waitFor();
   await picker.getByRole("combobox").fill("alice");
   await picker.getByRole("option", { name: "STUB Alice" }).waitFor();
+  // WebKit sends the key that confirms a composition after it has ended.
+  await picker.getByRole("combobox").evaluate((input) =>
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        keyCode: 229,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  );
+  assert.equal(h.dialogs.length, dialogsBefore);
+  await picker.waitFor();
   await page.keyboard.press("Enter");
   await until(
     () =>

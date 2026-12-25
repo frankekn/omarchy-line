@@ -2394,16 +2394,13 @@ export async function messageWindow(h) {
   });
   await atBottom();
   await fixtureMessage();
-  assert.equal((await current()).ids.length, 501);
-  assert.equal(await page.locator(".unread-divider").count(), 1);
-  await atBottom();
-  await fixtureMessage();
-  assert.equal((await current()).ids.length, 502);
-  await page.evaluate(() => globalThis.__windowModel.unreadMarkId = "");
-  await atBottom();
-  await fixtureMessage();
   assert.equal((await current()).ids.length, 500);
-  h.step("the unread divider protects its row until cleared");
+  assert.equal(await page.locator(".unread-divider").count(), 0);
+  assert.equal(
+    await page.evaluate(() => globalThis.__windowModel.unreadMarkId),
+    "",
+  );
+  h.step("the unread divider leaves with its row and never stops trimming");
 
   await fixture();
   // A tiny local WebM lets the browser actually play the retained node.

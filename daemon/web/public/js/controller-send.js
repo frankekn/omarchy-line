@@ -58,7 +58,7 @@ export function createSendController(ctx) {
       payload,
     };
   }
-  function persistOptimistic(chat, message) {
+  function persistOptimistic(chat, message, mode = "bottom") {
     const account = message.from;
     writePending(chat, [
       ...pendingFor(chat, account).filter((m) =>
@@ -68,7 +68,7 @@ export function createSendController(ctx) {
     ], account);
     if (model.account === account && model.active === chat) {
       model.messages = mergeMessage(model.messages, message, model.account);
-      renderMessages("bottom");
+      renderMessages(mode);
     }
   }
   const retryingFiles = new Set();
@@ -145,9 +145,13 @@ export function createSendController(ctx) {
     if (notifyAccount) toast(t("offlineAction"));
   }
   function promoteToSending(chat, account, message) {
+    // The stored row may have lost its quoted text while this one waited.
+    const stored = pendingFor(chat, account).find((m) =>
+      m.requestId === message.requestId
+    );
     const sending = message.status === "sending"
       ? message
-      : { ...message, status: "sending" };
+      : { ...message, replyTo: stored?.replyTo, status: "sending" };
     if (model.queued.has(sending.requestId)) {
       model.queued.set(sending.requestId, sending);
     }
@@ -244,6 +248,7 @@ export function createSendController(ctx) {
         chat,
         account: model.account,
         requestId: message.requestId,
+        original: Boolean(message.payload?.original),
       };
       const file = model.files.get(message.requestId);
       if (file) {
@@ -332,6 +337,7 @@ export function createSendController(ctx) {
   }
   return {
     optimistic,
+    persistOptimistic,
     sendOptimistic,
     retrySend,
     startReply,

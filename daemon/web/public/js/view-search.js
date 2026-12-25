@@ -223,7 +223,8 @@ export function createSearchView(ctx) {
   }
 
   input.addEventListener("keydown", (event) => {
-    if (event.isComposing) return;
+    // WebKit can report the confirming key after compositionend with code 229.
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       select(index + (event.key === "ArrowDown" ? 1 : -1));
       event.preventDefault();
@@ -265,7 +266,9 @@ export function createSearchView(ctx) {
   });
   // Enter in the chat filter turns its text into a message search.
   $("search").addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (
+      event.key !== "Enter" || event.isComposing || event.keyCode === 229
+    ) return;
     if (!$("search").value.trim()) return;
     event.preventDefault();
     openMessageSearch($("search").value);

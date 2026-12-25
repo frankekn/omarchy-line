@@ -309,6 +309,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.clearComposer?.();
     ctx.closeStickerPicker();
     ctx.closeAlbums?.();
+    ctx.closeForward?.();
     ctx.setMentionOpen(false);
     ctx.hideChat();
     ctx.renderSuggestions?.();

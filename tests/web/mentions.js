@@ -230,7 +230,7 @@ export async function mentions(h) {
   await page.getByRole("button", { name: "設定" }).click();
   await page.getByRole("button", { name: "登出 LINE" }).click();
   await page.getByRole("button", { name: "登入 LINE" }).click();
-  await page.getByAltText("LINE login QR code").waitFor({ timeout: 10000 });
+  await page.getByAltText("LINE 登入 QR code").waitFor({ timeout: 10000 });
   await page.locator("#login-pin").waitFor({ timeout: 12000 });
   await page.locator("#workspace").waitFor({ timeout: 12000 });
   assert.equal(

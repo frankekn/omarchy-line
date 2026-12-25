@@ -205,16 +205,35 @@ export function createLogsView(ctx) {
     }
   });
 
-  function renderEntries(scrollToBottom) {
-    const stickBottom = scrollToBottom ||
-      (listEl.scrollHeight - listEl.clientHeight - listEl.scrollTop < 32);
+  function renderEntries() {
     listEl.replaceChildren();
     if (entries.length === 0) {
       listEl.append(el("p", "log-empty muted", t("debugLogEmpty")));
       return;
     }
+    listEl.append(logRows(entries));
+    listEl.scrollTop = listEl.scrollHeight;
+  }
+
+  /**
+   * Adds live rows and drops as many old ones as `entries` did. Rebuilding
+   * the list would make a screen reader announce every row again.
+   */
+  function appendEntries(added) {
+    const stickBottom =
+      listEl.scrollHeight - listEl.clientHeight - listEl.scrollTop < 32;
+    listEl.append(logRows(added));
+    const height = listEl.scrollHeight;
+    while (listEl.childElementCount > entries.length) {
+      listEl.firstElementChild.remove();
+    }
+    if (stickBottom) listEl.scrollTop = listEl.scrollHeight;
+    else listEl.scrollTop -= height - listEl.scrollHeight;
+  }
+
+  function logRows(records) {
     const frag = document.createDocumentFragment();
-    for (const rec of entries) {
+    for (const rec of records) {
       const row = el("div", "log-row");
       row.dataset.level = rec.level || "info";
       row.dataset.source = rec.source || "daemon";
@@ -244,8 +263,7 @@ export function createLogsView(ctx) {
       }
       frag.append(row);
     }
-    listEl.append(frag);
-    if (stickBottom) listEl.scrollTop = listEl.scrollHeight;
+    return frag;
   }
 
   function updateStatus(extraText = "") {
@@ -330,18 +348,17 @@ export function createLogsView(ctx) {
       }
       const next = Array.isArray(data.entries) ? data.entries : [];
       if (useIncremental) {
-        if (next.length > 0) {
-          const seen = new Set(entries.map((e) => e.seq));
-          const merged = [...entries];
-          for (const rec of next) {
-            if (!seen.has(rec.seq)) merged.push(rec);
-          }
-          entries = merged.slice(-MAX_VIEW_ROWS);
-          renderEntries(false);
+        const seen = new Set(entries.map((e) => e.seq));
+        const added = next.filter((rec) => !seen.has(rec.seq));
+        if (added.length > 0) {
+          const wasEmpty = entries.length === 0;
+          entries = entries.concat(added).slice(-MAX_VIEW_ROWS);
+          if (wasEmpty) renderEntries();
+          else appendEntries(added);
         }
       } else {
         entries = next.slice(-MAX_VIEW_ROWS);
-        renderEntries(true);
+        renderEntries();
       }
       if (typeof data.headSeq === "number") {
         headSeq = useIncremental
@@ -357,7 +374,7 @@ export function createLogsView(ctx) {
       inOfflineFallback = true;
       headSeq = 0;
       entries = filterLocalFallback();
-      renderEntries(true);
+      renderEntries();
       updateStatus(t("debugLogOfflineFallback"));
     } finally {
       if (loadAbort === controller) {

@@ -85,12 +85,18 @@ export function makePreviewLoader({
   }
 
   function requestPreview(id, chat, stalePath = "") {
-    if (!id || model.previewPending.has(id) || isRestricted(model.state)) {
-      return;
-    }
+    if (!id || model.previewPending.has(id)) return;
     const generation = previewGeneration;
     const account = model.account;
     const key = accountKey(account, id);
+    if (isRestricted(model.state)) {
+      // Ask again after the restriction lifts, still replacing a dead file.
+      if (stalePath && previewRetries.get(key) !== "requested") {
+        rememberBounded(previewRetries, key, "deferred");
+      }
+      if (model.active === chat) deferPreview?.(id, chat);
+      return;
+    }
     const invalidate = Boolean(stalePath) ||
       previewRetries.get(key) === "deferred";
     if (stalePath && !invalidateStalePath(account, chat, id, stalePath, key)) {

@@ -1,5 +1,7 @@
 // Account-scoped draft and pending storage. The storage and shared model are
 // injected.
+import { dropQuote, dropQuotedText, dropRowQuote } from "./protocol.js";
+
 const PREFIX = "enil.web.draft.v2:";
 const LEGACY_KEY = "enil.web.drafts.v1";
 const browserStorage = {
@@ -307,6 +309,51 @@ export function createDraftStore(
       );
     }
   }
+  /**
+   * Drops recalled or deleted text quoted by a chat's draft and its unsent
+   * replies. Stored records are edited in place: another tab may own a newer
+   * draft, which saving this tab's copy would replace.
+   */
+  function dropDraftQuotes(account, chat, ids) {
+    const draft = chatDraft(account, chat, false);
+    const snapshot = draft && snapshotFor(draft);
+    const key = editorKey(account, chat);
+    try {
+      for (const stored of storedKeys(storage)) {
+        if (stored !== key && !stored.startsWith(key + ":")) continue;
+        const raw = storage.getItem(stored);
+        let value;
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        const next = { ...dropRowQuote(value, ids) };
+        if (next.reply) next.reply = dropQuote(next.reply, ids);
+        if (Array.isArray(next.pending)) {
+          next.pending = dropQuotedText(next.pending, ids);
+        }
+        const text = JSON.stringify(next);
+        if (text === raw) continue;
+        storage.setItem(stored, text);
+        if (snapshot?.values.get(stored) === raw) {
+          snapshot.values.set(stored, text);
+        }
+      }
+    } catch {
+      warn();
+    }
+    if (!draft) return;
+    if (draft.reply) draft.reply = dropQuote(draft.reply, ids);
+    if (Array.isArray(draft.pending)) {
+      const saved = snapshot.pending === draft.pending;
+      draft.pending = dropQuotedText(draft.pending, ids);
+      if (saved) snapshot.pending = draft.pending;
+    }
+    if (Array.isArray(snapshot.embeddedPending)) {
+      snapshot.embeddedPending = dropQuotedText(snapshot.embeddedPending, ids);
+    }
+  }
   function setLastAccount(account) {
     try {
       storage.setItem(lastKey, account);
@@ -354,6 +401,7 @@ export function createDraftStore(
     pendingFor,
     writePending,
     forgetPending,
+    dropDraftQuotes,
     setLastAccount,
     clearLastAccount,
   };
