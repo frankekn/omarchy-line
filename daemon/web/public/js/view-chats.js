@@ -521,19 +521,28 @@ export function createChatsView(ctx) {
           $("signin-screen")?.contains(active)) &&
         globalThis.innerWidth > 700 &&
         !globalThis.matchMedia("(pointer: coarse)").matches
-      ) focusQuietly();
+      ) focusChatList();
     }
   }
-  // The list takes focus on load so the shortcuts work at once, but the ring
-  // stays hidden until the first key press. Any keyboard return to the list
-  // also starts with a key press, so the ring shows then as usual.
-  function focusQuietly() {
+  // The list takes focus on load and after a login, or from a click between
+  // its rows, so the shortcuts work at once. Browsers then draw the ring at
+  // the next key, even the Shift that switches an input method. How the focus
+  // came here decides instead, for as long as it stays.
+  let byPointer = false, keepRing = false;
+  document.addEventListener("pointerdown", () => byPointer = true, true);
+  document.addEventListener("keydown", () => byPointer = false, true);
+  list.addEventListener("focus", () => {
+    if (!keepRing) list.classList.toggle("quiet-focus", byPointer);
+  });
+  list.addEventListener("blur", () => {
+    // Still the active element: the window lost the focus, not the list.
+    keepRing = document.activeElement === list;
+  });
+  /** Focus that the page gives the list by itself; it draws no ring. */
+  function focusChatList() {
+    // In a background window the focus event only comes later.
+    keepRing = true;
     list.classList.add("quiet-focus");
-    document.addEventListener(
-      "keydown",
-      () => list.classList.remove("quiet-focus"),
-      { capture: true, once: true },
-    );
     list.focus({ preventScroll: true });
   }
   function renderGroupKeyWarning(row) {
@@ -957,6 +966,7 @@ export function createChatsView(ctx) {
   }
   return {
     renderChats,
+    focusChatList,
     renderActiveHeader,
     isViewingChat,
     showChat,
