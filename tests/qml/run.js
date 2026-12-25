@@ -65,7 +65,7 @@ const PanelKit = new Function(
     " bodyText, bodyHtml, linkTarget, mentionQuery, mentionRank," +
     " mentionMatches, mentionInsert, deriveMentions, isSendCmd," +
     " isMessageSendCmd, hasPendingBubble, nearOlderEdge, anchoredContentY," +
-    " partialListNoticeText, linkNoticeText, listNoticeText," +
+    " partialListNoticeText, linkNoticeText, linkNeedsRetry, emptyListText, listNoticeText," +
     " loginErrorDetail, avatarColor, avatarInitial, chatMenuItems," +
     " listPaneWidth, settingsMenuItems, logoutConfirmItems, calmNotice, stickerStill, stickerCells," +
     " stickerTabIndex, stickerPack, stickerPackName, stickerTabClamp," +
@@ -4170,35 +4170,35 @@ ok(
 );
 
 group("(j3) link down says so, with how long it has been down");
-// The trailing 「，點此立即重連」 is the affordance: the line is the button, and
-// nothing else on screen says so. It has to survive every branch below.
+// The sentence only says what is wrong; the Retry button beside it follows
+// linkNeedsRetry() (j9).
 ok(
   notice({
     state: stateWith({ link: { push: "down", since: NOW - 180000 } }),
   }) ===
-    "LINE 連線中斷，重連中（3 分），點此立即重連",
+    "LINE 連線中斷，重連中（3 分）",
   "down 3 minutes ago",
 );
 ok(
   notice({
     state: stateWith({ link: { push: "down", since: NOW - 5000 } }),
   }) ===
-    "LINE 連線中斷，重連中（剛剛），點此立即重連",
+    "LINE 連線中斷，重連中（剛剛）",
   "down seconds ago",
 );
 ok(
   notice({
     state: stateWith({ link: { push: "down", since: NOW - 2 * 3600000 } }),
   }) ===
-    "LINE 連線中斷，重連中（2 時），點此立即重連",
+    "LINE 連線中斷，重連中（2 時）",
   "down two hours ago",
 );
 // agoText returns "" for a missing/zero timestamp, and an empty 「（）」 would
 // read as a rendering bug rather than a missing field.
 ok(
   notice({ state: stateWith({ link: { push: "down" } }) }) ===
-    "LINE 連線中斷，重連中，點此立即重連",
-  "down without `since` drops the parenthetical, keeps the affordance",
+    "LINE 連線中斷，重連中",
+  "down without `since` drops the parenthetical",
 );
 
 group("(j3b) a restriction halt names the code and offers a retry, not a reconnect");
@@ -4208,8 +4208,8 @@ ok(
       link: { push: "down", since: NOW - 60000, reason: "restricted", code: "EXCESSIVE_ACCESS" },
     }),
   }) ===
-    "LINE 限制了這個帳號（EXCESSIVE_ACCESS），已暫停連線，點此重試",
-  "restricted: code, no 重連中, tap to retry",
+    "LINE 限制了這個帳號（EXCESSIVE_ACCESS），已暫停連線",
+  "restricted: code, no 重連中",
 );
 ok(
   notice({
@@ -4217,7 +4217,7 @@ ok(
       link: { push: "down", since: NOW - 60000, reason: "restricted" },
     }),
   }) ===
-    "LINE 限制了這個帳號（?），已暫停連線，點此重試",
+    "LINE 限制了這個帳號（?），已暫停連線",
   "restricted without a code still says why",
 );
 ok(
@@ -4318,15 +4318,13 @@ ok(
     "",
   "a single failure is not worth a banner",
 );
-// The trailing 「，點此立即重連」 is the same affordance as the link line: the
-// line is the button, wired to the same syncNow.
 ok(
   notice({
     state: stateWith({
       refresh: { at: NOW - 600000, failures: 2, reason: "network" },
     }),
   }) ===
-    "LINE 清單可能過期（最後更新 10 分前），點此立即重連",
+    "LINE 清單可能過期（最後更新 10 分前）",
   "two failures, 10 minutes stale",
 );
 // 09-11's acceptance: at the second timeout (10:41:14) the last success was
@@ -4338,7 +4336,7 @@ ok(
       refresh: { at: NOW - 22 * 3600000, failures: 2, reason: "network" },
     }),
   }) ===
-    "LINE 清單可能過期（最後更新 22 時前），點此立即重連",
+    "LINE 清單可能過期（最後更新 22 時前）",
   "the 09-11 shape shows the banner",
 );
 ok(
@@ -4347,7 +4345,7 @@ ok(
       refresh: { at: NOW - 3 * 86400000, failures: 33, reason: "network" },
     }),
   }) ===
-    "LINE 清單可能過期（最後更新 3 天前），點此立即重連",
+    "LINE 清單可能過期（最後更新 3 天前）",
   "a long streak reads the same way",
 );
 // agoText returns "" for a missing/zero `at` and 「剛剛」 inside a minute;
@@ -4356,8 +4354,8 @@ ok(
   notice({
     state: stateWith({ refresh: { failures: 2, reason: "network" } }),
   }) ===
-    "LINE 清單可能過期，點此立即重連",
-  "no `at` drops the parenthetical, keeps the affordance",
+    "LINE 清單可能過期",
+  "no `at` drops the parenthetical",
 );
 ok(
   notice({
@@ -4365,7 +4363,7 @@ ok(
       refresh: { at: NOW - 5000, failures: 2, reason: "network" },
     }),
   }) ===
-    "LINE 清單可能過期，點此立即重連",
+    "LINE 清單可能過期",
   "an update seconds ago drops it too, rather than saying 剛剛前",
 );
 
@@ -4433,6 +4431,47 @@ ok(
   "a complete page adds no banner",
 );
 
+group("(j9) Retry shows for a link problem only");
+{
+  const retry = (extra, online = true) =>
+    PanelKit.linkNeedsRetry(stateWith(extra), online);
+  ok(retry({ link: { push: "down" } }), "the link is down");
+  ok(
+    retry({ link: { push: "down", reason: "restricted", code: "BANNED" } }),
+    "a restriction is lifted by hand, so its button is there",
+  );
+  ok(retry({ refresh: { at: 1, failures: 2 } }), "the list is stale");
+  ok(
+    !retry({}) && !retry({ link: { push: "up" }, refresh: { at: 1, failures: 1 } }) &&
+      !retry({ chatList: { complete: false, loaded: 5 } }),
+    "healthy, one missed refresh or a partial list has nothing to retry",
+  );
+  ok(
+    !retry({ link: { push: "down" } }, false) && !PanelKit.linkNeedsRetry(null, true),
+    "neither has an offline daemon, which the title handles",
+  );
+}
+
+group("(j10) an empty chat list says why it is empty");
+{
+  const empty = (o) =>
+    PanelKit.emptyListText(stateWith(o.state || {}), o.online !== false,
+      o.chats || 0, o.rows || 0, !!o.searching, Tzh);
+  ok(empty({ chats: 3, rows: 3 }) === "", "rows on screen need no text");
+  ok(
+    empty({ chats: 3, searching: true }) === "沒有符合的聊天室" &&
+      empty({ chats: 3, searching: true, online: false }) === "沒有符合的聊天室",
+    "a search without matches, also over the list kept while offline",
+  );
+  ok(empty({}) === "正在載入聊天室…", "before the first refresh it is still loading");
+  ok(
+    empty({ searching: true }) === "正在載入聊天室…",
+    "a search cannot have failed before there is a list",
+  );
+  ok(empty({ state: { refresh: { at: NOW, failures: 0 } } }) === "沒有聊天室", "an account without chats");
+  ok(empty({ online: false }) === "", "offline is in the title already");
+}
+
 group(
   "(j8) the link line outranks the refresh line, and offline outranks both",
 );
@@ -4445,7 +4484,7 @@ ok(
       refresh: { at: NOW - 600000, failures: 5, reason: "network" },
     }),
   }) ===
-    "LINE 連線中斷，重連中（3 分），點此立即重連",
+    "LINE 連線中斷，重連中（3 分）",
   "both broken -> the link line only",
 );
 ok(
@@ -4455,7 +4494,7 @@ ok(
       refresh: { at: NOW - 600000, failures: 2, reason: "network" },
     }),
   }) ===
-    "LINE 清單可能過期（最後更新 10 分前），點此立即重連",
+    "LINE 清單可能過期（最後更新 10 分前）",
   "push up + refresh failing is exactly the 09-11 hole, and now it has words",
 );
 ok(
@@ -5256,9 +5295,10 @@ const linkBlock = src.slice(
   src.indexOf("        Row {\n          id: toolsRow"),
 );
 ok(
-  linkBlock.includes("onClicked: root.sockConnected ? root.syncNow() : root.kickDaemon(true)") &&
-    linkBlock.includes("cursorShape: Qt.PointingHandCursor"),
-  "the 連線中斷 line is clickable and looks it -- sync when connected, start the daemon when not",
+  linkBlock.includes("onClicked: root.syncNow()") &&
+    linkBlock.includes("Keys.onReturnPressed: root.syncNow()") &&
+    linkBlock.includes("visible: root.linkRetry && linkNotice.visible"),
+  "the 連線中斷 line has its own Retry button, by mouse and by keyboard",
 );
 // Socket.connected is a target state, not an auto-retry: after ECONNREFUSED the
 // socket stays dead until the bound value makes a false→true round trip. The
@@ -5374,7 +5414,7 @@ ok(
 // too would print the same string twice.
 ok(
   listNotice({ twoPane: true, state: DOWN, notice: "同步中…" }) ===
-    "LINE 連線中斷，重連中（3 分），點此立即重連",
+    "LINE 連線中斷，重連中（3 分）",
   "two panes -> the link line stays, the notice is not duplicated",
 );
 ok(
@@ -5384,7 +5424,7 @@ ok(
 // And with no notice at all both modes are exactly what they were before U37.
 ok(
   listNotice({ state: DOWN }) ===
-      "LINE 連線中斷，重連中（3 分），點此立即重連" &&
+      "LINE 連線中斷，重連中（3 分）" &&
     listNotice({ twoPane: true, state: DOWN }) === listNotice({ state: DOWN }),
   "no notice -> the link line in both modes, unchanged",
 );
@@ -6198,9 +6238,47 @@ ok(
   );
 }
 ok(
-  /if \(!root\.appWindow\) root\.switchPanel\(direction\)/.test(src),
-  "Tab is a bar-panel gesture; in a normal window it does nothing",
+  /if \(root\.appWindow\) root\.stepFocus\(direction\)\s+else root\.switchPanel\(direction\)/.test(src),
+  "Tab is a bar-panel gesture; in a normal window it moves the focus",
 );
+{
+  const Q = {
+    ControlModifier: 1, ShiftModifier: 2, AltModifier: 4, MetaModifier: 8,
+    Key_F: 70, Key_K: 75, Key_Tab: 9, Key_Backtab: 10,
+  };
+  const press = (key, modifiers, opts = {}) => {
+    const did = [];
+    const event = { key, modifiers, accepted: false };
+    const root = {
+      appWindow: true, needsLogin: false, lightbox: null, ...opts,
+      focusSearch: (clear) => did.push(clear ? "switch" : "search"),
+      stepFocus: (d) => did.push(d),
+    };
+    const used = new Function("root", "Qt", "event", body("  function shortcutKey(event) {"))(root, Q, event);
+    return JSON.stringify([did, used, event.accepted]);
+  };
+  ok(press(Q.Key_F, 1) === '[["search"],true,true]', "Ctrl+F goes to the search box");
+  ok(press(Q.Key_K, 1) === '[["switch"],true,true]', "Ctrl+K does too, with the old search cleared");
+  ok(
+    press(Q.Key_F, 0) === "[[],false,false]" && press(Q.Key_K, 1 | 2) === "[[],false,false]",
+    "a plain f is text, and other combinations are left alone",
+  );
+  ok(
+    press(Q.Key_K, 1, { lightbox: {} }) === "[[],true,true]" &&
+      press(Q.Key_F, 1, { needsLogin: true }) === "[[],true,true]",
+    "nothing moves under the picture viewer or on the login screen",
+  );
+  ok(
+    press(Q.Key_Tab, 0) === "[[1],true,true]" && press(Q.Key_Tab, 2) === "[[-1],true,true]" &&
+      press(Q.Key_Backtab, 2) === "[[-1],true,true]",
+    "Tab and Shift+Tab step through the window",
+  );
+  ok(
+    press(Q.Key_Tab, 0, { appWindow: false }) === "[[],false,false]" &&
+      press(Q.Key_Tab, 1) === "[[],false,false]",
+    "but not in a bar panel, and Ctrl+Tab is not ours",
+  );
+}
 
 // --------------------------------- (o) U40: recalled and expired attachments
 group(
@@ -9482,8 +9560,9 @@ ok(
     "copy of the rule, so the table above cannot pass while the panel does something else",
 );
 ok(
-  /meta: !root\.online \? tr\("daemon\.offline"\)/.test(listPaneBlock),
-  "the hero still names the offline state",
+  /meta: root\.remoteOffline \? tr\("remote\.offline"\) : !root\.online \? tr\("daemon\.offline"\)/
+    .test(listPaneBlock),
+  "the hero names the offline state, and whose it is",
 );
 ok(
   /tr\("daemon\.notRunningHint"\)/.test(listPaneBlock) &&

@@ -97,6 +97,14 @@ notification settings of the phone and of LINE on the phone.
 
 ## Keyboard
 
+These keys work everywhere in the panel, also inside a text box:
+
+| Key | Action |
+|---|---|
+| Ctrl+F | Go to the search box. Its text is selected, so typing replaces it. |
+| Ctrl+K | Switch chats: go to the search box and clear it. Type a name or press ↑ ↓, then Enter. |
+| Tab, Shift+Tab | In the `App window` placement, move between buttons and text boxes. Reaching the reply box counts as clicking it. |
+
 Some keys work only after you leave the text box. To leave it, press Esc.
 Inside the text box, `/`, `L`, and `r` are ordinary characters.
 
@@ -125,6 +133,7 @@ In a chat, outside the reply box:
 
 | Key | Action |
 |---|---|
+| Enter | Go to the reply box. |
 | `/` | Go back to the list and focus the search box. |
 | Esc | Go back to the list. |
 | `r` | Sync now. |
@@ -443,8 +452,8 @@ this computer gets none from the daemon; turn on notifications in the page
 instead.
 
 The keys work the same in the panel's three placements, with one exception. Tab
-switches to the next bar panel, so it does nothing in `App window`, which is
-not a bar panel.
+switches to the next bar panel. `App window` is not a bar panel, so there Tab
+moves between its buttons and text boxes.
 
 ## Debug logs
 

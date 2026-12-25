@@ -189,6 +189,7 @@ export async function startRemoteProxy(
   ): void => {
     const ws = upstreamWs;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (cmd === "sync") reconnectNow();
       client.sendLine(
         JSON.stringify(enrichWireError({
           id: localId,
@@ -307,6 +308,15 @@ export async function startRemoteProxy(
       retryTimer = null;
       if (!closed) void connectUpstream();
     }, delay);
+  };
+
+  /** A manual sync does not wait out the backoff. */
+  const reconnectNow = () => {
+    if (closed || retryTimer === null) return;
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    retryDelay = RETRY_BASE_MS;
+    void connectUpstream();
   };
 
   const connectUpstream = async (resyncing = false): Promise<void> => {

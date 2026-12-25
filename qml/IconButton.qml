@@ -4,7 +4,7 @@ import qs.Commons
 import qs.Commons as Commons
 
 // 只有一個圖示的按鈕：附件、貼圖、送出，以及標題和訊息旁的 ⋯。
-// 按下去不搶焦點，打到一半的字和游標留在輸入框裡。
+// 滑鼠按下去不搶焦點，打到一半的字和游標留在輸入框裡；鍵盤用 Tab 走得到。
 Item {
   id: button
   required property var panel
@@ -18,6 +18,10 @@ Item {
 
   implicitWidth: Math.round(Style.space(28) * button.panel.fontScale)
   implicitHeight: implicitWidth
+  activeFocusOnTab: true
+  Keys.onReturnPressed: button.clicked()
+  Keys.onEnterPressed: button.clicked()
+  Keys.onSpacePressed: button.clicked()
 
   Accessible.role: Accessible.Button
   Accessible.name: button.label
@@ -28,6 +32,8 @@ Item {
     radius: Style.cornerRadius
     color: area.containsMouse
       ? Style.hoverFillFor(button.panel.foreground, Commons.Color.accent) : "transparent"
+    border.width: button.activeFocus ? 1 : 0
+    border.color: Commons.Color.accent
   }
 
   Text {

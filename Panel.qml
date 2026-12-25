@@ -599,6 +599,36 @@ Panel {
     if (chat) root.openChat(chat)
   }
 
+  // 回清單並把焦點放進搜尋框。clear 時先清掉上次的搜尋（Ctrl+K 要看得到全部聊天室），
+  // 不然就反白起來，直接打字會蓋掉它。
+  function focusSearch(clear) {
+    if (clear) searchField.text = ""
+    if (root.view === "chat") root.backToList()
+    else searchField.forceActiveFocus()
+    Qt.callLater(function() { searchField.selectAll() })
+  }
+
+  // App window 裡 Tab 走過看得見的按鈕和輸入框。面板模式的 Tab 是換 bar 面板，不走這裡。
+  function stepFocus(direction) {
+    if (root.lightbox) return
+    var next = (keyCatcher.Window.activeFocusItem || keyCatcher).nextItemInFocusChain(direction > 0)
+    if (next) next.forceActiveFocus(direction > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+  }
+
+  // 在輸入框裡也有效的按鍵。輸入框要在自己的 Keys.onPressed 裡先問這裡：
+  // Ctrl+K 對 Qt 的輸入框是「刪到行尾」，Tab 對 TextArea 是插入一個 tab。
+  function shortcutKey(event) {
+    var mods = event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier)
+    if (mods === Qt.ControlModifier && (event.key === Qt.Key_F || event.key === Qt.Key_K)) {
+      if (!root.needsLogin && !root.lightbox) root.focusSearch(event.key === Qt.Key_K)
+    } else if (root.appWindow && !(mods & ~Qt.ShiftModifier)
+               && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+      root.stepFocus(mods || event.key === Qt.Key_Backtab ? -1 : 1)
+    } else return false
+    event.accepted = true
+    return true
+  }
+
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -4594,7 +4624,14 @@ Panel {
                                           root.search.length > 0, tr)
   }
 
+  // 代理還在跑，但遠端主機的狀態停了。這時叫人「啟動 daemon」沒有用。
+  readonly property bool remoteOffline:
+    !root.online && root.sockConnected && root.activeRemoteUrl.length > 0
+  readonly property bool linkRetry: root.sockConnected
+    && (root.remoteOffline || PanelKit.linkNeedsRetry(root.state, root.online))
+
   function linkNoticeText() {
+    if (root.remoteOffline) return tr("remote.unreachable")
     return PanelKit.linkNoticeText(root.state, root.online, root.nowMs,
                                    root.search.length > 0, root.chats.length, tr)
   }
@@ -5555,6 +5592,14 @@ Panel {
           msgList.originY + Math.max(0, msgList.contentHeight - msgList.height)))
       }
       onActivateRequested: if (root.view === "list" && !root.lightbox) root.openSelected()
+      // 看訊息時 Enter 回到輸入框。
+      onReturnRequested: {
+        if (root.view === "chat" && root.activeChat && !root.lightbox) replyField.forceActiveFocus()
+      }
+      // Tab 已經由 onTabRequested 處理，這裡只補 Ctrl 組合鍵。
+      Keys.onPressed: function(event) {
+        if (event.modifiers & Qt.ControlModifier) root.shortcutKey(event)
+      }
       onCloseRequested: {
         var act = root.escapeAction()
         if (act === "lightbox") root.closeLightbox()
@@ -5590,8 +5635,11 @@ Panel {
         else searchField.forceActiveFocus()
       }
       // Tab 是「換到 bar 上隔壁那個面板」。App window 模式下這不是 bar 面板，
-      // 按了只會憑空彈出別人的面板，所以那時什麼都不做。
-      onTabRequested: function(direction) { if (!root.appWindow) root.switchPanel(direction) }
+      // 按了只會憑空彈出別人的面板，所以那時改成在視窗裡換焦點。
+      onTabRequested: function(direction) {
+        if (root.appWindow) root.stepFocus(direction)
+        else root.switchPanel(direction)
+      }
 
       // ----------------------------------------------------- login (QR)
 
@@ -5620,14 +5668,14 @@ Panel {
           anchors.left: parent.left
           anchors.right: parent.right
           title: "LINE"
-          meta: !root.online ? tr("daemon.offline")
+          meta: root.remoteOffline ? tr("remote.offline") : !root.online ? tr("daemon.offline")
             : (root.totalUnread > 0
                ? tr("summary.unread", root.totalUnread) : "")
           // 連線時 meta 已經寫著幾個聊天、幾則未讀，這裡再寫一次只是重複，留空。
           // 離線時 meta 只說得出「離線」，把人救回來的那句指令沒有別的地方可以放。
           // supervisor 還在檢查或啟動時換成「啟動中」—— 這時再叫人按一次，
           // 只是讓人懷疑沒點到。
-          detail: root.online ? ""
+          detail: root.online || root.remoteOffline ? ""
             : (DaemonSupervisor.phase !== "idle" ? tr("daemon.starting")
                                                  : tr("daemon.notRunningHint"))
           // daemon 沒接上時給一顆真能按的 —— detail 膠囊是 PanelHero 自己的字，
@@ -5710,28 +5758,66 @@ Panel {
             id: linkNotice
             textFormat: Text.PlainText
             anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.right: linkRetryBtn.visible ? linkRetryBtn.left : parent.right
+            anchors.rightMargin: linkRetryBtn.visible ? Style.space(10) : 0
             visible: text !== ""
             // 顯示什麼的規則在 listNoticeText()，這裡不要再寫第二份。
             text: root.listNoticeText()
-            // 顏色跟著現在顯示的是哪一種：提示用醒目色（跟對話那邊的 noticeLine 同一套），
-            // 連線那句是可點的連結色。提示後面可能接著清單不完整警告，所以比對開頭。
+            // 顏色跟著現在顯示的是哪一種：提示用醒目色（跟對話那邊的 noticeLine 同一套）。
+            // 提示後面可能接著清單不完整警告，所以比對開頭。
             color: (root.notice.length > 0 && text.indexOf(root.notice) === 0) ? root.noticeColor
-              : (linkHover.containsMouse ? Commons.Color.accent : root.dim)
+              : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
+            // 清單那一欄窄，句尾常是最要緊的部分，折行比截掉好。
+            wrapMode: Text.Wrap
+            maximumLineCount: 4
             elide: Text.ElideRight
+          }
 
-            // 顯示錯誤時點一下就是重試，顯示斷線時點一下就是立刻重連；
-            // daemon 整個不在時這一下就是把它拉起來的動作 —— 走 syncNow
-            // 只會把「daemon 沒在跑」再印一次。
-            // 不要往外長：這一行是滿版寬度，撐出去會蓋到下面搜尋框的上緣。
+          // 手動同步會讓 daemon 立刻重連，帳號受限時也只有它能解除暫停。
+          // socket 斷了的時候換成標題那顆「啟動 daemon」。
+          Text {
+            id: linkRetryBtn
+            textFormat: Text.PlainText
+            anchors.top: parent.top
+            anchors.right: parent.right
+            visible: root.linkRetry && linkNotice.visible
+            text: root.tr("link.retry")
+            color: linkHover.containsMouse || linkRetryBtn.activeFocus
+              ? Commons.Color.accent : root.foreground
+            opacity: root.syncing ? 0.5 : 1
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            font.bold: true
+            activeFocusOnTab: true
+
+            Accessible.role: Accessible.Button
+            Accessible.name: linkRetryBtn.text
+            Accessible.onPressAction: root.syncNow()
+            Keys.onReturnPressed: root.syncNow()
+            Keys.onEnterPressed: root.syncNow()
+            Keys.onSpacePressed: root.syncNow()
+            Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+
+            Rectangle {
+              z: -1
+              anchors.fill: parent
+              anchors.margins: -Style.space(3)
+              visible: linkRetryBtn.activeFocus
+              radius: Style.cornerRadius
+              border.width: 1
+              border.color: Commons.Color.accent
+              color: "transparent"
+            }
+
             MouseArea {
               id: linkHover
               anchors.fill: parent
+              anchors.margins: -Style.space(4)
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.sockConnected ? root.syncNow() : root.kickDaemon(true)
+              onClicked: root.syncNow()
             }
           }
         }
@@ -5826,6 +5912,7 @@ Panel {
           // 上下鍵在輸入框裡是移動游標，攔下來改成移動選取項。
           Keys.onDownPressed: root.moveSelection(1)
           Keys.onUpPressed: root.moveSelection(-1)
+          Keys.onPressed: function(event) { root.shortcutKey(event) }
           onAccepted: root.openSelected()
           // 空的時候直接 close()，焦點就永遠留在這個輸入框裡 —— PanelKeyCatcher 只在
           // 沒有輸入框持有焦點時收得到按鍵，搜尋框一直咬著焦點的話，清單檢視的
@@ -6046,18 +6133,17 @@ Panel {
             }
       }
 
-        // 離線時清單本來就是空的，那時不能說「沒有符合的」。
         Text {
           textFormat: Text.PlainText
           anchors.top: listFlick.top
           anchors.topMargin: Style.space(12)
           anchors.left: parent.left
           anchors.right: parent.right
-          visible: root.online && root.chats.length > 0 && root.listModel.length === 0
-            && root.search.trim().length > 0
+          visible: text.length > 0
           horizontalAlignment: Text.AlignHCenter
           wrapMode: Text.Wrap
-          text: tr("search.none")
+          text: PanelKit.emptyListText(root.state, root.online, root.chats.length,
+                                       root.listModel.length, root.search.trim().length > 0, tr)
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: root.fontBody
@@ -6488,7 +6574,22 @@ Panel {
           anchors.top: msgList.top
           anchors.left: msgList.left
           anchors.right: msgList.right
-          visible: !!root.activeChat && root.messages.length === 0
+          // 很快就載完的不寫「載入中」，免得閃一下。
+          property bool slow: false
+          Timer {
+            id: loadingDelay
+            interval: 250
+            onTriggered: msgEmpty.slow = true
+          }
+          Connections {
+            target: root
+            function onLoadingChanged() {
+              msgEmpty.slow = false
+              if (root.loading) loadingDelay.restart()
+              else loadingDelay.stop()
+            }
+          }
+          visible: !!root.activeChat && root.messages.length === 0 && (!root.loading || slow)
           // 少數聊天室有未讀卻讀不到歷史；別讓它停在「載入中」騙人。
           // 出錯的原因在下面的 noticeLine，這裡不重複。
           text: root.loading ? tr("loading") : tr("chat.noHistory")
@@ -6700,6 +6801,8 @@ Panel {
                   if (root.pasteClipboard()) event.accepted = true
                   return
                 }
+                // @ 選單開著時 Tab 是選人。
+                if (!(root.mentionPicking && event.key === Qt.Key_Tab) && root.shortcutKey(event)) return
                 if (!root.mentionPicking) return
                 if (event.key === Qt.Key_Up) {
                   root.moveMention(-1); event.accepted = true; return

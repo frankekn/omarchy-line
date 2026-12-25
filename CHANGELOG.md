@@ -111,7 +111,18 @@ Chen, so this project starts at 2.x.
   menu. Pointing at a message shows a `⋯` button for its menu.
 - The panel's reply box has a send button, and its file and sticker buttons
   use the same icon style.
-- Searching the panel's chat list says when no chat matches.
+- The panel's chat list says whether it is loading, empty or has no match for
+  the search.
+- When the panel's link to LINE is down, the full message is shown with a
+  **Retry** button beside it. With a remote host, the panel says that the host
+  is offline instead of asking you to start the local daemon, and Retry
+  reconnects at once.
+- In the panel, Ctrl+F goes to the search box, Ctrl+K switches chats and Enter
+  returns from reading to the reply box. In the `App window` placement, Tab
+  moves between buttons and text boxes.
+- Pictures beside group messages in the panel are larger. With large text or a
+  narrow window, the time and read count move below the bubble when they do not
+  fit beside it.
 - With no chat open, the panel shows one line of help instead of an unusable
   reply box. Progress and success messages are no longer in the warning color.
 - The panel's reply box is empty and one line tall until you type. The keys it

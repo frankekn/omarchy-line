@@ -652,20 +652,18 @@ function linkNoticeText(state, online, nowMs, searching, chatsCount, tr) {
   if (!online) return partial
   var l = state && state.link ? state.link : null
   // link.reason "restricted"：daemon 碰到 LINE 拒絕整個帳號的錯誤碼（ABUSE_BLOCK、
-  // BANNED、EXCESSIVE_ACCESS），自己停掉所有自動連線，等人來按。這行同樣是按鈕，
-  // 但不能寫「重連中」—— 沒有在重連，這正是重點。
+  // BANNED、EXCESSIVE_ACCESS），自己停掉所有自動連線，等人來按旁邊的「重試」。
+  // 不能寫「重連中」—— 沒有在重連，這正是重點。
   if (l && String(l.push || "") === "down" && String(l.reason || "") === "restricted") {
     var code = String(l.code || "")
     var r0 = tr("link.restricted", code || "?")
-    return r0 + tr("link.restrictedHint") + (partial ? tr("sep.semi") + partial : "")
+    return r0 + (partial ? tr("sep.semi") + partial : "")
   }
   if (l && String(l.push || "") === "down") {
     // since 是選填／可能是 0，agoText 這時會回空字串，就不要留一個空括號。
     var ago = agoText(Number(l.since || 0), nowMs, tr)
     var t = ago ? tr("link.downAgo", ago) : tr("link.down")
-    // 這一行本身就是「現在就重連」那顆按鈕。純文字看不出來點得下去，
-    // 所以把動作寫進句子裡 —— 斷線時人最想按的就是這個。
-    return t + tr("link.reconnectHint") + (partial ? tr("sep.semi") + partial : "")
+    return t + (partial ? tr("sep.semi") + partial : "")
   }
   var r = state && state.refresh ? state.refresh : null
   if (!r || Number(r.failures || 0) < 2) {
@@ -676,9 +674,27 @@ function linkNoticeText(state, online, nowMs, searching, chatsCount, tr) {
   var upd = agoText(Number(r.at || 0), nowMs, tr)
   var s = upd && upd !== tr("ago.now") ? tr("list.staleAgo", upd)
                                        : tr("list.stale")
-  // 後綴同上：這一行同時是重連按鈕。徽章不動 —— 未讀數是斷線前抓到的，
-  // 還是真的，只是不夠新。
-  return s + tr("list.staleHint") + (partial ? tr("sep.semi") + partial : "")
+  // 徽章不動 —— 未讀數是斷線前抓到的，還是真的，只是不夠新。
+  return s + (partial ? tr("sep.semi") + partial : "")
+}
+
+// 那一行說的是連線有問題（不是只有清單不完整）時，旁邊才放「重試」。
+// 條件跟 linkNoticeText 同一套。
+function linkNeedsRetry(state, online) {
+  if (!online || !state) return false
+  return (!!state.link && String(state.link.push || "") === "down")
+    || (!!state.refresh && Number(state.refresh.failures || 0) >= 2)
+}
+
+// 清單一列都沒有時寫什麼。離線的說明在標題那裡，這裡不重複；refresh.at 要等
+// daemon 抓完第一次清單才有，在那之前「沒有聊天室」還不能說。
+function emptyListText(state, online, chatsCount, rowCount, searching, tr) {
+  if (rowCount > 0) return ""
+  if (searching && chatsCount > 0) return tr("search.none")
+  if (!online) return ""
+  if (chatsCount === 0 && !(state && state.refresh && Number(state.refresh.at || 0) > 0))
+    return tr("list.loading")
+  return tr("list.empty")
 }
 
 // 清單標題下那一行實際顯示什麼。單欄時對話那半邊整個不可見，提示只能借這一行 ——

@@ -160,7 +160,8 @@ and would enlarge the impact of a crash. Compare per-profile `[resources]`
 samples and cache misses before changing those boundaries.
 
 When `state.json`'s `updatedAt` has not moved for 3 minutes, the panel shows
-`DAEMON OFFLINE`.
+`DAEMON OFFLINE`. In remote proxy mode it shows `REMOTE HOST OFFLINE` and a
+**Retry** button.
 
 The web page ([web.md](web.md)) is one more client of the daemon, not a third
 session owner. When `ENIL_WEB_ADDR` is set, the daemon also serves
@@ -355,16 +356,16 @@ leaves. A late refusal still applies to the same account, even after a lift.
 Changing the client or generation cancels prior work. Shutdown also prevents
 new work from acquiring a live signal.
 
-The panel shows the link as its notice line, which you can tap:
+The panel shows the link as its notice line, with a **Retry** button:
 
-- English: `LINE restricted this account (EXCESSIVE_ACCESS); connection paused — tap to retry`
-- Traditional Chinese: `LINE 限制了這個帳號（EXCESSIVE_ACCESS），已暫停連線，點此重試`
+- English: `LINE restricted this account (EXCESSIVE_ACCESS); connection paused`
+- Traditional Chinese: `LINE 限制了這個帳號（EXCESSIVE_ACCESS），已暫停連線`
 
 If a login attempt fails with one of these codes, the login screen shows
 `LINE restricted this account — log in later`, and the daemon keeps the
 stored credentials and waits.
 
-Only you can lift the halt. Tapping the notice line runs a manual sync, and a
+Only you can lift the halt. The Retry button runs a manual sync, and a
 login lifts it too. The daemon keeps the session while it waits: it does not
 revoke the token, and the chat list and your drafts stay. Ending the session
 would force a new QR scan over what may be a one-hour rate limit.
