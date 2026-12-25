@@ -68,13 +68,18 @@ export function createStickersController(ctx) {
       stickerId: String(sticker.id),
     };
     if (Number(pack.version) > 0) payload.version = Number(pack.version);
+    const reply = model.reply;
+    if (reply) payload.replyTo = reply.id;
     ctx.sendOptimistic(
       chat,
       ctx.optimistic(chat, "sendSticker", payload, {
         contentType: "STICKER",
         stickerUrl: url,
+        stickerPackageId: payload.packageId,
+        replyTo: reply,
       }),
     );
+    if (reply) ctx.cancelReply();
     recents.add(model.account, payload.packageId, payload.stickerId);
     ctx.stickerSent();
   }

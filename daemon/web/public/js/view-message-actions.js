@@ -2,7 +2,8 @@
 // switcher's ranking; sending goes through the existing send command.
 import { el, icon } from "./dom.js";
 import { uuid } from "./ids.js";
-import { rankChats } from "./view-switcher.js";
+import { isGroupChat } from "./sync-engine.js";
+import { addChatFace, rankChats } from "./view-switcher.js";
 
 const MAX_RESULTS = 50;
 
@@ -144,6 +145,12 @@ export function createMessageActionsView(ctx) {
       returnFocus: null,
     };
     function render() {
+      // Typing must not load the pictures of the same chats again.
+      const previous = new Map(
+        dialog.open
+          ? state.results.map((chat, i) => [chat, list.children[i]])
+          : [],
+      );
       state.results = rankChats(
         model.chats.filter((chat) => !chat.hidden),
         input.value,
@@ -153,14 +160,21 @@ export function createMessageActionsView(ctx) {
         Math.max(0, state.results.length - 1),
       );
       list.replaceChildren(...state.results.map((chat, i) => {
-        const option = el("li", "switcher-option");
+        const reused = previous.get(chat);
+        const option = reused || el("li", "switcher-option");
         option.id = `forward-option-${i}`;
-        option.setAttribute("role", "option");
         option.setAttribute("aria-selected", String(i === state.index));
+        if (reused) return option;
+        option.setAttribute("role", "option");
         option.dataset.chatId = String(chat.mid);
-        option.append(
+        const details = addChatFace(
+          option,
+          chat,
           el("span", "switcher-name", String(chat.name || chat.mid)),
         );
+        if (isGroupChat(String(chat.mid))) {
+          details.append(el("span", "switcher-tag", t("groupTag")));
+        }
         return option;
       }));
       if (!state.results.length) {

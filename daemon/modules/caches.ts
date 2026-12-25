@@ -22,7 +22,7 @@ import {
 import { me } from "./state.ts";
 import { sessionIsCurrent } from "./session.ts";
 import type { Client, TalkMessage } from "@evex/linejs";
-import type { MessageCursor } from "./types.ts";
+import type { MessageCursor, PluginReplyTo } from "./types.ts";
 import { MemberLookup } from "./members.ts";
 
 function midKind(mid: string): "user" | "chat" {
@@ -54,7 +54,7 @@ const paginationCursors = new Map<string, string>();
 
 const REPLY_SOURCE_MAX = 500;
 const REPLY_TEXT_MAX = 200;
-const replySources = new Map<string, { fromName: string; text: string }>();
+const replySources = new Map<string, Omit<PluginReplyTo, "id">>();
 
 const REACTION_CACHE_MAX = 1000;
 const reactionsByMessage = new Map<string, Map<string, string>>();

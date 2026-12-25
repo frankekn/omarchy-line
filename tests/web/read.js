@@ -1,8 +1,39 @@
 // A peer's read event updates an outgoing message, and a group keeps its
 // count once everyone has read: the plain 已讀 is a 1:1's.
-import { assert } from "./harness.js";
+import { assert, CHAT, tapSocket, until } from "./harness.js";
+
+/** A sender is not told "read" about a message that Settings covers. */
+async function behindSettings(h) {
+  const context = await h.context({ locale: "en-US" });
+  const page = await context.newPage();
+  const tap = await tapSocket(page);
+  await h.signIn(page);
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await page.locator("article.message-row").first().waitFor();
+  await page.locator("#settings-open").click();
+  await page.locator("#settings[open]").waitFor();
+  const start = tap.sent.length;
+  const receipts = () =>
+    tap.sent.slice(start).filter((frame) => frame.cmd === "markRead");
+  await h.request({ id: 1, cmd: "poke", chat: CHAT, text: "behind settings" });
+  const row = page.locator("article.message-row").filter({
+    hasText: "behind settings",
+  });
+  await row.waitFor();
+  await page.waitForTimeout(300);
+  assert.deepEqual(receipts(), []);
+  const id = await row.getAttribute("data-message-id");
+  await page.locator("#settings-close").click();
+  await until(
+    () => receipts().some((frame) => frame.upTo === id),
+    "read once Settings closed",
+  );
+  h.step("settings-hold-back-the-read-receipt");
+  await context.close();
+}
 
 export async function read(h) {
+  await behindSettings(h);
   const context = await h.context({ locale: "zh-TW" });
   const page = await context.newPage();
   await h.signIn(page);

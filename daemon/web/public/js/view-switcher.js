@@ -83,6 +83,17 @@ export function unreadTotal(chats) {
   return total;
 }
 
+/** Puts a chat's picture and name in a list option. Returns their row. */
+export function addChatFace(option, chat, name) {
+  const avatar = el("span", "avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  setAvatar(avatar, chat.avatarPath, chat.name);
+  const details = el("span", "switcher-details");
+  details.append(name);
+  option.append(avatar, details);
+  return details;
+}
+
 export function createSwitcherView(ctx) {
   const model = ctx.model, t = ctx.t;
   const dialog = $("switcher"),
@@ -132,19 +143,20 @@ export function createSwitcherView(ctx) {
   }
 
   function nextUnread() {
-    const search = $("search").value;
-    let rows = visibleChats(model.chats, search);
-    const unread = loud;
-    if (!rows.some(unread)) rows = visibleChats(model.chats, "");
+    // On a phone's list the chat last open is one of the others again.
+    const shown = ctx.isChatShown() ? model.active : "";
+    const waiting = (chat) => loud(chat) && String(chat.mid) !== shown;
+    let rows = visibleChats(model.chats, $("search").value);
+    if (!rows.some(waiting)) rows = visibleChats(model.chats, "");
     const start = rows.findIndex((chat) => String(chat.mid) === model.active);
     for (let step = 1; step <= rows.length; step++) {
       const chat = rows[(start + step) % rows.length];
-      if (unread(chat) && String(chat.mid) !== model.active) {
+      if (waiting(chat)) {
         ctx.openChat(String(chat.mid));
-        return true;
+        return;
       }
     }
-    return false;
+    ctx.toast(t("noOtherUnread"), true);
   }
 
   function renderResults() {
@@ -173,12 +185,7 @@ export function createSwitcherView(ctx) {
       }
       option.setAttribute("role", "option");
       option.dataset.chatId = String(chat.mid);
-      const avatar = el("span", "avatar");
-      avatar.setAttribute("aria-hidden", "true");
-      setAvatar(avatar, chat.avatarPath, chat.name);
-      const details = el("span", "switcher-details");
-      details.append(name);
-      option.append(avatar, details);
+      const details = addChatFace(option, chat, name);
       if (chat.hidden) {
         details.append(el("span", "switcher-tag", t("hidden")));
       }
@@ -350,7 +357,9 @@ export function createSwitcherView(ctx) {
         (target === $("chat-list") || target.classList.contains("chat-row"));
       go = inList || target === $("messages");
     }
-    if (go && nextUnread()) event.preventDefault();
+    if (!go) return;
+    nextUnread();
+    event.preventDefault();
   });
 
   return { renderTitle };

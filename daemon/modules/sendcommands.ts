@@ -8,7 +8,12 @@
 import type { Client } from "@evex/linejs";
 import type { CommandSession } from "./session.ts";
 import type { SentRequestStore } from "./sentrequests.ts";
-import type { Json, MessageCursor, PluginMember } from "./types.ts";
+import type {
+  Json,
+  MessageCursor,
+  PluginMember,
+  PluginReactor,
+} from "./types.ts";
 
 type TalkMessageArgs = Parameters<Client["base"]["talk"]["sendMessage"]>[0];
 
@@ -45,7 +50,14 @@ export interface SendCommandDeps {
     getPackages: (refresh: boolean) => Promise<unknown[]>,
     send: (args: TalkMessageArgs) => Promise<unknown>,
   ): Promise<Json>;
+  /** In LINE's enum order. */
   reactionPickable: readonly string[];
+  /** message id -> reactor mid -> reaction name. */
+  reactionsByMessage: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  warmNames(mids: string[]): Promise<unknown>;
+  /** The mid itself when no name is known. */
+  resolveName(mid: string): Promise<string>;
+  avatar(mid: string): string | undefined;
   asMessageId(raw: string): number | bigint | null;
   cursors: Map<string, MessageCursor>;
   fileTargetRefusal(to: string): Json | null;
@@ -84,6 +96,7 @@ const SEND_COMMANDS = new Set([
   "stickers",
   "sendSticker",
   "react",
+  "reactions",
   "unsend",
   "sendFile",
   "probeClipboardImage",
@@ -218,6 +231,34 @@ async function runSendCommand(
     await owner.base.talk.react({ id, reaction: type as Reaction });
     deps.commit(() => deps.refreshChat(String(req.chat ?? "")));
     return { ok: true };
+  }
+
+  if (cmd === "reactions") {
+    const byUser = deps.reactionsByMessage.get(String(req.messageId ?? ""));
+    if (!byUser?.size) return { ok: true, data: [] };
+    // Copied before the lookups: a reaction can arrive while they run.
+    const order = deps.reactionPickable;
+    const picked = [...byUser].sort((a, b) =>
+      order.indexOf(a[1]) - order.indexOf(b[1])
+    );
+    // One request for the names nobody has asked for yet, like `members`.
+    await deps.warmNames(picked.map(([mid]) => mid));
+    const data: PluginReactor[] = [];
+    for (const [mid, type] of picked) {
+      const name = await deps.resolveName(mid);
+      if (!deps.sessionIsCurrent(owner, generation)) {
+        return { ok: false, error: "尚未登入" };
+      }
+      const avatarPath = deps.avatar(mid);
+      data.push({
+        mid,
+        name: name === mid ? "" : name,
+        type,
+        mine: deps.isMe(mid),
+        ...(avatarPath ? { avatarPath } : {}),
+      });
+    }
+    return { ok: true, data };
   }
 
   if (cmd === "unsend") {

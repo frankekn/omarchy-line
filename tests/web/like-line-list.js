@@ -281,10 +281,10 @@ async function reactions(h) {
   await pick("Love");
   assert.deepEqual(await pills(), ["LOVE 1 mine"]);
   assert.equal(held.length, 1, "LINE has not answered");
-  // Everyone has one: another replaces it, and its own pill takes it back.
+  // Everyone has one: another replaces it, and choosing it again takes it back.
   await pick("Laugh");
   assert.deepEqual(await pills(), ["FUN 1 mine"]);
-  await message.locator(".reaction-pill").click();
+  await pick("Laugh");
   assert.deepEqual(await pills(), []);
   assert.deepEqual(held.map(({ frame }) => frame.type), [
     "LOVE",
@@ -354,6 +354,115 @@ async function reactions(h) {
   await context.close();
 }
 
+/** Like LINE: a tap on a reaction shows who reacted, and sends nothing. */
+async function whoReacted(h, phone) {
+  const asked = [];
+  const { context, page, tap, row, title } = await openPage(h, {
+    phone,
+    hooks: {
+      client(frame, connection) {
+        // The menu test needs this group unread.
+        if (frame.cmd === "markRead") return false;
+        if (frame.cmd === "history") frame.markRead = false;
+        if (frame.cmd !== "reactions") return true;
+        asked.push({ frame, connection });
+        return false;
+      },
+    },
+  });
+  const answer = (index, reply) =>
+    asked[index].connection.socket.send(
+      JSON.stringify({ id: asked[index].frame.id, ...reply }),
+    );
+  const people = [
+    { mid: "u-ann", name: "Ann Lee", type: "NICE", mine: false },
+    { mid: "u-gone", name: "", type: "NICE", mine: false },
+    { mid: "u-me", name: "Reader", type: "LOVE", mine: true },
+  ];
+  await (phone ? row(CHAT).tap() : row(CHAT).click());
+  const id = `${CHAT}-m2`;
+  const message = page.locator(`article[data-message-id="${id}"]`);
+  const pill = (type) =>
+    message.locator(`.reaction-pill[data-reaction-type="${type}"]`);
+  await pill("LOVE").waitFor();
+  const press = (type) => phone ? pill(type).tap() : pill(type).click();
+  const dialog = page.getByRole("dialog", { name: "Reactions", exact: true });
+  const status = dialog.getByRole("status");
+  const rows = () =>
+    dialog.getByRole("listitem").evaluateAll((nodes) =>
+      nodes.map((node) =>
+        [
+          node.querySelector(".reaction-person-name").textContent,
+          node.querySelector(".reaction-person-me")?.textContent,
+          node.querySelector('[role="img"]').getAttribute("aria-label"),
+        ].filter(Boolean).join(" / ")
+      )
+    );
+  const pillFocused = (type) =>
+    pill(type).evaluate((node) => node === document.activeElement);
+
+  assert.equal(
+    await pill("LOVE").getAttribute("aria-label"),
+    "Love 1, see who reacted",
+  );
+  await press("LOVE");
+  await dialog.waitFor();
+  await until(() => asked.length === 1, "the list is asked for");
+  assert.deepEqual(
+    [asked[0].frame.chat, asked[0].frame.messageId],
+    [CHAT, id],
+  );
+  await until(
+    () => status.evaluate((node) => getComputedStyle(node).opacity === "1"),
+    "a slow list says it is loading",
+  );
+  answer(0, { ok: true, data: people });
+  await until(async () => (await rows()).length === 3, "the people");
+  // The pressed reaction's people come first.
+  assert.deepEqual(await rows(), [
+    "Reader / You / Love",
+    "Ann Lee / Like",
+    "A member / Like",
+  ]);
+  assert.equal(await status.isVisible(), false);
+  if (phone) await page.locator("#reactions-close").tap();
+  else await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await pillFocused("LOVE"), true, "back on the pill");
+  assert.match(await title(), /家庭群組/, "the chat stays open");
+
+  // An answer for a list already closed does not fill the next one.
+  await press("LOVE");
+  await until(() => asked.length === 2, "the second list");
+  await page.locator("#reactions-close").click();
+  await press("NICE");
+  await until(() => asked.length === 3, "the third list");
+  answer(1, { ok: true, data: people });
+  await page.waitForTimeout(100);
+  assert.deepEqual(await rows(), []);
+  answer(2, { ok: false, error: "LINE said no" });
+  await status.getByText("LINE said no").waitFor();
+  await page.locator("#reactions-close").click();
+  assert.equal(await pillFocused("NICE"), true);
+
+  // A notification can open another chat while the list is up.
+  await press("NICE");
+  await until(() => asked.length === 4, "the fourth list");
+  await row(ALICE).evaluate((node) => node.click());
+  await dialog.waitFor({ state: "hidden" });
+  answer(3, { ok: true, data: people });
+  await until(async () => await title() === "STUB Alice", "Alice's chat");
+  await page.waitForTimeout(100);
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(
+    tap.sent.some((frame) => frame.cmd === "react"),
+    false,
+    "looking sends no reaction",
+  );
+  await context.close();
+  h.step(`a ${phone ? "tap" : "click"} on a reaction shows who reacted`);
+}
+
 async function focusRing(h) {
   const { context, page, focused } = await openPage(h);
   const ringOn = (page) =>
@@ -419,6 +528,8 @@ async function focusRing(h) {
 // They share one daemon, so each keeps to a chat of its own.
 export async function likeLineList(h) {
   await focusRing(h);
+  await whoReacted(h, false);
+  await whoReacted(h, true);
   await reactions(h);
   await listHold(h);
   await listMenu(h);

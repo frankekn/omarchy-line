@@ -14,6 +14,7 @@
  * import-free neutral leaf; this module does not depend on Web adapter code.
  */
 import { handleAlbumCommand } from "./albumcommands.ts";
+import { avatarKept, avatarNow } from "./avatars.ts";
 import { cacheAlbumPhoto, listAlbumPhotos, listChatAlbums } from "./albums.ts";
 import { handleDeleteCommand } from "./deletecommands.ts";
 import {
@@ -614,6 +615,11 @@ async function handle(
     stickerListRefusal,
     sendSticker,
     reactionPickable: REACTION_PICKABLE,
+    reactionsByMessage,
+    warmNames,
+    resolveName: (mid) => resolveName(mid, owner, generation),
+    avatar: (mid) =>
+      restriction ? avatarKept(mid) : avatarNow(mid, owner, generation),
     asMessageId,
     cursors,
     fileTargetRefusal,

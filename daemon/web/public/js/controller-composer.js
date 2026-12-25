@@ -1,7 +1,7 @@
 // Draft, reply, mention, and collaborative suggestion state for the composer.
 // Uses the injected draft store and view actions.
 import { makeDraftSync } from "./draft-sync.js";
-import { personName } from "./protocol.js";
+import { personName, quoteOf } from "./protocol.js";
 import { createSyncEngine, isGroupChat } from "./sync-engine.js";
 
 // Match DRAFT_SUGGESTIONS_PER_CHAT_MAX in daemon/modules/drafts.ts.
@@ -70,6 +70,26 @@ export function createComposerController(ctx) {
       effectiveText,
       model.reply?.id ? String(model.reply.id) : "",
     );
+  }
+  /** Ends the reply to `id` in a chat, which need not be the open one. Another
+      reply started since then stays. */
+  function dropReply(chat, id) {
+    if (chat === model.active) {
+      if (String(model.reply?.id || "") !== id) return;
+      model.reply = null;
+      ctx.updateReply();
+      saveComposer({ replyOnly: true });
+      return;
+    }
+    const draft = ctx.chatDraft(model.account, chat, false);
+    if (
+      String(draft?.reply?.id || "") !== id ||
+      ctx.isStoredEditorCurrent?.(model.account, chat) === false
+    ) return;
+    draft.reply = null;
+    draftSync.markLocalChange(chat);
+    ctx.saveStorage(model.account, chat);
+    draftSync.syncDraftToDaemon(chat, draft.text || "", "");
   }
   function restoreComposer() {
     draftSync.finishComposition(false);
@@ -360,27 +380,43 @@ export function createComposerController(ctx) {
     }
   }
 
-  function useSuggestion(item) {
-    if (!item || !item.chat || item.chat !== model.active) return;
-    const text = String(item.text || "");
+  function fillComposer(text, reply, mentions = []) {
     ctx.writeComposer(text, text.length);
     model.mentionText = text;
-    model.mentions = [];
+    model.mentions = mentions;
     showMentions(false);
+    model.reply = reply;
+    ctx.updateReply();
+    ctx.resizeComposer();
+    saveComposer();
+  }
+  /** Put a cancelled text back to edit, unless another one was begun. */
+  function restoreUnsent(message) {
+    const { text, composing } = ctx.readComposer();
+    if (!text && !composing && !model.reply) {
+      fillComposer(
+        message.text,
+        message.replyTo || null,
+        (message.payload.mentions ?? []).map((item) => ({
+          ...item,
+          label: message.text.slice(item.start, item.end),
+        })),
+      );
+    }
+    ctx.focusComposer(true);
+  }
+
+  function useSuggestion(item) {
+    if (!item || !item.chat || item.chat !== model.active) return;
+    let reply = null;
     if (item.replyTo) {
       const targetId = String(item.replyTo);
       const hit = Array.isArray(model.messages)
         ? model.messages.find((m) => String(m.id || "") === targetId)
         : null;
-      model.reply = {
-        id: targetId,
-        fromName: hit ? String(hit.fromName || "") : "",
-        text: hit ? String(hit.text || hit.altText || "") : "",
-      };
-    } else model.reply = null;
-    ctx.updateReply();
-    ctx.resizeComposer();
-    saveComposer();
+      reply = quoteOf(hit || { id: targetId });
+    }
+    fillComposer(String(item.text || ""), reply);
     ctx.focusComposer();
     changeSuggestion(item.chat, item.id);
     ctx.command?.("draftDismiss", { chat: item.chat, draftId: item.id }).catch(
@@ -430,6 +466,7 @@ export function createComposerController(ctx) {
   } = draftSync;
   return {
     saveComposer,
+    dropReply,
     restoreComposer,
     composerInput,
     setMentionOpen,
@@ -440,6 +477,7 @@ export function createComposerController(ctx) {
     mentionMember,
     applyDraftEvent,
     refreshDaemonDrafts,
+    restoreUnsent,
     useSuggestion,
     approveSuggestion,
     dismissSuggestion,

@@ -4,7 +4,11 @@ import { $, el, icon, isTyping, stopMediaIn } from "./dom.js";
 import { compareMessages, personName, trimHistory } from "./protocol.js";
 import { placeKeyedNodes, planKeyChanges } from "./keyed.js";
 import { continuesMessageRun, placePictures } from "./message-grouping.js";
-import { makeMessageNodeBuilder, mediaSignatureFor } from "./message-node.js";
+import {
+  keepsVideo,
+  makeMessageNodeBuilder,
+  mediaSignatureFor,
+} from "./message-node.js";
 import { makeRowMenu } from "./row-menu.js";
 import { makeRowGestures } from "./row-gestures.js";
 export { mediaSignatureFor };
@@ -13,8 +17,8 @@ const HISTORY_LIMIT = 500, TRIM_BATCH = 200;
 // a steady scroll does not stop there and wait.
 const TOP_DISTANCE = 150, EARLY_SCREENS = 2;
 // These keep the browser's own menu, or act on a press themselves.
-const OWN_HOLD = "a[href], input, textarea, audio, video, " +
-  "button:not(.quote, .mention), " +
+const OWN_HOLD = "a[href]:not(.sticker-link), input, textarea, audio, video, " +
+  "button:not(.quote, .mention, .video-play), " +
   '[contenteditable]:not([contenteditable="false"])';
 const DANGER_ACTIONS = new Set(["deleteMessage", "unsend"]);
 export function createMessagesView(ctx) {
@@ -57,9 +61,11 @@ export function createMessagesView(ctx) {
   const pendingFor = (...args) => ctx.pendingFor(...args);
   const addMedia = (...args) => ctx.addMedia(...args);
   const retrySend = (...args) => ctx.retrySend(...args);
+  const cancelQueued = (...args) => ctx.cancelQueued(...args);
   const {
     messageBody,
     messageNode,
+    paintQuote,
     updateMessageParts,
     updateReadLabel,
     populateActions,
@@ -80,11 +86,14 @@ export function createMessagesView(ctx) {
         message.fromAvatar,
       ),
     openMessageMenu,
+    loadedMessage: (id) => records.get(`message:${id}:0`)?.message,
     scrollToMessage,
     displayError,
     addMedia,
     retrySend,
+    cancelQueued,
     react: (id, type) => ctx.react(id, type),
+    openReactions: (...args) => ctx.openReactions(...args),
     copyText: (text) => ctx.copyText(text),
     canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
     downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
@@ -93,6 +102,16 @@ export function createMessagesView(ctx) {
     startReply: (message) => ctx.startReply(message),
     toast: (text, polite) => ctx.toast(text, polite),
   });
+  /** Quotes follow the message they point at: its preview can arrive later, and
+      a recall takes it away. With `id`, only the quotes of that message. */
+  function refreshQuotes(id = "") {
+    for (const button of list.querySelectorAll(".quote")) {
+      const quote = rowMessages.get(button.closest(".message-row"))?.replyTo;
+      if (quote && (!id || String(quote.id) === id)) {
+        paintQuote(button, quote, Boolean(id));
+      }
+    }
+  }
   function alignQuoteTarget(target) {
     if (quoteFrame) cancelAnimationFrame(quoteFrame);
     const chat = renderedChat, account = renderedAccount;
@@ -422,7 +441,7 @@ export function createMessagesView(ctx) {
     followAfterProgrammatic = false;
     if (
       follow && touchPhase === "idle" && model.active === renderedChat &&
-      model.account === renderedAccount && ctx.isViewingChat()
+      model.account === renderedAccount && ctx.isChatAttended()
     ) {
       suspendPaging(200);
       followBottom(list);
@@ -487,7 +506,7 @@ export function createMessagesView(ctx) {
         chat !== model.active || account !== model.account ||
         model.loading || model.loadingOlder || $("lightbox").open ||
         programmaticScroll || touchPhase !== "idle" ||
-        !ctx.isViewingChat()
+        !ctx.isChatAttended()
       ) return;
       const top = list.scrollTop;
       if (
@@ -578,7 +597,7 @@ export function createMessagesView(ctx) {
           chat !== model.active || account !== model.account ||
           model.loading || model.loadingOlder || $("lightbox").open ||
           programmaticScroll || touchPhase !== "idle" ||
-          !ctx.isViewingChat()
+          !ctx.isChatAttended()
         ) return;
         const current = list.scrollTop;
         const max = Math.max(0, list.scrollHeight - list.clientHeight);
@@ -753,7 +772,7 @@ export function createMessagesView(ctx) {
       mode === "follow" && following && appended && !chatChanged &&
       !model.loading && !model.loadingOlder &&
       model.messages.length > HISTORY_LIMIT &&
-      !$("lightbox").open && ctx.isViewingChat()
+      !$("lightbox").open && ctx.isChatAttended()
     ) {
       if (touchPhase !== "idle") trimAfterTouch = true;
       else if (model.messages.length > HISTORY_LIMIT + TRIM_BATCH) {
@@ -990,7 +1009,8 @@ export function createMessagesView(ctx) {
           preview,
           hasPreview,
         );
-        const keepMedia = prior?.mediaSignature === mediaSignature;
+        const keepMedia = prior?.mediaSignature === mediaSignature ||
+          keepsVideo(prior?.node, item.message);
         let node = messageNode(item.message, !keepMedia, item.continuation);
         node.classList.toggle("continuation", item.continuation);
         node.classList.toggle("group-continued", item.continuesNext);
@@ -1101,6 +1121,7 @@ export function createMessagesView(ctx) {
       for (const key of changes.added) list.append(records.get(key).node);
     } else placeKeyedNodes(list, keys, records, changes);
     order = keys;
+    refreshQuotes();
     if (bulkUpdate) list.removeAttribute("aria-busy");
     ctx.refreshLightbox();
     const place = openingPlace();
@@ -1574,13 +1595,13 @@ export function createMessagesView(ctx) {
     );
     actionMenu.keepOpen(lastPointerId);
   });
-  // A tap on a name goes on typing, and one on a reaction does not stop it.
-  // Losing the focus in between would close a phone's keyboard.
+  // A tap on a name goes on typing. Losing the focus in between would close a
+  // phone's keyboard.
   list.addEventListener("mousedown", (event) => {
     if (
       lastPointer === "touch" && isTyping() &&
       event.target instanceof Element &&
-      event.target.closest(".group-sender .sender, .reaction-pill")
+      event.target.closest(".group-sender .sender")
     ) event.preventDefault();
   });
   // Like LINE: a tap on a sender's name mentions them. The @ picker does the
@@ -1596,7 +1617,7 @@ export function createMessagesView(ctx) {
   });
   document.addEventListener("keydown", (event) => {
     if (
-      !ctx.isViewingChat() || $("lightbox").open || event.defaultPrevented ||
+      !ctx.isViewingChat() || event.defaultPrevented ||
       event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
       event.shiftKey ||
       !(event.target === document.body || list.contains(event.target))
@@ -1657,7 +1678,9 @@ export function createMessagesView(ctx) {
       ? findVisibleAnchor(list, targetRecord.node) || findVisibleAnchor(list)
       : null;
     ctx.unobservePreviews(targetRecord.node);
-    const bubble = targetRecord.node.querySelector(".message-column > .bubble");
+    const bubble = keepsVideo(targetRecord.node, message)
+      ? null
+      : targetRecord.node.querySelector(".message-column > .bubble");
     const oldMedia = bubble?.querySelector(":scope > .message-media");
     if (bubble) {
       if (message.unsent) {
@@ -1700,6 +1723,7 @@ export function createMessagesView(ctx) {
       preview,
       hasPreview,
     );
+    refreshQuotes(key);
     ctx.refreshLightbox();
     if (following) followBottom(list);
     else if (pinned?.anchor.isConnected) {

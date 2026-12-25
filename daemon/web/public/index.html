@@ -58,6 +58,7 @@
     <link rel="modulepreload" href="/js/debug-log.js">
     <link rel="modulepreload" href="/js/view-stickers.js">
     <link rel="modulepreload" href="/js/view-upload.js">
+    <link rel="modulepreload" href="/js/view-send-files.js">
     <link rel="modulepreload" href="/js/view-switcher.js">
     <link rel="modulepreload" href="/js/view-status.js">
     <link rel="modulepreload" href="/js/view-message-actions.js">
@@ -66,6 +67,7 @@
     <link rel="modulepreload" href="/js/view-profiles.js">
     <link rel="modulepreload" href="/js/view-albums.js">
     <link rel="modulepreload" href="/js/view-categories.js">
+    <link rel="modulepreload" href="/js/view-reactions.js">
     <script type="module" src="/js/app.js"></script>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icon-192.png">
@@ -406,7 +408,7 @@
             <div class="empty-actions">
               <button type="button" id="empty-switch" aria-haspopup="dialog">
                 <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-                <span data-i18n="search"></span><kbd></kbd>
+                <span data-i18n="switcher"></span><kbd></kbd>
               </button>
               <button type="button" id="empty-unread" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#i-right"/></svg>
@@ -611,6 +613,33 @@
         </form>
       </div>
     </dialog>
+    <dialog id="reactions-dialog" class="settings reactions-dialog"
+      aria-labelledby="reactions-title">
+      <div class="settings-header">
+        <h2 id="reactions-title" data-i18n="reactionList">按了表情的人</h2>
+        <button id="reactions-close" class="icon-button" type="button"
+          data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="reactions-body">
+        <p id="reactions-status" class="loading-message" role="status"
+          hidden></p>
+        <ul id="reactions-list" class="reactions-list" role="list"></ul>
+      </div>
+    </dialog>
+    <dialog id="send-files" class="settings send-files"
+      aria-labelledby="send-files-title">
+      <form id="send-files-form" class="send-files-form">
+        <h2 id="send-files-title"></h2>
+        <ul id="send-files-list" class="send-files-list"></ul>
+        <div class="send-files-buttons">
+          <button id="send-files-cancel" class="secondary" type="button"
+            data-i18n="cancel">取消</button>
+          <button id="send-files-send" class="primary" type="submit"
+            data-i18n="send">送出</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="switcher" class="switcher" aria-labelledby="switcher-title">
       <div class="switcher-header">
         <h2 id="switcher-title" class="sr-only"
@@ -652,7 +681,7 @@
           aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <p id="message-search-scope" class="message-search-scope"><span
-          data-i18n="messageSearchScope">只搜尋這台 daemon 已快取的訊息。</span>
+          data-i18n="messageSearchScope">只搜尋已同步到你主機的訊息。</span>
         <span id="message-search-chat" hidden><span
             data-i18n="messageSearchIn">只搜尋：</span><strong
             id="message-search-chat-name"></strong></span></p>
@@ -662,6 +691,9 @@
       <ul id="message-search-list" class="switcher-list" role="listbox"
         aria-labelledby="message-search-title"></ul>
       <p id="message-search-status" class="sr-only" role="status"></p>
+      <button id="message-search-retry" class="secondary" type="button"
+        aria-describedby="message-search-status" data-i18n="retryConnect"
+        hidden>重試</button>
     </dialog>
     <dialog id="lightbox" class="lightbox" data-i18n-aria-label="image"
       aria-label="圖片">

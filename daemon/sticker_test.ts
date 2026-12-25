@@ -499,6 +499,20 @@ Deno.test("the still package sends the same message, without STKOPT", async () =
   });
 });
 
+Deno.test("a sticker sent as a reply quotes the message, and only then", async () => {
+  const m = await mod();
+  const s = spy([STILL]);
+  const sticker = { chat: GROUP, packageId: "1", stickerId: "13" };
+  await m.sendSticker({ ...sticker, replyTo: "180001" }, s.owned, s.send);
+  await m.sendSticker({ ...sticker, replyTo: "" }, s.owned, s.send);
+  await m.sendSticker(sticker, s.owned, s.send);
+  assertEquals(s.sent[0].relatedMessageId, "180001");
+  assertEquals(meta(s.sent[0]), meta(s.sent[2]));
+  // An empty id would reach LINE as a malformed reply.
+  assertEquals("relatedMessageId" in s.sent[1], false);
+  assertEquals("relatedMessageId" in s.sent[2], false);
+});
+
 Deno.test("an id the package does not list is sent on its flag", async () => {
   const m = await mod();
   const s = spy([STILL, MOVING]);

@@ -241,6 +241,12 @@ function avatarNow(
   return undefined;
 }
 
+/** The picture already on disk for a mid. Unlike avatarNow, never fetches. */
+function avatarKept(mid: string): string | undefined {
+  const token = avatarTokens.get(mid);
+  return token ? settledAvatar(mid, token)?.path : undefined;
+}
+
 function settledAvatar(mid: string, token: string) {
   const hit = avatars.get(mid);
   return hit?.token === token && Date.now() < hit.retryAt ? hit : undefined;
@@ -470,6 +476,7 @@ function resetAvatarSession(): void {
 
 export {
   avatarFileFor,
+  avatarKept,
   avatarNow,
   avatarPending,
   avatars,

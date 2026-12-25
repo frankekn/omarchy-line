@@ -3,13 +3,18 @@ import { isBarePicture } from "./message-grouping.js";
 import {
   $,
   el,
+  fileUrl,
   formatClock,
+  httpsUrl,
   icon,
   richText,
+  safeImage,
   setAvatar,
   stopMediaIn,
 } from "./dom.js";
-import { personName } from "./protocol.js";
+import { personName, quoteExcerpt } from "./protocol.js";
+import { isEmojiOnly } from "./text.js";
+import { stillUrl } from "./view-stickers.js";
 
 export const reactionTypes = {
   NICE: "👍",
@@ -19,6 +24,14 @@ export const reactionTypes = {
   SAD: "😢",
   OMG: "😱",
 };
+
+/** The face and the spoken name of a reaction. One this page does not know
+    shows as LINE's own word for it. */
+export function reactionLabel(t, type) {
+  return Object.hasOwn(reactionTypes, type)
+    ? { face: reactionTypes[type], name: t(`reaction${type}`) }
+    : { face: type, name: type };
+}
 
 export function mediaSignatureFor(
   message,
@@ -37,6 +50,7 @@ export function mediaSignatureFor(
     Boolean(message.mediaCached),
     message.hasMedia,
     message.stickerUrl,
+    message.stickerPackageId,
     message.flexImages,
     message.flexLinks,
     message.richImage,
@@ -50,6 +64,13 @@ export function mediaSignatureFor(
   ]);
 }
 
+/** Whether a row's video goes on playing through an update of its message. */
+export function keepsVideo(row, message) {
+  return message.contentType === "VIDEO" && !message.unsent &&
+    (message.mediaState || "ok") === "ok" &&
+    Boolean(row?.querySelector(".video-player"));
+}
+
 export function makeMessageNodeBuilder(deps) {
   const {
     model,
@@ -61,11 +82,14 @@ export function makeMessageNodeBuilder(deps) {
     openMention,
     openPerson,
     openMessageMenu,
+    loadedMessage,
     scrollToMessage,
     displayError,
     addMedia,
     retrySend,
+    cancelQueued,
     react,
+    openReactions,
     copyText,
     canShareMessage,
     downloadMessage,
@@ -300,6 +324,50 @@ export function makeMessageNodeBuilder(deps) {
     else if (label.firstChild.data !== text) label.firstChild.data = text;
   }
 
+  function quotePicture(type, stickerUrl, original) {
+    if (type === "STICKER") return stillUrl(httpsUrl(stickerUrl));
+    if (
+      !["IMAGE", "VIDEO"].includes(type) || !original?.previewable ||
+      (original.mediaState || "ok") !== "ok"
+    ) return "";
+    const path = model.previews.get(String(original.id)) || original.mediaPath;
+    return path ? fileUrl(path, false, "", true) : "";
+  }
+  /**
+   * Fills in what a quote shows. The original adds what the reply came
+   * without, and its preview when there is one; a quote never asks for one.
+   * `retry` loads a picture again that failed before.
+   */
+  function paintQuote(button, quote, retry = false) {
+    const loaded = loadedMessage(quote.id);
+    const original = loaded?.unsent ? null : loaded;
+    const contentType = quote.contentType || original?.contentType;
+    const words = quoteExcerpt({ text: quote.text, contentType }, t);
+    const excerpt = button.querySelector(".quote-excerpt");
+    if (excerpt.textContent !== words) excerpt.textContent = words;
+    const source = quotePicture(
+      contentType,
+      quote.stickerUrl || original?.stickerUrl,
+      original,
+    );
+    const shown = button.querySelector(".quote-picture");
+    if (
+      (shown?.getAttribute("src") || "") === source &&
+      !(retry && shown?.hidden)
+    ) return;
+    shown?.remove();
+    if (!source) return;
+    const picture = safeImage(
+      source,
+      `quote-picture${contentType === "STICKER" ? " sticker" : ""}`,
+      "",
+    );
+    picture.addEventListener("error", () => picture.hidden = true, {
+      once: true,
+    });
+    button.append(picture);
+  }
+
   function messageNode(message, includeMedia = true, continuation = false) {
     const chat = model.active,
       own = message.from === model.account,
@@ -339,7 +407,8 @@ export function makeMessageNodeBuilder(deps) {
       if (quote.fromName) {
         button.append(el("span", "quote-author", quote.fromName));
       }
-      button.append(el("span", "quote-excerpt", quote.text || t("message")));
+      button.append(el("span", "quote-excerpt"));
+      paintQuote(button, quote);
       button.type = "button";
       button.title = t("jumpToOrigin");
       button.addEventListener("click", () => scrollToMessage(quote.id));
@@ -360,6 +429,20 @@ export function makeMessageNodeBuilder(deps) {
           message.unsent || message.decryptFailed ? [] : message.sticons,
         ),
       );
+      // One that failed to load is words again, and those need the bubble.
+      if (
+        message.contentType === "NONE" && !message.unsent &&
+        !message.decryptFailed &&
+        isEmojiOnly(body, message.mentions, message.sticons) &&
+        !content.textContent.trim()
+      ) {
+        content.classList.add("big-emoji");
+        content.addEventListener(
+          "error",
+          () => content.classList.remove("big-emoji"),
+          { capture: true, once: true },
+        );
+      }
       bubble.append(content);
     }
     if (
@@ -384,30 +467,25 @@ export function makeMessageNodeBuilder(deps) {
       const reactions = el("div", "reactions");
       for (const reaction of message.reactions) {
         const type = String(reaction.type || ""),
-          known = Object.hasOwn(reactionTypes, type),
-          reactionName = known ? t(`reaction${type}`) : type,
+          count = Number(reaction.count || 0),
+          label = reactionLabel(t, type),
           button = el(
             "button",
             `reaction-pill${reaction.mine ? " mine" : ""}`,
-            `${known ? reactionTypes[type] : type} ${
-              Number(reaction.count || 0)
-            }`,
+            `${label.face} ${count}`,
           );
         button.type = "button";
         button.dataset.reactionType = type;
-        button.setAttribute("aria-pressed", String(Boolean(reaction.mine)));
+        button.setAttribute("aria-haspopup", "dialog");
         button.setAttribute(
           "aria-label",
-          `${reactionName} ${Number(reaction.count || 0)}`,
+          t("reactionPill").replace("{name}", () => label.name)
+            .replace("{count}", () => String(count)),
         );
-        button.title = reaction.mine ? t("undoReaction") : t("reaction");
+        button.title = t("seeReactions");
         button.addEventListener(
           "click",
-          () =>
-            react(
-              String(message.id),
-              button.classList.contains("mine") ? "UNDO" : type,
-            ),
+          () => openReactions(String(message.id), type, button),
         );
         reactions.append(button);
       }
@@ -447,6 +525,14 @@ export function makeMessageNodeBuilder(deps) {
         retry.type = "button";
         retry.addEventListener("click", () => retrySend(chat, message));
         meta.append(retry);
+      } else if (message.status === "queued") {
+        const cancel = el("button", "cancel-send", t("cancelSend"));
+        cancel.type = "button";
+        cancel.addEventListener(
+          "click",
+          () => cancelQueued(chat, message.requestId),
+        );
+        meta.append(cancel);
       }
     }
     meta.append(el("time", "", formatClock(message.time, english)));
@@ -565,12 +651,9 @@ export function makeMessageNodeBuilder(deps) {
       if (button.textContent !== next.textContent) {
         button.textContent = next.textContent;
       }
-      if (button.title !== next.title) button.title = next.title;
-      for (const attribute of ["aria-pressed", "aria-label"]) {
-        const value = next.getAttribute(attribute);
-        if (button.getAttribute(attribute) !== value) {
-          button.setAttribute(attribute, value);
-        }
+      const label = next.getAttribute("aria-label");
+      if (button.getAttribute("aria-label") !== label) {
+        button.setAttribute("aria-label", label);
       }
       return button;
     });
@@ -701,6 +784,7 @@ export function makeMessageNodeBuilder(deps) {
   return {
     messageBody,
     messageNode,
+    paintQuote,
     updateMessageParts,
     updateReadLabel,
     populateActions,

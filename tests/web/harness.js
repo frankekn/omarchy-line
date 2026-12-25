@@ -549,6 +549,7 @@ export async function runSuite(name, suite, opts = {}) {
                 }
               } catch { /* The error has no usable URL. */ }
             }
+            console.log(`  [page error] ${text} ${message.location().url}`);
             errors.push(text);
           });
           page.on("pageerror", (error) => errors.push(error.message));

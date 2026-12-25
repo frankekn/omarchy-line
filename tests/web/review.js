@@ -907,11 +907,14 @@ async function messageInteractionsDuringUpdates(h) {
     .waitFor();
   h.step("quote press survives a reaction update");
 
+  const people = page.getByRole("dialog", { name: "Reactions", exact: true });
   await nice.focus();
   updateReactions([reactions[1], { ...reactions[0], count: 4, mine: true }]);
   await nice.filter({ hasText: "👍 4" }).waitFor();
-  assert.equal(await nice.getAttribute("aria-pressed"), "true");
-  assert.equal(await nice.getAttribute("aria-label"), "Like 4");
+  assert.equal(
+    await nice.getAttribute("aria-label"),
+    "Like 4, see who reacted",
+  );
   assert.equal(
     await nice.evaluate((node, old) => node === old, originalNice),
     true,
@@ -925,15 +928,16 @@ async function messageInteractionsDuringUpdates(h) {
     true,
   );
   await page.keyboard.press("Enter");
-  await until(
-    () =>
-      tap.sent.some((frame) => frame.cmd === "react" && frame.type === "UNDO"),
-    "keyboard undo after reaction update",
-  );
+  await people.waitFor();
+  // The pill under the open list changes, and still gets the focus back.
   updateReactions([{ ...reactions[0], count: 5 }, reactions[1]]);
   await nice.filter({ hasText: "👍 5" }).waitFor();
-  assert.equal(await nice.getAttribute("aria-pressed"), "false");
-  assert.equal(await nice.getAttribute("aria-label"), "Like 5");
+  await page.keyboard.press("Escape");
+  await people.waitFor({ state: "hidden" });
+  assert.equal(
+    await nice.getAttribute("aria-label"),
+    "Like 5, see who reacted",
+  );
   assert.equal(
     await nice.evaluate((node, old) => node === old, originalNice),
     true,
@@ -943,16 +947,15 @@ async function messageInteractionsDuringUpdates(h) {
     true,
   );
   await page.keyboard.press("Space");
-  await until(
-    () =>
-      tap.sent.some((frame) => frame.cmd === "react" && frame.type === "NICE"),
-    "keyboard reaction after mine changes",
-  );
-  h.step("reaction pills keep focus and use the current mine state");
+  await people.waitFor();
+  await page.keyboard.press("Escape");
+  await people.waitFor({ state: "hidden" });
+  assert.equal(tap.sent.some((frame) => frame.cmd === "react"), false);
+  h.step("reaction pills keep focus and only show who reacted");
 
   updateReactions([...reactions, { type: "FUTURE", count: 2, mine: false }]);
   const unknown = messageRow.getByRole("button", {
-    name: "FUTURE 2",
+    name: "FUTURE 2, see who reacted",
     exact: true,
   });
   await unknown.waitFor();

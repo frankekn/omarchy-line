@@ -595,15 +595,26 @@ export function createChatsView(ctx) {
     lastActivity = now;
     if (wasIdle) ctx.markCurrentRead();
   }
-  function isViewingChat() {
-    // Require window focus, visibility, recent user activity, and the
-    // auto-read setting: an unfocused or idle desktop browser window (e.g.
-    // left open on another machine) must not steal read receipts.
-    return !!model.active && !document.hidden &&
-      ctx.autoReadEnabled() &&
+  /** Side by side the open chat is always there. A phone shows one pane. */
+  function isChatShown() {
+    return !!model.active && (globalThis.innerWidth > 700 || model.chatOpen);
+  }
+  /** Someone is at the window with the chat, though a dialog may cover it. */
+  function isChatAttended() {
+    // Require window focus, visibility and recent user activity: an unfocused
+    // or idle desktop browser window (e.g. left open on another machine) is
+    // not being read.
+    return isChatShown() && !document.hidden &&
       Date.now() - lastActivity < ACTIVE_IDLE_MS &&
-      (typeof document.hasFocus !== "function" || document.hasFocus()) &&
-      (globalThis.innerWidth > 700 || model.chatOpen);
+      (typeof document.hasFocus !== "function" || document.hasFocus());
+  }
+  /** The reader is looking at the chat itself. The lightbox is a dialog too. */
+  function isViewingChat() {
+    return isChatAttended() && !document.querySelector("dialog[open]");
+  }
+  /** Read receipts may go out without the reader asking for them. */
+  function canAutoRead() {
+    return ctx.autoReadEnabled() && isViewingChat();
   }
   const chatOptions = $("chat-options");
   const closeOptionsOnBack = makeBackButton(closeChatOptions);
@@ -785,6 +796,10 @@ export function createChatsView(ctx) {
     lastActivity = Date.now();
     ctx.markCurrentRead();
   });
+  // Messages can arrive behind a dialog. Its `close` event does not bubble.
+  document.addEventListener("close", (event) => {
+    if (event.target instanceof HTMLDialogElement) ctx.markCurrentRead();
+  }, true);
   document.addEventListener("keydown", (event) => {
     if (
       event.defaultPrevented || event.isComposing || event.ctrlKey ||
@@ -968,7 +983,10 @@ export function createChatsView(ctx) {
     renderChats,
     focusChatList,
     renderActiveHeader,
+    isChatShown,
+    isChatAttended,
     isViewingChat,
+    canAutoRead,
     showChat,
     hideChat,
     showChatList,

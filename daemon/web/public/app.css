@@ -1143,7 +1143,7 @@ textarea::placeholder {
     -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
-  .message-row a[href] {
+  .message-row a[href]:not(.sticker-link) {
     -webkit-touch-callout: default;
   }
 }
@@ -1206,6 +1206,19 @@ textarea::placeholder {
   }
   .group-sender .sender:hover {
     color: var(--text);
+  }
+}
+/* A finger gets all the free space around a sender's name: the gap above the
+   row and the one over the bubble. The margins keep the name in place. */
+@media (pointer: coarse) {
+  .message-row.group-sender:not(.continuation) {
+    /* Rows clip what reaches out of them (content-visibility). */
+    overflow-clip-margin: 12px;
+  }
+  .message-row.group-sender:not(.continuation) .sender {
+    min-width: 44px;
+    margin: -12px 0 0;
+    padding: 12px 0 4px;
   }
 }
 /* Align the run without creating a hidden avatar for every message. */
@@ -1383,6 +1396,15 @@ textarea::placeholder {
   object-fit: contain;
   vertical-align: bottom;
 }
+/* A message of one to three LINE emoji shows them like stickers. */
+.big-emoji .sticon {
+  width: calc(var(--message-font-size) * 5);
+  height: calc(var(--message-font-size) * 5);
+}
+.message-row:not(.unsent):not(.event-notice) .bubble:has(> .big-emoji.message-text:only-child) {
+  padding: 0;
+  background: transparent;
+}
 .mention {
   color: var(--accent);
   font-weight: 600;
@@ -1429,6 +1451,22 @@ button.mention {
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
+}
+.quote:has(> .quote-picture:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  column-gap: 8px;
+}
+.quote-picture {
+  grid-area: 1 / 2 / span 2;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.quote-picture.sticker {
+  border-radius: 0;
+  object-fit: contain;
 }
 @media (hover:hover) and (pointer:fine) {
   .quote:hover .quote-excerpt {
@@ -1807,7 +1845,7 @@ button.mention {
   background: rgba(0, 0, 0, 0.12);
 }
 /* A photo, a sticker or a picture message needs no bubble around it. */
-.message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-media:only-child > :is(.sticker-image, .rich-image, .media-upload-wrap, .media-image:not(.flex-image), .media-placeholder:not(.failed)):only-child) {
+.message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-media:only-child > :is(.sticker-image, .sticker-link, .rich-image, .media-upload-wrap, .media-image:not(.flex-image), .media-placeholder:not(.failed)):only-child) {
   padding: 0;
   background: transparent;
 }
@@ -1934,6 +1972,11 @@ button.mention {
 }
 .message-row.tile.tile-last .message-footer > .reactions {
   bottom: calc(var(--tile-meta) + 4px);
+}
+.sticker-link {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
 }
 /* A fixed box, so a sticker that loads late does not push the conversation. */
 .sticker-image {
@@ -2133,7 +2176,8 @@ button.mention {
   }
 }
 .download-button,
-.retry-button {
+.retry-button,
+.cancel-send {
   border: 0;
   background: transparent;
   color: var(--accent);
@@ -2164,6 +2208,162 @@ button.mention {
 .media-placeholder:not(.failed) {
   opacity: 0;
   animation: show-when-slow 140ms ease-out 250ms forwards;
+}
+/* A video plays in its own place, at the height its thumbnail had. */
+.video-frame {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: 4px 0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.video-frame > .media-image,
+.video-frame > .media-placeholder {
+  margin: 0;
+}
+.video-frame > .media-image {
+  object-fit: cover;
+}
+@container (max-width: 480px) {
+  .video-frame > * {
+    height: clamp(148px, 54cqi, 240px);
+  }
+}
+.video-frame > .media-image.arriving {
+  width: 240px;
+}
+.media-placeholder.video-blank {
+  width: 240px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  opacity: 1;
+  animation: none;
+}
+.video-player {
+  display: block;
+  height: 240px;
+  min-width: 200px;
+  max-width: 100%;
+  background: #000;
+}
+.video-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+.video-play:focus-visible {
+  outline-offset: -2px;
+}
+.video-play-mark {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.58);
+}
+.video-play:active .video-play-mark {
+  background: rgba(0, 0, 0, 0.76);
+}
+@media (hover:hover) and (pointer:fine) {
+  .video-play:hover .video-play-mark {
+    background: rgba(0, 0, 0, 0.76);
+  }
+}
+/* Pasted and dropped files wait here for Send. */
+.settings.send-files {
+  overflow: hidden;
+}
+.send-files-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+  max-height: inherit;
+  padding: 24px;
+}
+.send-files h2 {
+  margin: 0;
+  font-size: calc(18rem / 14);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.send-files-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.send-file {
+  position: relative;
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 0 4px 12px;
+  border-radius: 12px;
+  background: var(--panel2);
+  overflow: hidden;
+}
+.send-file.picture {
+  grid-column: auto;
+  aspect-ratio: 1;
+  padding: 0;
+}
+.send-file.picture > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* One picture, such as a screenshot, is shown whole. */
+.send-file.picture:only-child {
+  grid-column: 1 / -1;
+  aspect-ratio: auto;
+}
+.send-file.picture:only-child > img {
+  height: auto;
+  max-height: 40dvh;
+  object-fit: contain;
+}
+.send-file-remove {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.send-file.picture > .send-file-remove {
+  position: absolute;
+  inset: 0 0 auto auto;
+  background: transparent;
+  color: #fff;
+}
+.send-file.picture > .send-file-remove .icon {
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.58);
+}
+.send-files-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.send-files-buttons > button {
+  min-height: 44px;
+}
+.send-files-buttons > [aria-disabled="true"] {
+  opacity: 0.5;
 }
 .drop-overlay {
   position: absolute;
@@ -2894,6 +3094,12 @@ button.mention {
     z-index: -1;
     border-radius: 50%;
     background: var(--accent);
+  }
+  .composer textarea:placeholder-shown + .send-button {
+    color: var(--muted);
+  }
+  .composer textarea:placeholder-shown + .send-button::before {
+    background: var(--panel2);
   }
   .reaction-pill {
     position: relative;
@@ -4081,7 +4287,8 @@ button.mention {
     padding-inline: 8px;
   }
 }
-#switcher-list .avatar {
+#switcher-list .avatar,
+#forward-list .avatar {
   width: 36px;
   height: 36px;
   font-size: calc(14rem / 14);
@@ -4403,6 +4610,49 @@ button.mention {
   min-height: 44px;
   padding: 12px 16px;
 }
+/* Who reacted to a message. */
+.reactions-dialog {
+  width: min(22rem, calc(100vw - 24px));
+}
+.reactions-dialog > .settings-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.reactions-body {
+  padding: 8px 24px 24px;
+}
+.reactions-body > .loading-message {
+  margin: 0;
+}
+.reactions-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reaction-person {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0;
+}
+.reaction-person-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reaction-person-me {
+  flex: none;
+  color: var(--muted);
+  font-size: calc(12rem / 14);
+}
+.reaction-person-face {
+  flex: none;
+  margin-left: auto;
+  font-size: calc(18rem / 14);
+}
 /* Message actions, voice and location. */
 /* Keep exact time, delivery state and retry directly available. */
 .message-meta {
@@ -4551,6 +4801,16 @@ button.mention {
 .message-search-all {
   align-self: flex-start;
   margin: 0 8px 8px;
+}
+#message-search-status:not(.sr-only) {
+  margin: 0;
+  padding: 8px 20px 16px;
+  font-size: calc(14rem / 14);
+  overflow-wrap: anywhere;
+}
+#message-search-retry {
+  align-self: flex-start;
+  margin: 0 20px 20px;
 }
 .search-option {
   flex-direction: column;

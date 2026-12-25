@@ -266,6 +266,15 @@ export async function messageActions(h) {
   await page.getByRole("menuitem", { name: "Forward", exact: true }).click();
   const picker = page.locator("dialog.forward-dialog[open]");
   await picker.waitFor();
+  // Pictures and a group mark tell chats with the same name apart.
+  const family = picker.getByRole("option", { name: /STUB 家庭群組/ });
+  assert.equal(await family.locator(".avatar").count(), 1);
+  assert.equal(await family.locator(".switcher-tag").textContent(), "Group");
+  assert.equal(
+    await picker.getByRole("option", { name: "STUB Alice" })
+      .locator(".switcher-tag").count(),
+    0,
+  );
   await picker.getByRole("combobox").fill("alice");
   await picker.getByRole("option", { name: "STUB Alice" }).waitFor();
   // WebKit sends the key that confirms a composition after it has ended.

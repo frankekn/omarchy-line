@@ -59,7 +59,8 @@ MSG_REQUIRED = {
 MSG_OPTIONAL = {
     "mediaPath": str, "altText": str, "flexImages": list,
     "flexText": str, "flexLinks": list,
-    "stickerUrl": str, "fileName": str, "fileSize": int, "expiresAt": int,
+    "stickerUrl": str, "stickerPackageId": str,
+    "fileName": str, "fileSize": int, "expiresAt": int,
     "mentions": list, "replyTo": dict, "reactions": list, "readBy": dict,
     "fromAvatar": str, "requestId": str, "previewable": bool,
 }
@@ -2561,6 +2562,36 @@ class EventTest(unittest.TestCase):
         self.assertEqual({"id": "ustub-alice-m999"},
                          self.message("ustub-alice")["replyTo"])
 
+    def test_a_sticker_can_reply_and_quote_a_sticker(self):
+        target = next(m for m in self.s.call(
+            cmd="history", chat="ustub-alice", count=100)["data"]
+            if m["contentType"] == "STICKER")
+        res = self.s.call(cmd="sendSticker", chat="ustub-alice",
+                          packageId="11537", stickerId="52002735",
+                          replyTo=target["id"])
+        self.assertTrue(res["ok"], res)
+        sent = self.message("ustub-alice")
+        self.assertEqual("11537", sent["stickerPackageId"])
+        # The quoted sticker has no text; its kind and picture stand in.
+        self.assertEqual(
+            {"id": target["id"], "fromName": target["fromName"], "text": "",
+             "contentType": "STICKER", "stickerUrl": target["stickerUrl"]},
+            sent["replyTo"])
+        self.assertEqual(sent, self.events()[-1]["message"])
+
+    def test_a_recalled_or_deleted_sticker_leaves_nothing_in_a_quote(self):
+        for cmd in ("unsend", "deleteMessage"):
+            self.assertTrue(self.s.call(
+                cmd="sendSticker", chat="ustub-notes",
+                packageId="11537", stickerId="52002734")["ok"])
+            gone = self.message("ustub-notes")["id"]
+            self.assertTrue(self.s.call(cmd="reply", chat="ustub-notes",
+                                        text="好", replyTo=gone)["ok"])
+            self.assertTrue(self.s.call(cmd=cmd, chat="ustub-notes",
+                                        messageId=gone)["ok"])
+            self.assertEqual({"id": gone},
+                             self.message("ustub-notes")["replyTo"], cmd)
+
     def test_react_builds_a_bar_and_undo_takes_it_away(self):
         target = self.message("ustub-notes", 0)
         self.assertNotIn("reactions", target)
@@ -2586,6 +2617,25 @@ class EventTest(unittest.TestCase):
         # One person holds one reaction; the first must not be left behind.
         self.assertEqual([{"type": "OMG", "count": 1, "mine": True}],
                          self.message("ustub-notes", 0)["reactions"])
+
+    def test_reactions_names_the_people_behind_the_bar(self):
+        target = next(m for m in self.s.call(
+            cmd="history", chat="cstub-family", count=100)["data"]
+            if m.get("reactions"))
+        rows = self.s.call(cmd="reactions", chat="cstub-family",
+                           messageId=target["id"])["data"]
+        self.assertEqual(["NICE", "NICE", "LOVE"], [r["type"] for r in rows])
+        self.assertEqual([False, False, True], [r["mine"] for r in rows])
+        self.assertTrue(all(r["name"] for r in rows), rows)
+        self.assertEqual(3, len({r["mid"] for r in rows}))
+        # Taking ours back takes us off the list.
+        self.assertTrue(self.s.call(cmd="react", chat="cstub-family",
+                                    messageId=target["id"], type="UNDO")["ok"])
+        rows = self.s.call(cmd="reactions", chat="cstub-family",
+                           messageId=target["id"])["data"]
+        self.assertEqual([False, False], [r["mine"] for r in rows])
+        self.assertEqual([], self.s.call(cmd="reactions", chat="cstub-family",
+                                         messageId="nope")["data"])
 
     def test_react_refuses_what_line_has_no_enum_for(self):
         target = self.message("ustub-notes", 0)
@@ -2660,6 +2710,7 @@ class EventTest(unittest.TestCase):
                         {"cmd": "react", "chat": "c", "messageId": "1",
                          "type": "NICE"},
                         {"cmd": "unsend", "chat": "c", "messageId": "1"},
+                        {"cmd": "reactions", "chat": "c", "messageId": "1"},
                         {"cmd": "stickers"},
                         {"cmd": "sendSticker", "chat": "c", "packageId": "1",
                          "stickerId": "4"},

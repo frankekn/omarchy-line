@@ -262,6 +262,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | 無 |
 | `reply` | `chat`, `text`, `replyTo`（要回覆的訊息 id）, `mentions?`, `requestId?` | 無 |
 | `react` | `chat`, `messageId`, `type` | 無 |
+| `reactions` | `chat`, `messageId` | `[{ "mid": "u…", "name": "…", "type": "LOVE", "mine": bool, "avatarPath"?: "…" }]`，照 LINE 列舉的順序 |
 | `unsend` | `chat`, `messageId` | 無 |
 | `deleteChat` | `chat` | 無（僅本機：清除本機 JSONL／`index.db`／草稿／媒體快取並自清單移除，直到收到新訊息）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_FILES_LEFT`：聊天室已刪除，也送出了 `deleteChat` 事件，但有些本機檔案還在；留下的訊息檔會在下次啟動時再刪 |
 | `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_MEDIA_LEFT`：訊息已刪除，也送出了 `deleteMessage` 事件，但有些媒體快取檔還在，之後依媒體快取上限清理 |
@@ -277,7 +278,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `albumPhoto` | `chat`, `albumId`, `oid`, `sid?`（`"a"` \| `"v"`） | `{ "path": "…" }`（存放在 `media/albums/` 的本機快取路徑） |
 | `image` | `url`（`https://` 的公開圖片） | `{ "path": "…" }`（本機快取檔） |
 | `stickers` | `refresh?` | `{ "packages": [ … ] }`，見下 |
-| `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `requestId?` | 無 |
+| `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `replyTo?`（要回覆的訊息 id）, `requestId?` | 無 |
 | `hide` | `chat` | 無（把那一間從清單上拿掉，記在 `hidden.json`） |
 | `unhide` | `chat` | 無 |
 | `pin` | `chat` | 無（網頁上把這一列排到最前面，記在 `pinned.json`） |
@@ -448,7 +449,7 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
 最多四筆的背景通道，回覆仍靠 `id` 對應，所以可能比後送出的互動指令晚回來。
 傳訊息、回覆、收回等會改變狀態的指令仍照
 接收順序執行。
-帶 `overtakeSends: true` 的 `history` 不等同一條連線上先前的傳送、草稿更新與 `markRead`，
+帶 `overtakeSends: true` 的 `history` 不等同一條連線上先前的傳送、草稿更新、`markRead` 與 `reactions`，
 所以回傳的頁面可能還沒有正在傳送的訊息；其他先前的指令仍會等。沒帶這個欄位時，會等全部指令。
 背景通道及各連線的佇列都有上限；滿載時，這些指令可能回覆
 `媒體請求過多，請稍後再試`，而不繼續等待。
@@ -557,6 +558,11 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 其他一律回 `{ok:false, error:"不支援的表情"}`。一個人在同一則訊息上只會有一個表情，
 再送一次就是換掉，不是疊加。
 
+`reactions` 列出一則訊息有誰按了表情，一人一筆，也包含自己（`mine`）。資料來自 daemon
+記憶體裡的表情，所以啟動後還沒讀過的訊息，或不認得的訊息，都回空陣列。只有還不知道的
+名字才會向 LINE 查詢，帳號受限期間完全不查。查不到名字時 `name` 是空字串；頭像還沒存到
+本機時沒有 `avatarPath`。
+
 ## 搜尋
 
 `search` 讀本機的訊息庫 `STATE_DIR/messages/<myMid>/<chatMid>.jsonl`，不會去問
@@ -631,7 +637,7 @@ list 的欄位不是陣列、或整包不是物件也不是陣列）是
 話。
 
 `sendSticker` 送出一張貼圖。`packageId`／`stickerId` 是十進位編號，`version` 選用
-（不給就用清單裡那一包的 `version`）。編號形狀不對回
+（不給就用清單裡那一包的 `version`）。`replyTo` 選用，帶了就是用貼圖回覆那則訊息。編號形狀不對回
 `{ok:false, error:"貼圖編號不對"}`，貼圖包不在自己的清單裡回
 `{ok:false, error:"這個貼圖包不在你的貼圖清單裡"}`。LINE 對 metadata 照單全收，
 擋不下來的話對方收到的是一顆放不出圖的空泡泡，而且收不回來。**不檢查**那張貼圖在不在
@@ -687,6 +693,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://`，最多 20 個不同網頁。指向同一網頁的按鈕，每種標籤各列一筆，這類額外標籤最多 40 筆；超過上限的按鈕，標籤留在 `flexText` |
 | `richImage` | object | `RICH` 且有可讀的 `https://` 圖片；`{ image, width, height, areas }`。每個區域是 `{ label, url, x, y, width, height }`，單位和 `width` × `height` 相同，只收 `https://` 網頁，最多 50 個。`image` 由 client 直接載入，daemon 不快取 |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
+| `stickerPackageId` | string | `STICKER` 且 metadata 的 `STKPKGID` 是十進位編號；貼圖包的頁面是 `https://store.line.me/stickershop/product/<id>/zh-Hant` |
 | `photoGroup` | object | LINE 標記為同一次傳送的 `IMAGE`／`VIDEO`；`{ id, index, total }`，`index` 從 1 起算。`id` 相同的訊息是同一組。不是每個傳送端都會標記 |
 | `fileName` | string | metadata 有 `FILE_NAME` |
 | `postEvent` | object | 解得出來的 `POSTNOTIFICATION`：`{kind: "album", album, count, albumId?}`（`count` 為 0 表示 LINE 沒給數量，只是更新了相簿）或 `{kind: "note", text}`（`text` 可能是空字串）。從 `contentMetadata` 的 `serviceType` AB／GB／NT 解出；`text` 是中文 fallback。可能帶 `url`：在 LINE app 打開這篇貼文的 `https://line.me/R/…` 連結（`line://` 會改寫成這個形式，其他網址一律丟掉）。記事本貼文的第一張圖在 `privnote/post` 或 `scrap/s` 時會標 `previewable`，`preview` 拿到的是 OBS 的 480 寬縮圖；帶有有效 `albumId` 與 `album/a` 預覽圖的相簿通知也會標為 `previewable` 並改由 MoaService 取得。 |
@@ -695,7 +702,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `location` | object | `LOCATION` 且位置有效，含 E2EE；`{ title, address, latitude, longitude }`，沒有的欄位是空字串 |
 | `mentions` | object[] | 訊息 metadata 有 `MENTION`；`{ start, end, name, mid? , all? }`，位移單位同上，`all` 的 `name` 是「全部」 |
 | `sticons` | object[] | 可讀的 `NONE` 訊息，且 metadata 的 `REPLACE` 有 LINE 表情貼；`{ start, end, url }`，位移單位同上，已排序且不重疊。`text` 保留每個表情貼的替代文字，例如 `(brown)`，所以 client 可以不理這個欄位；`url` 是 `stickershop.line-scdn.net` 上的靜態 PNG |
-| `replyTo` | object | 這則是回覆（`messageRelationType` 是 `REPLY`）；`{ id, fromName?, text? }` |
+| `replyTo` | object | 這則是回覆（`messageRelationType` 是 `REPLY`）；`{ id, fromName?, text?, contentType?, stickerUrl? }` |
 | `reactions` | object[] | 這則有表情；`[{ type, count, mine }]`，照 LINE 列舉的順序 |
 | `readBy` | object | **只有自己傳的**訊息才有；`{ count, all }` |
 | `fromAvatar` | string | 送出者有大頭貼而且已經抓下來了；本機檔案路徑 |
@@ -719,10 +726,13 @@ daemon 認不得的事件不會有 `chatEvent`，client 顯示為尚未支援。
 名字都是顯示名稱，拿不到時是空字串，不會出現 mid。`count` 是這個事件涉及的人數，
 `members` 最多列出前五人。
 
-`replyTo` 的 `fromName`／`text` 是**盡力而為**：LINE 不會把被引用的那則跟著送過來，
+`replyTo` 除了 `id` 以外的欄位都是**盡力而為**：LINE 不會把被引用的那則跟著送過來，
 每一則都去補抓等於一個泡泡一趟往返，所以 daemon 只從自己這輪渲染過的訊息裡查
 （最近 500 則，`text` 截到 200 字）。查不到就只有 `id`，面板照樣要畫得出來
-面板這時會把引言畫成「訊息」。
+面板這時會把引言畫成「訊息」。`contentType` 是被引用那則的類型：圖片和貼圖的 `text`
+是空的，client 靠它說明引用了什麼；引用的是貼圖時另有 `stickerUrl`。已收回的訊息
+兩個都不帶。收到 `unsend` 或 `deleteMessage` 時，client 要把引用那則的引言清到只剩
+`id`。
 
 `reactions` 的 `mine` 是「自己有沒有選這一個」。同一則訊息上一個人只算一次，
 所以 `count` 加起來就是有多少人按過。

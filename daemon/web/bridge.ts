@@ -106,6 +106,7 @@ const ALLOWED_CMDS = new Set([
   "members",
   "preview",
   "react",
+  "reactions",
   "recalled",
   "reply",
   "search",

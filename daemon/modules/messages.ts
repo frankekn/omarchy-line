@@ -84,6 +84,8 @@ import type {
 // "GIF" ContentType either -- animated images arrive as IMAGE.
 // enil:messageconvert-begin
 const MEDIA_TYPES = ["IMAGE", "VIDEO", "AUDIO", "FILE"];
+/** Clients put the package id in a shop link, so only a decimal one counts. */
+const STICKER_PACKAGE_ID = /^[1-9][0-9]{0,19}$/;
 
 /** What an @All mention is called; the per-person ones use resolveName. */
 const MENTION_ALL_NAME = "全部";
@@ -233,6 +235,10 @@ async function toPluginMessage(
     try {
       out.stickerUrl = String(tm.getStickerURL());
     } catch { /* older linejs, or metadata the library refuses */ }
+    const packageId = String(meta.STKPKGID ?? "");
+    if (!out.unsent && STICKER_PACKAGE_ID.test(packageId)) {
+      out.stickerPackageId = packageId;
+    }
   }
 
   if (out.contentType === "IMAGE" || out.contentType === "VIDEO") {
@@ -357,6 +363,11 @@ function finalizeMessageState(
   replySources.set(out.id, {
     fromName: out.fromName,
     text: out.text.slice(0, REPLY_TEXT_MAX),
+    // A recalled message keeps its type and metadata; a quote must not.
+    ...(out.unsent ? {} : {
+      contentType: out.contentType,
+      ...(out.stickerUrl ? { stickerUrl: out.stickerUrl } : {}),
+    }),
   });
   capMap(replySources, REPLY_SOURCE_MAX);
 

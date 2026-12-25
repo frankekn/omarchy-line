@@ -312,6 +312,21 @@ Deno.test("remote proxy mirrors state, events, media, uploads, pushes, and multi
                   },
                 ],
               };
+            } else if (req.cmd === "reactions") {
+              reply = {
+                id: req.id,
+                ok: true,
+                data: [
+                  {
+                    mid: "u2",
+                    name: "Alice",
+                    type: "LOVE",
+                    mine: false,
+                    avatarPath: hostAvatar,
+                  },
+                  { mid: "u3", name: "", type: "SAD", mine: false },
+                ],
+              };
             } else if (req.cmd === "sendFile") {
               const p = String(req.path ?? "");
               uploadedPayloads.push(await Deno.readFile(p));
@@ -434,6 +449,24 @@ Deno.test("remote proxy mirrors state, events, media, uploads, pushes, and multi
     // The sender's avatar is a host path too; the panel must get a local one.
     assert(histRows[0].fromAvatar.startsWith(`${clientDir}/media/remote/`));
     assertEquals(await Deno.readFile(histRows[0].fromAvatar), PNG_1X1);
+
+    // The pictures of the people who reacted are host paths as well.
+    const reacted = await unixRpc(`${clientDir}/sock`, {
+      id: 2,
+      cmd: "reactions",
+      chat: "u00000000000000000000000000000002",
+      messageId: "900",
+    });
+    assertEquals(reacted.data, [
+      {
+        mid: "u2",
+        name: "Alice",
+        type: "LOVE",
+        mine: false,
+        avatarPath: localAvatar,
+      },
+      { mid: "u3", name: "", type: "SAD", mine: false },
+    ]);
 
     // 5. sendFile streams local file up to /api/upload and forwards sendFile.
     const localFile = `${clientDir}/upload-me.txt`;

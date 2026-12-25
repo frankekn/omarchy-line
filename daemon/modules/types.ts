@@ -98,6 +98,8 @@ interface PluginMessage {
   /** RICH: a picture whose areas open pages. `altText` holds its words. */
   richImage?: PluginRichImage;
   stickerUrl?: string;
+  /** STICKER: the decimal id of its package in the sticker shop. */
+  stickerPackageId?: string;
   /** IMAGE/VIDEO sent in one go with others: which set, and its place in it. */
   photoGroup?: PluginPhotoGroup;
   fileName?: string;
@@ -178,13 +180,16 @@ interface PluginMention extends Mention {
 }
 
 /**
- * The quoted message a reply points at. `fromName`/`text` are absent when the
+ * The quoted message a reply points at. Everything but `id` is absent when the
  * target never passed through this process -- see replySources.
  */
 interface PluginReplyTo {
   id: string;
   fromName?: string;
   text?: string;
+  /** What was quoted: a photo or a sticker has no text. Absent once recalled. */
+  contentType?: string;
+  stickerUrl?: string;
 }
 
 /** One row of the reaction bar: the type, how many chose it, and did we. */
@@ -265,6 +270,16 @@ interface PluginMember {
   name: string;
 }
 
+/** One row of the `reactions` reply. */
+interface PluginReactor {
+  mid: string;
+  /** Empty when nobody could say who this is. */
+  name: string;
+  type: string;
+  mine: boolean;
+  avatarPath?: string;
+}
+
 type TalkMsg = TalkMessage;
 /** Pagination needs (messageId, deliveredTime); the plugin only sends an id. */
 interface MessageCursor {
@@ -298,6 +313,7 @@ export type {
   PluginPhotoGroup,
   PluginPostEvent,
   PluginReaction,
+  PluginReactor,
   PluginReadBy,
   PluginReplyTo,
   PluginRichArea,

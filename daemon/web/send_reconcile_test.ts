@@ -89,7 +89,7 @@ function makeHarness(
     renderAccount: noop,
     renderNotices: noop,
     renderSuggestions: noop,
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     messageSound: noop,
     displayError: (error: unknown) => errors.push(error),

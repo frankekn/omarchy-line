@@ -194,9 +194,9 @@ export function createUploadController(ctx) {
       xhr.send(file);
     });
   }
-  async function snapshotFiles(files, keepOriginal) {
+  /** `budget.bytes` counts the copies one batch holds in memory. */
+  async function readFiles(files, keepOriginal, budget = { bytes: 0 }) {
     const items = [];
-    let snapshotBytes = 0;
     for (const file of files) {
       try {
         const head = new Uint8Array(
@@ -220,14 +220,14 @@ export function createUploadController(ctx) {
         let snapshot = file;
         if (
           file.size <= SNAPSHOT_MAX_FILE_BYTES &&
-          snapshotBytes + file.size <= SNAPSHOT_MAX_TOTAL_BYTES
+          budget.bytes + file.size <= SNAPSHOT_MAX_TOTAL_BYTES
         ) {
+          budget.bytes += file.size;
           const bytes = await file.arrayBuffer();
           snapshot = new File([bytes], file.name || "image.png", {
             type: file.type,
             lastModified: file.lastModified,
           });
-          snapshotBytes += bytes.byteLength;
         } else if (compressible) {
           // Compress large photos (20-50 MB) or photos past the raw snapshot
           // budget up front so mobile picker handles cannot be revoked while
@@ -240,13 +240,7 @@ export function createUploadController(ctx) {
           }
           compressible = false;
         }
-        const requestId = uuid();
-        const blobUrl = (kind === "image" || kind === "gif") &&
-            typeof URL?.createObjectURL === "function"
-          ? URL.createObjectURL(snapshot)
-          : "";
-        if (blobUrl) setLocalPreview(requestId, blobUrl);
-        items.push({ requestId, file: snapshot, head, kind, compressible });
+        items.push({ file: snapshot, head, kind, compressible });
       } catch (error) {
         ctx.logError?.("upload", "snapshot failed", {
           errorClass: error instanceof Error ? error.name : "Error",
@@ -268,6 +262,7 @@ export function createUploadController(ctx) {
    */
   async function sendFiles(files, retry = null) {
     const chat = retry?.chat || model.active, account = model.account;
+    const replyId = retry ? "" : String(model.reply?.id || "");
     if (retry?.account && retry.account !== account) return;
     if (!chat) {
       ctx.toast(t("offlineAction"));
@@ -275,16 +270,27 @@ export function createUploadController(ctx) {
     }
     // A retry keeps the choice made for the first attempt.
     const original = retry?.original ?? ctx.sendOriginalPhotos();
-    const items = await snapshotFiles(files, original);
-    if (!items.length) return;
-    if (model.account !== account) {
-      for (const item of items) clearLocalPreview(item.requestId);
-      return;
-    }
+    const items = await readFiles(files, original);
+    await sendItems(items, { chat, account, original, retry, replyId });
+  }
+  /**
+   * A file cannot carry a quote. The reply being written (`replyId`) ends with
+   * the first one that goes out, so that it does not attach to a later text.
+   */
+  async function sendItems(
+    items,
+    { chat, account, original, retry = null, replyId = "" },
+  ) {
+    if (!items.length || model.account !== account) return;
     const baseTime = Date.now();
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
+      item.requestId = uuid();
       item.time = baseTime + i;
+      if (
+        (item.kind === "image" || item.kind === "gif") &&
+        typeof URL?.createObjectURL === "function"
+      ) setLocalPreview(item.requestId, URL.createObjectURL(item.file));
       const type = messageTypeFor(item.kind);
       const uploading = {
         id: `pending-${item.requestId}`,
@@ -412,6 +418,10 @@ export function createUploadController(ctx) {
           });
           model.files.set(message.requestId, ready);
           ctx.sendOptimistic(chat, message);
+          if (replyId) {
+            ctx.dropReply(chat, replyId);
+            replyId = "";
+          }
         } finally {
           activeUploads.delete(item.requestId);
           model.uploadCount--;
@@ -447,6 +457,70 @@ export function createUploadController(ctx) {
       }),
     );
   }
+  // Pasted and dropped files wait here until Send in the dialog. They belong
+  // to the chat and account that were open when the first one arrived.
+  let staged = null;
+  async function stageFiles(files) {
+    const chat = model.active, account = model.account;
+    if (!chat) {
+      ctx.toast(t("offlineAction"));
+      return;
+    }
+    const batch = staged ??= {
+      chat,
+      account,
+      original: ctx.sendOriginalPhotos(),
+      budget: { bytes: 0 },
+      items: [],
+      reading: 0,
+      tail: Promise.resolve(),
+    };
+    batch.reading++;
+    if (batch.items.length) showStaged();
+    // Read at once, while the browser still allows it. A later drop that is
+    // read sooner still goes behind the earlier one.
+    const read = readFiles(files, batch.original, batch.budget);
+    const turn = batch.tail.then(() => read);
+    batch.tail = turn;
+    const items = await turn;
+    batch.reading--;
+    if (staged !== batch) return;
+    batch.items.push(...items);
+    showStaged();
+  }
+  function showStaged() {
+    const { chat, items, reading } = staged;
+    if (!items.length && !reading) {
+      cancelStagedFiles();
+      return;
+    }
+    const row = model.chats.find((item) => String(item.mid) === chat) ??
+      (model.newChat?.mid === chat ? model.newChat : null);
+    ctx.showSendFiles(String(row?.name || ""), items, reading > 0);
+  }
+  function removeStagedFile(item) {
+    if (!staged) return;
+    staged.items = staged.items.filter((other) => other !== item);
+    showStaged();
+  }
+  /** The chat or the account is changing: nothing goes out. */
+  function discardStagedFiles() {
+    staged = null;
+    return ctx.hideSendFiles();
+  }
+  function cancelStagedFiles() {
+    if (discardStagedFiles()) ctx.focusComposer();
+  }
+  async function sendStagedFiles() {
+    const batch = staged;
+    // Files still being read are not on screen yet, so they are not confirmed.
+    if (!batch || batch.reading) return;
+    cancelStagedFiles();
+    if (model.active !== batch.chat) return;
+    const { chat, account, original } = batch;
+    const replyId = String(model.reply?.id || "");
+    await sendItems(batch.items, { chat, account, original, replyId });
+  }
   function selectFiles() {
     model.retryFile = null;
     ctx.openFilePicker();
@@ -475,11 +549,16 @@ export function createUploadController(ctx) {
   function dropFiles(files) {
     model.dragDepth = 0;
     ctx.showDropOverlay(false);
-    if (files.length) sendFiles(files);
+    if (files.length) void stageFiles(files);
   }
   return {
     sendFiles,
     abortUploads,
+    stageFiles,
+    removeStagedFile,
+    discardStagedFiles,
+    cancelStagedFiles,
+    sendStagedFiles,
     selectFiles,
     selectPhotos,
     filesChosen,

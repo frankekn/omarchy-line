@@ -1987,6 +1987,7 @@ Deno.test("the bridge forwards only the commands the page sends", async () => {
       "members",
       "preview",
       "react",
+      "reactions",
       "recalled",
       "reply",
       "search",

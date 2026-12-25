@@ -327,11 +327,39 @@ export function withOwnReaction(reactions, type) {
     : [...rest, { type, count: 1, mine: true }];
 }
 
+/** What a reply to `message` keeps of it, in the shape of the daemon's
+    `replyTo`. */
+export function quoteOf(message) {
+  const quote = {
+    id: String(message.id),
+    fromName: String(message.fromName || ""),
+    text: String(message.text || message.altText || ""),
+  };
+  if (message.unsent) return quote;
+  if (message.contentType) quote.contentType = String(message.contentType);
+  if (message.stickerUrl) quote.stickerUrl = String(message.stickerUrl);
+  return quote;
+}
+const quoteLabels = {
+  IMAGE: "image",
+  VIDEO: "video",
+  STICKER: "sticker",
+  AUDIO: "voiceMessage",
+  FILE: "file",
+  LOCATION: "location",
+};
+/** The words of a quote. A photo or a sticker has none, so its kind is named. */
+export function quoteExcerpt(quote, t) {
+  const type = String(quote.contentType || "");
+  return quote.text ||
+    t(Object.hasOwn(quoteLabels, type) ? quoteLabels[type] : "message");
+}
 // A reply keeps an excerpt of the message it quotes. Drop that copy too when
 // the original is recalled or deleted; the id still marks it as a reply.
 // Each returns its argument when nothing in it quotes one of `ids`.
 export function dropQuote(quote, ids) {
-  return quote && ids.has(String(quote.id)) && (quote.text || quote.fromName)
+  return quote && ids.has(String(quote.id)) &&
+      Object.keys(quote).some((key) => key !== "id" && quote[key])
     ? { id: quote.id }
     : quote;
 }
@@ -391,6 +419,7 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
           hasMedia: false,
           mediaState: "unsent",
           stickerUrl: undefined,
+          stickerPackageId: undefined,
           flexImages: undefined,
           flexText: undefined,
           flexLinks: undefined,
