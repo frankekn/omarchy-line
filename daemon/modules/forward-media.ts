@@ -8,8 +8,9 @@
  */
 import type { Client } from "@evex/linejs";
 import { cursors, rawsById } from "./caches.ts";
-import { debugLog, errorSummary, messageStore } from "./env.ts";
+import { debugLog, errorSummary, localDeletes, messageStore } from "./env.ts";
 import { isRecalledOrDeleted } from "./media-backfill.ts";
+import { magicKind, MEDIA_HEAD_BYTES, readHead } from "./media-rules.ts";
 import { sendFilePath } from "./media-send.ts";
 import { uploadNeverSent } from "./media-upload.ts";
 import { handleMediaCommand, type MediaCommandDeps } from "./mediacommands.ts";
@@ -45,6 +46,7 @@ export interface ForwardMediaArgs {
 
 interface LocalRecord {
   type: string;
+  time: number;
   raw: unknown;
   meta: Json;
 }
@@ -53,8 +55,12 @@ interface LocalRecord {
 async function localRecord(chat: string, id: string): Promise<LocalRecord> {
   const raw = rawsById.get(id) ??
     await messageStore.get(String(me.mid ?? ""), chat, id);
+  const cursor = cursors.get(id);
   return {
-    type: String(cursors.get(id)?.contentType ?? raw?.contentType ?? ""),
+    type: String(cursor?.contentType ?? raw?.contentType ?? ""),
+    time: Number(
+      cursor?.deliveredTime ?? raw?.deliveredTime ?? raw?.createdTime ?? 0,
+    ),
     raw,
     meta: (raw?.contentMetadata ?? {}) as Json,
   };
@@ -70,6 +76,18 @@ async function originalName(
     FALLBACK_NAMES[type];
 }
 
+/**
+ * Whether the file is what the message says it is. An expired link can answer
+ * with an error page, and an older version may have cached one.
+ */
+async function holdsMedia(type: string, path: string): Promise<boolean> {
+  if (type === "FILE") return true;
+  const kind = magicKind(await readHead(path, MEDIA_HEAD_BYTES));
+  return type === "VIDEO"
+    ? kind === "video"
+    : kind === "image" || kind === "gif";
+}
+
 export async function forwardMedia(
   args: ForwardMediaArgs,
   deps: Pick<MediaCommandDeps, "owner" | "generation" | "wrap">,
@@ -80,15 +98,20 @@ export async function forwardMedia(
   // Unlike `restriction`, this stays aborted when the user lifts a halt that
   // came while the original was on its way.
   const signal = automaticWorkSignal(owner, generation);
+  const myMid = String(me.mid ?? "");
+  const { type: known, time } = await localRecord(chat, id);
   const stopped = (): string | null => {
     if (!sessionIsCurrent(owner, generation)) return "尚未登入";
     if (restriction) return RESTRICTED_TEXT;
     if (signal.aborted) return "已取消";
-    if (cursors.get(id)?.deleted) return "訊息不在快取裡";
+    // Deleting the whole chat drops the cursor, so ask the deletion itself.
+    if (
+      cursors.get(id)?.deleted ||
+      localDeletes.isMessageHidden(myMid, chat, id, time)
+    ) return "訊息不在快取裡";
     return isRecalledOrDeleted(id) ? UNSENT_ERROR : null;
   };
 
-  const { type: known } = await localRecord(chat, id);
   if (known && !Object.hasOwn(FALLBACK_NAMES, known)) {
     return { ok: false, error: "這種訊息無法轉傳" };
   }
@@ -120,7 +143,13 @@ export async function forwardMedia(
   if (!path) return source ?? { ok: false, error: "下載失敗" };
   // Read again: the download may have been what brought the message here.
   const record = await localRecord(chat, id);
+  record.type ||= known;
   const name = await originalName(record, owner, generation);
+  const stop = stopped();
+  if (stop) return { ok: false, error: stop };
+  if (!await holdsMedia(record.type, path).catch(() => false)) {
+    return { ok: false, error: "下載失敗" };
+  }
 
   try {
     const sent = await sendFilePath(

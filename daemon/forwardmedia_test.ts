@@ -6,7 +6,7 @@ import "./statehome_helper.ts";
 import { assertEquals } from "@std/assert";
 import type { Client, TalkMessage } from "@evex/linejs";
 import { cursors, rememberRaw } from "./modules/caches.ts";
-import { MEDIA_DIR } from "./modules/env.ts";
+import { localDeletes, MEDIA_DIR } from "./modules/env.ts";
 import { forwardMedia } from "./modules/forward-media.ts";
 import { haltForRestriction, liftRestriction } from "./modules/restriction.ts";
 import {
@@ -15,7 +15,7 @@ import {
   sessionIsCurrent,
   setClient,
 } from "./modules/session.ts";
-import { writeState } from "./modules/state.ts";
+import { me, writeState } from "./modules/state.ts";
 import {
   EXPIRED_ERROR,
   RESTRICTED_TEXT,
@@ -37,6 +37,7 @@ const PNG = new Uint8Array([
   4,
 ]);
 const CHAT = "c" + "1".repeat(32), TO = "u" + "2".repeat(32);
+const ERROR_PAGE = new TextEncoder().encode("<html>404 Not Found</html>");
 
 interface Upload {
   oType: string;
@@ -50,6 +51,8 @@ interface Source {
   chunks?: unknown[];
   expiresAt?: number;
   unsent?: boolean;
+  /** What the download brings; a picture unless given. */
+  fetched?: Uint8Array;
   /** Files already on this machine. */
   original?: Uint8Array;
   preview?: Uint8Array;
@@ -132,7 +135,9 @@ async function forward(source: Source, hooks: Hooks = {}) {
             getData() {
               fetches++;
               hooks.fetching?.(id);
-              return Promise.resolve(new Blob([PNG]));
+              return Promise.resolve(
+                new Blob([(source.fetched ?? PNG) as BlobPart]),
+              );
             },
           } as unknown as TalkMessage),
       },
@@ -207,8 +212,41 @@ Deno.test("a forward refuses what cannot be fetched or forwarded", async () => {
   assertEquals(offline.reply, { ok: false, error: "下載失敗" });
 });
 
+Deno.test("an error page saved in place of the media is never forwarded", async () => {
+  for (
+    const source of [
+      { fetched: ERROR_PAGE },
+      { original: ERROR_PAGE },
+      { contentType: "VIDEO", original: ERROR_PAGE },
+      { contentType: "VIDEO", original: PNG },
+    ]
+  ) {
+    const { reply, uploads } = await forward(source);
+    assertEquals([reply, uploads], [{ ok: false, error: "下載失敗" }, []]);
+  }
+  // A file may hold anything, a saved web page included.
+  const page = await forward({ contentType: "FILE", original: ERROR_PAGE });
+  assertEquals([page.reply.ok, page.uploads.length], [true, 1]);
+});
+
 Deno.test("nothing goes out when the session, account or message changes first", async () => {
+  const previousMid = me.mid;
+  me.mid = "u" + "3".repeat(32);
+  // As deleteChat does it: a marker, and the cursors are gone.
+  const deleteChat = (id: string) => {
+    localDeletes.deleteChat(String(me.mid), CHAT, {
+      deletedAt: Date.now(),
+      lastId: id,
+    });
+    cursors.delete(id);
+  };
+  let current = "";
   const cases: [string, Hooks, string | null][] = [
+    ["deleted chat", { fetching: deleteChat }, "訊息不在快取裡"],
+    ["late deleted chat", {
+      fetching: (id) => void (current = id),
+      negotiating: () => deleteChat(current),
+    }, "訊息不在快取裡"],
     ["logout", { fetching: () => setClient(null) }, "尚未登入"],
     ["restriction", { fetching: halt }, RESTRICTED_TEXT],
     // Lifting it is not a new confirmation of this forward.
@@ -230,6 +268,7 @@ Deno.test("nothing goes out when the session, account or message changes first",
     assertEquals([reply.ok, uploads], [false, []], what);
     if (error) assertEquals(reply.error, error, what);
   }
+  me.mid = previousMid;
 });
 
 Deno.test("an upload that breaks off is reported as unknown, a refusal as itself", async () => {
