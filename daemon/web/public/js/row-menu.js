@@ -30,7 +30,7 @@ export function makeRowMenu(t, { id, label, pane, onClose = () => {} }) {
     onClose(resume);
   }
   // Like LINE: the faces sit above the actions, one tap from the message.
-  function faceRow(faces) {
+  function faceRow(faces, more) {
     const row = el("div", "message-menu-faces");
     row.setAttribute("role", "group");
     row.setAttribute("aria-label", t("reaction"));
@@ -52,23 +52,42 @@ export function makeRowMenu(t, { id, label, pane, onClose = () => {} }) {
       });
       row.append(button);
     }
+    if (more) {
+      const button = el(
+        "button",
+        `message-menu-face${more.mine ? " mine" : ""}`,
+      );
+      button.type = "button";
+      button.title = more.label;
+      button.setAttribute("role", "menuitem");
+      button.setAttribute("aria-label", more.label);
+      button.setAttribute("aria-haspopup", "dialog");
+      button.tabIndex = -1;
+      button.append(icon("plus"));
+      button.addEventListener("click", () => {
+        close();
+        more.run();
+      });
+      row.append(button);
+    }
     return row;
   }
   /**
-   * Each item is { label, symbol, danger, disabled, run }. `at` is where a
+   * Each item is { label, symbol, danger, disabled, run }, and `moreFaces` the
+   * button after the faces, { label, mine, run }. `at` is where a
    * right click landed, and `beside` what a finger held: the menu then leaves
    * it in view. Without either it sits by its trigger.
    */
   function open(
     trigger,
-    { items, faces = [], at = null, beside = null },
+    { items, faces = [], moreFaces = null, at = null, beside = null },
   ) {
     if (owner === trigger) return close();
     close(false);
     owner = trigger;
     dismissing = false;
     menu.replaceChildren();
-    if (faces.length) menu.append(faceRow(faces));
+    if (faces.length) menu.append(faceRow(faces, moreFaces));
     for (const item of items) {
       const button = el("button", "message-menu-item", item.label);
       button.prepend(icon(item.symbol));

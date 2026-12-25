@@ -47,6 +47,7 @@ import {
   sealedVersion,
   SEGMENT_RE,
 } from "./jsonl.ts";
+import { rawReactionType } from "./protocol.ts";
 import type { Json } from "./types.ts";
 
 export { sealedVersion };
@@ -958,7 +959,7 @@ export function createMessageStore(
     reactions(myMid, chat, id, byUser) {
       const list = [...byUser].map(([mid, type]) => ({
         fromUserMid: mid,
-        reactionType: { predefinedReactionType: type },
+        reactionType: rawReactionType(type),
       }));
       appendLine(myMid, chat, { chatMid: chat, id, _reactions: list });
     },

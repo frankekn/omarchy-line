@@ -322,7 +322,7 @@ for client localization):
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | none |
 | `reply` | `chat`, `text`, `replyTo` (message id), `mentions?`, `requestId?` | none |
 | `react` | `chat`, `messageId`, `type` | none |
-| `reactions` | `chat`, `messageId` | `[{ "mid": "u…", "name": "…", "type": "LOVE", "mine": bool, "avatarPath"?: "…" }]`, in LINE's enum order |
+| `reactions` | `chat`, `messageId` | `[{ "mid": "u…", "name": "…", "type": "LOVE", "url"?: "…", "mine": bool, "avatarPath"?: "…" }]`, in the order of the message's `reactions` |
 | `unsend` | `chat`, `messageId` | none |
 | `deleteChat` | `chat` | none (local-only: wipes local JSONL/`index.db`/drafts/cached media & removes from list until a new message arrives). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_FILES_LEFT`: the chat is deleted and the `deleteChat` event was sent, but some local files remain; a leftover message file is retried at the next start |
 | `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_MEDIA_LEFT`: the message is deleted and the `deleteMessage` event was sent, but some of its cached media remains and is left to the media cache limits |
@@ -339,6 +339,7 @@ for client localization):
 | `albumPhoto` | `chat`, `albumId`, `oid`, `sid?` (`"a"` \| `"v"`) | `{ "path": "…" }` (local cached file under `media/albums/`) |
 | `image` | `url` (a public `https://` image) | `{ "path": "…" }` (local cache file) |
 | `stickers` | `refresh?` | `{ "packages": [ … ] }`, see below |
+| `sticons` | `refresh?` | `{ "packages": [ … ] }`, the LINE emoji `react` takes, see [LINE emoji](#line-emoji) |
 | `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `replyTo?` (message id), `requestId?` | none |
 | `hide` | `chat` | none (removes the row from the list, recorded in `hidden.json`) |
 | `unhide` | `chat` | none |
@@ -723,9 +724,14 @@ same refusals, one extra `replyTo`. Missing it answers
 still go out as a plain message, silently eating the quote the user picked.
 
 `react`'s `type` is one of LINE's six defaults
-`NICE`/`LOVE`/`FUN`/`AMAZING`/`SAD`/`OMG`, plus `UNDO` to take yours back.
+`NICE`/`LOVE`/`FUN`/`AMAZING`/`SAD`/`OMG`, a LINE emoji as
+`sticon:<productId>:<emojiId>`, or `UNDO` to take yours back.
 Anything else answers `{ok:false, error:"不支援的表情"}`. One person holds one
-reaction per message. Resending swaps it instead of stacking.
+reaction per message. Resending swaps it instead of stacking. A pack the
+account does not have is refused with `STICON_PACK_NOT_OWNED`, by the daemon or
+by LINE. `STICON_REFUSED` means LINE did not accept the emoji, and
+`STICONS_LOAD_FAILED` that the owned packs could not be read. The daemon never
+sends a failed reaction again.
 
 `reactions` lists who reacted to one message, one row per person, yourself
 included (`mine`). It answers from the reactions the daemon holds in memory, so
@@ -816,6 +822,8 @@ shop returns, at most 100:
 
 `iconUrl` is the small picture LINE shows on the pack's tab. The daemon does
 not check that the file exists, so fall back to the pack's first sticker.
+Every sticker of a pack with sounds also has `soundUrl`, its m4a on the same
+CDN. That file is not checked either.
 
 The daemon caches an hour. `{"cmd":"stickers","refresh":true}` refetches
 (only one round runs at a time, so two open panels don't double the requests).
@@ -853,11 +861,37 @@ anyway, and refusing would bill the user for the daemon's failed read.
 Stickers **skip E2EE** (their content is metadata, and metadata is never
 encrypted). After sending, LINE echoes it back like a `send` and the panel
 gets a `message` event. An animated pack (`animated`) sends one extra
-`STKOPT: "A"`, static packs omit the field. linejs's `getStickerURL()` only
-returns `sticker_animation.png` when it sees the value, and without it even
+`STKOPT: "A"`, a pack with sounds `"S"`, one with both `"AS"`, and other packs
+omit the field. linejs's `getStickerURL()` only
+returns `sticker_animation.png` when it sees the `A`, and without it even
 your own echo is the frozen frame. The panel swaps back to the static URL
 when drawing: Qt only renders an APNG's first frame, which still costs
 hundreds of KB.
+
+## LINE emoji
+
+`sticons` lists the packs of LINE emoji a reaction can come from:
+
+```jsonc
+{ "packages": [
+  { "id": "670e0cce840a8236ddd4ee4c",
+    "name": "LINE Basic Emoji",
+    "version": 3,
+    "animated": false,
+    "iconUrl": "https://stickershop.line-scdn.net/sticonshop/v1/product/670e0cce840a8236ddd4ee4c/android/tab_on.png",
+    "sticons": [
+      { "id": "001",
+        "url": "https://stickershop.line-scdn.net/sticonshop/v1/sticon/670e0cce840a8236ddd4ee4c/android/001.png",
+        "alt": "heart eyes Moon" }    // LINE's English words; can be empty
+    ] }
+] }
+```
+
+LINE's own two packs come first, then up to 100 the account owns. The list is
+cached and cleared like `stickers`. A pack whose `meta.json` cannot be read has
+an empty `sticons`. When the shop cannot be read, the reply still has LINE's
+two packs, and the next request asks the shop again. The daemon does not check
+that the pictures exist.
 
 `unsend` only takes back **your own** messages. Other people's answer
 `{ok:false, error:"只能收回自己傳的訊息"}`. The sender check runs off the
@@ -911,6 +945,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20 different pages. Buttons for one page are listed once per label, at most 40 such extra labels; a button past a limit keeps its label in `flexText` |
 | `richImage` | object | `RICH` with a readable `https://` picture; `{ image, width, height, areas }`. An area is `{ label, url, x, y, width, height }` in the units of `width` × `height`, `https://` pages only, at most 50. Clients load `image` directly; the daemon does not cache it |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
+| `stickerSoundUrl` | string | `STICKER` with a decimal `STKID` whose `STKOPT` contains `S`; the m4a on `stickershop.line-scdn.net`. The daemon does not check that it exists. Absent once recalled |
 | `stickerPackageId` | string | `STICKER` whose metadata has a decimal `STKPKGID`; the pack's page is `https://store.line.me/stickershop/product/<id>/en` |
 | `photoGroup` | object | `IMAGE`/`VIDEO` that LINE marks as sent in one go; `{ id, index, total }`, `index` from 1. Messages with the same `id` belong together. Not every sender marks them |
 | `fileName` | string | metadata has `FILE_NAME` |
@@ -920,7 +955,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `mentions` | object[] | message metadata has `MENTION`; `{ start, end, name, mid? , all? }`, same offset units, `all`'s `name` is "全部" |
 | `sticons` | object[] | a readable `NONE` message whose metadata has LINE emoji in `REPLACE`; `{ start, end, url }`, same offset units, sorted and non-overlapping. `text` keeps each emoji's stand-in such as `(brown)`, so a client can ignore this field; `url` is the static PNG on `stickershop.line-scdn.net` |
 | `replyTo` | object | this message is a reply (`messageRelationType` is `REPLY`); `{ id, fromName?, text?, contentType?, stickerUrl? }` |
-| `reactions` | object[] | the message has reactions; `[{ type, count, mine }]` in LINE's enum order |
+| `reactions` | object[] | the message has reactions; `[{ type, url?, count, mine }]`. The six names come in LINE's enum order, then LINE emoji (`sticon:<productId>:<emojiId>`) by count, the earliest first when equal. `url` is the picture of a LINE emoji |
 | `readBy` | object | **own messages only**; `{ count, all }` |
 | `fromAvatar` | string | the sender has an avatar already cached; local file path |
 | `requestId` | string | the message answers a send from this daemon that carried a non-empty `requestId` (see the send contract above) |

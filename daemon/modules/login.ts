@@ -96,6 +96,7 @@ import {
   prepareIncomingMessage,
 } from "./push.ts";
 import { resetStickerCache } from "./stickers.ts";
+import { resetSticonCache } from "./sticons.ts";
 import { noteAvatar, resetAvatarSession } from "./avatars.ts";
 import {
   capMap,
@@ -1094,6 +1095,7 @@ async function logoutClaimed(
     // A different account owns different packages, and the picker is the one
     // place that would show the previous one's.
     resetStickerCache();
+    resetSticonCache();
     clearAlbumCache();
     for (const cleanup of logoutCleanupHooks) {
       try {

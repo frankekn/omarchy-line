@@ -85,8 +85,8 @@ import type {
 // "GIF" ContentType either -- animated images arrive as IMAGE.
 // enil:messageconvert-begin
 const MEDIA_TYPES = ["IMAGE", "VIDEO", "AUDIO", "FILE"];
-/** Clients put the package id in a shop link, so only a decimal one counts. */
-const STICKER_PACKAGE_ID = /^[1-9][0-9]{0,19}$/;
+/** Sticker and package ids go into links, so only a decimal one counts. */
+const STICKER_ID = /^[1-9][0-9]{0,19}$/;
 
 /** What an @All mention is called; the per-person ones use resolveName. */
 const MENTION_ALL_NAME = "全部";
@@ -237,8 +237,17 @@ async function toPluginMessage(
       out.stickerUrl = String(tm.getStickerURL());
     } catch { /* older linejs, or metadata the library refuses */ }
     const packageId = String(meta.STKPKGID ?? "");
-    if (!out.unsent && STICKER_PACKAGE_ID.test(packageId)) {
+    if (!out.unsent && STICKER_ID.test(packageId)) {
       out.stickerPackageId = packageId;
+    }
+    // STKOPT is "S" for a sound and "AS" for a sound with an animation.
+    const stickerId = String(meta.STKID);
+    if (
+      !out.unsent && String(meta.STKOPT ?? "").includes("S") &&
+      STICKER_ID.test(stickerId)
+    ) {
+      out.stickerSoundUrl =
+        `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/android/sticker_sound.m4a`;
     }
   }
 

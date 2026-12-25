@@ -98,6 +98,8 @@ interface PluginMessage {
   /** RICH: a picture whose areas open pages. `altText` holds its words. */
   richImage?: PluginRichImage;
   stickerUrl?: string;
+  /** STICKER with a sound: its m4a on LINE's sticker CDN. */
+  stickerSoundUrl?: string;
   /** STICKER: the decimal id of its package in the sticker shop. */
   stickerPackageId?: string;
   /** IMAGE/VIDEO sent in one go with others: which set, and its place in it. */
@@ -201,9 +203,14 @@ interface PluginReplyTo {
   stickerUrl?: string;
 }
 
-/** One row of the reaction bar: the type, how many chose it, and did we. */
+/**
+ * One row of the reaction bar: the type, how many chose it, and did we. The
+ * type is one of LINE's six names or `sticon:<productId>:<emojiId>`.
+ */
 interface PluginReaction {
   type: string;
+  /** The picture of a LINE emoji. */
+  url?: string;
   count: number;
   mine: boolean;
 }
@@ -285,6 +292,8 @@ interface PluginReactor {
   /** Empty when nobody could say who this is. */
   name: string;
   type: string;
+  /** The picture of a LINE emoji. */
+  url?: string;
   mine: boolean;
   avatarPath?: string;
 }

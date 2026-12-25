@@ -212,8 +212,15 @@ daemon connects to its own socket. These are different from the panel:
   page shows the error. Tap a reaction to see who reacted; add, change or
   remove your own from the message menu. The daemon keeps this list for recent
   messages only.
+- **More reactions**, after the six faces in the message menu, lists the LINE
+  emoji you can react with: the last 16 used from this browser, LINE's own
+  packs, and the packs you have. Tap the one you chose before to take it back.
 - Tap a sticker to open its pack in LINE STORE. One to three LINE emoji on
   their own appear large.
+- A sticker with a small speaker has a sound. Tap it to hear it and to start
+  its animation over; it never plays by itself. Its pack is under **Open in
+  LINE STORE** in the message menu. On a touch screen the picker's preview
+  plays the sound too.
 - **Photos and videos** in the chat options lists the pictures and videos that
   your host has stored for the chat, by month. Open a picture to step through
   all of them. The image viewer shows who sent a picture and when; choose the

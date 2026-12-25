@@ -29,6 +29,8 @@ interface PluginSticker {
   id: string;
   url: string;
   animated: boolean;
+  /** Only in a pack with sounds. */
+  soundUrl?: string;
 }
 
 /** One owned package, in the order the shop listed it. */
@@ -77,6 +79,11 @@ function stickerImageUrl(stickerId: string, animated: boolean): string {
   return `${STICKER_CDN}/sticker/${stickerId}/android/${file}`;
 }
 
+/** The sound of one sticker, beside its picture. 404 when it has none. */
+function stickerSoundUrl(stickerId: string): string {
+  return `${STICKER_CDN}/sticker/${stickerId}/android/sticker_sound.m4a`;
+}
+
 /** The small picture LINE puts on a pack's tab: 2-4 KB, beside the JSON. */
 function stickerTabUrl(packageId: string): string {
   return `${STICKER_CDN}/product/${packageId}/android/tab_on.png`;
@@ -118,7 +125,7 @@ function productTitle(raw: unknown): string {
  *
  * `animated` is a property of the package rather than of a sticker: the JSON
  * has no per-sticker flag, and neither does the STKOPT the panel already
- * renders incoming stickers from.
+ * renders incoming stickers from. A sound is the package's in the same way.
  */
 function parseProductInfo(
   packageId: string,
@@ -128,13 +135,20 @@ function parseProductInfo(
   if (!Array.isArray(o.stickers)) return null;
   const animated = o.hasAnimation === true ||
     /ANIMATION|POPUP/.test(String(o.stickerResourceType ?? ""));
+  const sounds = o.hasSound === true ||
+    /SOUND/.test(String(o.stickerResourceType ?? ""));
   const stickers: PluginSticker[] = [];
   for (const s of o.stickers) {
     const id = String((s as Record<string, unknown>)?.id ?? "");
     // An id we cannot build a URL from is a 404 in the picker, which reads as
     // "the daemon is broken" rather than "this one sticker is odd".
     if (!isStickerId(id)) continue;
-    stickers.push({ id, url: stickerImageUrl(id, animated), animated });
+    stickers.push({
+      id,
+      url: stickerImageUrl(id, animated),
+      animated,
+      ...(sounds ? { soundUrl: stickerSoundUrl(id) } : {}),
+    });
   }
   if (!stickers.length) return null;
   const version = o.version;
@@ -164,9 +178,9 @@ function stickersFresh(at: number, now: number): boolean {
  * picture it needs is the one field encryption cannot cover.
  *
  * The package rather than three loose ids because STKOPT is decided from it:
- * the animation flag belongs to the whole package (parseProductInfo reads one
- * hasAnimation for all of its stickers), so an id that package never listed
- * still follows it -- which is what stub.py's sendSticker does too.
+ * the animation and sound flags belong to the whole package (parseProductInfo
+ * reads one of each for all of its stickers), so an id that package never
+ * listed still follows it -- which is what stub.py's sendSticker does too.
  * `e2ee` is absent here for a reason of its own, not just the one sendArgs
  * has: a sticker's content is the metadata, and contentMetadata is never
  * encrypted (only the text is). Asking for E2EE would set e2eeVersion on a
@@ -186,7 +200,8 @@ function stickerArgs(
   contentMetadata: Record<string, string>;
   relatedMessageId?: string;
 } {
-  const animated = pkg.stickers.some((s) => s.animated);
+  const option = (pkg.stickers.some((s) => s.animated) ? "A" : "") +
+    (pkg.stickers.some((s) => s.soundUrl) ? "S" : "");
   return {
     to,
     text: "",
@@ -200,12 +215,13 @@ function stickerArgs(
       STKVER: String(pkg.version > 0 ? pkg.version : STICKER_VERSION_FALLBACK),
       // Without this an animated sticker arrives as its still frame, here and
       // on the other person's phone: getStickerURL() picks
-      // sticker_animation.png only for STKOPT === "A" (vendor/linejs
-      // client/features/message/talk.ts:175, same line in square.ts), and our
-      // own copy comes back down the push stream through that very call. Left
-      // out entirely for a still package, the way StickerMetadata declares it
-      // (internal-types.ts:6, `STKOPT?`) -- anything but "A" reads as still.
-      ...(animated ? { STKOPT: "A" } : {}),
+      // sticker_animation.png only for a STKOPT with "A" (vendor/linejs
+      // client/features/message/talk.ts, same line in square.ts), and our
+      // own copy comes back down the push stream through that very call. "S"
+      // does the same for the sound. Left out entirely for a still, silent
+      // package, the way StickerMetadata declares it (internal-types.ts:6,
+      // `STKOPT?`).
+      ...(option ? { STKOPT: option } : {}),
     },
     // As in sendArgs: linejs fills in the other reply fields from this one.
     ...(replyTo ? { relatedMessageId: replyTo } : {}),
@@ -352,15 +368,18 @@ function ownedList(raw: unknown): unknown[] | null {
  * day that struct gets defined this keeps working rather than going quietly
  * empty.
  */
-function parseOwnedSummaries(raw: unknown): ShopSummary[] | null {
+function parseOwnedSummaries(
+  raw: unknown,
+  isId: (id: string) => boolean = isStickerId,
+): ShopSummary[] | null {
   const list = ownedList(raw);
   if (list === null) return null;
   const out: ShopSummary[] = [];
   for (const row of list) {
     const r = (row ?? {}) as Record<string, unknown>;
     const id = String(r.id ?? r["1"] ?? "");
-    // A row whose id is not a counter is a row we cannot ask the CDN about.
-    if (!isStickerId(id)) continue;
+    // A row whose id has another shape is one we cannot ask the CDN about.
+    if (!isId(id)) continue;
     const name = r.name ?? r["11"];
     out.push({
       id,
@@ -383,13 +402,6 @@ const STICKER_TIMEOUT_MS = 15_000;
 const STICKER_MAX_JSON_BYTES = 1024 * 1024;
 
 const stickerLimit = limiter(STICKER_MAX_INFLIGHT);
-let stickerPacks: { at: number; packages: PluginStickerPackage[] } = {
-  at: 0,
-  packages: [],
-};
-/** One load at a time; see stickerPackages(). */
-let stickerLoad: Promise<PluginStickerPackage[]> | null = null;
-let stickerLoadGeneration = -1;
 
 // The block between the enil:shoppage markers is sliced out verbatim by
 // daemon/sticker_test.ts on top of the sticker block and a prelude holding a
@@ -417,7 +429,11 @@ const STICKER_SHOP_PAGE = 50;
  * than patched into the fork, where every submodule bump would have to carry
  * the patch forward.
  */
-async function ownedSummaries(owner: Client = client!): Promise<ShopSummary[]> {
+async function ownedSummaries(
+  owner: Client = client!,
+  shopId = STICKER_SHOP_ID,
+  isId = isStickerId,
+): Promise<ShopSummary[]> {
   if (!owner) throw new Error("尚未登入");
   const shop = new ShopService(owner.base);
   const out: ShopSummary[] = [];
@@ -432,11 +448,12 @@ async function ownedSummaries(owner: Client = client!): Promise<ShopSummary[]> {
   ) {
     const page = parseOwnedSummaries(
       await shop.getOwnedProductSummaries({
-        shopId: STICKER_SHOP_ID,
+        shopId,
         offset,
         limit: STICKER_SHOP_PAGE,
         locale: STICKER_SHOP_LOCALE,
       }),
+      isId,
     );
     // A shape nobody here can read is not something to page past: every later
     // round would answer the same way, and the picker would open empty and
@@ -458,18 +475,19 @@ async function ownedSummaries(owner: Client = client!): Promise<ShopSummary[]> {
 // enil:shoppage-end
 
 /**
- * One package's stickers, off the public product JSON.
+ * One package's list, off a public product JSON.
  *
  * Null rather than a throw: a package whose list could not be read still
  * belongs in the picker -- the account owns it -- and the panel is told so by
- * an empty `stickers`, which is a shape it has to draw anyway.
+ * an empty list, which is a shape it has to draw anyway.
  */
-async function fetchProductInfo(
-  packageId: string,
-): Promise<PluginStickerPackage | null> {
+async function fetchPackJson<T>(
+  url: string,
+  parse: (raw: unknown) => T | null,
+): Promise<T | null> {
   return await stickerLimit(async () => {
     try {
-      const res = await publicFetch(productInfoUrl(packageId), {
+      const res = await publicFetch(url, {
         signal: AbortSignal.timeout(STICKER_TIMEOUT_MS),
       });
       if (!res.ok) {
@@ -478,15 +496,21 @@ async function fetchProductInfo(
       }
       const bytes = await readCapped(res, STICKER_MAX_JSON_BYTES);
       if (!bytes) return null;
-      return parseProductInfo(
-        packageId,
-        JSON.parse(new TextDecoder().decode(bytes)),
-      );
+      return parse(JSON.parse(new TextDecoder().decode(bytes)));
     } catch {
       // A miss, a timeout, or the HTML error page the CDN answers one with.
       return null;
     }
   });
+}
+
+function fetchProductInfo(
+  packageId: string,
+): Promise<PluginStickerPackage | null> {
+  return fetchPackJson(
+    productInfoUrl(packageId),
+    (raw) => parseProductInfo(packageId, raw),
+  );
 }
 
 /** The shop list and the product JSONs, merged into what the panel gets. */
@@ -523,7 +547,8 @@ async function loadStickerPackages(): Promise<PluginStickerPackage[]> {
 }
 
 /**
- * The owned packages, at most an hour old.
+ * The account's packages, at most an hour old. `keep` can refuse to cache an
+ * answer that is good enough only for now.
  *
  * One load at a time. A second panel -- or a double click on the picker --
  * would otherwise start another shop call per page and another CDN fetch per
@@ -532,44 +557,58 @@ async function loadStickerPackages(): Promise<PluginStickerPackage[]> {
  * instead of queueing behind it: that load is seconds old, which is what the
  * button was asking for.
  */
-function stickerPackages(refresh: boolean): Promise<PluginStickerPackage[]> {
-  if (!refresh && stickersFresh(stickerPacks.at, Date.now())) {
-    return Promise.resolve(stickerPacks.packages);
-  }
-  const generation = sessionGeneration;
-  if (!stickerLoad || stickerLoadGeneration !== generation) {
-    const load = loadStickerPackages()
-      .then((packages) => {
-        if (!client || sessionGeneration !== generation) {
-          throw new Error("尚未登入");
-        }
-        stickerPacks = { at: Date.now(), packages };
-        return packages;
-      })
-      .finally(() => {
-        if (stickerLoad === load) {
-          stickerLoad = null;
-          stickerLoadGeneration = -1;
-        }
-      });
-    stickerLoad = load;
-    stickerLoadGeneration = generation;
-  }
-  return stickerLoad;
+export function makePackCache<T>(
+  load: () => Promise<T>,
+  keep: (packs: T) => boolean = () => true,
+) {
+  let kept: { at: number; packs: T } | null = null;
+  let running: { generation: number; packs: Promise<T> } | null = null;
+  return {
+    get(refresh: boolean): Promise<T> {
+      if (!refresh && kept && stickersFresh(kept.at, Date.now())) {
+        return Promise.resolve(kept.packs);
+      }
+      const generation = sessionGeneration;
+      if (running?.generation !== generation) {
+        const job = {
+          generation,
+          packs: load().then((packs) => {
+            if (!client || sessionGeneration !== generation) {
+              throw new Error("尚未登入");
+            }
+            if (keep(packs)) kept = { at: Date.now(), packs };
+            return packs;
+          }).finally(() => {
+            if (running === job) running = null;
+          }),
+        };
+        running = job;
+      }
+      return running!.packs;
+    },
+    clear(): void {
+      kept = null;
+      running = null;
+    },
+  };
 }
 
+const stickerCache = makePackCache(loadStickerPackages);
+const stickerPackages = stickerCache.get;
+
 /** Logout clears the owned list: a different account owns different
- * packages. Wraps the three reassignments logoutClaimed made. */
+ * packages. */
 export function resetStickerCache(): void {
-  stickerPacks = { at: 0, packages: [] };
-  stickerLoad = null;
-  stickerLoadGeneration = -1;
+  stickerCache.clear();
 }
 
 export {
+  fetchPackJson,
   fetchProductInfo,
+  ownedSummaries,
   sendSticker,
   stickerArgs,
   stickerListRefusal,
   stickerPackages,
 };
+export type { ShopSummary };

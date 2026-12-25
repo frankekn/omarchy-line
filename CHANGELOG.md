@@ -89,6 +89,13 @@ Chen, so this project starts at 2.x.
 - **Photos and videos** in the web page's chat options lists a chat's stored
   pictures and videos by month, with the new `chatMedia` command. The image
   viewer shows who sent a picture and when, and the date leads to its message.
+- LINE emoji as reactions. Every client shows them, and **More reactions** in
+  the web page's message menu lets you pick one. `react` takes
+  `sticon:<productId>:<emojiId>`, reactions carry the picture's `url`, and the
+  new `sticons` command lists the packs.
+- Sound stickers play on the web page when you tap them, and show a small
+  speaker. Messages and `stickers` carry the sound's address, and
+  `sendSticker` sends the sound along.
 - Rich messages from official accounts show their picture and its links
   instead of an empty bubble. Messages carry `richImage`, and `altText` holds
   the words.
@@ -169,6 +176,8 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- Reactions with a LINE emoji were left out of every client.
+- Animated stickers with a sound appeared as still pictures.
 - The web page's list of who reacted updates while it is open, and a video that
   keeps failing at the same place becomes a file card.
 - When it is unclear whether a forward reached LINE, the web page says so.

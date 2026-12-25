@@ -1,14 +1,14 @@
 // The stickers sent last from this browser, newest first, for each account.
-// Only their ids are kept.
-const PREFIX = "enil.web.stickers.v1:";
+// Only their ids are kept. LINE emoji reactions have a list of their own.
 // As many as the desktop panel keeps.
 const LIMIT = 16;
 
 /** `storage()` returns the browser's storage and may throw. */
 export function makeRecentStickers(
   storage = () => globalThis.localStorage,
+  prefix = "enil.web.stickers.v1:",
 ) {
-  const keyFor = (account) => PREFIX + encodeURIComponent(account);
+  const keyFor = (account) => prefix + encodeURIComponent(account);
   function read(account) {
     try {
       const rows = JSON.parse(storage().getItem(keyFor(account)));

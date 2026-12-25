@@ -8,6 +8,7 @@ import {
   keepsVideo,
   makeMessageNodeBuilder,
   mediaSignatureFor,
+  reactionTypes,
 } from "./message-node.js";
 import { makeRowMenu } from "./row-menu.js";
 import { makeRowGestures } from "./row-gestures.js";
@@ -18,7 +19,7 @@ const HISTORY_LIMIT = 500, TRIM_BATCH = 200;
 const TOP_DISTANCE = 150, EARLY_SCREENS = 2;
 // These keep the browser's own menu, or act on a press themselves.
 const OWN_HOLD = "a[href]:not(.sticker-link), input, textarea, audio, video, " +
-  "button:not(.quote, .mention, .video-play), " +
+  "button:not(.quote, .mention, .video-play, .sticker-play), " +
   '[contenteditable]:not([contenteditable="false"])';
 const DANGER_ACTIONS = new Set(["deleteMessage", "unsend"]);
 export function createMessagesView(ctx) {
@@ -94,6 +95,7 @@ export function createMessagesView(ctx) {
     cancelQueued,
     react: (id, type) => ctx.react(id, type),
     openReactions: (...args) => ctx.openReactions(...args),
+    emojiName: (type) => ctx.sticonName?.(type),
     copyText: (text) => ctx.copyText(text),
     canShareMessage: (chat, message) => ctx.canShareMessage(chat, message),
     downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
@@ -188,6 +190,15 @@ export function createMessagesView(ctx) {
     actionMenu.open(trigger, {
       items,
       faces: reactionChoices(row),
+      moreFaces: {
+        label: t("moreReactions"),
+        mine: Boolean(
+          message.reactions?.some((item) =>
+            item.mine && !Object.hasOwn(reactionTypes, item.type)
+          ),
+        ),
+        run: () => ctx.openReactionPicker(String(message.id), trigger),
+      },
       at,
       beside,
     });
@@ -729,6 +740,7 @@ export function createMessagesView(ctx) {
       insertOlderPage();
       // #messages holds only managed record nodes (no static children).
       ctx.unobservePreviews(list);
+      ctx.stopStickerSound?.();
       stopMediaIn(list);
       list.replaceChildren();
       records.clear();

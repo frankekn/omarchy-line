@@ -117,6 +117,7 @@ const ALLOWED_CMDS = new Set([
   "sendFile",
   "sendSticker",
   "stickers",
+  "sticons",
   "sync",
   "unhide",
   "unsend",

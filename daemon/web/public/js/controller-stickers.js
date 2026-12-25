@@ -75,6 +75,7 @@ export function createStickersController(ctx) {
       ctx.optimistic(chat, "sendSticker", payload, {
         contentType: "STICKER",
         stickerUrl: url,
+        stickerSoundUrl: sticker.soundUrl,
         stickerPackageId: payload.packageId,
         replyTo: reply,
       }),

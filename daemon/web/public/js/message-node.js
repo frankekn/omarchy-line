@@ -3,6 +3,7 @@ import { isBarePicture } from "./message-grouping.js";
 import {
   $,
   el,
+  emojiImage,
   fileUrl,
   formatClock,
   httpsUrl,
@@ -14,6 +15,7 @@ import {
 } from "./dom.js";
 import { personName, quoteExcerpt } from "./protocol.js";
 import { isEmojiOnly } from "./text.js";
+import { stickerShopUrl } from "./view-media.js";
 import { stillUrl } from "./view-stickers.js";
 
 export const reactionTypes = {
@@ -25,12 +27,15 @@ export const reactionTypes = {
   OMG: "😱",
 };
 
-/** The face and the spoken name of a reaction. One this page does not know
+/** The face and the spoken name of a reaction row. One this page does not know
     shows as LINE's own word for it. */
-export function reactionLabel(t, type) {
-  return Object.hasOwn(reactionTypes, type)
-    ? { face: reactionTypes[type], name: t(`reaction${type}`) }
-    : { face: type, name: type };
+export function reactionLabel(t, { type, url }, emojiName) {
+  if (Object.hasOwn(reactionTypes, type)) {
+    return { face: reactionTypes[type], name: t(`reaction${type}`) };
+  }
+  if (!String(type).startsWith("sticon:")) return { face: type, name: type };
+  const name = emojiName?.(type) || t("lineEmoji");
+  return { face: emojiImage(url, name), name };
 }
 
 export function mediaSignatureFor(
@@ -50,6 +55,7 @@ export function mediaSignatureFor(
     Boolean(message.mediaCached),
     message.hasMedia,
     message.stickerUrl,
+    message.stickerSoundUrl,
     message.stickerPackageId,
     message.flexImages,
     message.flexLinks,
@@ -90,6 +96,7 @@ export function makeMessageNodeBuilder(deps) {
     cancelQueued,
     react,
     openReactions,
+    emojiName,
     copyText,
     canShareMessage,
     downloadMessage,
@@ -140,6 +147,18 @@ export function makeMessageNodeBuilder(deps) {
         () => void copyText(actionText(copy)),
       );
       actions.append(copy);
+    }
+    // A tap on one without a sound opens the pack by itself.
+    const shop = message.stickerSoundUrl
+      ? stickerShopUrl(message.stickerPackageId, english)
+      : "";
+    if (shop) {
+      const open = messageAction("stickerShop", "sticker");
+      open.addEventListener(
+        "click",
+        () => globalThis.open(shop, "_blank", "noopener,noreferrer"),
+      );
+      actions.append(open);
     }
     if (
       ["IMAGE", "VIDEO", "FILE", "AUDIO"].includes(message.contentType) &&
@@ -479,12 +498,12 @@ export function makeMessageNodeBuilder(deps) {
       for (const reaction of message.reactions) {
         const type = String(reaction.type || ""),
           count = Number(reaction.count || 0),
-          label = reactionLabel(t, type),
+          label = reactionLabel(t, reaction, emojiName),
           button = el(
             "button",
             `reaction-pill${reaction.mine ? " mine" : ""}`,
-            `${label.face} ${count}`,
           );
+        button.append(label.face, ` ${count}`);
         button.type = "button";
         button.dataset.reactionType = type;
         button.setAttribute("aria-haspopup", "dialog");
@@ -661,7 +680,8 @@ export function makeMessageNodeBuilder(deps) {
         button.className = next.className;
       }
       if (button.textContent !== next.textContent) {
-        button.textContent = next.textContent;
+        // The count. The face stays, so its picture does not load again.
+        button.lastChild.data = next.lastChild.data;
       }
       const label = next.getAttribute("aria-label");
       if (button.getAttribute("aria-label") !== label) {

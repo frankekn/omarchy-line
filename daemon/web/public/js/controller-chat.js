@@ -323,6 +323,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.closeStickerPicker();
     ctx.closeAlbums?.();
     ctx.closeReactions?.();
+    ctx.closeReactionPicker?.();
     ctx.discardStagedFiles?.();
     ctx.closeForward?.();
     ctx.setMentionOpen(false);
@@ -525,6 +526,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.closeAlbums?.();
     ctx.closeChatMedia?.();
     ctx.closeReactions?.();
+    ctx.closeReactionPicker?.();
     ctx.discardStagedFiles?.();
     ctx.showChat();
     ctx.reportFocus();
@@ -566,6 +568,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.saveComposer({ allowComposing: true });
     ctx.closeStickerPicker();
     ctx.closeReactions?.();
+    ctx.closeReactionPicker?.();
     ctx.discardStagedFiles?.();
     model.chatOpen = false;
     if (globalThis.innerWidth <= 700) {

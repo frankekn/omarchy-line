@@ -468,6 +468,7 @@ const dirtyMids = new Set();
 const sentRequests = { forgetInFlight() {} };
 function clearSessionCaches() {}
 function resetStickerCache() {}
+function resetSticonCache() {}
 function clearAlbumCache() {}
 export const failReplayClear = { on: false };
 function clearEvents(required = false) {

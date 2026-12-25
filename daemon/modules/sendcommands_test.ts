@@ -1,6 +1,7 @@
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertRejects } from "@std/assert";
 import type { Client } from "@evex/linejs";
 import { fileTargetRefusal, sendArgs } from "./media-rules.ts";
+import type { PluginSticonPackage } from "./sticons.ts";
 import {
   handlePreLoginClipboardCommand,
   handleSendCommand,
@@ -41,6 +42,8 @@ function fakeDeps(
     stickerPackages: () => Promise.resolve([]),
     stickerListRefusal: (e) => ({ ok: false, error: String(e) }),
     sendSticker: () => Promise.resolve({ ok: true }),
+    sticonPackages: () => Promise.resolve([]),
+    sticonPack: () => Promise.resolve("你沒有這組 LINE 表情貼"),
     reactionPickable: ["UNDO", "NICE", "LOVE", "FUN", "AMAZING", "SAD", "OMG"],
     reactionsByMessage: new Map(),
     warmNames: () => Promise.resolve(),
@@ -188,6 +191,104 @@ Deno.test("reactions lists who reacted in LINE's order, and leaves an unknown na
       deps,
     ),
     { ok: true, data: [] },
+  );
+});
+
+const PACK = "670e0cce840a8236ddd4ee4c";
+const MOON = `sticon:${PACK}:001`, CONY = `sticon:${PACK}:018`;
+
+Deno.test("reactions lists LINE emoji after the six, in the bar's order", async () => {
+  const reply = await handleSendCommand(
+    { cmd: "reactions", chat: "c1", messageId: "1" },
+    fakeDeps({
+      reactionsByMessage: new Map([[
+        "1",
+        new Map([["u-a", CONY], ["u-b", MOON], ["u-c", "SAD"], ["u-d", MOON]]),
+      ]]),
+    }),
+  );
+  const rows = reply?.data as { mid: string; url?: string }[];
+  assertEquals(rows.map((row) => row.mid), ["u-c", "u-b", "u-d", "u-a"]);
+  assertEquals("url" in rows[0], false);
+  assertEquals(rows[1].url?.endsWith(`/${PACK}/android/001.png`), true);
+});
+
+/** One `react`, against a pack or a refusal, and what LINE was asked. */
+async function reactWith(
+  pack: PluginSticonPackage | string,
+  answer: () => Promise<unknown> = () => Promise.resolve(),
+  type = MOON,
+) {
+  const asked: unknown[] = [];
+  const deps = fakeDeps({ sticonPack: () => Promise.resolve(pack) });
+  deps.owner.base.talk.react = (args) => {
+    asked.push(args);
+    return answer() as Promise<void>;
+  };
+  const reply = await handleSendCommand(
+    { cmd: "react", chat: "c1", messageId: "10", type },
+    deps,
+  );
+  return { reply, asked };
+}
+const pack = {
+  id: PACK,
+  name: "Moon",
+  version: 3,
+  animated: false,
+  iconUrl: "",
+  sticons: [],
+};
+
+Deno.test("react sends a LINE emoji with what its pack says", async () => {
+  const still = await reactWith(pack);
+  assertEquals(still.reply, { ok: true });
+  assertEquals(still.asked, [{
+    id: 10n,
+    reaction: { productId: PACK, emojiId: "001", resourceType: 1, version: 3 },
+  }]);
+  const moving = await reactWith({ ...pack, animated: true, version: 0 });
+  assertEquals(moving.asked, [{
+    id: 10n,
+    reaction: { productId: PACK, emojiId: "001", resourceType: 2, version: 1 },
+  }]);
+});
+
+Deno.test("react refuses a pack the account lacks, and bad ids, before LINE", async () => {
+  const lacking = await reactWith("你沒有這組 LINE 表情貼");
+  assertEquals(lacking, {
+    reply: { ok: false, error: "你沒有這組 LINE 表情貼" },
+    asked: [],
+  });
+  for (const type of ["sticon:", `sticon:${PACK}`, `sticon:${PACK}:0/1`]) {
+    const { reply, asked } = await reactWith(pack, undefined, type);
+    assertEquals(reply, { ok: false, error: "不支援的表情" }, type);
+    assertEquals(asked, []);
+  }
+});
+
+Deno.test("LINE's refusal of an emoji is explained and never retried", async () => {
+  const refusal = (data: unknown, message = "refused") => () =>
+    Promise.reject(Object.assign(new Error(message), { data }));
+  for (
+    const [answer, error] of [
+      [refusal({ code: 121 }), "你沒有這組 LINE 表情貼"],
+      [
+        refusal({ e: { code: "USER_NOT_STICON_OWNER" } }),
+        "你沒有這組 LINE 表情貼",
+      ],
+      [refusal({}, "Invalid paidReactionType"), "LINE 不接受這個表情貼"],
+    ] as const
+  ) {
+    const { reply, asked } = await reactWith(pack, answer);
+    assertEquals(reply, { ok: false, error });
+    assertEquals(asked.length, 1);
+  }
+  // Anything else, a restriction above all, still reaches the dispatcher.
+  await assertRejects(
+    () => reactWith(pack, refusal({ code: "ABUSE_BLOCK" }, "blocked")),
+    Error,
+    "blocked",
   );
 });
 

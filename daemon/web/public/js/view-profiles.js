@@ -150,6 +150,7 @@ export function createProfilesView(ctx) {
       await ctx.clearAllLocalCache?.();
       const forgotten = ctx.clearLastAccount?.(ctx.model?.account);
       ctx.forgetStickers?.(forgotten);
+      ctx.forgetSticons?.(forgotten);
       location.href = profileUrl("default");
     } catch (error) {
       ctx.displayError(error);

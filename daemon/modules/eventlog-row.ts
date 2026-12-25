@@ -53,6 +53,7 @@ function isMediaState(value: unknown): value is MediaState {
 function isReaction(value: unknown): boolean {
   return isRecord(value) &&
     isNonEmptyString(value.type) &&
+    isOptional(value.url, isNonEmptyString) &&
     isPositiveInt(value.count) &&
     isBoolean(value.mine);
 }
@@ -236,6 +237,7 @@ const PLUGIN_MESSAGE_FIELDS: Record<
     ),
   richImage: (value) => isOptional(value, isRichImage),
   stickerUrl: (value) => isOptional(value, isString),
+  stickerSoundUrl: (value) => isOptional(value, isNonEmptyString),
   stickerPackageId: (value) =>
     isOptional(value, (id) => isString(id) && /^[0-9]+$/.test(id)),
   photoGroup: (value) => isOptional(value, isPhotoGroup),

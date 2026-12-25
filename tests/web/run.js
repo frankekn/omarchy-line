@@ -45,6 +45,8 @@ import { likeLineView } from "./like-line-view.js";
 import { likeLineList } from "./like-line-list.js";
 import { likeLinePhone } from "./like-line-phone.js";
 import { likeLineStickers } from "./like-line-stickers.js";
+import { reactionEmoji } from "./reaction-emoji.js";
+import { likeLineSound } from "./like-line-sound.js";
 
 const suites = {
   "send-feel": sendFeel,
@@ -54,6 +56,8 @@ const suites = {
   "like-line-list": likeLineList,
   "like-line-phone": likeLinePhone,
   "like-line-stickers": likeLineStickers,
+  "reaction-emoji": reactionEmoji,
+  "like-line-sound": likeLineSound,
   deletes,
   albums,
   "chat-media": chatMedia,

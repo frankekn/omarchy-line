@@ -52,6 +52,7 @@ export function createSendController(ctx) {
       requestId,
       replyTo: details.replyTo || undefined,
       stickerUrl: details.stickerUrl || undefined,
+      stickerSoundUrl: details.stickerSoundUrl || undefined,
       stickerPackageId: details.stickerPackageId || undefined,
       fileName: details.fileName || undefined,
       fileSize: details.fileSize,

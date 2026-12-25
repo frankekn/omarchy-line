@@ -584,22 +584,39 @@ Column {
         id: reactionPill
         required property var modelData
         readonly property bool mine: modelData.mine === true
-        width: Math.round(pillLabel.implicitWidth + Style.space(10))
+        width: Math.round(pillFace.implicitWidth + Style.space(10))
         height: Math.round(pillLabel.implicitHeight + Style.space(4))
         radius: Style.cornerRadius
         color: pillHover.containsMouse
           ? Style.hoverFillFor(msgDelegate.panel.foreground, Commons.Color.accent) : "transparent"
         borderSpec: Border.flat(reactionPill.mine ? Commons.Color.accent : msgDelegate.panel.dim, 1)
 
-        Text {
-          id: pillLabel
-          textFormat: Text.PlainText
+        Row {
+          id: pillFace
           anchors.centerIn: parent
-          text: msgDelegate.panel.reactionEmoji(reactionPill.modelData.type)
-            + " " + Number(reactionPill.modelData.count || 0)
-          color: reactionPill.mine ? Commons.Color.accent : msgDelegate.panel.dim
-          font.family: msgDelegate.panel.fontFamily
-          font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
+          spacing: Style.space(4)
+
+          CachedImage {
+            id: pillImage
+            panel: msgDelegate.panel
+            remoteSource: String(reactionPill.modelData.url || "")
+            visible: status === Image.Ready
+            asynchronous: true
+            fillMode: Image.PreserveAspectFit
+            width: pillLabel.implicitHeight
+            height: pillLabel.implicitHeight
+          }
+
+          Text {
+            id: pillLabel
+            textFormat: Text.PlainText
+            text: (pillImage.visible ? ""
+                : msgDelegate.panel.reactionEmoji(reactionPill.modelData.type) + " ")
+              + Number(reactionPill.modelData.count || 0)
+            color: reactionPill.mine ? Commons.Color.accent : msgDelegate.panel.dim
+            font.family: msgDelegate.panel.fontFamily
+            font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
+          }
         }
 
         MouseArea {

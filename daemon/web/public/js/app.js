@@ -12,6 +12,7 @@ import { createChatController } from "./controller-chat.js";
 import { createSendController } from "./controller-send.js";
 import { createComposerController } from "./controller-composer.js";
 import { createStickersController } from "./controller-stickers.js";
+import { createSticonsController } from "./controller-sticons.js";
 import { createUploadController } from "./controller-upload.js";
 import { createLoginView } from "./view-login.js";
 import { createChatsView } from "./view-chats.js";
@@ -20,6 +21,7 @@ import { createMediaView } from "./view-media.js";
 import { createComposerView } from "./view-composer.js";
 import { createMentionsView } from "./view-mentions.js";
 import { createStickersView } from "./view-stickers.js";
+import { createStickerSound } from "./sticker-sound.js";
 import { createUploadView } from "./view-upload.js";
 import { createSendFilesView } from "./view-send-files.js";
 import { createSettingsView } from "./view-settings.js";
@@ -34,6 +36,7 @@ import { createAlbumsView } from "./view-albums.js";
 import { createChatMediaView } from "./view-chat-media.js";
 import { createCategoriesView } from "./view-categories.js";
 import { createReactionsView } from "./view-reactions.js";
+import { createReactionPickerView } from "./view-reaction-picker.js";
 import { createNotificationReconciler } from "./notifications.js";
 import { currentProfile, profileApiBase } from "./dom.js";
 
@@ -92,6 +95,7 @@ provide("local-cache", createLocalCache(currentProfile()));
 provide("view-chats", createChatsView(ctx));
 provide("view-messages", createMessagesView(ctx));
 provide("view-media", createMediaView(ctx));
+provide("sticker-sound", createStickerSound(ctx));
 provide("view-composer", createComposerView(ctx));
 provide("view-mentions", createMentionsView(ctx));
 provide("view-stickers", createStickersView(ctx));
@@ -108,11 +112,13 @@ provide("view-albums", createAlbumsView(ctx));
 provide("view-chat-media", createChatMediaView(ctx));
 provide("view-categories", createCategoriesView(ctx));
 provide("view-reactions", createReactionsView(ctx));
+provide("view-reaction-picker", createReactionPickerView(ctx));
 provide("controller-state", createStateController(ctx));
 provide("controller-chat", createChatController(ctx));
 provide("controller-send", createSendController(ctx));
 provide("controller-composer", createComposerController(ctx));
 provide("controller-stickers", createStickersController(ctx));
+provide("controller-sticons", createSticonsController(ctx));
 provide("controller-upload", createUploadController(ctx));
 provide(
   "notifications",
@@ -144,6 +150,7 @@ provide(
     onReady: () => {
       ctx.retryDeferredPreviews?.();
       ctx.resumeChatMedia?.();
+      ctx.resumeReactionPicker?.();
       void ctx.refreshDebugLogConfig?.();
     },
     onLog: (level, scope, msg, data) => {

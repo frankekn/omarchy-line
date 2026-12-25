@@ -65,6 +65,7 @@ export function createModel() {
     mentionIndex: 0,
     mentionOpen: false,
     stickerPacks: null,
+    sticonPacks: null,
     stickerOpen: false,
     // The pack last looked at; kept until the page is reloaded.
     stickerTab: "",

@@ -67,8 +67,13 @@ CLIPBOARD_STAGE_TTL_SECONDS = 10 * 60
 # MessageReactionType minus ALL and UNDO, in the enum's order, which is the
 # order summariseReactions() emits rows in.
 REACTION_TYPES = ("NICE", "LOVE", "FUN", "AMAZING", "SAD", "OMG")
-# What `react` accepts, exactly as the daemon's REACTION_PICKABLE.
+# What `react` accepts besides a LINE emoji, exactly as the daemon's
+# REACTION_PICKABLE.
 REACTION_PICKABLE = ("UNDO",) + REACTION_TYPES
+# A LINE emoji as a reaction type, as in the daemon's sticonReaction().
+STICON_REACTION = re.compile(r"sticon:([0-9A-Za-z]{1,64}):([0-9A-Za-z]{1,32})")
+STICON_CDN = "https://stickershop.line-scdn.net/sticonshop/v1"
+LINE_STICONS = "670e0cce840a8236ddd4ee4c"
 
 # The daemon builds these from the sticker shop CDN; any absolute https URL
 # exercises the same Image path in the panel.
@@ -84,6 +89,11 @@ def sticker_url(sticker_id, animated):
     return "%s/sticker/%s/android/%s" % (
         STICKER_CDN, sticker_id,
         "sticker_animation.png" if animated else "sticker.png")
+
+
+def sticker_sound_url(sticker_id):
+    """daemon.ts stickerSoundUrl: beside the pictures."""
+    return "%s/sticker/%s/android/sticker_sound.m4a" % (STICKER_CDN, sticker_id)
 
 
 def _arm_clipboard_expiry_locked(timer_factory=threading.Timer, now=time.time):
@@ -245,21 +255,52 @@ def retire_clipboard_stages(directory=MEDIA_DIR):
             pass
 
 
-def stub_package(pkg_id, name, version, ids, animated):
+def sticon_url(pkg_id, sticon_id):
+    return "%s/sticon/%s/android/%s.png" % (STICON_CDN, pkg_id, sticon_id)
+
+
+def sticon_package(pkg_id, name, version, alts, animated=False):
+    ids = ["%03d" % (i + 1) for i in range(len(alts))]
+    return {
+        "id": pkg_id, "name": name, "version": version, "animated": animated,
+        "iconUrl": "%s/product/%s/android/tab_on.png" % (STICON_CDN, pkg_id),
+        "sticons": [{"id": i, "url": sticon_url(pkg_id, i), "alt": alt}
+                    for i, alt in zip(ids, alts)],
+    }
+
+
+# LINE's own two packs come first, as in the daemon; then an owned one.
+STICON_PACKAGES = [
+    sticon_package(LINE_STICONS, "LINE Basic Emoji", 3,
+                   ["heart eyes Moon", "pleading Moon", "angel Moon",
+                    "smirk Moon", "laugh Moon", "sweat Moon", "mad Moon",
+                    "sleepy Moon", "serious Moon", "shocking Moon"]),
+    sticon_package("5ac1bfd5040ab15980c9b435", "Face Body & Emotion", 7,
+                   ["moon heart eyes", "moon laugh", "moon pleading"]),
+    sticon_package("5f0000000000000000000001", "STUB 會動的表情貼", 2,
+                   ["wave", ""], animated=True),
+]
+
+
+def stub_package(pkg_id, name, version, ids, animated, sound=False):
     return {
         "id": pkg_id, "name": name, "version": version,
         "stickers": [{"id": i, "url": sticker_url(i, animated),
-                      "animated": animated} for i in ids],
+                      "animated": animated,
+                      **({"soundUrl": sticker_sound_url(i)} if sound else {})}
+                     for i in ids],
         "iconUrl": "%s/product/%s/android/tab_on.png" % (STICKER_CDN, pkg_id),
     }
 
 
-# Two packages, because one hides everything the picker has to switch between:
+# Three packages, because one hides everything the picker has to switch between:
 # a still package and an animated one resolve to different files under the
-# same ids, and the panel has to draw both.
+# same ids, and the panel has to draw both. The third has sounds as well.
 STICKER_PACKAGES = [
     stub_package("1", "STUB 饅頭人&詹姆士", 3, ["4", "13", "401"], False),
     stub_package("11537", "STUB 動起來的貼圖", 7, ["52002734", "52002735"], True),
+    stub_package("90000100", "STUB 有聲貼圖", 2, ["90000101", "90000102"], True,
+                 sound=True),
 ]
 # collectFlexImages() in daemon.ts keeps only absolute https urls, so a
 # file:// path here would be a shape the real daemon can never produce.
@@ -732,12 +773,19 @@ def find_message(message_id):
 
 
 def summarise_reactions(by_user):
-    """One row per type, in the enum's order -- the bar must not reshuffle."""
+    """One row per type: the enum's order, then LINE emoji by count. The bar
+    must not reshuffle, so equal counts stay in the order they came."""
+    chosen = list(by_user.values())
+    emoji = [t for t in dict.fromkeys(chosen) if t not in REACTION_TYPES]
+    emoji.sort(key=lambda t: -chosen.count(t))
     rows = []
-    for t in REACTION_TYPES:
-        who = [mid for mid, chosen in by_user.items() if chosen == t]
-        if who:
-            rows.append({"type": t, "count": len(who), "mine": ME in who})
+    for t in [t for t in REACTION_TYPES if t in chosen] + emoji:
+        row = {"type": t, "count": chosen.count(t),
+               "mine": by_user.get(ME) == t}
+        sticon = STICON_REACTION.fullmatch(t)
+        if sticon:
+            row["url"] = sticon_url(*sticon.groups())
+        rows.append(row)
     return rows
 
 
@@ -746,9 +794,9 @@ def apply_reaction(message_id, who, rtype):
     with lock:
         by_user = reactors.setdefault(message_id, {})
         # UNDO is a removal, never a row; the daemon's applyReaction agrees.
-        if not rtype or rtype in ("UNDO", "ALL"):
+        if by_user.get(who) != rtype:
             by_user.pop(who, None)
-        else:
+        if rtype and rtype not in ("UNDO", "ALL"):
             by_user[who] = rtype
         rows = summarise_reactions(by_user)
         _, m = find_message(message_id)
@@ -785,20 +833,24 @@ def seed_reactions():
                             who = "ustub-reactor-%d-%d" % (i, n)
                         by_user[who] = row["type"]
                 reactors[m["id"]] = by_user
+                m["reactions"] = summarise_reactions(by_user)
 
 
 def list_reactors(message_id):
-    """The `reactions` reply: who chose what, in the enum's order."""
+    """The `reactions` reply: who chose what, in the bar's order."""
     with lock:
         names = {p["mid"]: p["name"] for rows in members.values() for p in rows}
         names.update((c["mid"], c["name"]) for c in state["chats"])
         names[ME] = state["me"].get("displayName", "")
-        picked = sorted(reactors.get(message_id, {}).items(),
-                        key=lambda item: REACTION_TYPES.index(item[1]))
+        by_user = dict(reactors.get(message_id, {}))
+    picked = [(mid, bar) for bar in summarise_reactions(by_user)
+              for mid, rtype in by_user.items() if rtype == bar["type"]]
     rows = []
-    for mid, rtype in picked:
-        row = {"mid": mid, "name": names.get(mid, ""), "type": rtype,
+    for mid, bar in picked:
+        row = {"mid": mid, "name": names.get(mid, ""), "type": bar["type"],
                "mine": mid == ME}
+        if "url" in bar:
+            row["url"] = bar["url"]
         avatar = stub_avatar(mid)
         if avatar:
             row["avatarPath"] = avatar
@@ -1096,15 +1148,26 @@ def fixture_default():
         msg("ustub-alice", 2, ME, "我", "收到", 598,
             replyTo={"id": "ustub-alice-m1", "fromName": "STUB Alice",
                      "text": "明天的會議改十點"},
+            reactions=[{"type": "sticon:%s:005" % LINE_STICONS,
+                        "count": 1, "mine": False}],
             readBy={"count": 1, "all": True}),
         msg("ustub-alice", 3, "ustub-alice", "STUB Alice", "", 500,
             decryptFailed=True),
         msg("ustub-alice", 4, "ustub-alice", "STUB Alice", "", 480,
             contentType="STICKER", stickerUrl=STICKER_URL,
             stickerPackageId="11537"),
+        msg("ustub-alice", 5, "ustub-alice", "STUB Alice", "", 470,
+            contentType="STICKER", stickerUrl=sticker_url("90000101", True),
+            stickerSoundUrl=sticker_sound_url("90000101"),
+            stickerPackageId="90000100"),
     ]
     messages["rstub-lunch"] = [
-        msg("rstub-lunch", 1, "ustub-bob", "STUB Bob", "今天吃什麼\n有人要開團嗎", 1500),
+        msg("rstub-lunch", 1, "ustub-bob", "STUB Bob", "今天吃什麼\n有人要開團嗎", 1500,
+            reactions=[{"type": "NICE", "count": 1, "mine": False},
+                       {"type": "sticon:%s:001" % LINE_STICONS,
+                        "count": 2, "mine": True},
+                       {"type": "sticon:5ac1bfd5040ab15980c9b435:002",
+                        "count": 1, "mine": False}]),
         msg("rstub-lunch", 2, "ustub-carol", "STUB Carol", "", 1490,
             contentType="IMAGE", hasMedia=True,
             # A reply pointing at a message the daemon never rendered: id only,
@@ -2378,6 +2441,8 @@ def handle(req):
         # the real daemon can never hand back.
         animated = any(t["animated"] for t in pkg["stickers"])
         extra = {}
+        if any("soundUrl" in t for t in pkg["stickers"]):
+            extra["stickerSoundUrl"] = sticker_sound_url(sticker_id)
         if isinstance(req.get("requestId"), str) and req["requestId"]:
             extra["requestId"] = req["requestId"]
         if req.get("replyTo"):
@@ -2398,12 +2463,21 @@ def handle(req):
         arm_read_receipt(mid, sent["id"])
         return {"ok": True}
 
+    if cmd == "sticons":
+        return {"ok": True, "data": {"packages": STICON_PACKAGES}}
+
     if cmd == "react":
         mid = req.get("chat") or ""
         message_id = req.get("messageId") or ""
-        rtype = str(req.get("type") or "").upper()
-        if rtype not in REACTION_PICKABLE:
-            return {"ok": False, "error": "不支援的表情"}
+        rtype = str(req.get("type") or "")
+        sticon = STICON_REACTION.fullmatch(rtype)
+        if sticon:
+            if not any(p["id"] == sticon.group(1) for p in STICON_PACKAGES):
+                return {"ok": False, "error": "你沒有這組 LINE 表情貼"}
+        else:
+            rtype = rtype.upper()
+            if rtype not in REACTION_PICKABLE:
+                return {"ok": False, "error": "不支援的表情"}
         chat_of, target = find_message(message_id)
         if target is None:
             return {"ok": False, "error": "訊息不在快取裡"}
@@ -2431,7 +2505,7 @@ def handle(req):
             target.update({"text": UNSENT_TEXT, "unsent": True,
                            "mediaState": "unsent", "hasMedia": False})
             for gone in ("reactions", "mediaPath", "stickerUrl",
-                         "stickerPackageId", "flexImages",
+                         "stickerSoundUrl", "stickerPackageId", "flexImages",
                          "flexText", "flexLinks",
                          "readBy", "sticons"):
                 target.pop(gone, None)

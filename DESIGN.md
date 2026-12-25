@@ -171,6 +171,14 @@ the top of `app.css`. Check every change in a real browser.
     the field does not move when one replaces the other. A tap shows the
     sticker in a card above the picker, and animated ones move there. With a
     mouse, the picker floats above the message field and a click sends.
+  - The plus after the six faces of a message menu opens the reaction picker, a
+    dialog with the sticker picker's tabs over one grid of LINE emoji. One tap
+    reacts and closes it. On a narrow screen it is a sheet at the lower edge. A
+    LINE emoji whose picture is missing shows the sticker icon.
+  - A sticker with a sound has a small speaker in its corner. A tap plays the
+    sound and starts the animation over, and its message menu opens the pack. A
+    sticker without a sound opens its pack. On a touch screen, the picker's
+    card plays the sound as well.
 - Touch targets stay at least 44px. A smaller painted control sits inside the
   44px target.
 - A future multi-level menu on desktop needs an open delay, a close delay and

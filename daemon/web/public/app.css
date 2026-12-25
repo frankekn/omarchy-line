@@ -1704,9 +1704,16 @@ button.mention {
   border: 1px solid transparent;
   border-radius: 12px;
   background: transparent;
-  font-size: calc(22rem / 14);
+  font-size: min(calc(22rem / 14), 32px);
   line-height: 1;
   cursor: pointer;
+}
+.message-menu-face .icon {
+  display: block;
+  max-width: 32px;
+  max-height: 32px;
+  margin: auto;
+  color: var(--muted);
 }
 .message-menu-face.mine {
   border-color: var(--accent);
@@ -1718,6 +1725,13 @@ button.mention {
 @media (hover:hover) and (pointer:fine) {
   .message-menu-face:hover {
     background: var(--hover);
+  }
+}
+/* Seven 44px faces are wider than a 320px screen less the menu's padding. */
+@media (max-width:350px) {
+  .message-menu:has(> .message-menu-faces) {
+    max-width: calc(100vw - 8px);
+    padding-inline: 0;
   }
 }
 .reaction-pill {
@@ -1845,7 +1859,7 @@ button.mention {
   background: rgba(0, 0, 0, 0.12);
 }
 /* A photo, a sticker or a picture message needs no bubble around it. */
-.message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-media:only-child > :is(.sticker-image, .sticker-link, .rich-image, .media-upload-wrap, .media-image:not(.flex-image), .media-placeholder:not(.failed)):only-child) {
+.message-row:not(.unsent):not(.event-notice) .bubble:has(> .message-media:only-child > :is(.sticker-image, .sticker-link, .sticker-play, .rich-image, .media-upload-wrap, .media-image:not(.flex-image), .media-placeholder:not(.failed)):only-child) {
   padding: 0;
   background: transparent;
 }
@@ -1977,6 +1991,35 @@ button.mention {
   display: block;
   width: fit-content;
   max-width: 100%;
+}
+.sticker-play {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.sticker-sound-mark {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--muted);
+  pointer-events: none;
+}
+.sticker-sound-mark .icon {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
 }
 /* A fixed box, so a sticker that loads late does not push the conversation. */
 .sticker-image {
@@ -2871,6 +2914,7 @@ button.mention {
   right: 4px;
 }
 .sticker-preview-send {
+  position: relative;
   display: block;
   height: 100%;
   aspect-ratio: 1;
@@ -4688,6 +4732,109 @@ button.mention {
   flex: none;
   margin-left: auto;
   font-size: calc(18rem / 14);
+}
+/* A LINE emoji as a reaction. The negative margins keep it from making a line
+   of text any higher. */
+.line-emoji {
+  display: inline-block;
+  width: 1.3em;
+  height: 1.3em;
+  margin-block: -.4em;
+  object-fit: contain;
+  vertical-align: middle;
+}
+.reaction-picker {
+  width: min(
+    26rem,
+    calc(
+      100vw - 24px - env(safe-area-inset-left, 0px) -
+      env(safe-area-inset-right, 0px)
+    )
+  );
+  height: 440px;
+  overflow: hidden;
+}
+.reaction-picker[open] {
+  display: flex;
+  flex-direction: column;
+}
+.reaction-picker:focus {
+  outline: 0;
+}
+.reaction-picker > .settings-header {
+  flex: none;
+  gap: 4px;
+}
+.reaction-picker h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reaction-picker .sticker-tabs {
+  padding-inline: 20px;
+}
+.reaction-picker .sticker-tab {
+  height: 44px;
+  outline-offset: -2px;
+}
+.reaction-picker .sticker-tab .icon {
+  max-width: 36px;
+  max-height: 36px;
+}
+.reaction-picker-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 0 20px max(20px, env(safe-area-inset-bottom, 0px));
+  text-align: center;
+}
+.reaction-picker-panel > .loading-message {
+  margin: 0;
+}
+.reaction-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  gap: 4px;
+}
+.sticon-cell {
+  display: grid;
+  place-items: center;
+  height: 48px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+.sticon-cell .line-emoji {
+  width: 36px;
+  height: 36px;
+  margin: 0;
+}
+.sticon-cell[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
+.sticon-cell:active {
+  background: var(--hover);
+}
+@media (hover:hover) and (pointer:fine) {
+  .sticon-cell:hover {
+    background: var(--hover);
+  }
+}
+/* On a phone it rises from the lower edge, in reach of a thumb. */
+@media (max-width:700px) {
+  .reaction-picker {
+    width: 100%;
+    max-width: none;
+    height: min(440px, 64dvh);
+    margin: auto 0 0;
+    border-radius: 24px 24px 0 0;
+  }
 }
 /* Message actions, voice and location. */
 /* Keep exact time, delivery state and retry directly available. */

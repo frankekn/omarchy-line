@@ -14,6 +14,7 @@ import {
   sizeText,
   stopMediaIn,
 } from "./dom.js";
+import { soundMark } from "./sticker-sound.js";
 const AUDIO_URL_MAX = 16;
 /** Pictures left in a paged list when its next page is asked for. */
 const PICTURES_AHEAD = 5;
@@ -1149,6 +1150,7 @@ export function createMediaView(ctx) {
     bubble.append(frame, card);
   }
   function pausePlayers(except = null) {
+    ctx.stopStickerSound?.();
     for (const player of $("messages").querySelectorAll("video, audio")) {
       if (player !== except) player.pause();
     }
@@ -1167,9 +1169,24 @@ export function createMediaView(ctx) {
     if (type === "STICKER") {
       const url = httpsUrl(message.stickerUrl);
       const shop = stickerShopUrl(message.stickerPackageId, ctx.english);
+      const sound = httpsUrl(message.stickerSoundUrl);
       if (url) {
         const image = safeImage(url, "sticker-image", t("sticker"));
-        if (shop) {
+        if (sound) {
+          // Like LINE: a tap plays it. The message menu has its pack.
+          const play = el("button", "sticker-play");
+          play.type = "button";
+          play.title = t("playStickerSound");
+          play.setAttribute("aria-label", t("playStickerSound"));
+          play.append(image, soundMark());
+          play.addEventListener("click", () => {
+            ctx.playStickerSound(sound);
+            // Starts the animation over from the same cached file. Safari
+            // needs an address that differs.
+            image.src = image.src === url ? `${url}#again` : url;
+          });
+          bubble.append(play);
+        } else if (shop) {
           // Like LINE: a tap opens the pack. A held finger must reach the
           // message menu instead of starting to drag the link.
           const link = pageLink("sticker-link", shop);

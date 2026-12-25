@@ -170,6 +170,8 @@ const strings = {
   stickers: ["貼圖", "Stickers"],
   sticker: ["貼圖", "Sticker"],
   stickerShop: ["在 LINE STORE 開啟", "Open in LINE STORE"],
+  playStickerSound: ["播放貼圖音效", "Play sticker sound"],
+  stickerSoundFailed: ["無法播放貼圖音效", "Couldn't play the sticker sound"],
   refresh: ["重新整理", "Refresh"],
   close: ["關閉", "Close"],
   previousImage: ["上一張圖片", "Previous image"],
@@ -207,6 +209,9 @@ const strings = {
   ],
   reactionList: ["按了表情的人", "Reactions"],
   reactionsUnavailable: ["無法載入表情名單", "Could not load reactions"],
+  moreReactions: ["更多表情", "More reactions"],
+  lineEmoji: ["LINE 表情貼", "LINE emoji"],
+  sticonsUnavailable: ["無法載入 LINE 表情貼", "Could not load LINE emoji"],
   unsend: ["收回", "Unsend"],
   confirmUnsend: ["確定要收回這則訊息？", "Unsend this message?"],
   unsent: ["已收回訊息", "Message unsent"],
@@ -707,6 +712,18 @@ export const wireErrors = {
   ],
   UNSUPPORTED_CHAT: ["不支援的聊天室", "Unsupported chat"],
   UNSUPPORTED_REACTION: ["不支援的表情", "Unsupported reaction"],
+  STICON_PACK_NOT_OWNED: [
+    "你沒有這組 LINE 表情貼",
+    "You don't have this LINE emoji pack",
+  ],
+  STICON_REFUSED: [
+    "LINE 不接受這個表情貼",
+    "LINE didn't accept this emoji",
+  ],
+  STICONS_LOAD_FAILED: [
+    "LINE 表情貼清單讀不到：{detail}",
+    "Couldn't load your LINE emoji: {detail}",
+  ],
   FORWARD_UNSUPPORTED: [
     "這種訊息無法轉傳",
     "This kind of message can't be forwarded",

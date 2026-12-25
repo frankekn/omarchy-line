@@ -11269,6 +11269,10 @@ ok(
   "and a seventh one LINE adds later prints its name rather than a blank box",
 );
 ok(
+  e.reactionEmoji("sticon:670e0cce840a8236ddd4ee4c:001") === "✨",
+  "a LINE emoji without its picture is a glyph, not its id",
+);
+ok(
   e.reactionEmoji("") === "？" && e.reactionEmoji(null) === "？",
   "with a visible fallback for nothing",
 );
@@ -11416,6 +11420,11 @@ ok(
   /panel\.reactionEmoji\(reactionPill\.modelData\.type\)/.test(msgRows) &&
     /Number\(reactionPill\.modelData\.count \|\| 0\)/.test(msgRows),
   "each pill is the emoji and the count",
+);
+ok(
+  /remoteSource: String\(reactionPill\.modelData\.url \|\| ""\)/.test(msgRows) &&
+    /text: \(pillImage\.visible \? ""/.test(msgRows),
+  "a LINE emoji's cached picture takes the glyph's place once it is there",
 );
 ok(
   /borderSpec: Border\.flat\(reactionPill\.mine \? Commons\.Color\.accent : msgDelegate\.panel\.dim, 1\)/
