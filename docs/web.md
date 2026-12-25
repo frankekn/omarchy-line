@@ -206,7 +206,8 @@ daemon connects to its own socket. These are different from the panel:
   pictures and selected text keep the browser's own menu; hold Shift to get it
   anywhere. By touch, text is copied from this menu instead of selected.
 - Swipe a message left to reply to it. You can answer with text or a sticker.
-  Files and photos cannot carry a quote; sending one ends the reply.
+  Files and photos cannot carry a quote; sending one ends the reply unless you
+  have begun to type.
 - A reaction shows at once. If LINE refuses it, it goes away again and the
   page shows the error. Tap a reaction to see who reacted; add, change or
   remove your own from the message menu. The daemon keeps this list for recent
@@ -218,8 +219,9 @@ daemon connects to its own socket. These are different from the panel:
   or Enter. Cancel or Esc uploads nothing, and changing the chat or account
   closes the dialog without sending.
 - Videos play in the conversation. Nothing is downloaded until you press play,
-  and one video or voice message plays at a time. A video that the browser
-  cannot play becomes a file card with Open and Download.
+  and one video or voice message plays at a time. If a video fails, press play
+  again; one that still does not play becomes a file card with Open and
+  Download.
 - A chat with more unread messages than fit on the screen opens at the first
   unread one. A chat you return to from a person's 1:1 chat opens where you
   left it.

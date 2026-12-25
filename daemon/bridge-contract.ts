@@ -48,8 +48,17 @@ export interface LocalBridgeBus {
   onConnect?(): () => void;
 }
 
-export const BRIDGE_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
+/**
+ * Background reads that only look people up. They have a bounded queue of
+ * their own, so neither media nor a send waits for a slow name.
+ */
+export const BRIDGE_LOOKUP_COMMANDS: ReadonlySet<string> = new Set([
   "members",
+  "reactions",
+]);
+
+export const BRIDGE_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
+  ...BRIDGE_LOOKUP_COMMANDS,
   "image",
   "preview",
   "download",
@@ -122,10 +131,9 @@ export const BRIDGE_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
 
 /**
  * Commands a page read may overtake when the client asks for it. A send waits
- * on LINE, draft and receipt updates queue behind that send, and a list of who
- * reacted may look up names, but none of them decides which stored messages a
- * page contains. Everything else, such as a local delete, an unsend or a
- * logout, still comes first.
+ * on LINE, and draft and receipt updates queue behind that send, but none of
+ * them decides which stored messages a page contains. Everything else, such
+ * as a local delete, an unsend or a logout, still comes first.
  */
 const READ_OVERTAKES: ReadonlySet<string> = new Set([
   ...BRIDGE_MESSAGE_COMMANDS,
@@ -135,7 +143,6 @@ const READ_OVERTAKES: ReadonlySet<string> = new Set([
   "draftDismiss",
   "draftsList",
   "markRead",
-  "reactions",
 ]);
 
 /**

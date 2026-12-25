@@ -9,7 +9,7 @@ Deno.test("local members bus refuses a result retired after the handler's last c
 import {type LocalBridgeBus, type EventsCursor, replayGap} from "${
       new URL("./bridge-contract.ts", import.meta.url).href
     }";
-import {BRIDGE_BACKGROUND_COMMANDS as PANEL_BACKGROUND_COMMANDS, BRIDGE_SESSION_INDEPENDENT_COMMANDS as PANEL_SESSION_INDEPENDENT_COMMANDS, BRIDGE_MEDIA_BUSY_TEXT as PANEL_MEDIA_BUSY_TEXT} from "${
+import {BRIDGE_BACKGROUND_COMMANDS as PANEL_BACKGROUND_COMMANDS, BRIDGE_LOOKUP_COMMANDS as PANEL_LOOKUP_COMMANDS, BRIDGE_SESSION_INDEPENDENT_COMMANDS as PANEL_SESSION_INDEPENDENT_COMMANDS, BRIDGE_MEDIA_BUSY_TEXT as PANEL_MEDIA_BUSY_TEXT} from "${
       new URL("./bridge-contract.ts", import.meta.url).href
     }";
 import {WorkLane} from "${new URL("./runtime.ts", import.meta.url).href}";

@@ -1019,14 +1019,28 @@ export function createMediaView(ctx) {
     play.setAttribute("aria-label", t("playVideo"));
     play.append(mark);
     const card = fileCard(message, chat, false);
+    let failed = false, resumeAt = 0;
     play.addEventListener("click", () => {
       const video = el("video", "video-player");
-      // The card's own link still opens or saves what cannot play here.
-      const giveUp = () => {
+      // A busy server or a slow download may pass, so the first failure brings
+      // the play button back. The next one, or a video without a picture,
+      // leaves the card, whose own link still opens or saves the file.
+      const giveUp = (final) => {
         // stopMediaIn takes the source away; that is no failure.
         if (!video.isConnected || !video.getAttribute("src")) return;
         const focused = document.activeElement === video;
+        resumeAt = video.currentTime || resumeAt;
         stopMediaIn(video);
+        if (!final) {
+          failed = true;
+          frame.replaceChildren(picture, play);
+          if (!path && picture.dataset.messageId) {
+            previewObserver.observe(picture);
+          }
+          if (focused) play.focus({ preventScroll: true });
+          ctx.toast(t("mediaFailed"));
+          return;
+        }
         const full = fileCard(message, chat);
         if (path) {
           video.remove();
@@ -1039,11 +1053,16 @@ export function createMediaView(ctx) {
       video.setAttribute("playsinline", "");
       video.setAttribute("aria-label", t("video"));
       if (path) video.poster = picture.src;
-      video.addEventListener("error", giveUp);
+      video.addEventListener("error", () => giveUp(failed));
       video.addEventListener("loadeddata", () => {
         // Chromium plays only the sound of a video whose codec it lacks.
-        if (!video.videoWidth) giveUp();
-        else markFileCached(originalKey(model.account, chat, message));
+        if (!video.videoWidth) {
+          giveUp(true);
+          return;
+        }
+        failed = false;
+        if (resumeAt) video.currentTime = resumeAt;
+        markFileCached(originalKey(model.account, chat, message));
       });
       video.src = openFileUrl(chat, message.id, downloadName(message));
       const focused = document.activeElement === play;

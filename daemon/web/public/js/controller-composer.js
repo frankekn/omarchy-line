@@ -72,10 +72,12 @@ export function createComposerController(ctx) {
     );
   }
   /** Ends the reply to `id` in a chat, which need not be the open one. Another
-      reply started since then stays. */
+      reply started since then stays, and so does one that already has words. */
   function dropReply(chat, id) {
     if (chat === model.active) {
-      if (String(model.reply?.id || "") !== id) return;
+      if (
+        String(model.reply?.id || "") !== id || ctx.readComposer().text.trim()
+      ) return;
       model.reply = null;
       ctx.updateReply();
       saveComposer({ replyOnly: true });
@@ -83,7 +85,7 @@ export function createComposerController(ctx) {
     }
     const draft = ctx.chatDraft(model.account, chat, false);
     if (
-      String(draft?.reply?.id || "") !== id ||
+      String(draft?.reply?.id || "") !== id || draft.text?.trim() ||
       ctx.isStoredEditorCurrent?.(model.account, chat) === false
     ) return;
     draft.reply = null;

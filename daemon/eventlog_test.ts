@@ -673,7 +673,10 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
             mediaReleases.push(() => resolve(reply));
           });
         }
-        if (req.cmd === "members" && req.id !== "cached-members") {
+        if (
+          (req.cmd === "members" && req.id !== "cached-members") ||
+          req.cmd === "reactions"
+        ) {
           return new Promise((resolve) => {
             membersReleases.push(() => resolve(reply));
           });
@@ -817,6 +820,18 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
         `${cmd} was blocked by media`,
       );
     }
+    // The web page's send does not wait for a slow list of who reacted.
+    for (const [id, cmd] of [["who", "reactions"], ["send-past", "send"]]) {
+      fakeWs.onmessage?.({ data: JSON.stringify({ id, cmd }) });
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    const answered = fakeWs.sent.map((s) => JSON.parse(s).id);
+    assertEquals(
+      [answered.includes("who"), answered.includes("send-past")],
+      [false, true],
+    );
+    membersReleases.pop()?.();
+    await new Promise((r) => setTimeout(r, 0));
     for (let i = 0; i < BRIDGE_MEMBERS_QUEUE_MAX + 1; i++) {
       fakeWs.onmessage?.({
         data: JSON.stringify({ id: `m${i}`, cmd: "members" }),

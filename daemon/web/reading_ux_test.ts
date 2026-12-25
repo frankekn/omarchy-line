@@ -355,7 +355,7 @@ function sendHarness() {
   const model = openModel();
   model.connected = false;
   const field = { text: "", cursor: 0, end: 0, composing: false };
-  const sent: string[] = [];
+  const sent: string[] = [], commands: string[] = [];
   let connection = Promise.withResolvers<boolean>();
   let reply = Promise.withResolvers<void>();
   const ctx: Record<string, unknown> = {
@@ -380,14 +380,18 @@ function sendHarness() {
     command: (cmd: string, args: { text: string }) => {
       if (cmd !== "send" && cmd !== "reply") return Promise.resolve();
       sent.push(args.text);
+      commands.push(cmd);
       reply = Promise.withResolvers<void>();
       return reply.promise;
     },
   };
-  Object.assign(ctx, createComposerController(ctx));
+  const composer = createComposerController(ctx);
+  Object.assign(ctx, composer);
   const send = createSendController(ctx);
   return {
     model,
+    composer,
+    commands,
     storage,
     field,
     sent,
@@ -428,6 +432,25 @@ Deno.test("a cancelled text is not sent after reconnecting and is gone after a r
   await h.finish();
   await h.finish();
   assertEquals(h.sent, ["first", "third"]);
+});
+
+Deno.test("an answer typed while a file uploads still goes out as a reply", async () => {
+  const h = sendHarness();
+  const quote = { id: "9", fromName: "Bob", text: "hi" };
+  h.model.reply = quote as never;
+  h.field.text = "half an answer";
+  // The upload that began under this reply is done.
+  h.composer.dropReply("c1", "9");
+  assertEquals(h.model.reply as unknown, quote);
+  h.send.submitText(h.field.text);
+  await h.reconnect();
+  assertEquals([h.sent, h.commands], [["half an answer"], ["reply"]]);
+
+  // Nothing typed yet: the file was the answer.
+  h.model.reply = quote as never;
+  h.field.text = " ";
+  h.composer.dropReply("c1", "9");
+  assertEquals(h.model.reply, null);
 });
 
 Deno.test("cancelling the only waiting text leaves the queue working", async () => {

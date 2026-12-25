@@ -479,7 +479,8 @@ export function makeMessageNodeBuilder(deps) {
         button.setAttribute("aria-haspopup", "dialog");
         button.setAttribute(
           "aria-label",
-          t("reactionPill").replace("{name}", () => label.name)
+          t(reaction.mine ? "reactionPillMine" : "reactionPill")
+            .replace("{name}", () => label.name)
             .replace("{count}", () => String(count)),
         );
         button.title = t("seeReactions");

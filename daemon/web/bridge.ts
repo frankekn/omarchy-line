@@ -45,6 +45,7 @@ import {
 import {
   BRIDGE_BACKGROUND_COMMANDS,
   BRIDGE_COMMAND_BUSY_TEXT,
+  BRIDGE_LOOKUP_COMMANDS,
   BRIDGE_MEDIA_BUSY_TEXT,
   BRIDGE_MEDIA_QUEUE_MAX,
   BRIDGE_MEMBERS_QUEUE_MAX,
@@ -550,7 +551,7 @@ export function bridge(
   const localOrdinary = createOrdinaryQueue();
   let localOrdinaryDepth = 0;
   const localBackground = new Set<Promise<void>>();
-  const localMembers = new Set<Promise<void>>();
+  const localLookups = new Set<Promise<void>>();
   let queued = 0;
   let queuedBytes = 0;
 
@@ -638,7 +639,7 @@ export function bridge(
           await releaseUpload(line);
           if (!closed) {
             if (
-              cmd === "members" && reply.ok === true &&
+              BRIDGE_LOOKUP_COMMANDS.has(cmd) && reply.ok === true &&
               requestValid?.() === false
             ) {
               send(
@@ -661,9 +662,9 @@ export function bridge(
         }
       };
       if (LOCAL_BACKGROUND_CMDS.has(cmd)) {
-        const isMembers = cmd === "members";
-        const background = isMembers ? localMembers : localBackground;
-        const queueMax = isMembers
+        const isLookup = BRIDGE_LOOKUP_COMMANDS.has(cmd);
+        const background = isLookup ? localLookups : localBackground;
+        const queueMax = isLookup
           ? BRIDGE_MEMBERS_QUEUE_MAX
           : BRIDGE_MEDIA_QUEUE_MAX;
         if (background.size >= queueMax) {
@@ -671,7 +672,7 @@ export function bridge(
             enrichWireError({
               id: req.id,
               ok: false,
-              error: isMembers
+              error: isLookup
                 ? BRIDGE_COMMAND_BUSY_TEXT
                 : BRIDGE_MEDIA_BUSY_TEXT,
             }),

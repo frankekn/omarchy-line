@@ -27,6 +27,7 @@ import {
 import { handleMediaCommand } from "./mediacommands.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
+  PANEL_LOOKUP_COMMANDS,
   PANEL_MEDIA_BUSY_TEXT,
   PANEL_MESSAGE_COMMANDS,
   PANEL_SESSION_INDEPENDENT_COMMANDS,
@@ -971,7 +972,7 @@ export function createLocalBridgeBus(): LocalBridgeBus {
             },
           );
           if (
-            cmd === "members" && reply.ok === true &&
+            PANEL_LOOKUP_COMMANDS.has(cmd) && reply.ok === true &&
             (runSignal?.aborted || !valid())
           ) {
             return enrichWireError({
@@ -1011,7 +1012,7 @@ export function createLocalBridgeBus(): LocalBridgeBus {
         const bgSignal = signal
           ? AbortSignal.any([signal, panelMediaRetirementSignal()])
           : panelMediaRetirementSignal();
-        if (cmd === "members") return await run(bgSignal);
+        if (PANEL_LOOKUP_COMMANDS.has(cmd)) return await run(bgSignal);
         const queued = panelMediaLane.tryRun(
           () => run(bgSignal),
           bgSignal,

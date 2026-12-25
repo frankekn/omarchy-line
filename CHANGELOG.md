@@ -149,7 +149,7 @@ Chen, so this project starts at 2.x.
 - The web page's new-message sound stays quiet for the chat you are reading
   when automatic reading is off.
 - Sending a file while replying on the web page ends the reply, so it no
-  longer attaches to your next text.
+  longer attaches to your next text. An answer you have begun to type keeps it.
 - The web page no longer keeps the text of a recalled or deleted message in
   replies that quote it.
 - A file that the web page cannot upload stays in the conversation as a failed

@@ -201,6 +201,10 @@ const strings = {
     "{name} {count}，查看誰按了表情",
     "{name} {count}, see who reacted",
   ],
+  reactionPillMine: [
+    "{name} {count}，包含你，查看誰按了表情",
+    "{name} {count}, including you, see who reacted",
+  ],
   reactionList: ["按了表情的人", "Reactions"],
   reactionsUnavailable: ["無法載入表情名單", "Could not load reactions"],
   unsend: ["收回", "Unsend"],

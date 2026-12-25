@@ -421,8 +421,12 @@ async function videos(h, page, tap) {
   );
   h.step("recalled-video-stops");
 
-  // The stub's own recording is plain text, which no browser can play.
+  // The stub's own recording is plain text, which no browser can play. The
+  // first failure could be a passing one, so it leaves the play button.
   const broken = page.locator('article[data-message-id="cstub-work-m4"]');
+  await play(broken).click();
+  await page.locator("#toast").getByText("Could not load attachment").waitFor();
+  assert.equal(await broken.locator("a.file-open-main").count(), 0);
   await play(broken).click();
   await broken.locator("a.file-open-main").waitFor();
   assert.equal(await broken.locator("video").count(), 0);
@@ -430,7 +434,6 @@ async function videos(h, page, tap) {
   h.step("unplayable-video-becomes-a-card");
 }
 
-// Files chosen for one account must not go out from the next.
 /** WebKit reports a picture whose URL is released while it still loads. */
 const drawn = (dialog) =>
   until(
@@ -441,6 +444,7 @@ const drawn = (dialog) =>
     "the picture in the dialog",
   );
 
+// Files chosen for one account must not go out from the next.
 async function accountChange(h, context, bytes) {
   const page = await context.newPage();
   const tap = await tapSocket(page);

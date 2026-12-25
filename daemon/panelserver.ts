@@ -2,6 +2,7 @@ import { TextLineStream } from "@std/streams/text-line-stream";
 import {
   BRIDGE_BACKGROUND_COMMANDS,
   BRIDGE_COMMAND_BUSY_TEXT,
+  BRIDGE_LOOKUP_COMMANDS,
   BRIDGE_MEDIA_BUSY_TEXT,
   BRIDGE_MEDIA_QUEUE_MAX,
   BRIDGE_MEMBERS_QUEUE_MAX,
@@ -17,6 +18,7 @@ import { enrichWireError } from "./wire-errors.ts";
 export type JsonReply = Record<string, unknown>;
 
 export const PANEL_BACKGROUND_COMMANDS = BRIDGE_BACKGROUND_COMMANDS;
+export const PANEL_LOOKUP_COMMANDS = BRIDGE_LOOKUP_COMMANDS;
 export const PANEL_SESSION_INDEPENDENT_COMMANDS =
   BRIDGE_SESSION_INDEPENDENT_COMMANDS;
 export const PANEL_MESSAGE_COMMANDS = BRIDGE_MESSAGE_COMMANDS;
@@ -200,7 +202,7 @@ export async function servePanelConnection(
   let closed = false;
   let closeReported = false;
   const background = new Set<Promise<void>>();
-  const members = new Set<Promise<void>>();
+  const lookups = new Set<Promise<void>>();
   const connection = new AbortController();
   type BufferedRead = {
     result: ReadableStreamReadResult<string>;
@@ -493,7 +495,7 @@ export async function servePanelConnection(
           delete res.logText;
         }
       } catch (error) {
-        if (cmd === "members" && signal?.aborted) {
+        if (PANEL_LOOKUP_COMMANDS.has(cmd) && signal?.aborted) {
           res = { ok: false, error: "已取消" };
         } else {
           if (current()) options.reportFailure(cmd, error, false);
@@ -567,19 +569,19 @@ export async function servePanelConnection(
       const queuedAt = buffered.queuedAt;
       const stillValid = buffered.stillValid;
       if (options.backgroundCommands.has(cmd)) {
-        const isMembers = cmd === "members";
-        const tracking = isMembers ? members : background;
-        const queueMax = isMembers
+        const isLookup = PANEL_LOOKUP_COMMANDS.has(cmd);
+        const tracking = isLookup ? lookups : background;
+        const queueMax = isLookup
           ? PANEL_MEMBERS_QUEUE_MAX
           : PANEL_MEDIA_QUEUE_MAX;
-        const busyText = isMembers
+        const busyText = isLookup
           ? PANEL_COMMAND_BUSY_TEXT
           : PANEL_MEDIA_BUSY_TEXT;
         const retirementSignal = options.backgroundSignal?.();
         const backgroundSignal = retirementSignal
           ? AbortSignal.any([connection.signal, retirementSignal])
           : connection.signal;
-        // Bound members and media separately for each connection. An
+        // Bound lookups and media separately for each connection. An
         // explicit refusal keeps the request/reply contract intact. One
         // look-ahead read keeps EOF observable while its write is pending.
         if (tracking.size >= queueMax) {
@@ -603,8 +605,8 @@ export async function servePanelConnection(
               ok: false,
               error: options.staleRequestError ?? "request is stale",
             });
-        // Let the members handler check its cache before it queues network work.
-        const job = isMembers ? work() : options.lane.tryRun(
+        // Let a lookup check its cache before it queues network work.
+        const job = isLookup ? work() : options.lane.tryRun(
           work,
           backgroundSignal,
           options.backgroundPriority?.(cmd) === true,

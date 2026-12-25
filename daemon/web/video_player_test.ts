@@ -18,6 +18,7 @@ class FakeNode extends EventTarget {
   complete = true;
   paused = true;
   videoWidth = 0;
+  currentTime = 0;
   classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   constructor(readonly tag: string) {
     super();
@@ -98,6 +99,7 @@ class FakeNode extends EventTarget {
 function withPage(
   run: (page: {
     list: FakeNode;
+    toasts: string[];
     add: (message: Record<string, unknown>) => FakeNode;
   }) => void,
 ) {
@@ -126,10 +128,16 @@ function withPage(
   try {
     const model = createModel();
     Object.assign(model, { account: "me", active: "c1" });
-    const view = createMediaView({ model, t: (key: string) => key });
+    const toasts: string[] = [];
+    const view = createMediaView({
+      model,
+      t: (key: string) => key,
+      toast: (text: string) => toasts.push(text),
+    });
     const list = ids.get("messages")!;
     run({
       list,
+      toasts,
       add(message) {
         const row = new FakeNode("article");
         list.append(row);
@@ -171,13 +179,40 @@ Deno.test("a video is requested by the press and plays in its message", () => {
   });
 });
 
+Deno.test("a video that fails once can be pressed again and goes on from there", () => {
+  withPage(({ add, toasts }) => {
+    const row = add({ id: "1" });
+    const load = (video: FakeNode) => {
+      video.videoWidth = 32;
+      video.dispatchEvent(new Event("loadeddata"));
+    };
+    let video = press(row);
+    load(video);
+    // Each failure after it played is a first one again.
+    for (const at of [12, 30]) {
+      video.currentTime = at;
+      video.dispatchEvent(new Event("error"));
+      assertEquals(row.querySelectorAll("video").length, 0);
+      assertEquals(row.querySelector("a.file-open-main"), null);
+      video = press(row);
+      load(video);
+      assertEquals(video.currentTime, at);
+    }
+    assertEquals(toasts, ["mediaFailed", "mediaFailed"]);
+  });
+});
+
 Deno.test("a video that cannot play becomes a file card that opens it", () => {
   withPage(({ add }) => {
-    // One the browser refuses, and one it can only play the sound of.
+    // One the browser refuses twice, and one it can only play the sound of.
     for (const [id, event] of [["1", "error"], ["2", "loadeddata"]]) {
       const row = add({ id });
-      const video = press(row);
+      let video = press(row);
       video.dispatchEvent(new Event(event));
+      if (event === "error") {
+        video = press(row);
+        video.dispatchEvent(new Event(event));
+      }
       assertEquals([video.paused, video.src], [true, ""]);
       assertEquals(row.querySelectorAll("video").length, 0);
       assert(row.querySelector("a.file-open-main"));

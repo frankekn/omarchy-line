@@ -403,7 +403,7 @@ async function whoReacted(h, phone) {
 
   assert.equal(
     await pill("LOVE").getAttribute("aria-label"),
-    "Love 1, see who reacted",
+    "Love 1, including you, see who reacted",
   );
   await press("LOVE");
   await dialog.waitFor();

@@ -6,6 +6,7 @@
  * its source-pinned module-scope lock contract.
  */
 import type { Client } from "@evex/linejs";
+import { pooledMap } from "../pool.ts";
 import type { CommandSession } from "./session.ts";
 import type { SentRequestStore } from "./sentrequests.ts";
 import type {
@@ -16,6 +17,8 @@ import type {
 } from "./types.ts";
 
 type TalkMessageArgs = Parameters<Client["base"]["talk"]["sendMessage"]>[0];
+/** Names looked up at once when the batch lookup missed them. */
+const REACTOR_NAME_WIDTH = 4;
 
 export interface SendCommandDeps {
   owner: Client;
@@ -243,21 +246,24 @@ async function runSendCommand(
     );
     // One request for the names nobody has asked for yet, like `members`.
     await deps.warmNames(picked.map(([mid]) => mid));
-    const data: PluginReactor[] = [];
-    for (const [mid, type] of picked) {
-      const name = await deps.resolveName(mid);
-      if (!deps.sessionIsCurrent(owner, generation)) {
-        return { ok: false, error: "尚未登入" };
-      }
+    const current = () => deps.sessionIsCurrent(owner, generation);
+    const names = await pooledMap(
+      picked,
+      REACTOR_NAME_WIDTH,
+      ([mid]) => deps.resolveName(mid),
+      current,
+    );
+    if (!names || !current()) return { ok: false, error: "尚未登入" };
+    const data = picked.map(([mid, type], i): PluginReactor => {
       const avatarPath = deps.avatar(mid);
-      data.push({
+      return {
         mid,
-        name: name === mid ? "" : name,
+        name: names[i] === mid ? "" : names[i],
         type,
         mine: deps.isMe(mid),
         ...(avatarPath ? { avatarPath } : {}),
-      });
-    }
+      };
+    });
     return { ok: true, data };
   }
 

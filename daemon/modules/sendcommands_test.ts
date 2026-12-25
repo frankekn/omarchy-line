@@ -163,6 +163,30 @@ Deno.test("reactions lists who reacted in LINE's order, and leaves an unknown na
   );
 });
 
+Deno.test("reactions looks up a few missing names at a time", async () => {
+  const mids = Array.from({ length: 10 }, (_, i) => `u-${i}`);
+  let active = 0, most = 0;
+  const reply = await handleSendCommand(
+    { cmd: "reactions", chat: "c1", messageId: "1" },
+    fakeDeps({
+      reactionsByMessage: new Map([
+        ["1", new Map(mids.map((mid) => [mid, "NICE"]))],
+      ]),
+      resolveName: async (mid) => {
+        most = Math.max(most, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        active--;
+        return `Name ${mid}`;
+      },
+    }),
+  );
+  assertEquals(most, 4);
+  assertEquals(
+    (reply?.data as { name: string }[]).map((person) => person.name),
+    mids.map((mid) => `Name ${mid}`),
+  );
+});
+
 Deno.test("reactions gives another account nothing once the session changed", async () => {
   let current = true;
   const pictures: string[] = [];

@@ -913,7 +913,7 @@ async function messageInteractionsDuringUpdates(h) {
   await nice.filter({ hasText: "👍 4" }).waitFor();
   assert.equal(
     await nice.getAttribute("aria-label"),
-    "Like 4, see who reacted",
+    "Like 4, including you, see who reacted",
   );
   assert.equal(
     await nice.evaluate((node, old) => node === old, originalNice),
