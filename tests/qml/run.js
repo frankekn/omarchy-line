@@ -13156,17 +13156,6 @@ ok(
     "entry above every branch and dropInFlight() empties the lot, so there is no path " +
     "that has to remember to clear it",
 );
-const composerHint = src.slice(
-  src.indexOf("              placeholderText:"),
-  src.indexOf("              wrapMode: TextArea.Wrap"),
-);
-ok(
-  /tr\("send\.placeholder"\)/.test(composerHint) &&
-    /Ctrl\+V/.test(Strings.STRINGS["send.placeholder2"].zh) &&
-    /Ctrl\+V/.test(Strings.STRINGS["send.placeholder2"].en),
-  "and the placeholder says the key exists, next to /file -- nothing else on screen " +
-    "would ever tell anyone to try it",
-);
 group("public images use daemon paths and recover after disconnect");
 {
   const frames = [];
@@ -17567,7 +17556,7 @@ ok(
 const replyEditorBlock = src.slice(
   src.indexOf("            TextArea.flickable: TextArea {"),
   src.indexOf(
-    "              placeholderText:",
+    "              wrapMode: TextArea.Wrap",
     src.indexOf("            TextArea.flickable: TextArea {"),
   ),
 );

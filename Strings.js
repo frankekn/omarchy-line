@@ -111,10 +111,6 @@ var STRINGS = {
   "link.bad":          { zh: "這個連結打不開", en: "Can't open this link" },
 
   // 輸入列 / 傳送
-  "send.placeholder":  { zh: "回訊息，Enter 送出，Shift+Enter 換行",
-                         en: "Reply — Enter sends, Shift+Enter newline" },
-  "send.placeholder2": { zh: "（/file <路徑> 傳檔案，Ctrl+V 送剪貼簿的圖）",
-                         en: " (/file <path> sends a file, Ctrl+V sends a clipboard image)" },
   "send.sending":      { zh: "傳送中…", en: "Sending…" },
   "send.failed":       { zh: "傳送失敗", en: "Send failed" },
   "send.failedKept":   { zh: "傳送失敗；內容保留在這裡", en: "Send failed; the text stays here" },
