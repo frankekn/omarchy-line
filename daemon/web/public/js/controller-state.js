@@ -248,6 +248,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         ctx.closeChat();
         model.stickerPacks = null;
         model.sticonPacks = null;
+        model.sticonsError = "";
         ctx.clearAccountCache(previousAccount);
         ctx.clearMediaCache();
         clearAccountSends(model, previousAccount);
@@ -285,6 +286,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       ctx.closeChat();
       model.stickerPacks = null;
       model.sticonPacks = null;
+      model.sticonsError = "";
     }
     if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
       ctx.flushSendQueue();

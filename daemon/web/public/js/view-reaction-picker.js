@@ -14,9 +14,9 @@ export function createReactionPickerView(ctx) {
     status = $("reaction-picker-status"),
     retry = $("reaction-picker-retry");
   const touch = globalThis.matchMedia("(pointer: coarse)");
-  let target = null, opener = null, request = 0, failed = false;
+  let target = null, opener = null, request = 0;
   // The tab last looked at; kept until the page is reloaded.
-  let pages = [], current = -1, lastKey = "";
+  let pages = [], drawn = null, current = -1, lastKey = "";
 
   const isCurrent = () =>
     dialog.open && model.account === target?.account &&
@@ -26,11 +26,11 @@ export function createReactionPickerView(ctx) {
   const chosen = () =>
     message()?.reactions?.find((item) => item.mine)?.type || "";
 
-  function setStatus(text, { waiting = false, again = false } = {}) {
-    failed = again;
-    status.textContent = text;
+  function setStatus(text, waiting = false) {
+    status.textContent = status.title = text;
     status.classList.toggle("waiting", waiting);
     status.hidden = !text;
+    const again = Boolean(text) && !waiting;
     // A hidden button would drop the focus out of the dialog.
     if (!again && document.activeElement === retry) dialog.focus();
     retry.hidden = !again;
@@ -45,8 +45,12 @@ export function createReactionPickerView(ctx) {
     trigger.focus({ preventScroll: true });
     dialog.showModal();
     dialog.focus();
-    if (model.sticonPacks?.length) render();
-    else load();
+    if (model.sticonPacks?.length) {
+      render();
+      setStatus(model.sticonsError);
+      // What is there can be used while the rest is asked for again.
+      if (model.sticonsError) load({ quiet: true });
+    } else load();
   }
   function closeReactionPicker() {
     if (!dialog.open) return;
@@ -60,6 +64,7 @@ export function createReactionPickerView(ctx) {
   }
   function clear() {
     pages = [];
+    drawn = null;
     current = -1;
     title.textContent = t("moreReactions");
     tabs.replaceChildren();
@@ -67,22 +72,21 @@ export function createReactionPickerView(ctx) {
     panel.removeAttribute("aria-labelledby");
   }
 
-  async function load(refresh = false) {
+  /** The emoji on show stay until there are others. */
+  async function load({ refresh = false, quiet = false } = {}) {
     const run = ++request;
-    if (dialog.contains(document.activeElement)) dialog.focus();
-    clear();
-    if (!ctx.isTransportReady()) {
-      setStatus(t("offlineAction"), { again: true });
-      return;
+    if (!quiet) setStatus(t("loading"), true);
+    let problem = t("offlineAction");
+    if (ctx.isTransportReady()) {
+      try {
+        problem = await ctx.loadSticons(refresh);
+      } catch (error) {
+        problem = error?.message || t("sticonsUnavailable");
+      }
     }
-    setStatus(t("loading"), { waiting: true });
-    try {
-      await ctx.loadSticons(refresh);
-      if (run === request && isCurrent()) render();
-    } catch (error) {
-      if (run !== request || !isCurrent()) return;
-      setStatus(error?.message || t("sticonsUnavailable"), { again: true });
-    }
+    if (run !== request || !isCurrent()) return;
+    if (model.sticonPacks !== drawn) render();
+    setStatus(problem);
   }
 
   function makeTab({ key, name, picture }, index) {
@@ -111,7 +115,10 @@ export function createReactionPickerView(ctx) {
     return image;
   }
   function render() {
+    const focus = document.activeElement, top = panel.scrollTop;
+    const type = focus.dataset.reactionType, inTabs = tabs.contains(focus);
     clear();
+    drawn = model.sticonPacks;
     const recent = ctx.recentSticons();
     pages = (model.sticonPacks || []).map((pack) => ({
       key: String(pack.id),
@@ -119,10 +126,7 @@ export function createReactionPickerView(ctx) {
       picture: tabPicture(pack),
       items: (pack.sticons || []).map((sticon) => ({ pack, sticon })),
     }));
-    if (!pages.length) {
-      setStatus(t("sticonsUnavailable"), { again: true });
-      return;
-    }
+    if (!pages.length) return;
     if (recent.length) {
       pages.unshift({
         key: RECENT,
@@ -134,8 +138,12 @@ export function createReactionPickerView(ctx) {
     pages.forEach((page, index) => page.tab = makeTab(page, index));
     tabs.replaceChildren(...pages.map((page) => page.tab));
     showPage(Math.max(0, pages.findIndex((page) => page.key === lastKey)));
+    panel.scrollTop = top;
+    const cell = type &&
+      grid.querySelector(`[data-reaction-type="${CSS.escape(type)}"]`);
+    if (cell) cell.focus({ preventScroll: true });
     // Under a finger its ring would look like a choice already made.
-    if (document.activeElement === dialog && !touch.matches) {
+    else if (type || inTabs || (focus === dialog && !touch.matches)) {
       pages[current].tab.focus({ preventScroll: true });
     }
   }
@@ -156,10 +164,6 @@ export function createReactionPickerView(ctx) {
     title.textContent = page.name;
     grid.replaceChildren(...page.items.map(makeCell));
     panel.scrollTop = 0;
-    setStatus(
-      page.items.length ? "" : t("sticonsUnavailable"),
-      { again: !page.items.length },
-    );
     markChosen();
   }
   function makeCell({ pack, sticon }) {
@@ -208,7 +212,7 @@ export function createReactionPickerView(ctx) {
   }
   /** The connection is back. */
   function resumeReactionPicker() {
-    if (dialog.open && failed) load(Boolean(model.sticonPacks));
+    if (dialog.open && !retry.hidden) load();
   }
 
   tabs.addEventListener("keydown", (event) => {
@@ -249,8 +253,9 @@ export function createReactionPickerView(ctx) {
     cells[next].tabIndex = 0;
     cells[next].focus();
   });
-  retry.addEventListener("click", () => load(true));
-  $("reaction-picker-refresh").addEventListener("click", () => load(true));
+  for (const button of [retry, $("reaction-picker-refresh")]) {
+    button.addEventListener("click", () => load({ refresh: true }));
+  }
   $("reaction-picker-close").addEventListener("click", closeReactionPicker);
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) closeReactionPicker();

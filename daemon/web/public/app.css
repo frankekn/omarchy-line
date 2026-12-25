@@ -4789,10 +4789,53 @@ button.mention {
   overflow: hidden auto;
   overscroll-behavior: contain;
   padding: 0 20px max(20px, env(safe-area-inset-bottom, 0px));
-  text-align: center;
 }
-.reaction-picker-panel > .loading-message {
+/* Alone in the dialog, or one line below the emoji there are. */
+.reaction-picker-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+  padding: 8px 20px max(12px, env(safe-area-inset-bottom, 0px));
+  color: var(--muted);
+}
+.reaction-picker-notice:not(:has(> :not([hidden]))) {
+  display: none;
+}
+.reaction-picker:not(:has(.sticon-cell)) .reaction-picker-panel {
+  flex: 0;
+  padding: 0;
+}
+.reaction-picker:not(:has(.sticon-cell)) .reaction-picker-notice {
+  flex: 1;
+  align-content: center;
+}
+.reaction-picker-notice > p {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+/* Below the emoji it must not take their room; its title has all the words. */
+.reaction-picker:has(.sticon-cell) .reaction-picker-notice > p {
+  display: -webkit-box;
+  flex: 1 1 12rem;
+  overflow: hidden;
+  font-size: calc(12rem / 14);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.reaction-picker .reaction-picker-notice > p[hidden] {
+  display: none;
+}
+.reaction-picker-notice > p.waiting {
+  opacity: 0;
+  animation: show-when-slow 140ms ease-out 250ms forwards;
+}
+.reaction-picker-notice > .secondary {
+  min-height: 44px;
 }
 .reaction-picker-grid {
   display: grid;

@@ -66,6 +66,8 @@ export function createModel() {
     mentionOpen: false,
     stickerPacks: null,
     sticonPacks: null,
+    // Why those may be incomplete; the picker then asks again when it opens.
+    sticonsError: "",
     stickerOpen: false,
     // The pack last looked at; kept until the page is reloaded.
     stickerTab: "",

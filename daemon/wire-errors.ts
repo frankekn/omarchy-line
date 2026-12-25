@@ -239,6 +239,10 @@ export const WIRE_ERROR_CATALOG = {
     zh: "你沒有這組 LINE 表情貼",
     en: "You don't have this LINE emoji pack",
   },
+  STICON_PACK_UNREADABLE: {
+    zh: "這組 LINE 表情貼的資料讀不到，請稍後再試",
+    en: "Couldn't read this LINE emoji pack. Try again later.",
+  },
   STICON_REFUSED: {
     zh: "LINE 不接受這個表情貼",
     en: "LINE didn't accept this emoji",

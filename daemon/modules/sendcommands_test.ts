@@ -1,7 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import type { Client } from "@evex/linejs";
 import { fileTargetRefusal, sendArgs } from "./media-rules.ts";
-import type { PluginSticonPackage } from "./sticons.ts";
 import {
   handlePreLoginClipboardCommand,
   handleSendCommand,
@@ -42,7 +41,7 @@ function fakeDeps(
     stickerPackages: () => Promise.resolve([]),
     stickerListRefusal: (e) => ({ ok: false, error: String(e) }),
     sendSticker: () => Promise.resolve({ ok: true }),
-    sticonPackages: () => Promise.resolve([]),
+    sticonPackages: () => Promise.resolve({ packages: [] }),
     sticonPack: () => Promise.resolve("你沒有這組 LINE 表情貼"),
     reactionPickable: ["UNDO", "NICE", "LOVE", "FUN", "AMAZING", "SAD", "OMG"],
     reactionsByMessage: new Map(),
@@ -215,7 +214,7 @@ Deno.test("reactions lists LINE emoji after the six, in the bar's order", async 
 
 /** One `react`, against a pack or a refusal, and what LINE was asked. */
 async function reactWith(
-  pack: PluginSticonPackage | string,
+  pack: { version: number; animated: boolean } | string,
   answer: () => Promise<unknown> = () => Promise.resolve(),
   type = MOON,
 ) {
@@ -231,14 +230,29 @@ async function reactWith(
   );
   return { reply, asked };
 }
-const pack = {
-  id: PACK,
-  name: "Moon",
-  version: 3,
-  animated: false,
-  iconUrl: "",
-  sticons: [],
-};
+const pack = { version: 3, animated: false };
+
+Deno.test("sticons says why its packs may be incomplete, for every language", async () => {
+  const ask = (error?: string) =>
+    handleSendCommand(
+      { cmd: "sticons" },
+      fakeDeps({
+        sticonPackages: () =>
+          Promise.resolve({ packages: [], ...(error ? { error } : {}) }),
+      }),
+    );
+  assertEquals(await ask(), { ok: true, data: { packages: [] } });
+  const error = "LINE 表情貼清單讀不到：連不上 LINE，稍後重試";
+  assertEquals(await ask(error), {
+    ok: true,
+    data: {
+      packages: [],
+      error,
+      code: "STICONS_LOAD_FAILED",
+      params: { detail: "連不上 LINE，稍後重試" },
+    },
+  });
+});
 
 Deno.test("react sends a LINE emoji with what its pack says", async () => {
   const still = await reactWith(pack);

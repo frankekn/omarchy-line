@@ -402,6 +402,13 @@ const STICKER_TIMEOUT_MS = 15_000;
 const STICKER_MAX_JSON_BYTES = 1024 * 1024;
 
 const stickerLimit = limiter(STICKER_MAX_INFLIGHT);
+let stickerPacks: { at: number; packages: PluginStickerPackage[] } = {
+  at: 0,
+  packages: [],
+};
+/** One load at a time; see stickerPackages(). */
+let stickerLoad: Promise<PluginStickerPackage[]> | null = null;
+let stickerLoadGeneration = -1;
 
 // The block between the enil:shoppage markers is sliced out verbatim by
 // daemon/sticker_test.ts on top of the sticker block and a prelude holding a
@@ -547,8 +554,7 @@ async function loadStickerPackages(): Promise<PluginStickerPackage[]> {
 }
 
 /**
- * The account's packages, at most an hour old. `keep` can refuse to cache an
- * answer that is good enough only for now.
+ * The owned packages, at most an hour old.
  *
  * One load at a time. A second panel -- or a double click on the picker --
  * would otherwise start another shop call per page and another CDN fetch per
@@ -557,49 +563,38 @@ async function loadStickerPackages(): Promise<PluginStickerPackage[]> {
  * instead of queueing behind it: that load is seconds old, which is what the
  * button was asking for.
  */
-export function makePackCache<T>(
-  load: () => Promise<T>,
-  keep: (packs: T) => boolean = () => true,
-) {
-  let kept: { at: number; packs: T } | null = null;
-  let running: { generation: number; packs: Promise<T> } | null = null;
-  return {
-    get(refresh: boolean): Promise<T> {
-      if (!refresh && kept && stickersFresh(kept.at, Date.now())) {
-        return Promise.resolve(kept.packs);
-      }
-      const generation = sessionGeneration;
-      if (running?.generation !== generation) {
-        const job = {
-          generation,
-          packs: load().then((packs) => {
-            if (!client || sessionGeneration !== generation) {
-              throw new Error("尚未登入");
-            }
-            if (keep(packs)) kept = { at: Date.now(), packs };
-            return packs;
-          }).finally(() => {
-            if (running === job) running = null;
-          }),
-        };
-        running = job;
-      }
-      return running!.packs;
-    },
-    clear(): void {
-      kept = null;
-      running = null;
-    },
-  };
+function stickerPackages(refresh: boolean): Promise<PluginStickerPackage[]> {
+  if (!refresh && stickersFresh(stickerPacks.at, Date.now())) {
+    return Promise.resolve(stickerPacks.packages);
+  }
+  const generation = sessionGeneration;
+  if (!stickerLoad || stickerLoadGeneration !== generation) {
+    const load = loadStickerPackages()
+      .then((packages) => {
+        if (!client || sessionGeneration !== generation) {
+          throw new Error("尚未登入");
+        }
+        stickerPacks = { at: Date.now(), packages };
+        return packages;
+      })
+      .finally(() => {
+        if (stickerLoad === load) {
+          stickerLoad = null;
+          stickerLoadGeneration = -1;
+        }
+      });
+    stickerLoad = load;
+    stickerLoadGeneration = generation;
+  }
+  return stickerLoad;
 }
 
-const stickerCache = makePackCache(loadStickerPackages);
-const stickerPackages = stickerCache.get;
-
 /** Logout clears the owned list: a different account owns different
- * packages. */
+ * packages. Wraps the three reassignments logoutClaimed made. */
 export function resetStickerCache(): void {
-  stickerCache.clear();
+  stickerPacks = { at: 0, packages: [] };
+  stickerLoad = null;
+  stickerLoadGeneration = -1;
 }
 
 export {
@@ -610,5 +605,6 @@ export {
   stickerArgs,
   stickerListRefusal,
   stickerPackages,
+  stickersFresh,
 };
 export type { ShopSummary };

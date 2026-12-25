@@ -344,12 +344,102 @@ async function waits(h) {
   await picker.getByRole("button", { name: "Refresh" }).click();
   await retry.waitFor();
   assert.match(await status.textContent(), /offline|connect/i);
+  assert.equal(await cell("Emoji 1").isVisible(), true, "still to be used");
   mode = "pass";
   refusing = false;
   await tab("LINE Basic Emoji").waitFor({ timeout: 15000 });
   h.step("offline says so, and the list comes with the connection");
   await page.keyboard.press("Escape");
   assert.deepEqual(reacts(), []);
+  await context.close();
+}
+
+/** The daemon could not ask the shop, or not read a pack. */
+async function incomplete(h) {
+  const pack = (id, name, alts) => ({
+    id,
+    name,
+    version: 1,
+    animated: false,
+    iconUrl: "",
+    sticons: alts.map((alt, i) => ({
+      id: `00${i + 1}`,
+      url:
+        `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${id}/android/00${
+          i + 1
+        }.png`,
+      alt,
+    })),
+  });
+  const basic = pack(BASIC, "Basic", ["one", "two"]),
+    owned = pack("5f01", "Owned", ["mine", "yours"]);
+  const down = {
+    error: "LINE 表情貼清單讀不到：連不上 LINE，稍後重試",
+    code: "STICONS_LOAD_FAILED",
+    params: { detail: "連不上 LINE，稍後重試" },
+  };
+  let reply = { packages: [basic], ...down };
+  const asked = [];
+  const { context, page, picker, tab, cell, open, more } = await openPage(h, {
+    hooks: {
+      client(frame, connection) {
+        if (frame.cmd !== "sticons") return true;
+        asked.push(Boolean(frame.refresh));
+        connection.socket.send(
+          JSON.stringify({ id: frame.id, ok: true, data: reply }),
+        );
+        return false;
+      },
+    },
+  });
+  const id = `${LUNCH}-m1`;
+  const status = page.locator("#reaction-picker-status"),
+    retry = picker.getByRole("button", { name: "Retry" });
+  const said = async () => {
+    await retry.waitFor();
+    assert.equal(
+      await status.textContent(),
+      "Couldn't load your LINE emoji: Can't reach LINE — try again later",
+    );
+  };
+  await open(LUNCH);
+  await more(id);
+  await said();
+  assert.equal(await cell("one").isVisible(), true, "what there is works");
+  await page.keyboard.press("Escape");
+  await more(id);
+  await said();
+  await until(() => asked.length === 2, "asked again when it opens");
+  assert.deepEqual(asked, [false, false]);
+  h.step("a first load without the shop offers LINE's packs, and Retry");
+
+  reply = { packages: [basic, owned] };
+  await retry.click();
+  await tab("Owned").click();
+  assert.equal(await retry.isVisible(), false);
+  assert.equal(await status.isVisible(), false);
+  await cell("yours").click();
+  await more(id);
+  await tab("Recent").click();
+  await cell("yours").waitFor();
+  assert.equal(asked.length, 3, "a complete list is not asked for again");
+  // A daemon that has just restarted knows nothing but LINE's own.
+  reply = { packages: [basic], ...down };
+  await picker.getByRole("button", { name: "Refresh" }).click();
+  await said();
+  assert.equal(await cell("yours").isVisible(), true, "the recent ones stay");
+  await tab("Owned").click();
+  await cell("mine").focus();
+  reply = { packages: [basic, { ...owned, sticons: [] }] };
+  await picker.getByRole("button", { name: "Refresh" }).click();
+  await page.getByText("Some LINE emoji could not be loaded").waitFor();
+  assert.equal(await cell("mine").isVisible(), true, "nor does a pack empty");
+  await page.keyboard.press("Escape");
+  reply = { packages: [basic, owned] };
+  await more(id);
+  await until(async () => !await retry.isVisible(), "whole again");
+  assert.equal(await cell("mine").isVisible(), true);
+  h.step("a failed refresh keeps the emoji there were and says so");
   await context.close();
 }
 
@@ -425,6 +515,7 @@ async function onNarrow(h) {
 export async function reactionEmoji(h) {
   await shown(h);
   await waits(h);
+  await incomplete(h);
   await onPhone(h);
   await onNarrow(h);
   await picks(h);

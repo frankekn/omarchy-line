@@ -204,8 +204,10 @@ read receipt and cannot lift an account restriction.
   hosts that resolve to private addresses.
 - The list of LINE emoji for reactions comes from LINE's sticker shop, and each
   pack's contents from LINE's public CDN, without your LINE token. The daemon
-  asks when you open that list, or react with a LINE emoji, and keeps the answer
-  for an hour.
+  asks when you open that list, or react with an emoji from a pack you own, and
+  keeps the answer for an hour. If the shop fails, reactions leave it alone for a
+  minute. A reaction uses an older list at once and renews it in the background,
+  never while the account is restricted.
 - The web page loads stickers and the pictures of their packs, LINE emoji in
   messages, reactions and the reaction picker, FLEX images, and the pictures
   official accounts send as rich

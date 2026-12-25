@@ -7,6 +7,7 @@
  */
 import type { Client } from "@evex/linejs";
 import { pooledMap } from "../pool.ts";
+import { classifyWireError } from "../wire-errors.ts";
 import type { ForwardMediaArgs } from "./forward-media.ts";
 import type { CommandSession } from "./session.ts";
 import type { SentRequestStore } from "./sentrequests.ts";
@@ -57,9 +58,14 @@ export interface SendCommandDeps {
     getPackages: (refresh: boolean) => Promise<unknown[]>,
     send: (args: TalkMessageArgs) => Promise<unknown>,
   ): Promise<Json>;
-  sticonPackages(refresh: boolean): Promise<PluginSticonPackage[]>;
-  /** The pack, or why there is none to react from. */
-  sticonPack(productId: string): Promise<PluginSticonPackage | string>;
+  /** With `error`, the packs may be too few or out of date. */
+  sticonPackages(
+    refresh: boolean,
+  ): Promise<{ packages: PluginSticonPackage[]; error?: string }>;
+  /** What a reaction says of its pack, or why there is none. */
+  sticonPack(
+    productId: string,
+  ): Promise<{ version: number; animated: boolean } | string>;
   reactionPickable: readonly string[];
   /** message id -> reactor mid -> reaction type. */
   reactionsByMessage: ReadonlyMap<string, ReadonlyMap<string, string>>;
@@ -243,8 +249,11 @@ async function runSendCommand(
   }
 
   if (cmd === "sticons") {
-    const packages = await deps.sticonPackages(req.refresh === true);
-    return { ok: true, data: { packages } };
+    const data = await deps.sticonPackages(req.refresh === true);
+    return {
+      ok: true,
+      data: { ...data, ...(data.error ? classifyWireError(data.error) : {}) },
+    };
   }
 
   if (cmd === "react") {

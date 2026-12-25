@@ -1,19 +1,27 @@
 /**
  * The LINE emoji (sticon) packs a reaction can be picked from: LINE's own two,
- * then the ones the account owns. Loaded and cached like stickers.
+ * then the ones the account owns. What the shop says (which packs, for an
+ * hour) and what each pack's public meta.json says are kept apart, so a
+ * failure of either costs only its own part.
  *
  * Dependency direction: imports from below -- stickers (shop pages, product
- * JSON fetcher, cache), protocol (id shapes, picture URL), restriction,
- * session, text. socket.ts calls it; login.ts clears it on logout.
+ * JSON fetcher), protocol (id shapes, picture URL), restriction, session,
+ * text. socket.ts calls it; login.ts clears it on logout.
  */
 import { STICON_ID, STICON_PRODUCT_ID, sticonImageUrl } from "./protocol.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
-import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
+import {
+  automaticWorkSignal,
+  client,
+  sessionGeneration,
+  sessionIsCurrent,
+  withAutomaticTrafficGuard,
+} from "./session.ts";
 import {
   fetchPackJson,
-  makePackCache,
   ownedSummaries,
   type ShopSummary,
+  stickersFresh,
 } from "./stickers.ts";
 import { classifyLoginError, refusalText, RESTRICTED_TEXT } from "./text.ts";
 import type { Json } from "./types.ts";
@@ -38,11 +46,22 @@ export interface PluginSticonPackage {
 
 type SticonList = Pick<PluginSticonPackage, "animated" | "sticons">;
 
-interface Catalogue {
-  packages: PluginSticonPackage[];
-  /** Why the owned packs are missing. */
-  shopError?: string;
+/** What one session has learned. A late answer lands in its own session's. */
+interface Kept {
+  generation: number;
+  /** Null until the shop has answered once. */
+  owned: ShopSummary[] | null;
+  at: number;
+  /** The shop's last answer was no answer. */
+  failure: { at: number; error: string } | null;
+  /** Each pack's last good list, and the pack version it was read for. */
+  lists: Map<string, SticonList & { version: number }>;
+  shop: Promise<void> | null;
+  reading: Map<string, Promise<void>>;
 }
+
+/** How long reactions leave a shop alone that just failed. */
+const SHOP_RETRY_MS = 60_000;
 
 const SHOP_ID = "sticonshop";
 const CDN = "https://stickershop.line-scdn.net/sticonshop/v1";
@@ -93,83 +112,150 @@ export function withLinePacks(owned: readonly ShopSummary[]): ShopSummary[] {
   return [...first, ...rest.values()];
 }
 
-async function loadCatalogue(): Promise<Catalogue> {
-  const owner = client, generation = sessionGeneration;
-  const check = () => {
-    if (!owner || !sessionIsCurrent(owner, generation)) {
-      throw new Error("尚未登入");
-    }
-  };
-  check();
-  let owned: ShopSummary[] = [];
-  let shopError = restriction ? RESTRICTED_TEXT : undefined;
-  if (!shopError) {
-    try {
-      owned = await ownedSummaries(
-        owner!,
-        SHOP_ID,
-        (id) => STICON_PRODUCT_ID.test(id),
-      );
-    } catch (e) {
-      check();
-      // Answered with LINE's packs below, so nobody above sees this error.
-      if (classifyLoginError(e) === "restricted") haltForRestriction(e);
-      shopError = refusalText(e);
-    }
+let kept: Kept | null = null;
+
+function keptNow(): Kept {
+  if (kept?.generation !== sessionGeneration) {
+    kept = {
+      generation: sessionGeneration,
+      owned: null,
+      at: 0,
+      failure: null,
+      lists: new Map(),
+      shop: null,
+      reading: new Map(),
+    };
   }
-  check();
-  const summaries = withLinePacks(owned);
-  const lists = await Promise.all(
-    summaries.map(({ id }) =>
-      fetchPackJson(
-        `${CDN}/${id}/sticon/iphone/meta.json`,
-        (raw) => parseSticonPack(id, raw),
-      )
-    ),
-  );
-  check();
-  const packages = summaries.map(({ id, name, version }, i) => ({
-    id,
-    name: name || id,
-    version,
-    animated: lists[i]?.animated ?? false,
-    iconUrl: `${CDN}/product/${id}/android/tab_on.png`,
-    sticons: lists[i]?.sticons ?? [],
-  }));
-  const empty = packages.filter((pack) => !pack.sticons.length).length;
-  console.log(
-    `[sticons] ${packages.length} packages, ${empty} without a list` +
-      (shopError ? ", shop unavailable" : ""),
-  );
-  return { packages, ...(shopError ? { shopError } : {}) };
+  return kept;
 }
 
-/** Without the owned packs or LINE's own lists, the next request asks again. */
-const cache = makePackCache(
-  loadCatalogue,
-  ({ packages, shopError }) =>
-    !shopError &&
-    LINE_PACKS.every((_, i) => packages[i].sticons.length > 0),
-);
+/** Which packs the account owns. A failure is noted and keeps the last ones. */
+function askShop(now: Kept): Promise<void> {
+  const read = async () => {
+    const owner = client;
+    const check = () => {
+      if (!owner || !sessionIsCurrent(owner, now.generation)) {
+        throw new Error("尚未登入");
+      }
+    };
+    check();
+    let reason = RESTRICTED_TEXT;
+    if (!restriction) {
+      try {
+        const owned = await ownedSummaries(
+          owner!,
+          SHOP_ID,
+          (id) => STICON_PRODUCT_ID.test(id),
+        );
+        check();
+        now.owned = owned;
+        now.at = Date.now();
+        now.failure = null;
+        return;
+      } catch (e) {
+        check();
+        // Nobody above sees this error.
+        if (classifyLoginError(e) === "restricted") haltForRestriction(e);
+        reason = refusalText(e);
+      }
+    }
+    now.failure = {
+      // A restricted account asks nothing anyway; once lifted it need not wait.
+      at: restriction ? 0 : Date.now(),
+      error: `LINE 表情貼清單讀不到：${reason}`,
+    };
+  };
+  return now.shop ??= read().finally(() => now.shop = null);
+}
 
+/** Reads a pack's list, unless it is there for this version. */
+async function readList(
+  now: Kept,
+  { id, version }: ShopSummary,
+): Promise<void> {
+  if (now.lists.get(id)?.version === version) return;
+  let job = now.reading.get(id);
+  if (!job) {
+    job = fetchPackJson(
+      `${CDN}/${id}/sticon/iphone/meta.json`,
+      (raw) => parseSticonPack(id, raw),
+    ).then((list) => {
+      if (list) now.lists.set(id, { ...list, version });
+    }).finally(() => now.reading.delete(id));
+    now.reading.set(id, job);
+  }
+  await job;
+}
+
+/** `error` says why the packs may be too few or out of date. */
 export async function sticonPackages(
   refresh: boolean,
-): Promise<PluginSticonPackage[]> {
-  return (await cache.get(refresh)).packages;
+): Promise<{ packages: PluginSticonPackage[]; error?: string }> {
+  const now = keptNow();
+  if (
+    refresh || !now.owned || now.failure || !stickersFresh(now.at, Date.now())
+  ) await askShop(now);
+  const packs = withLinePacks(now.owned ?? []);
+  await Promise.all(packs.map((pack) => readList(now, pack)));
+  if (now !== kept || now.generation !== sessionGeneration) {
+    throw new Error("尚未登入");
+  }
+  return {
+    packages: packs.map(({ id, name, version }) => {
+      const list = now.lists.get(id);
+      return {
+        id,
+        name: name || id,
+        version,
+        animated: list?.animated ?? false,
+        iconUrl: `${CDN}/product/${id}/android/tab_on.png`,
+        sticons: list?.sticons ?? [],
+      };
+    }),
+    ...(now.failure ? { error: now.failure.error } : {}),
+  };
 }
 
-/** The pack to react from, or the sentence that says why there is none. */
+/**
+ * What a reaction must say of its pack, or the sentence that says why it
+ * cannot. It waits for LINE only when nothing at all is known of the pack.
+ */
 export async function sticonPack(
   productId: string,
-): Promise<PluginSticonPackage | string> {
-  const { packages, shopError } = await cache.get(false);
-  return packages.find((pack) => pack.id === productId) ??
-    (shopError
-      ? `LINE 表情貼清單讀不到：${shopError}`
-      : "你沒有這組 LINE 表情貼");
+): Promise<{ version: number; animated: boolean } | string> {
+  const now = keptNow();
+  const official = LINE_PACKS.some((pack) => pack.id === productId);
+  const failedLately = now.failure !== null &&
+    Date.now() - now.failure.at < SHOP_RETRY_MS;
+  if (!official && !failedLately) {
+    if (!now.owned) await askShop(now);
+    else if (!stickersFresh(now.at, Date.now())) refreshLater(now);
+  }
+  const pack = withLinePacks(now.owned ?? []).find(({ id }) =>
+    id === productId
+  );
+  if (!pack) {
+    return !now.owned && now.failure
+      ? now.failure.error
+      : "你沒有這組 LINE 表情貼";
+  }
+  if (!official && !now.lists.has(productId)) await readList(now, pack);
+  const list = now.lists.get(productId);
+  // LINE's own two are known to be still.
+  return official || list
+    ? { version: pack.version, animated: list?.animated ?? false }
+    : "這組 LINE 表情貼的資料讀不到，請稍後再試";
+}
+
+/** Nobody asked for this one, so a restriction or a logout calls it off. */
+function refreshLater(now: Kept): void {
+  if (!client || restriction) return;
+  const signal = automaticWorkSignal(client, now.generation);
+  if (signal.aborted) return;
+  withAutomaticTrafficGuard(() => askShop(now), signal).catch(() => {});
 }
 
 /** Logout: another account owns other packs. */
 export function resetSticonCache(): void {
-  cache.clear();
+  kept = null;
 }

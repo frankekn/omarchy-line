@@ -49,13 +49,15 @@ export interface LocalBridgeBus {
 }
 
 /**
- * Background reads that only look people or stored messages up. They have a
- * bounded queue of their own, so neither media nor a send waits for a slow one.
+ * Background reads that only look something up: people, stored messages, packs
+ * of LINE emoji. They have a bounded queue of their own, so neither media nor
+ * a send waits for a slow one.
  */
 export const BRIDGE_LOOKUP_COMMANDS: ReadonlySet<string> = new Set([
   "chatMedia",
   "members",
   "reactions",
+  "sticons",
 ]);
 
 export const BRIDGE_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
@@ -154,15 +156,18 @@ const READ_OVERTAKES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * One connection's ordinary commands, in receive order, with two exceptions.
+ * One connection's ordinary commands, in receive order, with three exceptions.
  * A `history` carrying `overtakeSends: true` skips the commands above, so
  * opening another chat does not wait for LINE to accept a message. Reads keep
  * their own order. A detached command starts in order, but nothing behind it
- * waits for it to finish.
+ * waits for it to finish. A `react` may have to look its pack up first, so only
+ * the next `react` waits for it: a change or an undo never passes the reaction
+ * it follows.
  */
 export function createOrdinaryQueue() {
   let all: Promise<void> = Promise.resolve();
   let reads: Promise<void> = Promise.resolve();
+  let reacting: Promise<void> | null = null;
   return {
     run(
       req: Record<string, unknown>,
@@ -171,6 +176,16 @@ export function createOrdinaryQueue() {
       const cmd = String(req.cmd ?? "");
       const overtakes = cmd === "history" && req.overtakeSends === true;
       const earlier = all;
+      if (cmd === "react") {
+        return earlier.then(() => {
+          const job = reacting ? reacting.then(work) : work();
+          const settled = job.catch(() => {}).then(() => {
+            if (reacting === settled) reacting = null;
+          });
+          reacting = settled;
+          return job;
+        });
+      }
       const job = (overtakes ? reads : earlier).then(work);
       if (DETACHED_COMMANDS.has(cmd)) return job;
       const settled = job.catch(() => {});

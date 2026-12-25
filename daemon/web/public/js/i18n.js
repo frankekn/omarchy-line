@@ -211,7 +211,10 @@ const strings = {
   reactionsUnavailable: ["無法載入表情名單", "Could not load reactions"],
   moreReactions: ["更多表情", "More reactions"],
   lineEmoji: ["LINE 表情貼", "LINE emoji"],
-  sticonsUnavailable: ["無法載入 LINE 表情貼", "Could not load LINE emoji"],
+  sticonsUnavailable: [
+    "有些 LINE 表情貼無法載入",
+    "Some LINE emoji could not be loaded",
+  ],
   unsend: ["收回", "Unsend"],
   confirmUnsend: ["確定要收回這則訊息？", "Unsend this message?"],
   unsent: ["已收回訊息", "Message unsent"],
@@ -715,6 +718,10 @@ export const wireErrors = {
   STICON_PACK_NOT_OWNED: [
     "你沒有這組 LINE 表情貼",
     "You don't have this LINE emoji pack",
+  ],
+  STICON_PACK_UNREADABLE: [
+    "這組 LINE 表情貼的資料讀不到，請稍後再試",
+    "Couldn't read this LINE emoji pack. Try again later.",
   ],
   STICON_REFUSED: [
     "LINE 不接受這個表情貼",

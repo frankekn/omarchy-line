@@ -573,6 +573,9 @@ share one background lane of at most four across the daemon, with replies
 still matched by `id`.
 They may come back after interactive commands sent later. State-changing
 commands (send, reply, unsend, …) still run in receive order.
+`react` starts in receive order too, but only the next `react` waits for it: a
+change or an `UNDO` never passes the reaction it follows, and a pack that has to
+be looked up does not hold back a message.
 `forwardMedia` also starts in receive order, but later commands do not wait for
 it, because it may have to download the original first. A message sent right
 after it can therefore arrive earlier. The daemon refuses an unsupported `to`
@@ -584,13 +587,13 @@ LINE, the reply is `傳送失敗` (`SEND_FAILED`): the message may have gone out
 do not send it again automatically.
 A `history` with `overtakeSends: true` does not wait for earlier sends, draft
 updates, `markRead` or `reactions` on its connection, so its page can lack a
-message still being sent. It waits for every other earlier command. Without the
-field it waits for all of them.
+message still being sent. It waits for every other earlier command except
+`react`. Without the field it waits for all of them except `react`.
 The lane and each connection have bounded queues; when full, these commands
 may answer `媒體請求過多，請稍後再試` instead of waiting.
 
-`chatMedia` replies independently of ordinary commands too, and shares the
-per-connection limit of `members` below.
+`chatMedia` and `sticons` reply independently of ordinary commands too, and
+share the per-connection limit of `members` below.
 
 `members` also replies independently of ordinary commands. Its in-memory cache
 is shared across clients for ten minutes; cache hits bypass network queues.
@@ -887,11 +890,20 @@ hundreds of KB.
 ] }
 ```
 
-LINE's own two packs come first, then up to 100 the account owns. The list is
-cached and cleared like `stickers`. A pack whose `meta.json` cannot be read has
-an empty `sticons`. When the shop cannot be read, the reply still has LINE's
-two packs, and the next request asks the shop again. The daemon does not check
-that the pictures exist.
+LINE's own two packs come first, then up to 100 the account owns, kept for an
+hour and until logout. When the shop cannot be read, the reply has the packs it
+last listed, or only LINE's two, and says why in `error` (with `code` and
+`params` like a refusal). The next request then asks the shop again. A pack
+whose `meta.json` cannot be read keeps its last list. Without one `sticons` is
+empty, `animated` says nothing, and the next request reads it again. The daemon
+does not check that the pictures exist.
+
+`react` does not wait for this list. LINE's two packs need no lookup. For an
+owned pack it uses a list older than an hour and renews it in the background,
+except while the account is restricted. It asks the shop only when it never
+answered in this session, and not within a minute of a failure. A pack whose
+own list was never read is read then, and refused with `STICON_PACK_UNREADABLE`
+when that fails.
 
 `unsend` only takes back **your own** messages. Other people's answer
 `{ok:false, error:"只能收回自己傳的訊息"}`. The sender check runs off the

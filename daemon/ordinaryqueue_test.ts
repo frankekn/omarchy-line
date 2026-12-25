@@ -83,6 +83,41 @@ Deno.test("a forward starts in order but nothing waits for its download", async 
   await h.finish("forward");
 });
 
+Deno.test("only the next reaction waits for a reaction", async () => {
+  const h = harness();
+  h.add("react", { cmd: "react" });
+  h.add("undo", { cmd: "react" });
+  h.add("send", { cmd: "send" });
+  h.add("react3", { cmd: "react" });
+  await h.settle();
+  assertEquals(h.started, ["react", "send"]);
+  await h.finish("send");
+  assertEquals(h.started, ["react", "send"], "not before the undo");
+  await h.finish("react");
+  assertEquals(h.started, ["react", "send", "undo"]);
+  await h.finish("undo");
+  assertEquals(h.started.at(-1), "react3");
+  await h.finish("react3");
+  // And one with nothing to wait for starts in its place.
+  h.add("later", { cmd: "react" });
+  h.add("logout", { cmd: "logout" });
+  await h.settle();
+  assertEquals(h.started.slice(-2), ["later", "logout"]);
+});
+
+Deno.test("a failed reaction does not stall the next one", async () => {
+  const queue = createOrdinaryQueue();
+  const failed = queue.run({ cmd: "react" }, () => Promise.reject(new Error()));
+  let ran = false;
+  const next = queue.run({ cmd: "react" }, () => {
+    ran = true;
+    return Promise.resolve();
+  });
+  await failed.catch(() => {});
+  await next;
+  assertEquals(ran, true);
+});
+
 Deno.test("a failed command does not stall the ones behind it", async () => {
   const queue = createOrdinaryQueue();
   const failed = queue.run({ cmd: "send" }, () => Promise.reject(new Error()));
