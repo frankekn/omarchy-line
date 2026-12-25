@@ -460,7 +460,7 @@ export function createLoginView(ctx, opts = {}) {
         $("line-login").contains(document.activeElement);
       $("workspace").hidden = !loggedIn;
       if (keep) $(loggedIn ? "settings-open" : "corner-settings").focus();
-      else if (fromCard) $("chat-list").focus({ preventScroll: true });
+      else if (fromCard) ctx.focusChatList();
     }
     if ($("line-login").hidden !== loggedIn) $("line-login").hidden = loggedIn;
     $("line-logout-row").hidden = !loggedIn;

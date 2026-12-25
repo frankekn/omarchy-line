@@ -136,7 +136,7 @@ a:focus-visible,
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-/* Focus that did not come from the Tab key (js/view-chats.js). */
+/* Focus the reader did not move here by keyboard (js/view-chats.js). */
 .chat-list.quiet-focus:focus-visible {
   outline: none;
 }

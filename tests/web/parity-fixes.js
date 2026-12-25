@@ -424,7 +424,7 @@ export async function shortcutFocus(h) {
     await page.evaluate(() => document.activeElement.id),
     "chat-list",
   );
-  // The focus placed on load draws no ring until the first key press.
+  // The focus placed on load draws no ring, also after a key press.
   const ring = () =>
     page.locator("#chat-list").evaluate((node) => [
       node.matches(":focus-visible"),
@@ -432,7 +432,7 @@ export async function shortcutFocus(h) {
     ]);
   assert.deepEqual(await ring(), [true, "none"]);
   await page.keyboard.press("Shift");
-  assert.deepEqual(await ring(), [true, "solid"]);
+  assert.deepEqual(await ring(), [true, "none"]);
   assert.equal(
     await page.evaluate(() => document.activeElement.id),
     "chat-list",

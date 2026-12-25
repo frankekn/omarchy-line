@@ -3,6 +3,7 @@
 import {
   assert,
   CHAT,
+  KEY,
   phoneKeyboard,
   tapSocket,
   touches,
@@ -355,13 +356,14 @@ async function reactions(h) {
 
 async function focusRing(h) {
   const { context, page, focused } = await openPage(h);
-  const ring = () =>
+  const ringOn = (page) =>
     page.evaluate(() => {
       const { outlineStyle, outlineOffset } = getComputedStyle(
         document.activeElement,
       );
       return outlineStyle === "none" ? "none" : outlineOffset;
     });
+  const ring = () => ringOn(page);
   await until(async () => await focused() === "chat-list", "the list's focus");
   await page.keyboard.press("Shift");
   assert.equal(await ring(), "none", "Shift after loading");
@@ -370,6 +372,17 @@ async function focusRing(h) {
   assert.equal(await focused(), "chat-list");
   await page.keyboard.press("Shift");
   assert.equal(await ring(), "none", "Shift after a click between rows");
+  // Another window had the focus for a while.
+  await page.locator("#chat-list").evaluate((list) => {
+    list.dispatchEvent(new FocusEvent("blur"));
+    list.dispatchEvent(new FocusEvent("focus"));
+  });
+  assert.equal(await ring(), "none", "back from another window");
+  await page.keyboard.press("Control+k");
+  await page.locator("#switcher-input:focus").waitFor();
+  await page.keyboard.press("Escape");
+  await until(async () => await focused() === "chat-list", "back in the list");
+  assert.equal(await ring(), "-2px", "a dialog closed by keyboard");
   // Inside the row: the list cuts off whatever is drawn around it.
   await page.keyboard.press("ArrowDown");
   assert.equal(await ring(), "-2px", "a row reached by an arrow key");
@@ -383,6 +396,23 @@ async function focusRing(h) {
   assert.equal(await focused(), "chat-list");
   assert.equal(await ring(), "-2px", "the list reached by Tab");
   await context.close();
+  // Signing in with the keyboard does not move the focus to the list itself.
+  const fresh = await h.context({
+    locale: "en-US",
+    viewport: { width: 1200, height: 800 },
+  });
+  const signin = await fresh.newPage();
+  await signin.goto(h.base, { waitUntil: "domcontentloaded" });
+  await signin.getByLabel("Web key").fill(KEY);
+  await signin.keyboard.press("Tab");
+  await signin.getByRole("button", { name: "Sign in", exact: true }).focus();
+  await signin.keyboard.press("Enter");
+  await signin.locator("#connection.connected").waitFor();
+  await signin.locator("#chat-list:focus").waitFor();
+  assert.equal(await ringOn(signin), "none", "a sign-in by keyboard");
+  await signin.keyboard.press("Shift");
+  assert.equal(await ringOn(signin), "none", "Shift after that sign-in");
+  await fresh.close();
   h.step("the chat list draws a focus ring only for keyboard moves");
 }
 
