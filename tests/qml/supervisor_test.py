@@ -315,6 +315,45 @@ ShellRoot {
         self.assertIn("RESULT healthy=true", output)
         self.assertTrue(all(a["action"] == "show" for a in actions))
 
+    def test_draft_writer_finishes_each_save_before_the_next(self):
+        with tempfile.TemporaryDirectory(prefix="enil-supervisor-") as tmp:
+            f = Fixture(Path(tmp), {"unit": "active", "responsive": True})
+            shutil.copy2(REPO / "DraftWriter.qml", Path(tmp) / "DraftWriter.qml")
+            with (Path(tmp) / "qmldir").open("a") as qmldir:
+                qmldir.write("singleton DraftWriter 1.0 DraftWriter.qml\n")
+            drafts = Path(tmp) / "drafts.json"
+            qml = '''import QtQuick
+import Quickshell
+ShellRoot {
+  id: root
+  property int next: 3
+  property var saved: []
+  Connections {
+    target: DraftWriter
+    function onWriteSucceeded(content) {
+      root.saved = root.saved.concat([content])
+      if (root.next <= 5) DraftWriter.save(PATH_VALUE, "v" + root.next++)
+    }
+  }
+  Timer {
+    interval: 200; running: true
+    onTriggered: { DraftWriter.save(PATH_VALUE, "v1"); DraftWriter.save(PATH_VALUE, "v2") }
+  }
+  Timer {
+    interval: 2000; running: true
+    onTriggered: console.log("RESULT " + root.saved.join() + " saving=" + DraftWriter.saving)
+  }
+}
+'''.replace("PATH_VALUE", json.dumps(str(drafts)))
+            try:
+                output, _ = f.run(qml, duration=8)
+                self.assertEqual("v5", drafts.read_text())
+            finally:
+                f.close()
+        self.assertNotIn("dropped operation", output)
+        # v3 replaces the queued v2 before it is written.
+        self.assertIn("RESULT v1,v3,v4,v5 saving=false", output)
+
     def test_late_state_directory_does_not_request_recovery(self):
         panel = (REPO / "Panel.qml").read_text().splitlines()
         def method(name):

@@ -508,7 +508,10 @@ channel as replies so a line always arrives whole:
   restarted. Zero the watermark and catch up from `events.json`.
 - `{"chat": <row>, "chatsRevision": N, "boot": "<bootId>"}` is a single chat
   row whose fields moved (a new-message preview, an unsend, an avatar
-  landing) pushed whole. `chatsRevision` is its watermark. A file write
+  landing) pushed whole. Replace the old row: an omitted optional field, such
+  as `hidden`, is cleared. `chatsRevision` is its watermark. When it skips a
+  number, a whole-list rebuild is still waiting in `state.json`. Show the
+  row, but do not treat that file's revision as already seen. A file write
   carrying an older revision is dropped and can never clobber the pushed
   newer value. Whole-list rebuilds (refresh rounds, logout) are not pushed
   and still converge through `state.json`. These frames don't enter the

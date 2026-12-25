@@ -31,6 +31,29 @@ function eventsSince(events, bootId, seenBootId, seenSeq) {
            reload: !first && (restarted || (seen > 0 && oldest > seen + 1)) }
 }
 
+// 推來的一列整列換掉舊的那一列：daemon 省略 hidden／category 就是「沒有了」，
+// 合併的話舊的旗標會留著。
+function patchChats(rows, row) {
+  var out = rows.filter(function(c) { return String(c.mid) !== String(row.mid) })
+  out.push(row)
+  return out.sort(function(a, b) { return Number(b.lastTime || 0) - Number(a.lastTime || 0) })
+}
+
+// 檔案到了，把比它新的那幾列 patch 蓋回去。patches 是 mid → { row, revision }，
+// 只有版本不連續時才有東西。連得上的併進 revision，連不上的繼續留著等下一份檔案。
+function replayChatPatches(rows, patches, revision) {
+  var held = Object.keys(patches || {}).map(function(mid) { return patches[mid] })
+    .filter(function(p) { return p.revision > revision })
+    .sort(function(a, b) { return a.revision - b.revision })
+  var left = {}
+  for (var i = 0; i < held.length; i++) {
+    rows = patchChats(rows, held[i].row)
+    if (held[i].revision === revision + 1) revision = held[i].revision
+    else left[String(held[i].row.mid)] = held[i]
+  }
+  return { rows: rows, revision: revision, patches: left }
+}
+
 // patch 裡值是 undefined 的鍵是「刪掉」不是「設成 undefined」—— 契約是
 // 「沒值的欄位整個不存在」，留一個 undefined key 會讓物件 diff 以為有改動。
 function withFields(m, patch) {

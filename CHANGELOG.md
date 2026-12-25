@@ -99,6 +99,16 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- The panel shows chat names, sender names, previews, quotes and file names as
+  plain text. Markup in them, such as an `<img>` tag, could make the shell
+  fetch a remote address.
+- The panel's chat list no longer skips a full refresh when a newer single-chat
+  update arrives first, and a cleared flag such as hidden no longer sticks.
+- The panel waits for each draft save to finish before starting the next, so a
+  failed save is reported and retried.
+- The panel recovers when a state or event file read never answers, keeps its
+  place when older pictures load behind the image viewer, says when copying or
+  saving a setting fails, and follows Omarchy's animation setting.
 - Deleting a chat or message no longer reports success when it failed. If the
   deletion record cannot be saved, nothing is deleted and the client says so.
   If some local files cannot be removed, the client says that too. A message

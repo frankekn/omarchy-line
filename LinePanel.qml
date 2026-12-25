@@ -185,7 +185,7 @@ PanelWindow {
     opacity: root.open ? 1.0 : 0
 
     Behavior on opacity {
-      NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+      NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
     }
 
     // 擋住冒泡，否則點卡片會被上面那個關閉用的 MouseArea 收走。

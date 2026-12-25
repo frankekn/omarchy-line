@@ -95,6 +95,7 @@ var STRINGS = {
   "cat.official":      { zh: "官方帳號", en: "Official accounts" },
   "copy.noWlcopy":     { zh: "複製失敗：系統裡找不到 wl-copy",
                          en: "Copy failed: wl-copy not found" },
+  "copy.failed":       { zh: "複製失敗", en: "Copy failed" },
   "link.bad":          { zh: "這個連結打不開", en: "Can't open this link" },
 
   // 輸入列 / 傳送
@@ -212,6 +213,7 @@ var STRINGS = {
   "err.renameCategory":  { zh: "重新命名分類失敗", en: "Rename category failed" },
   "err.deleteCategory":  { zh: "刪除分類失敗", en: "Delete category failed" },
   "err.moveCategory":    { zh: "移動分類失敗", en: "Move category failed" },
+  "err.setting":         { zh: "設定沒有存成", en: "Couldn't save the setting" },
   "err.generic":         { zh: "失敗", en: "Failed" },
 
   // EventLog.js

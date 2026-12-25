@@ -27,6 +27,7 @@ Item {
     color: badge.panel.avatarColor(badge.seed)
 
     Text {
+      textFormat: Text.PlainText
       anchors.centerIn: parent
       text: badge.label
       // 底色是固定的深色，白字才一定讀得到 —— 跟著主題走會在淺色主題上消失。

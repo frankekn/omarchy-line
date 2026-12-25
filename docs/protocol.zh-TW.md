@@ -410,8 +410,10 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
   事件也在裡面）。client 拿 `seq` 對自己的 watermark 去重；`boot` 跟已知的
   `bootId` 不同代表 daemon 重啟過，歸零後從 `events.json` 重新補齊。
 - `{"chat": <row>, "chatsRevision": N, "boot": "<bootId>"}`：單一聊天室列
-  欄位變動（新訊息的預覽、收回、頭像補上）時整列推過來。`chatsRevision` 是它的
-  水位線。同一欄位的檔案寫入如果帶著更舊的 revision 抵達，直接丟掉，不能
+  欄位變動（新訊息的預覽、收回、頭像補上）時整列推過來。要換掉整列：省略的選填
+  欄位（例如 `hidden`）代表已清除。`chatsRevision` 跳號時，表示 `state.json` 還有
+  一份整列重建沒收到；先顯示這一列，但不能把那份檔案的版本當成已看過。`chatsRevision`
+  也是這一列的水位線。同一欄位的檔案寫入如果帶著更舊的 revision 抵達，直接丟掉，不能
   蓋回已推播的新值。整列重建（refresh 輪、登出）不推，照舊由 `state.json` 收口。
   這種幀不進事件環、不帶 `seq`。
 

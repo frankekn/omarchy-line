@@ -39,6 +39,7 @@ Item {
   // 圖載不到（離線、CDN 404）時這一格不能是一片空白 —— 那看起來像少了一張，
   // 其實編號還在、按下去照樣送得出去。
   Text {
+    textFormat: Text.PlainText
     anchors.centerIn: parent
     visible: stickerCellImage.downloadFailed || stickerCellImage.status === Image.Error
     text: "?"

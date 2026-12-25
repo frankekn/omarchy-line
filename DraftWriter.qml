@@ -78,7 +78,6 @@ QtObject {
 
   function finishSave(succeeded) {
     if (!root.saving) return
-    root.saving = false
     if (succeeded) {
       var saved = root.current
       root.current = ""
@@ -86,6 +85,14 @@ QtObject {
       root.retryAttempt = 0
       root.writeSucceeded(saved)
     }
+    // Starting the next write inside FileView's completion handler makes it
+    // drop that operation and report a save that has not happened. Stay busy
+    // until the handler has unwound.
+    Qt.callLater(root.saveNext)
+  }
+
+  function saveNext() {
+    root.saving = false
     root.pumpSave()
   }
 }
