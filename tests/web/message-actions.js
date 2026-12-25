@@ -380,6 +380,13 @@ export async function messageActions(h) {
   assert.equal(received.at(-1).contentType, "IMAGE");
   assert.equal(received.at(-1).requestId, picture.requestId);
   loseForward = true;
+  // Hold back the dialog's `close`, which a busy browser delivers late.
+  await page.evaluate(() =>
+    globalThis.addEventListener("close", (event) => {
+      if (!event.target.matches?.(".forward-dialog")) return;
+      event.stopImmediatePropagation();
+    }, { capture: true, once: true })
+  );
   await forwardPicture();
   await toast.filter({
     hasText: "Could not confirm the forward to STUB Alice",
@@ -401,6 +408,7 @@ export async function messageActions(h) {
   await more.focus();
   await more.press("ArrowDown");
   const menu = page.getByRole("menu", { name: "Message actions" });
+  await page.locator("dialog.forward-dialog").dispatchEvent("close");
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
   assert.equal(
     await menu.locator(":focus svg use").getAttribute("href"),
@@ -456,6 +464,15 @@ export async function messageActions(h) {
   await originalReply.evaluate((button) => button.disabled = false);
   h.step("menu-toggle-and-disabled-actions");
 
+  // The stub reads both forwards two seconds later. An event of its own with
+  // the same number would hide an injected one.
+  await until(
+    async () =>
+      (await h.state()).events.filter((event) =>
+        event.kind === "read" && event.chat === "ustub-alice"
+      ).length >= 2,
+    "forwards read",
+  );
   const state = await h.state();
   let injectedSeq = Math.max(0, ...state.events.map((event) => event.seq));
   await page.locator("#messages").evaluate((list) => {

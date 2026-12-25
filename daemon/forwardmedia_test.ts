@@ -224,6 +224,22 @@ Deno.test("an error page saved in place of the media is never forwarded", async 
     const { reply, uploads } = await forward(source);
     assertEquals([reply, uploads], [{ ok: false, error: "下載失敗" }, []]);
   }
+  // An old QuickTime movie opens without `ftyp`.
+  for (const box of ["moov", "mdat", "wide"]) {
+    const original = new Uint8Array([
+      ...[0, 0, 0, 8],
+      ...new TextEncoder().encode(box),
+      ...new Uint8Array(16),
+    ]);
+    const { reply, uploads } = await forward({
+      contentType: "VIDEO",
+      original,
+    });
+    assertEquals([reply, uploads.map((u) => u.oType)], [
+      { ok: true },
+      ["video"],
+    ], box);
+  }
   // A file may hold anything, a saved web page included.
   const page = await forward({ contentType: "FILE", original: ERROR_PAGE });
   assertEquals([page.reply.ok, page.uploads.length], [true, 1]);

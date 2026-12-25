@@ -19,6 +19,7 @@ import { restriction } from "./restriction.ts";
 import { lineAnswered } from "./sentrequests.ts";
 import { automaticWorkSignal, sessionIsCurrent } from "./session.ts";
 import { me } from "./state.ts";
+import { tagAt } from "./video.ts";
 import {
   classifyLoginError,
   downloadErrorText,
@@ -76,15 +77,19 @@ async function originalName(
     FALLBACK_NAMES[type];
 }
 
+/** What a QuickTime movie without `ftyp` can open with. */
+const MOV_BOXES = new Set(["moov", "mdat", "wide", "free", "skip"]);
+
 /**
  * Whether the file is what the message says it is. An expired link can answer
  * with an error page, and an older version may have cached one.
  */
 async function holdsMedia(type: string, path: string): Promise<boolean> {
   if (type === "FILE") return true;
-  const kind = magicKind(await readHead(path, MEDIA_HEAD_BYTES));
+  const head = await readHead(path, MEDIA_HEAD_BYTES);
+  const kind = magicKind(head);
   return type === "VIDEO"
-    ? kind === "video"
+    ? kind === "video" || MOV_BOXES.has(tagAt(head, 4, 4))
     : kind === "image" || kind === "gif";
 }
 

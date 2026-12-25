@@ -38,6 +38,17 @@ export function copyBySelection(text) {
   return copied;
 }
 
+/**
+ * `close` arrives after the dialog is gone, when the reader may already be in
+ * a menu or a field. The browser has restored the focus by itself, unless it
+ * fell to the page.
+ */
+function restoreFocus(target) {
+  if (target?.isConnected && document.activeElement === document.body) {
+    target.focus({ preventScroll: true });
+  }
+}
+
 export function createMessageActionsView(ctx) {
   const model = ctx.model, t = ctx.t;
   let copyDialog = null, forwardDialog = null;
@@ -74,7 +85,7 @@ export function createMessageActionsView(ctx) {
       dialog.addEventListener("close", () => {
         const target = copyDialog.returnFocus;
         copyDialog.returnFocus = null;
-        if (target?.isConnected) target.focus({ preventScroll: true });
+        restoreFocus(target);
       });
     }
     copyDialog.returnFocus = returnFocus;
@@ -251,7 +262,7 @@ export function createMessageActionsView(ctx) {
     dialog.addEventListener("close", () => {
       const target = state.returnFocus;
       state.returnFocus = null;
-      if (target?.isConnected) target.focus({ preventScroll: true });
+      restoreFocus(target);
     });
     state.render = render;
     return state;
