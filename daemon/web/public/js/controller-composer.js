@@ -256,6 +256,10 @@ export function createComposerController(ctx) {
       showMentions(false);
       return;
     }
+    // Text still being composed has not moved the earlier mentions yet.
+    if (text !== model.mentionText) {
+      adjustMentions(model.mentionText, text, cursor);
+    }
     const label = `@${item.name}`;
     ctx.replaceComposerRange(`${label} `, start, cursor);
     const after = ctx.readComposer();

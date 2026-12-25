@@ -264,7 +264,7 @@ export function createUploadController(ctx) {
   }
   /**
    * @param {File[] | FileList} files
-   * @param {{ chat?: string, requestId?: string } | null} [retry]
+   * @param {{ chat?: string, requestId?: string, original?: boolean } | null} [retry]
    */
   async function sendFiles(files, retry = null) {
     const chat = retry?.chat || model.active, account = model.account;
@@ -273,7 +273,8 @@ export function createUploadController(ctx) {
       ctx.toast(t("offlineAction"));
       return;
     }
-    const original = ctx.sendOriginalPhotos();
+    // A retry keeps the choice made for the first attempt.
+    const original = retry?.original ?? ctx.sendOriginalPhotos();
     const items = await snapshotFiles(files, original);
     if (!items.length) return;
     if (model.account !== account) {

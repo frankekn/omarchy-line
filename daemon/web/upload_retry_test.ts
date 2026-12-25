@@ -46,6 +46,7 @@ function setup() {
   const failed: Pending[] = [];
   const sent: Pending[] = [];
   const errors: string[] = [];
+  const payloads: unknown[] = [];
   const controller = createUploadController({
     model,
     t: (key: string) => key,
@@ -61,19 +62,22 @@ function setup() {
     optimistic: (
       chat: string,
       _cmd: string,
-      _payload: unknown,
+      payload: unknown,
       details: { uploadId: string; status?: string; fileName?: string },
-    ) => ({
-      chat,
-      requestId: details.uploadId,
-      status: details.status,
-      fileName: details.fileName,
-    }),
+    ) => {
+      payloads.push(payload);
+      return {
+        chat,
+        requestId: details.uploadId,
+        status: details.status,
+        fileName: details.fileName,
+      };
+    },
     persistOptimistic: (_chat: string, message: Pending) =>
       failed.push(message),
     sendOptimistic: (_chat: string, message: Pending) => sent.push(message),
   });
-  return { model, controller, failed, sent, errors };
+  return { model, controller, failed, sent, errors, payloads };
 }
 
 const text = (name: string) => new File(["hello"], name);
@@ -139,6 +143,24 @@ Deno.test("a failed retry keeps only the row it was replacing", async () => {
     assertEquals(failed, []);
     const files = model.files as Map<string, File>;
     assertEquals(files.get("old")?.name, "again.txt");
+  });
+});
+
+Deno.test("a retry keeps the original-photo choice of the first attempt", async () => {
+  const { FakeXHR } = fakeUploads([]);
+  await withXhr(FakeXHR, async () => {
+    const { controller, payloads } = setup();
+    for (const original of [true, false]) {
+      await controller.sendFiles([text("photo.txt")], {
+        chat: "c1",
+        requestId: "old",
+        original,
+      });
+    }
+    assertEquals(payloads, [
+      { path: "/up/1", original: true },
+      { path: "/up/2" },
+    ]);
   });
 });
 

@@ -4,11 +4,14 @@ import {
   applyChatPush,
   applyChatState,
   applyEvent as projectEvent,
+  dropQuote,
+  dropQuotedText,
 } from "./protocol.js";
 import { profileApiBase } from "./dom.js";
 import { isRestricted } from "./model.js";
 import {
   clearAccountSends,
+  dropOutgoingQuotes,
   reconcileOwnHistory,
   reconcileOwnMessage,
 } from "./send-reconcile.js";
@@ -387,7 +390,25 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     // no events, only this watermark; a page ahead of the file keeps its own.
     if (batch.seq !== undefined) sync.advanceEventsWatermark(model, batch.seq);
   }
+  // Unsent replies and drafts outlive the history that a recall redacts, in
+  // chats that are not open too.
+  function dropQuotes(chat, ids) {
+    if (!ids.size || !chat || !model.account) return;
+    ctx.dropDraftQuotes?.(model.account, chat, ids);
+    dropOutgoingQuotes(model, chat, ids);
+    if (chat !== model.active) return;
+    model.messages = dropQuotedText(model.messages, ids);
+    const reply = dropQuote(model.reply, ids);
+    if (reply === model.reply) return;
+    model.reply = reply;
+    ctx.updateReply?.();
+  }
   function reconcilePending(chat, rows, replay = false) {
+    // The page may have been away when these were recalled.
+    dropQuotes(
+      chat,
+      new Set(rows.filter((row) => row?.unsent).map((row) => String(row.id))),
+    );
     reconcileOwnHistory(model, chat, rows, {
       replay,
       pendingFor: (c) => ctx.pendingFor(c),
@@ -414,6 +435,9 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         event.kind === "deleteChat")
     ) {
       ctx.redactCachedHistory?.(model.account, event, boot, streamId);
+      if (event.messageId) {
+        dropQuotes(chat, new Set([String(event.messageId)]));
+      }
     }
     if (event.kind === "deleteChat" && chat) {
       ctx.abortUploads?.({ chat });
