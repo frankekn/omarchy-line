@@ -53,6 +53,12 @@ var STRINGS = {
   // 清單摘要 / 搜尋
   "summary.unread":     { zh: "%1 則未讀", en: "%1 unread" },
   "search.placeholder": { zh: "搜尋聊天室…", en: "Search chats…" },
+  "search.none":        { zh: "沒有符合的聊天室", en: "No matching chats" },
+  "button.attach":      { zh: "傳送檔案", en: "Send a file" },
+  "button.sticker":     { zh: "貼圖", en: "Stickers" },
+  "button.send":        { zh: "送出", en: "Send" },
+  "button.chatMenu":    { zh: "聊天室選單", en: "Chat menu" },
+  "button.messageMenu": { zh: "訊息選單", en: "Message menu" },
   "chat.pick":          { zh: "選一個聊天室開始聊天", en: "Select a chat to start messaging" },
   "chat.loading":       { zh: "載入中…", en: "Loading…" },
   "chat.noHistory":     { zh: "這個聊天室讀不到歷史訊息", en: "Couldn't load this chat's history" },

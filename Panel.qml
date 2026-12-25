@@ -3103,6 +3103,8 @@ Panel {
           EventLog.guardRemovals(reconciled, root.historyRemovals))
       var retainedRows = root.mergeFailedMessages(askedFor, historyRows)
       var fetched = root.withDay(root.preserveAmbiguousBubbles(askedFor, retainedRows))
+      // 等的這段時間裡已經自己往上捲的人，不要再把他拉去未讀那一則。
+      var settled = root.messages.length === 0 || !msgList.awayFromLatest
       // 快取已經貼上去；內容相同就略過同步與捲動定位。
       if (!EventLog.sameRows(root.messages, fetched))
         root.setMessages(fetched, root.messages.length === 0 ? true : undefined)
@@ -3123,6 +3125,7 @@ Panel {
         var unreadAt = root.firstUnreadIndex(root.messages, root.unreadMarkCount)
         root.unreadMarkId = unreadAt >= 0 ? String(root.messages[unreadAt].id || "") : ""
         root.unreadMarkCount = 0
+        if (unreadAt >= 0 && settled) root.landOnUnread(unreadAt)
       }
       if (root.activeChat) root.rememberHistory(root.activeChat.mid, root.messages)
       if (deferredReload > Number(entry.gen || 0)
@@ -3819,6 +3822,15 @@ Panel {
     // positionViewAtEnd can pass through the paging threshold on its way down.
     root.keepContentY = Math.max(0, msgList.contentY - msgList.originY)
     msgList.toBottom()
+    Qt.callLater(root.clearSwap)
+  }
+
+  // 開聊天室停在第一則未讀，從那裡往下讀。未讀不滿一個畫面時會停在最底，跟原本一樣。
+  function landOnUnread(index) {
+    // 定位途中會經過頂端，先擋住往前翻頁。
+    root.keepContentY = Math.max(0, msgList.contentY - msgList.originY)
+    msgList.landAt(index)
+    root.atBottom = !msgList.awayFromLatest
     Qt.callLater(root.clearSwap)
   }
 
@@ -4641,11 +4653,15 @@ Panel {
     return PanelKit.avatarInitial(text)
   }
 
+  function startsRunAt(list, i) {
+    return EventLog.startsRunAt(list, i, root.unreadMarkId)
+  }
+
   // 這一則旁邊要不要掛大頭貼：群組裡、不是自己講的、而且是同一個人連著講的那一串的
   // 第一則。1:1 只有兩個人，每一則都掛一張臉只是噪音。
   function showAvatarAt(list, i) {
     var group = !!root.activeChat && /^[cr]/.test(String(root.activeChat.mid || ""))
-    return EventLog.showAvatarAt(list, i, group, root.myMid)
+    return EventLog.showAvatarAt(list, i, group, root.myMid, root.unreadMarkId)
   }
 
   // 這一則屬於哪一天：當天凌晨的毫秒。日期分隔線是 ListView 的 section，
@@ -6030,6 +6046,23 @@ Panel {
             }
       }
 
+        // 離線時清單本來就是空的，那時不能說「沒有符合的」。
+        Text {
+          textFormat: Text.PlainText
+          anchors.top: listFlick.top
+          anchors.topMargin: Style.space(12)
+          anchors.left: parent.left
+          anchors.right: parent.right
+          visible: root.online && root.chats.length > 0 && root.listModel.length === 0
+            && root.search.trim().length > 0
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.Wrap
+          text: tr("search.none")
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: root.fontBody
+        }
+
         Row {
           id: remoteBar
           visible: root.remoteEditorOpen
@@ -6142,18 +6175,17 @@ Panel {
         anchors.right: parent.right
         visible: !root.needsLogin && (root.twoPane || root.view === "chat")
 
-        Text {
+        Item {
           id: chatHeader
-          textFormat: Text.PlainText
+          // activeChat 是開的那一刻的快照；改名、釘選、靜音要看清單裡現在這一列。
+          readonly property var chat: root.activeChat
+            ? (root.chatById(root.activeChat.mid) || root.activeChat) : null
+          // daemon 給的名單不含自己。還沒回來、或讀不到時就不寫人數。
+          readonly property int people: root.members.length > 0 ? root.members.length + 1 : 0
           anchors.top: parent.top
           anchors.left: parent.left
           anchors.right: parent.right
-          text: root.activeChat
-            ? (root.twoPane ? "" : "‹  ") + (root.activeChat.name || root.activeChat.mid) : ""
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: root.fontTitle
-          elide: Text.ElideRight
+          height: Math.round(Style.space(30) * root.fontScale)
 
           // 兩欄時清單一直在左邊，標題就不是返回鍵了。
           MouseArea {
@@ -6161,6 +6193,71 @@ Panel {
             enabled: !root.twoPane
             cursorShape: Qt.PointingHandCursor
             onClicked: root.backToList()
+          }
+
+          Text {
+            id: headerBack
+            textFormat: Text.PlainText
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.twoPane ? "" : "‹  "
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: root.fontTitle
+          }
+
+          AvatarBadge {
+            id: headerAvatar
+            panel: root
+            visible: !!chatHeader.chat
+            anchors.left: headerBack.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.round(Style.space(26) * root.fontScale)
+            height: width
+            picture: chatHeader.chat ? chatHeader.chat.avatarPath || "" : ""
+            label: chatHeader.chat
+              ? root.avatarInitial(chatHeader.chat.name || chatHeader.chat.mid) : ""
+            seed: chatHeader.chat ? chatHeader.chat.mid || "" : ""
+          }
+
+          Text {
+            id: headerName
+            textFormat: Text.PlainText
+            anchors.left: headerAvatar.right
+            anchors.leftMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            // 名字太長時截的是名字，人數留著。
+            width: Math.max(0, Math.min(Math.ceil(implicitWidth),
+              headerMore.x - x - headerPeople.implicitWidth - Style.space(12)))
+            text: chatHeader.chat ? root.oneLine(chatHeader.chat.name || chatHeader.chat.mid) : ""
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: root.fontTitle
+            elide: Text.ElideRight
+            maximumLineCount: 1
+          }
+
+          Text {
+            id: headerPeople
+            textFormat: Text.PlainText
+            anchors.left: headerName.right
+            anchors.leftMargin: Style.space(6)
+            anchors.baseline: headerName.baseline
+            text: chatHeader.people > 0 ? "(" + chatHeader.people + ")" : ""
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+          }
+
+          IconButton {
+            id: headerMore
+            panel: root
+            visible: !!chatHeader.chat
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            icon: "\u{F01D8}"
+            label: root.tr("button.chatMenu")
+            onClicked: root.openChatMenu(headerMore, headerMore.width, headerMore.height, chatHeader.chat)
           }
         }
 
@@ -6195,7 +6292,8 @@ Panel {
           anchors.left: parent.left
           anchors.right: parent.right
           clip: true
-          spacing: Style.space(6)
+          // 段與段之間多出來的距離在 MessageDelegate 的 topPadding。
+          spacing: Style.space(2)
           model: messageModel
           verticalLayoutDirection: ListView.TopToBottom
           // 快取一個畫面高度的上下文：捲動時不必邊捲邊生成，圖片也不會一離開
@@ -6263,8 +6361,25 @@ Panel {
           // 貼到最後一則要貼兩次：ListView 是先發訊號、之後才把新的高度排進版面，
           // 當場那一次會差最後一則的高度（量過：新訊息差 13px、縮圖長出來差 85px）。
           function toBottom() {
+            landIndex = -1
             positionViewAtEnd()
-            Qt.callLater(msgList.positionViewAtEnd)
+            Qt.callLater(msgList.settle)
+          }
+
+          // 把某一則放到最上面，也要兩次。跟 toBottom 共用同一個 settle：各排各的話，
+          // 前一次換清單留下來的「貼到底」會在後面把位置蓋掉。
+          property int landIndex: -1
+          function landAt(index) {
+            landIndex = index
+            positionViewAtIndex(index, ListView.Beginning)
+            Qt.callLater(msgList.settle)
+          }
+
+          function settle() {
+            var index = landIndex
+            landIndex = -1
+            if (index >= 0 && index < count) positionViewAtIndex(index, ListView.Beginning)
+            else positionViewAtEnd()
           }
 
           // 快捲到頂就往前翻一頁（差多少算「快到了」在 nearOlderEdge）。換模型時
@@ -6411,54 +6526,48 @@ Panel {
           }
         }
 
-        Text {
+        // 三顆按鈕都貼著底：輸入框長高時留在最後一行旁邊。
+        IconButton {
           id: attachButton
+          panel: root
           visible: !!root.activeChat
-          textFormat: Text.PlainText
+          enabled: !!root.activeChat
           anchors.bottom: parent.bottom
           anchors.left: parent.left
-          height: replyBox.height
-          verticalAlignment: Text.AlignVCenter
-          text: "📎"
-          color: attachHover.containsMouse ? Commons.Color.accent : root.dim
-          font.family: root.fontFamily
-          font.pixelSize: root.fontBody
-
-          MouseArea {
-            id: attachHover
-            anchors.fill: parent
-            anchors.margins: -Style.space(4)
-            enabled: !!root.activeChat
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.pickFile(false)
-          }
+          icon: "\u{F03E2}"
+          label: root.tr("button.attach")
+          onClicked: root.pickFile(false)
         }
 
-        // 貼圖選單的開關，跟 📎 並排。選單開著時上強調色 —— 按第二次收起來，
+        // 貼圖選單的開關，跟附件並排。選單開著時上強調色 —— 按第二次收起來，
         // 而收起來的路是點在選單外面（上面那層 stickerScrim）。
-        Text {
+        IconButton {
           id: stickerButton
+          panel: root
           visible: !!root.activeChat
-          textFormat: Text.PlainText
+          enabled: !!root.activeChat
           anchors.bottom: parent.bottom
           anchors.left: attachButton.right
-          anchors.leftMargin: Style.space(8)
-          height: replyBox.height
-          verticalAlignment: Text.AlignVCenter
-          text: "😊"
-          color: (root.stickerOpen || stickerHover.containsMouse) ? Commons.Color.accent : root.dim
-          font.family: root.fontFamily
-          font.pixelSize: root.fontBody
+          icon: "\u{F01F2}"
+          label: root.tr("button.sticker")
+          active: root.stickerOpen
+          onClicked: root.toggleSticker()
+        }
 
-          MouseArea {
-            id: stickerHover
-            anchors.fill: parent
-            anchors.margins: -Style.space(4)
-            enabled: !!root.activeChat
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.toggleSticker()
+        IconButton {
+          id: sendButton
+          panel: root
+          visible: !!root.activeChat
+          // 輸入法還在組的字不在 text 裡，那時也要按得下去。
+          enabled: replyField.text.trim().length > 0 || replyField.preeditText.length > 0
+          anchors.bottom: parent.bottom
+          anchors.right: parent.right
+          icon: "\u{F048A}"
+          label: root.tr("button.send")
+          active: enabled
+          onClicked: {
+            Qt.inputMethod.commit()
+            replyField.submit()
           }
         }
 
@@ -6471,8 +6580,9 @@ Panel {
           visible: !!root.activeChat
           anchors.bottom: parent.bottom
           anchors.left: stickerButton.right
-          anchors.leftMargin: Style.space(8)
-          anchors.right: parent.right
+          anchors.leftMargin: Style.space(6)
+          anchors.right: sendButton.left
+          anchors.rightMargin: Style.space(4)
 
           // 一行的高度用 contentHeight/lineCount 量，不猜字型的行距。
           readonly property real lineHeight:

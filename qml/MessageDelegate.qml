@@ -16,6 +16,8 @@ Column {
   required property int index
   readonly property bool withAvatar:
     panel.showAvatarAt(panel.messages, msgDelegate.index)
+  // 一段的開頭跟上面拉開，同一段裡的靠近。
+  readonly property bool runStart: panel.startsRunAt(panel.messages, msgDelegate.index)
   readonly property bool systemEvent: panel.isSystemEvent(modelData)
   // 收回的訊息 LINE 照樣送過來，daemon 只清掉 hasMedia、把 text 換成
   // 「已收回訊息」；stickerUrl／flexImages 還在，不擋的話畫面上會是
@@ -55,7 +57,11 @@ Column {
   function sideX(w) {
     return msgDelegate.mine ? msgDelegate.width - msgDelegate.rightInset - w : msgDelegate.leftInset
   }
+  topPadding: runStart ? Style.space(8) : 0
   spacing: Style.space(1)
+
+  HoverHandler { id: rowHover }
+
   Component.onCompleted: panel.fetchPreview(modelData)
   onModelDataChanged: panel.fetchPreview(modelData)
 
@@ -444,6 +450,23 @@ Column {
     visible: !msgDelegate.systemEvent
     width: parent.width
     height: Math.max(1, metaLines.implicitHeight - msgDelegate.tailHeight)
+
+    // 右鍵選單的另一個入口，滑鼠移到這一則才出現，掛在時間的外側。
+    IconButton {
+      id: moreButton
+      panel: msgDelegate.panel
+      visible: rowHover.hovered || hovered
+      anchors.bottom: parent.bottom
+      width: Math.round(Style.space(20) * msgDelegate.panel.fontScale)
+      height: width
+      x: msgDelegate.mine
+        ? Math.max(0, metaLines.x - width - Style.space(2))
+        : Math.min(parent.width - width, metaLines.x + metaLines.width + Style.space(2))
+      z: 1
+      icon: "\u{F01D8}"
+      label: msgDelegate.panel.tr("button.messageMenu")
+      onClicked: msgDelegate.panel.openMessageMenu(moreButton, 0, moreButton.height, msgDelegate.modelData)
+    }
 
     Column {
       id: metaLines

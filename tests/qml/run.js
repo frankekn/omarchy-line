@@ -312,6 +312,7 @@ const B = {
   // separators (date, unread) come from pure functions.
   setMessages: body("  function setMessages(list, follow) {"),
   followOwnMedia: body("  function followOwnMedia(chat) {"),
+  landOnUnread: body("  function landOnUnread(index) {"),
   pickerFinished: nested("      onStreamFinished: {", "      }"),
   clearSwap: body("  function clearSwap() {"),
   withDay: body("  function withDay(list) {"),
@@ -797,6 +798,9 @@ function makeEnv(opts) {
     // touches the list goes through the real, sliced one.
     setMessages(list, follow) {
       api.setMessages(list, follow);
+    },
+    landOnUnread(index) {
+      api.landOnUnread(index);
     },
     followOwnMedia(chat) {
       api.followOwnMedia(chat);
@@ -1466,6 +1470,10 @@ function makeEnv(opts) {
     positionViewAtIndex(i) {
       positioned.push(i);
     },
+    landed: [],
+    landAt(i) {
+      this.landed.push(i);
+    },
   };
   // Only the two enum members the code names.
   const ListView = { Center: 1, Beginning: 0, End: 2 };
@@ -1837,6 +1845,7 @@ function makeEnv(opts) {
   const fMentionRanges = mk("mentionRanges", ["mentions", "len"]);
   const fSetMessages = mk("setMessages", ["list", "follow"]);
   const fFollowOwnMedia = mk("followOwnMedia", ["chat"]);
+  const fLandOnUnread = mk("landOnUnread", ["index"]);
   const fClearSwap = mk("clearSwap");
   const fWithDay = mk("withDay", ["list"]);
   const fFirstUnread = mk("firstUnreadIndex", ["messages", "unread"]);
@@ -2160,6 +2169,7 @@ function makeEnv(opts) {
     mentionRanges: (ms, len) => q((...a) => fMentionRanges(...a, ms, len)),
     setMessages: (l, f) => q((...a) => fSetMessages(...a, l, f)),
     followOwnMedia: (chat) => q((...a) => fFollowOwnMedia(...a, chat)),
+    landOnUnread: (i) => q((...a) => fLandOnUnread(...a, i)),
     clearSwap: () => q(fClearSwap),
     withDay: (l) => q((...a) => fWithDay(...a, l)),
     firstUnreadIndex: (l, u) => q((...a) => fFirstUnread(...a, l, u)),
@@ -9035,6 +9045,10 @@ ok(
   "the mark lands on the first of the two unread ones",
 );
 ok(e.root.unreadMarkCount === 0, "and the count is spent");
+ok(
+  JSON.stringify(e.msgList.landed) === "[2]",
+  "and the view lands on it, once: " + JSON.stringify(e.msgList.landed),
+);
 // A refetch (sync, or a new message arriving) must not walk the line down the page.
 e.root.loadHistory("C9");
 const again = e.sent.filter((f) => f.cmd === "history").pop();
@@ -9053,10 +9067,32 @@ ok(
   e.root.unreadMarkId === "m3",
   "a refetch leaves the line where the reader last saw it",
 );
+ok(e.msgList.landed.length === 1, "and does not move the reader back to it");
 e.back();
 ok(
   e.root.unreadMarkId === "" && e.root.unreadMarkCount === 0,
   "leaving the conversation clears it, so the next open starts over",
+);
+
+group("(r5) landing on the unread line never takes a scrolled reader with it");
+e = makeEnv({ view: "list", activeChat: null });
+e.root.chats = [{ mid: "C9", unread: 1 }];
+e.root.historyCache = {
+  C9: { at: 1, messages: [{ id: "m1", from: "THEM", time: NOW48 }] },
+};
+e.openChat({ mid: "C9", unread: 1 });
+e.msgList.awayFromLatest = true; // scrolled up in the cached page meanwhile
+e.onReply(JSON.stringify({
+  id: e.sent.filter((f) => f.cmd === "history")[0].id,
+  ok: true,
+  data: [
+    { id: "m1", from: "THEM", time: NOW48 },
+    { id: "m2", from: "THEM", time: NOW48 },
+  ],
+}));
+ok(
+  e.root.unreadMarkId === "m2" && e.msgList.landed.length === 0,
+  "the line is drawn but the view stays where the reader put it",
 );
 
 // U57: in twoPane the chat is still open when the panel comes back, so openChat
@@ -11470,9 +11506,30 @@ const SYS = [
 ];
 ok(e.showAvatarAt(SYS, 1) === false, "a system event has no sender to show");
 ok(
-  e.showAvatarAt(SYS, 2) === false,
-  "and does not cut the run it sits in: a join notice is not somebody speaking",
+  e.showAvatarAt(SYS, 2) === true,
+  "and what follows it names its sender again, as on the web page",
 );
+const MIN = 60 * 1000;
+const GAP = [
+  MSG("m1", "A", "one", { time: NOW48 }),
+  MSG("m2", "A", "five minutes on", { time: NOW48 + 5 * MIN }),
+  MSG("m3", "A", "a moment too late", { time: NOW48 + 10 * MIN + 1 }),
+  MSG("m4", "A", "a reply", { time: NOW48 + 11 * MIN, replyTo: { id: "m1" } }),
+  MSG("m5", "A", "after the reply", { time: NOW48 + 11 * MIN }),
+  MSG("m6", "A", "same run", { time: NOW48 + 11 * MIN }),
+];
+ok(
+  JSON.stringify(GAP.map((_, i) => EventLog.startsRunAt(GAP, i, ""))) ===
+    "[true,false,true,true,true,false]",
+  "a run ends after five minutes, and a reply stands on its own",
+);
+ok(
+  EventLog.startsRunAt(GAP, 1, "m2") === true,
+  "the first unread message starts a run: the divider is above it",
+);
+e.root.unreadMarkId = "m2";
+ok(e.showAvatarAt(GAP, 1) === true, "so it names its sender under the line");
+e.root.unreadMarkId = "";
 const DAY = [
   MSG("m1", "A", "yesterday", { time: NOW48 - 86400000 }),
   MSG("m2", "A", "today"),
