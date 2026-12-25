@@ -353,8 +353,42 @@ async function reactions(h) {
   await context.close();
 }
 
+async function focusRing(h) {
+  const { context, page, focused } = await openPage(h);
+  const ring = () =>
+    page.evaluate(() => {
+      const { outlineStyle, outlineOffset } = getComputedStyle(
+        document.activeElement,
+      );
+      return outlineStyle === "none" ? "none" : outlineOffset;
+    });
+  await until(async () => await focused() === "chat-list", "the list's focus");
+  await page.keyboard.press("Shift");
+  assert.equal(await ring(), "none", "Shift after loading");
+  const box = await page.locator("#chat-list").boundingBox();
+  await page.mouse.click(box.x + 100, box.y + box.height - 10);
+  assert.equal(await focused(), "chat-list");
+  await page.keyboard.press("Shift");
+  assert.equal(await ring(), "none", "Shift after a click between rows");
+  // Inside the row: the list cuts off whatever is drawn around it.
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await ring(), "-2px", "a row reached by an arrow key");
+  await page.locator("#chat-list").evaluate((list) => {
+    const before = document.createElement("button");
+    before.id = "before-list";
+    list.before(before);
+    before.focus();
+  });
+  await page.keyboard.press("Tab");
+  assert.equal(await focused(), "chat-list");
+  assert.equal(await ring(), "-2px", "the list reached by Tab");
+  await context.close();
+  h.step("the chat list draws a focus ring only for keyboard moves");
+}
+
 // They share one daemon, so each keeps to a chat of its own.
 export async function likeLineList(h) {
+  await focusRing(h);
   await reactions(h);
   await listHold(h);
   await listMenu(h);

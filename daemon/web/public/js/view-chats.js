@@ -521,21 +521,22 @@ export function createChatsView(ctx) {
           $("signin-screen")?.contains(active)) &&
         globalThis.innerWidth > 700 &&
         !globalThis.matchMedia("(pointer: coarse)").matches
-      ) focusQuietly();
+      ) list.focus({ preventScroll: true });
     }
   }
-  // The list takes focus on load so the shortcuts work at once, but the ring
-  // stays hidden until the first key press. Any keyboard return to the list
-  // also starts with a key press, so the ring shows then as usual.
-  function focusQuietly() {
-    list.classList.add("quiet-focus");
-    document.addEventListener(
-      "keydown",
-      () => list.classList.remove("quiet-focus"),
-      { capture: true, once: true },
-    );
-    list.focus({ preventScroll: true });
-  }
+  // The list takes focus on load, or from a click between its rows, so the
+  // shortcuts work at once. Browsers then draw the ring at the next key, even
+  // the Shift that switches an input method. Only Tab moves the focus here by
+  // keyboard, so only Tab shows the ring.
+  list.classList.add("quiet-focus");
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Tab") list.classList.remove("quiet-focus");
+  }, true);
+  document.addEventListener(
+    "pointerdown",
+    () => list.classList.add("quiet-focus"),
+    true,
+  );
   function renderGroupKeyWarning(row) {
     const node = $("group-key-warning");
     if (!node) return;

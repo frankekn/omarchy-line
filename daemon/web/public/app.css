@@ -131,11 +131,12 @@ a:focus-visible,
 }
 .draft-suggestions:focus-visible,
 .chat-list:focus-visible,
+.chat-row:focus-visible,
 .messages:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-/* Focus placed on load, before any key press (js/view-chats.js). */
+/* Focus that did not come from the Tab key (js/view-chats.js). */
 .chat-list.quiet-focus:focus-visible {
   outline: none;
 }
