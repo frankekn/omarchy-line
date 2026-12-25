@@ -4760,10 +4760,11 @@ Panel {
     }
     if (root.canActOn(m)) {
       items.push({ action: "reply", label: tr("reply") })
-      if (String(m.from || "") === root.myMid) items.push({ action: "unsend", label: tr("ctx.unsend") })
+      if (String(m.from || "") === root.myMid)
+        items.push({ action: "unsend", label: tr("ctx.unsend"), submenu: true })
     }
     if (m && m.pending !== true && String(m.id || "").length > 0) {
-      items.push({ action: "deleteMessage", label: tr("ctx.deleteMessage") })
+      items.push({ action: "deleteMessage", label: tr("ctx.deleteMessage"), submenu: true })
     }
     return items
   }
@@ -4794,6 +4795,8 @@ Panel {
     if (msgMenu.page === "deleteChat") return PanelKit.deleteChatItems(msgMenu.chat, tr)
     if (msgMenu.chat) return msgMenu.page === "pick" ? root.categoryPickItems(msgMenu.chat)
                                                       : root.chatMenuItems(msgMenu.chat)
+    if (msgMenu.page === "unsend" || msgMenu.page === "deleteMessage")
+      return PanelKit.messageConfirmItems(msgMenu.page, tr)
     return root.messageMenuItems(msgMenu.link, msgMenu.msg)
   }
 
@@ -4803,13 +4806,16 @@ Panel {
     if (action === "category") { root.showMenuPage("pick"); return }
     if (action === "newCategory") { root.showMenuPage("new"); return }
     if (action === "renameCategory") { root.showMenuPage("rename"); return }
-    if (action === "deleteChat") { root.showMenuPage("deleteChat"); return }
+    if (action === "deleteChat" || action === "unsend" || action === "deleteMessage") {
+      root.showMenuPage(action)
+      return
+    }
     if (action === "body") root.copyText(msgMenu.body)
     else if (action === "link") root.copyText(msgMenu.link)
     else if (action === "open") root.openLink(msgMenu.link)
     else if (action === "reply") root.startReply(msgMenu.msg)
-    else if (action === "unsend") root.unsendMessage(msgMenu.msg)
-    else if (action === "deleteMessage") root.deleteMessageLocal(msgMenu.msg)
+    else if (action === "confirmUnsend") root.unsendMessage(msgMenu.msg)
+    else if (action === "confirmDeleteMessage") root.deleteMessageLocal(msgMenu.msg)
     else if (action === "hide") root.setChatHidden(msgMenu.chat, true)
     else if (action === "unhide") root.setChatHidden(msgMenu.chat, false)
     else if (action === "confirmDeleteChat") root.deleteChatLocal(msgMenu.chat)
@@ -6864,7 +6870,8 @@ Panel {
         text: {
           // 訊息那一組永遠帶著連結那兩項來量（"x" 是假的連結）：寬度不能因為
           // 右鍵剛好沒壓在連結上就縮一圈。子選單的列尾巴要留一個「›」的位置。
-          var items = msgMenu.chat || msgMenu.category.length > 0
+          // 確認頁的字比較長，量的是那一頁自己。
+          var items = msgMenu.chat || msgMenu.category.length > 0 || msgMenu.page.length > 0
                         ? root.menuItems() : root.messageMenuItems("x", msgMenu.msg)
           var longest = ""
           for (var i = 0; i < items.length; i++) {
@@ -6907,7 +6914,8 @@ Panel {
         // 非空代表這次右鍵壓的是清單上的分類標題：列的是改名、上下移、刪除。
         property string category: ""
         // 同一個 Popup 的第二層：""（這組選單本身）、"pick"（替清單那一列挑分類）、
-        // "new"（新分類的名字）、"rename"（分類的新名字）；後兩頁是一個輸入框，沒有列。
+        // "new"（新分類的名字）、"rename"（分類的新名字）；這兩頁是一個輸入框，沒有列。
+        // "deleteChat"、"unsend"、"deleteMessage" 是動手之前的確認頁。
         property string page: ""
         readonly property bool inputPage: msgMenu.page === "new" || msgMenu.page === "rename"
         // 表情列每一格的左右留白與格與格之間的距離，量寬度時要一起算進去。
@@ -6945,8 +6953,8 @@ Panel {
           // 藏進子選單等於每次都要多按一下、還要多瞄一次位置。
           Row {
             id: reactionRow
-            // 表情是對訊息按的；清單那一列沒有訊息可以貼表情。
-            visible: !msgMenu.chat && root.canActOn(msgMenu.msg)
+            // 表情是對訊息按的；清單那一列沒有訊息可以貼表情，確認頁上也不該有。
+            visible: !msgMenu.chat && root.canActOn(msgMenu.msg) && msgMenu.page === ""
             height: Style.spacing.popupRowHeight
             leftPadding: Style.spacing.controlPaddingX
             spacing: msgMenu.emojiGap

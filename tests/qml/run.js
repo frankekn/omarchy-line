@@ -73,7 +73,7 @@ const PanelKit = new Function(
     " recentPush, stickerGridHeight, stickerStatusText, nextPlacement," +
     " chatById, accountsWithAmbiguous, fileUrl, localPath, queueSetting," +
     " pendingSetting, groupByCategory, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
-    " OFFICIAL_SECTION, PINNED_SECTION, deleteChatItems, sendUncertain," +
+    " OFFICIAL_SECTION, PINNED_SECTION, deleteChatItems, messageConfirmItems, sendUncertain," +
     " categoryPickItems, categoryMenuItems };",
 )();
 
@@ -11259,11 +11259,30 @@ ok(
   "and a refusal (over 24h, someone else's) is shown, not swallowed",
 );
 e.msgMenu.msg = mine49;
-e.runMenuAction("unsend");
-ok(
-  e.sent.pop().cmd === "unsend" && e.msgMenu.closed > 0,
-  "the menu row is wired to it, and closes",
-);
+{
+  const sentBefore = e.sent.length;
+  const closedBefore = e.msgMenu.closed;
+  e.runMenuAction("unsend");
+  ok(
+    e.sent.length === sentBefore && e.msgMenu.closed === closedBefore &&
+      e.menuItems().map((i) => i.action).join() === "cancel,confirmUnsend",
+    "收回 asks first, with cancel on top",
+  );
+  e.runMenuAction("cancel");
+  ok(
+    e.sent.length === sentBefore && e.msgMenu.closed === closedBefore + 1,
+    "cancel closes the menu and recalls nothing",
+  );
+  e.msgMenu.page = "unsend";
+  e.runMenuAction("confirmUnsend");
+  const unsendFrame = e.sent.pop();
+  ok(
+    unsendFrame.cmd === "unsend" && unsendFrame.messageId === "m1" &&
+      e.msgMenu.closed === closedBefore + 2,
+    "confirming sends it, and closes",
+  );
+  e.msgMenu.page = "";
+}
 e.msgMenu.msg = MSG("m2", "THEM", "x");
 e.runMenuAction("reply");
 ok(e.root.replyTarget.id === "m2", "and so is 回覆");
@@ -14090,7 +14109,7 @@ ok(
   "and a right-click on a message clears the chat again, so the two never mix",
 );
 ok(
-  /visible: !msgMenu\.chat && root\.canActOn\(msgMenu\.msg\)/.test(menuBlock),
+  /visible: !msgMenu\.chat && root\.canActOn\(msgMenu\.msg\) && msgMenu\.page === ""/.test(menuBlock),
   "the six emoji stay out of the chat menu -- there is no message there to react to",
 );
 
@@ -19712,7 +19731,17 @@ console.log("\n-- (u-del) local delete events and QML context menu actions");
 
   // deleteMessageLocal / deleteChatLocal send exact commands and handle errors.
   env.msgMenu.msg = env.root.messages[0];
+  const sentBeforeMessage = env.sent.length;
+  env.msgMenu.chat = null;
   env.runMenuAction("deleteMessage");
+  ok(
+    env.sent.length === sentBeforeMessage &&
+      env.menuItems().map((i) => i.action).join() === "cancel,confirmDeleteMessage",
+    "deleteMessage asks first, with cancel on top",
+  );
+  env.runMenuAction("cancel");
+  ok(env.sent.length === sentBeforeMessage, "cancel deletes nothing");
+  env.runMenuAction("confirmDeleteMessage");
   const delMsgFrame = env.sent.pop();
   ok(
     delMsgFrame.cmd === "deleteMessage" &&

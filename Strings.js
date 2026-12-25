@@ -80,6 +80,8 @@ var STRINGS = {
   "ctx.openLink":      { zh: "開啟連結", en: "Open link" },
   "ctx.unsend":        { zh: "收回", en: "Unsend" },
   "ctx.deleteMessage": { zh: "本機刪除", en: "Delete locally" },
+  "ctx.confirmUnsend": { zh: "確定收回這則訊息", en: "Unsend this message" },
+  "ctx.confirmDeleteMessage": { zh: "確定從這台電腦刪除（不會收回）", en: "Delete from this computer (does not unsend)" },
   "menu.pin":          { zh: "釘選", en: "Pin" },
   "menu.unpin":        { zh: "取消釘選", en: "Unpin" },
   "menu.mute":         { zh: "靜音", en: "Mute" },

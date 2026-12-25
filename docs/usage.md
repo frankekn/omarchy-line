@@ -166,10 +166,12 @@ anything. An extra press costs one extra refresh.
   `Can't open this link`.
 - Right-click a message to open its menu. The top row has six reactions.
   Below it are **Copy message**, **Copy link**, **Open link**, **Reply**,
-  and **Unsend**. **Copy link** and **Open link** appear only when you
-  right-click a link. **Reply** appears only when the panel can identify the
-  message, and **Unsend** only on your own messages. Images, stickers, and
-  files have the same menu.
+  **Unsend**, and **Delete locally**. **Copy link** and **Open link** appear
+  only when you right-click a link. **Reply** appears only when the panel can
+  identify the message, and **Unsend** only on your own messages. Images,
+  stickers, and files have the same menu.
+- **Unsend** and **Delete locally** ask for confirmation. **Delete locally**
+  removes the message from this computer only and does not unsend it.
 - Click a reaction under a message to add the same reaction. Click your own
   reaction to remove it.
 - Click the quote above a reply to jump to the original message.

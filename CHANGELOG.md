@@ -83,7 +83,8 @@ Chen, so this project starts at 2.x.
 
 ### Changed
 
-- Deleting a chat from the panel's right-click menu asks for confirmation.
+- Deleting a chat, deleting a message locally and unsending a message from the
+  panel's right-click menus ask for confirmation.
 - The web page opens a chat at its first unread message when the unread ones
   do not fit on one screen. The chat header shows the size of a group, and the
   chat list says "Yesterday" where it applies.

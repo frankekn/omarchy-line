@@ -756,6 +756,14 @@ function deleteChatItems(c, tr) {
           { action: "confirmDeleteChat", label: tr("menu.confirmDeleteChat", name) }]
 }
 
+// 收回與本機刪除的確認頁；page 就是選單上按下去的那個動作。
+function messageConfirmItems(page, tr) {
+  return [{ action: "cancel", label: tr("menu.cancel") },
+          page === "unsend"
+            ? { action: "confirmUnsend", label: tr("ctx.confirmUnsend") }
+            : { action: "confirmDeleteMessage", label: tr("ctx.confirmDeleteMessage") }]
+}
+
 // 這次失敗是不是「不知道有沒有送出去」。跟網頁同一條線：daemon 說不出理由、只說傳送
 // 失敗、或連不上 LINE，都不能證明 LINE 沒收到，重送可能變成兩則。其餘是明確的拒絕。
 // 面板的回覆不一定帶 code，所以也認 daemon 的原句。
