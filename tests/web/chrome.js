@@ -802,7 +802,7 @@ async function narrow(h) {
           login: { status: "qr", qrPng: `${h.stateDir}/media/stub-shot1.png` },
         },
       }));
-      await page.getByAltText("LINE login QR code").waitFor();
+      await page.getByAltText("LINE 登入 QR code").waitFor();
       await bottomLeft(page, "#corner-settings");
       assert.deepEqual(await overflow(page), [], "320 LINE sign-in");
       await axeScan(page, "320 150% LINE sign-in");

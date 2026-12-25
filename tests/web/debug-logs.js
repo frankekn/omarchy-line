@@ -188,10 +188,19 @@ export async function debugLogs(h) {
     h.step("log-viewer-filters-and-search");
 
     // Live polling via incremental sinceSeq fetches new entry without duplicating existing ones.
+    await page.locator("#log-viewer-list .log-row").first().evaluate((row) =>
+      row.dataset.kept = "yes"
+    );
     await injectLogs(h, [
       { level: "warn", scope: "upload", msg: "live-poll-entry-99" },
     ]);
     await viewer.getByText("live-poll-entry-99", { exact: true }).waitFor();
+    // Rows already read out must stay, or a screen reader repeats them all.
+    assert.equal(
+      await page.locator("#log-viewer-list .log-row").first()
+        .getAttribute("data-kept"),
+      "yes",
+    );
     assert.equal(
       await viewer.getByText("synthetic upload warning", { exact: true })
         .count(),

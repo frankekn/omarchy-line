@@ -339,6 +339,10 @@ export function createChatsView(ctx) {
       record.node.classList.toggle("has-unread", values.unread > 0);
       if (values.unread) {
         record.badge.textContent = values.unread > 99 ? "99+" : values.unread;
+        record.badge.setAttribute(
+          "aria-label",
+          `${t("unreadCount")} ${values.unread}`,
+        );
         if (!record.badge.parentNode) record.bottom.append(record.badge);
       } else record.badge.remove();
     }

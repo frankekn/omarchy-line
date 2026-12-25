@@ -327,6 +327,17 @@ export function withOwnReaction(reactions, type) {
     : [...rest, { type, count: 1, mine: true }];
 }
 
+// A reply keeps an excerpt of the message it quotes. Drop that copy too when
+// the original is recalled or deleted; the id still marks the row as a reply.
+function dropQuotedText(rows, id) {
+  const quotes = (m) =>
+    m.replyTo && String(m.replyTo.id) === id &&
+    (m.replyTo.text || m.replyTo.fromName);
+  return rows.some(quotes)
+    ? rows.map((m) => quotes(m) ? { ...m, replyTo: { id: m.replyTo.id } } : m)
+    : rows;
+}
+
 export function applyEvent(rows, event, myMid, readerCount = 0) {
   if (event.kind === "message" && event.message) {
     return mergeMessage(rows, event.message, myMid);
@@ -344,7 +355,8 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
     return next;
   }
   if (event.kind === "deleteMessage" && event.messageId) {
-    return rows.filter((m) => String(m.id) !== String(event.messageId));
+    const id = String(event.messageId);
+    return dropQuotedText(rows.filter((m) => String(m.id) !== id), id);
   }
   if (event.kind === "deleteChat") {
     return [];
@@ -360,8 +372,9 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
     );
   }
   if (event.kind === "unsend") {
-    return rows.map((m) =>
-      String(m.id) === String(event.messageId)
+    const id = String(event.messageId);
+    return dropQuotedText(rows, id).map((m) =>
+      String(m.id) === id
         ? {
           ...m,
           text: "",

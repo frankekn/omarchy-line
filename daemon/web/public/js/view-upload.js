@@ -99,7 +99,14 @@ export function createUploadView(ctx) {
     $(id).addEventListener("cancel", () => ctx.cancelFileChoice());
   }
   $("message-input").addEventListener("paste", (event) => {
-    const images = [...(event.clipboardData?.items || [])].filter((item) =>
+    const clipboard = event.clipboardData;
+    // Office apps add a picture of the copied cells or text. Paste the words.
+    // A copied image file may carry its name as text, but no HTML.
+    if (
+      clipboard?.types.includes("text/html") &&
+      clipboard.getData("text/plain").trim()
+    ) return;
+    const images = [...(clipboard?.items || [])].filter((item) =>
       item.kind === "file" && item.type.startsWith("image/")
     ).map((item) => item.getAsFile()).filter(Boolean);
     if (images.length) {
@@ -126,6 +133,16 @@ export function createUploadView(ctx) {
     event.preventDefault();
     ctx.dropFiles([...(event.dataTransfer?.files || [])]);
   });
+  // A file released outside the conversation would replace the page.
+  for (const type of ["dragover", "drop"]) {
+    document.addEventListener(type, (event) => {
+      if (
+        event.defaultPrevented || !event.dataTransfer?.types.includes("Files")
+      ) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    });
+  }
   function closeAttachMenu() {
     setAttachMenuOpen(false);
   }

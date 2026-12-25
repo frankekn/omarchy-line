@@ -58,7 +58,7 @@ export function createSendController(ctx) {
       payload,
     };
   }
-  function persistOptimistic(chat, message) {
+  function persistOptimistic(chat, message, mode = "bottom") {
     const account = message.from;
     writePending(chat, [
       ...pendingFor(chat, account).filter((m) =>
@@ -68,7 +68,7 @@ export function createSendController(ctx) {
     ], account);
     if (model.account === account && model.active === chat) {
       model.messages = mergeMessage(model.messages, message, model.account);
-      renderMessages("bottom");
+      renderMessages(mode);
     }
   }
   const retryingFiles = new Set();
@@ -332,6 +332,7 @@ export function createSendController(ctx) {
   }
   return {
     optimistic,
+    persistOptimistic,
     sendOptimistic,
     retrySend,
     startReply,

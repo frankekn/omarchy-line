@@ -346,6 +346,9 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         plan.replaceLoading,
       );
     } else if (plan.reloadMembers) ctx.reloadMembers();
+    if (isRestricted(previousState) && !isRestricted(state)) {
+      ctx.retryDeferredPreviews?.();
+    }
   }
   function saveCurrentList() {
     if (model.account && model.state?.login?.status === "ok") {

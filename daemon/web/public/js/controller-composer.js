@@ -91,9 +91,8 @@ export function createComposerController(ctx) {
     closedAt = "";
     ctx.updateMentionPicker();
   }
-  function adjustMentions(previous, next, caret) {
-    model.mentionText = next;
-    if (!model.mentions.length) return;
+  /** Unchanged prefix and suffix lengths, assuming the edit ended at `caret`. */
+  function unchangedEnds(previous, next, caret) {
     const bounded = typeof caret === "number" && Number.isFinite(caret) &&
       caret >= 0 && caret <= next.length;
     const delta = next.length - previous.length;
@@ -118,6 +117,21 @@ export function createComposerController(ctx) {
       suffix < maxSuffix &&
       previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
     ) suffix++;
+    return { start, suffix };
+  }
+  function adjustMentions(previous, next, caret) {
+    model.mentionText = next;
+    if (!model.mentions.length) return;
+    const delta = next.length - previous.length;
+    // The caret tells repeated text apart, but undo and some IMEs leave it
+    // away from the end of the edit. A smaller change found without it is
+    // then the real one.
+    const atCaret = unchangedEnds(previous, next, caret);
+    const anywhere = unchangedEnds(previous, next);
+    const { start, suffix } =
+      anywhere.start + anywhere.suffix > atCaret.start + atCaret.suffix
+        ? anywhere
+        : atCaret;
     const oldEnd = previous.length - suffix;
     model.mentions = model.mentions.flatMap((item) => {
       let shifted = null;
@@ -142,7 +156,13 @@ export function createComposerController(ctx) {
   function composerInput({ compositionCancelled = false } = {}) {
     const { text, cursor, composing } = ctx.readComposer();
     ctx.resizeComposer();
-    if (composing) return;
+    if (composing) {
+      // Android keyboards compose Latin words too. Only the picker's choices
+      // follow the preedit; the draft and mentions wait for the commit.
+      closedAt = "";
+      ctx.updateMentionPicker();
+      return;
+    }
     if (
       draftSync.finishComposition(
         compositionCancelled && text === model.mentionText,

@@ -99,6 +99,29 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- The web page no longer keeps the text of a recalled or deleted message in
+  replies that quote it.
+- A file that the web page cannot upload stays in the conversation as a failed
+  message with Retry, instead of disappearing. Several batches at once no
+  longer exceed the server's upload limit.
+- Pasting copied spreadsheet cells or document text into the web page pastes
+  the text and no longer sends a picture of it. A file dropped outside the
+  conversation no longer replaces the page.
+- The web page keeps a mention when an undo or an input method leaves the
+  caret away from the edit, filters the mention list while an Android keyboard
+  is composing, and no longer treats an input method's Enter as a choice in
+  the switcher, search and forward dialogs in WebKit.
+- The web page's forward dialog closes when the LINE account changes.
+- In the web page's albums, loading more photos no longer strands thumbnails
+  that were still loading, and going back from a photo returns to its place.
+- A web chat left open with an unread marker trims old messages again.
+  Previews skipped during a restriction load after it lifts, and a preview
+  whose file is gone no longer leaves a broken picture.
+- The web page works over HTTPS on Deno releases before 2.7, which cannot
+  compress with brotli, and the HTTPS listener restarts after it fails.
+- On phones, the web page no longer zooms when a search or name field is
+  focused, and keeps clear of a side notch. Screen readers hear messages shown
+  over dialogs, new log entries once, and what an unread count means.
 - The panel shows chat names, sender names, previews, quotes and file names as
   plain text. Markup in them, such as an `<img>` tag, could make the shell
   fetch a remote address.

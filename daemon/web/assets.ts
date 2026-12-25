@@ -28,11 +28,24 @@ export interface Asset extends Variant {
   coded: Map<Coding, Promise<Variant>>;
 }
 
+// Deno 2 releases before 2.7 have no brotli CompressionStream.
+const HAS_BROTLI = (() => {
+  try {
+    new CompressionStream("brotli");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
 /**
  * The coding to send: br, then gzip, when the client accepts it. Media from
  * /api/file is already compressed and never goes through here.
  */
-export function pickCoding(accept: string | null): Coding | null {
+export function pickCoding(
+  accept: string | null,
+  brotli = HAS_BROTLI,
+): Coding | null {
   if (!accept) return null;
   const q = new Map<string, number>();
   for (const part of accept.toLowerCase().split(",")) {
@@ -46,7 +59,7 @@ export function pickCoding(accept: string | null): Coding | null {
     q.set(name, Number.isFinite(weight) ? weight : 0);
   }
   const weight = (name: Coding) => q.get(name) ?? q.get("*") ?? 0;
-  if (weight("br") > 0) return "br";
+  if (brotli && weight("br") > 0) return "br";
   if (weight("gzip") > 0) return "gzip";
   return null;
 }
@@ -205,7 +218,8 @@ export async function prewarmAssets(assets: Map<string, Asset>): Promise<void> {
   ) {
     const asset = assets.get(path);
     if (!asset) continue;
-    jobs.push(variant(asset, "gzip"), variant(asset, "br"));
+    jobs.push(variant(asset, "gzip"));
+    if (HAS_BROTLI) jobs.push(variant(asset, "br"));
   }
   await Promise.allSettled(jobs);
 }

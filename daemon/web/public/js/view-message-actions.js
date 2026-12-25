@@ -140,6 +140,7 @@ export function createMessageActionsView(ctx) {
       results: [],
       index: 0,
       text: "",
+      account: "",
       returnFocus: null,
     };
     function render() {
@@ -181,6 +182,10 @@ export function createMessageActionsView(ctx) {
     function choose(i) {
       const chat = state.results[i];
       if (!chat) return;
+      if (state.account !== model.account) {
+        dialog.close();
+        return;
+      }
       const name = String(chat.name || chat.mid);
       if (!confirm(`${t("confirmForward")} ${name}`)) return;
       const text = state.text;
@@ -203,7 +208,7 @@ export function createMessageActionsView(ctx) {
       render();
     });
     input.addEventListener("keydown", (event) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         select(state.index + (event.key === "ArrowDown" ? 1 : -1));
         event.preventDefault();
@@ -232,6 +237,7 @@ export function createMessageActionsView(ctx) {
     const state = forwardDialog;
     if (state.dialog.open) return;
     state.text = String(text || "");
+    state.account = model.account;
     state.returnFocus = returnFocus || document.activeElement;
     state.preview.textContent = state.text;
     state.input.value = "";
@@ -241,5 +247,9 @@ export function createMessageActionsView(ctx) {
     state.input.focus();
   }
 
-  return { copyText, forwardText };
+  function closeForward() {
+    if (forwardDialog?.dialog.open) forwardDialog.dialog.close();
+  }
+
+  return { copyText, forwardText, closeForward };
 }

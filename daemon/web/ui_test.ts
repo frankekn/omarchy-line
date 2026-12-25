@@ -1124,6 +1124,81 @@ Deno.test("message deduplication and requestId sender boundary", () => {
   assertEquals(updated[0].text, "updated");
   assertEquals(sent.text, "delivered");
 });
+Deno.test("recalling or deleting a message drops its text from quotes", () => {
+  const rows = [
+    { id: "1", from: "a", text: "secret", time: 1 },
+    {
+      id: "2",
+      from: "b",
+      text: "reply",
+      time: 2,
+      replyTo: { id: "1", fromName: "A", text: "secret" },
+    },
+    {
+      id: "3",
+      from: "b",
+      text: "other",
+      time: 3,
+      replyTo: { id: "2", fromName: "B", text: "reply" },
+    },
+  ];
+  for (const kind of ["unsend", "deleteMessage"]) {
+    const next = applyEvent(rows, { kind, messageId: "1" }, "me");
+    assertEquals(JSON.stringify(next).includes("secret"), false, kind);
+    assertEquals(next.at(-2)?.replyTo, { id: "1" });
+    assertEquals(next.at(-1), rows[2]);
+  }
+});
+
+Deno.test("mentions survive edits that leave the caret away from their end", () => {
+  const bob = { start: 0, end: 4, label: "@Bob", mid: "u-bob" };
+  const second = { start: 5, end: 9, label: "@Bob", mid: "u-bob" };
+  const adjust = (
+    previous: string,
+    next: string,
+    cursor: number,
+    mentions = [bob],
+  ) => {
+    const model = createModel();
+    Object.assign(model, {
+      account: "me",
+      active: "c-1",
+      mentionText: previous,
+      mentions,
+    });
+    const composer = createComposerController({
+      model,
+      t: (key: string) => key,
+      ...createDraftStore(model),
+      readComposer: () => ({
+        text: next,
+        cursor,
+        end: cursor,
+        composing: false,
+      }),
+      resizeComposer() {},
+      updateMentionPicker() {},
+      setMentionVisibility() {},
+      renderMentionChoices() {},
+      toast() {},
+      command: () => Promise.resolve({}),
+    });
+    composer.composerInput();
+    composer.resetComposerSync();
+    return model.mentions;
+  };
+  // Undo selects the restored text, or puts the caret before it.
+  assertEquals(adjust("@Bob ", "@Bob hello", 0), [bob]);
+  assertEquals(adjust("@Bob", "@Bob!", 4), [bob]);
+  // Leaving a composition with the caret inside it.
+  assertEquals(adjust("@Bob ", "@Bob にほん", 6), [bob]);
+  // The caret still decides which of two equal mentions was deleted.
+  assertEquals(adjust("@Bob @Bob", "@Bob", 0, [bob, second]), [bob]);
+  assertEquals(adjust("@Bob @Bob", "@Bob ", 5, [bob, second]), [bob]);
+  // Editing the label itself still drops the mention.
+  assertEquals(adjust("@Bob ", "@Bb ", 2), []);
+});
+
 Deno.test("edit, reaction, read and unsend events", () => {
   const original = [{
     id: "1",

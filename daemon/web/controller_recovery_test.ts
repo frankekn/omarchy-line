@@ -49,6 +49,19 @@ Deno.test("an unsent preview during quiet resync waits for a usable transport", 
   assertEquals(model.previews.get("1"), "fresh");
 });
 
+Deno.test("a preview seen during a restriction is requested after it lifts", async () => {
+  const { model, chat, requests, deferred } = previews();
+  Object.assign(model, { state: { link: { reason: "restricted" } } });
+  chat.requestPreview("1", "c1");
+  assertEquals(requests.length, 0);
+  assertEquals(deferred, ["1"]);
+  Object.assign(model, { state: { link: { push: "up" } } });
+  chat.requestPreview("1", "c1");
+  requests[0].resolve({ path: "fresh" });
+  await Promise.resolve();
+  assertEquals(model.previews.get("1"), "fresh");
+});
+
 Deno.test("a deferred stale preview still invalidates the daemon cache on reconnect", async () => {
   const model = createModel();
   Object.assign(model, { account: "one", active: "c1", connected: true });

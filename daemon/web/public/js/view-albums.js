@@ -37,6 +37,7 @@ export function createAlbumsView(ctx) {
   let photos = [];
   let nextCursor = null;
   let activePhotoIndex = -1;
+  let gridScrollTop = 0;
   let generation = 0;
   let returnFocus = null;
   let mode = "albums"; // "albums" | "photos" | "detail"
@@ -385,7 +386,8 @@ export function createAlbumsView(ctx) {
   }
 
   async function loadPhotos(chat, albumId, title = "", append = false) {
-    const run = ++generation;
+    // Another page extends the same grid, whose tiles may still be loading.
+    const run = append ? generation : ++generation;
     activeChat = chat;
     if (!append) {
       resetGridRetries();
@@ -440,6 +442,8 @@ export function createAlbumsView(ctx) {
     resetDetailRetries();
     const run = ++generation;
     activePhotoIndex = index;
+    // Hiding the grid drops its scroll position.
+    if (mode === "photos") gridScrollTop = photosEl.parentElement.scrollTop;
     showMode("detail");
     setStatus(t("loading"));
     photoCounterEl.textContent = `${index + 1} / ${photos.length}`;
@@ -556,6 +560,10 @@ export function createAlbumsView(ctx) {
     photoStageEl.replaceChildren();
     showMode("photos");
     renderPhotosGrid();
+    photosEl.parentElement.scrollTop = gridScrollTop;
+    const tile = photosEl.children[activePhotoIndex];
+    tile?.focus({ preventScroll: true });
+    tile?.scrollIntoView({ block: "nearest" });
   });
   photoPrevBtn.addEventListener("click", () => {
     if (activePhotoIndex > 0) openPhotoDetail(activePhotoIndex - 1);

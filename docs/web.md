@@ -162,9 +162,13 @@ daemon connects to its own socket. These are different from the panel:
   hours old: at startup and then hourly. They can remain longer while the
   daemon is stopped or a deletion fails. Uploads share a 1 GiB storage limit;
   up to four can run at once. An upload stops after 30 seconds without data
-  or one hour in total.
+  or one hour in total. A file that cannot be uploaded stays in the
+  conversation as a failed message with **Retry**. After a reload, Retry asks
+  for the file again.
 - The clipboard commands are refused. They read the daemon machine's
-  clipboard, not the browser's. Paste an image into the page instead.
+  clipboard, not the browser's. Paste an image into the page instead. When the
+  clipboard also holds formatted text, such as copied spreadsheet cells, the
+  text is pasted and no image is sent.
 - The WebSocket forwards only the commands the page itself sends. It refuses
   other daemon commands.
 - The page can read only the media cache and the login QR. This boundary
@@ -233,15 +237,17 @@ message previews. To unhide a chat, search for it, open the **Hidden** result
 and choose **Unhide**. A divider marks the first unread message when it can be
 identified in the loaded history. A quoted reply shows the original sender
 when available and up to two lines of text. Tap the quote to jump to the
-original if it is in the loaded messages.
+original if it is in the loaded messages. Recalling or deleting the original
+also removes its sender and text from the quote.
 In the image viewer, use the arrows to switch images and the wheel,
 double-click, pinch or zoom buttons to change the zoom.
 
 While you follow new messages at the bottom, the page can remove older loaded
 messages to keep about 500 confirmed rows. Scroll up to try to load them again;
 see the sparse-cache limitation below. The page keeps the loaded history while
-you read above the bottom, and defers removal when it would disturb an unread
-marker, a selection, focus or media. After scrolling away from the bottom,
+you read above the bottom, and defers removal when it would disturb a
+selection, focus or media. The unread marker is removed with its message.
+After scrolling away from the bottom,
 **Jump to latest** returns to the newest loaded messages and resumes following.
 Older messages are requested about two screens before the top. They are added
 when you reach the top or stop scrolling, so your position does not move.

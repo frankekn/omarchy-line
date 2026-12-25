@@ -1,4 +1,5 @@
 // History pagination, media viewing, paste and drop.
+import { Buffer } from "node:buffer";
 import { assert, CHAT, tapSocket, until } from "./harness.js";
 
 export async function media(h) {
@@ -134,6 +135,84 @@ export async function media(h) {
   );
   assert.ok(tap.sent.filter((m) => m.cmd === "sendFile").length >= 2);
   h.step("paste-drop-upload");
+
+  // Copied cells carry a picture of themselves; only the text is wanted.
+  const sendsBefore = tap.sent.filter((m) => m.cmd === "sendFile").length;
+  const pastePrevented = await page.getByLabel("Message", { exact: true })
+    .evaluate((node, data) => {
+      const clipboard = new DataTransfer();
+      clipboard.setData("text/plain", "A1\tB1");
+      clipboard.setData("text/html", "<table><tr><td>A1</td></tr></table>");
+      clipboard.items.add(
+        new File([new Uint8Array(data)], "cells.png", { type: "image/png" }),
+      );
+      return !node.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: clipboard,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, bytes);
+  assert.equal(pastePrevented, false);
+  const strayPrevented = await page.locator("#chat-list").evaluate(
+    (node, data) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File([new Uint8Array(data)], "stray.png", { type: "image/png" }),
+      );
+      return ["dragover", "drop"].map((type) =>
+        !node.dispatchEvent(
+          new DragEvent(type, {
+            dataTransfer: transfer,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      );
+    },
+    bytes,
+  );
+  assert.deepEqual(strayPrevented, [true, true]);
+  assert.equal(
+    await page.locator("article.message-row").filter({
+      hasText: /cells\.png|stray\.png/,
+    }).count(),
+    0,
+  );
+  assert.equal(
+    tap.sent.filter((m) => m.cmd === "sendFile").length,
+    sendsBefore,
+  );
+  h.step("mixed-paste-and-stray-drop-send-nothing");
+
+  // A refused upload keeps the file and sends it on Retry.
+  await page.route(
+    "**/api/upload?*",
+    (route) => route.fulfill({ status: 200, body: "not json" }),
+  );
+  await page.locator("#file-input").setInputFiles({
+    name: "retry-me.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("retry"),
+  });
+  const failedRow = page.locator("article.message-row").filter({
+    hasText: "retry-me.txt",
+  });
+  await failedRow.getByRole("button", { name: "Retry", exact: true }).waitFor();
+  assert.equal(await failedRow.count(), 1);
+  await page.unroute("**/api/upload?*");
+  await failedRow.getByRole("button", { name: "Retry", exact: true }).click();
+  await until(
+    () =>
+      tap.sent.filter((m) => m.cmd === "sendFile").length === sendsBefore + 1,
+    "retried upload",
+  );
+  await failedRow.getByRole("button", { name: "Retry", exact: true }).waitFor({
+    state: "detached",
+  });
+  assert.equal(await failedRow.count(), 1);
+  h.step("failed-upload-keeps-retry");
 
   await page.getByRole("button", { name: /STUB 工作 \/ Deploy/ }).click();
   const fileRow = log.locator('article[data-message-id="cstub-work-m3"]');

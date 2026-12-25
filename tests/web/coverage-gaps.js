@@ -208,6 +208,8 @@ async function pushUiAndToast(h) {
       })),
       { success: true, role: "status", popoverOpen: true },
     );
+    // Outside the modal the toast would be inert and never announced.
+    assert.equal(await page.locator("#settings > #toast").count(), 1);
 
     await page.locator("#push-test").click();
     await until(() => requests.test === 1, "push test");
@@ -226,6 +228,8 @@ async function pushUiAndToast(h) {
     await until(() => requests.unsubscribe.length === 1, "push unsubscribe");
     await page.locator("#toast:popover-open").waitFor();
     assert.equal(await page.locator("#toast").getAttribute("role"), "status");
+    await page.locator("#settings-close").click();
+    await page.locator("#app > #toast:popover-open").waitFor();
     await context.close();
     h.step("push-ui-and-toast");
   } finally {

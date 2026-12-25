@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import {
   type Asset,
   loadAssets,
+  pickCoding,
   prewarmAssets,
   versionAssets,
 } from "./assets.ts";
@@ -809,6 +810,12 @@ Deno.test("assets are compressed per coding with their own tags", async () => {
     web.close();
     await Deno.remove(stateDir, { recursive: true });
   }
+});
+
+Deno.test("without brotli support a client that offers it gets gzip", () => {
+  assertEquals(pickCoding("gzip, deflate, br", false), "gzip");
+  assertEquals(pickCoding("br", false), null);
+  assertEquals(pickCoding("gzip, deflate, br", true), "br");
 });
 
 Deno.test("media from /api/file is never recompressed", async () => {

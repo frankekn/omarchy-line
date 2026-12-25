@@ -43,11 +43,13 @@ export function startTailscaleHttps(
     renewIntervalMs?: number;
     rotateGraceMs?: number;
     rotateDrainMs?: number;
+    bindRetryMs?: number;
   },
 ): () => void {
   const httpsPort = opts.httpsPort ??
     (where.port < 65535 ? where.port + 1 : 3441);
   const renewIntervalMs = timing?.renewIntervalMs ?? CERT_RENEW_INTERVAL_MS;
+  const bindRetryMs = timing?.bindRetryMs ?? BIND_RETRY_MS;
   let stopped = false;
   let activeServer: Deno.HttpServer<Deno.NetAddr> | null = null;
   const drainingServers = new Set<Deno.HttpServer<Deno.NetAddr>>();
@@ -218,9 +220,14 @@ export function startTailscaleHttps(
         }, (req, info) => web.handle(req, info.remoteAddr.hostname, httpsHost));
         activeServer = server;
         wakeServer = { server, wake };
-        await Promise.race([server.finished.catch(() => {}), rotatePromise]);
+        // A failed accept, such as one out of descriptors, ends the listener.
+        const failure = await Promise.race([
+          server.finished.then(() => null, (error: unknown) => ({ error })),
+          rotatePromise.then(() => null),
+        ]);
         if (wakeServer?.server === server) wakeServer = null;
         if (activeServer === server) activeServer = null;
+        if (failure && !stopped && !pendingTls && !rotated) throw failure.error;
         if (stopped || (!pendingTls && !rotated)) return;
       } catch (e) {
         wakeServer = null;
@@ -229,9 +236,9 @@ export function startTailscaleHttps(
         console.error(
           `[web] cannot serve https ${where.hostname}:${boundPort} (${
             e instanceof Error ? e.message : String(e)
-          }); retrying in ${BIND_RETRY_MS / 1000}s`,
+          }); retrying in ${bindRetryMs / 1000}s`,
         );
-        await sleep(BIND_RETRY_MS);
+        await sleep(bindRetryMs);
       }
     }
   })().catch((e) => {

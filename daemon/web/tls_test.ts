@@ -533,6 +533,73 @@ Deno.test("TLS HTTPS HTTP/2 POST requests without Host header pass originAllowed
   }
 });
 
+Deno.test("startTailscaleHttps serves again after its listener fails", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-https-failed-" });
+  const pair = await testCertPair(dir, "one");
+  const serve = Deno.serve;
+  const errors: unknown[] = [];
+  const consoleError = console.error;
+  let served = 0;
+  let stop = () => {};
+  try {
+    console.error = (line) => errors.push(line);
+    Object.defineProperty(Deno, "serve", {
+      configurable: true,
+      writable: true,
+      value: () => {
+        served++;
+        return {
+          finished: served === 1
+            ? Promise.reject(new Error("accept failed"))
+            : new Promise(() => {}),
+          shutdown: () => Promise.resolve(),
+        };
+      },
+    });
+    stop = startTailscaleHttps(
+      { hostname: "127.0.0.1", port: 3440 },
+      { key: "k", handle: () => Promise.resolve(new Response()) },
+      {
+        stateDir: dir,
+        httpsPort: 0,
+        tlsRunner: async (args) => {
+          if (args[0] === "status") {
+            return {
+              ok: true,
+              stdout: JSON.stringify({ CertDomains: ["box.tail1.ts.net"] }),
+              stderr: "",
+            };
+          }
+          await Deno.writeTextFile(
+            args[args.indexOf("--cert-file") + 1],
+            pair.cert,
+          );
+          await Deno.writeTextFile(
+            args[args.indexOf("--key-file") + 1],
+            pair.key,
+          );
+          return { ok: true, stdout: "", stderr: "" };
+        },
+      },
+      false,
+      () => {},
+      { bindRetryMs: 10 },
+    );
+    await waitFor(() => served === 2, "listener restarted");
+    assertEquals(errors.length, 1);
+    assert(String(errors[0]).includes("accept failed"));
+  } finally {
+    stop();
+    console.error = consoleError;
+    Object.defineProperty(Deno, "serve", {
+      configurable: true,
+      writable: true,
+      value: serve,
+    });
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("startTailscaleHttps closes lingering SSE connections to complete cert rotation", async () => {
   const dir = await Deno.makeTempDir({ prefix: "enil-https-sse-rotate-" });
   const stateDir = `${dir}/state`;

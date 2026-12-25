@@ -1,5 +1,5 @@
 // LINE chat album notifications, viewer grid, detail navigation, and chat options entry.
-import { assert, tapSocket } from "./harness.js";
+import { assert, tapSocket, until } from "./harness.js";
 
 const CHAT = "cstub-family";
 
@@ -10,11 +10,41 @@ export async function albums(h) {
   const page = await context.newPage();
   const histories = new Set();
   let paginateMode = false;
+  let photoPaging = false;
+  const heldPhotos = [];
   const albumCursors = [];
   await tapSocket(page, {
     client(frame, { socket }) {
       if (frame.cmd === "history" && frame.chat === CHAT && !frame.before) {
         histories.add(frame.id);
+      }
+      if (photoPaging && frame.cmd === "albumPhotos") {
+        const start = frame.cursor ? 40 : 0;
+        socket.send(JSON.stringify({
+          id: frame.id,
+          ok: true,
+          data: {
+            albumId: frame.albumId,
+            photos: Array.from({ length: 40 }, (_, i) => ({
+              id: String(start + i),
+              oid: `paged-photo-${start + i}`,
+              isVideo: false,
+            })),
+            nextCursor: frame.cursor ? null : "photos-2",
+          },
+        }));
+        return false;
+      }
+      if (photoPaging && frame.cmd === "albumPhoto") {
+        const answer = () =>
+          socket.send(JSON.stringify({
+            id: frame.id,
+            ok: true,
+            data: { path: previewPath },
+          }));
+        if (photoPaging === "held") heldPhotos.push(answer);
+        else answer();
+        return false;
       }
       if (paginateMode && frame.cmd === "albumsList" && frame.chat === CHAT) {
         const cur = frame.cursor ?? null;
@@ -199,4 +229,37 @@ export async function albums(h) {
   await page.locator("#album-close").click();
   await dialog.waitFor({ state: "hidden" });
   h.step("album-list-pagination");
+
+  // Loading another page must not cancel thumbnails still on their way.
+  paginateMode = false;
+  photoPaging = "held";
+  await page.locator("#chat-options > summary").click();
+  await page.locator("#chat-albums").click();
+  await cards.first().click();
+  await tiles.nth(39).waitFor();
+  await until(() => heldPhotos.length > 0, "held thumbnails");
+  await page.locator("#album-more").click();
+  await tiles.nth(79).waitFor();
+  photoPaging = "open";
+  for (const answer of heldPhotos.splice(0)) answer();
+  await tiles.first().locator("img.album-thumb").waitFor();
+  await tiles.nth(3).locator("img.album-thumb").waitFor();
+  h.step("album-more-keeps-loading-thumbnails");
+
+  await tiles.nth(60).scrollIntoViewIfNeeded();
+  const body = page.locator(".album-body");
+  const scrolled = await body.evaluate((node) => node.scrollTop);
+  assert.ok(scrolled > 0);
+  await tiles.nth(60).click();
+  await page.locator("#album-photo-view").waitFor();
+  await page.locator("#album-photo-back").click();
+  await page.locator("#album-photos").waitFor();
+  assert.ok(
+    Math.abs(await body.evaluate((node) => node.scrollTop) - scrolled) <= 2,
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.dataset.index),
+    "60",
+  );
+  h.step("album-back-restores-place");
 }
