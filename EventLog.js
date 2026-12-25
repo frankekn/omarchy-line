@@ -504,23 +504,38 @@ function recordFailure(byChat, chat, message) {
   return next
 }
 
+// 同一個人連著講的，隔超過這麼久就算另一段。
+var RUN_GAP_MS = 5 * 60 * 1000
+
+// 自己就要單獨站一段的那幾種：回覆、收回、解不開、沒送成功，以及系統事件。
+function standsAlone(m) {
+  return isSystemEvent(m) || !!m.replyTo || m.unsent === true
+    || m.decryptFailed === true || m.failed === true
+}
+
+// 這一則是不是一段的開頭。規則跟網頁的 message-grouping.js 同一套；unreadId 是
+// 未讀分隔線底下那一則，線的兩邊不算同一段。
+function startsRunAt(list, i, unreadId) {
+  if (!list || i <= 0 || i >= list.length) return true
+  var m = list[i]
+  var p = list[i - 1]
+  if (!m || !p || standsAlone(m) || standsAlone(p)) return true
+  if (unreadId && String(m.id || "") === unreadId) return true
+  if (!m.from || String(p.from || "") !== String(m.from)) return true
+  var at = Number(m.time || 0)
+  var before = Number(p.time || 0)
+  if (dayStart(before) !== dayStart(at)) return true
+  return !(at >= before && at - before <= RUN_GAP_MS)
+}
+
 // 這一則旁邊要不要掛大頭貼：群組裡（isGroup 由呼叫端判定）、不是自己講的、
-// 而且是同一個人連著講的那一串的第一則。1:1 只有兩個人，每一則都掛一張臉
-// 只是噪音。
-function showAvatarAt(list, i, isGroup, myMid) {
+// 而且是一段的第一則。1:1 只有兩個人，每一則都掛一張臉只是噪音。
+function showAvatarAt(list, i, isGroup, myMid, unreadId) {
   if (!isGroup) return false
   if (!list || i < 0 || i >= list.length) return false
   var m = list[i]
   if (!m || isSystemEvent(m)) return false
   var from = String(m.from || "")
   if (from.length === 0 || from === myMid) return false
-  for (var j = i - 1; j >= 0; j--) {
-    var p = list[j]
-    // 中間夾一則入群通知，不該把同一個人講的那一串切成兩段。
-    if (!p || isSystemEvent(p)) continue
-    // 隔了一天就重新算一串：日期分隔線底下第一則沒有臉，會像是接在分隔線上面那串。
-    if (dayStart(Number(p.time || 0)) !== dayStart(Number(m.time || 0))) return true
-    return String(p.from || "") !== from
-  }
-  return true
+  return startsRunAt(list, i, unreadId)
 }

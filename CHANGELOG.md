@@ -95,6 +95,14 @@ Chen, so this project starts at 2.x.
   different, and pointing at a row no longer changes what Enter opens. The
   list is wider in a narrow window and keeps its scroll position when you
   leave a chat.
+- The panel opens a chat at its first unread message instead of the latest one.
+- The panel names the sender again when the same person writes more than five
+  minutes later, and keeps messages of one run closer together.
+- The top of a chat in the panel shows its picture, member count and a `⋯`
+  menu. Pointing at a message shows a `⋯` button for its menu.
+- The panel's reply box has a send button, and its file and sticker buttons
+  use the same icon style.
+- Searching the panel's chat list says when no chat matches.
 - With no chat open, the panel shows one line of help instead of an unusable
   reply box. Progress and success messages are no longer in the warning color.
 - The panel's reply box is empty and one line tall until you type. The keys it

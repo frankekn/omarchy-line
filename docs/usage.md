@@ -23,8 +23,15 @@ In the list, a filled row is the chat open in the right pane, and an outlined
 row is the one Enter opens. Pointing at a row does not change what Enter
 opens. Going back to the list keeps its scroll position.
 
-Scrolling to the top loads older messages. An **Unread** divider marks the
-first unread message when you open a chat.
+A chat with unread messages opens at the **Unread** divider, above the first
+unread message. If there are more unread messages than the first page holds,
+it opens at the latest message instead. In the `App window` placement, the
+read receipt is sent when you reach the latest message. Scrolling to the top
+loads older messages.
+
+The top of a chat shows its picture, name and, for a group, the number of
+members. The `⋯` button there opens the same menu as right-clicking the chat
+in the list.
 
 ## Notifications
 
@@ -173,8 +180,10 @@ anything. An extra press costs one extra refresh.
   `Can't open this link`.
 - Your own messages are on the right and everyone else's on the left. The time
   and read count are beside each message. In a group, the sender's picture and
-  name appear on the first of several messages in a row.
-- Right-click a message to open its menu. The top row has six reactions.
+  name appear on the first of several messages in a row, and again after five
+  minutes.
+- Right-click a message, or point at it and press `⋯`, to open its menu. The
+  top row has six reactions.
   Below it are **Copy message**, **Copy link**, **Open link**, **Reply**,
   **Unsend**, and **Delete locally**. **Copy link** and **Open link** appear
   only when you right-click a link. **Reply** appears only when the panel can
@@ -201,8 +210,9 @@ use it, so most systems have it. If it is missing, copying shows
 
 ## Send files and images
 
-- Press `📎` to pick a file, or type `/file <path>` in the reply box. The
-  picker needs `zenity`. Without it, `📎` tells you to install it.
+- Press the paperclip button to pick a file, or type `/file <path>` in the
+  reply box. The picker needs `zenity`. Without it, the button tells you to
+  install it.
 - Press `Ctrl+V` in the reply box to send an image from the clipboard. This
   needs `wl-clipboard`. If the clipboard holds text, `Ctrl+V` pastes the text
   as usual.
