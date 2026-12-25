@@ -11338,8 +11338,10 @@ ok(
 );
 ok(
   /text: msgDelegate\.panel\.readText\(msgDelegate\.modelData\)/.test(msgRows) &&
-    /horizontalAlignment: Text\.AlignRight/.test(msgRows),
-  "已讀 is a right-aligned line under the bubble",
+    /String\(modelData\.from \|\| ""\) === panel\.myMid/.test(msgRows) &&
+    /msgDelegate\.mine \? msgDelegate\.width - msgDelegate\.rightInset - w : msgDelegate\.leftInset/
+      .test(msgRows),
+  "our own messages sit on the right with 已讀 beside them, everyone else's on the left",
 );
 ok(
   /visible: text\.length > 0/.test(msgRows),
@@ -12407,7 +12409,7 @@ ok(
 );
 const stickerImgBlock = msgRows.slice(
   msgRows.indexOf("id: stickerImg"),
-  msgRows.indexOf("Row {\n    visible: !msgDelegate.recalled"),
+  msgRows.indexOf("Flow {\n    id: flexStrip"),
 );
 ok(
   stickerImgBlock.length > 0 &&
@@ -13153,17 +13155,6 @@ ok(
   "and it is derived from pending rather than kept as a flag -- onReply deletes the " +
     "entry above every branch and dropInFlight() empties the lot, so there is no path " +
     "that has to remember to clear it",
-);
-const composerHint = src.slice(
-  src.indexOf("              placeholderText:"),
-  src.indexOf("              wrapMode: TextArea.Wrap"),
-);
-ok(
-  /tr\("send\.placeholder"\)/.test(composerHint) &&
-    /Ctrl\+V/.test(Strings.STRINGS["send.placeholder2"].zh) &&
-    /Ctrl\+V/.test(Strings.STRINGS["send.placeholder2"].en),
-  "and the placeholder says the key exists, next to /file -- nothing else on screen " +
-    "would ever tell anyone to try it",
 );
 group("public images use daemon paths and recover after disconnect");
 {
@@ -17565,7 +17556,7 @@ ok(
 const replyEditorBlock = src.slice(
   src.indexOf("            TextArea.flickable: TextArea {"),
   src.indexOf(
-    "              placeholderText:",
+    "              wrapMode: TextArea.Wrap",
     src.indexOf("            TextArea.flickable: TextArea {"),
   ),
 );

@@ -6553,9 +6553,6 @@ Panel {
               id: replyField
               enabled: !!root.activeChat
               onActiveFocusChanged: if (activeFocus) root.resumeViewing()
-              // 「貼圖」在這個面板裡是 sticker，所以剪貼簿那條寫「剪貼簿的圖」。
-              placeholderText: tr("send.placeholder")
-                + tr("send.placeholder2")
               wrapMode: TextArea.Wrap
               background: null
               font.family: root.fontFamily
@@ -6563,7 +6560,6 @@ Panel {
               color: root.foreground
               selectionColor: Style.selectionFillFor(root.foreground, Commons.Color.accent)
               selectedTextColor: root.foreground
-              placeholderTextColor: root.dim
               onTextChanged: {
                 root.noteComposerEdit()
                 root.scheduleDraftSave()
