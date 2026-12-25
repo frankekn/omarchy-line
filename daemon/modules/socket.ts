@@ -96,10 +96,11 @@ import {
   replySources,
   unsentBeforePublication,
 } from "./caches.ts";
-import { pushedPreviewText, toPluginMessage } from "./messages.ts";
+import { pushedPreviewText, toChatMedia, toPluginMessage } from "./messages.ts";
 import {
   backfillArchivedMedia,
   configureMediaBackfill,
+  isRecalledOrDeleted,
   resetMediaBackfillSession,
   setWarmMessageStore,
   warmRecentChats,
@@ -152,6 +153,7 @@ import {
   panelRequestId,
   REACTION_PICKABLE,
 } from "./protocol.ts";
+import { forwardMedia } from "./forward-media.ts";
 import { fileTargetRefusal, sendArgs, sendFilePath } from "./media-send.ts";
 import {
   sendSticker,
@@ -486,7 +488,11 @@ async function handle(
     isChatMid,
     isHidden,
     isMessageHidden: localDeletes.isMessageHidden,
-    nameOf: (mid) => nameCache.get(mid),
+    nameOf: (mid) =>
+      nameCache.get(mid) ||
+      (isMe(mid) ? String(me.displayName ?? "") : undefined),
+    isRecalled: isRecalledOrDeleted,
+    toChatMedia,
   });
   if (queryReply) return await queryReply;
 
@@ -625,6 +631,7 @@ async function handle(
     cursors,
     fileTargetRefusal,
     sendFilePath,
+    forwardMedia: (args) => forwardMedia(args, { owner, generation, wrap }),
     clipboard: {
       probeForSession: probeClipboardForSession,
       consumeForSend: consumeClipboardForSend,

@@ -83,8 +83,18 @@ export async function messageActions(h) {
   const context = await h.context({ locale: "en-US", acceptDownloads: true });
   const page = await context.newPage();
   const histories = new Set();
+  let loseForward = false;
   const tap = await tapSocket(page, {
     client(frame, tap) {
+      if (frame.cmd === "forwardMedia" && loseForward) {
+        tap.socket.send(JSON.stringify({
+          id: frame.id,
+          ok: false,
+          code: "SEND_FAILED",
+          error: "傳送失敗",
+        }));
+        return false;
+      }
       if (frame.cmd === "history" && frame.chat === CHAT && !frame.before) {
         histories.add(frame.id);
       }
@@ -100,6 +110,9 @@ export async function messageActions(h) {
     },
     server(frame) {
       if (histories.delete(frame.id) && Array.isArray(frame.data)) {
+        // The stub has a thumbnail for this picture but does not offer it.
+        const shown = frame.data.find((m) => m.id === "cstub-family-m3");
+        if (shown) shown.previewable = true;
         frame.data.push(...extra);
       }
       return true;
@@ -275,6 +288,7 @@ export async function messageActions(h) {
       .locator(".switcher-tag").count(),
     0,
   );
+  assert.equal(await picker.locator('[data-chat-id^="r"]').count(), 1);
   await picker.getByRole("combobox").fill("alice");
   await picker.getByRole("option", { name: "STUB Alice" }).waitFor();
   // WebKit sends the key that confirms a composition after it has ended.
@@ -314,11 +328,89 @@ export async function messageActions(h) {
   );
   h.step("forward-text");
 
+  // A picture goes out from the daemon's own copy, never through the page.
+  const carried = [];
+  page.on("request", (request) => {
+    if (/\/api\/(open|upload)/.test(request.url())) carried.push(request.url());
+  });
+  const forwards = () => tap.sent.filter((m) => m.cmd === "forwardMedia");
+  const forwardPicture = async () => {
+    await imageRow.scrollIntoViewIfNeeded();
+    await imageRow.locator("img.media-image").waitFor();
+    await imageRow.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Forward", exact: true }).click();
+    await picker.waitFor();
+    // LINE takes no files in a room, so none is offered.
+    assert.equal(
+      await picker.locator('[data-chat-id^="r"]').count(),
+      0,
+    );
+    const preview = picker.locator("img.forward-picture");
+    await preview.waitFor();
+    assert.equal(
+      await preview.evaluate((image) =>
+        image.getBoundingClientRect().bottom <=
+          image.parentElement.getBoundingClientRect().bottom + 1
+      ),
+      true,
+      "the whole picture shows",
+    );
+    await picker.getByRole("combobox").fill("alice");
+    await picker.getByRole("option", { name: "STUB Alice" }).click();
+  };
+  const toast = page.locator("#toast:not([hidden])");
+  const downloadsBefore = tap.sent.filter((m) => m.cmd === "download").length;
+  await forwardPicture();
+  await until(() => forwards().length === 1, "forwarded picture");
+  const picture = forwards()[0];
+  assert.deepEqual([picture.chat, picture.messageId, picture.to], [
+    CHAT,
+    "cstub-family-m3",
+    "ustub-alice",
+  ]);
+  assert.match(picture.requestId, /^[0-9a-f-]{36}$/);
+  assert.match(h.dialogs.at(-1).message, /STUB Alice/);
+  await toast.filter({ hasText: "Forwarded to STUB Alice" }).waitFor();
+  const received = await h.request({
+    id: 2,
+    cmd: "history",
+    chat: "ustub-alice",
+    count: 5,
+  });
+  assert.equal(received.at(-1).contentType, "IMAGE");
+  assert.equal(received.at(-1).requestId, picture.requestId);
+  loseForward = true;
+  // Hold back the dialog's own `close`, which a busy browser delivers late.
+  // The one of the first forward may still be on its way too.
+  await page.evaluate(() =>
+    globalThis.addEventListener("close", (event) => {
+      if (!event.isTrusted) return;
+      if (!event.target.matches?.(".forward-dialog")) return;
+      event.stopImmediatePropagation();
+    }, { capture: true })
+  );
+  await forwardPicture();
+  await toast.filter({
+    hasText: "Could not confirm the forward to STUB Alice",
+  }).waitFor();
+  assert.equal(forwards().length, 2, "an open outcome is not sent again");
+  assert.deepEqual(carried, []);
+  assert.equal(
+    tap.sent.filter((m) => m.cmd === "download").length,
+    downloadsBefore,
+  );
+  // Voice messages, and attachments that are gone, have nothing to forward.
+  for (const row of [known, log.locator(".message-row.unsent")]) {
+    assert.equal(await row.locator('[data-action="forward"]').count(), 0);
+  }
+  h.step("forward-picture");
+
   // Menu keyboard semantics, native dismissal and bounds at a narrow edge.
   const more = textRow.getByRole("button", { name: "Message actions" });
   await more.focus();
   await more.press("ArrowDown");
   const menu = page.getByRole("menu", { name: "Message actions" });
+  await page.locator("dialog.forward-dialog").dispatchEvent("close");
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
   assert.equal(
     await menu.locator(":focus svg use").getAttribute("href"),
@@ -374,6 +466,15 @@ export async function messageActions(h) {
   await originalReply.evaluate((button) => button.disabled = false);
   h.step("menu-toggle-and-disabled-actions");
 
+  // The stub reads both forwards two seconds later. An event of its own with
+  // the same number would hide an injected one.
+  await until(
+    async () =>
+      (await h.state()).events.filter((event) =>
+        event.kind === "read" && event.chat === "ustub-alice"
+      ).length >= 2,
+    "forwards read",
+  );
   const state = await h.state();
   let injectedSeq = Math.max(0, ...state.events.map((event) => event.seq));
   await page.locator("#messages").evaluate((list) => {

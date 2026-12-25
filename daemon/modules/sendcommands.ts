@@ -7,6 +7,7 @@
  */
 import type { Client } from "@evex/linejs";
 import { pooledMap } from "../pool.ts";
+import type { ForwardMediaArgs } from "./forward-media.ts";
 import type { CommandSession } from "./session.ts";
 import type { SentRequestStore } from "./sentrequests.ts";
 import type {
@@ -73,6 +74,7 @@ export interface SendCommandDeps {
     filename?: string,
     original?: boolean,
   ): Promise<Json>;
+  forwardMedia(args: ForwardMediaArgs): Promise<Json>;
   clipboard: {
     probeForSession(opts: {
       chat: string;
@@ -102,6 +104,7 @@ const SEND_COMMANDS = new Set([
   "reactions",
   "unsend",
   "sendFile",
+  "forwardMedia",
   "probeClipboardImage",
   "sendClipboardImage",
 ]);
@@ -296,6 +299,21 @@ async function runSendCommand(
       "",
       req.original === true,
     );
+    if (res.ok) publishSend(deps, to, false);
+    return res;
+  }
+
+  if (cmd === "forwardMedia") {
+    const to = String(req.to ?? "");
+    // Before the original is fetched for a chat that cannot take it.
+    const refused = deps.fileTargetRefusal(to);
+    if (refused) return refused;
+    const res = await deps.forwardMedia({
+      chat: String(req.chat ?? ""),
+      messageId: String(req.messageId ?? ""),
+      to,
+      requestId,
+    });
     if (res.ok) publishSend(deps, to, false);
     return res;
   }

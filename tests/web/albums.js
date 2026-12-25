@@ -247,7 +247,7 @@ export async function albums(h) {
   h.step("album-more-keeps-loading-thumbnails");
 
   await tiles.nth(60).scrollIntoViewIfNeeded();
-  const body = page.locator(".album-body");
+  const body = page.locator("#album-dialog .album-body");
   const scrolled = await body.evaluate((node) => node.scrollTop);
   assert.ok(scrolled > 0);
   await tiles.nth(60).click();

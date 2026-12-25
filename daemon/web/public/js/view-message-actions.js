@@ -1,7 +1,9 @@
-// Copy and forward for a message's text. The forward picker reuses the quick
-// switcher's ranking; sending goes through the existing send command.
-import { el, icon } from "./dom.js";
+// Copy a message's text, and forward text or an attachment. The forward picker
+// reuses the quick switcher's ranking. The daemon sends an attachment from its
+// own copy, so the file never passes through the browser.
+import { el, fileUrl, icon, safeImage } from "./dom.js";
 import { uuid } from "./ids.js";
+import { sendUncertain } from "./send-reconcile.js";
 import { isGroupChat } from "./sync-engine.js";
 import { addChatFace, rankChats } from "./view-switcher.js";
 
@@ -34,6 +36,17 @@ export function copyBySelection(text) {
     }
   }
   return copied;
+}
+
+/**
+ * `close` arrives after the dialog is gone, when the reader may already be in
+ * a menu or a field. The browser has restored the focus by itself, unless it
+ * fell to the page.
+ */
+function restoreFocus(target) {
+  if (target?.isConnected && document.activeElement === document.body) {
+    target.focus({ preventScroll: true });
+  }
 }
 
 export function createMessageActionsView(ctx) {
@@ -72,7 +85,7 @@ export function createMessageActionsView(ctx) {
       dialog.addEventListener("close", () => {
         const target = copyDialog.returnFocus;
         copyDialog.returnFocus = null;
-        if (target?.isConnected) target.focus({ preventScroll: true });
+        restoreFocus(target);
       });
     }
     copyDialog.returnFocus = returnFocus;
@@ -140,7 +153,10 @@ export function createMessageActionsView(ctx) {
       preview,
       results: [],
       index: 0,
-      text: "",
+      /** The command that forwards this message, without its target. */
+      request: null,
+      /** LINE takes no files in a multi-person room. */
+      rooms: true,
       account: "",
       returnFocus: null,
     };
@@ -152,7 +168,9 @@ export function createMessageActionsView(ctx) {
           : [],
       );
       state.results = rankChats(
-        model.chats.filter((chat) => !chat.hidden),
+        model.chats.filter((chat) =>
+          !chat.hidden && (state.rooms || !String(chat.mid).startsWith("r"))
+        ),
         input.value,
       ).slice(0, MAX_RESULTS);
       state.index = Math.min(
@@ -202,19 +220,23 @@ export function createMessageActionsView(ctx) {
       }
       const name = String(chat.name || chat.mid);
       if (!confirm(`${t("confirmForward")} ${name}`)) return;
-      const text = state.text;
+      const { account, request } = state;
       dialog.close();
       if (!model.connected) {
         ctx.toast(t("offlineAction"));
         return;
       }
-      ctx.command("send", {
-        chat: String(chat.mid),
-        text,
-        requestId: uuid(),
-      }).then(
-        () => ctx.toast(`${t("forwarded")} ${name}`, true),
-        (error) => ctx.displayError(error),
+      ctx.command(...request(String(chat.mid), uuid())).then(
+        () => {
+          if (model.account !== account) return;
+          ctx.toast(`${t("forwarded")} ${name}`, true);
+        },
+        (error) => {
+          if (model.account !== account) return;
+          if (sendUncertain(error)) {
+            ctx.toast(`${t("forwardUncertain")} ${name}`);
+          } else ctx.displayError(error);
+        },
       );
     }
     input.addEventListener("input", () => {
@@ -240,20 +262,57 @@ export function createMessageActionsView(ctx) {
     dialog.addEventListener("close", () => {
       const target = state.returnFocus;
       state.returnFocus = null;
-      if (target?.isConnected) target.focus({ preventScroll: true });
+      restoreFocus(target);
     });
     state.render = render;
     return state;
   }
 
-  function forwardText(text, returnFocus) {
+  function forwardText(value, returnFocus) {
+    const text = String(value || "");
+    openForward(
+      (chat, requestId) => ["send", { chat, text, requestId }],
+      text,
+      returnFocus,
+    );
+  }
+
+  function forwardMedia(chat, message, returnFocus) {
+    const messageId = String(message.id), type = message.contentType;
+    const label = String(message.fileName || "") ||
+      t(type === "IMAGE" ? "image" : type === "VIDEO" ? "video" : "file");
+    const path = type !== "FILE" &&
+      (model.previews.get(messageId) || message.mediaPath);
+    let preview = label;
+    if (path) {
+      preview = safeImage(
+        fileUrl(path, false, "", true),
+        "forward-picture",
+        label,
+      );
+      preview.addEventListener(
+        "error",
+        () => preview.replaceWith(label),
+        { once: true },
+      );
+    }
+    openForward(
+      (to, requestId) => ["forwardMedia", { chat, messageId, to, requestId }],
+      preview,
+      returnFocus,
+      false,
+    );
+  }
+
+  function openForward(request, preview, returnFocus, rooms = true) {
     forwardDialog ??= buildForwardDialog();
     const state = forwardDialog;
     if (state.dialog.open) return;
-    state.text = String(text || "");
+    state.request = request;
+    state.rooms = rooms;
     state.account = model.account;
     state.returnFocus = returnFocus || document.activeElement;
-    state.preview.textContent = state.text;
+    state.preview.replaceChildren(preview);
     state.input.value = "";
     state.index = 0;
     state.render();
@@ -265,5 +324,5 @@ export function createMessageActionsView(ctx) {
     if (forwardDialog?.dialog.open) forwardDialog.dialog.close();
   }
 
-  return { copyText, forwardText, closeForward };
+  return { copyText, forwardText, forwardMedia, closeForward };
 }

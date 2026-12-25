@@ -118,6 +118,14 @@ export function settleSendSuccess(
   }
 }
 
+/** True when a failed send may still have reached LINE. */
+export function sendUncertain(error) {
+  return Boolean(
+    error?.ambiguous || error?.code === "LINE_UNREACHABLE" ||
+      error?.code === "SEND_FAILED" || !(error?.refused || error?.unsent),
+  );
+}
+
 export function settleSendFailure(
   model,
   flight,
@@ -128,8 +136,7 @@ export function settleSendFailure(
   const id = String(message.requestId || "");
   if (model.sending?.get(id) === flight) model.sending.delete(id);
   if (model.queued?.get(id)?.from === account) model.queued.delete(id);
-  const uncertain = error?.ambiguous || error?.code === "LINE_UNREACHABLE" ||
-    error?.code === "SEND_FAILED" || !(error?.refused || error?.unsent);
+  const uncertain = sendUncertain(error);
   const status = uncertain ? "uncertain" : "failed";
   const rows = pendingFor(chat, account);
   const pendingRow = rows.find((m) => m.requestId === id);

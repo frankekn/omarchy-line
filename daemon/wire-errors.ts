@@ -235,6 +235,10 @@ export const WIRE_ERROR_CATALOG = {
   },
   UNSUPPORTED_CHAT: { zh: "不支援的聊天室", en: "Unsupported chat" },
   UNSUPPORTED_REACTION: { zh: "不支援的表情", en: "Unsupported reaction" },
+  FORWARD_UNSUPPORTED: {
+    zh: "這種訊息無法轉傳",
+    en: "This kind of message can't be forwarded",
+  },
   DOWNLOAD_FAILED: { zh: "下載失敗", en: "Download failed" },
   UNKNOWN_ERROR: { zh: "不明錯誤", en: "Unknown error" },
   CANCELED: { zh: "已取消", en: "Canceled" },

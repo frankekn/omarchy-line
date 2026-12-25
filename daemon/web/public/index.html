@@ -66,6 +66,7 @@
     <link rel="modulepreload" href="/js/view-search.js">
     <link rel="modulepreload" href="/js/view-profiles.js">
     <link rel="modulepreload" href="/js/view-albums.js">
+    <link rel="modulepreload" href="/js/view-chat-media.js">
     <link rel="modulepreload" href="/js/view-categories.js">
     <link rel="modulepreload" href="/js/view-reactions.js">
     <script type="module" src="/js/app.js"></script>
@@ -418,7 +419,7 @@
           </div>
           <div id="chat-view" class="chat-view" hidden>
             <header
-              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><div class="chat-title"><h2 id="active-name"></h2><span id="active-count"></span></div><span id="active-subtitle" class="muted"></span><time id="reading-day" hidden></time></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
+              class="chat-header"><button id="back" class="icon-button back" type="button" data-i18n-title="back" aria-label="返回"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><span id="active-avatar" class="avatar"></span><div class="chat-heading"><div class="chat-title"><h2 id="active-name"></h2><span id="active-count"></span></div><span id="active-subtitle" class="muted"></span><time id="reading-day" hidden></time></div><div class="chat-actions"><button id="chat-search" class="icon-button" type="button" data-i18n-title="chatSearch" aria-label="在此聊天室搜尋" title="在此聊天室搜尋" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><details id="chat-options"><summary class="icon-button" data-i18n-title="chatOptions" aria-label="聊天室選項" title="聊天室選項"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="chat-options-panel"><button id="pin-chat" class="text-button" type="button"></button><button id="mute-chat" class="text-button" type="button"></button><button id="category-chat" class="text-button" type="button" aria-haspopup="dialog" data-i18n="category">分類</button><button id="chat-albums" class="text-button" type="button" data-i18n="albums">相簿</button><button id="chat-media" class="text-button" type="button" aria-haspopup="dialog" data-i18n="chatMedia">照片和影片</button><button id="mark-read-chat" class="text-button" type="button" data-i18n="markRead">標記已讀</button><button id="hide-chat" class="text-button" type="button"></button><button id="delete-chat" class="text-button danger-text" type="button" data-i18n="deleteChat">刪除聊天室</button></div></details></div></header>
             <p id="group-key-warning" class="chat-warning" role="status"></p>
             <div id="messages" class="messages" role="log" aria-live="polite"
               aria-relevant="additions text" aria-labelledby="active-name"
@@ -719,6 +720,10 @@
           data-i18n-title="close" aria-label="關閉"
           aria-keyshortcuts="Escape"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
+      <div id="lightbox-origin" class="lightbox-origin" hidden>
+        <span id="lightbox-sender"></span>
+        <button id="lightbox-date" type="button"></button>
+      </div>
       <p id="lightbox-error" role="alert" data-i18n="mediaFailed" hidden></p>
       <div id="lightbox-stage" class="lightbox-stage">
         <img id="lightbox-image" alt="" draggable="false">
@@ -760,6 +765,24 @@
           </div>
           <div id="album-photo-stage" class="album-photo-stage"></div>
         </div>
+      </div>
+    </dialog>
+    <dialog id="chat-media-dialog" class="settings album-dialog"
+      aria-labelledby="chat-media-title">
+      <div class="settings-header">
+        <h2 id="chat-media-title" data-i18n="chatMedia">照片和影片</h2>
+        <button id="chat-media-close" class="icon-button" type="button"
+          data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="chat-media-body" class="album-body">
+        <div id="chat-media-grid" class="media-months"></div>
+        <div id="chat-media-end"></div>
+        <p id="chat-media-status" class="album-status loading-message"
+          role="status" hidden></p>
+        <button id="chat-media-retry" class="secondary album-more" type="button"
+          aria-describedby="chat-media-status" data-i18n="retryConnect"
+          hidden>重試</button>
       </div>
     </dialog>
     <dialog id="log-viewer" class="settings log-viewer"

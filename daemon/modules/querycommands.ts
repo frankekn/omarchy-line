@@ -1,11 +1,11 @@
 /**
- * Local search and recalled-message command handlers.
+ * Local search, recalled-message and chat-media command handlers.
  *
- * Both commands share the serialized index flush/sync queue, but never call
+ * The commands share the serialized index flush/sync queue, but never call
  * LINE. The socket supplies current account and chat-order state while this
  * module owns request dispatch and result shaping.
  */
-import type { RecalledRecord } from "./index.ts";
+import type { MediaRow, RecalledRecord } from "./index.ts";
 import type { MessageStore } from "./store.ts";
 import {
   type SearchArgs,
@@ -14,7 +14,10 @@ import {
   type SearchResult,
 } from "./search.ts";
 import { errorLine } from "./text.ts";
-import type { Json } from "./types.ts";
+import type { Json, PluginChatMedia } from "./types.ts";
+
+const CHAT_MEDIA_LIMIT_DEFAULT = 60;
+const CHAT_MEDIA_LIMIT_MAX = 100;
 
 interface QueryIndex {
   syncAccount(myMid: string, messagesRoot: string): Promise<void>;
@@ -27,10 +30,16 @@ interface QueryIndex {
     myMid: string,
     opts?: { chat?: string; messageId?: string; limit?: number },
   ): RecalledRecord[];
+  listMedia(
+    myMid: string,
+    chat: string,
+    before: { time: number; id: string } | null,
+    limit: number,
+  ): { rows: MediaRow[]; more: boolean };
 }
 
 export interface QueryCommandDeps {
-  messageStore: Pick<MessageStore, "flush">;
+  messageStore: Pick<MessageStore, "flush" | "get">;
   messageIndex: QueryIndex;
   messagesRoot: string;
   isCurrent: () => boolean;
@@ -45,6 +54,10 @@ export interface QueryCommandDeps {
     time: number,
   ) => boolean;
   nameOf: (mid: string) => string | undefined;
+  /** A recall can reach memory while a page is being read. */
+  isRecalled: (id: string) => boolean;
+  /** null for a record that is not a picture or video, or was recalled. */
+  toChatMedia: (record: Json) => Promise<PluginChatMedia | null>;
 }
 
 let queryQueue: Promise<unknown> = Promise.resolve();
@@ -160,6 +173,74 @@ async function runRecalled(
   };
 }
 
+/** `<time>:<message id>` of the last row, so equal times never skip one. */
+function mediaCursor(
+  raw: unknown,
+): { time: number; id: string } | null | undefined {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const match = typeof raw === "string"
+    ? /^(\d{1,15}):([A-Za-z0-9_-]{1,128})$/.exec(raw)
+    : null;
+  return match ? { time: Number(match[1]), id: match[2] } : undefined;
+}
+
+async function runChatMedia(
+  req: Json,
+  deps: QueryCommandDeps,
+): Promise<Json> {
+  const chat = String(req.chat ?? "");
+  if (!deps.isChatMid(chat)) return { ok: false, error: "不支援的聊天室" };
+  const before = mediaCursor(req.before);
+  if (before === undefined) return { ok: false, error: "before 不對" };
+  const limit = typeof req.limit === "number" && Number.isFinite(req.limit)
+    ? Math.max(1, Math.min(CHAT_MEDIA_LIMIT_MAX, Math.trunc(req.limit)))
+    : CHAT_MEDIA_LIMIT_DEFAULT;
+  const myMid = deps.myMid();
+  const run = queryQueue.then(async () => {
+    if (!deps.isCurrent()) return null;
+    await deps.messageStore.flush();
+    if (!deps.isCurrent()) return null;
+    await deps.messageIndex.syncAccount(myMid, deps.messagesRoot);
+    if (!deps.isCurrent()) return null;
+    return deps.messageIndex.listMedia(myMid, chat, before, limit);
+  });
+  queryQueue = run.catch(() => {});
+  const page = await run;
+  if (!page) return { ok: false, error: "尚未登入" };
+  // The archive has what the index leaves out: the expiry and the preview.
+  const records: (Json | null)[] = [];
+  for (const row of page.rows) {
+    if (!deps.isCurrent()) return { ok: false, error: "尚未登入" };
+    records.push(await deps.messageStore.get(myMid, chat, row.id));
+  }
+  const media = await Promise.all(
+    records.map((record) => record ? deps.toChatMedia(record) : null),
+  );
+  if (!deps.isCurrent()) return { ok: false, error: "尚未登入" };
+  const items: Json[] = [];
+  page.rows.forEach((row, i) => {
+    const item = media[i];
+    if (
+      !item || deps.isRecalled(row.id) ||
+      deps.isMessageHidden(myMid, chat, row.id, row.time)
+    ) return;
+    const fromName = deps.nameOf(row.from);
+    items.push({
+      id: row.id,
+      time: row.time,
+      ...(fromName ? { fromName } : {}),
+      ...item,
+    });
+  });
+  const last = page.rows.at(-1);
+  return {
+    ok: true,
+    data: {
+      items,
+      nextCursor: page.more && last ? `${last.time}:${last.id}` : null,
+    },
+  };
+}
 /** Returns null for commands outside local query ownership. */
 export function handleQueryCommand(
   req: Json,
@@ -168,5 +249,6 @@ export function handleQueryCommand(
   const cmd = String(req.cmd ?? "");
   if (cmd === "search") return runSearch(req, deps);
   if (cmd === "recalled") return runRecalled(req, deps);
+  if (cmd === "chatMedia") return runChatMedia(req, deps);
   return null;
 }

@@ -935,7 +935,8 @@ def stub_members(names):
 
 # ------------------------------------------------------------------ fixtures
 
-FIXTURES = ("default", "empty", "busy", "notify", "official", "demo-en", "demo-zh")
+FIXTURES = ("default", "empty", "busy", "notify", "official", "media",
+            "demo-en", "demo-zh")
 
 
 def fixture_default():
@@ -1156,6 +1157,54 @@ def fixture_official():
         msg(bank, 1, bank, "STUB 安心銀行", "本月信用卡帳單已產生，繳款截止日 12/15", 380),
     ]
     official_mids.update((shop, bank))
+    return chats
+
+
+def fixture_media():
+    """default's chats, plus one with 150 pictures and videos among 300 messages.
+
+    The newest page of messages holds few of them. They span about 75 days,
+    four messages share each `time`, and one of the newest is recalled, so a
+    page of `chatMedia` can end between two messages of the same moment.
+    """
+    chats = fixture_default()
+    mid, count = "cstub-photos", 300
+    chats.append((mid, "STUB 相片群組", 0))
+    members[mid] = stub_members(["STUB 媽", "STUB 妹"])
+    previews, originals = [], []
+    for i in range(6):
+        previews.append(os.path.join(MEDIA_DIR, "stub-photo%d.png" % i))
+        write_thumb_png(previews[i], i, w=120, h=120 if i % 2 else 80)
+        originals.append(os.path.join(MEDIA_DIR, "stub-photo%d-full.png" % i))
+        write_thumb_png(originals[i], i, w=240, h=240 if i % 2 else 160)
+    senders = [("ustub-mom", "STUB 媽"), ("ustub-sis", "STUB 妹"), (ME, "我")]
+    messages[mid] = []
+    for i in range(count):
+        frm, name = senders[i % 3]
+        ago = (count - 1 - i) // 4 * 24 * 60 + 5
+        # Decimal ids, as LINE's are: the page orders and cuts rows by them.
+        message_id = str(570000000000001000 + i)
+        if i % 2:
+            messages[mid].append(
+                msg(mid, i, frm, name, "STUB 訊息 %d" % i, ago, id=message_id))
+            continue
+        extra = {"contentType": "IMAGE", "hasMedia": True, "previewable": True,
+                 "fileName": "stub-photo-%03d.png" % i, "fileSize": 48210 + i}
+        text = ""
+        if i % 20 == 10:
+            extra.update(contentType="VIDEO", fileName="stub-video-%03d.mp4" % i)
+        if i == 288:
+            extra["mediaState"] = "expired"
+            del extra["previewable"]
+        elif i == 296:
+            text = UNSENT_TEXT
+            extra.update(hasMedia=False, unsent=True, mediaState="unsent")
+            del extra["previewable"]
+        messages[mid].append(
+            msg(mid, i, frm, name, text, ago, id=message_id, **extra))
+        preview_sources[message_id] = previews[i // 2 % 6]
+        if extra["contentType"] == "IMAGE":
+            download_sources[message_id] = originals[i // 2 % 6]
     return chats
 
 
@@ -1484,6 +1533,7 @@ def seed(fixture, logged_out):
         "busy": fixture_busy,
         "notify": fixture_notify,
         "official": fixture_official,
+        "media": fixture_media,
         "demo-en": lambda: fixture_demo("en"),
         "demo-zh": lambda: fixture_demo("zh"),
     }[fixture]()
@@ -1744,6 +1794,50 @@ def search_messages(req):
                                  "scanned": len(mids)}}
 
 
+CHAT_MEDIA_LIMIT_DEFAULT = 60
+CHAT_MEDIA_LIMIT_MAX = 100
+CHAT_MEDIA_FIELDS = ("fromName", "contentType", "mediaState", "previewable",
+                     "mediaPath", "fileName", "fileSize")
+
+
+def chat_media(req):
+    """querycommands.ts `chatMedia`: a chat's pictures and videos, newest
+    first. `before` is the `nextCursor` of the previous page."""
+    raw_mid = req.get("chat")
+    mid = "" if raw_mid is None else str(raw_mid)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid):
+        return {"ok": False, "error": "不支援的聊天室"}
+
+    def place(at, message_id):
+        # The stub's own ids are "<chat>-m<n>"; both kinds end in a number.
+        return int(at), int(re.search(r"\d*$", message_id).group() or 0)
+
+    before = req.get("before")
+    if before not in (None, ""):
+        cut = re.fullmatch(r"(\d{1,15}):([A-Za-z0-9_-]{1,128})", before) \
+            if isinstance(before, str) else None
+        if not cut:
+            return {"ok": False, "error": "before 不對"}
+        before = place(*cut.groups())
+    limit = req.get("limit")
+    if isinstance(limit, (int, float)) and not isinstance(limit, bool):
+        limit = max(1, min(CHAT_MEDIA_LIMIT_MAX, int(limit)))
+    else:
+        limit = CHAT_MEDIA_LIMIT_DEFAULT
+    with lock:
+        rows = sorted(
+            (m for m in messages.get(mid, [])
+             if m["contentType"] in ("IMAGE", "VIDEO") and not m["unsent"]
+             and (not before or place(m["time"], m["id"]) < before)),
+            key=lambda m: place(m["time"], m["id"]), reverse=True)
+        items = [{"id": m["id"], "time": m["time"],
+                  **{k: m[k] for k in CHAT_MEDIA_FIELDS if k in m}}
+                 for m in rows[:limit]]
+    more = len(rows) > limit
+    return {"ok": True, "data": {
+        "items": items,
+        "nextCursor": "%d:%s" % (items[-1]["time"], items[-1]["id"])
+        if more else None}}
 _LOG_RANKS = {"debug": 10, "info": 20, "warn": 30, "error": 40}
 _STUB_WEB_RATE_LIMIT = 120
 _STUB_WEB_RATE_WINDOW_MS = 60_000
@@ -2155,6 +2249,8 @@ def handle(req):
 
     if cmd == "search":
         return search_messages(req)
+    if cmd == "chatMedia":
+        return chat_media(req)
 
     if cmd == "history":
         raw_mid = req.get("chat")
@@ -2409,14 +2505,27 @@ def handle(req):
         write_state()
         return {"ok": True}
 
-    if cmd == "sendFile":
-        mid, path = req.get("chat") or "", req.get("path") or ""
+    if cmd in ("sendFile", "forwardMedia"):
+        # A forward is a send of the file `download` answers with, under the
+        # message's own type and name.
+        source = None
+        mid = req.get("to" if cmd == "forwardMedia" else "chat") or ""
+        path = req.get("path") or ""
         refused = file_target_error(mid)
         if refused:
             return refused
+        if cmd == "forwardMedia":
+            _, source = find_message(req.get("messageId"))
+            if source and source["contentType"] not in (
+                    "IMAGE", "VIDEO", "FILE"):
+                return {"ok": False, "error": "這種訊息無法轉傳"}
+            original = handle(dict(req, cmd="download"))
+            if not original["ok"]:
+                return original
+            path = original["data"]["path"]
         if not os.path.exists(path):
             return {"ok": False, "error": "找不到檔案: %s" % path}
-        kind = media_kind_of(path)
+        kind = source["contentType"] if source else media_kind_of(path)
         # From the size alone, which is where the daemon checks it too: there
         # the point is that a 3 GB recording never reaches memory at all.
         too_big = size_error(kind, os.path.getsize(path))
@@ -2429,7 +2538,8 @@ def handle(req):
             extra = {
                 "contentType": kind,
                 "hasMedia": True,
-                "fileName": os.path.basename(path),
+                "fileName": (source or {}).get("fileName")
+                or os.path.basename(path),
                 "fileSize": os.path.getsize(path),
             }
             if isinstance(req.get("requestId"), str) and req["requestId"]:

@@ -123,6 +123,9 @@ the top of `app.css`. Check every change in a real browser.
   - Photos sent together form one block of two or three square columns with 4px
     gaps, like LINE. The block has one sender name, and the time sits at its
     last photo.
+  - Photos and videos lists a chat's pictures as square tiles by month, with a
+    play mark on videos. The lightbox names the sender, and its underlined date
+    leads to the message.
   - A sender's avatar opens the 1:1 chat with that person, and a tap on the
     name mentions them. Group notices are centered pills. The chat header shows
     the group's size after its name.

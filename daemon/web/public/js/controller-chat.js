@@ -28,8 +28,15 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     model,
     command: (cmd, args) => ctx.command(cmd, args),
     isTransportReady: () => ctx.isTransportReady?.(),
-    visiblePreviewIds: () => ctx.visiblePreviewIds(),
-    updatePreviewRow: (id) => ctx.updatePreviewRow?.(id),
+    visiblePreviewIds: () =>
+      new Set([
+        ...ctx.visiblePreviewIds(),
+        ...ctx.visibleChatMediaIds?.() ?? [],
+      ]),
+    updatePreviewRow: (id) => {
+      ctx.updatePreviewRow?.(id);
+      ctx.updateChatMediaPreview?.(id);
+    },
     deferPreview: (id, chat) => ctx.deferPreview?.(id, chat),
     clearMediaPath: (account, chat, id, stalePath) =>
       historyStore.clearMediaPath(account, chat, id, stalePath),
@@ -105,6 +112,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
   let staleUnread = "";
   function clearHistoryCache(replace = false, reloading = false, position) {
     historyStore.clear();
+    ctx.refreshChatMedia?.();
     if (!replace) return;
     // A replay gap applies to every chat in the account, including closed ones.
     if (model.account) ctx.clearCachedHistories(model.account, position);
@@ -283,6 +291,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     });
   }
   function closeChat() {
+    ctx.closeChatMedia?.();
     membersGeneration++;
     httpHistoryAbort?.abort();
     httpHistoryAbort = null;
@@ -514,6 +523,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       : (chat.startsWith("u") ? 1 : 0);
     ctx.closeStickerPicker();
     ctx.closeAlbums?.();
+    ctx.closeChatMedia?.();
     ctx.closeReactions?.();
     ctx.discardStagedFiles?.();
     ctx.showChat();

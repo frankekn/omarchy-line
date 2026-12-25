@@ -30,6 +30,7 @@ import { sendScroll } from "./send-scroll.js";
 import { lightboxFit } from "./lightbox-fit.js";
 import { lightboxDismiss } from "./lightbox-dismiss.js";
 import { albums } from "./albums.js";
+import { chatMedia } from "./chat-media.js";
 import { deletes } from "./deletes.js";
 import { categories } from "./categories.js";
 import { official } from "./official.js";
@@ -55,6 +56,7 @@ const suites = {
   "like-line-stickers": likeLineStickers,
   deletes,
   albums,
+  "chat-media": chatMedia,
   "lightbox-fit": lightboxFit,
   "lightbox-dismiss": lightboxDismiss,
   main,
@@ -97,6 +99,8 @@ const UNBUNDLED_SUITES = new Set([
   "preview-cache",
   "message-window",
 ]);
+// The stub's data for a suite that needs more than the default chats.
+const FIXTURES = { "chat-media": "media" };
 const selected = Deno.args.length ? Deno.args : Object.keys(suites);
 for (const name of selected) {
   if (!Object.hasOwn(suites, name)) throw new Error(`Unknown suite: ${name}`);
@@ -106,6 +110,7 @@ for (const name of selected) {
   try {
     await runSuite(name, suites[name], {
       unbundled: UNBUNDLED_SUITES.has(name),
+      fixture: FIXTURES[name],
     });
   } catch {
     failed++;

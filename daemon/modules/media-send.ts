@@ -54,6 +54,7 @@ const sendFileSlot = limiter(SEND_FILE_MAX_READS);
 async function checkSendFile(
   path: string,
   name: string,
+  forced?: MediaKind,
 ): Promise<{ kind: MediaKind } | { rejection: Json }> {
   try {
     const size = await regularFileSize(path);
@@ -63,7 +64,8 @@ async function checkSendFile(
     if (size === 0) {
       return { rejection: { ok: false, error: "無法傳送空檔案" } };
     }
-    const kind = mediaKindOf(name, await readHead(path, MEDIA_HEAD_BYTES));
+    const kind = forced ??
+      mediaKindOf(name, await readHead(path, MEDIA_HEAD_BYTES));
     const tooBig = sizeRefusalText(kind, size);
     if (tooBig) return { rejection: { ok: false, error: tooBig } };
     return { kind };
@@ -72,8 +74,15 @@ async function checkSendFile(
   }
 }
 
+export interface SendFileLimits {
+  /** Sends as this kind instead of the one the bytes suggest. */
+  kind?: MediaKind;
+  /** Why the send may no longer go out; asked again before each step. */
+  stopped?: () => string | null;
+}
+
 /**
- * `sendFile`, and the second half of `sendClipboardImage`.
+ * `sendFile`, and the second half of `sendClipboardImage` and `forwardMedia`.
  *
  * One function rather than two callers of uploadMediaByE2EE so that a pasted
  * screenshot and a picked file cannot answer differently: same refusals, same
@@ -87,19 +96,26 @@ async function sendFilePath(
   requestId = "",
   filename = "",
   original = false,
+  limits: SendFileLimits = {},
 ): Promise<Json> {
   const bad = fileTargetRefusal(to);
   if (bad) return bad;
+  const stopped = () =>
+    sessionIsCurrent(owner, generation)
+      ? limits.stopped?.() ?? null
+      : "尚未登入";
   // Read here as well as at the gate in handle(): a logout can land between
   // the two, and the words are the panel's either way.
-  if (!sessionIsCurrent(owner, generation)) {
-    return { ok: false, error: "尚未登入" };
-  }
+  const stop = stopped();
+  if (stop) return { ok: false, error: stop };
   const name = filename || path.split("/").pop() || "file";
-  const checked = await checkSendFile(path, name);
+  const checked = await checkSendFile(path, name, limits.kind);
   if ("rejection" in checked) return checked.rejection;
   return await sendFileSlot(() =>
-    readAndUpload(to, path, owner, generation, requestId, name, original)
+    readAndUpload(to, path, owner, generation, requestId, name, original, {
+      kind: limits.kind,
+      stopped,
+    })
   );
 }
 
@@ -120,13 +136,16 @@ async function readAndUpload(
   requestId: string,
   name: string,
   original: boolean,
+  { kind: forced, stopped }: {
+    kind?: MediaKind;
+    stopped: () => string | null;
+  },
 ): Promise<Json> {
   // The wait for a slot can outlast the session; do not read for nobody.
-  if (!sessionIsCurrent(owner, generation)) {
-    return { ok: false, error: "尚未登入" };
-  }
+  let stop = stopped();
+  if (stop) return { ok: false, error: stop };
   // The path may have changed while the send waited for a slot.
-  const checked = await checkSendFile(path, name);
+  const checked = await checkSendFile(path, name, forced);
   if ("rejection" in checked) return checked.rejection;
   const kind = checked.kind;
   let bytes: Uint8Array;
@@ -156,9 +175,8 @@ async function readAndUpload(
   // Held now, not read after the awaits below: thumbnailing a clip takes up to
   // ten seconds, and a logout landing inside that window would turn the upload
   // into a null dereference the panel has no words for.
-  if (!sessionIsCurrent(owner, generation)) {
-    return { ok: false, error: "尚未登入" };
-  }
+  stop = stopped();
+  if (stop) return { ok: false, error: stop };
   // Videos get duration + frame preview; large or HEIF/HEIC images get a
   // downscaled JPEG preview so E2EE uploads do not send a multi-megabyte photo
   // twice and non-HEIC browsers can render the preview inline.
@@ -168,9 +186,8 @@ async function readAndUpload(
     : kind === "image"
     ? await imageThumbnail(MEDIA_DIR, path, bytes.byteLength, heif)
     : null;
-  if (!sessionIsCurrent(owner, generation)) {
-    return { ok: false, error: "尚未登入" };
-  }
+  stop = stopped();
+  if (stop) return { ok: false, error: stop };
   // Both upload paths also send; neither needs a follow-up sendMessage.
   const ticket = sentRequests.begin(to, requestId, {
     contentType: SENT_CONTENT_TYPE[kind],
@@ -198,7 +215,7 @@ async function readAndUpload(
       to,
       filename: uploadName,
       ...uploadExtras(jpeg, durationMs),
-    }, () => sessionIsCurrent(owner, generation));
+    }, () => (stop ??= stopped()) === null);
   } catch (error) {
     debugLog.emit("error", "media", "sendFile upload failed", {
       kind,
@@ -209,7 +226,7 @@ async function readAndUpload(
     throw error;
   }
   sentRequests.settle(ticket, uploadOutcome({ result }));
-  if (!result.sent) return { ok: false, error: "尚未登入" };
+  if (!result.sent) return { ok: false, error: stop ?? "尚未登入" };
   debugLog.emit("info", "media", "sendFile upload finished", {
     kind,
     sizeBytes,

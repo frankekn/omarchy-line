@@ -281,6 +281,12 @@ export function createProxyMirror(deps: ProxyMirrorDeps): ProxyMirror {
     if (cmd === "history" && Array.isArray(data)) {
       return await rewriteMessageRows(data);
     }
+    if (cmd === "chatMedia") {
+      const page = asObject(data);
+      return page && Array.isArray(page.items)
+        ? { ...page, items: await rewriteMessageRows(page.items) }
+        : data;
+    }
     if ((cmd === "members" || cmd === "reactions") && Array.isArray(data)) {
       return data.map((item) => {
         const row = asObject(item);
@@ -307,7 +313,7 @@ export function createProxyMirror(deps: ProxyMirrorDeps): ProxyMirror {
     }
     if (
       cmd === "send" || cmd === "reply" || cmd === "sendFile" ||
-      cmd === "sendSticker"
+      cmd === "forwardMedia" || cmd === "sendSticker"
     ) {
       const row = asObject(data);
       if (row) return await rewriteMessageRow(row);

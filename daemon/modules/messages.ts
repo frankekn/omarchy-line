@@ -44,7 +44,7 @@ import {
   UNSENT_TEXT,
   unsentOf,
 } from "./text.ts";
-import { SEGMENT_RE } from "./jsonl.ts";
+import { isRecordUnsent, SEGMENT_RE } from "./jsonl.ts";
 import { chatEventText, readChatEvent } from "./chatevent.ts";
 import { parseFlex } from "./flex.ts";
 import { parseRichImage } from "./richimage.ts";
@@ -72,6 +72,7 @@ import {
 import type { Client } from "@evex/linejs";
 import type {
   Json,
+  PluginChatMedia,
   PluginLocation,
   PluginMention,
   PluginMessage,
@@ -1154,12 +1155,18 @@ function cachedPreviewPath(id: string): Promise<string | null> {
   return cachedMediaPath(id, true);
 }
 
+type LocalMediaFields =
+  & Pick<
+    PluginMessage,
+    "id" | "contentType" | "hasMedia" | "unsent" | "mediaState"
+  >
+  & Partial<Pick<PluginMessage, "previewable" | "mediaPath" | "mediaCached">>;
 /**
  * Hydrate local cached attachment paths onto a PluginMessage and bypass LINE's
  * 7-day expiry when the daemon already archived the file locally.
  */
 async function hydrateLocalMediaState(
-  message: PluginMessage,
+  message: LocalMediaFields,
   lookup: (id: string, preview?: boolean) => Promise<string | null> =
     cachedMediaPath,
 ): Promise<void> {
@@ -1206,6 +1213,41 @@ async function hydrateLocalMediaState(
   }
 }
 
+/**
+ * One archived IMAGE or VIDEO for the photos and videos page, with the media
+ * state a history page would give it. Reads local files only.
+ */
+async function toChatMedia(record: Json): Promise<PluginChatMedia | null> {
+  const contentType = String(record.contentType ?? "");
+  if (
+    (contentType !== "IMAGE" && contentType !== "VIDEO") ||
+    isRecordUnsent(record)
+  ) return null;
+  const id = String(record.id);
+  const meta = (record.contentMetadata ?? {}) as Json;
+  const metaState = mediaStateOf(meta, true, Date.now());
+  const media: LocalMediaFields = {
+    id,
+    contentType,
+    hasMedia: true,
+    unsent: false,
+    mediaState: metaState === "ok" && goneMedia.has(id) ? "expired" : metaState,
+  };
+  if (media.mediaState === "ok" && previewableMessage(record)) {
+    media.previewable = true;
+  }
+  await hydrateLocalMediaState(media);
+  const fileName = fileNameOf(meta);
+  return {
+    contentType,
+    mediaState: media.mediaState,
+    ...(media.previewable ? { previewable: true } : {}),
+    ...(media.mediaPath ? { mediaPath: media.mediaPath } : {}),
+    ...(media.mediaCached ? { mediaCached: true } : {}),
+    ...(fileName ? { fileName } : {}),
+    ...(meta.FILE_SIZE ? { fileSize: Number(meta.FILE_SIZE) } : {}),
+  };
+}
 export {
   audioLengthOf,
   cachedMediaPath,
@@ -1222,5 +1264,6 @@ export {
   mediaPending,
   previewText,
   pushedPreviewText,
+  toChatMedia,
   toPluginMessage,
 };

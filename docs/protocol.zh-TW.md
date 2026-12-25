@@ -258,6 +258,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 |---|---|---|
 | `history` | `chat`, `count`（1–200，超界夾住、非數字當 30）, `before?`（往前翻頁的訊息 id）, `refresh?`, `markRead?`, `recent?` | 訊息陣列，舊的在前 |
 | `search` | `q`（1–100 個字）, `chat?`（一個聊天室 id）, `limit?`（1–100，預設 30）, `before?`（毫秒時間，只回比它舊的） | `{results, partial, more, scanned}`；見[搜尋](#搜尋) |
+| `chatMedia` | `chat`, `before?`（上一頁的 `nextCursor`）, `limit?`（1–100，預設 60） | `{ items, nextCursor }`；見[照片和影片](#照片和影片) |
 | `markRead` | `chat`, `upTo`（已讀到最新訊息 id 的十進位字串） | `{ "marked": bool }`。若已讀位置已涵蓋 `upTo`、該列已是 0 未讀且沒有尚未計入的訊息，或 LINE 拒絕標記，就會是 `false` |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | 無 |
 | `reply` | `chat`, `text`, `replyTo`（要回覆的訊息 id）, `mentions?`, `requestId?` | 無 |
@@ -269,6 +270,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`，照名字排序 |
 | `sendFile` | `chat`, `path`, `requestId?` | 無（檔案太大或聊天室不支援時回拒絕訊息，見 [usage.zh-TW.md](usage.zh-TW.md#傳檔案與圖片)） |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }`（沒有可送圖片時回中文拒絕） |
+| `forwardMedia` | `chat`, `messageId`, `to`, `requestId?` | 無（把 `chat` 裡的一則 `IMAGE`、`VIDEO` 或 `FILE` 轉傳到聊天室 `to`；拒絕條件與 `download`、`sendFile` 相同） |
 | `sendClipboardImage` | `chat`, `stage`, `requestId?` | 無 |
 | `discardClipboardImage` | `stage` | 無（探測成功、但第二階段請求無法排入 socket 時釋放暫存） |
 | `download` | `chat`, `messageId` | `{ "path": "…" }`（原檔，非縮圖） |
@@ -449,10 +451,16 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
 最多四筆的背景通道，回覆仍靠 `id` 對應，所以可能比後送出的互動指令晚回來。
 傳訊息、回覆、收回等會改變狀態的指令仍照
 接收順序執行。
+`forwardMedia` 也照接收順序開始，但可能要先下載原檔，所以後面的指令不等它完成；緊接著送出的
+訊息可能先到。`to` 不支援時，daemon 不下載就直接拒絕。上傳開始前，登出、帳號限制（即使之後已解除），
+或原訊息被收回、在本機刪除，都會讓它停止；連線關閉則不會。拿不到原檔時，不會改送縮圖。上傳中斷而
+LINE 沒有回答時，回覆 `傳送失敗`（`SEND_FAILED`）：訊息可能已經送出，不要自動重送。
 帶 `overtakeSends: true` 的 `history` 不等同一條連線上先前的傳送、草稿更新、`markRead` 與 `reactions`，
 所以回傳的頁面可能還沒有正在傳送的訊息；其他先前的指令仍會等。沒帶這個欄位時，會等全部指令。
 背景通道及各連線的佇列都有上限；滿載時，這些指令可能回覆
 `媒體請求過多，請稍後再試`，而不繼續等待。
+
+`chatMedia` 的回覆同樣不等待一般指令，並和下面的 `members` 共用每條連線的上限。
 
 `members` 的回覆也不等待一般指令。成員名單使用各 client 共用的十分鐘記憶體快取；
 快取命中時直接回覆。同一群組與 session 的同時查詢共用一次網路請求。
@@ -462,7 +470,7 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
 沒有 client 等待時，排隊工作會取消，已開始的工作則保留名額直到結束。
 登出與帳號限制仍會阻止後續 LINE 請求。
 
-五個傳送指令的 `requestId` 是選用的非空字串。面板和網頁替每次傳送產生唯一值。
+六個傳送指令的 `requestId` 是選用的非空字串。面板和網頁替每次傳送產生唯一值。
 每次傳送都要用新的值：最多 128 個、不含空白的可列印 ASCII 字元組成的不透明代號，例如
 UUID。其他值的訊息仍會正常送出，但 daemon 不會回傳這個值。
 這個值只留在本機，daemon 不會把它放進 LINE 訊息；daemon 在
@@ -596,6 +604,19 @@ match}`。`snippet` 是命中處前後約 120 個 UTF-16 單位的文字，換�
 這個量測。掃描成本約每 MB 4–5 ms，所以 2 秒的預算大約涵蓋 400 MB 的訊息庫；
 更大的訊息庫就需要索引。
 
+## 照片和影片
+
+`chatMedia` 從本機索引和訊息庫列出一個聊天室的 `IMAGE` 與 `VIDEO` 訊息，新的在前（先比
+`time`，再比 id）。它不會去問 LINE，所以只有這台 daemon 存下來的訊息。已收回和在本機刪除的
+訊息不會列出。每筆是 `{id, time, fromName?, contentType, mediaState, previewable?,
+mediaPath?, mediaCached?, fileName?, fileSize?}`，欄位意義和 `history` 相同；還不知道名字時
+沒有 `fromName`。過期的項目仍會列出，`mediaState` 為 `"expired"`，除非檔案已在本機。
+
+`nextCursor` 是不透明的字串，最後一頁之後為 `null`。把它當 `before` 送回即可；同一時間的訊息
+不會漏掉，也不會重複。一頁可能少於 `limit` 筆，甚至是空的，但仍有 `nextCursor`。拒絕訊息：
+`不支援的聊天室` 和 `before 不對`。
+
+列出的訊息都能用 `preview` 和 `download`，即使沒有任何 `history` 頁載入過它。
 ## 貼圖
 
 `stickers` 是這個帳號**自己擁有**的貼圖包，照貼圖小舖給的順序，最多 100 個：

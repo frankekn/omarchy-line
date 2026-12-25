@@ -18,7 +18,11 @@ of them must update this page in the same commit.
 - **It does not send on its own.** A message, a file, a sticker, a reaction,
   or an unsend reaches LINE only when you do it in the panel, on the
   [web page](docs/web.md), or through an explicit CLI/MCP action without
-  `ENIL_READONLY=1` / `ENIL_AGENT_DRAFT_ONLY=1`. Read receipts go to LINE
+  `ENIL_READONLY=1` / `ENIL_AGENT_DRAFT_ONLY=1`. When you confirm forwarding a
+  picture, video or file on the web page, the daemon downloads the original
+  from LINE if it has no copy, then sends it, even if you close the page
+  meanwhile. A logout or an account restriction before the upload starts
+  cancels it. Read receipts go to LINE
   only for the chat you are viewing, or for one you mark as read from the web
   page's chat list. They can be switched to `manual` or
   `off` across all clients via `ENIL_READ_RECEIPT_MODE`. In the

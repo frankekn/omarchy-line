@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import type { Client } from "@evex/linejs";
-import { sendArgs } from "./media-rules.ts";
+import { fileTargetRefusal, sendArgs } from "./media-rules.ts";
 import {
   handlePreLoginClipboardCommand,
   handleSendCommand,
@@ -50,6 +50,7 @@ function fakeDeps(
     cursors: new Map(),
     fileTargetRefusal: () => null,
     sendFilePath: () => Promise.resolve({ ok: true }),
+    forwardMedia: () => Promise.resolve({ ok: true }),
     clipboard: {
       probeForSession: () => Promise.resolve({ ok: false, error: "empty" }),
       consumeForSend: () => Promise.resolve({ ok: true }),
@@ -64,6 +65,7 @@ for (
     "reply",
     "sendSticker",
     "sendFile",
+    "forwardMedia",
     "sendClipboardImage",
   ]
 ) {
@@ -96,6 +98,32 @@ for (
     assertEquals(writes, []);
   });
 }
+
+Deno.test("forwardMedia refuses a chat that takes no files before it fetches", async () => {
+  const fetched: unknown[] = [];
+  const deps = fakeDeps({
+    fileTargetRefusal,
+    forwardMedia: (args) => {
+      fetched.push(args);
+      return Promise.resolve({ ok: true });
+    },
+  });
+  const forward = (to: string) =>
+    handleSendCommand(
+      { cmd: "forwardMedia", chat: "c1", messageId: "10", to },
+      deps,
+    );
+  assertEquals(await forward("r1"), {
+    ok: false,
+    error: "多人聊天室（room）暫不支援傳檔案",
+  });
+  assertEquals((await forward(""))?.ok, false);
+  assertEquals(fetched, []);
+  assertEquals(await forward("u1"), { ok: true });
+  assertEquals(fetched, [
+    { chat: "c1", messageId: "10", to: "u1", requestId: "req-1" },
+  ]);
+});
 
 Deno.test("members command returns the shared lookup and refuses a retired session", async () => {
   let current = true;

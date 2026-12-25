@@ -66,6 +66,23 @@ Deno.test("a page read still waits for deletes, and a plain read for everything"
   await h.finish("plain");
 });
 
+Deno.test("a forward starts in order but nothing waits for its download", async () => {
+  const h = harness();
+  h.add("delete", { cmd: "deleteMessage" });
+  h.add("forward", { cmd: "forwardMedia" });
+  h.add("send", { cmd: "send" });
+  h.add("logout", { cmd: "logout" });
+  await h.settle();
+  assertEquals(h.started, ["delete"]);
+  await h.finish("delete");
+  assertEquals(h.started, ["delete", "forward", "send"]);
+  await h.finish("send");
+  assertEquals(h.started.slice(3), ["logout"]);
+  await h.finish("logout");
+  await h.queue.idle();
+  await h.finish("forward");
+});
+
 Deno.test("a failed command does not stall the ones behind it", async () => {
   const queue = createOrdinaryQueue();
   const failed = queue.run({ cmd: "send" }, () => Promise.reject(new Error()));

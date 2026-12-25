@@ -1,6 +1,7 @@
 // Full message search dialog: asks the daemon's `search` command, lists the
-// hits and opens a chosen one at its message. Reads the model; opens chats and
-// pages history through ctx.
+// hits and opens a chosen one at its message. The pictures' way back to their
+// message is the same jump. Reads the model; opens chats and pages history
+// through ctx.
 import { $, el, formatTime } from "./dom.js";
 
 const LIMIT = 30;
@@ -204,7 +205,7 @@ export function createSearchView(ctx) {
       check();
     });
   }
-  async function jump(chat, id) {
+  async function jumpToMessage(chat, id) {
     const run = ++jumpGeneration, account = model.account;
     const current = () =>
       run === jumpGeneration && model.account === account &&
@@ -236,7 +237,7 @@ export function createSearchView(ctx) {
     const hit = results[i];
     if (!hit) return;
     close(false);
-    jump(String(hit.chat), String(hit.id));
+    jumpToMessage(String(hit.chat), String(hit.id));
   }
 
   input.addEventListener("keydown", (event) => {
@@ -295,5 +296,5 @@ export function createSearchView(ctx) {
     event.preventDefault();
     openMessageSearch($("search").value);
   });
-  return {};
+  return { jumpToMessage };
 }

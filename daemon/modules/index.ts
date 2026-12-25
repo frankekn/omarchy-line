@@ -413,6 +413,12 @@ export interface RecalledRecord {
   recalledText: string;
 }
 
+/** One IMAGE or VIDEO row; `time` and `id` also place it in the order. */
+export interface MediaRow {
+  id: string;
+  from: string;
+  time: number;
+}
 export interface MessageIndex {
   readonly storeObserver: MessageStoreObserver;
   syncAccount(myMid: string, messagesRoot: string): Promise<void>;
@@ -428,6 +434,13 @@ export interface MessageIndex {
     myMid: string,
     opts?: { chat?: string; messageId?: string; limit?: number },
   ): RecalledRecord[];
+  /** A chat's IMAGE and VIDEO messages, newest first, older than `before`. */
+  listMedia(
+    myMid: string,
+    chat: string,
+    before: { time: number; id: string } | null,
+    limit: number,
+  ): { rows: MediaRow[]; more: boolean };
   /** Test/inspection helper returning archived row details including recalled_text. */
   getMessageRow(
     myMid: string,
@@ -1639,6 +1652,43 @@ export function createMessageIndex(
     }
   }
 
+  function listMedia(
+    myMid: string,
+    chat: string,
+    before: { time: number; id: string } | null,
+    limit: number,
+  ): { rows: MediaRow[]; more: boolean } {
+    const result: MediaRow[] = [];
+    if (!SEGMENT_RE.test(myMid) || !SEGMENT_RE.test(chat)) {
+      return { rows: result, more: false };
+    }
+    try {
+      // The unary plus keeps the planner on the chat's own time index. The
+      // type index would walk the pictures of every chat.
+      const rows = ensureDb().prepare(
+        `SELECT id, sender_mid AS "from", created_time AS time
+         FROM messages
+         WHERE my_mid = ? AND chat_mid = ? AND unsent = 0
+           AND +content_type IN ('IMAGE', 'VIDEO')
+           ${before ? "AND (created_time, id_sort) < (?, ?)" : ""}
+         ORDER BY created_time DESC, id_sort DESC`,
+      ).iterate(
+        myMid,
+        chat,
+        ...(before ? [before.time, idSortKey(before.id)] : []),
+      );
+      for (const raw of rows) {
+        const row = raw as unknown as MediaRow;
+        if (lifecycle.isUncommitted(myMid, chat, row.id)) continue;
+        if (isMessageHidden?.(myMid, chat, row.id, row.time)) continue;
+        if (result.length === limit) return { rows: result, more: true };
+        result.push({ ...row });
+      }
+      return { rows: result, more: false };
+    } catch (err) {
+      resetDbOnFailure(err);
+    }
+  }
   function getMessageRow(
     myMid: string,
     chatMid: string,
@@ -1667,6 +1717,7 @@ export function createMessageIndex(
     markAccountDirty,
     search,
     listRecalled,
+    listMedia,
     getMessageRow,
     deleteMessage,
     deleteChat,
