@@ -178,11 +178,13 @@ function stickerArgs(
   to: string,
   pkg: PluginStickerPackage,
   stickerId: string,
+  replyTo?: string,
 ): {
   to: string;
   text: string;
   contentType: "STICKER";
   contentMetadata: Record<string, string>;
+  relatedMessageId?: string;
 } {
   const animated = pkg.stickers.some((s) => s.animated);
   return {
@@ -205,6 +207,8 @@ function stickerArgs(
       // (internal-types.ts:6, `STKOPT?`) -- anything but "A" reads as still.
       ...(animated ? { STKOPT: "A" } : {}),
     },
+    // As in sendArgs: linejs fills in the other reply fields from this one.
+    ...(replyTo ? { relatedMessageId: replyTo } : {}),
   };
 }
 
@@ -283,6 +287,7 @@ async function sendSticker(
     to,
     { ...pkg, version },
     stickerId,
+    String(req.replyTo ?? ""),
   ));
   return { ok: true };
 }

@@ -79,7 +79,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
   }
   function acknowledge(id) {
     if (
-      !ctx.isViewingChat() || isRestricted(model.state) ||
+      !ctx.canAutoRead() || isRestricted(model.state) ||
       ctx.isAtBottom?.() === false
     ) return;
     ctx.command("markRead", { chat: model.active, upTo: id })
@@ -345,7 +345,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (plan.reloadHistory) {
       ctx.loadHistory(
         model.active,
-        ctx.isViewingChat(),
+        ctx.canAutoRead(),
         plan.replaceLoading,
       );
     } else if (plan.reloadMembers) ctx.reloadMembers();
@@ -382,7 +382,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (batch.needsReload || batch.replaceHistory) {
       ctx.clearHistoryCache(batch.replaceHistory, reload, batch);
     }
-    if (reload) ctx.loadHistory(model.active, ctx.isViewingChat(), true);
+    if (reload) ctx.loadHistory(model.active, ctx.canAutoRead(), true);
     for (const event of batch.events) {
       consumeEvent(event, batch.boot, batch.streamId, true);
     }
@@ -420,7 +420,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (cursor.needsReload) {
       ctx.clearHistoryCache();
       if (model.active && model.connected && !isRestricted(model.state)) {
-        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
+        ctx.loadHistory(model.active, ctx.canAutoRead(), true);
       }
     }
     if (!cursor.accepted) return;
@@ -487,7 +487,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     );
     const receipt = event.kind === "message" && event.message?.id &&
         event.message.from !== model.account && !event.message.unsent &&
-        ctx.isViewingChat() && !isRestricted(model.state) &&
+        ctx.canAutoRead() && !isRestricted(model.state) &&
         ctx.isAtBottom?.() !== false
       ? String(event.message.id)
       : "";

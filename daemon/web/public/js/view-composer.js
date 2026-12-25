@@ -1,6 +1,7 @@
 // Composer DOM and keyboard events. State changes are sent to controller
 // actions.
 import { $, isTyping } from "./dom.js";
+import { quoteExcerpt } from "./protocol.js";
 export function shouldAutoFocusComposer(
   width = globalThis.innerWidth,
   match = globalThis.matchMedia,
@@ -42,7 +43,7 @@ export function createComposerView(ctx) {
     $("reply-label").textContent = model.reply
       ? `${t("reply")} · ${
         model.reply.fromName ? `${model.reply.fromName}: ` : ""
-      }${model.reply.text || t("message")}`
+      }${quoteExcerpt(model.reply, t)}`
       : "";
   }
   function focusComposer(auto = false) {

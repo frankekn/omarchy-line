@@ -281,7 +281,7 @@ export function createProxyMirror(deps: ProxyMirrorDeps): ProxyMirror {
     if (cmd === "history" && Array.isArray(data)) {
       return await rewriteMessageRows(data);
     }
-    if (cmd === "members" && Array.isArray(data)) {
+    if ((cmd === "members" || cmd === "reactions") && Array.isArray(data)) {
       return data.map((item) => {
         const row = asObject(item);
         if (!row || typeof row.avatarPath !== "string" || !row.avatarPath) {

@@ -15,12 +15,13 @@ import {
   groupChats,
   mergeHistory,
   mergeMessage,
+  quoteExcerpt,
   reconcilePending,
   resetBoot,
   trimHistory,
   visibleChats,
 } from "./public/js/protocol.js";
-import { avatarInitial, splitText } from "./public/js/text.js";
+import { avatarInitial, isEmojiOnly, splitText } from "./public/js/text.js";
 import { createDraftStore } from "./public/js/drafts.js";
 import { createConnection } from "./public/js/connection.js";
 import { createSyncEngine } from "./public/js/sync-engine.js";
@@ -40,7 +41,7 @@ import { planKeyChanges } from "./public/js/keyed.js";
 import { createChatController } from "./public/js/controller-chat.js";
 import { createStateController } from "./public/js/controller-state.js";
 import { createLoginView } from "./public/js/view-login.js";
-import { createMediaView } from "./public/js/view-media.js";
+import { createMediaView, stickerShopUrl } from "./public/js/view-media.js";
 import { statusRows, statusTime } from "./public/js/view-status.js";
 import { createSendController } from "./public/js/controller-send.js";
 import { createUploadController } from "./public/js/controller-upload.js";
@@ -613,7 +614,7 @@ Deno.test("events received during an older page update that page too", async () 
     command: () => new Promise<object[]>((resolve) => resolvePage = resolve),
     reconcilePending: () => {},
     renderMessages: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     applyEvent: (event: object, render: boolean) =>
       state.applyEvent(event, render),
     cacheHistoryEvent: () => {},
@@ -675,7 +676,7 @@ Deno.test("replacement history retains older-page events without duplicate reads
     displayError: (error: Error) => {
       throw error;
     },
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     messageSound: () => {},
     applyEvent: (event: object, render: boolean) =>
       state.applyEvent(event, render),
@@ -753,7 +754,7 @@ Deno.test("a reopened chat ignores an older members response", async () => {
     updateMentionPicker: () => {},
     reconcilePending: () => {},
     displayError: () => {},
-    autoReadEnabled: () => true,
+    canAutoRead: () => true,
     loadCachedHistory: () => Promise.resolve(null),
     saveCachedHistory: () => Promise.resolve(),
   };
@@ -780,7 +781,7 @@ Deno.test("previews persist across chat switches within an account and clear on 
       cmd === "preview"
         ? new Promise<{ path: string }>((resolve) => replies.push(resolve))
         : Promise.resolve([]),
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => true,
     saveComposer: () => {},
     closeStickerPicker: () => {},
@@ -1009,7 +1010,7 @@ Deno.test("background markRead failures only write a debug line", async () => {
   try {
     const ctx = {
       model,
-      isViewingChat: () => true,
+      canAutoRead: () => true,
       messageSound: () => {},
       command: () => Promise.reject(new Error("read failure")),
       renderMessages: () => {},
@@ -1150,6 +1151,150 @@ Deno.test("recalling or deleting a message drops its text from quotes", () => {
   }
 });
 
+Deno.test("a recalled sticker or photo leaves neither its kind nor its picture in quotes", () => {
+  const sticker = "https://example.com/secret.png";
+  for (
+    const quote of [
+      { id: "1", contentType: "STICKER", stickerUrl: sticker },
+      { id: "1", fromName: "", text: "", contentType: "IMAGE" },
+    ]
+  ) {
+    const rows = [
+      {
+        id: "1",
+        from: "a",
+        text: "",
+        time: 1,
+        contentType: quote.contentType,
+        stickerUrl: quote.stickerUrl,
+        stickerPackageId: "11537",
+      },
+      { id: "2", from: "b", text: "reply", time: 2, replyTo: quote },
+    ];
+    for (const kind of ["unsend", "deleteMessage"]) {
+      const next = applyEvent(rows, { kind, messageId: "1" }, "me");
+      assertEquals(next.at(-1)?.replyTo, { id: "1" }, kind);
+      assertEquals(JSON.stringify(next).includes("secret"), false, kind);
+      assertEquals(JSON.stringify(next).includes("11537"), false, kind);
+    }
+  }
+});
+
+Deno.test("a quote without words says what was quoted", () => {
+  const t = createTranslator("zh-TW");
+  const shown = (contentType?: string, text = "") =>
+    quoteExcerpt({ id: "1", text, contentType }, t);
+  assertEquals(
+    ["IMAGE", "VIDEO", "STICKER", "AUDIO", "FILE"].map((type) => shown(type)),
+    ["圖片", "影片", "貼圖", "語音訊息", "檔案"],
+  );
+  assertEquals(shown("NONE", "早安"), "早安");
+  // Rows from before the daemon sent the kind, or a recalled original.
+  assertEquals(shown(), "訊息");
+  assertEquals(shown("NONE"), "訊息");
+  assertEquals(shown("constructor"), "訊息");
+});
+
+Deno.test("a sticker sent while replying carries the quote, ends the reply and keeps it on Retry", async () => {
+  const model = createModel();
+  const quoted = {
+    id: "7",
+    fromName: "Ann",
+    text: "",
+    contentType: "STICKER",
+    stickerUrl: "https://example.com/7.png",
+  };
+  Object.assign(model, {
+    account: "me",
+    active: "c1",
+    connected: true,
+    state: { login: { status: "ok" } },
+  });
+  const data = new Map<string, string>();
+  const store = createDraftStore(model, {
+    get length() {
+      return data.size;
+    },
+    key: (i: number) => [...data.keys()][i] ?? null,
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => void data.set(key, value),
+    removeItem: (key: string) => void data.delete(key),
+  });
+  const settled = () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 0);
+    return promise;
+  };
+  const sent: Record<string, unknown>[] = [];
+  let bar = "unset";
+  const send = createSendController({
+    model,
+    t: (key: string) => key,
+    ...store,
+    command: (cmd: string, args: Record<string, unknown>) => {
+      sent.push({ cmd, ...args });
+      return Promise.reject(new Error("refused"));
+    },
+    renderMessages() {},
+    displayError() {},
+    toast() {},
+    focusComposer() {},
+    saveComposer() {},
+    updateReply: () => bar = model.reply ? "shown" : "empty",
+  });
+  const stickers = createStickersController({
+    model,
+    t: (key: string) => key,
+    ...send,
+    toast() {},
+    stickerSent() {},
+  });
+  send.startReply({ ...quoted, time: 1, from: "u1" });
+  assertEquals([bar, model.reply], ["shown", quoted]);
+  const pack = { id: "11537", version: 7 };
+  const url = "https://example.com/13.png";
+  stickers.selectSticker(pack, { id: "13" }, url);
+  assertEquals([bar, model.reply], ["empty", null]);
+  await settled();
+  const failed = store.pendingFor("c1")[0];
+  assertEquals(failed.replyTo, quoted);
+  assertEquals(failed.stickerPackageId, "11537");
+
+  send.retrySend("c1", { ...failed, status: "failed" });
+  await settled();
+  assertEquals(sent.map((frame) => [frame.cmd, frame.replyTo]), [
+    ["sendSticker", "7"],
+    ["sendSticker", "7"],
+  ]);
+  assertEquals(store.pendingFor("c1").map((row) => row.replyTo), [quoted]);
+
+  // The next one is not a reply any more.
+  stickers.selectSticker(pack, { id: "13" }, url);
+  await settled();
+  assertEquals("replyTo" in sent[2], false);
+});
+
+Deno.test("one to three LINE emoji alone show large; words or a fourth do not", () => {
+  const url = "https://example.com/e.png";
+  const at = (...starts: number[]) =>
+    starts.map((start) => ({ start, end: start + 3, url }));
+  assertEquals(isEmojiOnly("(a)", [], at(0)), true);
+  assertEquals(isEmojiOnly(" (a)\n(b) (c) ", [], at(1, 5, 9)), true);
+  assertEquals(isEmojiOnly("(a)(b)(c)(d)", [], at(0, 3, 6, 9)), false);
+  assertEquals(isEmojiOnly("(a) ok", [], at(0)), false);
+  assertEquals(isEmojiOnly("(a)", [], undefined), false);
+  assertEquals(isEmojiOnly("   ", [], [{ start: 0, end: 3, url: "" }]), false);
+});
+
+Deno.test("a sticker links to its pack in the reader's language, or stays plain", () => {
+  const page = "https://store.line.me/stickershop/product/11537";
+  assertEquals(stickerShopUrl("11537", false), `${page}/zh-Hant`);
+  assertEquals(stickerShopUrl("11537", true), `${page}/en`);
+  for (const id of [undefined, "", "1/../2", "javascript:1"]) {
+    assertEquals(stickerShopUrl(id, true), "");
+  }
+});
+
 Deno.test("a recall clears quotes in drafts and unsent replies, across chats and reloads", () => {
   const data = new Map<string, string>();
   const storage = {
@@ -1161,7 +1306,13 @@ Deno.test("a recall clears quotes in drafts and unsent replies, across chats and
     setItem: (key: string, value: string) => void data.set(key, value),
     removeItem: (key: string) => void data.delete(key),
   };
-  const quote = { id: "1", fromName: "Ann", text: "secret" };
+  const quote = {
+    id: "1",
+    fromName: "Ann",
+    text: "secret",
+    contentType: "STICKER",
+    stickerUrl: "https://example.com/secret.png",
+  };
   for (const kind of ["unsend", "deleteMessage"]) {
     for (const active of ["c1", "c2"]) {
       data.clear();
@@ -1191,7 +1342,7 @@ Deno.test("a recall clears quotes in drafts and unsent replies, across chats and
         updateReply: () => replyDrawn++,
         cancelReply: () => Object.assign(model, { reply: null }),
         cacheHistoryEvent() {},
-        isViewingChat: () => false,
+        canAutoRead: () => false,
         renderMessages() {},
       });
       controller.onFrame({
@@ -1795,7 +1946,7 @@ Deno.test("acknowledged sends stay visible until their own echo", async () => {
       t: (key: string) => key,
       ...store,
       renderMessages: () => {},
-      isViewingChat: () => false,
+      canAutoRead: () => false,
       messageSound: () => {},
       displayError: () => {},
       toast: () => {},
@@ -2285,7 +2436,7 @@ Deno.test("incremental events frames move the watermark forward only", () => {
   model.connected = true;
   const state = createStateController({
     model,
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     loadHistory: (chat: string) => loads.push(chat),
     clearHistoryCache: () => cacheClears++,
     reconcilePending: () => {},
@@ -2906,7 +3057,7 @@ Deno.test("fileUrl appends thumb=1 only for non-download URLs and localPreviews 
   model.localPreviews.set("req-cached", "blob:local-cached");
   const state = createStateController({
     model,
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     loadHistory: () => {},
     clearHistoryCache: () => {},
     cacheHistoryEvent: () => {},
@@ -2995,7 +3146,7 @@ Deno.test("autoRead disabled skips markRead on openChat while manual markCurrent
       }
       return Promise.resolve({});
     },
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     saveComposer: () => {},
     closeStickerPicker: () => {},
@@ -3035,7 +3186,7 @@ Deno.test("autoRead disabled skips markRead on openChat while manual markCurrent
         overtakeSends: true,
       },
     }]);
-    // Automatic markCurrentRead respects isViewingChat() === false.
+    // Automatic markCurrentRead respects canAutoRead() === false.
     chat.markCurrentRead();
     assertEquals(commands.length, 1);
     // Explicit manual markCurrentRead(true) sends markRead with force: true.
@@ -3247,7 +3398,7 @@ Deno.test("chat controller renders cached history immediately on reopen and repl
       }
       return Promise.resolve([]);
     },
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     saveComposer: () => {},
     closeStickerPicker: () => {},
@@ -3334,7 +3485,7 @@ Deno.test("failed cached history preserves live messages across a short reconnec
       }
       return Promise.resolve([]);
     },
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     messageSound: () => {},
     saveComposer: () => {},
@@ -6230,7 +6381,7 @@ Deno.test("a page that learns its account clears other accounts' offline copies 
       closeChat: () => {},
       clearHistoryCache: () => {},
       loadHistory: () => {},
-      isViewingChat: () => false,
+      canAutoRead: () => false,
       flushSendQueue: () => {},
     });
     const frame = {
@@ -6350,7 +6501,7 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
     closeChat: () => {},
     clearHistoryCache: () => {},
     loadHistory: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     flushSendQueue: () => {},
   });
   const pendingHydrate = raceState.hydrateFromCache();
@@ -6392,7 +6543,7 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
     closeChat: () => {},
     clearHistoryCache: () => {},
     loadHistory: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     flushSendQueue: () => {},
   };
   const idleState = createStateController({
@@ -6552,7 +6703,7 @@ Deno.test("state hydration respects live state race, defers offline RPC until ap
     pendingFor: () => [],
     writePending: () => {},
     applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     autoReadEnabled: () => true,
     messageSound: () => {},
     saveComposer: () => {},
@@ -7313,7 +7464,7 @@ Deno.test("submitText queues offline messages in FIFO order, marks timeout failu
     reconcilePending: (c: string, r: object[]) => eState.reconcilePending(c, r),
     applyEvent: (ev: object, r: boolean) => eState.applyEvent(ev, r),
     cacheHistoryEvent: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     messageSound: () => {},
     saveComposer: () => {},
@@ -7423,7 +7574,7 @@ Deno.test("switching away and back while an early-echoed send is still in flight
     renderActiveHeader: () => {},
     renderChats: () => {},
     updateMentionPicker: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     messageSound: () => {},
     isTransportReady: () => true,
@@ -7623,7 +7774,7 @@ Deno.test("phase 2 starting -> ok hydration transition keeps cached state until 
         pendingFor: () => [],
         writePending: () => {},
         applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
-        isViewingChat: () => true,
+        canAutoRead: () => true,
         autoReadEnabled: () => true,
         messageSound: () => {},
         saveComposer: () => {},
@@ -7824,7 +7975,7 @@ Deno.test("chat switch during pending IDB hydration or loadHistory persists unse
       pendingFor: () => [],
       writePending: () => {},
       applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
-      isViewingChat: () => false,
+      canAutoRead: () => false,
       autoReadEnabled: () => false,
       messageSound: () => {},
       saveComposer: () => {},
@@ -7946,7 +8097,7 @@ Deno.test("events arriving while hydration saveCachedHistory is in flight are pe
     pendingFor: () => [],
     writePending: () => {},
     applyEvent: (ev: object, r: boolean) => state.applyEvent(ev, r),
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     messageSound: () => {},
     saveComposer: () => {},
@@ -8248,7 +8399,7 @@ Deno.test("applyState clears A hydrated cache when B starting frame arrives and 
     },
     clearHistoryCache: () => {},
     loadHistory: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     flushSendQueue: () => {
       flushedQueue++;
     },
@@ -8464,7 +8615,7 @@ Deno.test("applyState clears A hydrated cache when B starting frame arrives and 
     pendingFor: () => [],
     writePending: () => {},
     applyEvent: (ev: object, r: boolean) => bState.applyEvent(ev, r),
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     messageSound: () => {},
     saveComposer: () => {},
@@ -8700,7 +8851,7 @@ Deno.test("requestPreview stalePath persists cleared mediaPath to IndexedDB even
     updatePreviewRow: noop,
     visiblePreviewIds: () => new Set(),
     deferPreview: noop,
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     reconcilePending: () => [],
     applyEvent: noop,
     loadCachedHistory: () => Promise.resolve(persisted),
@@ -9600,7 +9751,7 @@ Deno.test("durable streamId preserves seq across daemon restarts and truncated e
     loadHistory: () => {
       loaded++;
     },
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     renderLogin: () => {},
     renderAccount: () => {},
     renderNotices: () => {},
@@ -10040,7 +10191,7 @@ Deno.test("loadHistory queries daemon for mention-opened newChat with no chat ro
     updatePreviewRow: noop,
     visiblePreviewIds: () => new Set(),
     deferPreview: noop,
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     reconcilePending: () => [],
     applyEvent: noop,
     loadCachedHistory: () => Promise.resolve(null),
@@ -10175,7 +10326,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     closeChat: () => {},
     clearHistoryCache: () => {},
     loadHistory: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     flushSendQueue: () => {},
   }, {
     fetchBootstrap: () =>
@@ -10255,7 +10406,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     closeChat: () => {},
     clearHistoryCache: () => {},
     loadHistory: () => {},
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     flushSendQueue: () => {},
   }, {
     fetchBootstrap: () => new Promise((r) => releaseBoot = r),
@@ -10307,7 +10458,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     loadHistory: (chatId: string) => {
       reloadedHistory.push(chatId);
     },
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     flushSendQueue: () => {},
   }, {
     fetchBootstrap: () =>
@@ -10366,7 +10517,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     },
     loadCachedHistory: () => Promise.resolve(null),
     saveCachedHistory: () => Promise.resolve(),
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => true,
     showChat: () => {},
     hideChat: () => {},
@@ -10460,7 +10611,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     loadHistory: (c: string, markRead: boolean, replaceLoading?: boolean) =>
       orderAChat.loadHistory(c, markRead, replaceLoading),
     openChat: (c: string) => orderAChat.openChat(c),
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     autoReadEnabled: () => true,
     flushSendQueue: () => {},
     loadCachedHistory: () => Promise.resolve(null),
@@ -10579,7 +10730,7 @@ Deno.test("bootstrap state hydration and pre-WS HTTP history fast path respect l
     loadHistory: (c: string, markRead: boolean, replaceLoading?: boolean) =>
       orderBChat.loadHistory(c, markRead, replaceLoading),
     openChat: (c: string) => orderBChat.openChat(c),
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     autoReadEnabled: () => true,
     flushSendQueue: () => {},
     loadCachedHistory: () => Promise.resolve(null),
@@ -10720,7 +10871,7 @@ Deno.test("restricted state halts automatic markRead, preview, and resync loadHi
     updatePreviewRow: () => {},
     visiblePreviewIds: () => new Set(),
     deferPreview: () => {},
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     autoReadEnabled: () => true,
     flushSendQueue: () => {},
     displayError: () => {},
@@ -10797,7 +10948,7 @@ Deno.test("in-flight sending messages survive loadHistory and openChat until ack
     },
     isTransportReady: () => true,
     waitConnected: () => Promise.resolve(true),
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     autoReadEnabled: () => false,
     isAtBottom: () => true,
     saveComposer: noop,
@@ -10894,7 +11045,7 @@ Deno.test("HTTP bootstrap + WS reconnect closes tail gap with follow-up WS histo
     clearAccountCache: () => Promise.resolve(),
     clearAllLocalCache: () => Promise.resolve(),
     clearMediaCache: () => Promise.resolve(),
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     autoReadEnabled: () => true,
     renderLogin: noop,
     renderAccount: noop,
@@ -11159,7 +11310,7 @@ Deno.test("offline requestPreview defers cleanly, scroll markCurrentRead respect
     deferPreview: (id: string) => deferred.push(id),
     updatePreviewRow: noop,
     visiblePreviewIds: () => new Set(),
-    isViewingChat: () => true,
+    canAutoRead: () => true,
     isAtBottom: () => atBottom,
     loadCachedHistory: () => Promise.resolve(null),
     saveCachedHistory: () => Promise.resolve(),

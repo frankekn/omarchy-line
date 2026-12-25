@@ -42,6 +42,10 @@ function fakeDeps(
     stickerListRefusal: (e) => ({ ok: false, error: String(e) }),
     sendSticker: () => Promise.resolve({ ok: true }),
     reactionPickable: ["UNDO", "NICE", "LOVE", "FUN", "AMAZING", "SAD", "OMG"],
+    reactionsByMessage: new Map(),
+    warmNames: () => Promise.resolve(),
+    resolveName: (mid) => Promise.resolve(mid),
+    avatar: () => undefined,
     asMessageId: (raw) => (/^\d+$/.test(raw) ? BigInt(raw) : null),
     cursors: new Map(),
     fileTargetRefusal: () => null,
@@ -115,6 +119,91 @@ Deno.test("members command returns the shared lookup and refuses a retired sessi
   current = false;
   assertEquals(await pending, { ok: false, error: "尚未登入" });
   assertEquals(chats, ["cstub-group", "cstub-group"]);
+});
+
+Deno.test("reactions lists who reacted in LINE's order, and leaves an unknown name empty", async () => {
+  const me = "u" + "0".repeat(32);
+  const byUser = new Map([["u-sad", "SAD"], [me, "LOVE"], ["u-nice", "NICE"]]);
+  const names = new Map([["u-nice", "Nice Person"], [me, "Reader"]]);
+  const deps = fakeDeps({
+    reactionsByMessage: new Map([["1", byUser]]),
+    resolveName: (mid) => {
+      // Someone takes theirs back while the names are looked up.
+      byUser.delete("u-sad");
+      return Promise.resolve(names.get(mid) ?? mid);
+    },
+    avatar: (mid) => mid === "u-nice" ? "/avatars/nice.jpg" : undefined,
+  });
+  assertEquals(
+    await handleSendCommand(
+      { cmd: "reactions", chat: "c1", messageId: "1" },
+      deps,
+    ),
+    {
+      ok: true,
+      data: [
+        {
+          mid: "u-nice",
+          name: "Nice Person",
+          type: "NICE",
+          mine: false,
+          avatarPath: "/avatars/nice.jpg",
+        },
+        { mid: me, name: "Reader", type: "LOVE", mine: true },
+        { mid: "u-sad", name: "", type: "SAD", mine: false },
+      ],
+    },
+  );
+  assertEquals(
+    await handleSendCommand(
+      { cmd: "reactions", chat: "c1", messageId: "2" },
+      deps,
+    ),
+    { ok: true, data: [] },
+  );
+});
+
+Deno.test("reactions looks up a few missing names at a time", async () => {
+  const mids = Array.from({ length: 10 }, (_, i) => `u-${i}`);
+  let active = 0, most = 0;
+  const reply = await handleSendCommand(
+    { cmd: "reactions", chat: "c1", messageId: "1" },
+    fakeDeps({
+      reactionsByMessage: new Map([
+        ["1", new Map(mids.map((mid) => [mid, "NICE"]))],
+      ]),
+      resolveName: async (mid) => {
+        most = Math.max(most, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        active--;
+        return `Name ${mid}`;
+      },
+    }),
+  );
+  assertEquals(most, 4);
+  assertEquals(
+    (reply?.data as { name: string }[]).map((person) => person.name),
+    mids.map((mid) => `Name ${mid}`),
+  );
+});
+
+Deno.test("reactions gives another account nothing once the session changed", async () => {
+  let current = true;
+  const pictures: string[] = [];
+  const reply = handleSendCommand(
+    { cmd: "reactions", chat: "c1", messageId: "1" },
+    fakeDeps({
+      sessionIsCurrent: () => current,
+      reactionsByMessage: new Map([["1", new Map([["u-nice", "NICE"]])]]),
+      avatar: (mid) => {
+        pictures.push(mid);
+        return undefined;
+      },
+    }),
+  );
+  current = false;
+  assertEquals(await reply, { ok: false, error: "尚未登入" });
+  assertEquals(pictures, []);
 });
 
 Deno.test("pre-login clipboard command discards only discardClipboardImage", async () => {

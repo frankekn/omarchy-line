@@ -195,15 +195,19 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       stoppedBefore = null;
     }
   }
+  // The page load during which the reader came back to the chat. It was asked
+  // for without a read receipt, so the rows it brings still need one.
+  let readWhenLoaded = -1;
   function markCurrentRead(force = false) {
     if (
       force
         ? !model.active
-        : (!ctx.isViewingChat() || isRestricted(model.state) ||
+        : (!ctx.canAutoRead() || isRestricted(model.state) ||
           ctx.isAtBottom?.() === false)
     ) {
       return;
     }
+    if (!force && model.loading) readWhenLoaded = model.historyGeneration;
     if (!force && ctx.deferReadUntilPaint?.()) return;
     const latest = newestIncoming(model.messages);
     if (latest) {
@@ -309,6 +313,8 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     ctx.clearComposer?.();
     ctx.closeStickerPicker();
     ctx.closeAlbums?.();
+    ctx.closeReactions?.();
+    ctx.discardStagedFiles?.();
     ctx.closeForward?.();
     ctx.setMentionOpen(false);
     ctx.hideChat();
@@ -508,6 +514,8 @@ export function createChatController(ctx, { fetchHistory } = {}) {
       : (chat.startsWith("u") ? 1 : 0);
     ctx.closeStickerPicker();
     ctx.closeAlbums?.();
+    ctx.closeReactions?.();
+    ctx.discardStagedFiles?.();
     ctx.showChat();
     ctx.reportFocus();
     clearChatNotifications(chat);
@@ -521,10 +529,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     } else {
       loadHistory(
         chat,
-        Boolean(
-          ctx.isViewingChat ? ctx.isViewingChat() : ctx.autoReadEnabled?.(),
-        ) &&
-          !isRestricted(model.state),
+        ctx.canAutoRead() && !isRestricted(model.state),
         false,
         "bottom",
       );
@@ -550,8 +555,11 @@ export function createChatController(ctx, { fetchHistory } = {}) {
     snapshotActiveHistory();
     ctx.saveComposer({ allowComposing: true });
     ctx.closeStickerPicker();
+    ctx.closeReactions?.();
+    ctx.discardStagedFiles?.();
     model.chatOpen = false;
     if (globalThis.innerWidth <= 700) {
+      ctx.pausePlayers?.();
       staleUnread = "";
       model.unreadMarkCount = 0;
       model.unreadMarkId = "";
@@ -700,7 +708,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         historyStore.replace(model.account, chat, model.messages);
       }
       if (useHttpBootstrap && model.connected) {
-        if (markRead && ctx.isViewingChat()) markCurrentRead();
+        if (markRead && ctx.canAutoRead()) markCurrentRead();
         if (model.active === chat) reloadMembers();
       }
       loaded = true;
@@ -757,6 +765,9 @@ export function createChatController(ctx, { fetchHistory } = {}) {
         model.loading = false;
         ctx.renderMessages("history");
         if (loaded) model.openAt = null;
+        if (loaded && !markRead && readWhenLoaded === generation) {
+          markCurrentRead();
+        }
         if (
           httpSucceeded && revalidateAfterHttp && model.connected &&
           !isRestricted(model.state)
@@ -764,7 +775,7 @@ export function createChatController(ctx, { fetchHistory } = {}) {
           revalidateAfterHttp = false;
           void loadHistory(
             chat,
-            Boolean(markRead) && ctx.isViewingChat() &&
+            Boolean(markRead) && ctx.canAutoRead() &&
               !isRestricted(model.state),
             true,
           );

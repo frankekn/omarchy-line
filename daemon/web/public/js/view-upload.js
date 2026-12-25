@@ -98,7 +98,7 @@ export function createUploadView(ctx) {
     });
     $(id).addEventListener("cancel", () => ctx.cancelFileChoice());
   }
-  $("message-input").addEventListener("paste", (event) => {
+  function pasteImages(event) {
     const clipboard = event.clipboardData;
     // Office apps add a picture of the copied cells or text. Paste the words.
     // A copied image file may carry its name as text, but no HTML.
@@ -111,8 +111,24 @@ export function createUploadView(ctx) {
     ).map((item) => item.getAsFile()).filter(Boolean);
     if (images.length) {
       event.preventDefault();
-      ctx.sendFiles(images);
+      void ctx.stageFiles(images);
     }
+  }
+  $("message-input").addEventListener("paste", pasteImages);
+  // The send dialog covers the page and takes more files. It has no text
+  // field, so a paste may go to the page itself.
+  const sendDialog = $("send-files");
+  document.addEventListener("paste", (event) => {
+    if (sendDialog.open && !event.defaultPrevented) pasteImages(event);
+  });
+  sendDialog.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  sendDialog.addEventListener("drop", (event) => {
+    event.preventDefault();
+    ctx.dropFiles([...(event.dataTransfer?.files || [])]);
   });
   $("conversation").addEventListener("dragenter", (event) => {
     if (!event.dataTransfer?.types.includes("Files") || !model.active) return;

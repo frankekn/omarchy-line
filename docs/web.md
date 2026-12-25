@@ -166,9 +166,9 @@ daemon connects to its own socket. These are different from the panel:
   conversation as a failed message with **Retry**. After a reload, Retry asks
   for the file again.
 - The clipboard commands are refused. They read the daemon machine's
-  clipboard, not the browser's. Paste an image into the page instead. When the
-  clipboard also holds formatted text, such as copied spreadsheet cells, the
-  text is pasted and no image is sent.
+  clipboard, not the browser's. Paste an image into the page instead; a dialog
+  asks before it is sent. When the clipboard also holds formatted text, such as
+  copied spreadsheet cells, the text is pasted and no image is sent.
 - The WebSocket forwards only the commands the page itself sends. It refuses
   other daemon commands.
 - The page can read only the media cache and the login QR. This boundary
@@ -205,9 +205,23 @@ daemon connects to its own socket. These are different from the panel:
   a row of reactions, reply, copy, forward and so on. With a mouse, links,
   pictures and selected text keep the browser's own menu; hold Shift to get it
   anywhere. By touch, text is copied from this menu instead of selected.
-- Swipe a message left to reply to it.
+- Swipe a message left to reply to it. You can answer with text or a sticker.
+  Files and photos cannot carry a quote; sending one ends the reply unless you
+  have begun to type.
 - A reaction shows at once. If LINE refuses it, it goes away again and the
-  page shows the error.
+  page shows the error. Tap a reaction to see who reacted; add, change or
+  remove your own from the message menu. The daemon keeps this list for recent
+  messages only.
+- Tap a sticker to open its pack in LINE STORE. One to three LINE emoji on
+  their own appear large.
+- Pasting an image or dropping files opens a dialog with the chat's name and
+  the files. Remove some, or add more by pasting or dropping, then press Send
+  or Enter. Cancel or Esc uploads nothing, and changing the chat or account
+  closes the dialog without sending.
+- Videos play in the conversation. Nothing is downloaded until you press play,
+  and one video or voice message plays at a time. If a video fails, press play
+  again; one that still does not play becomes a file card with Open and
+  Download.
 - A chat with more unread messages than fit on the screen opens at the first
   unread one. A chat you return to from a person's 1:1 chat opens where you
   left it.
@@ -229,6 +243,9 @@ daemon connects to its own socket. These are different from the panel:
 Long-press or right-click a chat in the list to pin, mute, mark as read,
 categorize, hide or delete it without opening it. **Mark as read** sends a
 read receipt in the `manual` mode too, but not when receipts are `off`.
+
+While a dialog or the picture viewer covers the chat, automatic read receipts
+wait until it closes.
 
 The sidebar heading shows the number of visible chats and contains **Sync**.
 Use it to refresh the chat list and the open conversation. The LINE disconnected
@@ -266,7 +283,9 @@ hover text.
 
 A sent message appears at once, and its chat moves up the list without waiting
 for LINE. A clock appears beside the time only when LINE takes longer than a
-second. Opening another chat does not wait for the send.
+second. Opening another chat does not wait for the send. A text that waits for
+the connection has a Cancel button until it starts sending; the text returns
+to the message field if that is empty.
 
 Unconfirmed sends remain visible for review and manual retry. If the outcome
 is unknown, retrying can send the same message twice. Recent acknowledged
@@ -278,10 +297,10 @@ returns to the list and focuses search, `r` syncs, and `j`/`k` select a chat
 or scroll messages. These character shortcuts do not run on other controls.
 On the first workspace render, the list gets focus if the viewport is wider
 than 700 px, the primary pointer is not coarse, and nothing else is focused.
-Its focus ring stays hidden until the first key press. With no chat open, the
-conversation pane offers a button to search chats and, when there are unmuted
-unread chats, a button to open the next one. Each button shows its keyboard
-shortcut.
+Its focus ring shows only when you move the focus there with the keyboard.
+With no chat open, the conversation pane offers a "Switch chat" button and,
+when there are unmuted unread chats, a button to open the next one. Each
+button shows its keyboard shortcut.
 Clicking a blank area can move focus to the page body; the character shortcuts
 then stop until you focus the list or messages again.
 
@@ -304,9 +323,11 @@ recent activity lead each group. Hidden chats are listed with a "Hidden" tag.
 Up/down select, Enter opens and Esc closes and returns focus.
 
 "Search messages" above the list, or Enter in the chat search box, opens
-message search. It searches only messages this daemon has cached, not all of
-your LINE history. Type text and press Enter. Results list the chat, the time
-and a snippet with the match marked, newest first. Up/down select, Enter on
+message search. It searches only messages synced to your host, not all of
+your LINE history. If a search fails, the reason and a Retry button appear; if
+it times out, a notice says that the results are incomplete. Type text and
+press Enter. Results list the chat, the time and a snippet with the match
+marked, newest first. Up/down select, Enter on
 an unchanged query opens the selected message, and Esc closes and returns
 focus. The chat opens like a click, so it is marked read the same way, and
 older pages load until the message is in view. "Search" in the chat header
@@ -318,7 +339,8 @@ left out unless searched from their own header. See
 It opens the next unread chat below the current one in list order and wraps
 to the top. Alt+Down does the same outside text fields, and `]` does it when
 focus is on the chat list or the messages. Opening a chat this way marks it
-read like a click.
+read like a click. On a phone's list, the chat you last opened counts too. If
+no other chat is unread, a notice says so.
 
 The tab title shows the unread total of visible chats, for example
 `(3) Line Web`, capped at `99+`. The favicon gets a dot while there is unread
@@ -554,7 +576,8 @@ message area. The menu can also offer:
 - **Forward** is on text messages only. It opens a chat picker with the same
   ranking as the chat switcher, asks for confirmation, and sends the same text
   to the chosen chat as a new message. Hidden chats are not listed. Media
-  cannot be forwarded yet.
+  cannot be forwarded yet. Each row shows the chat's picture, and groups have
+  a "Group" tag.
 
 A voice message shows its length from LINE's `AUDLEN` metadata and a **Play
 voice message** button. The button downloads the clip through the normal

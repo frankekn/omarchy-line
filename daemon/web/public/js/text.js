@@ -14,6 +14,17 @@ export function avatarInitial(value, segmenter = graphemes) {
   return (first || "?").toUpperCase();
 }
 
+const BIG_EMOJI_MAX = 3;
+/** Whether a message is only one to three LINE emoji, which show large. */
+export function isEmojiOnly(text, mentions, sticons) {
+  if (
+    !Array.isArray(sticons) || !sticons.length || sticons.length > BIG_EMOJI_MAX
+  ) return false;
+  const parts = splitText(text, mentions, sticons);
+  return parts.some((part) => part.sticon) &&
+    parts.every((part) => part.sticon || !part.text.trim());
+}
+
 export function splitText(input, mentions, sticons) {
   const text = String(input || ""), links = [];
   for (

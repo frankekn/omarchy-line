@@ -40,7 +40,7 @@ function page(cached: Row[] | null = null) {
       history.push(reply);
       return reply.promise;
     },
-    isViewingChat: () => false,
+    canAutoRead: () => false,
     messageSound: (_chat: string, m: Row) => sounds.push(m.id),
     displayError: (error: unknown) => errors.push(error),
     loadCachedHistory: () => Promise.resolve(cached && { messages: cached }),

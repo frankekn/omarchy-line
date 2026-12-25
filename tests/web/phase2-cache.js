@@ -325,6 +325,17 @@ export async function phase2Cache(h) {
     0,
   );
 
+  // A text taken back while it waits returns to the field and never goes out.
+  await input.fill("queued-cancelled");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const cancelled = page.locator("article.message-row").filter({
+    hasText: "queued-cancelled",
+  });
+  await cancelled.getByRole("button", { name: "Cancel", exact: true }).click();
+  await cancelled.waitFor({ state: "detached" });
+  assert.equal(await input.inputValue(), "queued-cancelled");
+  await input.fill("");
+
   dropReconnects = false;
   await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
   await page.locator("#connection.connected").waitFor();

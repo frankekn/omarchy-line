@@ -135,7 +135,7 @@ async function desktop(h) {
   assert.deepEqual(header, { filled: true, rows: 1, left: 0, right: 0 });
   // The empty pane exposes the platform shortcuts as working controls.
   const emptySwitch = page.locator("#empty-switch");
-  assert.match(await emptySwitch.textContent(), /Search chats\s*(Ctrl\+K|⌘K)/);
+  assert.match(await emptySwitch.textContent(), /Switch chat\s*(Ctrl\+K|⌘K)/);
   assert.match(
     await page.locator("#empty-unread").textContent(),
     /Open unread chat\s*(Alt\+↓|⌥↓)/,

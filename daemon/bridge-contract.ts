@@ -48,8 +48,17 @@ export interface LocalBridgeBus {
   onConnect?(): () => void;
 }
 
-export const BRIDGE_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
+/**
+ * Background reads that only look people up. They have a bounded queue of
+ * their own, so neither media nor a send waits for a slow name.
+ */
+export const BRIDGE_LOOKUP_COMMANDS: ReadonlySet<string> = new Set([
   "members",
+  "reactions",
+]);
+
+export const BRIDGE_BACKGROUND_COMMANDS: ReadonlySet<string> = new Set([
+  ...BRIDGE_LOOKUP_COMMANDS,
   "image",
   "preview",
   "download",

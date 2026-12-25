@@ -136,6 +136,12 @@ the top of `app.css`. Check every change in a real browser.
   - File and non-previewable media cards pair a primary full-card Open link
     (`/api/open`, showing a `Ready` badge when cached locally) with a 44px
     secondary Download icon link rather than nesting buttons inside links.
+  - A video plays in its own place. Its thumbnail, or a neutral box, is one
+    large play button, and nothing is downloaded before the press. The name,
+    size and Download link stay below it. A video that cannot play becomes a
+    file card.
+  - Pasted and dropped files wait in a dialog for Send. A single picture is
+    shown whole, several as square tiles, and other files as rows.
   - The message actions button hides on every device. A right click or, on a
     touch screen, a long press opens the same menu, with one row of reaction
     faces above the actions. Swiping a message left replies to it. Rows in the

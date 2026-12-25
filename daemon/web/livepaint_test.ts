@@ -74,7 +74,7 @@ Deno.test("live bursts apply in order, share a trailing paint and cannot repaint
       model,
       messageSound() {},
       pendingFor: () => [],
-      isViewingChat: () => false,
+      canAutoRead: () => false,
       renderActiveHeader() {},
       renderChats: () => lists++,
       renderMessages: (mode: string) =>
@@ -152,7 +152,7 @@ Deno.test("trailing receipts wait for layout and cannot cross a chat switch or r
       model,
       messageSound() {},
       cacheHistoryEvent() {},
-      isViewingChat: () => true,
+      canAutoRead: () => true,
       isAtBottom: () => bottom,
       renderMessages() {
         bottom = afterPaint;

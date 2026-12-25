@@ -39,6 +39,8 @@ Deno.test("persisted messages, edits and history accept the daemon's converted p
       ["VIDEO", { UNSENT: "true" }],
       ["LOCATION", {}],
       ["STICKER", { STKID: "1" }],
+      ["STICKER", { STKID: "1", STKPKGID: "11537" }],
+      ["STICKER", { STKID: "1", STKPKGID: "../11537" }],
       ["FLEX", {}],
       ["RICH", {
         ALT_TEXT: "sample",
@@ -83,6 +85,22 @@ Deno.test("persisted messages, edits and history accept the daemon's converted p
       assertEquals(message.sticons?.length, 1);
     }
     if (contentType === "IMAGE") assertEquals(message.photoGroup?.total, 2);
+    if (contentType === "STICKER") {
+      // Clients open the shop with it, so anything but a number is left out.
+      assertEquals(
+        message.stickerPackageId,
+        "STKPKGID" in contentMetadata && contentMetadata.STKPKGID === "11537"
+          ? "11537"
+          : undefined,
+      );
+      message.replyTo = {
+        id: "41",
+        fromName: "Peer",
+        text: "",
+        contentType: "STICKER",
+        stickerUrl: "https://example.org/sticker",
+      };
+    }
     if (contentType === "RICH") {
       assertEquals(message.richImage?.areas.length, 1);
     }
@@ -318,6 +336,9 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
             { mentions: [{ start: 0, end: 1, mid: "invalid", name: "test" }] },
             { mentions: [{ start: 0, end: 99, all: true, name: "all" }] },
             { replyTo: {} },
+            { replyTo: { id: "1", contentType: 1 } },
+            { replyTo: { id: "1", stickerUrl: 1 } },
+            { stickerPackageId: "1/../2" },
             { readBy: { count: -1, all: false } },
             { postEvent: { kind: "album", album: "", count: 1 } },
             { chatEvent: { kind: "unknown", actor: "" } },
@@ -652,7 +673,10 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
             mediaReleases.push(() => resolve(reply));
           });
         }
-        if (req.cmd === "members" && req.id !== "cached-members") {
+        if (
+          (req.cmd === "members" && req.id !== "cached-members") ||
+          req.cmd === "reactions"
+        ) {
           return new Promise((resolve) => {
             membersReleases.push(() => resolve(reply));
           });
@@ -796,6 +820,18 @@ Deno.test("bridge() runs over in-process localBus without opening a Unix socket"
         `${cmd} was blocked by media`,
       );
     }
+    // The web page's send does not wait for a slow list of who reacted.
+    for (const [id, cmd] of [["who", "reactions"], ["send-past", "send"]]) {
+      fakeWs.onmessage?.({ data: JSON.stringify({ id, cmd }) });
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    const answered = fakeWs.sent.map((s) => JSON.parse(s).id);
+    assertEquals(
+      [answered.includes("who"), answered.includes("send-past")],
+      [false, true],
+    );
+    membersReleases.pop()?.();
+    await new Promise((r) => setTimeout(r, 0));
     for (let i = 0; i < BRIDGE_MEMBERS_QUEUE_MAX + 1; i++) {
       fakeWs.onmessage?.({
         data: JSON.stringify({ id: `m${i}`, cmd: "members" }),

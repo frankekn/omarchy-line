@@ -85,7 +85,7 @@ export async function main(h) {
   });
   await incoming.getByRole("button", { name: "訊息動作" }).click();
   await page.getByRole("menuitemradio", { name: "喜愛", exact: true }).click();
-  await incoming.getByRole("button", { name: "喜愛 1", exact: true }).waitFor();
+  await incoming.getByRole("button", { name: /^喜愛 1，/ }).waitFor();
   await incoming.getByRole("button", { name: "訊息動作" }).click();
   await page.getByRole("menuitem", { name: "回覆", exact: true }).click();
   await input.fill("測試回覆");

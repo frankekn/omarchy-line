@@ -170,7 +170,9 @@ function isReplyTo(value: unknown): boolean {
   return isRecord(value) &&
     isNonEmptyString(value.id) &&
     isOptional(value.fromName, isString) &&
-    isOptional(value.text, isString);
+    isOptional(value.text, isString) &&
+    isOptional(value.contentType, isNonEmptyString) &&
+    isOptional(value.stickerUrl, isString);
 }
 
 function isReadBy(value: unknown): boolean {
@@ -234,6 +236,8 @@ const PLUGIN_MESSAGE_FIELDS: Record<
     ),
   richImage: (value) => isOptional(value, isRichImage),
   stickerUrl: (value) => isOptional(value, isString),
+  stickerPackageId: (value) =>
+    isOptional(value, (id) => isString(id) && /^[0-9]+$/.test(id)),
   photoGroup: (value) => isOptional(value, isPhotoGroup),
   fileName: (value) => isOptional(value, isString),
   fileSize: (value) => isOptional(value, isNonNegativeFinite),

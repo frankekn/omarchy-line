@@ -321,6 +321,7 @@ for client localization):
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | none |
 | `reply` | `chat`, `text`, `replyTo` (message id), `mentions?`, `requestId?` | none |
 | `react` | `chat`, `messageId`, `type` | none |
+| `reactions` | `chat`, `messageId` | `[{ "mid": "u…", "name": "…", "type": "LOVE", "mine": bool, "avatarPath"?: "…" }]`, in LINE's enum order |
 | `unsend` | `chat`, `messageId` | none |
 | `deleteChat` | `chat` | none (local-only: wipes local JSONL/`index.db`/drafts/cached media & removes from list until a new message arrives). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_FILES_LEFT`: the chat is deleted and the `deleteChat` event was sent, but some local files remain; a leftover message file is retried at the next start |
 | `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_MEDIA_LEFT`: the message is deleted and the `deleteMessage` event was sent, but some of its cached media remains and is left to the media cache limits |
@@ -336,7 +337,7 @@ for client localization):
 | `albumPhoto` | `chat`, `albumId`, `oid`, `sid?` (`"a"` \| `"v"`) | `{ "path": "…" }` (local cached file under `media/albums/`) |
 | `image` | `url` (a public `https://` image) | `{ "path": "…" }` (local cache file) |
 | `stickers` | `refresh?` | `{ "packages": [ … ] }`, see below |
-| `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `requestId?` | none |
+| `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `replyTo?` (message id), `requestId?` | none |
 | `hide` | `chat` | none (removes the row from the list, recorded in `hidden.json`) |
 | `unhide` | `chat` | none |
 | `pin` | `chat` | none (sorts the row first on the web page, recorded in `pinned.json`) |
@@ -570,9 +571,9 @@ still matched by `id`.
 They may come back after interactive commands sent later. State-changing
 commands (send, reply, unsend, …) still run in receive order.
 A `history` with `overtakeSends: true` does not wait for earlier sends, draft
-updates or `markRead` on its connection, so its page can lack a message still
-being sent. It waits for every other earlier command. Without the field it
-waits for all of them.
+updates, `markRead` or `reactions` on its connection, so its page can lack a
+message still being sent. It waits for every other earlier command. Without the
+field it waits for all of them.
 The lane and each connection have bounded queues; when full, these commands
 may answer `媒體請求過多，請稍後再試` instead of waiting.
 
@@ -712,6 +713,13 @@ still go out as a plain message, silently eating the quote the user picked.
 Anything else answers `{ok:false, error:"不支援的表情"}`. One person holds one
 reaction per message. Resending swaps it instead of stacking.
 
+`reactions` lists who reacted to one message, one row per person, yourself
+included (`mine`). It answers from the reactions the daemon holds in memory, so
+a message it has not read since it started, or does not know, answers an empty
+list. Only names it does not have yet are looked up on LINE, and none while the
+account is restricted. `name` is empty when no name is known. `avatarPath` is
+absent until the picture is on disk.
+
 ## Search
 
 `search` reads the local message store,
@@ -803,6 +811,7 @@ menu opened blank, got cached an hour, and nobody said a word.
 
 `sendSticker` sends one sticker. `packageId`/`stickerId` are decimal ids.
 `version` is optional (defaults to that pack's `version` from the list).
+`replyTo` is optional and makes the sticker a reply to that message.
 Misshapen ids answer `{ok:false, error:"貼圖編號不對"}`. A pack not in your
 list answers `{ok:false, error:"這個貼圖包不在你的貼圖清單裡"}`. LINE takes
 any metadata at face value, and without the check the receiver gets an empty
@@ -870,6 +879,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `flexLinks` | object[] | `FLEX` whose card opens pages; `{ label, url }`, `https://` only, at most 20 different pages. Buttons for one page are listed once per label, at most 40 such extra labels; a button past a limit keeps its label in `flexText` |
 | `richImage` | object | `RICH` with a readable `https://` picture; `{ image, width, height, areas }`. An area is `{ label, url, x, y, width, height }` in the units of `width` × `height`, `https://` pages only, at most 50. Clients load `image` directly; the daemon does not cache it |
 | `stickerUrl` | string | `STICKER` and metadata has `STKID` |
+| `stickerPackageId` | string | `STICKER` whose metadata has a decimal `STKPKGID`; the pack's page is `https://store.line.me/stickershop/product/<id>/en` |
 | `photoGroup` | object | `IMAGE`/`VIDEO` that LINE marks as sent in one go; `{ id, index, total }`, `index` from 1. Messages with the same `id` belong together. Not every sender marks them |
 | `fileName` | string | metadata has `FILE_NAME` |
 | `fileSize` | number | metadata has `FILE_SIZE` |
@@ -877,7 +887,7 @@ Messages returned by `history` (absent fields are omitted, never `null`):
 | `location` | object | `LOCATION` with a valid position, E2EE included; `{ title, address, latitude, longitude }`, empty strings when absent |
 | `mentions` | object[] | message metadata has `MENTION`; `{ start, end, name, mid? , all? }`, same offset units, `all`'s `name` is "全部" |
 | `sticons` | object[] | a readable `NONE` message whose metadata has LINE emoji in `REPLACE`; `{ start, end, url }`, same offset units, sorted and non-overlapping. `text` keeps each emoji's stand-in such as `(brown)`, so a client can ignore this field; `url` is the static PNG on `stickershop.line-scdn.net` |
-| `replyTo` | object | this message is a reply (`messageRelationType` is `REPLY`); `{ id, fromName?, text? }` |
+| `replyTo` | object | this message is a reply (`messageRelationType` is `REPLY`); `{ id, fromName?, text?, contentType?, stickerUrl? }` |
 | `reactions` | object[] | the message has reactions; `[{ type, count, mine }]` in LINE's enum order |
 | `readBy` | object | **own messages only**; `{ count, all }` |
 | `fromAvatar` | string | the sender has an avatar already cached; local file path |
@@ -903,11 +913,15 @@ Names are display names, and empty when they are unavailable. A mid never
 appears in them. `count` is how many people the event happened to; `members`
 names at most the first five.
 
-`replyTo`'s `fromName`/`text` is **best effort**: LINE doesn't send the quoted
+`replyTo`'s other fields are **best effort**: LINE doesn't send the quoted
 message along, and fetching per message means a round trip per bubble, so the
 daemon only looks inside the messages it rendered this session (last 500,
 `text` truncated at 200 chars). An unresolved one carries only `id` and the
 panel must still render. The panel then shows "message" as the quote text.
+`contentType` is the quoted message's own, so a client can name a photo or a
+sticker, whose `text` is empty; `stickerUrl` is there when it was a sticker.
+Neither is sent for a recalled message. On `unsend` and `deleteMessage`, a
+client drops everything but `id` from the quotes of that message.
 
 `reactions`' `mine` is "did I pick this one". One person counts once per
 message, so `count` sums to how many reacted.

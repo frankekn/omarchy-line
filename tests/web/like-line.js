@@ -429,6 +429,103 @@ async function rightClick(h) {
   await context.close();
 }
 
+async function stickersAndQuotes(h) {
+  const stickerUrl =
+    "https://stickershop.line-scdn.net/stickershop/v1/sticker/52002734/android/sticker.png";
+  const emoji =
+    "https://stickershop.line-scdn.net/sticonshop/v1/sticon/5ac1bfd5040ab15980c9b435/android/001.png";
+  const photo = `${h.stateDir}/media/stub-shot1.png`;
+  const sticker = { contentType: "STICKER", text: "", stickerUrl };
+  const quoted = (n, extra) => ({
+    replyTo: { id: String(FIRST + n), fromName: "Ann Lee", text: "", ...extra },
+  });
+  const { context, page, tap, menu, message } = await openGroup(h, {
+    phone: true,
+    rows: [
+      row(0, { ...sticker, stickerPackageId: "11537" }),
+      row(1, sticker),
+      row(2, {
+        contentType: "IMAGE",
+        text: "",
+        hasMedia: true,
+        previewable: true,
+        mediaPath: photo,
+      }),
+      row(3, quoted(0, { contentType: "STICKER", stickerUrl })),
+      row(4, quoted(2, { contentType: "IMAGE" })),
+      row(5, {
+        text: "(a) (b)",
+        sticons: [{ start: 0, end: 3, url: emoji }, {
+          start: 4,
+          end: 7,
+          url: emoji,
+        }],
+      }),
+    ],
+  });
+  const link = message(0).locator("a.sticker-link");
+  assert.deepEqual(
+    await link.evaluate((node) => [node.href, node.target, node.rel]),
+    [
+      "https://store.line.me/stickershop/product/11537/en",
+      "_blank",
+      "noopener noreferrer",
+    ],
+  );
+  assert.equal(await message(1).locator("a").count(), 0);
+  h.step("a sticker opens its pack in the shop");
+
+  const held = await touches(link, [["touchstart"], 560, ["touchend"]]);
+  assert.deepEqual(held, [false, true], "the release does not open the shop");
+  assert.equal(await menu.isVisible(), true);
+  await page.keyboard.press("Escape");
+  await link.click({ button: "right" });
+  assert.equal(await menu.isVisible(), true);
+  await page.keyboard.press("Escape");
+  await touches(link, [["touchstart"], ["touchmove", -20, 2], [
+    "touchmove",
+    -90,
+    4,
+  ], ["touchend"]]);
+  const bar = page.locator("#reply-target");
+  assert.match(await bar.textContent(), /Ann Lee: Sticker/);
+  h.step("holding or swiping a sticker acts on the message");
+
+  await page.locator("#stickers").tap();
+  await page.locator("#sticker-content .sticker-cell").first().tap();
+  await page.locator("#sticker-preview-send").tap();
+  await until(
+    () => tap.sent.some((frame) => frame.cmd === "sendSticker"),
+    "the sticker",
+  );
+  assert.equal(
+    tap.sent.find((frame) => frame.cmd === "sendSticker").replyTo,
+    String(FIRST),
+  );
+  await page.locator(".message-row.own .quote img.quote-picture").waitFor();
+  assert.equal(await bar.isVisible(), false);
+  h.step("a sticker sent while replying carries the quote");
+
+  const quote = (n) => message(n).locator(".quote");
+  assert.match(await quote(3).textContent(), /Ann Lee.*Sticker/);
+  assert.match(await quote(4).textContent(), /Ann Lee.*Image/);
+  for (const n of [3, 4]) {
+    const box = await quote(n).locator("img.quote-picture").boundingBox();
+    assert.deepEqual([box.width, box.height], [36, 36]);
+  }
+  assert.equal(
+    await message(5).locator(".bubble").evaluate((node) =>
+      getComputedStyle(node).backgroundColor
+    ),
+    "rgba(0, 0, 0, 0)",
+  );
+  assert.ok(
+    (await message(5).locator("img.sticon").first().boundingBox()).width >= 56,
+  );
+  h.step("quotes show the picture, and LINE emoji alone show large");
+  await context.close();
+}
+
 // The daemon sends the id itself when it could not look a name up.
 async function unresolvedName(h) {
   const id = "u" + "e".repeat(32);
@@ -459,4 +556,5 @@ export async function likeLine(h) {
   await personAndNameOnDesktop(h);
   await holdAndSwipe(h);
   await rightClick(h);
+  await stickersAndQuotes(h);
 }

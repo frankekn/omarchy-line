@@ -47,7 +47,12 @@ function setup() {
   const sent: Pending[] = [];
   const errors: string[] = [];
   const payloads: unknown[] = [];
+  const dropped: string[][] = [];
   const controller = createUploadController({
+    dropReply: (chat: string, id: string) => dropped.push([chat, id]),
+    showSendFiles() {},
+    hideSendFiles: () => true,
+    focusComposer() {},
     model,
     t: (key: string) => key,
     toast() {},
@@ -77,7 +82,7 @@ function setup() {
       failed.push(message),
     sendOptimistic: (_chat: string, message: Pending) => sent.push(message),
   });
-  return { model, controller, failed, sent, errors, payloads };
+  return { model, controller, failed, sent, errors, payloads, dropped };
 }
 
 const text = (name: string) => new File(["hello"], name);
@@ -107,6 +112,49 @@ async function until(done: () => boolean) {
   }
   assertEquals(done(), true);
 }
+
+Deno.test("a file that goes out ends the reply being written; a failed one or a retry does not", async () => {
+  const { FakeXHR, held } = fakeUploads([507], true);
+  await withXhr(FakeXHR, async () => {
+    const { model, controller, sent, dropped } = setup();
+    Object.assign(model, { reply: { id: "7", fromName: "Ann", text: "hi" } });
+    const refused = controller.sendFiles([text("full.txt")]);
+    await until(() => held.length === 1);
+    held[0]();
+    await refused;
+    assertEquals([sent.length, dropped], [0, []]);
+
+    const retried = controller.sendFiles([text("again.txt")], {
+      chat: "c1",
+      requestId: "old",
+    });
+    await until(() => held.length === 2);
+    held[1]();
+    await retried;
+    assertEquals([sent.length, dropped], [1, []]);
+
+    const picked = controller.sendFiles([text("a.txt"), text("b.txt")]);
+    await until(() => held.length === 4);
+    // The reader opens another chat and replies there during the upload.
+    Object.assign(model, { active: "c2", reply: { id: "9" } });
+    held[2]();
+    held[3]();
+    await picked;
+    assertEquals([sent.length, dropped], [3, [["c1", "7"]]]);
+  });
+});
+
+Deno.test("a dropped file ends the reply only once it is confirmed and sent", async () => {
+  const { FakeXHR } = fakeUploads([]);
+  await withXhr(FakeXHR, async () => {
+    const { model, controller, sent, dropped } = setup();
+    Object.assign(model, { reply: { id: "7" } });
+    await controller.stageFiles([text("a.txt")]);
+    assertEquals([sent.length, dropped], [0, []]);
+    await controller.sendStagedFiles();
+    assertEquals([sent.length, dropped], [1, [["c1", "7"]]]);
+  });
+});
 
 Deno.test("a refused or offline upload keeps its file for Retry", async () => {
   const { FakeXHR } = fakeUploads([507]);

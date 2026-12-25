@@ -155,6 +155,9 @@ const strings = {
     "Stop and remove this profile?",
   ],
   dropFiles: ["放開以上傳檔案", "Drop files to upload"],
+  sendFilesTo: ["傳送到「{name}」", "Send to {name}"],
+  removeFile: ["移除 {name}", "Remove {name}"],
+  cancel: ["取消", "Cancel"],
   uploading: ["上傳中", "Uploading"],
   uploadFailed: ["上傳失敗", "Upload failed"],
   reselectFile: [
@@ -165,6 +168,8 @@ const strings = {
   videoTooLarge: ["影片太大（超過 1 GB）", "Video too large (over 1 GB)"],
   fileTooLarge: ["檔案太大（超過 1 GB）", "File too large (over 1 GB)"],
   stickers: ["貼圖", "Stickers"],
+  sticker: ["貼圖", "Sticker"],
+  stickerShop: ["在 LINE STORE 開啟", "Open in LINE STORE"],
   refresh: ["重新整理", "Refresh"],
   close: ["關閉", "Close"],
   previousImage: ["上一張圖片", "Previous image"],
@@ -190,6 +195,18 @@ const strings = {
   reactionSAD: ["難過", "Sad"],
   reactionOMG: ["驚嚇", "Shocked"],
   undoReaction: ["取消表情", "Remove reaction"],
+  // The button under a message that lists who reacted, and its dialog.
+  seeReactions: ["查看誰按了表情", "See who reacted"],
+  reactionPill: [
+    "{name} {count}，查看誰按了表情",
+    "{name} {count}, see who reacted",
+  ],
+  reactionPillMine: [
+    "{name} {count}，包含你，查看誰按了表情",
+    "{name} {count}, including you, see who reacted",
+  ],
+  reactionList: ["按了表情的人", "Reactions"],
+  reactionsUnavailable: ["無法載入表情名單", "Could not load reactions"],
   unsend: ["收回", "Unsend"],
   confirmUnsend: ["確定要收回這則訊息？", "Unsend this message?"],
   unsent: ["已收回訊息", "Message unsent"],
@@ -265,6 +282,7 @@ const strings = {
   albumUnavailable: ["無法載入相簿。", "Could not load albums."],
   read: ["已讀", "Read"],
   queued: ["排隊待傳", "Queued"],
+  cancelSend: ["取消", "Cancel"],
   sending: ["傳送中", "Sending"],
   sent: ["已送出", "Sent"],
   failed: ["傳送失敗", "Failed"],
@@ -286,6 +304,7 @@ const strings = {
   mediaExpired: ["附件已無法使用", "Attachment unavailable"],
   image: ["圖片", "Image"],
   video: ["影片", "Video"],
+  playVideo: ["播放影片", "Play video"],
   file: ["檔案", "File"],
   mediaFailed: ["無法載入附件", "Could not load attachment"],
   storageFailed: [
@@ -339,6 +358,7 @@ const strings = {
   unreadCount: ["未讀", "Unread"],
   nextUnread: ["下一個未讀", "Next unread"],
   openUnread: ["開啟未讀聊天", "Open unread chat"],
+  noOtherUnread: ["沒有其他未讀聊天室", "No other unread chats"],
   titleSignin: ["需要登入", "Sign-in required"],
   titleOffline: ["離線", "Offline"],
   // Daemon status in the settings dialog.
@@ -421,6 +441,7 @@ const strings = {
   save: ["另存", "Save"],
   forward: ["轉傳", "Forward"],
   forwardTo: ["轉傳到", "Forward to"],
+  groupTag: ["群組", "Group"],
   confirmForward: ["要把這則訊息轉傳到", "Forward this message to"],
   forwarded: ["已轉傳到", "Forwarded to"],
   playVoice: ["播放語音", "Play voice message"],
@@ -434,8 +455,8 @@ const strings = {
     "Type text to find, then press Enter",
   ],
   messageSearchScope: [
-    "只搜尋這台 daemon 已快取的訊息。",
-    "Searches only messages this daemon has cached.",
+    "只搜尋已同步到你主機的訊息。",
+    "Searches only messages synced to your host.",
   ],
   messageSearchIn: ["只搜尋：", "Only in:"],
   messageSearchAll: ["搜尋全部聊天室", "Search all chats"],
@@ -444,6 +465,8 @@ const strings = {
   searching: ["搜尋中…", "Searching…"],
   searchResults: ["筆結果", "results"],
   searchNoResults: ["沒有找到符合的訊息。", "No cached messages match."],
+  // {reason} is the daemon's or the connection's own error text.
+  searchFailed: ["搜尋失敗：{reason}", "Search failed: {reason}"],
   searchPartial: [
     "搜尋逾時，只列出部分結果。",
     "The search timed out; the results are incomplete.",

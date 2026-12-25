@@ -38,7 +38,7 @@ async function stubSearch(h) {
   );
   assert.match(
     await page.locator("#message-search-scope").textContent(),
-    /只搜尋這台 daemon 已快取的訊息。/,
+    /只搜尋已同步到你主機的訊息。/,
   );
   // Newest first: the family mention (60 min ago), then Alice (600 min).
   assert.match(await options.nth(0).textContent(), /STUB 家庭群組/);
@@ -214,7 +214,7 @@ async function deepJump(h) {
   );
   assert.match(
     await page.locator("#message-search-scope").textContent(),
-    /Searches only messages this daemon has cached\./,
+    /Searches only messages synced to your host\./,
   );
   const scan = await page.evaluate(async () =>
     (await globalThis.axe.run(document.getElementById("message-search"), {
@@ -297,7 +297,57 @@ async function narrow(h) {
   await context.close();
 }
 
+/** The reader can tell a failed or cut-off search from one without hits. */
+async function problems(h) {
+  const context = await h.context({
+    locale: "zh-TW",
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  let answer = { ok: false, error: "壞掉了" };
+  const tap = await tapSocket(page, {
+    client(frame, connection) {
+      if (frame.cmd !== "search") return true;
+      connection.socket.send(JSON.stringify({ id: frame.id, ...answer }));
+      return false;
+    },
+  });
+  await h.signIn(page);
+  await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
+  await page.getByRole("button", { name: "在此聊天室搜尋" }).click();
+  const input = page.getByRole("combobox", { name: "搜尋訊息" });
+  const status = page.locator("#message-search-status:not(.sr-only)");
+  const none = page.getByText("沒有找到符合的訊息。");
+  await input.fill("明天");
+  await input.press("Enter");
+  await status.filter({ hasText: "搜尋失敗：壞掉了" }).waitFor();
+  assert.equal(await none.count(), 0);
+  // One announcement: the toast stays away.
+  assert.equal(await page.locator("#toast").isVisible(), false);
+  const retry = page.getByRole("button", { name: "重試", exact: true });
+  const box = await retry.boundingBox();
+  assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+
+  answer = { ok: true, data: { results: [], partial: true, more: false } };
+  await retry.click();
+  await status.filter({ hasText: "只列出部分結果" }).waitFor();
+  assert.equal(await none.count(), 0);
+  assert.equal(await retry.isVisible(), false);
+  assert.equal(tap.sent.filter((frame) => frame.cmd === "search").length, 2);
+
+  answer = { ok: true, data: { results: [], partial: false, more: false } };
+  await input.fill("後天");
+  await input.press("Enter");
+  await none.waitFor();
+  assert.equal(await status.count(), 0);
+  h.step("failed-and-partial-search-say-so");
+  await context.close();
+}
+
 export async function search(h) {
+  await problems(h);
   await stubSearch(h);
   await deepJump(h);
   await narrow(h);

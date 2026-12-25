@@ -112,9 +112,7 @@ export function createSettingsView(ctx) {
   /** Play the new-message sound for a live message from someone else. */
   function messageSound(chat, message) {
     if (!settings.sound || !message || message.from === model.account) return;
-    if (
-      chat === model.active && ctx.isViewingChat() && document.hasFocus()
-    ) return;
+    if (chat === model.active && ctx.isViewingChat()) return;
     const row = model.chats.find((item) => String(item.mid) === chat);
     if (row?.hidden || row?.muted) return;
     const now = Date.now(), last = lastSound.get(chat);
@@ -181,8 +179,8 @@ export function createSettingsView(ctx) {
   const autoRead = $("auto-read-toggle");
   autoRead.checked = settings.autoRead !== false;
   autoRead.addEventListener("change", () => {
+    // Closing this dialog marks the chat behind it read.
     updateSetting({ autoRead: autoRead.checked ? undefined : false });
-    if (autoRead.checked) ctx.markCurrentRead();
   });
   function autoReadEnabled() {
     return settings.autoRead !== false;

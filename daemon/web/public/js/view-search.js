@@ -33,9 +33,12 @@ export function createSearchView(ctx) {
   const dialog = $("message-search"),
     input = $("message-search-input"),
     list = $("message-search-list"),
-    status = $("message-search-status");
+    status = $("message-search-status"),
+    retry = $("message-search-retry");
   let results = [], index = 0, returnFocus = null;
   let scope = "", searched = null, more = false, partial = false;
+  // Why the last search failed, and whether it asked for more results.
+  let failure = "", failedAppend = false;
   let generation = 0, busy = false, jumpGeneration = 0;
 
   function chatName(mid) {
@@ -84,19 +87,25 @@ export function createSearchView(ctx) {
       nodes.at(-1).textContent = t("searchMore");
     }
     list.replaceChildren(...nodes);
-    if (!nodes.length && searched !== null && !busy) {
+    if (
+      !nodes.length && searched !== null && !busy && !failure && !partial
+    ) {
       const empty = el("li", "switcher-empty", t("searchNoResults"));
       empty.setAttribute("role", "presentation");
       list.append(empty);
     }
     select(index);
+    // One text for both: a problem is shown where it is also announced.
+    status.classList.toggle("sr-only", busy || (!failure && !partial));
     status.textContent = busy
       ? t("searching")
       : searched === null
       ? ""
-      : `${results.length} ${t("searchResults")}${
-        partial ? ` · ${t("searchPartial")}` : ""
-      }`;
+      : failure ||
+        `${results.length} ${t("searchResults")}${
+          partial ? ` · ${t("searchPartial")}` : ""
+        }`;
+    retry.hidden = busy || !failure;
   }
   function options() {
     return [...list.querySelectorAll('[role="option"]')];
@@ -118,35 +127,48 @@ export function createSearchView(ctx) {
     if (append && (busy || !searched)) return;
     const q = append ? searched : input.value.trim().slice(0, QUERY_MAX);
     if (!q) return;
-    const run = ++generation;
+    const run = ++generation, account = model.account;
     const request = { q, limit: LIMIT };
     if (scope) request.chat = scope;
     if (append && results.length) request.before = results.at(-1).time;
     busy = true;
+    failure = "";
     if (!append) {
       results = [];
       index = 0;
     }
     searched = q;
     render();
+    let data = null, problem = "";
     try {
-      const data = await ctx.command("search", request);
-      if (run !== generation) return;
+      data = await ctx.command("search", request);
+    } catch (error) {
+      problem = t("searchFailed").replace(
+        "{reason}",
+        () => error?.message || t("genericError"),
+      );
+    }
+    if (run !== generation) return;
+    if (account !== model.account) clear();
+    else {
       const hits = Array.isArray(data?.results) ? data.results : [];
       results = append ? results.concat(hits) : hits;
       more = data?.more === true;
       partial = data?.partial === true;
-    } catch (error) {
-      if (run !== generation) return;
-      more = false;
-      partial = false;
-      ctx.displayError(error);
-    } finally {
-      if (run === generation) {
-        busy = false;
-        render();
-      }
+      failure = problem;
+      failedAppend = append;
+      busy = false;
     }
+    render();
+  }
+  function clear() {
+    results = [];
+    searched = null;
+    more = false;
+    partial = false;
+    failure = "";
+    busy = false;
+    index = 0;
   }
   function openMessageSearch(query = "", chat = "") {
     if ($("workspace").hidden || $("lightbox").open) return;
@@ -154,12 +176,7 @@ export function createSearchView(ctx) {
     scope = chat;
     renderScope();
     input.value = String(query || "").slice(0, QUERY_MAX);
-    results = [];
-    searched = null;
-    more = false;
-    partial = false;
-    busy = false;
-    index = 0;
+    clear();
     generation++;
     render();
     if (!dialog.open) dialog.showModal();
@@ -256,6 +273,11 @@ export function createSearchView(ctx) {
     renderScope();
     input.focus();
     if (input.value.trim()) search();
+  });
+  retry.addEventListener("click", () => {
+    // The button goes away while the search runs.
+    input.focus();
+    search(failedAppend);
   });
   $("message-search-open").addEventListener("click", () => {
     openMessageSearch($("search").value);

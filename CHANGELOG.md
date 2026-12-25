@@ -74,6 +74,15 @@ Chen, so this project starts at 2.x.
 - Photos sent together appear as one block on the web page, and photos and
   stickers no longer have a bubble around them. Messages carry `photoGroup`
   when LINE marks such a set.
+- On the web page you can reply with a sticker, and a quote says whether it is
+  of a photo, video, sticker, voice message or file, with a small picture when
+  there is one. Tap a sticker to open its pack in LINE STORE. One to three
+  LINE emoji on their own appear large. `sendSticker` takes `replyTo`,
+  messages carry `stickerPackageId`, and `replyTo` carries `contentType` and
+  `stickerUrl`.
+- Videos play inside the conversation on the web page. Nothing is downloaded
+  until you press play.
+- A text that waits for the connection has a **Cancel** button on the web page.
 - Rich messages from official accounts show their picture and its links
   instead of an empty bubble. Messages carry `richImage`, and `altText` holds
   the words.
@@ -112,6 +121,16 @@ Chen, so this project starts at 2.x.
 - The web page opens a chat at its first unread message when the unread ones
   do not fit on one screen. The chat header shows the size of a group, and the
   chat list says "Yesterday" where it applies.
+- Tapping a reaction on the web page shows who reacted, like the LINE app, and
+  no longer adds or removes your own. Use the message menu for that. The new
+  `reactions` command lists them.
+- Pasted images and dropped files on the web page wait in a dialog until you
+  press Send.
+- Messages that arrive while a dialog or the picture viewer covers the chat on
+  the web page are marked read only after you close it.
+- The web page's forward list shows pictures and marks groups, "Next unread"
+  on a phone can reopen the chat you just left, sender names are easier to
+  tap, and the send button is gray while there is nothing to send.
 - On a touch screen the web page no longer selects message text. **Copy** in
   the message menu copies it.
 - On a phone, the web page keeps the keyboard open while you hold, answer or
@@ -133,6 +152,12 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- A failed message search on the web page says so and offers Retry, instead of
+  claiming that nothing matched. An incomplete one says that too.
+- The web page's new-message sound stays quiet for the chat you are reading
+  when automatic reading is off.
+- Sending a file while replying on the web page ends the reply, so it no
+  longer attaches to your next text. An answer you have begun to type keeps it.
 - The web page no longer keeps the text of a recalled or deleted message in
   replies that quote it.
 - A file that the web page cannot upload stays in the conversation as a failed

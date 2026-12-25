@@ -106,6 +106,31 @@ async function menuWhileTyping(h) {
   assert.deepEqual([keyboard.open, keyboard.changes], [false, 2]);
   assert.equal(await input.inputValue(), "Hello @Bob 林 ");
   h.step("a picture opens from the keyboard and returns without it");
+
+  // So does the list of who reacted.
+  await type(opened);
+  const pill = message(43).locator(".reaction-pill.mine"),
+    people = page.locator("#reactions-dialog");
+  await pill.tap();
+  await people.waitFor();
+  await until(() => !keyboard.open, "no keyboard over the list");
+  const changes = keyboard.changes;
+  await page.locator("#reactions-close").tap();
+  await people.waitFor({ state: "hidden" });
+  await page.waitForTimeout(250);
+  assert.deepEqual([keyboard.open, keyboard.changes], [false, changes]);
+  assert.equal(
+    await pill.evaluate((node) => node === document.activeElement),
+    true,
+  );
+  assert.equal(await input.inputValue(), "Hello @Bob 林 ");
+  assert.deepEqual(
+    tap.sent.filter((frame) => frame.cmd === "react").map((frame) =>
+      frame.type
+    ),
+    ["LOVE"],
+  );
+  h.step("the list of who reacted returns without the keyboard");
   await context.close();
 }
 

@@ -11,6 +11,7 @@ import {
   probeImageRetry,
   safeImage,
   sizeText,
+  stopMediaIn,
 } from "./dom.js";
 const AUDIO_URL_MAX = 16;
 const MAX_SHARE_BYTES = 25 * 1024 * 1024;
@@ -22,6 +23,15 @@ export function downloadName(message) {
   if (type === "AUDIO") return `line-voice-${id}.m4a`;
   if (type === "VIDEO") return `line-video-${id}.mp4`;
   return `line-${type === "IMAGE" ? "image" : "file"}-${id}`;
+}
+/** The LINE STORE page of a sticker's pack, or "" without a usable id. */
+export function stickerShopUrl(packageId, english) {
+  const id = String(packageId || "");
+  return /^[0-9]+$/.test(id)
+    ? `https://store.line.me/stickershop/product/${id}/${
+      english ? "en" : "zh-Hant"
+    }`
+    : "";
 }
 export function createMediaView(ctx) {
   const model = ctx.model, t = ctx.t;
@@ -921,6 +931,160 @@ export function createMediaView(ctx) {
     }
     bubble.append(box);
   }
+  /** An attachment's name, size and download link; `opens` adds the link that
+      shows the file in a new tab. */
+  function fileCard(message, chat, opens = true) {
+    const type = message.contentType;
+    const card = el("div", "file-card");
+    const info = el("span", "file-details");
+    const name = downloadName(message);
+    const key = originalKey(model.account, chat, message);
+    info.append(
+      el(
+        "strong",
+        "",
+        message.fileName ||
+          (type === "VIDEO"
+            ? t("video")
+            : type === "IMAGE"
+            ? t("image")
+            : t("file")),
+      ),
+    );
+    if (message.mediaCached === false) cachedFiles.delete(key);
+    const sizeLabel = message.fileSize !== undefined
+      ? sizeText(message.fileSize)
+      : "";
+    const cached = message.mediaCached === false
+      ? false
+      : Boolean(message.mediaCached || cachedFiles.has(key));
+    const meta = el("small", "file-meta", formatFileMeta(sizeLabel, cached));
+    meta.dataset.fileKey = key;
+    meta.dataset.sizeLabel = sizeLabel;
+    meta.hidden = !meta.textContent;
+    info.append(meta);
+    if (opens) {
+      const openLink = el("a", "file-open-main");
+      openLink.href = openFileUrl(chat, message.id, name);
+      openLink.target = "_blank";
+      openLink.rel = "noopener";
+      openLink.addEventListener("click", () => markFileCached(key));
+      const mark = el("span", "file-icon");
+      mark.append(
+        icon(type === "VIDEO" ? "play" : type === "IMAGE" ? "photo" : "file"),
+      );
+      openLink.append(
+        mark,
+        info,
+        el("span", "file-action-label", t("openFile")),
+      );
+      card.append(openLink);
+    } else card.append(info);
+
+    const saveLink = el("a", "icon-button file-save-link");
+    saveLink.href = openFileUrl(chat, message.id, name, true);
+    saveLink.download = name;
+    saveLink.title = t("download");
+    saveLink.setAttribute("aria-label", `${t("download")} ${name}`);
+    saveLink.addEventListener("click", () => markFileCached(key));
+    saveLink.append(icon("download"));
+    card.append(saveLink);
+    return card;
+  }
+  // Like LINE: a video plays in its own place. Only the press asks for the
+  // recording; until then there is at most its thumbnail.
+  function addVideo(bubble, message, chat) {
+    const id = String(message.id);
+    const path = message.previewable &&
+      (model.previews.get(id) || message.mediaPath);
+    let picture;
+    if (path) {
+      const url = fileUrl(path, false, "", true);
+      picture = safeImage(url, "media-image", t("video"));
+      holdPictureBox(picture);
+      attachPreviewError(picture, id, chat, path, url);
+    } else {
+      picture = el("div", "media-placeholder video-blank");
+      if (message.previewable && !model.previews.has(id)) {
+        picture.dataset.messageId = id;
+        picture.dataset.chat = chat;
+        previewObserver.observe(picture);
+      }
+    }
+    const frame = el("div", "video-frame"), play = el("button", "video-play");
+    const mark = el("span", "video-play-mark");
+    mark.append(icon("play"));
+    play.type = "button";
+    play.title = t("playVideo");
+    play.setAttribute("aria-label", t("playVideo"));
+    play.append(mark);
+    const card = fileCard(message, chat, false);
+    let failed = false, resumeAt = 0;
+    play.addEventListener("click", () => {
+      const video = el("video", "video-player");
+      // A busy server or a slow download may pass, so the first failure brings
+      // the play button back. The next one, or a video without a picture,
+      // leaves the card, whose own link still opens or saves the file.
+      const giveUp = (final) => {
+        // stopMediaIn takes the source away; that is no failure.
+        if (!video.isConnected || !video.getAttribute("src")) return;
+        const focused = document.activeElement === video;
+        resumeAt = video.currentTime || resumeAt;
+        stopMediaIn(video);
+        if (!final) {
+          failed = true;
+          frame.replaceChildren(picture, play);
+          if (!path && picture.dataset.messageId) {
+            previewObserver.observe(picture);
+          }
+          if (focused) play.focus({ preventScroll: true });
+          ctx.toast(t("mediaFailed"));
+          return;
+        }
+        const full = fileCard(message, chat);
+        if (path) {
+          video.remove();
+          frame.replaceWith(picture);
+        } else frame.remove();
+        card.replaceWith(full);
+        if (focused) full.firstElementChild.focus({ preventScroll: true });
+      };
+      video.controls = true;
+      video.setAttribute("playsinline", "");
+      video.setAttribute("aria-label", t("video"));
+      if (path) video.poster = picture.src;
+      video.addEventListener("error", () => giveUp(failed));
+      video.addEventListener("loadeddata", () => {
+        // Chromium plays only the sound of a video whose codec it lacks.
+        if (!video.videoWidth) {
+          giveUp(true);
+          return;
+        }
+        failed = false;
+        if (resumeAt) video.currentTime = resumeAt;
+        markFileCached(originalKey(model.account, chat, message));
+      });
+      video.src = openFileUrl(chat, message.id, downloadName(message));
+      const focused = document.activeElement === play;
+      previewObserver.unobserve(picture);
+      frame.replaceChildren(video);
+      if (focused) video.focus({ preventScroll: true });
+      video.play().catch(() => {});
+    });
+    frame.append(picture, play);
+    bubble.append(frame, card);
+  }
+  function pausePlayers(except = null) {
+    for (const player of $("messages").querySelectorAll("video, audio")) {
+      if (player !== except) player.pause();
+    }
+  }
+  // One thing plays at a time. `play` does not bubble.
+  $("messages").addEventListener(
+    "play",
+    (event) => pausePlayers(event.target),
+    true,
+  );
   function addMedia(bubble, message, chat) {
     const type = String(message.contentType || "");
     const state = message.mediaState || "ok";
@@ -928,7 +1092,19 @@ export function createMediaView(ctx) {
     if (type === "RICH") addRich(bubble, message);
     if (type === "STICKER") {
       const url = httpsUrl(message.stickerUrl);
-      if (url) bubble.append(safeImage(url, "sticker-image", t("stickers")));
+      const shop = stickerShopUrl(message.stickerPackageId, ctx.english);
+      if (url) {
+        const image = safeImage(url, "sticker-image", t("sticker"));
+        if (shop) {
+          // Like LINE: a tap opens the pack. A held finger must reach the
+          // message menu instead of starting to drag the link.
+          const link = pageLink("sticker-link", shop);
+          link.title = t("stickerShop");
+          link.draggable = false;
+          link.append(image);
+          bubble.append(link);
+        } else bubble.append(image);
+      }
     }
     if (type === "FLEX" && Array.isArray(message.flexImages)) {
       const occurrences = new Map();
@@ -1007,17 +1183,17 @@ export function createMediaView(ctx) {
       if (message.hasMedia) addVoice(bubble, message, chat);
       return;
     }
+    if (type === "VIDEO") {
+      addVideo(bubble, message, chat);
+      return;
+    }
     if (message.previewable) {
       if (type === "IMAGE") bubble.classList.add("photo-preview");
       const id = String(message.id),
         path = model.previews.get(id) || message.mediaPath;
       if (path) {
         const url = fileUrl(path, false, "", true),
-          image = safeImage(
-            url,
-            "media-image",
-            type === "VIDEO" ? t("video") : t("image"),
-          );
+          image = safeImage(url, "media-image", t("image"));
         holdPictureBox(image);
         attachPreviewError(image, id, chat, path, url);
         const localUrl = type === "IMAGE" ? model.localPreviews.get(id) : "";
@@ -1057,62 +1233,8 @@ export function createMediaView(ctx) {
         if (!failed) previewObserver.observe(placeholder);
       }
     }
-    if (type === "FILE" || type === "VIDEO" || !message.previewable) {
-      const card = el("div", "file-card");
-      const info = el("span", "file-details");
-      const name = downloadName(message);
-      const key = originalKey(model.account, chat, message);
-      info.append(
-        el(
-          "strong",
-          "",
-          message.fileName ||
-            (type === "VIDEO"
-              ? t("video")
-              : type === "IMAGE"
-              ? t("image")
-              : t("file")),
-        ),
-      );
-      if (message.mediaCached === false) cachedFiles.delete(key);
-      const sizeLabel = message.fileSize !== undefined
-        ? sizeText(message.fileSize)
-        : "";
-      const metaText = () => {
-        const cached = message.mediaCached === false
-          ? false
-          : Boolean(message.mediaCached || cachedFiles.has(key));
-        return formatFileMeta(sizeLabel, cached);
-      };
-      const meta = el("small", "file-meta", metaText());
-      meta.dataset.fileKey = key;
-      meta.dataset.sizeLabel = sizeLabel;
-      meta.hidden = !meta.textContent;
-      info.append(meta);
-      const openLink = el("a", "file-open-main");
-      openLink.href = openFileUrl(chat, message.id, name);
-      openLink.target = "_blank";
-      openLink.rel = "noopener";
-      openLink.addEventListener("click", () => markFileCached(key));
-      const mark = el("span", "file-icon");
-      mark.append(
-        icon(type === "VIDEO" ? "play" : type === "IMAGE" ? "photo" : "file"),
-      );
-      openLink.append(
-        mark,
-        info,
-        el("span", "file-action-label", t("openFile")),
-      );
-
-      const saveLink = el("a", "icon-button file-save-link");
-      saveLink.href = openFileUrl(chat, message.id, name, true);
-      saveLink.download = name;
-      saveLink.title = t("download");
-      saveLink.setAttribute("aria-label", `${t("download")} ${name}`);
-      saveLink.addEventListener("click", () => markFileCached(key));
-      saveLink.append(icon("download"));
-      card.append(openLink, saveLink);
-      bubble.append(card);
+    if (type === "FILE" || !message.previewable) {
+      bubble.append(fileCard(message, chat));
     }
   }
   // A blob URL plays without range requests, which iOS Safari needs for
@@ -1210,6 +1332,7 @@ export function createMediaView(ctx) {
     addMedia,
     canShareMessage,
     downloadMessage,
+    pausePlayers,
     prepareShare,
     shareMessage,
     unobservePreviews,

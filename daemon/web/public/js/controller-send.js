@@ -1,7 +1,7 @@
 // Optimistic sends, retries and replies. Uses protocol projections and injected
 // views.
 import { uuid } from "./ids.js";
-import { mergeMessage } from "./protocol.js";
+import { mergeMessage, quoteOf } from "./protocol.js";
 import {
   beginSend,
   settleSendFailure,
@@ -52,6 +52,7 @@ export function createSendController(ctx) {
       requestId,
       replyTo: details.replyTo || undefined,
       stickerUrl: details.stickerUrl || undefined,
+      stickerPackageId: details.stickerPackageId || undefined,
       fileName: details.fileName || undefined,
       fileSize: details.fileSize,
       cmd,
@@ -236,6 +237,28 @@ export function createSendController(ctx) {
       }
     })();
   }
+  /**
+   * Take back a text that has not started sending. The drain takes an item off
+   * its queue in the same step that starts it, so one still there never went.
+   */
+  function cancelQueued(chat, requestId) {
+    const account = model.account;
+    const items = queues.get(queueKey(account, chat))?.items ?? [];
+    const at = items.findIndex((item) => item.message.requestId === requestId);
+    if (at < 0) return;
+    const [{ message }] = items.splice(at, 1);
+    // This copy follows a recall of the text it quotes.
+    const latest = model.queued.get(requestId) ?? message;
+    model.queued.delete(requestId);
+    forgetPending(chat, requestId, account);
+    renderChats();
+    if (model.active !== chat) return;
+    model.messages = model.messages.filter((m) =>
+      !(m.pending && m.requestId === requestId)
+    );
+    renderMessages("preserve");
+    ctx.restoreUnsent(latest);
+  }
   function retrySend(chat, message) {
     if (model.sending?.has(message.requestId)) return;
     if (message.status === "uncertain" && !confirm(t("confirmRetry"))) return;
@@ -277,11 +300,7 @@ export function createSendController(ctx) {
     sendOptimistic(chat, fresh);
   }
   function startReply(message) {
-    model.reply = {
-      id: String(message.id),
-      fromName: String(message.fromName || ""),
-      text: String(message.text || message.altText || ""),
-    };
+    model.reply = quoteOf(message);
     ctx.updateReply();
     ctx.saveComposer({ replyOnly: true });
     ctx.focusComposer();
@@ -340,6 +359,7 @@ export function createSendController(ctx) {
     persistOptimistic,
     sendOptimistic,
     retrySend,
+    cancelQueued,
     startReply,
     cancelReply,
     submitText,

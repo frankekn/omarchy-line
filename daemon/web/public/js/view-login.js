@@ -311,7 +311,7 @@ export function createLoginView(ctx, opts = {}) {
         true,
       );
       if (model.active) {
-        ctx.loadHistory(model.active, ctx.isViewingChat(), true);
+        ctx.loadHistory(model.active, ctx.canAutoRead(), true);
       }
     } catch (error) {
       if (generation === syncGeneration && account === model.account) {

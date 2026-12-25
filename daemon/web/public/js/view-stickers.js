@@ -14,7 +14,8 @@ const RECENT = "recent";
 const KEYBOARD_MS = 400;
 // Like LINE, an animated sticker moves in the preview and in the chat, not
 // here: a moving picture is ten times the size, and a pack has forty.
-const stillUrl = (url) => url.replace("/sticker_animation.png", "/sticker.png");
+export const stillUrl = (url) =>
+  url.replace("/sticker_animation.png", "/sticker.png");
 export function createStickersView(ctx) {
   const model = ctx.model, t = ctx.t;
   const picker = $("sticker-picker"),

@@ -698,6 +698,29 @@ def push_event(kind, chat, **payload):
     return ev
 
 
+def quote_of(message_id):
+    """`replyTo` for a send. The daemon ships the id alone for a message it has
+    not rendered, and never says what a recalled one was."""
+    _, target = find_message(message_id)
+    if target is None:
+        return {"id": message_id}
+    quote = {"id": message_id, "fromName": target["fromName"],
+             "text": target["text"][:200]}
+    if not target["unsent"]:
+        quote["contentType"] = target["contentType"]
+        if target.get("stickerUrl"):
+            quote["stickerUrl"] = target["stickerUrl"]
+    return quote
+
+
+def drop_quotes(mid, message_id):
+    """Forget what replies in `mid` quoted from a message that is gone. The
+    caller holds `lock`."""
+    for m in messages.get(mid, []):
+        if m.get("replyTo", {}).get("id") == message_id:
+            m["replyTo"] = {"id": message_id}
+
+
 def find_message(message_id):
     """(chat mid, message) for an id, or (None, None)."""
     with lock:
@@ -741,21 +764,46 @@ def seed_reactions():
     """Fills `reactors` from whatever the fixture put on its messages."""
     with lock:
         reactors.clear()
-        for msgs in messages.values():
+        for chat, msgs in messages.items():
             for m in msgs:
                 rows = m.get("reactions")
                 if not rows:
                     continue
+                # A fixture states the counts; the mids behind them only have
+                # to be distinct, and one of them is us when mine. People in
+                # the chat go first; whoever is left over has no known name.
+                people = [chat] if chat.startswith("u") else [
+                    p["mid"] for p in members.get(chat, []) if p["mid"] != ME]
                 by_user = {}
                 for i, row in enumerate(rows):
-                    # A fixture states the counts; the mids behind them only
-                    # have to be distinct, and one of them is us when mine.
                     for n in range(row["count"]):
-                        by_user["ustub-reactor-%d-%d" % (i, n)] = row["type"]
-                    if row.get("mine"):
-                        by_user.pop("ustub-reactor-%d-0" % i, None)
-                        by_user[ME] = row["type"]
+                        if n == 0 and row.get("mine"):
+                            who = ME
+                        elif people:
+                            who = people.pop(0)
+                        else:
+                            who = "ustub-reactor-%d-%d" % (i, n)
+                        by_user[who] = row["type"]
                 reactors[m["id"]] = by_user
+
+
+def list_reactors(message_id):
+    """The `reactions` reply: who chose what, in the enum's order."""
+    with lock:
+        names = {p["mid"]: p["name"] for rows in members.values() for p in rows}
+        names.update((c["mid"], c["name"]) for c in state["chats"])
+        names[ME] = state["me"].get("displayName", "")
+        picked = sorted(reactors.get(message_id, {}).items(),
+                        key=lambda item: REACTION_TYPES.index(item[1]))
+    rows = []
+    for mid, rtype in picked:
+        row = {"mid": mid, "name": names.get(mid, ""), "type": rtype,
+               "mine": mid == ME}
+        avatar = stub_avatar(mid)
+        if avatar:
+            row["avatarPath"] = avatar
+        rows.append(row)
+    return rows
 
 
 def mark_read_by_peer(chat_mid, message_id, reader):
@@ -1051,7 +1099,8 @@ def fixture_default():
         msg("ustub-alice", 3, "ustub-alice", "STUB Alice", "", 500,
             decryptFailed=True),
         msg("ustub-alice", 4, "ustub-alice", "STUB Alice", "", 480,
-            contentType="STICKER", stickerUrl=STICKER_URL),
+            contentType="STICKER", stickerUrl=STICKER_URL,
+            stickerPackageId="11537"),
     ]
     messages["rstub-lunch"] = [
         msg("rstub-lunch", 1, "ustub-bob", "STUB Bob", "今天吃什麼\n有人要開團嗎", 1500),
@@ -2193,13 +2242,7 @@ def handle(req):
         if isinstance(req.get("requestId"), str) and req["requestId"]:
             extra["requestId"] = req["requestId"]
         if reply_to:
-            # The daemon fills fromName/text from what it has rendered before
-            # and ships the id alone when it has not; the stub has every
-            # message, so the miss only happens on an id it never made.
-            _, target = find_message(reply_to)
-            extra["replyTo"] = {"id": reply_to} if target is None else {
-                "id": reply_to, "fromName": target["fromName"],
-                "text": target["text"][:200]}
+            extra["replyTo"] = quote_of(reply_to)
         with lock:
             if mid not in messages:
                 return {"ok": False, "error": "沒有這個聊天室: %s" % mid}
@@ -2238,15 +2281,18 @@ def handle(req):
         # whole package, so a still image inside an animated package is a shape
         # the real daemon can never hand back.
         animated = any(t["animated"] for t in pkg["stickers"])
+        extra = {}
+        if isinstance(req.get("requestId"), str) and req["requestId"]:
+            extra["requestId"] = req["requestId"]
+        if req.get("replyTo"):
+            extra["replyTo"] = quote_of(str(req["replyTo"]))
         with lock:
             if mid not in messages:
                 return {"ok": False, "error": "沒有這個聊天室: %s" % mid}
             n = len(messages[mid]) + 1
             sent = msg(mid, n, ME, "我", "", 0, contentType="STICKER",
                        stickerUrl=sticker_url(sticker_id, animated),
-                       **({"requestId": req["requestId"]}
-                          if isinstance(req.get("requestId"), str)
-                          and req["requestId"] else {}))
+                       stickerPackageId=package_id, **extra)
             messages[mid].append(sent)
             refresh_chat_summary(mid)
         # Same as send: LINE pushes our own sticker back down the stream, so
@@ -2271,6 +2317,9 @@ def handle(req):
         write_state()
         return {"ok": True}
 
+    if cmd == "reactions":
+        return {"ok": True, "data": list_reactors(req.get("messageId") or "")}
+
     if cmd == "unsend":
         message_id = req.get("messageId") or ""
         chat_of, target = find_message(message_id)
@@ -2285,10 +2334,12 @@ def handle(req):
             # but no content, no reactions and nothing to quote.
             target.update({"text": UNSENT_TEXT, "unsent": True,
                            "mediaState": "unsent", "hasMedia": False})
-            for gone in ("reactions", "mediaPath", "stickerUrl", "flexImages",
+            for gone in ("reactions", "mediaPath", "stickerUrl",
+                         "stickerPackageId", "flexImages",
                          "flexText", "flexLinks",
                          "readBy", "sticons"):
                 target.pop(gone, None)
+            drop_quotes(chat_of, message_id)
             reactors.pop(message_id, None)
             refresh_chat_summary(chat_of)
         push_event("unsend", chat_of, messageId=message_id)
@@ -2351,6 +2402,7 @@ def handle(req):
                 len(msgs),
             )
             msgs.pop(idx)
+            drop_quotes(mid, message_id)
             reactors.pop(message_id, None)
             refresh_chat_summary(mid)
         push_event("deleteMessage", mid, messageId=message_id)
