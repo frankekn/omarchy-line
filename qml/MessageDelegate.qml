@@ -33,6 +33,24 @@ Column {
   // 前置舊訊息之後索引會整批位移）。
   readonly property bool firstUnread: panel.unreadMarkId.length > 0
     && String(modelData.id || "") === panel.unreadMarkId
+  // 自己講的靠右、別人的靠左，跟 LINE 一樣。群組左邊留一條大頭貼的寬度，
+  // 同一個人連著講的那幾則才會對齊；右邊留一點給捲軸。
+  readonly property bool mine: !systemEvent && String(modelData.from || "") === panel.myMid
+  readonly property bool grouped:
+    /^[cr]/.test(String(panel.activeChat ? panel.activeChat.mid || "" : ""))
+  readonly property real avatarSize: Math.round(Style.space(20) * panel.fontScale)
+  readonly property real leftInset: grouped && !mine ? avatarSize + Style.space(6) : 0
+  readonly property real rightInset: Style.space(10)
+  // 剩下的四分之一留給旁邊的時間與已讀，也讓兩邊一眼就分得開。
+  readonly property real contentMax: Math.max(1, Math.floor((width - leftInset - rightInset) * 0.75))
+  // 時間貼在這一則最下面那一塊旁邊，所以要知道那一塊有多寬。
+  readonly property real tailWidth: attachLabel.visible ? attachLabel.width
+    : thumb.visible ? thumb.width
+    : flexStrip.visible ? flexStrip.width
+    : stickerImg.visible ? stickerImg.width : bubble.width
+  function sideX(w) {
+    return msgDelegate.mine ? msgDelegate.width - msgDelegate.rightInset - w : msgDelegate.leftInset
+  }
   spacing: Style.space(1)
   Component.onCompleted: panel.fetchPreview(modelData)
   onModelDataChanged: panel.fetchPreview(modelData)
@@ -79,18 +97,18 @@ Column {
     wrapMode: Text.Wrap
   }
 
-  // 誰、什麼時候。群組裡同一個人連著講的那幾則只有第一則掛大頭貼 ——
-  // 每一則都掛的話，一長串下來就是一排一模一樣的圓圈。
+  // 誰說的。群組裡同一個人連著講的那幾則只有第一則掛大頭貼和名字 ——
+  // 每一則都掛的話，一長串下來就是一排一模一樣的圓圈。1:1 看左右就知道是誰。
   Row {
     width: parent.width
-    visible: !msgDelegate.systemEvent
+    visible: msgDelegate.withAvatar
     spacing: Style.space(6)
 
     AvatarBadge {
       panel: msgDelegate.panel
       anchors.verticalCenter: parent.verticalCenter
       visible: msgDelegate.withAvatar
-      width: Math.round(Style.space(20) * msgDelegate.panel.fontScale)
+      width: msgDelegate.avatarSize
       height: width
       picture: msgDelegate.modelData.fromAvatar || ""
       label: msgDelegate.panel.avatarInitial(msgDelegate.modelData.fromName || msgDelegate.modelData.from)
@@ -102,11 +120,7 @@ Column {
       // Row 只管 x，寬度要自己扣掉左邊那顆臉，不然長名字會超出去。
       width: Math.max(0, parent.width - x)
       anchors.verticalCenter: parent.verticalCenter
-      text: msgDelegate.panel.clockText(msgDelegate.modelData.time) + "  "
-        + (msgDelegate.modelData.from === msgDelegate.panel.myMid
-          ? msgDelegate.panel.tr("me")
-          : (msgDelegate.modelData.fromName || "?"))
-        + (msgDelegate.modelData.edited === true ? "  " + msgDelegate.panel.tr("msg.edited") : "")
+      text: msgDelegate.modelData.fromName || "?"
       color: msgDelegate.panel.dim
       font.family: msgDelegate.panel.fontFamily
       font.pixelSize: msgDelegate.panel.fontBody
@@ -114,143 +128,134 @@ Column {
     }
   }
 
-  // 引言。daemon 只給 { id, fromName?, text? }，查不到原文時只有 id ——
-  // 那也要畫得出來（退成一行「訊息」），不能整塊消失。
+  // 泡泡：引言在上、本文在下，寬度跟著內容走。
   Item {
-    id: quoteBlock
-    width: parent.width
-    height: quoteLabel.implicitHeight + Style.space(4)
-    visible: !msgDelegate.systemEvent && !msgDelegate.recalled
+    id: bubble
+    readonly property bool hasQuote: !msgDelegate.systemEvent && !msgDelegate.recalled
       && msgDelegate.modelData.replyTo !== undefined
+    // 貼圖載入中或載不到（404／離線）時圖都是 0 高，這行要回來頂位子。
+    readonly property bool hasBody: !msgDelegate.modelData.hasMedia && !msgDelegate.systemEvent
+      && (!msgDelegate.sticker || stickerImg.status !== Image.Ready)
+    readonly property real padX: Style.space(9)
+    readonly property real padY: Style.space(5)
+    visible: hasQuote || hasBody
+    x: msgDelegate.sideX(width)
+    width: Math.min(msgDelegate.contentMax, Math.ceil(Math.max(
+      hasQuote ? quoteLabel.implicitWidth + quoteLabel.anchors.leftMargin + quoteRule.width : 0,
+      hasBody ? msgBody.implicitWidth : 0)) + padX * 2)
+    height: Math.ceil((hasQuote ? quoteBlock.height : 0) + (hasBody ? msgBody.height : 0)
+      + (hasQuote && hasBody ? Style.space(3) : 0)) + padY * 2
 
     Rectangle {
-      id: quoteRule
-      width: Math.max(1, Style.space(2))
-      height: parent.height
-      color: msgDelegate.panel.dim
-      opacity: 0.6
-    }
-
-    Text {
-      id: quoteLabel
-      textFormat: Text.PlainText
-      anchors.left: quoteRule.right
-      anchors.leftMargin: Style.space(6)
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      text: msgDelegate.panel.quoteText(msgDelegate.modelData.replyTo)
-      color: msgDelegate.panel.dim
-      font.family: msgDelegate.panel.fontFamily
-      font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
-      // elide 只處理單行，而引言的原文可能是好幾行（quoteText 已經先壓成
-      // 一行了，這兩行是保險）—— 撐開的話這一列會疊到別人身上。
-      maximumLineCount: 1
-      elide: Text.ElideRight
-    }
-
-    MouseArea {
       anchors.fill: parent
-      cursorShape: Qt.PointingHandCursor
-      onClicked: msgDelegate.panel.scrollToMessage(msgDelegate.modelData.replyTo.id)
+      radius: Math.max(Style.cornerRadius, Style.space(8))
+      color: msgDelegate.recalled ? "transparent"
+        : msgDelegate.mine ? Qt.alpha(Commons.Color.accent, 0.25)
+        : Qt.alpha(msgDelegate.panel.foreground, 0.1)
     }
-  }
 
-  // 本文要能拖曳選字、Ctrl+C 複製、連結能點，所以是 TextEdit 不是
-  // Text。readOnly 擋掉編輯；在 Qt 6.11 量過：TextEdit 會抓住滑鼠，
-  // 在會捲動的列表裡往下拖是選字不是捲動，而唯讀狀態的 Ctrl+C
-  // 照樣進得了剪貼簿。
-  TextEdit {
-    id: msgBody
-    width: parent.width
-    // 貼圖載入中或載不到（404／離線）時圖都是 0 高，這行要回來頂位子。
-    visible: !msgDelegate.modelData.hasMedia && !msgDelegate.systemEvent
-      && (!msgDelegate.sticker || stickerImg.status !== Image.Ready)
-    readOnly: true
-    selectByMouse: true
-    // 焦點一走就把反白收掉，不然畫面上會同時留著好幾段選取。
-    persistentSelection: false
-    activeFocusOnPress: true
-    textFormat: TextEdit.RichText
-    text: msgDelegate.panel.bodyHtml(msgDelegate.modelData)
-    color: (msgDelegate.modelData.decryptFailed || msgDelegate.modelData.pending || msgDelegate.recalled)
-      ? msgDelegate.panel.dim : msgDelegate.panel.foreground
-    // 收回的那一句是 LINE 代說的，不是對方打的字，斜體才分得出來。
-    font.italic: msgDelegate.recalled
-    font.family: msgDelegate.panel.fontFamily
-    font.pixelSize: msgDelegate.panel.fontBody
-    selectionColor: Style.selectionFillFor(msgDelegate.panel.foreground, Commons.Color.accent)
-    selectedTextColor: msgDelegate.panel.foreground
-    wrapMode: TextEdit.Wrap
-    onLinkActivated: function(link) { msgDelegate.panel.openLink(link) }
-    // 不接下 Esc 的話它會冒到 keyCatcher，變成直接退出對話；
-    // 跟回覆框同一套（Esc 離開這裡，再 Esc 才退出）。
-    Keys.onEscapePressed: msgDelegate.panel.dropBodyFocus()
-    Keys.onPressed: function(event) {
-      // 整段複製的鍵盤入口，跟右鍵選單的「複製訊息」同一件事。
-      // TextEdit 自己沒有用到這個組合（量過）。
-      if (event.key === Qt.Key_C && (event.modifiers & Qt.ControlModifier)
-          && (event.modifiers & Qt.ShiftModifier)) {
-        msgDelegate.panel.copyText(msgDelegate.panel.bodyText(msgDelegate.modelData))
-        event.accepted = true
+    // 引言。daemon 只給 { id, fromName?, text? }，查不到原文時只有 id ——
+    // 那也要畫得出來（退成一行「訊息」），不能整塊消失。
+    Item {
+      id: quoteBlock
+      x: bubble.padX
+      y: bubble.padY
+      width: parent.width - bubble.padX * 2
+      height: quoteLabel.implicitHeight + Style.space(4)
+      visible: bubble.hasQuote
+
+      Rectangle {
+        id: quoteRule
+        width: Math.max(1, Style.space(2))
+        height: parent.height
+        color: msgDelegate.panel.dim
+        opacity: 0.6
       }
-    }
 
-    // 沒有這個 handler，TextEdit 根本收不到 hover 事件，
-    // hoveredLink 永遠是空的（量過）；游標形狀也是它帶的。
-    HoverHandler {
-      cursorShape: msgBody.hoveredLink.length > 0
-        ? Qt.PointingHandCursor : Qt.IBeamCursor
-    }
-
-    // 右鍵開選單。只收右鍵，左鍵照樣落到底下的 TextEdit 去選字。
-    MouseArea {
-      anchors.fill: parent
-      acceptedButtons: Qt.RightButton
-      onClicked: function(mouse) {
-        msgDelegate.panel.openMessageMenu(msgBody, mouse.x, mouse.y, msgDelegate.modelData)
+      Text {
+        id: quoteLabel
+        textFormat: Text.PlainText
+        anchors.left: quoteRule.right
+        anchors.leftMargin: Style.space(6)
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        text: msgDelegate.panel.quoteText(msgDelegate.modelData.replyTo)
+        color: msgDelegate.panel.dim
+        font.family: msgDelegate.panel.fontFamily
+        font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
+        // elide 只處理單行，而引言的原文可能是好幾行（quoteText 已經先壓成
+        // 一行了，這兩行是保險）—— 撐開的話這一列會疊到別人身上。
+        maximumLineCount: 1
+        elide: Text.ElideRight
       }
-    }
-  }
-
-  Flow {
-    width: parent.width
-    visible: msgDelegate.modelData.failed === true
-    spacing: Style.space(10)
-
-    Text {
-      textFormat: Text.PlainText
-      width: Math.min(implicitWidth, parent.width)
-      text: msgDelegate.panel.tr(msgDelegate.modelData.uncertain === true ? "send.uncertain" : "send.failedKept")
-      color: msgDelegate.panel.urgent
-      font.family: msgDelegate.panel.fontFamily
-      font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
-      wrapMode: Text.Wrap
-    }
-
-    // 不知道送出去了沒的那種，第一下只把警告換上來，再按一次才真的重送。
-    Text {
-      id: retryLabel
-      textFormat: Text.PlainText
-      width: Math.min(implicitWidth, parent.width)
-      text: msgDelegate.panel.tr(
-        msgDelegate.panel.retryArmed === msgDelegate.rowKey ? "send.retryAnyway" : "send.retry")
-      color: retryHover.containsMouse ? Commons.Color.accent : msgDelegate.panel.foreground
-      font.family: msgDelegate.panel.fontFamily
-      font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
-      font.underline: true
-      wrapMode: Text.Wrap
-
-      Accessible.role: Accessible.Button
-      Accessible.name: text
-      Accessible.onPressAction: msgDelegate.panel.retryFailed(msgDelegate.modelData)
 
       MouseArea {
-        id: retryHover
         anchors.fill: parent
-        anchors.margins: -Style.space(4)
-        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: msgDelegate.panel.retryFailed(msgDelegate.modelData)
+        onClicked: msgDelegate.panel.scrollToMessage(msgDelegate.modelData.replyTo.id)
+      }
+    }
+
+    // 本文要能拖曳選字、Ctrl+C 複製、連結能點，所以是 TextEdit 不是
+    // Text。readOnly 擋掉編輯；在 Qt 6.11 量過：TextEdit 會抓住滑鼠，
+    // 在會捲動的列表裡往下拖是選字不是捲動，而唯讀狀態的 Ctrl+C
+    // 照樣進得了剪貼簿。
+    TextEdit {
+      id: msgBody
+      x: bubble.padX
+      y: bubble.padY + (bubble.hasQuote ? quoteBlock.height + Style.space(3) : 0)
+      width: parent.width - bubble.padX * 2
+      visible: bubble.hasBody
+      readOnly: true
+      selectByMouse: true
+      // 焦點一走就把反白收掉，不然畫面上會同時留著好幾段選取。
+      persistentSelection: false
+      activeFocusOnPress: true
+      textFormat: TextEdit.RichText
+      text: msgDelegate.panel.bodyHtml(msgDelegate.modelData)
+      color: (msgDelegate.modelData.decryptFailed || msgDelegate.modelData.pending || msgDelegate.recalled)
+        ? msgDelegate.panel.dim : msgDelegate.panel.foreground
+      // 收回的那一句是 LINE 代說的，不是對方打的字，斜體才分得出來。
+      font.italic: msgDelegate.recalled
+      font.family: msgDelegate.panel.fontFamily
+      font.pixelSize: msgDelegate.panel.fontBody
+      selectionColor: Style.selectionFillFor(msgDelegate.panel.foreground, Commons.Color.accent)
+      selectedTextColor: msgDelegate.panel.foreground
+      wrapMode: TextEdit.Wrap
+      onLinkActivated: function(link) { msgDelegate.panel.openLink(link) }
+      // 不接下 Esc 的話它會冒到 keyCatcher，變成直接退出對話；
+      // 跟回覆框同一套（Esc 離開這裡，再 Esc 才退出）。
+      Keys.onEscapePressed: msgDelegate.panel.dropBodyFocus()
+      Keys.onPressed: function(event) {
+        // 整段複製的鍵盤入口，跟右鍵選單的「複製訊息」同一件事。
+        // TextEdit 自己沒有用到這個組合（量過）。
+        if (event.key === Qt.Key_C && (event.modifiers & Qt.ControlModifier)
+            && (event.modifiers & Qt.ShiftModifier)) {
+          msgDelegate.panel.copyText(msgDelegate.panel.bodyText(msgDelegate.modelData))
+          event.accepted = true
+        }
+      }
+
+      // 沒有這個 handler，TextEdit 根本收不到 hover 事件，
+      // hoveredLink 永遠是空的（量過）；游標形狀也是它帶的。
+      HoverHandler {
+        cursorShape: msgBody.hoveredLink.length > 0
+          ? Qt.PointingHandCursor : Qt.IBeamCursor
+      }
+
+      // 右鍵開選單。只收右鍵，左鍵照樣落到底下的 TextEdit 去選字。
+      // 往外擴到泡泡的邊，按在留白上也算。
+      MouseArea {
+        id: bodyMenu
+        anchors.fill: parent
+        anchors.leftMargin: -bubble.padX
+        anchors.rightMargin: -bubble.padX
+        anchors.bottomMargin: -bubble.padY
+        acceptedButtons: Qt.RightButton
+        onClicked: function(mouse) {
+          var p = bodyMenu.mapToItem(msgBody, mouse.x, mouse.y)
+          msgDelegate.panel.openMessageMenu(msgBody, p.x, p.y, msgDelegate.modelData)
+        }
       }
     }
   }
@@ -263,6 +268,7 @@ Column {
   CachedImage {
     id: stickerImg
     panel: msgDelegate.panel
+    x: msgDelegate.sideX(width)
     visible: msgDelegate.sticker && status === Image.Ready
     remoteSource: msgDelegate.sticker
       ? msgDelegate.panel.stickerStill(msgDelegate.modelData.stickerUrl) : ""
@@ -286,12 +292,17 @@ Column {
 
   // 圖片直接顯示縮圖；還沒抓到就先留一行字，不要跳版。
   // FLEX 的內容多半就在圖裡（carousel 每個 bubble 一張），
-  // 所以不做完整版面引擎，把圖排成一列就是 carousel 本身。
+  // 所以不做完整版面引擎，把圖排成一列就是 carousel 本身；排不下就換行。
   // 公開 CDN 圖片透過 daemon 快取，避免 shell 內的 HTTPS。
-  Row {
+  Flow {
+    id: flexStrip
+    readonly property int pictures: (msgDelegate.modelData.flexImages ?? []).length
     visible: !msgDelegate.recalled
       && msgDelegate.modelData.flexImages !== undefined
       && msgDelegate.modelData.flexImages.length > 0
+    x: msgDelegate.sideX(width)
+    width: Math.min(msgDelegate.contentMax,
+                    pictures * Style.space(120) + Math.max(0, pictures - 1) * spacing)
     spacing: Style.space(6)
 
     Repeater {
@@ -335,6 +346,7 @@ Column {
       msgDelegate.panel.retryPreview(messageId, true)
     }
     visible: status === Image.Ready
+    x: msgDelegate.sideX(width)
     // 打不開的附件連縮圖都不畫，跟 pictureList 同一條規則 ——
     // 兩邊要是各判各的，就會出現一張看得到、←/→ 卻走不到的圖。
     source: msgDelegate.mediaOk && msgDelegate.thumbPath
@@ -343,7 +355,7 @@ Column {
     sourceSize.width: Math.round(Style.space(220) * Screen.devicePixelRatio)
     sourceSize.height: Math.round(Style.space(220) * Screen.devicePixelRatio)
     fillMode: Image.PreserveAspectFit
-    width: Math.min(parent.width, Style.space(220))
+    width: Math.min(msgDelegate.contentMax, Style.space(220))
     height: Math.min(implicitHeight * (width / Math.max(1, implicitWidth)), Style.space(220))
     opacity: thumbHover.containsMouse ? 0.85 : 1.0
 
@@ -370,8 +382,10 @@ Column {
   }
 
   Text {
+    id: attachLabel
     textFormat: Text.PlainText
-    width: parent.width
+    x: msgDelegate.sideX(width)
+    width: Math.min(Math.ceil(implicitWidth), msgDelegate.contentMax)
     visible: msgDelegate.modelData.hasMedia === true
       && (!msgDelegate.thumbPath || thumb.status === Image.Error)
     // 過期的圖片沒有縮圖可看，但那不是「載入失敗」—— 那句話正是
@@ -407,10 +421,105 @@ Column {
     }
   }
 
+  // 時間與已讀，貼在上面那一塊的外側、對齊它的底。高度只佔一個像素（零高的東西
+  // Column 不排），字往上長，才不會每一則都多出一行。
+  Item {
+    id: metaAnchor
+    visible: !msgDelegate.systemEvent
+    width: parent.width
+    height: 1
+
+    Column {
+      anchors.bottom: parent.bottom
+      x: msgDelegate.mine
+        ? msgDelegate.sideX(msgDelegate.tailWidth) - width - Style.space(6)
+        : msgDelegate.leftInset + msgDelegate.tailWidth + Style.space(6)
+
+      // 已讀。只有自己傳的訊息才有 —— LINE 回報的是「誰讀了我送的」，
+      // 不是反過來。什麼都不知道的時候 readText 回空字串，這一列就不存在。
+      Text {
+        textFormat: Text.PlainText
+        anchors.right: parent.right
+        visible: text.length > 0
+        text: msgDelegate.panel.readText(msgDelegate.modelData)
+        color: msgDelegate.panel.dim
+        font.family: msgDelegate.panel.fontFamily
+        font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 2)
+      }
+
+      // 自己一行：跟時間併排的話，窄面板上會被切掉。
+      Text {
+        textFormat: Text.PlainText
+        anchors.right: msgDelegate.mine ? parent.right : undefined
+        visible: msgDelegate.modelData.edited === true
+        text: msgDelegate.panel.tr("msg.edited")
+        color: msgDelegate.panel.dim
+        font.family: msgDelegate.panel.fontFamily
+        font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 2)
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        anchors.right: msgDelegate.mine ? parent.right : undefined
+        text: msgDelegate.panel.clockText(msgDelegate.modelData.time)
+        color: msgDelegate.panel.dim
+        font.family: msgDelegate.panel.fontFamily
+        font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 2)
+      }
+    }
+  }
+
+  Flow {
+    visible: msgDelegate.modelData.failed === true
+    x: msgDelegate.sideX(width)
+    width: Math.min(msgDelegate.contentMax,
+                    Math.ceil(failedLabel.implicitWidth + retryLabel.implicitWidth) + spacing)
+    spacing: Style.space(10)
+
+    Text {
+      id: failedLabel
+      textFormat: Text.PlainText
+      width: Math.min(implicitWidth, parent.width)
+      text: msgDelegate.panel.tr(msgDelegate.modelData.uncertain === true ? "send.uncertain" : "send.failedKept")
+      color: msgDelegate.panel.urgent
+      font.family: msgDelegate.panel.fontFamily
+      font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
+      wrapMode: Text.Wrap
+    }
+
+    // 不知道送出去了沒的那種，第一下只把警告換上來，再按一次才真的重送。
+    Text {
+      id: retryLabel
+      textFormat: Text.PlainText
+      width: Math.min(implicitWidth, parent.width)
+      text: msgDelegate.panel.tr(
+        msgDelegate.panel.retryArmed === msgDelegate.rowKey ? "send.retryAnyway" : "send.retry")
+      color: retryHover.containsMouse ? Commons.Color.accent : msgDelegate.panel.foreground
+      font.family: msgDelegate.panel.fontFamily
+      font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
+      font.underline: true
+      wrapMode: Text.Wrap
+
+      Accessible.role: Accessible.Button
+      Accessible.name: text
+      Accessible.onPressAction: msgDelegate.panel.retryFailed(msgDelegate.modelData)
+
+      MouseArea {
+        id: retryHover
+        anchors.fill: parent
+        anchors.margins: -Style.space(4)
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: msgDelegate.panel.retryFailed(msgDelegate.modelData)
+      }
+    }
+  }
+
   // 表情列。契約給的是整串（不是差異），照著畫就是。自己選的那個描邊，
   // 再點一次就是收回 —— LINE 一個人在同一則上只有一個表情，沒有別的入口。
   Row {
     id: reactionBar
+    x: msgDelegate.sideX(width)
     spacing: Style.space(4)
     visible: !msgDelegate.recalled
       && msgDelegate.modelData.reactions !== undefined
@@ -451,18 +560,5 @@ Column {
         }
       }
     }
-  }
-
-  // 已讀。只有自己傳的訊息才有 —— LINE 回報的是「誰讀了我送的」，
-  // 不是反過來。什麼都不知道的時候 readText 回空字串，這一列就不存在。
-  Text {
-    textFormat: Text.PlainText
-    width: parent.width
-    horizontalAlignment: Text.AlignRight
-    visible: text.length > 0
-    text: msgDelegate.panel.readText(msgDelegate.modelData)
-    color: msgDelegate.panel.dim
-    font.family: msgDelegate.panel.fontFamily
-    font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
   }
 }

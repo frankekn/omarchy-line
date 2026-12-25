@@ -83,6 +83,10 @@ Chen, so this project starts at 2.x.
 
 ### Changed
 
+- The panel shows your own messages in bubbles on the right and everyone else's
+  on the left, like the LINE app. The time and read count sit beside the
+  bubble, and a group shows a sender's picture and name once per run of
+  messages.
 - Deleting a chat, deleting a message locally and unsending a message from the
   panel's right-click menus ask for confirmation.
 - The web page opens a chat at its first unread message when the unread ones

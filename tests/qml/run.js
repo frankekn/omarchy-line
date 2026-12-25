@@ -11338,8 +11338,10 @@ ok(
 );
 ok(
   /text: msgDelegate\.panel\.readText\(msgDelegate\.modelData\)/.test(msgRows) &&
-    /horizontalAlignment: Text\.AlignRight/.test(msgRows),
-  "已讀 is a right-aligned line under the bubble",
+    /String\(modelData\.from \|\| ""\) === panel\.myMid/.test(msgRows) &&
+    /msgDelegate\.mine \? msgDelegate\.width - msgDelegate\.rightInset - w : msgDelegate\.leftInset/
+      .test(msgRows),
+  "our own messages sit on the right with 已讀 beside them, everyone else's on the left",
 );
 ok(
   /visible: text\.length > 0/.test(msgRows),
@@ -12407,7 +12409,7 @@ ok(
 );
 const stickerImgBlock = msgRows.slice(
   msgRows.indexOf("id: stickerImg"),
-  msgRows.indexOf("Row {\n    visible: !msgDelegate.recalled"),
+  msgRows.indexOf("Flow {\n    id: flexStrip"),
 );
 ok(
   stickerImgBlock.length > 0 &&

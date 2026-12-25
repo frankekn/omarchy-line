@@ -164,6 +164,9 @@ anything. An extra press costs one extra refresh.
 - Click a link to open it in your default browser with `xdg-open`. Only
   `http://` and `https://` links open. Other links show
   `Can't open this link`.
+- Your own messages are on the right and everyone else's on the left. The time
+  and read count are beside each message. In a group, the sender's picture and
+  name appear on the first of several messages in a row.
 - Right-click a message to open its menu. The top row has six reactions.
   Below it are **Copy message**, **Copy link**, **Open link**, **Reply**,
   **Unsend**, and **Delete locally**. **Copy link** and **Open link** appear
