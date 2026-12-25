@@ -73,7 +73,7 @@ const PanelKit = new Function(
     " recentPush, stickerGridHeight, stickerStatusText, nextPlacement," +
     " chatById, accountsWithAmbiguous, fileUrl, localPath, queueSetting," +
     " pendingSetting, groupByCategory, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
-    " OFFICIAL_SECTION," +
+    " OFFICIAL_SECTION, PINNED_SECTION, deleteChatItems, sendUncertain," +
     " categoryPickItems, categoryMenuItems };",
 )();
 
@@ -2316,7 +2316,7 @@ ok(
   "A remains surfaced as a failed selectable bubble",
 );
 ok(
-  msgRows.includes('text: msgDelegate.panel.tr("send.failedKept")') &&
+  msgRows.includes('"send.uncertain" : "send.failedKept")') &&
     msgRows.includes("visible: msgDelegate.modelData.failed === true"),
   "the failed bubble is visibly distinguished from a delivered message",
 );
@@ -2377,6 +2377,96 @@ ok(
   e.sent.length === beforeLocalOnly && e.root.loadingOlder === false,
   "local recovery rows alone do not issue an invalid older-history request",
 );
+
+// Retry: the failed bubble goes out again without touching the composer.
+{
+  const forget = new Function("root", "chat", "id",
+    body("  function forgetFailedMessage(chat, id) {"));
+  const retry = (env, m) => {
+    env.root.retryArmed = env.root.retryArmed || "";
+    env.root.forgetFailedMessage = (chat, id) => forget(env.root, chat, id);
+    return new Function("root", "m", body("  function retryFailed(m) {"))(env.root, m);
+  };
+  const failing = (error) => {
+    const env = makeEnv({ activeChat: { mid: "C1" } });
+    const m = {
+      id: "pending-a", chat: "C1", from: "ME", text: "A", time: 5, pending: true, failed: true,
+      uncertain: PanelKit.sendUncertain({ ok: false, error }), requestId: "old-token",
+      mentions: [{ start: 0, end: 1, all: true }], replyTo: { id: "m9", text: "q" },
+    };
+    env.root.failedMessagesByChat = { C1: [m] };
+    env.root.messages = [m];
+    env.replyField.text = "next sentence";
+    return [env, m];
+  };
+  let [env, m] = failing("訊息太長");
+  ok(retry(env, m) === true, "a definite refusal retries on the first click");
+  let frame = env.sent.pop();
+  ok(
+    frame.cmd === "reply" && frame.text === "A" && frame.replyTo === "m9" &&
+      frame.mentions.length === 1 && frame._spendsDraft === undefined &&
+      frame.requestId && frame.requestId !== "old-token",
+    "with its quote and mentions, under a new token: " + JSON.stringify(frame),
+  );
+  ok(
+    env.root.messages.length === 1 && !env.root.messages[0].failed &&
+      env.root.failedMessagesByChat.C1 === undefined,
+    "the failed bubble gives way to the new pending one",
+  );
+  env.onReply(JSON.stringify({ id: frame.id, ok: false, error: "傳送失敗" }));
+  ok(
+    env.replyField.text === "next sentence" && env.root.messages.length === 1 &&
+      env.root.messages[0].failed === true && env.root.messages[0].uncertain === true &&
+      env.root.failedMessagesByChat.C1.length === 1,
+    "failing again keeps the bubble and leaves the composer alone",
+  );
+  env.sent.length = 0;
+  m = env.root.messages[0];
+  ok(
+    retry(env, m) === false && env.sent.length === 0 && env.root.retryArmed === m.id,
+    "an unconfirmed send only warns on the first click",
+  );
+  ok(retry(env, m) === true && env.sent.length === 1, "and goes out on the second");
+  env.replyField.text = "";
+  env.onReply(JSON.stringify({ id: env.sent[0].id, ok: false, error: "訊息太長" }));
+  ok(
+    env.replyField.text === "" && env.root.messages[0].failed === true,
+    "an empty composer is not filled with a retried text; the bubble stays",
+  );
+
+  // The refusal lands after the reader moved to another chat.
+  [env, m] = failing("訊息太長");
+  retry(env, m);
+  frame = env.sent.pop();
+  env.root.activeChat = { mid: "C2" };
+  env.root.messages = [];
+  env.onReply(JSON.stringify({ id: frame.id, ok: false, error: "訊息太長" }));
+  ok(
+    env.root.failedMessagesByChat.C1.length === 1 &&
+      env.root.failedMessagesByChat.C1[0].text === "A" && env.root.messages.length === 0,
+    "switching chats does not lose the only copy",
+  );
+
+  // Offline, nothing moves.
+  [env, m] = failing("訊息太長");
+  env.sock.connected = false;
+  ok(
+    retry(env, m) === false && env.root.messages.length === 1 && env.root.messages[0] === m &&
+      env.root.failedMessagesByChat.C1.length === 1,
+    "a retry with no socket keeps the failed bubble",
+  );
+  ok(
+    ["", "傳送失敗", "連不上 LINE，稍後重試"].every((error) => PanelKit.sendUncertain({ error })) &&
+      PanelKit.sendUncertain({ code: "SEND_FAILED", error: "Send failed" }) &&
+      !PanelKit.sendUncertain({ error: "尚未登入" }),
+    "only a reply that names a refusal counts as definitely not sent",
+  );
+  ok(
+    EventLog.mergeFailedMessages([{ id: "p", requestId: "t", text: "A", time: 1 }],
+      [{ id: "m1", requestId: "t", text: "A", time: 1 }]).length === 1,
+    "a failed bubble whose message did arrive is not drawn again",
+  );
+}
 
 // NEW: a reload wiped the bubble before the failure came back
 e = makeEnv({});
@@ -10364,6 +10454,31 @@ for (const fileRevision of [15, 16]) {
   );
 }
 
+group("(jl) a message that arrives while reading back is named on the jump button");
+{
+  const text = (env) => new Function("root", "tr",
+    body("  function latestArrivalText() {"))(env.root, Tzh);
+  const env = makeEnv({ activeChat: { mid: "C1" } });
+  env.root.latestArrival = "";
+  env.root.messages = [MSG("m1", "THEM", "a")];
+  env.msgList.contentHeight = 1000;
+  env.msgList.height = 400;
+  env.msgList.contentY = 100;
+  env.applyEvents([EV(1, "message", "C1", {
+    message: MSG("m2", "THEM", "two\nlines", { fromName: "Amy", time: 600 }),
+  })]);
+  ok(
+    env.root.latestArrival === "m2" && text(env) === "Amy" + Tzh("sep.colon") + "two lines",
+    "scrolled up, the newest message is named: " + text(env),
+  );
+  env.applyEvents([EV(2, "unsend", "C1", { messageId: "m2" })]);
+  ok(text(env) === "", "an unsent message is no longer named");
+  env.root.latestArrival = "m2";
+  env.msgList.contentY = 600;
+  env.applyEvents([EV(3, "message", "C1", { message: MSG("m3", "THEM", "c", { time: 700 }) })]);
+  ok(env.root.latestArrival === "", "at the bottom nothing is announced");
+}
+
 group("(t3) message events: dedupe, and the optimistic bubble is replaced");
 e = makeEnv({ activeChat: { mid: "C1" } });
 let list = [MSG("m1", "THEM", "a")];
@@ -13916,21 +14031,43 @@ ok(
   "and taking the hidden rows out by hand gives the same number, so nothing is double-counted",
 );
 
-group("(x4) right-click offers the one hide action the row is not already in, then 分類, then delete");
+{
+  // Pinned and muted chats, the way the web page groups them.
+  const rows = [
+    { mid: "cquiet", name: "靜", unread: 9, muted: true },
+    { mid: "cread", name: "讀", unread: 0 },
+    { mid: "cnew", name: "新", unread: 1 },
+    { mid: "cpin2", name: "釘二", unread: 0, pinned: true, category: "工作" },
+    { mid: "cpin1", name: "釘一", unread: 4, pinned: true },
+    { mid: "cpinhid", name: "釘藏", unread: 1, pinned: true, hidden: true },
+  ];
+  const got = chatRows(rows, "", true, []);
+  ok(
+    mids(got).join() === "cpin2,cpin1,cnew,cquiet,cread" &&
+      got.map((c) => c.section).join("|") ===
+        [PanelKit.PINNED_SECTION, PanelKit.PINNED_SECTION, PanelKit.LOOSE_SECTION,
+          PanelKit.LOOSE_SECTION, PanelKit.LOOSE_SECTION].join("|"),
+    "pinned chats lead in recency order; a muted unread chat does not move up: " + mids(got),
+  );
+  ok(
+    mids(chatRows(rows, "釘", true, [])).join() === "cpin2,cpin1,cpinhid",
+    "a hidden pinned chat stays out of the pinned section, at the end of a search",
+  );
+  ok(
+    totalUnreadOf(unreadChatsOf(rows)) === 5,
+    "the bar counts neither the muted chat nor the hidden one",
+  );
+}
+
+group("(x4) right-click offers pin, mute and the one hide action the row is not already in, then 分類, then delete");
 ok(
-  chatMenuItems(HID[0]).length === 3 &&
-    chatMenuItems(HID[0])[0].label === "隱藏聊天" &&
-    chatMenuItems(HID[0])[1].action === "category" &&
-    chatMenuItems(HID[0])[2].action === "deleteChat",
-  "a visible row offers 隱藏聊天, 分類 and 刪除聊天室（僅本機）",
+  chatMenuItems(HID[0]).map((i) => i.action).join() === "pin,mute,hide,category,deleteChat",
+  "a visible row offers 釘選, 靜音, 隱藏聊天, 分類 and 刪除聊天室（僅本機）",
 );
 ok(
-  chatMenuItems(HID[2]).length === 3 &&
-    chatMenuItems(HID[2])[0].label === "取消隱藏" &&
-    chatMenuItems(HID[2])[0].action === "unhide" &&
-    chatMenuItems(HID[2])[1].action === "category" &&
-    chatMenuItems(HID[2])[2].action === "deleteChat",
-  "a hidden one offers 取消隱藏, 分類 and 刪除聊天室（僅本機）",
+  chatMenuItems(Object.assign({ pinned: true, muted: true }, HID[2])).map((i) => i.action).join() ===
+    "unpin,unmute,unhide,category,deleteChat",
+  "a pinned, muted, hidden one offers the way back out of each",
 );
 ok(
   chatMenuItems(null).length === 1 && chatMenuItems(null)[0].action === "hide",
@@ -14227,21 +14364,20 @@ const OFFROWS = [
 ];
 const offRows = chatRows(OFFROWS, "", true, ["工作"]);
 ok(
-  mids(offRows).join() === "uofcat,cwork,ufree,uofb,uofa,uofpin,uofstale",
-  "categories first, then 未分類, then 官方帳號 (same inner order as the uncategorised " +
+  mids(offRows).join() === "uofpin,uofcat,cwork,ufree,uofb,uofa,uofstale",
+  "已釘選 first, then categories, 未分類, 官方帳號 (same inner order as the uncategorised " +
     "rows: unread first); hidden stays out: " + mids(offRows).join(),
 );
 ok(
   offRows.map((c) => c.section || "").join("|") ===
-    ["工作", "工作", LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
+    [PanelKit.PINNED_SECTION, "工作", "工作", LOOSE, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
   "the official rows carry the 官方帳號 key and the plain uncategorised row keeps 未分類 " +
     "as soon as a category or the 官方帳號 section is drawn",
 );
 ok(
-  offRows[0].mid === "uofcat" && offRows[0].section === "工作" &&
-    offRows.find((c) => c.mid === "uofpin").section === OFFICIAL,
-  "a categorised official chat stays in its category; the panel ignores `pinned`, so " +
-    "an uncategorised pinned official chat is in 官方帳號 all the same",
+  offRows[1].mid === "uofcat" && offRows[1].section === "工作" &&
+    offRows[0].mid === "uofpin",
+  "a categorised official chat stays in its category; a pinned one leads the list",
 );
 ok(
   offRows.find((c) => c.mid === "uofstale").section === OFFICIAL,
@@ -14254,19 +14390,19 @@ ok(
     "name) and differs from the 未分類 key, so nothing can collide with either",
 );
 ok(
-  OFFROWS.every((c) => c.section === undefined) && offRows[1] !== OFFROWS[7] &&
-    offRows[3] !== OFFROWS[2] && offRows[3].unread === 2 && offRows[3].official === true,
+  OFFROWS.every((c) => c.section === undefined) && offRows[2] !== OFFROWS[7] &&
+    offRows[4] !== OFFROWS[2] && offRows[4].unread === 2 && offRows[4].official === true,
   "the key is stamped on a copy: state.chats is never written to",
 );
 ok(
   PanelKit.shownCategories(offRows).join() === "工作",
-  "neither 未分類 nor 官方帳號 is a category, so the move buttons never count them",
+  "已釘選, 未分類 and 官方帳號 are not categories, so the move buttons never count them",
 );
 const offOnly = chatRows(OFFROWS, "", true, []);
 ok(
-  mids(offOnly).join() === "ufree,cwork,uofb,uofa,uofcat,uofpin,uofstale" &&
+  mids(offOnly).join() === "uofpin,ufree,cwork,uofb,uofa,uofcat,uofstale" &&
     offOnly.map((c) => c.section).join("|") ===
-      [LOOSE, LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
+      [PanelKit.PINNED_SECTION, LOOSE, LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
   "with no category at all the official section alone is enough to draw 未分類 above " +
     "it, and a row whose category is not listed counts as uncategorised: " +
     mids(offOnly).join(),
@@ -14287,9 +14423,9 @@ ok(
 );
 const offHits = chatRows(OFFROWS, "官方", true, ["工作"]);
 ok(
-  mids(offHits).join() === "uofcat,uofb,uofa,uofpin,uofstale,uofhid" &&
+  mids(offHits).join() === "uofpin,uofcat,uofb,uofa,uofstale,uofhid" &&
     offHits.map((c) => c.section).join("|") ===
-      ["工作", OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|") &&
+      [PanelKit.PINNED_SECTION, "工作", OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|") &&
     offHits[5].hidden === true,
   "search is unchanged: official hits stay in their section and a hidden one is at the " +
     "tail of 官方帳號: " + mids(offHits).join(),
@@ -14331,8 +14467,8 @@ ok(
 ok(
   /readonly property bool loose: section === PanelKit\.LOOSE_SECTION/.test(flickBlock64) &&
     /readonly property bool official: section === PanelKit\.OFFICIAL_SECTION/.test(flickBlock64) &&
-    /readonly property bool automatic: loose \|\| official/.test(flickBlock64) &&
-    /text: catHeader\.loose \? root\.tr\("cat\.uncategorized"\)\s*: catHeader\.official \? root\.tr\("cat\.official"\) : root\.oneLine\(catHeader\.section\)/
+    /readonly property bool automatic: loose \|\| official \|\| pinned/.test(flickBlock64) &&
+    /text: catHeader\.loose \? root\.tr\("cat\.uncategorized"\)\s*: catHeader\.official \? root\.tr\("cat\.official"\)\s*: catHeader\.pinned \? root\.tr\("cat\.pinned"\) : root\.oneLine\(catHeader\.section\)/
       .test(flickBlock64) &&
     /enabled: !catHeader\.automatic/.test(flickBlock64) &&
     /color: !catHeader\.automatic && catHover\.containsMouse/.test(flickBlock64),
@@ -14354,10 +14490,9 @@ ok(
 group("(x9b) 分類 is a submenu of the row menu, and the picker lists every way out");
 const catMenu = chatMenuItems(CATROWS[1]);
 ok(
-  catMenu.map((i) => i.action).join() === "hide,category,deleteChat" &&
-    catMenu[1].label === "分類" && catMenu[1].submenu === true &&
-    !catMenu[0].submenu && !catMenu[2].submenu,
-  "分類 sits between hide and delete and is the only submenu row",
+  catMenu.map((i) => i.action).join() === "pin,mute,hide,category,deleteChat" &&
+    catMenu.map((i) => !!i.submenu).join() === "false,false,false,true,true",
+  "分類 sits between hide and delete; only it and delete open another page",
 );
 const pickOf = (c, names) => PanelKit.categoryPickItems(c, names);
 const pickIn = pickOf(CATROWS[0], CATNAMES);
@@ -19588,7 +19723,21 @@ console.log("\n-- (u-del) local delete events and QML context menu actions");
 
   env.msgMenu.msg = null;
   env.msgMenu.chat = { mid: "C2" };
+  const sentBeforeDelete = env.sent.length;
   env.runMenuAction("deleteChat");
+  ok(
+    env.sent.length === sentBeforeDelete && env.msgMenu.page === "deleteChat" &&
+      env.menuItems().map((i) => i.action).join() === "cancel,confirmDeleteChat",
+    "deleteChat asks first, with cancel on top",
+  );
+  env.runMenuAction("cancel");
+  ok(env.sent.length === sentBeforeDelete, "cancel sends nothing");
+  for (const action of ["pin", "unpin", "mute", "unmute"]) {
+    env.runMenuAction(action);
+    const frame = env.sent.pop();
+    ok(frame.cmd === action && frame.chat === "C2", "menu " + action + " sends its frame");
+  }
+  env.runMenuAction("confirmDeleteChat");
   const delChatFrame = env.sent.pop();
   ok(
     delChatFrame.cmd === "deleteChat" && delChatFrame.chat === "C2",

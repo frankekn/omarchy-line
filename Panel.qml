@@ -341,9 +341,10 @@ Panel {
   // 都跟著重算，chatSnapshot 費心擋掉的整份重畫就又回來了。
   property var categoryNames: []
   // 隱藏的聊天不算未讀 —— 從清單拿掉了卻還在 bar 圖示上亮一個數字，等於沒隱藏。
+  // 靜音的也不算：清單上那一列照樣有數字，只是不拿來叫人。
   // 隱藏是 daemon 記在 hidden.json 的本機偏好，聊天本身照樣留在 state.chats 裡，
   // 搜尋才找得回來。
-  readonly property var unreadChats: chats.filter(function(c) { return !c.hidden && Number(c.unread || 0) > 0 })
+  readonly property var unreadChats: chats.filter(function(c) { return !c.hidden && !c.muted && Number(c.unread || 0) > 0 })
   readonly property int totalUnread: unreadChats.reduce(function(sum, c) { return sum + Number(c.unread || 0) }, 0)
   // The daemon resyncs every 60s, so silence past 3 minutes means it died.
   readonly property bool online: !!state && (nowMs - Number(state.updatedAt || 0)) < 180000
@@ -432,6 +433,10 @@ Panel {
   // chat mid → failed optimistic bubbles retained for copying. They are kept
   // outside historyCache because pending local ids must never look delivered.
   property var failedMessagesByChat: ({})
+  // 結果不明的失敗訊息要按兩次才重送；這裡記第一下按的是哪一則。
+  property string retryArmed: ""
+  // 人在看舊訊息時進來的最新一則（對方的），「回到最新」那顆拿來顯示。空字串＝沒有。
+  property string latestArrival: ""
   // 上一次看到的登入帳號 mid，用來認出「登出／換帳號」這個轉換。
   // 空字串代表目前沒有已登入的 session。
   property string sessionMid: ""
@@ -2596,7 +2601,10 @@ Panel {
   // root.sockConnected —— 同一個條件寫在兩個地方，遲早會不一致，這次的 bug 就是這樣來的。
   function request(cmd, extra, msgId) {
     if (!root.sockConnected) { root.notice = tr("daemon.notRunning"); return false }
-    var spendsDraft = root.isSendCmd(cmd) || !!(extra && extra._spendsDraft)
+    // A retry of a failed bubble says false: its text never was this composer's
+    // draft, and an acknowledgement must not spend what is being typed now.
+    var spendsDraft = extra && extra._spendsDraft !== undefined
+      ? !!extra._spendsDraft : root.isSendCmd(cmd)
     // A pre-load draft has no stable version yet. Sending it with version 0
     // lets an early acknowledgement miss the staged revision and resurrect it
     // when FileView finishes, so wait for that merge before putting it on wire.
@@ -2877,6 +2885,10 @@ Panel {
         root.notice = res.error ? trErr(String(res.error)) : tr("err.deleteChat")
         return
       }
+      if (cmd === "pin" || cmd === "unpin" || cmd === "mute" || cmd === "unmute") {
+        root.notice = res.error ? trErr(String(res.error)) : tr("err.generic")
+        return
+      }
       // 分類的四個指令一樣：setCategory 帶 chat，停在別間（或根本沒開聊天室）就會被
       // 下面的 stale 規則吞掉；而它們都是人在選單上按出來的，一定要有回音。
       // 理由是 daemon 的中文原句（名字太長、保留字、超過十個…），照 trErr 顯示。
@@ -2908,8 +2920,16 @@ Panel {
         root.notice = res.error ? trErr(String(res.error)) : tr("send.fileFailed")
         return
       }
+      var failedFields = {
+        failed: true, uncertain: PanelKit.sendUncertain(res),
+        failure: res.error ? trErr(String(res.error)) : tr("send.failed")
+      }
+      // A retried bubble has no saved draft behind it: the bubble is the only copy.
+      var retried = root.isSendCmd(cmd) && entry.spendsDraft === false
       if (stale) {
         if (root.hasPendingBubble(cmd) && msgId) root.dropMessage(msgId)
+        if (retried && entry.bubble)
+          root.rememberFailedMessage(askedFor, root.withFields(entry.bubble, failedFields))
         return
       }
       // 已讀是面板在背景自己送的，人沒按過任何東西 —— 失敗跳一條紅字，畫面上就會是
@@ -2952,7 +2972,7 @@ Panel {
         var submittedGenerationLost = entry && entry.draftGeneration !== undefined
           && Number(entry.draftGeneration) !== root.composerGenerationFor(askedFor)
         var keepFailed = root.isSendCmd(cmd) && lost.length > 0
-          && (replyField.text.length > 0 || root.mentionPicks.length > 0
+          && (retried || replyField.text.length > 0 || root.mentionPicks.length > 0
               || root.replyTarget !== null || submittedGenerationLost)
         if (keepFailed) {
           var failedMessages = []
@@ -2960,23 +2980,24 @@ Panel {
           for (var k = 0; k < root.messages.length; k++) {
             var failedMessage = root.messages[k]
             if (failedMessage.id === msgId) {
-              retainedFailure = root.withFields(failedMessage, {
-                  failed: true,
-                  failure: res.error ? trErr(String(res.error)) : tr("send.failed")
-                })
+              retainedFailure = root.withFields(failedMessage, failedFields)
               failedMessages.push(retainedFailure)
             } else failedMessages.push(failedMessage)
           }
           // A history refresh can replace the optimistic bubble before the
           // refusal arrives. Rebuild the recovery row from the request entry
           // so the only remaining copy of A is still surfaced beside B.
-          if (!retainedFailure) {
+          if (!retainedFailure && retried && entry.bubble) {
+            retainedFailure = root.withFields(entry.bubble, failedFields)
+            failedMessages.push(retainedFailure)
+          } else if (!retainedFailure) {
             var displayed = entry && entry.displayedComposer ? entry.displayedComposer : {}
             retainedFailure = {
               id: msgId, chat: askedFor, from: root.myMid, fromName: "我",
               text: lost, time: Date.now(), contentType: "NONE",
               decryptFailed: false, hasMedia: false, pending: true, failed: true,
-              failure: res.error ? trErr(String(res.error)) : tr("send.failed"),
+              uncertain: failedFields.uncertain, failure: failedFields.failure,
+              requestId: entry.requestId,
               mentions: root.deriveMentions(
                 lost, Array.isArray(displayed.mentions) ? displayed.mentions : [])
             }
@@ -2986,7 +3007,7 @@ Panel {
           root.setMessages(root.withDay(failedMessages))
           root.rememberFailedMessage(askedFor, retainedFailure)
         } else root.dropMessage(msgId)
-        if (!stale && lost.length > 0 && replyField.text.length === 0
+        if (!stale && !retried && lost.length > 0 && replyField.text.length === 0
           && entry.draftGeneration !== undefined
             && String(entry.draftGenerationOwner || "") === root.panelInstanceId
             && Number(entry.draftGeneration) === root.composerGenerationFor(askedFor)) {
@@ -3809,6 +3830,7 @@ Panel {
     root.atBottom = follow === undefined
       ? msgList.contentY >= msgList.originY + msgList.contentHeight - msgList.height - Style.space(24)
       : !!follow
+    if (root.atBottom) root.latestArrival = ""
     root.keepContentY = Math.max(0, msgList.contentY - msgList.originY)
     if (root.prependAnchorIndex >= 0) {
       var visibleIndex = -1
@@ -3976,6 +3998,7 @@ Panel {
     // 照樣呼叫 setMessages 的話，每一次心跳都會把捲動位置重算一遍。
     if (next === root.messages) return
     root.setMessages(root.withDay(next))
+    if (incoming && !root.atBottom) root.latestArrival = incoming
     root.reconcileAmbiguous(mid, root.messages)
     // 標已讀本來是搭「重抓整頁」順便做的（history 的 markRead）。整頁不抓了，這件事
     // 就得自己做一次 —— 少了它，人正在讀的聊天室會一直掛著未讀數，對方也永遠等不到
@@ -4177,6 +4200,53 @@ Panel {
 
   function mergeFailedMessages(chat, list) {
     return EventLog.mergeFailedMessages(root.failedMessagesByChat[String(chat || "")], list)
+  }
+
+  function forgetFailedMessage(chat, id) {
+    var next = Object.assign({}, root.failedMessagesByChat)
+    next[chat] = (next[chat] || []).filter(function(m) { return m.id !== id })
+    if (next[chat].length === 0) delete next[chat]
+    root.failedMessagesByChat = next
+  }
+
+  // 重送一則失敗的訊息。用泡泡自己那份內容，不碰輸入框和它的草稿。新的送出去之後
+  // 才拿掉舊的 —— 那是唯一的一份。
+  function retryFailed(m) {
+    var chat = root.activeChat ? String(root.activeChat.mid || "") : ""
+    if (!m || m.failed !== true || !chat || String(m.chat || "") !== chat) return false
+    if (m.uncertain === true && root.retryArmed !== m.id) {
+      root.retryArmed = m.id
+      return false
+    }
+    root.retryArmed = ""
+    var mentions = Array.isArray(m.mentions) ? m.mentions : []
+    var payload = { chat: chat, text: String(m.text || ""), _spendsDraft: false }
+    if (mentions.length > 0) payload.mentions = mentions
+    if (m.replyTo) payload.replyTo = String(m.replyTo.id)
+    var pendingId = root.appendPending(payload.text, mentions, m.replyTo)
+    if (!root.request(m.replyTo ? "reply" : "send", payload, pendingId)) {
+      root.dropMessage(pendingId)
+      return false
+    }
+    root.forgetFailedMessage(chat, m.id)
+    root.dropMessage(m.id)
+    return true
+  }
+
+  // 「回到最新」上的那一行：誰、說了什麼。那一則不在了（收回、刪除）就是空字串。
+  function latestArrivalText() {
+    if (root.latestArrival.length === 0) return ""
+    for (var i = root.messages.length - 1; i >= 0; i--) {
+      var m = root.messages[i]
+      if (String(m.id || "") !== root.latestArrival) continue
+      if (m.unsent === true) return ""
+      if (root.isSystemEvent(m)) return root.oneLine(root.systemEventText(m))
+      var body = m.contentType === "IMAGE" ? tr("image")
+        : m.hasMedia ? root.mediaLabel(m) : root.bodyText(m)
+      var direct = /^u/.test(String(root.activeChat ? root.activeChat.mid : ""))
+      return root.oneLine((direct || !m.fromName ? "" : m.fromName + tr("sep.colon")) + body).slice(0, 120)
+    }
+    return ""
   }
 
   // 「人正在看這間」。單欄時開著的對話就是在看；twoPane 右欄一直都在，所以要看
@@ -4721,6 +4791,7 @@ Panel {
   function menuItems() {
     if (msgMenu.page === "new" || msgMenu.page === "rename") return []
     if (msgMenu.category.length > 0) return root.categoryMenuItems(msgMenu.category)
+    if (msgMenu.page === "deleteChat") return PanelKit.deleteChatItems(msgMenu.chat, tr)
     if (msgMenu.chat) return msgMenu.page === "pick" ? root.categoryPickItems(msgMenu.chat)
                                                       : root.chatMenuItems(msgMenu.chat)
     return root.messageMenuItems(msgMenu.link, msgMenu.msg)
@@ -4728,10 +4799,11 @@ Panel {
 
   // item 是被按的那一列（子選單的列帶著 category）。
   function runMenuAction(action, item) {
-    // 這三個是換頁不是動作：選單留著，換成子選單或輸入框。
+    // 這幾個是換頁不是動作：選單留著，換成子選單、輸入框或確認。
     if (action === "category") { root.showMenuPage("pick"); return }
     if (action === "newCategory") { root.showMenuPage("new"); return }
     if (action === "renameCategory") { root.showMenuPage("rename"); return }
+    if (action === "deleteChat") { root.showMenuPage("deleteChat"); return }
     if (action === "body") root.copyText(msgMenu.body)
     else if (action === "link") root.copyText(msgMenu.link)
     else if (action === "open") root.openLink(msgMenu.link)
@@ -4740,7 +4812,9 @@ Panel {
     else if (action === "deleteMessage") root.deleteMessageLocal(msgMenu.msg)
     else if (action === "hide") root.setChatHidden(msgMenu.chat, true)
     else if (action === "unhide") root.setChatHidden(msgMenu.chat, false)
-    else if (action === "deleteChat") root.deleteChatLocal(msgMenu.chat)
+    else if (action === "confirmDeleteChat") root.deleteChatLocal(msgMenu.chat)
+    else if (action === "pin" || action === "unpin" || action === "mute" || action === "unmute")
+      root.request(action, { chat: String(msgMenu.chat.mid) })
     else if (action === "setCategory") root.setChatCategory(msgMenu.chat, item ? String(item.category || "") : "")
     else if (action === "moveCategoryUp") root.moveCategory(msgMenu.category, -1)
     else if (action === "moveCategoryDown") root.moveCategory(msgMenu.category, 1)
@@ -4755,6 +4829,7 @@ Panel {
     var h = page === "new" || page === "rename"
       ? Style.spacing.popupRowHeight + Style.space(8)
       : root.menuItems().length * Style.spacing.popupRowHeight
+    msgMenu.x = Math.max(0, Math.min(msgMenu.x, keyCatcher.width - msgMenu.width))
     msgMenu.y = Math.max(0, Math.min(msgMenu.y, keyCatcher.height - h))
   }
 
@@ -5879,7 +5954,8 @@ Panel {
 
         // 分類標題。section 讀的是 chatRows 蓋上去的 section 欄位。分類的列帶分類名稱；
         // 沒分類的列在有分類標題或「官方帳號」標題時帶 PanelKit.LOOSE_SECTION，畫成「未分類」；
-        // 沒分類的官方帳號列帶 PanelKit.OFFICIAL_SECTION，畫成「官方帳號」。這兩個是自動的段，
+        // 沒分類的官方帳號列帶 PanelKit.OFFICIAL_SECTION，畫成「官方帳號」；釘選的列帶
+        // PanelKit.PINNED_SECTION，畫成「已釘選」。這三個是自動的段，
         // 不是分類，標題不開選單。完全沒有標題時沒有那個欄位，讀出來是空字串，那一段不畫、高度 0。
         // 標題不佔列號：鍵盤選取與 hover 仍照列走。左鍵右鍵都開同一個選單（改名、上下移、刪除）。
         section.property: "sectionKey"
@@ -5889,7 +5965,8 @@ Panel {
           required property string section
           readonly property bool loose: section === PanelKit.LOOSE_SECTION
           readonly property bool official: section === PanelKit.OFFICIAL_SECTION
-          readonly property bool automatic: loose || official
+          readonly property bool pinned: section === PanelKit.PINNED_SECTION
+          readonly property bool automatic: loose || official || pinned
           width: listFlick.width
           height: section.length > 0 ? Math.round(Style.space(26) * root.fontScale) : 0
           visible: section.length > 0
@@ -5901,7 +5978,8 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: catHeader.loose ? root.tr("cat.uncategorized")
-                : catHeader.official ? root.tr("cat.official") : root.oneLine(catHeader.section)
+                : catHeader.official ? root.tr("cat.official")
+                : catHeader.pinned ? root.tr("cat.pinned") : root.oneLine(catHeader.section)
             color: !catHeader.automatic && catHover.containsMouse ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
@@ -5967,7 +6045,7 @@ Panel {
 
               Column {
                 anchors.left: rowAvatar.right
-                anchors.right: rowBadge.left
+                anchors.right: rowMarks.left
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: Style.space(8)
                 anchors.rightMargin: Style.space(8)
@@ -5996,6 +6074,22 @@ Panel {
                 }
               }
 
+              // 圖釘和靜音鈴鐺（Nerd Font 的 md-pin、md-bell_off）。
+              Text {
+                id: rowMarks
+                textFormat: Text.PlainText
+                anchors.right: rowBadge.left
+                anchors.rightMargin: text.length > 0 ? Style.space(6) : 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: (modelData.pinned ? "\u{F0403}" : "") + (modelData.muted ? "\u{F009B}" : "")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: root.fontBody
+                Accessible.role: Accessible.StaticText
+                Accessible.name: (modelData.pinned ? root.tr("chat.pinned") + " " : "")
+                  + (modelData.muted ? root.tr("chat.muted") : "")
+              }
+
               Text {
                 id: rowBadge
                 textFormat: Text.PlainText
@@ -6003,7 +6097,7 @@ Panel {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.rightMargin: Style.space(10)
                 text: (Number(modelData.unread || 0) > 0 ? modelData.unread + "  " : "") + root.agoText(modelData.lastTime)
-                color: Number(modelData.unread || 0) > 0 ? root.urgent : root.dim
+                color: Number(modelData.unread || 0) > 0 && !modelData.muted ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: root.fontBody
               }
@@ -6213,6 +6307,11 @@ Panel {
             root.keepContentY = -1
           }
 
+          // 24px 跟 setMessages 判斷「在不在底部」同一個寬容度。
+          readonly property bool awayFromLatest: contentHeight > height
+            && contentY < originY + contentHeight - height - Style.space(24)
+          onAwayFromLatestChanged: if (!awayFromLatest) root.latestArrival = ""
+
           property var settlePrepend: null
           Timer {
             interval: 17
@@ -6295,6 +6394,50 @@ Panel {
             panel: root
             rowModel: messageModel
             width: msgList.width
+          }
+        }
+
+        // 往上翻的時候浮在清單底部：按了回到最新。這段期間有新訊息就直接寫出是誰、說什麼。
+        BorderSurface {
+          id: jumpLatest
+          readonly property string arrival: root.latestArrivalText()
+          visible: msgList.awayFromLatest && root.messages.length > 0
+          anchors.horizontalCenter: msgList.horizontalCenter
+          anchors.bottom: msgList.bottom
+          anchors.bottomMargin: Style.space(6)
+          // 無條件進位：少不到一個像素，標籤就會被截成「…」。
+          width: Math.ceil(Math.min(jumpLabel.implicitWidth + Style.space(24), msgList.width - Style.space(24)))
+          height: Math.round(jumpLabel.implicitHeight + Style.space(10))
+          radius: Style.cornerRadius
+          color: Commons.Color.background
+          borderSpec: Border.flat(jumpHover.containsMouse || arrival.length > 0
+            ? Commons.Color.accent : root.dim, 1)
+
+          Accessible.role: Accessible.Button
+          Accessible.name: root.tr("chat.jumpLatest") + (arrival.length > 0 ? " " + arrival : "")
+          Accessible.onPressAction: root.followOwnMedia(root.activeChat.mid)
+
+          Text {
+            id: jumpLabel
+            textFormat: Text.PlainText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            text: "↓ " + (jumpLatest.arrival.length > 0 ? jumpLatest.arrival : root.tr("chat.jumpLatest"))
+            color: jumpHover.containsMouse ? Commons.Color.accent : root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+            elide: Text.ElideRight
+            maximumLineCount: 1
+          }
+
+          MouseArea {
+            id: jumpHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.followOwnMedia(root.activeChat.mid)
           }
         }
 
