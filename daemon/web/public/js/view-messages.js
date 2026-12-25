@@ -99,6 +99,8 @@ export function createMessagesView(ctx) {
     downloadMessage: (chat, message) => ctx.downloadMessage(chat, message),
     shareMessage: (chat, message) => ctx.shareMessage(chat, message),
     forwardText: (text, focus) => ctx.forwardText(text, focus),
+    forwardMedia: (chat, message, focus) =>
+      ctx.forwardMedia(chat, message, focus),
     startReply: (message) => ctx.startReply(message),
     toast: (text, polite) => ctx.toast(text, polite),
   });

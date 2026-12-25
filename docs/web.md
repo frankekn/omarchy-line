@@ -214,6 +214,10 @@ daemon connects to its own socket. These are different from the panel:
   messages only.
 - Tap a sticker to open its pack in LINE STORE. One to three LINE emoji on
   their own appear large.
+- **Photos and videos** in the chat options lists the pictures and videos that
+  your host has stored for the chat, by month. Open a picture to step through
+  all of them. The image viewer shows who sent a picture and when; choose the
+  date to go to its message. Choosing a video goes to its message.
 - Pasting an image or dropping files opens a dialog with the chat's name and
   the files. Remove some, or add more by pasting or dropping, then press Send
   or Enter. Cancel or Esc uploads nothing, and changing the chat or account
@@ -573,11 +577,14 @@ message area. The menu can also offer:
   **Share** action that prefetches on menu open so `navigator.share` can run
   synchronously inside the tap gesture (falling back to download on
   `NotAllowedError`).
-- **Forward** is on text messages only. It opens a chat picker with the same
-  ranking as the chat switcher, asks for confirmation, and sends the same text
-  to the chosen chat as a new message. Hidden chats are not listed. Media
-  cannot be forwarded yet. Each row shows the chat's picture, and groups have
-  a "Group" tag.
+- **Forward** is on text messages, pictures, videos and files. It opens a chat
+  picker with the same ranking as the chat switcher, asks for confirmation, and
+  sends the same content to the chosen chat as a new message. The daemon sends
+  the original of a picture, video or file itself; it does not pass through the
+  browser, and closing the page does not cancel it. If it is unclear whether
+  LINE took it, the page says so and does not send it again. Hidden chats are
+  not listed, nor are multi-person rooms for anything but text. Each row shows
+  the chat's picture, and groups have a "Group" tag.
 
 A voice message shows its length from LINE's `AUDLEN` metadata and a **Play
 voice message** button. The button downloads the clip through the normal

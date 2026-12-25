@@ -351,6 +351,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     } else if (plan.reloadMembers) ctx.reloadMembers();
     if (isRestricted(previousState) && !isRestricted(state)) {
       ctx.retryDeferredPreviews?.();
+      ctx.resumeChatMedia?.();
     }
   }
   function saveCurrentList() {
@@ -391,12 +392,13 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (batch.seq !== undefined) sync.advanceEventsWatermark(model, batch.seq);
   }
   // Unsent replies and drafts outlive the history that a recall redacts, in
-  // chats that are not open too.
+  // chats that are not open too. So does the open photos and videos page.
   function dropQuotes(chat, ids) {
     if (!ids.size || !chat || !model.account) return;
     ctx.dropDraftQuotes?.(model.account, chat, ids);
     dropOutgoingQuotes(model, chat, ids);
     if (chat !== model.active) return;
+    ctx.removeChatMedia?.(ids);
     model.messages = dropQuotedText(model.messages, ids);
     const reply = dropQuote(model.reply, ids);
     if (reply === model.reply) return;
@@ -461,6 +463,9 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     if (chat !== model.active) {
       if (chat && model.account) ctx.cacheHistoryEvent(chat, event);
       return;
+    }
+    if (event.kind === "reaction") {
+      ctx.reloadReactions?.(String(event.messageId || ""));
     }
     if (model.loading) {
       model.historyEvents.push({ event, applied: false });

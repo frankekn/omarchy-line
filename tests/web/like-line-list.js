@@ -425,6 +425,47 @@ async function whoReacted(h, phone) {
     "A member / Like",
   ]);
   assert.equal(await status.isVisible(), false);
+
+  // One's own choice can reach LINE after the list was asked for: the event
+  // asks once more, and the people on show stay until the answer.
+  const state = await h.state();
+  let seq = Math.max(0, ...state.events.map((event) => event.seq));
+  const reacted = (messageId) =>
+    tap.socket.send(JSON.stringify({
+      boot: state.bootId,
+      event: {
+        seq: ++seq,
+        at: Date.now(),
+        kind: "reaction",
+        chat: CHAT,
+        messageId,
+        reactions: [
+          { type: "NICE", count: 2, mine: false },
+          { type: "LOVE", count: 1, mine: true },
+        ],
+      },
+    }));
+  const ann = await dialog.getByRole("listitem").nth(1).elementHandle();
+  reacted(`${CHAT}-m1`);
+  reacted(id);
+  await until(() => asked.length === 2, "the list is asked for again");
+  await page.waitForTimeout(100);
+  assert.equal(asked.length, 2, "once, and only for this message");
+  assert.equal((await rows()).length, 3);
+  assert.equal(await status.isVisible(), false);
+  answer(1, {
+    ok: true,
+    data: [people[0], { ...people[2], type: "LOVE" }],
+  });
+  await until(async () => (await rows()).length === 2, "the new list");
+  assert.equal(await ann.evaluate((node) => node.isConnected), true);
+  reacted(id);
+  await until(() => asked.length === 3, "a third time");
+  answer(2, { ok: false, error: "LINE said no" });
+  await page.waitForTimeout(100);
+  assert.equal((await rows()).length, 2, "a failed renewal keeps the list");
+  asked.length = 1;
+
   if (phone) await page.locator("#reactions-close").tap();
   else await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });

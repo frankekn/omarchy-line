@@ -174,6 +174,8 @@ class ContractTest(unittest.TestCase):
             {"cmd": "sendSticker", "chat": mid, "packageId": package["id"],
              "stickerId": sticker["id"]},
             {"cmd": "sendFile", "chat": mid, "path": STUB},
+            {"cmd": "forwardMedia", "chat": "cstub-family",
+             "messageId": "cstub-family-m3", "to": mid},
             {"cmd": "sendClipboardImage", "chat": mid,
              "stage": self.s.call(cmd="probeClipboardImage", chat=mid)["data"]["stage"]},
         ]
@@ -544,6 +546,35 @@ class ContractTest(unittest.TestCase):
         res = self.s.call(cmd="sendFile", chat="rstub-lunch", path=STUB)
         self.assertFalse(res["ok"])
         self.assertEqual("多人聊天室（room）暫不支援傳檔案", res["error"])
+
+    def test_forward_media_sends_the_original_or_refuses_like_download(self):
+        def last():
+            return self.s.call(cmd="history", chat="ustub-notes",
+                               count=200)["data"][-1]
+
+        source = {"chat": "cstub-family", "messageId": "cstub-family-m3"}
+        room = self.s.call(cmd="forwardMedia", to="rstub-lunch", **source)
+        self.assertEqual("多人聊天室（room）暫不支援傳檔案", room["error"])
+        before = last()["id"]
+        for m in self.s.call(cmd="history", chat="cstub-family",
+                             count=200)["data"]:
+            if m.get("mediaState") not in ("expired", "unsent"):
+                continue
+            ref = {"chat": "cstub-family", "messageId": m["id"]}
+            refused = self.s.call(cmd="forwardMedia", to="ustub-notes", **ref)
+            self.assertFalse(refused["ok"])
+            self.assertEqual(self.s.call(cmd="download", **ref)["error"],
+                             refused["error"])
+        self.assertEqual(before, last()["id"])
+        res = self.s.call(cmd="forwardMedia", to="ustub-notes", **source)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual("IMAGE", last()["contentType"])
+        paths = [
+            self.s.call(cmd="download", **ref)["data"]["path"]
+            for ref in (source, {"chat": "ustub-notes",
+                                 "messageId": last()["id"]})]
+        with open(paths[0], "rb") as a, open(paths[1], "rb") as b:
+            self.assertEqual(a.read(), b.read())
 
     def test_preview_labels_match_the_daemon(self):
         # previewText() in daemon.ts, not bodyText() in Panel.qml: the chat
@@ -1471,6 +1502,46 @@ class FixtureTest(unittest.TestCase):
         finally:
             s.close()
 
+    def test_chat_media_pages_through_equal_times_without_recalled_rows(self):
+        s = Stub("--fixture", "media")
+        try:
+            mid = "cstub-photos"
+            rows = s.call(cmd="history", chat=mid, count=200)["data"]
+            rows = s.call(cmd="history", chat=mid, count=200,
+                          before=rows[0]["id"])["data"] + rows
+            want = [m["id"] for m in reversed(rows)
+                    if m["contentType"] in ("IMAGE", "VIDEO")
+                    and not m["unsent"]]
+            pages, before = [], None
+            while True:
+                page = s.call(cmd="chatMedia", chat=mid,
+                              **({"before": before} if before else {}))["data"]
+                pages.append(page["items"])
+                before = page["nextCursor"]
+                if not before:
+                    break
+            self.assertEqual([60, 60, 29], [len(p) for p in pages])
+            items = [item for page in pages for item in page]
+            self.assertEqual(want, [item["id"] for item in items])
+            self.assertEqual(pages[0][-1]["time"], pages[1][0]["time"],
+                             "a page ends between two of the same moment")
+            self.assertGreaterEqual(
+                len({time.localtime(i["time"] / 1000)[:2] for i in items}), 2)
+            self.assertEqual({"IMAGE", "VIDEO"},
+                             {i["contentType"] for i in items})
+            self.assertEqual({"ok", "expired"},
+                             {i["mediaState"] for i in items})
+            self.assertEqual("before 不對", s.call(
+                cmd="chatMedia", chat=mid, before="1")["error"])
+            self.assertEqual("不支援的聊天室", s.call(
+                cmd="chatMedia", chat="../x")["error"])
+            first = items[0]["id"]
+            self.assertTrue(s.call(cmd="deleteMessage", chat=mid,
+                                   messageId=first)["ok"])
+            page = s.call(cmd="chatMedia", chat=mid, limit=1)["data"]
+            self.assertEqual([want[1]], [i["id"] for i in page["items"]])
+        finally:
+            s.close()
     def test_logged_out_refuses_commands_but_allows_login(self):
         s = Stub("--logged-out")
         try:

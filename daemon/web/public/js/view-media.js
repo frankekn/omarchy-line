@@ -5,6 +5,7 @@ import {
   durationText,
   el,
   fileUrl,
+  formatDateTime,
   httpsUrl,
   icon,
   openFileUrl,
@@ -14,6 +15,8 @@ import {
   stopMediaIn,
 } from "./dom.js";
 const AUDIO_URL_MAX = 16;
+/** Pictures left in a paged list when its next page is asked for. */
+const PICTURES_AHEAD = 5;
 const MAX_SHARE_BYTES = 25 * 1024 * 1024;
 /** The name a saved attachment gets; the cache stores it by message id. */
 export function downloadName(message) {
@@ -38,6 +41,9 @@ export function createMediaView(ctx) {
   const command = (...args) => ctx.command(...args);
   const displayError = (error) => ctx.displayError(error);
   let pictures = [], pictureIndex = 0, scale = 1, panX = 0, panY = 0;
+  // The photos and videos page: a list that grows. Otherwise the pictures are
+  // those of the loaded messages. A step past its loaded end waits for more.
+  let gallery = null, stepWaiting = false;
   let lightboxChat = "", lightboxAccount = "";
   let lightboxGeneration = 0, pictureGeneration = 0;
   let lightboxReturnFocus = null;
@@ -265,16 +271,22 @@ export function createMediaView(ctx) {
   }
   function updatePictureControls() {
     const item = pictures[pictureIndex];
+    const more = Boolean(gallery?.hasMore());
     $("lightbox-name").textContent = `${item.name}  ${
       pictureIndex + 1
-    } / ${pictures.length}`;
+    } / ${pictures.length}${more ? "+" : ""}`;
+    const when = formatDateTime(item.time, ctx.english);
+    $("lightbox-sender").textContent = item.fromName || "";
+    $("lightbox-date").textContent = when;
+    $("lightbox-date").hidden = !when;
+    $("lightbox-origin").hidden = !when && !item.fromName;
     $("lightbox-image").alt = item.name;
     $("lightbox-download").hidden = !item.download;
     $("lightbox-download").onclick = item.download;
     const prev = $("lightbox-prev"), next = $("lightbox-next");
     const focused = document.activeElement;
     prev.disabled = pictureIndex === 0;
-    next.disabled = pictureIndex === pictures.length - 1;
+    next.disabled = pictureIndex === pictures.length - 1 && !more;
     if (focused === prev && prev.disabled) {
       (next.disabled ? $("lightbox-close") : next).focus({
         preventScroll: true,
@@ -288,7 +300,11 @@ export function createMediaView(ctx) {
   function setPictureSource(url) {
     cancelLightboxRetry();
     $("lightbox-error").hidden = true;
-    $("lightbox-image").src = url;
+    const image = $("lightbox-image");
+    // A picture of the photos page may have no preview yet.
+    image.hidden = !url;
+    if (url) image.src = url;
+    else image.removeAttribute("src");
   }
   function preloadImage(url) {
     if (typeof Image !== "function") return Promise.resolve();
@@ -338,15 +354,22 @@ export function createMediaView(ctx) {
       const fullUrl = fileUrl(path);
       await preloadImage(fullUrl);
       if (isCurrent()) setPictureSource(fullUrl);
-    } catch { /* Keep the preview; a later opening can retry. */ }
+    } catch {
+      // Keep the preview; a later opening can retry.
+      if (isCurrent() && $("lightbox-image").hidden) {
+        $("lightbox-error").hidden = false;
+      }
+    }
   }
   function prefetchAdjacent() {
     if (typeof Image !== "function") return;
     for (const delta of [1, -1]) {
       const neighbor = pictures[pictureIndex + delta];
       if (!neighbor) continue;
-      const warm = new Image();
-      warm.src = neighbor.url;
+      if (neighbor.url) {
+        const warm = new Image();
+        warm.src = neighbor.url;
+      } else ctx.requestPreview(neighbor.id, lightboxChat);
       if (!neighbor.message) continue;
       const cached = originals.get(
         originalKey(lightboxAccount, lightboxChat, neighbor.message),
@@ -361,17 +384,31 @@ export function createMediaView(ctx) {
     cancelLightboxRetry();
     lightboxRetried.clear();
     pictureGeneration++;
+    stepWaiting = false;
     pinch = null;
     touchDrag = null;
     mouseDrag = null;
+    const item = pictures[pictureIndex];
     updatePictureControls();
-    setPictureSource(pictures[pictureIndex].url);
+    setPictureSource(item.url);
     setScale(1);
-    void loadOriginal(pictures[pictureIndex]);
+    if (!item.url) ctx.requestPreview(item.id, lightboxChat);
+    void loadOriginal(item);
     prefetchAdjacent();
+    loadPicturesAhead();
+  }
+  function loadPicturesAhead() {
+    if (pictureIndex >= pictures.length - PICTURES_AHEAD) {
+      void gallery?.loadMore();
+    }
   }
   function stepPicture(delta) {
     const next = pictureIndex + delta;
+    if (next >= pictures.length && gallery?.hasMore()) {
+      stepWaiting = true;
+      void gallery.loadMore(true);
+      return;
+    }
     if (next < 0 || next >= pictures.length) return;
     pictureIndex = next;
     showPicture();
@@ -379,10 +416,25 @@ export function createMediaView(ctx) {
   function flexPictureKey(id, source, occurrence) {
     return JSON.stringify(["flex", String(id), source, occurrence]);
   }
+  function pictureOf(chat, row) {
+    const path = model.previews.get(String(row.id)) || row.mediaPath;
+    return {
+      key: JSON.stringify(["image", String(row.id)]),
+      id: String(row.id),
+      url: path ? fileUrl(path, false, "", true) : "",
+      name: String(row.fileName || t("image")),
+      fromName: row.fromName,
+      time: row.time,
+      message: row,
+      download: () => downloadMessage(chat, row),
+    };
+  }
   function pictureList(chat) {
+    if (gallery) return gallery.items().map((row) => pictureOf(chat, row));
     const list = [];
     for (const row of model.messages) {
       if (row.unsent || row.pending) continue;
+      const { fromName, time } = row;
       if (row.contentType === "FLEX" && Array.isArray(row.flexImages)) {
         const occurrences = new Map();
         for (const value of row.flexImages) {
@@ -395,6 +447,8 @@ export function createMediaView(ctx) {
               id: String(row.id),
               url: source,
               name: t("image"),
+              fromName,
+              time,
               download: null,
             });
           }
@@ -410,6 +464,8 @@ export function createMediaView(ctx) {
             id: String(row.id),
             url: fileUrl(path, false, "", true),
             name: t("image"),
+            fromName,
+            time,
             download: null,
           });
         }
@@ -417,28 +473,30 @@ export function createMediaView(ctx) {
         row.contentType === "IMAGE" && row.hasMedia &&
         (!row.mediaState || row.mediaState === "ok")
       ) {
-        const path = model.previews.get(String(row.id)) || row.mediaPath;
-        if (path) {
-          list.push({
-            key: JSON.stringify(["image", String(row.id)]),
-            id: String(row.id),
-            url: fileUrl(path, false, "", true),
-            name: String(row.fileName || t("image")),
-            message: row,
-            download: () => downloadMessage(chat, row),
-          });
-        }
+        const picture = pictureOf(chat, row);
+        if (picture.url) list.push(picture);
       }
     }
     return list;
   }
   function openLightbox(chat, message, url, key = "") {
-    if (!$("lightbox").open) lightboxReturnFocus = document.activeElement;
-    pictures = pictureList(chat);
-    pictureIndex = pictures.findIndex((item) =>
-      item.id === String(message.id) && item.url === url &&
-      (!key || item.key === key)
+    showPictures(
+      chat,
+      null,
+      (item) =>
+        item.id === String(message.id) && item.url === url &&
+        (!key || item.key === key),
     );
+  }
+  /** Opens one picture of a list that can grow: items, hasMore, loadMore. */
+  function openPictures(chat, id, list) {
+    showPictures(chat, list, (item) => item.id === id);
+  }
+  function showPictures(chat, list, isChosen) {
+    if (!$("lightbox").open) lightboxReturnFocus = document.activeElement;
+    gallery = list;
+    pictures = pictureList(chat);
+    pictureIndex = pictures.findIndex(isChosen);
     if (pictureIndex < 0) return;
     lightboxChat = chat;
     lightboxAccount = model.account;
@@ -467,7 +525,12 @@ export function createMediaView(ctx) {
       return;
     }
     pictureIndex = index;
+    if (stepWaiting && index < pictures.length - 1) {
+      stepPicture(1);
+      return;
+    }
     updatePictureControls();
+    loadPicturesAhead();
     if (
       current.url !== pictures[index].url &&
       (!pictures[index].message ||
@@ -495,6 +558,13 @@ export function createMediaView(ctx) {
       }
     });
   }
+  $("lightbox-date").title = t("goToMessage");
+  $("lightbox-date").addEventListener("click", () => {
+    const { id } = pictures[pictureIndex], chat = lightboxChat;
+    $("lightbox").close();
+    ctx.closeChatMedia();
+    ctx.jumpToMessage(chat, id);
+  });
   $("lightbox-prev").addEventListener("click", () => stepPicture(-1));
   $("lightbox-image").addEventListener("error", () => {
     if (!$("lightbox").open) return;
@@ -705,6 +775,7 @@ export function createMediaView(ctx) {
     lightboxRetried.clear();
     gestureMoved = false;
     swipe = null;
+    stepWaiting = false;
     const target = lightboxReturnFocus;
     lightboxReturnFocus = null;
     const active = document.activeElement;
@@ -1023,8 +1094,9 @@ export function createMediaView(ctx) {
     play.addEventListener("click", () => {
       const video = el("video", "video-player");
       // A busy server or a slow download may pass, so the first failure brings
-      // the play button back. The next one, or a video without a picture,
-      // leaves the card, whose own link still opens or saves the file.
+      // the play button back. A second one at the same place, or a video
+      // without a picture, leaves the card, whose own link still opens or
+      // saves the file.
       const giveUp = (final) => {
         // stopMediaIn takes the source away; that is no failure.
         if (!video.isConnected || !video.getAttribute("src")) return;
@@ -1060,9 +1132,11 @@ export function createMediaView(ctx) {
           giveUp(true);
           return;
         }
-        failed = false;
         if (resumeAt) video.currentTime = resumeAt;
         markFileCached(originalKey(model.account, chat, message));
+      });
+      video.addEventListener("timeupdate", () => {
+        if (video.currentTime > resumeAt) failed = false;
       });
       video.src = openFileUrl(chat, message.id, downloadName(message));
       const focused = document.activeElement === play;
@@ -1336,6 +1410,7 @@ export function createMediaView(ctx) {
     prepareShare,
     shareMessage,
     unobservePreviews,
+    openPictures,
     refreshLightbox,
     visiblePreviewIds,
     deferPreview,

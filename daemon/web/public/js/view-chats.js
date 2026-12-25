@@ -772,6 +772,10 @@ export function createChatsView(ctx) {
     closeChatOptions();
     if (model.active) ctx.openAlbums?.(model.active);
   });
+  $("chat-media")?.addEventListener("click", () => {
+    closeChatOptions();
+    if (model.active) ctx.openChatMedia(model.active);
+  });
   $("delete-chat")?.addEventListener("click", () => {
     closeChatOptions();
     if (model.active) deleteChat(model.active);

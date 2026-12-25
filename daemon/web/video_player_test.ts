@@ -188,9 +188,10 @@ Deno.test("a video that fails once can be pressed again and goes on from there",
     };
     let video = press(row);
     load(video);
-    // Each failure after it played is a first one again.
+    // Each failure after it played further is a first one again.
     for (const at of [12, 30]) {
       video.currentTime = at;
+      video.dispatchEvent(new Event("timeupdate"));
       video.dispatchEvent(new Event("error"));
       assertEquals(row.querySelectorAll("video").length, 0);
       assertEquals(row.querySelector("a.file-open-main"), null);
@@ -199,6 +200,23 @@ Deno.test("a video that fails once can be pressed again and goes on from there",
       assertEquals(video.currentTime, at);
     }
     assertEquals(toasts, ["mediaFailed", "mediaFailed"]);
+  });
+});
+
+Deno.test("a video that loads but breaks at the same place becomes a file card", () => {
+  withPage(({ add, toasts }) => {
+    const row = add({ id: "1" });
+    for (const at of [12, 12]) {
+      const video = press(row);
+      video.videoWidth = 32;
+      video.dispatchEvent(new Event("loadeddata"));
+      video.currentTime = at;
+      video.dispatchEvent(new Event("timeupdate"));
+      video.dispatchEvent(new Event("error"));
+    }
+    assert(row.querySelector("a.file-open-main"));
+    assertEquals(row.querySelector(".video-play"), null);
+    assertEquals(toasts, ["mediaFailed"]);
   });
 });
 

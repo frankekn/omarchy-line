@@ -83,6 +83,12 @@ Chen, so this project starts at 2.x.
 - Videos play inside the conversation on the web page. Nothing is downloaded
   until you press play.
 - A text that waits for the connection has a **Cancel** button on the web page.
+- Forward pictures, videos and files to another chat from the web page's
+  message menu. The daemon sends the original with the new `forwardMedia`
+  command, so nothing passes through the browser.
+- **Photos and videos** in the web page's chat options lists a chat's stored
+  pictures and videos by month, with the new `chatMedia` command. The image
+  viewer shows who sent a picture and when, and the date leads to its message.
 - Rich messages from official accounts show their picture and its links
   instead of an empty bubble. Messages carry `richImage`, and `altText` holds
   the words.
@@ -152,6 +158,9 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- The web page's list of who reacted updates while it is open, and a video that
+  keeps failing at the same place becomes a file card.
+- When it is unclear whether a forward reached LINE, the web page says so.
 - A failed message search on the web page says so and offers Retry, instead of
   claiming that nothing matched. An incomplete one says that too.
 - The web page's new-message sound stays quiet for the chat you are reading

@@ -95,6 +95,7 @@ export function makeMessageNodeBuilder(deps) {
     downloadMessage,
     shareMessage,
     forwardText,
+    forwardMedia,
     startReply,
     toast,
   } = deps;
@@ -157,6 +158,16 @@ export function makeMessageNodeBuilder(deps) {
           void shareMessage(chat, current || message);
         });
         actions.append(share);
+      }
+      if (
+        message.contentType !== "AUDIO" && !message.pending && !message.unsent
+      ) {
+        const forward = messageAction("forward", "forward");
+        forward.addEventListener("click", () => {
+          const current = rowMessages.get(forward.closest(".message-row"));
+          forwardMedia(chat, current || message, actionFocus(forward));
+        });
+        actions.append(forward);
       }
     }
     if (

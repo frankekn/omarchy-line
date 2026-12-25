@@ -125,6 +125,15 @@ interface PluginMessage {
   location?: PluginLocation;
 }
 
+/** What the photos and videos page draws of one message (`chatMedia`). */
+type PluginChatMedia =
+  & Pick<PluginMessage, "contentType" | "mediaState">
+  & Partial<
+    Pick<
+      PluginMessage,
+      "previewable" | "mediaPath" | "mediaCached" | "fileName" | "fileSize"
+    >
+  >;
 /**
  * What happened in a group. Names are empty when they could not be resolved.
  * `members` names the first few of the `count` people it happened to.
@@ -305,6 +314,7 @@ export type {
   PluginAlbumPhoto,
   PluginChat,
   PluginChatEvent,
+  PluginChatMedia,
   PluginEvent,
   PluginLocation,
   PluginMember,

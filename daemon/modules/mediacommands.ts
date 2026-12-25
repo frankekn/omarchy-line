@@ -8,21 +8,27 @@
 import type { Client, TalkMessage } from "@evex/linejs";
 import { WorkLane } from "../runtime.ts";
 import {
+  capCursors,
   cursors,
   mediaStateFor,
+  rawsById,
   rememberGoneMedia,
   unsentBeforePublication,
 } from "./caches.ts";
 import { debugLog, errorSummary, imageCache, messageStore } from "./env.ts";
+import { isRecordUnsent, MESSAGE_ID_RE } from "./jsonl.ts";
+import { isE2eeRaw } from "./media-archive.ts";
 import { isRecalledOrDeleted, mediaSource } from "./media-backfill.ts";
 import { cachedMediaPath, cacheMedia } from "./messages.ts";
 import { previewableMessage } from "./protocol.ts";
 import { haltForRestriction, restriction } from "./restriction.ts";
 import { sessionIsCurrent } from "./session.ts";
+import { isChatMid, me } from "./state.ts";
 import {
   classifyLoginError,
   downloadErrorText,
   EXPIRED_ERROR,
+  expiresAtOf,
   mediaStateFrom,
   RESTRICTED_TEXT,
   UNSENT_ERROR,
@@ -33,6 +39,8 @@ export interface MediaCommandDeps {
   owner: Client;
   generation: number;
   signal?: AbortSignal;
+  /** `download` never answers with a thumbnail in place of the original. */
+  originalOnly?: boolean;
   wrap(raw: TalkMessage["raw"], owner: Client): Promise<TalkMsg>;
 }
 
@@ -131,6 +139,48 @@ async function fetchManualMedia(
   );
 }
 
+/**
+ * The photos and videos page lists archived messages that no history page has
+ * loaded since the daemon started. Their cursor comes from the archive, and is
+ * kept so that a later recall or deletion reaches it like any other.
+ */
+async function mediaCursor(
+  req: Json,
+  id: string,
+  owner: Client,
+  generation: number,
+): Promise<MessageCursor | undefined> {
+  const known = cursors.get(id);
+  const chat = String(req.chat ?? "");
+  if (known || !MESSAGE_ID_RE.test(id) || !isChatMid(chat)) return known;
+  const record = await messageStore.get(String(me.mid ?? ""), chat, id);
+  if (!sessionIsCurrent(owner, generation)) return undefined;
+  const loaded = cursors.get(id);
+  if (loaded || !record) return loaded;
+  const cursor: MessageCursor = {
+    chat,
+    messageId: BigInt(id),
+    deliveredTime: BigInt(
+      (record.deliveredTime ?? record.createdTime ?? 0) as string | number,
+    ),
+    unsent: isRecordUnsent(record) || unsentBeforePublication.has(id),
+    expiresAt: expiresAtOf((record.contentMetadata ?? {}) as Json),
+    contentType: String(record.contentType ?? "NONE"),
+    from: String(record.from ?? ""),
+  };
+  cursors.set(id, cursor);
+  capCursors();
+  return cursor;
+}
+
+/** An end-to-end encrypted picture has no thumbnail: its preview is whole. */
+async function previewIsOriginal(id: string, chat: string): Promise<boolean> {
+  const raw = rawsById.get(id) ??
+    await messageStore.get(String(me.mid ?? ""), chat, id);
+  const meta = (raw?.contentMetadata ?? {}) as Json;
+  return isE2eeRaw(raw) && !meta.DOWNLOAD_URL;
+}
+
 /** Returns null for commands outside the media fetch family. */
 export async function handleMediaCommand(
   req: Json,
@@ -164,7 +214,7 @@ export async function handleMediaCommand(
 
   if (cmd === "download") {
     const id = String(req.messageId ?? "");
-    const cursor = cursors.get(id);
+    const cursor = await mediaCursor(req, id, owner, generation);
     if (!cursor || cursor.deleted) {
       return { ok: false, error: "訊息不在快取裡" };
     }
@@ -175,7 +225,10 @@ export async function handleMediaCommand(
       return { ok: false, error: UNSENT_ERROR };
     }
     const localPath = (await cachedMediaPath(id, false)) ??
-      (cursor.contentType === "IMAGE" ? await cachedMediaPath(id, true) : null);
+      (cursor.contentType === "IMAGE" &&
+          (!deps.originalOnly || await previewIsOriginal(id, cursor.chat))
+        ? await cachedMediaPath(id, true)
+        : null);
     let cached: { path: string } | { error: Error };
     if (localPath) {
       cached = { path: localPath };
@@ -211,7 +264,7 @@ export async function handleMediaCommand(
 
   if (cmd === "preview") {
     const id = String(req.messageId ?? "");
-    const cursor = cursors.get(id);
+    const cursor = await mediaCursor(req, id, owner, generation);
     if (!cursor || cursor.deleted) {
       return { ok: false, error: "訊息不在快取裡" };
     }

@@ -84,6 +84,7 @@ export function makePreviewLoader({
     return true;
   }
 
+  /** Settles when the answer is in. Nothing to wait for without a request. */
   function requestPreview(id, chat, stalePath = "") {
     if (!id || model.previewPending.has(id)) return;
     const generation = previewGeneration;
@@ -139,7 +140,7 @@ export function makePreviewLoader({
     const args = invalidate
       ? { chat, messageId: id, invalidate: true }
       : { chat, messageId: id };
-    command("preview", args).then((data) => {
+    return command("preview", args).then((data) => {
       if (generation !== previewGeneration) return;
       model.previewPending.delete(id);
       if (model.account !== account) return;

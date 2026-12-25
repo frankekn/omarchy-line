@@ -352,7 +352,10 @@ export async function runSuite(name, suite, opts = {}) {
   };
   try {
     if (!opts.unbundled) await ensureWebBundle();
-    const stub = start("python3", [`${daemonDir}/stub.py`], {
+    const stub = start("python3", [
+      `${daemonDir}/stub.py`,
+      ...(opts.fixture ? ["--fixture", opts.fixture] : []),
+    ], {
       cwd: root,
       env,
       log: `${temp}/stub.log`,

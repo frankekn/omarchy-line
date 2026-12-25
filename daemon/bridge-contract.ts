@@ -49,10 +49,11 @@ export interface LocalBridgeBus {
 }
 
 /**
- * Background reads that only look people up. They have a bounded queue of
- * their own, so neither media nor a send waits for a slow name.
+ * Background reads that only look people or stored messages up. They have a
+ * bounded queue of their own, so neither media nor a send waits for a slow one.
  */
 export const BRIDGE_LOOKUP_COMMANDS: ReadonlySet<string> = new Set([
+  "chatMedia",
   "members",
   "reactions",
 ]);
@@ -99,8 +100,15 @@ export const BRIDGE_MESSAGE_COMMANDS: ReadonlySet<string> = new Set([
   "draftApprove",
   "sendSticker",
   "sendFile",
+  "forwardMedia",
   "sendClipboardImage",
 ]);
+
+/**
+ * Message commands that fetch before they send. They wait their turn like any
+ * other, but later commands do not wait for them.
+ */
+const DETACHED_COMMANDS: ReadonlySet<string> = new Set(["forwardMedia"]);
 
 export const BRIDGE_MUTATION_COMMANDS: ReadonlySet<string> = new Set([
   "login",
@@ -146,10 +154,11 @@ const READ_OVERTAKES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * One connection's ordinary commands, in receive order. The only exception is
- * a `history` carrying `overtakeSends: true`: it skips the commands above, so
+ * One connection's ordinary commands, in receive order, with two exceptions.
+ * A `history` carrying `overtakeSends: true` skips the commands above, so
  * opening another chat does not wait for LINE to accept a message. Reads keep
- * their own order, and later commands still wait for every earlier one.
+ * their own order. A detached command starts in order, but nothing behind it
+ * waits for it to finish.
  */
 export function createOrdinaryQueue() {
   let all: Promise<void> = Promise.resolve();
@@ -163,12 +172,13 @@ export function createOrdinaryQueue() {
       const overtakes = cmd === "history" && req.overtakeSends === true;
       const earlier = all;
       const job = (overtakes ? reads : earlier).then(work);
+      if (DETACHED_COMMANDS.has(cmd)) return job;
       const settled = job.catch(() => {});
       all = overtakes ? earlier.then(() => settled) : settled;
       if (!READ_OVERTAKES.has(cmd)) reads = settled;
       return job;
     },
-    /** Resolves once everything queued so far has finished. */
+    /** Resolves once everything queued so far, bar detached work, is done. */
     idle: (): Promise<void> => all,
   };
 }

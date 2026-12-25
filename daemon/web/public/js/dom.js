@@ -143,15 +143,25 @@ export function setAvatar(node, path, name) {
 // histories format hundreds at once, so each one is built once.
 // A formatter keeps the time zone it was built in until the page reloads.
 const formatters = new Map();
+const DATE_FORMATS = {
+  clock: { hour: "numeric", minute: "2-digit" },
+  day: { month: "short", day: "numeric" },
+  month: { year: "numeric", month: "long" },
+  full: {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  },
+};
 function formatter(english, kind) {
   const key = `${english ? "en" : "zh-TW"} ${kind}`;
   let format = formatters.get(key);
   if (!format) {
     format = new Intl.DateTimeFormat(
       english ? "en" : "zh-TW",
-      kind === "clock"
-        ? { hour: "numeric", minute: "2-digit" }
-        : { month: "short", day: "numeric" },
+      DATE_FORMATS[kind],
     );
     formatters.set(key, format);
   }
@@ -175,6 +185,16 @@ export function formatTime(ms, english, today = new Date().toDateString()) {
 export function formatClock(ms, english) {
   const date = validDate(ms);
   return date ? formatter(english, "clock").format(date) : "";
+}
+/** The year and month a picture is listed under. */
+export function formatMonth(ms, english) {
+  const date = validDate(ms);
+  return date ? formatter(english, "month").format(date) : "";
+}
+/** The day with its year, and the clock. */
+export function formatDateTime(ms, english) {
+  const date = validDate(ms);
+  return date ? formatter(english, "full").format(date) : "";
 }
 export function safeImage(url, className, alt) {
   const image = el("img", className);

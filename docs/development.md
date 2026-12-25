@@ -129,7 +129,7 @@ XDG_STATE_HOME=/tmp/enil-stub daemon/stub.py --logged-out
 XDG_STATE_HOME=/tmp/enil-stub daemon/stub.py --fixture busy
 ```
 
-Seven `--fixture`s: `default` (one each of `u`/`c`/`r` chats; messages cover
+Eight `--fixture`s: `default` (one each of `u`/`c`/`r` chats; messages cover
 plain text, multiline, failed E2EE, image, video, file, sticker, FLEX, system
 events, your own sends, unsent and expired), `empty` (an empty list), `busy`
 (200 chats, for list scrolling and search), `notify` (same as `default`
@@ -139,7 +139,9 @@ once), `official` (same as `default` plus two official-account 1:1 chats,
 「官方帳號」 / "Official accounts" section shows; kept out of `default` because
 an official chat that is neither pinned nor categorized gets that section, and
 suites like `tests/web/categories.js` pin a `default` list with no section; the
-stub stamps `official` only on those mids, and they are `u…` mids), and `demo-en` and `demo-zh` (the README screenshots, see
+stub stamps `official` only on those mids, and they are `u…` mids), `media`
+(same as `default` plus `cstub-photos`, a group with 150 pictures and videos
+over about 75 days, for the photos and videos page), and `demo-en` and `demo-zh` (the README screenshots, see
 [Take screenshots](#take-screenshots)). `history` pages by `before`, `markRead` (the flag and the command) clears unread, `send` echoes a
 message back (`mentions` validated like the daemon then re-attached),
 `sendFile` answers `r…` with the same refusal as the daemon, `download` does

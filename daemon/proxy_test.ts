@@ -312,6 +312,18 @@ Deno.test("remote proxy mirrors state, events, media, uploads, pushes, and multi
                   },
                 ],
               };
+            } else if (req.cmd === "chatMedia") {
+              reply = {
+                id: req.id,
+                ok: true,
+                data: {
+                  items: [
+                    { id: "900", time: 1, mediaPath: hostPreview },
+                    { id: "899", time: 1 },
+                  ],
+                  nextCursor: "1:899",
+                },
+              };
             } else if (req.cmd === "reactions") {
               reply = {
                 id: req.id,
@@ -450,6 +462,19 @@ Deno.test("remote proxy mirrors state, events, media, uploads, pushes, and multi
     assert(histRows[0].fromAvatar.startsWith(`${clientDir}/media/remote/`));
     assertEquals(await Deno.readFile(histRows[0].fromAvatar), PNG_1X1);
 
+    // So are the thumbnails of the photos and videos page.
+    const media = await unixRpc(`${clientDir}/sock`, {
+      id: 2,
+      cmd: "chatMedia",
+      chat: "u00000000000000000000000000000002",
+    });
+    assertEquals(media.data, {
+      items: [
+        { id: "900", time: 1, mediaPath: histRows[0].mediaPath },
+        { id: "899", time: 1 },
+      ],
+      nextCursor: "1:899",
+    });
     // The pictures of the people who reacted are host paths as well.
     const reacted = await unixRpc(`${clientDir}/sock`, {
       id: 2,

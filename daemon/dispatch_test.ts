@@ -1746,6 +1746,34 @@ Deno.test("EOF returns but an admitted queued send still reaches the handler", a
   assertEquals(starts, ["history", "send"]);
 });
 
+Deno.test("a slow forward lets sends through and outlives its connection", async () => {
+  const gate = Promise.withResolvers<void>();
+  const finished: string[] = [];
+  let aborted: AbortSignal | undefined;
+  const config = options(async (req, signal) => {
+    if (req.cmd === "forwardMedia") {
+      aborted = signal;
+      await gate.promise;
+    }
+    finished.push(String(req.cmd));
+    return { ok: true };
+  });
+  const conn = controlledConnection([
+    '{"id":1,"cmd":"forwardMedia"}\n',
+    '{"id":2,"cmd":"send"}\n',
+  ]);
+  const serving = servePanelConnection(conn, config);
+  await waitFor(() => conn.replies().length === 1, "the send waited");
+  assertEquals(conn.replies()[0].id, 2);
+  conn.finish();
+  await serving;
+  // The reader confirmed it, so a closed page does not take it back.
+  assertEquals(aborted, undefined);
+  gate.resolve();
+  await waitFor(() => finished.length === 2, "the forward was dropped");
+  assertEquals(finished, ["send", "forwardMedia"]);
+});
+
 Deno.test("panel connections share one media concurrency limit", async () => {
   const lane = new WorkLane(2);
   const starts: string[] = [];

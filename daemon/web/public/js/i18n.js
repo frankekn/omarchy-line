@@ -280,6 +280,16 @@ const strings = {
   albumBack: ["返回相簿列表", "Back to albums"],
   downloadPhoto: ["下載", "Download"],
   albumUnavailable: ["無法載入相簿。", "Could not load albums."],
+  chatMedia: ["照片和影片", "Photos and videos"],
+  noChatMedia: [
+    "這個聊天室還沒有照片或影片。",
+    "No photos or videos in this chat yet.",
+  ],
+  chatMediaFailed: [
+    "無法載入照片和影片。",
+    "Could not load photos and videos.",
+  ],
+  goToMessage: ["前往訊息", "Go to message"],
   read: ["已讀", "Read"],
   queued: ["排隊待傳", "Queued"],
   cancelSend: ["取消", "Cancel"],
@@ -444,6 +454,10 @@ const strings = {
   groupTag: ["群組", "Group"],
   confirmForward: ["要把這則訊息轉傳到", "Forward this message to"],
   forwarded: ["已轉傳到", "Forwarded to"],
+  forwardUncertain: [
+    "尚未確認是否已轉傳到",
+    "Could not confirm the forward to",
+  ],
   playVoice: ["播放語音", "Play voice message"],
   voiceMessage: ["語音訊息", "Voice message"],
   location: ["位置", "Location"],
@@ -693,6 +707,10 @@ export const wireErrors = {
   ],
   UNSUPPORTED_CHAT: ["不支援的聊天室", "Unsupported chat"],
   UNSUPPORTED_REACTION: ["不支援的表情", "Unsupported reaction"],
+  FORWARD_UNSUPPORTED: [
+    "這種訊息無法轉傳",
+    "This kind of message can't be forwarded",
+  ],
   DOWNLOAD_FAILED: ["下載失敗", "Download failed"],
   UNKNOWN_ERROR: ["不明錯誤", "Unknown error"],
   CANCELED: ["已取消", "Canceled"],

@@ -479,6 +479,7 @@ var WIRE_CODE_EN = {
   DELETE_MEDIA_LEFT: "Message deleted, but some of its local media files couldn't be deleted",
   UNSUPPORTED_CHAT: "Unsupported chat",
   UNSUPPORTED_REACTION: "Unsupported reaction",
+  FORWARD_UNSUPPORTED: "This kind of message can't be forwarded",
   DOWNLOAD_FAILED: "Download failed",
   UNKNOWN_ERROR: "Unknown error",
   CANCELED: "Canceled",

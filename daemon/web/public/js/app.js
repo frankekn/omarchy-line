@@ -31,6 +31,7 @@ import { createMessageActionsView } from "./view-message-actions.js";
 import { createSearchView } from "./view-search.js";
 import { createProfilesView } from "./view-profiles.js";
 import { createAlbumsView } from "./view-albums.js";
+import { createChatMediaView } from "./view-chat-media.js";
 import { createCategoriesView } from "./view-categories.js";
 import { createReactionsView } from "./view-reactions.js";
 import { createNotificationReconciler } from "./notifications.js";
@@ -104,6 +105,7 @@ provide("view-message-actions", createMessageActionsView(ctx));
 provide("view-search", createSearchView(ctx));
 provide("view-profiles", createProfilesView(ctx));
 provide("view-albums", createAlbumsView(ctx));
+provide("view-chat-media", createChatMediaView(ctx));
 provide("view-categories", createCategoriesView(ctx));
 provide("view-reactions", createReactionsView(ctx));
 provide("controller-state", createStateController(ctx));
@@ -141,6 +143,7 @@ provide(
     },
     onReady: () => {
       ctx.retryDeferredPreviews?.();
+      ctx.resumeChatMedia?.();
       void ctx.refreshDebugLogConfig?.();
     },
     onLog: (level, scope, msg, data) => {

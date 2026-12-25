@@ -132,7 +132,7 @@ export interface SentRequestStore {
  * was certainly not stored. Anything else (a timeout, a dropped connection)
  * leaves the outcome open.
  */
-function lineAnswered(error: unknown): boolean {
+export function lineAnswered(error: unknown): boolean {
   let cur: unknown = error;
   for (let depth = 0; cur && typeof cur === "object" && depth < 5; depth++) {
     const err = cur as { data?: { code?: unknown }; cause?: unknown };

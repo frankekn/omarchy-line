@@ -1976,9 +1976,11 @@ Deno.test("the bridge forwards only the commands the page sends", async () => {
     // and its own tests cover it.
     const page = [
       "categories",
+      "chatMedia",
       "download",
       "draftSuggest",
       "events",
+      "forwardMedia",
       "hide",
       "history",
       "login",

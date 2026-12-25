@@ -4,7 +4,10 @@ import type { Json } from "./types.ts";
 
 function deps(overrides: Partial<QueryCommandDeps> = {}): QueryCommandDeps {
   return {
-    messageStore: { flush: () => Promise.resolve() },
+    messageStore: {
+      flush: () => Promise.resolve(),
+      get: (_me, _chat, id) => Promise.resolve({ id, contentType: "IMAGE" }),
+    },
     messageIndex: {
       syncAccount: () => Promise.resolve(),
       search: () => ({
@@ -28,6 +31,10 @@ function deps(overrides: Partial<QueryCommandDeps> = {}): QueryCommandDeps {
         contentType: "NONE",
         recalledText: "old",
       }],
+      listMedia: () => ({
+        rows: ["9", "8", "7"].map((id) => ({ id, from: "u2", time: 5 })),
+        more: true,
+      }),
     },
     messagesRoot: "/state/messages",
     isCurrent: () => true,
@@ -37,6 +44,9 @@ function deps(overrides: Partial<QueryCommandDeps> = {}): QueryCommandDeps {
     isHidden: () => false,
     isMessageHidden: () => false,
     nameOf: (mid) => mid === "u2" ? "Other" : undefined,
+    isRecalled: () => false,
+    toChatMedia: () =>
+      Promise.resolve({ contentType: "IMAGE", mediaState: "ok" }),
     ...overrides,
   };
 }
@@ -50,7 +60,7 @@ async function dispatch(
   return await reply;
 }
 
-for (const cmd of ["search", "recalled"]) {
+for (const cmd of ["search", "recalled", "chatMedia"]) {
   Deno.test(`${cmd} cannot enrich retired account rows with replacement names`, async () => {
     let current = true;
     const names: string[] = [];
@@ -65,12 +75,50 @@ for (const cmd of ["search", "recalled"]) {
       current = false;
       return Promise.resolve();
     };
-    const result = await dispatch({ cmd, q: "hit" }, target);
+    const result = await dispatch({ cmd, q: "hit", chat: "u1" }, target);
     assertEquals(names, []);
     assertEquals(result, { ok: false, error: "尚未登入" });
   });
 }
 
+Deno.test("chatMedia drops what was recalled or deleted while it was read, and keeps its cursor", async () => {
+  const gone = new Set<string>();
+  const target = deps({
+    toChatMedia: (record) => {
+      // Both land after the index answered and before the reply is built.
+      if (record.id === "7") gone.add("8").add("7");
+      return Promise.resolve({ contentType: "IMAGE", mediaState: "ok" });
+    },
+    isRecalled: (id) => id === "8" && gone.has(id),
+    isMessageHidden: (_me, _chat, id) => id === "7" && gone.has(id),
+  });
+  assertEquals(await dispatch({ cmd: "chatMedia", chat: "u1" }, target), {
+    ok: true,
+    data: {
+      items: [{
+        id: "9",
+        time: 5,
+        fromName: "Other",
+        contentType: "IMAGE",
+        mediaState: "ok",
+      }],
+      nextCursor: "5:7",
+    },
+  });
+});
+
+Deno.test("chatMedia refuses a chat or a cursor it could not have given out", async () => {
+  assertEquals(
+    await dispatch({ cmd: "chatMedia", chat: "bad!" }),
+    { ok: false, error: "不支援的聊天室" },
+  );
+  for (const before of [5, "5", "5:../x", ":7"]) {
+    assertEquals(
+      await dispatch({ cmd: "chatMedia", chat: "u1", before }),
+      { ok: false, error: "before 不對" },
+    );
+  }
+});
 Deno.test("query handler leaves unrelated commands to socket", () => {
   assertEquals(handleQueryCommand({ cmd: "history" }, deps()), null);
 });
@@ -169,12 +217,14 @@ Deno.test("search fallback still scans the configured local message root", async
         throw new Error("unreachable");
       },
       listRecalled: () => [],
+      listMedia: () => ({ rows: [], more: false }),
     },
     messageStore: {
       flush: () => {
         calls.push("flush");
         return Promise.resolve();
       },
+      get: () => Promise.resolve(null),
     },
     chatOrder: () => {
       calls.push("order");

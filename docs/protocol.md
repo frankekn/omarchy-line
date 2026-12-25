@@ -317,6 +317,7 @@ for client localization):
 |---|---|---|
 | `history` | `chat`, `count` (1–200, clamped, non-numbers count as 30), `before?` (message id to page back from), `refresh?`, `markRead?`, `recent?` | message array, oldest first |
 | `search` | `q` (1–100 characters), `chat?` (one chat id), `limit?` (1–100, default 30), `before?` (ms time; only older hits) | `{results, partial, more, scanned}`; see [Search](#search) |
+| `chatMedia` | `chat`, `before?` (the previous page's `nextCursor`), `limit?` (1–100, default 60) | `{ items, nextCursor }`; see [Photos and videos](#photos-and-videos) |
 | `markRead` | `chat`, `upTo` (newest message id read, as a decimal string) | `{ "marked": bool }`. It is `false` when nothing went to LINE: our own read cursor already covers `upTo`, the row already shows 0 unread with nothing uncounted, or LINE refused the check |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | none |
 | `reply` | `chat`, `text`, `replyTo` (message id), `mentions?`, `requestId?` | none |
@@ -328,6 +329,7 @@ for client localization):
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`, name-sorted |
 | `sendFile` | `chat`, `path`, `requestId?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }` (refusal when nothing sendable is on the clipboard) |
+| `forwardMedia` | `chat`, `messageId`, `to`, `requestId?` | none (sends an `IMAGE`, `VIDEO` or `FILE` of `chat` on to the chat `to`; same refusals as `download` and `sendFile`) |
 | `sendClipboardImage` | `chat`, `stage`, `requestId?` | none |
 | `discardClipboardImage` | `stage` | none (releases the stage when the probe succeeded but phase two can't be queued) |
 | `download` | `chat`, `messageId` | `{ "path": "…" }` (original file, not a thumbnail) |
@@ -570,12 +572,24 @@ share one background lane of at most four across the daemon, with replies
 still matched by `id`.
 They may come back after interactive commands sent later. State-changing
 commands (send, reply, unsend, …) still run in receive order.
+`forwardMedia` also starts in receive order, but later commands do not wait for
+it, because it may have to download the original first. A message sent right
+after it can therefore arrive earlier. The daemon refuses an unsupported `to`
+before it fetches anything. A logout, an account restriction (even one lifted
+since), or a recall or local deletion of the original stops it until the upload
+starts. Closing the connection does not. It never sends a thumbnail in place of
+an original it cannot get. When the upload breaks off without an answer from
+LINE, the reply is `傳送失敗` (`SEND_FAILED`): the message may have gone out, so
+do not send it again automatically.
 A `history` with `overtakeSends: true` does not wait for earlier sends, draft
 updates, `markRead` or `reactions` on its connection, so its page can lack a
 message still being sent. It waits for every other earlier command. Without the
 field it waits for all of them.
 The lane and each connection have bounded queues; when full, these commands
 may answer `媒體請求過多，請稍後再試` instead of waiting.
+
+`chatMedia` replies independently of ordinary commands too, and shares the
+per-connection limit of `members` below.
 
 `members` also replies independently of ordinary commands. Its in-memory cache
 is shared across clients for ten minutes; cache hits bypass network queues.
@@ -587,7 +601,7 @@ Disconnecting one client leaves a shared lookup available to the others. With no
 remaining clients, queued work is cancelled; active work retains its slot until
 it settles. Logout and account restrictions still stop further LINE requests.
 
-The five send commands take an optional non-empty `requestId` string. The
+The six send commands take an optional non-empty `requestId` string. The
 panel and web page create one per send. Use a new value for every send: an
 opaque id of up to 128 printable ASCII characters without spaces, such as a
 UUID. The daemon sends any other value's message normally but does not
@@ -763,6 +777,24 @@ more than about 6 ms. `deno task bench:search` repeats the measurement. The
 scan costs about 4–5 ms per MB, so the 2 s budget covers about 400 MB of
 store. A larger store needs an index.
 
+## Photos and videos
+
+`chatMedia` lists a chat's `IMAGE` and `VIDEO` messages from the local index and
+archive, newest first (by `time`, then id). It does not ask LINE, so it has only
+the messages this daemon has stored. Recalled and locally deleted messages are
+left out. Each item is `{id, time, fromName?, contentType, mediaState,
+previewable?, mediaPath?, mediaCached?, fileName?, fileSize?}`, with the meaning
+these fields have in `history`. `fromName` is absent when the name is not known
+yet. An expired item stays in the list with `mediaState: "expired"`, unless its
+file is on disk.
+
+`nextCursor` is an opaque string, or `null` after the last page. Send it back as
+`before`; messages with the same time are neither skipped nor repeated. A page
+can hold fewer items than `limit`, or none, and still have a `nextCursor`.
+Refusals: `不支援的聊天室` and `before 不對`.
+
+`preview` and `download` accept any listed message, also one that no `history`
+page has loaded.
 ## Stickers
 
 `stickers` lists the packs **this account owns**, in the order the sticker
