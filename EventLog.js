@@ -473,7 +473,13 @@ function canonicalJson(v) {
 function mergeFailedMessages(failed, list) {
   var delivered = Array.isArray(list) ? list.slice() : []
   if (!Array.isArray(failed) || failed.length === 0) return delivered
-  var merged = delivered.concat(failed)
+  // 結果不明的那則其實送到了：歷史裡已經有同一個 requestId，就不再畫「傳送失敗」。
+  var arrived = {}
+  for (var i = 0; i < delivered.length; i++)
+    if (!delivered[i].pending && delivered[i].requestId) arrived[String(delivered[i].requestId)] = true
+  var merged = delivered.concat(failed.filter(function(m) {
+    return !arrived[String(m.requestId || "")]
+  }))
   merged.sort(function(a, b) { return Number(a.time || 0) - Number(b.time || 0) })
   return merged
 }

@@ -212,15 +212,47 @@ Column {
     }
   }
 
-  Text {
-    textFormat: Text.PlainText
+  Flow {
     width: parent.width
     visible: msgDelegate.modelData.failed === true
-    text: msgDelegate.panel.tr("send.failedKept")
-    color: msgDelegate.panel.urgent
-    font.family: msgDelegate.panel.fontFamily
-    font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
-    wrapMode: Text.Wrap
+    spacing: Style.space(10)
+
+    Text {
+      textFormat: Text.PlainText
+      width: Math.min(implicitWidth, parent.width)
+      text: msgDelegate.panel.tr(msgDelegate.modelData.uncertain === true ? "send.uncertain" : "send.failedKept")
+      color: msgDelegate.panel.urgent
+      font.family: msgDelegate.panel.fontFamily
+      font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
+      wrapMode: Text.Wrap
+    }
+
+    // 不知道送出去了沒的那種，第一下只把警告換上來，再按一次才真的重送。
+    Text {
+      id: retryLabel
+      textFormat: Text.PlainText
+      width: Math.min(implicitWidth, parent.width)
+      text: msgDelegate.panel.tr(
+        msgDelegate.panel.retryArmed === msgDelegate.rowKey ? "send.retryAnyway" : "send.retry")
+      color: retryHover.containsMouse ? Commons.Color.accent : msgDelegate.panel.foreground
+      font.family: msgDelegate.panel.fontFamily
+      font.pixelSize: Math.max(1, msgDelegate.panel.fontBody - 1)
+      font.underline: true
+      wrapMode: Text.Wrap
+
+      Accessible.role: Accessible.Button
+      Accessible.name: text
+      Accessible.onPressAction: msgDelegate.panel.retryFailed(msgDelegate.modelData)
+
+      MouseArea {
+        id: retryHover
+        anchors.fill: parent
+        anchors.margins: -Style.space(4)
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: msgDelegate.panel.retryFailed(msgDelegate.modelData)
+      }
+    }
   }
 
   // 貼圖與 FLEX 圖由 daemon 下載，再讀取本機快取，

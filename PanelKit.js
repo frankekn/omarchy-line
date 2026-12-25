@@ -137,6 +137,7 @@ function chatRows(all, query, up, categories) {
     var hay = String(c.name || c.mid) + " " + String(c.lastFrom || "") + " " + String(c.lastText || "")
     return hay.toLowerCase().indexOf(q) >= 0
   }
+  var pinned = []     // 照傳進來的順序（最近的在前），不分未讀
   var unread = []
   var rest = []
   var hid = []        // 已隱藏，只有搜尋有字時才會被放進來
@@ -144,10 +145,11 @@ function chatRows(all, query, up, categories) {
     var c = all[i]
     if (q.length > 0 && !hit(c)) continue
     if (c.hidden) hid.push(c)
-    else if (Number(c.unread || 0) > 0) unread.push(c)
+    else if (c.pinned) pinned.push(c)
+    else if (!c.muted && Number(c.unread || 0) > 0) unread.push(c)
     else rest.push(c)
   }
-  return groupByCategory(q.length === 0 ? unread.concat(rest) : unread.concat(rest, hid), categories)
+  return groupByCategory(pinned.concat(unread, rest, q.length === 0 ? [] : hid), categories)
 }
 
 // 一個分類一段，段落照 categories 的順序，段內維持傳進來的順序（未讀在前、隱藏殿後）；
@@ -155,25 +157,32 @@ function chatRows(all, query, up, categories) {
 // row.official；段內順序同沒分類那段）。已經分類的官方聊天室留在它的分類裡。
 // 畫得出至少一個分類標題或「官方帳號」標題時，沒分類那一段也要有標題（「未分類」），
 // 不然它們看起來就像前一段的成員；兩種標題都沒有就維持今天的樣子，不加標題。
-// pinned 這裡不管：面板的清單從來不看它，所以只有分了類的官方聊天室才不進「官方帳號」。
+// 釘選的自成一段排最前面，有沒有分類、是不是官方帳號都一樣；隱藏的除外，它只在搜尋裡出現。
 // 分段靠 ListView 的 section，而 section.property 讀的是模型的欄位（同 withDay），
 // 所以段內每一列都複製一份、蓋上 section。名單之外的 category（推播 patch 比
 // state.categories 先到、舊檔）掛不到標題，當作沒分類。
-// 兩段自動的 section 都用含控制字元的鍵（LOOSE_SECTION、OFFICIAL_SECTION）：daemon
-// 不收這種分類名稱，不會跟任何真的分類撞名；標題分別畫「未分類」「官方帳號」，
-// 而且都不開分類選單。
+// 三段自動的 section 都用含控制字元的鍵（LOOSE_SECTION、OFFICIAL_SECTION、
+// PINNED_SECTION）：daemon 不收這種分類名稱，不會跟任何真的分類撞名；標題分別畫
+// 「未分類」「官方帳號」「已釘選」，而且都不開分類選單。
 // 完全沒有可畫的標題時原樣回傳，列的物件不換。
 var LOOSE_SECTION = "\u0001"
 var OFFICIAL_SECTION = "\u0002"
+var PINNED_SECTION = "\u0003"
 
 function groupByCategory(rows, categories) {
   var names = Array.isArray(categories) ? categories : []
   var buckets = []
   for (var i = 0; i < names.length; i++) buckets.push([])
+  var pinned = []
   var loose = []
   var official = []
   var drawn = false
   for (var j = 0; j < rows.length; j++) {
+    if (rows[j].pinned && !rows[j].hidden) {
+      pinned.push(Object.assign({}, rows[j], { section: PINNED_SECTION }))
+      drawn = true
+      continue
+    }
     var at = rows[j].category ? names.indexOf(String(rows[j].category)) : -1
     if (at >= 0) {
       buckets[at].push(Object.assign({}, rows[j], { section: names[at] }))
@@ -185,7 +194,7 @@ function groupByCategory(rows, categories) {
     }
   }
   if (!drawn && official.length === 0) return rows
-  var out = []
+  var out = pinned
   for (var k = 0; k < buckets.length; k++) out = out.concat(buckets[k])
   for (var m = 0; m < loose.length; m++)
     out.push(Object.assign({}, loose[m], { section: LOOSE_SECTION }))
@@ -194,13 +203,13 @@ function groupByCategory(rows, categories) {
   return out
 }
 
-// 清單上現在畫得出標題的分類（有列才有標題），照清單由上而下。「未分類」和
-// 「官方帳號」不是分類。
+// 清單上現在畫得出標題的分類（有列才有標題），照清單由上而下。自動的那三段不是分類。
 function shownCategories(rows) {
   var out = []
   for (var i = 0; i < rows.length; i++) {
     var s = rows[i].section ? String(rows[i].section) : ""
-    if (s.length > 0 && s !== LOOSE_SECTION && s !== OFFICIAL_SECTION && out.indexOf(s) < 0) out.push(s)
+    if (s.length > 0 && s !== LOOSE_SECTION && s !== OFFICIAL_SECTION && s !== PINNED_SECTION
+        && out.indexOf(s) < 0) out.push(s)
   }
   return out
 }
@@ -728,10 +737,41 @@ function chatMenuItems(c, tr) {
           ? { action: "unhide", label: tr("menu.unhide") }
           : { action: "hide", label: tr("menu.hide") }]
   if (c && String(c.mid || "").length > 0) {
+    items.unshift(
+      c.pinned ? { action: "unpin", label: tr("menu.unpin") }
+               : { action: "pin", label: tr("menu.pin") },
+      c.muted ? { action: "unmute", label: tr("menu.unmute") }
+              : { action: "mute", label: tr("menu.mute") })
     items.push({ action: "category", label: tr("menu.category"), submenu: true })
-    items.push({ action: "deleteChat", label: tr("menu.deleteChat") })
+    items.push({ action: "deleteChat", label: tr("menu.deleteChat"), submenu: true })
   }
   return items
+}
+
+// 刪除聊天室的確認頁。名字太長會把選單撐出卡片，截短就好。
+function deleteChatItems(c, tr) {
+  var name = String((c && (c.name || c.mid)) || "").replace(/\s+/g, " ").trim()
+  if (name.length > 20) name = name.slice(0, 20) + "…"
+  return [{ action: "cancel", label: tr("menu.cancel") },
+          { action: "confirmDeleteChat", label: tr("menu.confirmDeleteChat", name) }]
+}
+
+// 收回與本機刪除的確認頁；page 就是選單上按下去的那個動作。
+function messageConfirmItems(page, tr) {
+  return [{ action: "cancel", label: tr("menu.cancel") },
+          page === "unsend"
+            ? { action: "confirmUnsend", label: tr("ctx.confirmUnsend") }
+            : { action: "confirmDeleteMessage", label: tr("ctx.confirmDeleteMessage") }]
+}
+
+// 這次失敗是不是「不知道有沒有送出去」。跟網頁同一條線：daemon 說不出理由、只說傳送
+// 失敗、或連不上 LINE，都不能證明 LINE 沒收到，重送可能變成兩則。其餘是明確的拒絕。
+// 面板的回覆不一定帶 code，所以也認 daemon 的原句。
+function sendUncertain(reply) {
+  var code = String(reply.code || "")
+  var why = String(reply.error || "")
+  return why.length === 0 || code === "SEND_FAILED" || code === "LINE_UNREACHABLE"
+    || why === "傳送失敗" || why.indexOf("連不上 LINE") === 0
 }
 
 // 子選單：現有的分類（目前這個打勾）、新增、不分類（沒分類時打勾）。打勾放在字尾，

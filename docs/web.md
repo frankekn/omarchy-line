@@ -442,8 +442,8 @@ muted chats.
   unread" skips it. The daemon also sends no desktop notification for it.
 - Screen readers hear "Pinned" or "Muted" as part of the chat row name.
 
-The panel (QML plugin) does not show pinned or muted chats yet. A muted chat
-still gets no desktop notification when you use only the panel.
+The panel (QML plugin) shows and changes the same settings. See
+[usage.md](usage.md#pin-or-mute-a-chat).
 
 ### Daemon status
 

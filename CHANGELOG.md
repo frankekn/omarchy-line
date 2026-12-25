@@ -52,6 +52,14 @@ Chen, so this project starts at 2.x.
   and a click opens the LINE web page in its own window. Right-click still
   opens the panel. `webUrl` sets the address; blank uses the remote host.
 
+- The panel can pin and mute chats from the right-click menu. Pinned chats lead
+  the list, and muted chats no longer count toward the bar badge or move up
+  when a message arrives.
+- The panel has a **Jump to latest** button while you read older messages. It
+  names the newest message that arrived meanwhile.
+- A message that failed to send from the panel has a **Retry** button. When it
+  is not known whether LINE got the message, the first click only warns that a
+  retry may send a duplicate.
 - The web page behaves more like the LINE app. In a group, tap a sender's
   picture to open your 1:1 chat with them, also when they are not in the chat
   list, and their name to mention them. Long-press or right-click a message
@@ -75,6 +83,8 @@ Chen, so this project starts at 2.x.
 
 ### Changed
 
+- Deleting a chat, deleting a message locally and unsending a message from the
+  panel's right-click menus ask for confirmation.
 - The web page opens a chat at its first unread message when the unread ones
   do not fit on one screen. The chat header shows the size of a group, and the
   chat list says "Yesterday" where it applies.

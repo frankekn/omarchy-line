@@ -166,10 +166,12 @@ anything. An extra press costs one extra refresh.
   `Can't open this link`.
 - Right-click a message to open its menu. The top row has six reactions.
   Below it are **Copy message**, **Copy link**, **Open link**, **Reply**,
-  and **Unsend**. **Copy link** and **Open link** appear only when you
-  right-click a link. **Reply** appears only when the panel can identify the
-  message, and **Unsend** only on your own messages. Images, stickers, and
-  files have the same menu.
+  **Unsend**, and **Delete locally**. **Copy link** and **Open link** appear
+  only when you right-click a link. **Reply** appears only when the panel can
+  identify the message, and **Unsend** only on your own messages. Images,
+  stickers, and files have the same menu.
+- **Unsend** and **Delete locally** ask for confirmation. **Delete locally**
+  removes the message from this computer only and does not unsend it.
 - Click a reaction under a message to add the same reaction. Click your own
   reaction to remove it.
 - Click the quote above a reply to jump to the original message.
@@ -222,6 +224,20 @@ your phone does not hide the chat. The daemon records hidden chats in
 `~/.local/state/enil/hidden.json`. Hiding is not "leave chat": you stay in
 the group on every device.
 
+## Pin or mute a chat
+
+Right-click a chat and choose **Pin** or **Mute**. Pinned chats lead the list
+under a **Pinned** header, most recent first, whatever category they are in. A
+muted chat stays in the list with a dim unread count. It does not move up when
+a message arrives, does not notify, and does not count toward the bar badge.
+The web page shares both settings, and LINE does not know about them.
+
+## Delete a chat on this computer
+
+Right-click a chat, choose **Delete chat (local)**, then confirm. This removes
+the local history and takes the chat off the list until a new message arrives.
+It does not change anything on LINE or your other devices.
+
 ## Sort chats into categories
 
 Right-click a chat and open **Category**. Pick an existing category, choose
@@ -236,9 +252,8 @@ automatically. A chat with an official account that is in no category is
 listed under an **Official accounts** header, after **Uncategorized**. One you
 put in a category stays in that category. The header cannot be renamed, moved
 or deleted, and it appears and disappears by itself as the daemon learns which
-accounts are official. The panel does not sort by pin, so a pinned official
-chat moves to **Official accounts** too unless it has a category. **Uncategorized**
-shows whenever a category or **Official accounts** is drawn.
+accounts are official. A pinned chat is under **Pinned** instead.
+**Uncategorized** shows whenever another header is drawn.
 
 Right-click a section header to **Rename**, **Move up**, **Move down**, or
 **Delete category**. Deleting a category does not delete its chats. They
