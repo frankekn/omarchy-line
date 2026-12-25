@@ -62,8 +62,8 @@ of them must update this page in the same commit.
   is next displayed. A refusal
   during profile setup keeps the saved credentials behind the same pause and
   skips automatic logout. The panel shows `LINE restricted this account
-  (<code>); connection paused — tap to retry`. Automatic traffic starts again
-  only when you tap that line, which runs a manual sync, or log in. A restart
+  (<code>); connection paused` with a **Retry** button. Automatic traffic starts
+  again only when you run a manual sync, as that button does, or log in. A restart
   does not lift it: the daemon keeps the pause in `restriction.json`, and at
   the next start it does not log in on its own. The login screen then shows
   `LINE restricted this account — log in later`, and a login that succeeds or

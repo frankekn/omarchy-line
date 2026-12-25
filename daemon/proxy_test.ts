@@ -42,6 +42,12 @@ async function waitUntil(
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+function delay(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+
 async function unixRpc(
   sockPath: string,
   req: Record<string, unknown>,
@@ -869,6 +875,39 @@ Deno.test("remote proxy blocks cross-account sendFile, isolates slow media, and 
     await upstreamLoop.catch(() => {});
     await Deno.remove(hostDir, { recursive: true }).catch(() => {});
     await Deno.remove(clientDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("remote proxy reconnects at once on a manual sync", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-client-retry-" });
+  let attempts = 0;
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    () => {
+      attempts++;
+      return new Response(null, { status: 503 });
+    },
+  );
+  const proxy = await startRemoteProxy({
+    remoteUrl: `http://127.0.0.1:${(server.addr as Deno.NetAddr).port}`,
+    stateDir,
+    log: () => {},
+    sweepIntervalMs: 0,
+  });
+  try {
+    // The waits double from one second, so the next one is four.
+    await waitUntil(() => attempts === 3, "three attempts", 8_000);
+    await delay(200);
+    await unixRpc(`${stateDir}/sock`, { id: 1, cmd: "state" });
+    await delay(300);
+    assertEquals(attempts, 3, "other commands wait for the backoff");
+    const reply = await unixRpc(`${stateDir}/sock`, { id: 2, cmd: "sync" });
+    assertEquals(reply.ok, false);
+    await waitUntil(() => attempts === 4, "the immediate attempt", 1_000);
+  } finally {
+    await proxy.close();
+    await server.shutdown();
+    await Deno.remove(stateDir, { recursive: true }).catch(() => {});
   }
 });
 

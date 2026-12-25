@@ -31,7 +31,7 @@ Item {
   function linkNoticeText() {
     var l = harness.state && harness.state.link ? harness.state.link : null
     if (!l || String(l.push || "") !== "down") return ""
-    return "LINE 連線中斷，重連中，點此立即重連"
+    return "LINE 連線中斷，重連中（3 分）；目前顯示 500 個聊天室，尚有聊天室未載入；搜尋範圍僅限已載入資料"
   }
 
   Item {
@@ -44,7 +44,7 @@ Item {
   // The shipped shape of Panel.qml's linkNoticeSlot/linkNotice, minus the
   // shell-only bits (Style/Color/fonts): the Item owns topMargin and height,
   // the Text keeps only what draws -- and, load-bearing for the loop, the
-  // full-width anchors and elide that make QQuickText re-layout on resize.
+  // anchors, wrapping and elide that make QQuickText re-layout on resize.
   Item {
     id: linkNoticeSlot
     anchors.top: listHero.bottom
@@ -56,17 +56,21 @@ Item {
     Text {
       id: linkNotice
       anchors.left: parent.left
-      anchors.right: parent.right
+      anchors.right: linkRetryBtn.visible ? linkRetryBtn.left : parent.right
+      anchors.rightMargin: linkRetryBtn.visible ? 10 : 0
       visible: text !== ""
       text: harness.linkNoticeText()
+      wrapMode: Text.Wrap
+      maximumLineCount: 4
       elide: Text.ElideRight
+    }
 
-      MouseArea {
-        id: linkHover
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-      }
+    Text {
+      id: linkRetryBtn
+      anchors.top: parent.top
+      anchors.right: parent.right
+      visible: linkNotice.visible
+      text: "重試"
     }
   }
 
@@ -98,6 +102,8 @@ Item {
       compare(linkNoticeSlot.height, linkNotice.implicitHeight,
               "to exactly the text's implicit height")
       compare(linkNoticeSlot.anchors.topMargin, 6, "and the margin is back")
+      verify(linkNotice.lineCount > 1, "a long sentence wraps")
+      verify(linkNotice.x + linkNotice.width <= linkRetryBtn.x, "beside the button, not under it")
 
       setPush("up")
       compare(linkNotice.visible, false, "recovered -> gone again")

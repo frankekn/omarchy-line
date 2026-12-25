@@ -123,7 +123,8 @@ daemon 在 `~/.local/state/enil/`（或 `$XDG_STATE_HOME/enil/`）保存四項 s
 媒體與訊息快取仍各自使用獨立程序與狀態目錄。合併程序需要先隔離所有模組層級快取，也會
 擴大程序崩潰時的影響範圍。變更這些邊界前，先比較各帳號的 `[resources]` 取樣與快取未命中次數。
 
-`state.json` 的 `updatedAt` 超過 3 分鐘沒動，面板就顯示 `DAEMON 離線`。
+`state.json` 的 `updatedAt` 超過 3 分鐘沒動，面板就顯示 `DAEMON 離線`。遠端代理模式則
+顯示 `遠端主機離線` 和**重試**按鈕。
 
 網頁版（[web.zh-TW.md](web.zh-TW.md)）是 daemon 的另一個 client，不是第三個
 session 擁有者。有設 `ENIL_WEB_ADDR` 時，daemon 會同時提供 `daemon/web/`。
@@ -270,15 +271,15 @@ daemon 會同步取消訊號。手動解除限制後，新工作可取得新訊�
 限制回覆仍會生效。更換 client 或登入代次也會取消舊工作。daemon 開始關閉後，新工作無法
 再取得有效訊號。
 
-面板把 link 顯示成提示列，這一行可以點：
+面板把 link 顯示成提示列，旁邊有**重試**按鈕：
 
-- 英文：`LINE restricted this account (EXCESSIVE_ACCESS); connection paused — tap to retry`
-- 繁體中文：`LINE 限制了這個帳號（EXCESSIVE_ACCESS），已暫停連線，點此重試`
+- 英文：`LINE restricted this account (EXCESSIVE_ACCESS); connection paused`
+- 繁體中文：`LINE 限制了這個帳號（EXCESSIVE_ACCESS），已暫停連線`
 
 登入時碰到這些代碼，登入畫面會顯示 `LINE 限制了這個帳號，稍後再登入`，daemon 保留
 已存的憑證並等待。
 
-只有你能解除暫停。點提示列會執行一次手動同步，登入也會解除。等待期間 daemon 保留
+只有你能解除暫停。「重試」會執行一次手動同步，登入也會解除。等待期間 daemon 保留
 session：不撤銷 token，聊天列表和草稿都還在。結束 session 的話，可能只是一小時的
 流量限制，卻要你重新掃一次 QR 碼。
 

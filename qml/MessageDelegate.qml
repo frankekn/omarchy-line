@@ -40,7 +40,7 @@ Column {
   readonly property bool mine: !systemEvent && String(modelData.from || "") === panel.myMid
   readonly property bool grouped:
     /^[cr]/.test(String(panel.activeChat ? panel.activeChat.mid || "" : ""))
-  readonly property real avatarSize: Math.round(Style.space(20) * panel.fontScale)
+  readonly property real avatarSize: Math.round(Style.space(28) * panel.fontScale)
   readonly property real leftInset: grouped && !mine ? avatarSize + Style.space(6) : 0
   readonly property real rightInset: Style.space(10)
   // 剩下的四分之一留給旁邊的時間與已讀，也讓兩邊一眼就分得開。
@@ -54,6 +54,13 @@ Column {
     : thumb.visible ? thumb.height
     : flexStrip.visible ? flexStrip.height
     : stickerImg.visible ? stickerImg.height : bubble.height
+  // 旁邊放不下時間（和滑過去才出現的 ⋯）時改放到下面，排成一行。字級調大、
+  // 視窗切窄時才會發生。寬度要拿文字自己的，拿排好的那一塊會繞成迴圈。
+  readonly property real metaNatural: Math.max(clockLabel.implicitWidth,
+    readLabel.visible ? readLabel.implicitWidth : 0,
+    editedLabel.visible ? editedLabel.implicitWidth : 0)
+  readonly property bool metaBelow: leftInset + tailWidth + Style.space(8) + metaNatural
+    + moreButton.width + rightInset > width
   function sideX(w) {
     return msgDelegate.mine ? msgDelegate.width - msgDelegate.rightInset - w : msgDelegate.leftInset
   }
@@ -109,15 +116,14 @@ Column {
 
   // 誰說的。群組裡同一個人連著講的那幾則只有第一則掛大頭貼和名字 ——
   // 每一則都掛的話，一長串下來就是一排一模一樣的圓圈。1:1 看左右就知道是誰。
-  Row {
+  // 大頭貼比名字高，往下伸到泡泡左邊留的那一條裡，不另外佔高度。
+  Item {
     width: parent.width
+    height: senderName.implicitHeight + Style.space(2)
     visible: msgDelegate.withAvatar
-    spacing: Style.space(6)
 
     AvatarBadge {
       panel: msgDelegate.panel
-      anchors.verticalCenter: parent.verticalCenter
-      visible: msgDelegate.withAvatar
       width: msgDelegate.avatarSize
       height: width
       picture: msgDelegate.modelData.fromAvatar || ""
@@ -126,10 +132,10 @@ Column {
     }
 
     Text {
+      id: senderName
       textFormat: Text.PlainText
-      // Row 只管 x，寬度要自己扣掉左邊那顆臉，不然長名字會超出去。
+      x: msgDelegate.avatarSize + Style.space(6)
       width: Math.max(0, parent.width - x)
-      anchors.verticalCenter: parent.verticalCenter
       text: msgDelegate.modelData.fromName || "?"
       color: msgDelegate.panel.dim
       font.family: msgDelegate.panel.fontFamily
@@ -449,13 +455,15 @@ Column {
     id: metaAnchor
     visible: !msgDelegate.systemEvent
     width: parent.width
-    height: Math.max(1, metaLines.implicitHeight - msgDelegate.tailHeight)
+    height: msgDelegate.metaBelow ? metaLines.implicitHeight
+      : Math.max(1, metaLines.implicitHeight - msgDelegate.tailHeight)
 
     // 右鍵選單的另一個入口，滑鼠移到這一則才出現，掛在時間的外側。
     IconButton {
       id: moreButton
       panel: msgDelegate.panel
       visible: rowHover.hovered || hovered
+      activeFocusOnTab: false
       anchors.bottom: parent.bottom
       width: Math.round(Style.space(20) * msgDelegate.panel.fontScale)
       height: width
@@ -468,18 +476,22 @@ Column {
       onClicked: msgDelegate.panel.openMessageMenu(moreButton, 0, moreButton.height, msgDelegate.modelData)
     }
 
-    Column {
+    Grid {
       id: metaLines
       anchors.bottom: parent.bottom
-      x: msgDelegate.mine
+      columns: msgDelegate.metaBelow ? 3 : 1
+      columnSpacing: Style.space(6)
+      horizontalItemAlignment: msgDelegate.mine ? Grid.AlignRight : Grid.AlignLeft
+      x: msgDelegate.metaBelow ? msgDelegate.sideX(width)
+        : msgDelegate.mine
         ? msgDelegate.sideX(msgDelegate.tailWidth) - width - Style.space(6)
         : msgDelegate.leftInset + msgDelegate.tailWidth + Style.space(6)
 
       // 已讀。只有自己傳的訊息才有 —— LINE 回報的是「誰讀了我送的」，
       // 不是反過來。什麼都不知道的時候 readText 回空字串，這一列就不存在。
       Text {
+        id: readLabel
         textFormat: Text.PlainText
-        anchors.right: parent.right
         visible: text.length > 0
         text: msgDelegate.panel.readText(msgDelegate.modelData)
         color: msgDelegate.panel.dim
@@ -489,8 +501,8 @@ Column {
 
       // 自己一行：跟時間併排的話，窄面板上會被切掉。
       Text {
+        id: editedLabel
         textFormat: Text.PlainText
-        anchors.right: msgDelegate.mine ? parent.right : undefined
         visible: msgDelegate.modelData.edited === true
         text: msgDelegate.panel.tr("msg.edited")
         color: msgDelegate.panel.dim
@@ -499,8 +511,8 @@ Column {
       }
 
       Text {
+        id: clockLabel
         textFormat: Text.PlainText
-        anchors.right: msgDelegate.mine ? parent.right : undefined
         text: msgDelegate.panel.clockText(msgDelegate.modelData.time)
         color: msgDelegate.panel.dim
         font.family: msgDelegate.panel.fontFamily
