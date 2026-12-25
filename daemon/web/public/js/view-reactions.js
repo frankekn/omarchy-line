@@ -57,8 +57,9 @@ export function createReactionsView(ctx) {
     setAvatar(avatar, person.avatarPath, name);
     row.append(avatar, el("span", "reaction-person-name", name));
     if (person.mine) row.append(el("span", "reaction-person-me", t("me")));
-    const label = reactionLabel(t, person.type);
-    const face = el("span", "reaction-person-face", label.face);
+    const label = reactionLabel(t, person, ctx.sticonName);
+    const face = el("span", "reaction-person-face");
+    face.append(label.face);
     face.setAttribute("role", "img");
     face.setAttribute("aria-label", label.name);
     row.append(face);

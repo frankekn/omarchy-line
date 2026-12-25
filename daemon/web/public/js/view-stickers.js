@@ -9,6 +9,7 @@ import {
   makeBackButton,
   safeImage,
 } from "./dom.js";
+import { soundMark } from "./sticker-sound.js";
 const RECENT = "recent";
 // A phone's keyboard needs about a quarter of a second to come or go.
 const KEYBOARD_MS = 400;
@@ -89,17 +90,21 @@ export function createStickersView(ctx) {
   }
 
   function hidePreview() {
+    if (previewed) ctx.stopStickerSound();
     previewed?.setAttribute("aria-pressed", "false");
     previewed = null;
     preview.hidden = true;
   }
-  function showPreview(button, url, send) {
+  function showPreview(button, url, sound, send) {
     hidePreview();
     previewed = button;
     button.setAttribute("aria-pressed", "true");
     previewSend.replaceChildren(safeImage(url, "", ""));
     previewSend.onclick = send;
     preview.hidden = false;
+    if (!sound) return;
+    previewSend.append(soundMark());
+    ctx.playStickerSound(sound);
   }
   /** A phone keeps the picker open for the next one. */
   function stickerSent() {
@@ -119,8 +124,9 @@ export function createStickersView(ctx) {
     button.append(safeImage(stillUrl(url), "", ""));
     const send = () => ctx.selectSticker(pack, sticker, url);
     button.addEventListener("click", () => {
-      if (touch.matches && previewed !== button) showPreview(button, url, send);
-      else send();
+      if (touch.matches && previewed !== button) {
+        showPreview(button, url, httpsUrl(sticker.soundUrl), send);
+      } else send();
     });
     return button;
   }

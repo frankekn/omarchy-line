@@ -138,6 +138,100 @@ Deno.test("junk in the raw list costs only its own row", async () => {
   assertEquals(m.reactionsFromRaw(undefined).size, 0);
 });
 
+const PACK = "670e0cce840a8236ddd4ee4c";
+const MOON = `sticon:${PACK}:001`;
+const CONY = `sticon:${PACK}:018`;
+const moonUrl =
+  `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${PACK}/android/001.png`;
+
+Deno.test("a LINE emoji is read in every shape LINE and the archive have", () => {
+  const paid = (version: unknown) => ({
+    paidReactionType: {
+      productId: PACK,
+      emojiId: "001",
+      resourceType: 1,
+      version,
+    },
+  });
+  const shapes = [
+    paid(3),
+    paid("3"),
+    paid({ value: 3n, toString: () => "3" }),
+    { "2": { "1": PACK, "2": "001", "3": 1, "4": 3 } },
+    // What our own overlay keeps.
+    protocolMod.rawReactionType(MOON),
+  ];
+  for (const reactionType of shapes) {
+    const byUser = protocolMod.reactionsFromRaw([
+      { fromUserMid: PEER, reactionType },
+    ]);
+    assertEquals([...byUser], [[PEER, MOON]]);
+  }
+  // Ids that cannot go into a link are no reaction.
+  for (
+    const ids of [
+      { productId: "../x", emojiId: "001" },
+      { productId: PACK },
+      { productId: PACK, emojiId: "0:1" },
+      {},
+    ]
+  ) {
+    assertEquals(
+      protocolMod.reactionsFromRaw([
+        { fromUserMid: PEER, reactionType: { paidReactionType: ids } },
+      ]).size,
+      0,
+    );
+  }
+});
+
+Deno.test("a reaction op carries a LINE emoji, and its version may be text", () => {
+  const ev = protocolMod.talkOpEvent({
+    type: "NOTIFIED_SEND_REACTION",
+    param1: "18000000000003",
+    param2: JSON.stringify({
+      chatMid: GROUP,
+      curr: {
+        paidReactionType: {
+          productId: PACK,
+          emojiId: "001",
+          resourceType: 1,
+          version: "3",
+        },
+      },
+    }),
+    param3: PEER,
+  }, ME);
+  assertEquals(ev?.reaction, MOON);
+});
+
+Deno.test("LINE emoji follow the six, by count and then by who came first", () => {
+  const m = protocolMod;
+  const byUser = new Map([
+    ["a", CONY],
+    ["b", MOON],
+    ["c", "OMG"],
+    [ME, MOON],
+    ["d", "NICE"],
+  ]);
+  const types = () => m.summariseReactions(byUser, ME).map((row) => row.type);
+  assertEquals(m.summariseReactions(byUser, ME)[2], {
+    type: MOON,
+    url: moonUrl,
+    count: 2,
+    mine: true,
+  });
+  assertEquals(types(), ["NICE", "OMG", MOON, CONY]);
+  m.applyReaction(byUser, ME, "UNDO");
+  assertEquals(types(), ["NICE", "OMG", CONY, MOON]);
+  // A changed choice is a new one; repeating it moves nothing.
+  m.applyReaction(byUser, "a", MOON);
+  m.applyReaction(byUser, "b", CONY);
+  assertEquals(types(), ["NICE", "OMG", MOON, CONY]);
+  m.applyReaction(byUser, "a", MOON);
+  assertEquals(types(), ["NICE", "OMG", MOON, CONY]);
+});
+
 Deno.test("NOTIFIED_READ_MESSAGE is chat, reader, message id", async () => {
   const m = await ops();
   assertEquals(

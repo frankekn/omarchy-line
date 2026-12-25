@@ -309,6 +309,22 @@ export function personName(name) {
   return /^[ucr][0-9a-f]{32}$/i.test(text) ? "" : text;
 }
 
+/** The row of a reaction type. A LINE emoji, `sticon:<pack>:<id>`, has its
+    picture there, as in the daemon's rows. */
+function ownReaction(type) {
+  const [, pack, id] =
+    /^sticon:([0-9A-Za-z]{1,64}):([0-9A-Za-z]{1,32})$/.exec(type) || [];
+  return {
+    type,
+    ...(id && {
+      url:
+        `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${pack}/android/${id}.png`,
+    }),
+    count: 1,
+    mine: true,
+  };
+}
+
 /** A message's reactions once the reader picks `type`, or takes theirs back
     with "UNDO". Everyone has one at most, so a new one replaces the last. */
 export function withOwnReaction(reactions, type) {
@@ -324,7 +340,7 @@ export function withOwnReaction(reactions, type) {
         ? { ...item, count: Number(item.count || 0) + 1, mine: true }
         : item
     )
-    : [...rest, { type, count: 1, mine: true }];
+    : [...rest, ownReaction(type)];
 }
 
 /** What a reply to `message` keeps of it, in the shape of the daemon's
@@ -419,6 +435,7 @@ export function applyEvent(rows, event, myMid, readerCount = 0) {
           hasMedia: false,
           mediaState: "unsent",
           stickerUrl: undefined,
+          stickerSoundUrl: undefined,
           stickerPackageId: undefined,
           flexImages: undefined,
           flexText: undefined,

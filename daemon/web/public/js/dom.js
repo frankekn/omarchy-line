@@ -215,6 +215,7 @@ export function sizeText(size) {
 // text straight away: a re-rendered row is compared with the one on screen,
 // and an image there would refetch, flash and fail again on every update.
 const failedSticons = new Set();
+globalThis.addEventListener?.("online", () => failedSticons.clear());
 /**
  * A LINE emoji. Its stand-in text is the alt text, and it takes the image's
  * place when the CDN does not answer, so the message never loses words.
@@ -225,6 +226,24 @@ function sticonImage(url, text) {
   image.addEventListener("error", () => {
     failedSticons.add(url);
     image.replaceWith(document.createTextNode(text));
+  }, { once: true });
+  return image;
+}
+
+/** A LINE emoji outside a text. Without its picture it is a plain glyph. */
+export function emojiImage(url, alt) {
+  const source = httpsUrl(url);
+  const glyph = () => {
+    const node = icon("sticker");
+    node.classList.add("line-emoji");
+    return node;
+  };
+  if (!source || failedSticons.has(source)) return glyph();
+  const image = safeImage(source, "line-emoji", alt);
+  image.draggable = false;
+  image.addEventListener("error", () => {
+    failedSticons.add(source);
+    image.replaceWith(glyph());
   }, { once: true });
   return image;
 }

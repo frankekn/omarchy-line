@@ -235,6 +235,22 @@ export const WIRE_ERROR_CATALOG = {
   },
   UNSUPPORTED_CHAT: { zh: "不支援的聊天室", en: "Unsupported chat" },
   UNSUPPORTED_REACTION: { zh: "不支援的表情", en: "Unsupported reaction" },
+  STICON_PACK_NOT_OWNED: {
+    zh: "你沒有這組 LINE 表情貼",
+    en: "You don't have this LINE emoji pack",
+  },
+  STICON_PACK_UNREADABLE: {
+    zh: "這組 LINE 表情貼的資料讀不到，請稍後再試",
+    en: "Couldn't read this LINE emoji pack. Try again later.",
+  },
+  STICON_REFUSED: {
+    zh: "LINE 不接受這個表情貼",
+    en: "LINE didn't accept this emoji",
+  },
+  STICONS_LOAD_FAILED: {
+    zh: "LINE 表情貼清單讀不到：{detail}",
+    en: "Couldn't load your LINE emoji: {detail}",
+  },
   FORWARD_UNSUPPORTED: {
     zh: "這種訊息無法轉傳",
     en: "This kind of message can't be forwarded",
@@ -355,6 +371,11 @@ const PATTERN_RULES: Array<{
   {
     re: /^貼圖清單讀不到：(.*)$/s,
     code: "STICKERS_LOAD_FAILED",
+    params: (m) => ({ detail: m[1] }),
+  },
+  {
+    re: /^LINE 表情貼清單讀不到：(.*)$/s,
+    code: "STICONS_LOAD_FAILED",
     params: (m) => ({ detail: m[1] }),
   },
   {

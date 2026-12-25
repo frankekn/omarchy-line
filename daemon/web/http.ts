@@ -8,7 +8,9 @@
 /** The page's policy: its own scripts and styles only, no inline code. */
 export const PAGE_CSP =
   "default-src 'self'; img-src 'self' https: data: blob:; " +
-  "media-src 'self' blob:; style-src 'self'; script-src 'self'; " +
+  // Sticker sounds play straight from LINE's sticker CDN.
+  "media-src 'self' blob: https://stickershop.line-scdn.net; " +
+  "style-src 'self'; script-src 'self'; " +
   "worker-src 'self'; connect-src 'self'; frame-ancestors 'none'; " +
   "base-uri 'none'; form-action 'self'";
 

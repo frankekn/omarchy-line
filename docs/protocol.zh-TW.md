@@ -263,7 +263,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | 無 |
 | `reply` | `chat`, `text`, `replyTo`（要回覆的訊息 id）, `mentions?`, `requestId?` | 無 |
 | `react` | `chat`, `messageId`, `type` | 無 |
-| `reactions` | `chat`, `messageId` | `[{ "mid": "u…", "name": "…", "type": "LOVE", "mine": bool, "avatarPath"?: "…" }]`，照 LINE 列舉的順序 |
+| `reactions` | `chat`, `messageId` | `[{ "mid": "u…", "name": "…", "type": "LOVE", "url"?: "…", "mine": bool, "avatarPath"?: "…" }]`，順序和訊息的 `reactions` 相同 |
 | `unsend` | `chat`, `messageId` | 無 |
 | `deleteChat` | `chat` | 無（僅本機：清除本機 JSONL／`index.db`／草稿／媒體快取並自清單移除，直到收到新訊息）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_FILES_LEFT`：聊天室已刪除，也送出了 `deleteChat` 事件，但有些本機檔案還在；留下的訊息檔會在下次啟動時再刪 |
 | `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_MEDIA_LEFT`：訊息已刪除，也送出了 `deleteMessage` 事件，但有些媒體快取檔還在，之後依媒體快取上限清理 |
@@ -280,6 +280,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `albumPhoto` | `chat`, `albumId`, `oid`, `sid?`（`"a"` \| `"v"`） | `{ "path": "…" }`（存放在 `media/albums/` 的本機快取路徑） |
 | `image` | `url`（`https://` 的公開圖片） | `{ "path": "…" }`（本機快取檔） |
 | `stickers` | `refresh?` | `{ "packages": [ … ] }`，見下 |
+| `sticons` | `refresh?` | `{ "packages": [ … ] }`，`react` 可用的 LINE 表情貼，見 [LINE 表情貼](#line-表情貼) |
 | `sendSticker` | `chat`, `packageId`, `stickerId`, `version?`, `replyTo?`（要回覆的訊息 id）, `requestId?` | 無 |
 | `hide` | `chat` | 無（把那一間從清單上拿掉，記在 `hidden.json`） |
 | `unhide` | `chat` | 無 |
@@ -451,16 +452,19 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
 最多四筆的背景通道，回覆仍靠 `id` 對應，所以可能比後送出的互動指令晚回來。
 傳訊息、回覆、收回等會改變狀態的指令仍照
 接收順序執行。
+`react` 也照接收順序開始，但只有下一個 `react` 會等它：換表情或 `UNDO` 不會跑到前一個表情
+前面，查詢表情貼資料時也不會擋住訊息。
 `forwardMedia` 也照接收順序開始，但可能要先下載原檔，所以後面的指令不等它完成；緊接著送出的
 訊息可能先到。`to` 不支援時，daemon 不下載就直接拒絕。上傳開始前，登出、帳號限制（即使之後已解除），
 或原訊息被收回、在本機刪除，都會讓它停止；連線關閉則不會。拿不到原檔時，不會改送縮圖。上傳中斷而
 LINE 沒有回答時，回覆 `傳送失敗`（`SEND_FAILED`）：訊息可能已經送出，不要自動重送。
 帶 `overtakeSends: true` 的 `history` 不等同一條連線上先前的傳送、草稿更新、`markRead` 與 `reactions`，
-所以回傳的頁面可能還沒有正在傳送的訊息；其他先前的指令仍會等。沒帶這個欄位時，會等全部指令。
+所以回傳的頁面可能還沒有正在傳送的訊息；除了 `react`，其他先前的指令仍會等。
+沒帶這個欄位時，會等 `react` 以外的全部指令。
 背景通道及各連線的佇列都有上限；滿載時，這些指令可能回覆
 `媒體請求過多，請稍後再試`，而不繼續等待。
 
-`chatMedia` 的回覆同樣不等待一般指令，並和下面的 `members` 共用每條連線的上限。
+`chatMedia` 和 `sticons` 的回覆同樣不等待一般指令，並和下面的 `members` 共用每條連線的上限。
 
 `members` 的回覆也不等待一般指令。成員名單使用各 client 共用的十分鐘記憶體快取；
 快取命中時直接回覆。同一群組與 session 的同時查詢共用一次網路請求。
@@ -562,9 +566,12 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 送得出去，只是變成沒有引言的普通訊息，等於默默吃掉使用者挑的那一則。
 
 `react` 的 `type` 是 LINE 的六個預設表情
-`NICE`／`LOVE`／`FUN`／`AMAZING`／`SAD`／`OMG`，外加把自己的收回來的 `UNDO`；
+`NICE`／`LOVE`／`FUN`／`AMAZING`／`SAD`／`OMG`、寫成 `sticon:<productId>:<emojiId>` 的
+LINE 表情貼，或把自己的收回來的 `UNDO`；
 其他一律回 `{ok:false, error:"不支援的表情"}`。一個人在同一則訊息上只會有一個表情，
-再送一次就是換掉，不是疊加。
+再送一次就是換掉，不是疊加。帳號沒有的表情貼會被 daemon 或 LINE 拒絕，代碼是
+`STICON_PACK_NOT_OWNED`；`STICON_REFUSED` 表示 LINE 不接受這個表情貼，
+`STICONS_LOAD_FAILED` 表示讀不到帳號擁有的清單。失敗的表情 daemon 不會自己重送。
 
 `reactions` 列出一則訊息有誰按了表情，一人一筆，也包含自己（`mine`）。資料來自 daemon
 記憶體裡的表情，所以啟動後還沒讀過的訊息，或不認得的訊息，都回空陣列。只有還不知道的
@@ -637,6 +644,7 @@ mediaPath?, mediaCached?, fileName?, fileSize?}`，欄位意義和 `history` 相
 ```
 
 daemon 不檢查 `iconUrl` 的檔案是否存在；讀不到時，請改用該貼圖包的第一張貼圖。
+有聲貼圖包的每張貼圖另有 `soundUrl`，是同一個 CDN 上的 m4a，daemon 同樣不檢查它是否存在。
 
 daemon 快取一小時，`{"cmd":"stickers","refresh":true}` 會重抓（同一刻只會有一輪在跑，
 兩個面板同時開不會變成兩倍的請求）。清單來自 LINE 貼圖小舖的
@@ -665,10 +673,40 @@ list 的欄位不是陣列、或整包不是物件也不是陣列）是
 那一包裡：`stickers` 是空的那幾包本來就沒得檢查，擋下來等於把 daemon 讀不到清單這件事
 算在使用者頭上。貼圖**不走 E2EE**（內容就是 metadata，而 metadata 本來就不加密），
 送出之後跟 `send` 一樣由 LINE 把自己送出的推回來，面板收到的是 `message` 事件。
-整包是動態的（`animated`）就多帶一個 `STKOPT: "A"`，靜態的那幾包整個欄位不帶。
-linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`，不帶的話連
+整包是動態的（`animated`）就多帶一個 `STKOPT: "A"`，有聲的帶 `"S"`，兩者都有帶 `"AS"`，
+其他貼圖包整個欄位不帶。
+linejs 的 `getStickerURL()` 只有看到 `A` 才給 `sticker_animation.png`，不帶的話連
 自己推回來的那則都是不會動的那一格。面板畫的時候再換回靜態網址：APNG 在 Qt 裡只
 畫得出第一格，一張卻要幾百 KB。
+
+## LINE 表情貼
+
+`sticons` 列出可以用來按表情的 LINE 表情貼：
+
+```jsonc
+{ "packages": [
+  { "id": "670e0cce840a8236ddd4ee4c",
+    "name": "LINE Basic Emoji",
+    "version": 3,
+    "animated": false,
+    "iconUrl": "https://stickershop.line-scdn.net/sticonshop/v1/product/670e0cce840a8236ddd4ee4c/android/tab_on.png",
+    "sticons": [
+      { "id": "001",
+        "url": "https://stickershop.line-scdn.net/sticonshop/v1/sticon/670e0cce840a8236ddd4ee4c/android/001.png",
+        "alt": "heart eyes Moon" }    // LINE 提供的英文說明，可能是空字串
+    ] }
+] }
+```
+
+最前面是 LINE 自己的兩組，接著是帳號擁有的，最多 100 組，保留一小時，登出時清除。讀不到小舖時，
+回覆是上次列出的那幾組，沒有的話只有 LINE 自己的兩組，並在 `error` 說明原因（和拒絕一樣附上
+`code` 與 `params`）；下一次請求會再問一次小舖。讀不到 `meta.json` 的那一組沿用上次的內容；
+從來沒讀到過時 `sticons` 是空陣列，`animated` 不代表任何事，下一次請求會再讀一次。
+daemon 不檢查圖片是否存在。
+
+`react` 不等這份清單。LINE 自己的兩組不需要查詢。帳號擁有的，即使清單超過一小時也直接使用，
+並在背景更新，帳號受限期間除外。只有這個 session 從沒拿到清單時才會問小舖，而且失敗後一分鐘內
+不再問。從沒讀到過內容的那一組，這時只重讀那一組；仍然讀不到就以 `STICON_PACK_UNREADABLE` 拒絕。
 
 `unsend` 只收得回**自己傳的**訊息，別人的回
 `{ok:false, error:"只能收回自己傳的訊息"}`；daemon 是從自己的游標表看送出者的，
@@ -714,6 +752,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `flexLinks` | object[] | `FLEX` 卡片會開啟網頁；`{ label, url }`，只收 `https://`，最多 20 個不同網頁。指向同一網頁的按鈕，每種標籤各列一筆，這類額外標籤最多 40 筆；超過上限的按鈕，標籤留在 `flexText` |
 | `richImage` | object | `RICH` 且有可讀的 `https://` 圖片；`{ image, width, height, areas }`。每個區域是 `{ label, url, x, y, width, height }`，單位和 `width` × `height` 相同，只收 `https://` 網頁，最多 50 個。`image` 由 client 直接載入，daemon 不快取 |
 | `stickerUrl` | string | `STICKER` 且 metadata 有 `STKID` |
+| `stickerSoundUrl` | string | `STICKER`，`STKID` 是十進位編號且 `STKOPT` 含有 `S`；`stickershop.line-scdn.net` 上的 m4a，daemon 不檢查檔案是否存在。收回後不帶 |
 | `stickerPackageId` | string | `STICKER` 且 metadata 的 `STKPKGID` 是十進位編號；貼圖包的頁面是 `https://store.line.me/stickershop/product/<id>/zh-Hant` |
 | `photoGroup` | object | LINE 標記為同一次傳送的 `IMAGE`／`VIDEO`；`{ id, index, total }`，`index` 從 1 起算。`id` 相同的訊息是同一組。不是每個傳送端都會標記 |
 | `fileName` | string | metadata 有 `FILE_NAME` |
@@ -724,7 +763,7 @@ linejs 的 `getStickerURL()` 只有看到這個值才給 `sticker_animation.png`
 | `mentions` | object[] | 訊息 metadata 有 `MENTION`；`{ start, end, name, mid? , all? }`，位移單位同上，`all` 的 `name` 是「全部」 |
 | `sticons` | object[] | 可讀的 `NONE` 訊息，且 metadata 的 `REPLACE` 有 LINE 表情貼；`{ start, end, url }`，位移單位同上，已排序且不重疊。`text` 保留每個表情貼的替代文字，例如 `(brown)`，所以 client 可以不理這個欄位；`url` 是 `stickershop.line-scdn.net` 上的靜態 PNG |
 | `replyTo` | object | 這則是回覆（`messageRelationType` 是 `REPLY`）；`{ id, fromName?, text?, contentType?, stickerUrl? }` |
-| `reactions` | object[] | 這則有表情；`[{ type, count, mine }]`，照 LINE 列舉的順序 |
+| `reactions` | object[] | 這則有表情；`[{ type, url?, count, mine }]`。六個預設表情照 LINE 列舉的順序，接著是 LINE 表情貼（`sticon:<productId>:<emojiId>`），數量多的在前，一樣多時先出現的在前。`url` 是 LINE 表情貼的圖片 |
 | `readBy` | object | **只有自己傳的**訊息才有；`{ count, all }` |
 | `fromAvatar` | string | 送出者有大頭貼而且已經抓下來了；本機檔案路徑 |
 | `requestId` | string | 這則訊息對應這個 daemon 一次帶非空 `requestId` 的傳送（見上方傳送約定） |

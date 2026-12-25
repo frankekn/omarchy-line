@@ -41,6 +41,7 @@ Deno.test("persisted messages, edits and history accept the daemon's converted p
       ["STICKER", { STKID: "1" }],
       ["STICKER", { STKID: "1", STKPKGID: "11537" }],
       ["STICKER", { STKID: "1", STKPKGID: "../11537" }],
+      ["STICKER", { STKID: "13", STKPKGID: "11537", STKOPT: "AS" }],
       ["FLEX", {}],
       ["RICH", {
         ALT_TEXT: "sample",
@@ -113,6 +114,44 @@ Deno.test("persisted messages, edits and history accept the daemon's converted p
       assertEquals(parseEventRow({ ...event, payload }), JSON.parse(payload));
     }
   }
+});
+
+Deno.test("a sound sticker carries its sound, and only then", async () => {
+  const sound = async (
+    meta: Record<string, unknown>,
+    contentType = "STICKER",
+  ) =>
+    (await toPluginMessage(
+      {
+        raw: {
+          id: "42",
+          from: "peer",
+          createdTime: 1,
+          contentType,
+          contentMetadata: meta,
+        },
+        text: "",
+        getStickerURL: () => "https://example.org/sticker",
+      } as unknown as TalkMsg,
+      "c1",
+      false,
+      null,
+    )).stickerSoundUrl;
+  const url =
+    "https://stickershop.line-scdn.net/stickershop/v1/sticker/13/android/sticker_sound.m4a";
+  assertEquals(await sound({ STKID: "13", STKOPT: "S" }), url);
+  assertEquals(await sound({ STKID: "13", STKOPT: "AS" }), url);
+  for (const STKOPT of [undefined, "", "A", "P", "T"]) {
+    assertEquals(await sound({ STKID: "13", STKOPT }), undefined);
+  }
+  for (const STKID of ["", "013", "1/../2", "x"]) {
+    assertEquals(await sound({ STKID, STKOPT: "AS" }), undefined);
+  }
+  assertEquals(
+    await sound({ STKID: "13", STKOPT: "AS", UNSENT: "true" }),
+    undefined,
+  );
+  assertEquals(await sound({ STKID: "13", STKOPT: "AS" }, "NONE"), undefined);
 });
 
 function ev(seq: number, kind: PluginEvent["kind"], chat = "c1"): PluginEvent {
@@ -330,6 +369,7 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
             { time: "2" },
             { reactions: [null] },
             { reactions: [{ ...reaction, count: -1 }] },
+            { reactions: [{ ...reaction, url: "" }] },
             { mentions: [{ start: 2, end: 2, all: true, name: "all" }] },
             { sticons: [{ start: 0, end: 3, url: "" }] },
             { sticons: [{ start: 0, end: 99, url: "image" }] },
@@ -339,6 +379,7 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
             { replyTo: { id: "1", contentType: 1 } },
             { replyTo: { id: "1", stickerUrl: 1 } },
             { stickerPackageId: "1/../2" },
+            { stickerSoundUrl: "" },
             { readBy: { count: -1, all: false } },
             { postEvent: { kind: "album", album: "", count: 1 } },
             { chatEvent: { kind: "unknown", actor: "" } },
@@ -389,7 +430,15 @@ Deno.test("replay omits malformed or mismatched payloads and flags the affected 
           {
             kind: "history",
             messages: [
-              { ...message, reactions: [reaction] },
+              {
+                ...message,
+                reactions: [reaction, {
+                  type: "sticon:670e0cce840a8236ddd4ee4c:001",
+                  url: "https://example.org/001.png",
+                  count: 2,
+                  mine: false,
+                }],
+              },
               { ...message, richImage: rich },
               { ...message, photoGroup: { id: "a", index: 1, total: 2 } },
               ...[

@@ -36,6 +36,7 @@ Deno.test("panel and embedded bridge share admission policy", () => {
   assert(PANEL_BACKGROUND_COMMANDS.has("albumPhoto"));
   assert(PANEL_BACKGROUND_COMMANDS.has("members"));
   assert(PANEL_BACKGROUND_COMMANDS.has("reactions"));
+  assert(PANEL_BACKGROUND_COMMANDS.has("sticons"));
 });
 
 Deno.test("logout retires media slots before awaiting cleanup", async () => {
@@ -296,33 +297,35 @@ Deno.test("a stalled members lookup does not hold a later history reply", async 
   }
 });
 
-Deno.test("a send starts while the list of who reacted still looks up names", async () => {
-  const lane = new WorkLane(1);
-  let release: () => void = () => {};
-  const gate = new Promise<void>((resolve) => release = resolve);
-  const conn = controlledConnection([
-    '{"id":1,"cmd":"reactions","chat":"cstub-group","messageId":"1"}\n',
-    '{"id":2,"cmd":"send","chat":"cstub-group"}\n',
-  ]);
-  const serving = servePanelConnection(
-    conn,
-    options(async (req) => {
-      if (req.cmd === "reactions") await gate;
-      return { ok: true, data: req.cmd };
-    }, lane),
-  );
-  try {
-    await waitFor(() => conn.replies().length === 1, "the send was delayed");
-    assertEquals(conn.replies(), [{ ok: true, data: "send", id: 2 }]);
-    assertEquals(lane.active, 0);
-    release();
-    await waitFor(() => conn.replies().length === 2, "the list was missing");
-  } finally {
-    release();
-    conn.finish();
-    await serving;
-  }
-});
+for (const slow of ["reactions", "sticons", "react"]) {
+  Deno.test(`a send starts while ${slow} still looks something up`, async () => {
+    const lane = new WorkLane(1);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => release = resolve);
+    const conn = controlledConnection([
+      `{"id":1,"cmd":"${slow}","chat":"cstub-group","messageId":"1"}\n`,
+      '{"id":2,"cmd":"send","chat":"cstub-group"}\n',
+    ]);
+    const serving = servePanelConnection(
+      conn,
+      options(async (req) => {
+        if (req.cmd === slow) await gate;
+        return { ok: true, data: req.cmd };
+      }, lane),
+    );
+    try {
+      await waitFor(() => conn.replies().length === 1, "the send was delayed");
+      assertEquals(conn.replies(), [{ ok: true, data: "send", id: 2 }]);
+      assertEquals(lane.active, 0);
+      release();
+      await waitFor(() => conn.replies().length === 2, "its reply was missing");
+    } finally {
+      release();
+      conn.finish();
+      await serving;
+    }
+  });
+}
 
 Deno.test("members bypass a full media queue and leave history and send usable", async () => {
   const lane = new WorkLane(4);

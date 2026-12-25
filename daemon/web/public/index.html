@@ -20,6 +20,7 @@
     <link rel="modulepreload" href="/js/controller-send.js">
     <link rel="modulepreload" href="/js/controller-state.js">
     <link rel="modulepreload" href="/js/controller-stickers.js">
+    <link rel="modulepreload" href="/js/controller-sticons.js">
     <link rel="modulepreload" href="/js/controller-upload.js">
     <link rel="modulepreload" href="/js/dom.js">
     <link rel="modulepreload" href="/js/draft-sync.js">
@@ -45,6 +46,7 @@
     <link rel="modulepreload" href="/js/send-reconcile.js">
     <link rel="modulepreload" href="/js/state-wire.js">
     <link rel="modulepreload" href="/js/sticker-recents.js">
+    <link rel="modulepreload" href="/js/sticker-sound.js">
     <link rel="modulepreload" href="/js/sync-engine.js">
     <link rel="modulepreload" href="/js/text.js">
     <link rel="modulepreload" href="/js/view-chats.js">
@@ -69,6 +71,7 @@
     <link rel="modulepreload" href="/js/view-chat-media.js">
     <link rel="modulepreload" href="/js/view-categories.js">
     <link rel="modulepreload" href="/js/view-reactions.js">
+    <link rel="modulepreload" href="/js/view-reaction-picker.js">
     <script type="module" src="/js/app.js"></script>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icon-192.png">
@@ -228,6 +231,12 @@
           d="M2 10.15V14.15C2 16.15 3 17.15 5 17.15H6.43C6.8 17.15 7.17 17.26 7.49 17.45L10.41 19.28C12.93 20.86 15 19.71 15 16.74V7.56C15 4.58 12.93 3.44 10.41 5.02L7.49 6.85C7.17 7.04 6.8 7.15 6.43 7.15H5C3 7.15 2 8.15 2 10.15Z" />
         <path d="M22 14.11L18.04 10.15" />
         <path d="M21.96 10.19L18 14.15" />
+      </symbol>
+      <symbol id="i-sound" viewBox="-1.333 -1.333 26.667 26.667">
+        <path
+          d="M2 10V14C2 16 3 17 5 17H6.43C6.8 17 7.17 17.11 7.49 17.3L10.41 19.13C12.93 20.71 15 19.56 15 16.59V7.41C15 4.43 12.93 3.29 10.41 4.87L7.49 6.7C7.17 6.89 6.8 7 6.43 7H5C3 7 2 8 2 10Z" />
+        <path d="M18 8C19.78 10.37 19.78 13.63 18 16" />
+        <path d="M19.83 5.5C22.72 9.35 22.72 14.65 19.83 18.5" />
       </symbol>
       <symbol id="i-read" viewBox="-1.333 -1.333 26.667 26.667">
         <path
@@ -626,6 +635,30 @@
         <p id="reactions-status" class="loading-message" role="status"
           hidden></p>
         <ul id="reactions-list" class="reactions-list" role="list"></ul>
+      </div>
+    </dialog>
+    <dialog id="reaction-picker" class="settings reaction-picker" tabindex="-1"
+      data-i18n-aria-label="moreReactions" aria-label="更多表情">
+      <div class="settings-header">
+        <h2 id="reaction-picker-title"></h2>
+        <button id="reaction-picker-refresh" class="icon-button" type="button"
+          data-i18n-title="refresh"
+          aria-label="重新整理"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button id="reaction-picker-close" class="icon-button" type="button"
+          data-i18n-title="close"
+          aria-label="關閉"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="reaction-picker-tabs" class="sticker-tabs" role="tablist"
+        data-i18n-aria-label="lineEmoji" aria-label="LINE 表情貼"></div>
+      <div id="reaction-picker-panel" class="reaction-picker-panel"
+        role="tabpanel">
+        <div id="reaction-picker-grid" class="reaction-picker-grid"></div>
+      </div>
+      <div class="reaction-picker-notice">
+        <p id="reaction-picker-status" role="status" hidden></p>
+        <button id="reaction-picker-retry" class="secondary" type="button"
+          aria-describedby="reaction-picker-status" data-i18n="retryConnect"
+          hidden>重試</button>
       </div>
     </dialog>
     <dialog id="send-files" class="settings send-files"

@@ -66,6 +66,7 @@ interface StickerItem {
   id: string;
   url: string;
   animated: boolean;
+  soundUrl?: string;
 }
 interface StickerPackage {
   id: string;
@@ -249,6 +250,29 @@ Deno.test("hasAnimation and stickerResourceType each mark the whole package", as
   );
 });
 
+Deno.test("hasSound and a SOUND resource type each give every sticker its sound", async () => {
+  const m = await mod();
+  const base = { title: { en: "x" }, stickers: [{ id: 7 }, { id: 8 }] };
+  const read = (extra: Record<string, unknown>) =>
+    m.parseProductInfo("2", { ...base, ...extra }).stickers;
+  const sounds = ["7", "8"].map((id) =>
+    `https://stickershop.line-scdn.net/stickershop/v1/sticker/${id}/android/sticker_sound.m4a`
+  );
+  for (
+    const [extra, animated] of [
+      [{ hasSound: true }, false],
+      [{ stickerResourceType: "SOUND" }, false],
+      [{ stickerResourceType: "ANIMATION_SOUND" }, true],
+    ] as const
+  ) {
+    assertEquals(read(extra).map((s) => s.soundUrl), sounds);
+    assertEquals(read(extra)[0].animated, animated);
+  }
+  for (
+    const extra of [{}, { hasSound: false, stickerResourceType: "ANIMATION" }]
+  ) assertEquals(read(extra).some((s) => "soundUrl" in s), false);
+});
+
 Deno.test("a version the JSON does state is kept", async () => {
   const m = await mod();
   const pkg = m.parseProductInfo("2", {
@@ -341,6 +365,7 @@ function pack(
   version: number,
   ids: string[],
   animated: boolean,
+  sound = false,
 ): Record<string, unknown> {
   const file = animated ? "sticker_animation.png" : "sticker.png";
   return {
@@ -351,6 +376,7 @@ function pack(
       id: s,
       url: `${CDN}/${s}/android/${file}`,
       animated,
+      ...(sound ? { soundUrl: `${CDN}/${s}/android/sticker_sound.m4a` } : {}),
     })),
   };
 }
@@ -390,6 +416,15 @@ Deno.test("an animated package sends STKOPT, or it arrives frozen", async () => 
     STKVER: "7",
     STKOPT: "A",
   });
+});
+
+Deno.test("a package with sounds says so, or it arrives silent", async () => {
+  const m = await mod();
+  const option = (animated: boolean, id = "7") =>
+    meta(m.stickerArgs(GROUP, pack("2", 1, ["7"], animated, true), id)).STKOPT;
+  assertEquals(option(true), "AS");
+  assertEquals(option(false), "S");
+  assertEquals(option(true, "88888"), "AS");
 });
 
 Deno.test("a sticker the package never listed follows the package", async () => {

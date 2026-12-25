@@ -1167,6 +1167,7 @@ Deno.test("a recalled sticker or photo leaves neither its kind nor its picture i
         time: 1,
         contentType: quote.contentType,
         stickerUrl: quote.stickerUrl,
+        stickerSoundUrl: "https://example.com/secret.m4a",
         stickerPackageId: "11537",
       },
       { id: "2", from: "b", text: "reply", time: 2, replyTo: quote },

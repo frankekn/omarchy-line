@@ -42,6 +42,18 @@ Deno.test("each account has its own list, and a logout forgets only that one", (
   assertEquals(store.values.size, 1);
 });
 
+Deno.test("LINE emoji have a list of their own beside the stickers", () => {
+  const store = storage();
+  const stickers = makeRecentStickers(() => store as unknown as Storage);
+  const emoji = makeRecentStickers(() => store as unknown as Storage, "emoji:");
+  stickers.add("me", "1", "4");
+  emoji.add("me", "1", "001");
+  assertEquals(ids(stickers, "me"), ["4"]);
+  emoji.forget("me");
+  assertEquals(ids(emoji, "me"), []);
+  assertEquals(ids(stickers, "me"), ["4"]);
+});
+
 Deno.test("a damaged or blocked storage is an empty list", () => {
   const store = storage();
   const recents = makeRecentStickers(() => store as unknown as Storage);

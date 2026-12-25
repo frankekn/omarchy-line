@@ -202,11 +202,19 @@ read receipt and cannot lift an account restriction.
   and roughly when the image was fetched. The request is a plain `GET` with
   no cookies and no LINE token. The daemon refuses `http:` addresses and
   hosts that resolve to private addresses.
+- The list of LINE emoji for reactions comes from LINE's sticker shop, and each
+  pack's contents from LINE's public CDN, without your LINE token. The daemon
+  asks when you open that list, or react with an emoji from a pack you own, and
+  keeps the answer for an hour. If the shop fails, reactions leave it alone for a
+  minute. A reaction uses an older list at once and renews it in the background,
+  never while the account is restricted.
 - The web page loads stickers and the pictures of their packs, LINE emoji in
-  messages, FLEX images, and the pictures official accounts send as rich
+  messages, reactions and the reaction picker, FLEX images, and the pictures
+  official accounts send as rich
   messages directly from their HTTPS URLs. Their hosts can see the browser's
   IP address and the requested URL; the browser's own third-party cookie
-  settings also apply.
+  settings also apply. Playing a sticker's sound fetches it from LINE's sticker
+  CDN in the same way, only when you tap the sticker.
 - Opening a person from a group whose messages are not stored here asks LINE
   once per login for the newest messages with them, also when they are not in
   the chat list, even if the answer was empty. It is the same kind of read as
@@ -310,7 +318,8 @@ login.
 
 Each browser also stores its web sign-in cookie and local drafts, reply
 targets, mentions and unconfirmed sends, keeps the ids of the last 16
-stickers sent from it for each account, keeps offline copies of recent
+stickers sent from it, and of the last 16 LINE emoji used as reactions, for
+each account, keeps offline copies of recent
 chats and history in IndexedDB, and may keep thumbnails and profile pictures
 in its media cache. When a durable replay gap is confirmed, the browser clears
 cached histories for that account in the current profile, including closed chats.

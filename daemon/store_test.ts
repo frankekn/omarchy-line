@@ -9,6 +9,7 @@
  */
 import { assert, assertEquals } from "@std/assert";
 import { Buffer } from "node:buffer";
+import { reactionsFromRaw } from "./modules/protocol.ts";
 import {
   createMessageStore,
   type MessageStoreObserver,
@@ -157,6 +158,32 @@ Deno.test("a reaction overlay lands on the stored message", async () => {
       "NICE",
     );
   });
+});
+
+Deno.test("LINE emoji reactions survive the archive and its compaction", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-store-" });
+  const open = () =>
+    createMessageStore(`${dir}/messages`, {
+      compactMinLines: 2,
+      compactRatio: 2,
+    });
+  try {
+    const byUser = new Map([
+      ["u-peer", "sticon:670e0cce840a8236ddd4ee4c:001"],
+      ["u-other", "NICE"],
+    ]);
+    const store = open();
+    store.append(ME, CHAT, [msg(1, "a")]);
+    await store.flush();
+    await store.tail(ME, CHAT, 10);
+    for (let i = 0; i < 9; i++) store.reactions(ME, CHAT, "1", byUser);
+    await store.flush();
+    assertEquals(await diskLines(dir), 1);
+    const tail = await open().tail(ME, CHAT, 10);
+    assertEquals(reactionsFromRaw(tail?.[0]?.reactions), byUser);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("pageBefore anchors and never crosses the anchor", async () => {

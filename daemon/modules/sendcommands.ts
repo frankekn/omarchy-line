@@ -7,9 +7,13 @@
  */
 import type { Client } from "@evex/linejs";
 import { pooledMap } from "../pool.ts";
+import { classifyWireError } from "../wire-errors.ts";
 import type { ForwardMediaArgs } from "./forward-media.ts";
 import type { CommandSession } from "./session.ts";
 import type { SentRequestStore } from "./sentrequests.ts";
+import { sticonReaction, summariseReactions } from "./protocol.ts";
+import type { PluginSticonPackage } from "./sticons.ts";
+import { errorChainText } from "./text.ts";
 import type {
   Json,
   MessageCursor,
@@ -54,9 +58,16 @@ export interface SendCommandDeps {
     getPackages: (refresh: boolean) => Promise<unknown[]>,
     send: (args: TalkMessageArgs) => Promise<unknown>,
   ): Promise<Json>;
-  /** In LINE's enum order. */
+  /** With `error`, the packs may be too few or out of date. */
+  sticonPackages(
+    refresh: boolean,
+  ): Promise<{ packages: PluginSticonPackage[]; error?: string }>;
+  /** What a reaction says of its pack, or why there is none. */
+  sticonPack(
+    productId: string,
+  ): Promise<{ version: number; animated: boolean } | string>;
   reactionPickable: readonly string[];
-  /** message id -> reactor mid -> reaction name. */
+  /** message id -> reactor mid -> reaction type. */
   reactionsByMessage: ReadonlyMap<string, ReadonlyMap<string, string>>;
   warmNames(mids: string[]): Promise<unknown>;
   /** The mid itself when no name is known. */
@@ -100,6 +111,7 @@ const SEND_COMMANDS = new Set([
   "reply",
   "stickers",
   "sendSticker",
+  "sticons",
   "react",
   "reactions",
   "unsend",
@@ -128,6 +140,17 @@ export function handlePreLoginClipboardCommand(
 export function sentMessageId(message: unknown): string | undefined {
   const id = (message as { id?: unknown } | null | undefined)?.id;
   return id === undefined || id === null ? undefined : String(id);
+}
+
+/** What LINE's refusal of a LINE emoji means, or null for any other error. */
+function sticonRefusal(error: unknown): string | null {
+  const text = errorChainText(error);
+  if (/USER_NOT_STICON_OWNER|(?:^|\s|"code":\s*"?)121\b/.test(text)) {
+    return "你沒有這組 LINE 表情貼";
+  }
+  return /invalid paidReactionType/i.test(text)
+    ? "LINE 不接受這個表情貼"
+    : null;
 }
 
 // A send can succeed after logout. Keep its outcome, but never revive a
@@ -225,16 +248,44 @@ async function runSendCommand(
     return res;
   }
 
+  if (cmd === "sticons") {
+    const data = await deps.sticonPackages(req.refresh === true);
+    return {
+      ok: true,
+      data: { ...data, ...(data.error ? classifyWireError(data.error) : {}) },
+    };
+  }
+
   if (cmd === "react") {
     const messageId = String(req.messageId ?? "");
+    const emoji = sticonReaction(String(req.type ?? ""));
     const type = String(req.type ?? "").toUpperCase();
-    if (!deps.reactionPickable.includes(type)) {
+    if (!emoji && !deps.reactionPickable.includes(type)) {
       return { ok: false, error: "不支援的表情" };
     }
     const id = deps.asMessageId(messageId);
     if (id === null) return { ok: false, error: "訊息 id 不對" };
     type Reaction = Parameters<typeof owner.base.talk.react>[0]["reaction"];
-    await owner.base.talk.react({ id, reaction: type as Reaction });
+    let reaction = type as Reaction;
+    if (emoji) {
+      const pack = await deps.sticonPack(emoji.productId);
+      if (typeof pack === "string") return { ok: false, error: pack };
+      if (!deps.sessionIsCurrent(owner, generation)) {
+        return { ok: false, error: "尚未登入" };
+      }
+      reaction = {
+        ...emoji,
+        resourceType: pack.animated ? 2 : 1,
+        version: pack.version || 1,
+      };
+    }
+    try {
+      await owner.base.talk.react({ id, reaction });
+    } catch (error) {
+      const refused = emoji && sticonRefusal(error);
+      if (!refused) throw error;
+      return { ok: false, error: refused };
+    }
     deps.commit(() => deps.refreshChat(String(req.chat ?? "")));
     return { ok: true };
   }
@@ -243,26 +294,32 @@ async function runSendCommand(
     const byUser = deps.reactionsByMessage.get(String(req.messageId ?? ""));
     if (!byUser?.size) return { ok: true, data: [] };
     // Copied before the lookups: a reaction can arrive while they run.
-    const order = deps.reactionPickable;
-    const picked = [...byUser].sort((a, b) =>
-      order.indexOf(a[1]) - order.indexOf(b[1])
+    const picked = summariseReactions(new Map(byUser), "").flatMap((
+      { type, url },
+    ) =>
+      [...byUser].filter(([, chosen]) => chosen === type).map(([mid]) => ({
+        mid,
+        type,
+        url,
+      }))
     );
     // One request for the names nobody has asked for yet, like `members`.
-    await deps.warmNames(picked.map(([mid]) => mid));
+    await deps.warmNames(picked.map(({ mid }) => mid));
     const current = () => deps.sessionIsCurrent(owner, generation);
     const names = await pooledMap(
       picked,
       REACTOR_NAME_WIDTH,
-      ([mid]) => deps.resolveName(mid),
+      ({ mid }) => deps.resolveName(mid),
       current,
     );
     if (!names || !current()) return { ok: false, error: "尚未登入" };
-    const data = picked.map(([mid, type], i): PluginReactor => {
+    const data = picked.map(({ mid, type, url }, i): PluginReactor => {
       const avatarPath = deps.avatar(mid);
       return {
         mid,
         name: names[i] === mid ? "" : names[i],
         type,
+        ...(url ? { url } : {}),
         mine: deps.isMe(mid),
         ...(avatarPath ? { avatarPath } : {}),
       };

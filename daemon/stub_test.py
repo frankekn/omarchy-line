@@ -59,7 +59,7 @@ MSG_REQUIRED = {
 MSG_OPTIONAL = {
     "mediaPath": str, "altText": str, "flexImages": list,
     "flexText": str, "flexLinks": list,
-    "stickerUrl": str, "stickerPackageId": str,
+    "stickerUrl": str, "stickerSoundUrl": str, "stickerPackageId": str,
     "fileName": str, "fileSize": int, "expiresAt": int,
     "mentions": list, "replyTo": dict, "reactions": list, "readBy": dict,
     "fromAvatar": str, "requestId": str, "previewable": bool,
@@ -2708,6 +2708,54 @@ class EventTest(unittest.TestCase):
         self.assertEqual([], self.s.call(cmd="reactions", chat="cstub-family",
                                          messageId="nope")["data"])
 
+    def test_react_takes_a_line_emoji(self):
+        pkg = self.s.call(cmd="sticons")["data"]["packages"][0]
+        first, second = pkg["sticons"][:2]
+        target = self.message("ustub-notes", 0)
+        for sticon in (first, second):
+            rtype = "sticon:%s:%s" % (pkg["id"], sticon["id"])
+            self.assertTrue(self.s.call(cmd="react", chat="ustub-notes",
+                                        messageId=target["id"],
+                                        type=rtype)["ok"])
+            rows = [{"type": rtype, "count": 1, "mine": True,
+                     "url": sticon["url"]}]
+            self.assertEqual(rows, self.message("ustub-notes", 0)["reactions"])
+            self.assertEqual(rows, self.events()[-1]["reactions"])
+        self.assertTrue(self.s.call(cmd="react", chat="ustub-notes",
+                                    messageId=target["id"], type="UNDO")["ok"])
+        self.assertNotIn("reactions", self.message("ustub-notes", 0))
+        res = self.s.call(cmd="react", chat="ustub-notes",
+                          messageId=target["id"], type="sticon:0123abcd:001")
+        self.assertEqual("你沒有這組 LINE 表情貼", res["error"])
+
+    def test_several_kinds_keep_one_order_in_the_bar_and_the_list(self):
+        target = self.message("rstub-lunch", 0)
+        rows = target["reactions"]
+        self.assertEqual([1, 2, 1], [r["count"] for r in rows])
+        self.assertEqual([False, True, False], [r["mine"] for r in rows])
+        self.assertEqual("NICE", rows[0]["type"])
+        self.assertNotIn("url", rows[0])
+        people = self.s.call(cmd="reactions", chat="rstub-lunch",
+                             messageId=target["id"])["data"]
+        a, b, c = rows
+        self.assertEqual([a["type"], b["type"], b["type"], c["type"]],
+                         [p["type"] for p in people])
+        self.assertEqual([None, b["url"], b["url"], c["url"]],
+                         [p.get("url") for p in people])
+
+    def test_sticons_has_the_shape_of_the_contract(self):
+        pkgs = self.s.call(cmd="sticons", refresh=True)["data"]["packages"]
+        self.assertEqual(["670e0cce840a8236ddd4ee4c",
+                          "5ac1bfd5040ab15980c9b435"],
+                         [p["id"] for p in pkgs[:2]])
+        for p in pkgs:
+            self.assertEqual({"id": str, "name": str, "version": int,
+                              "animated": bool, "iconUrl": str,
+                              "sticons": list}, {k: type(p[k]) for k in p})
+            for t in p["sticons"]:
+                self.assertEqual({"id": str, "url": str, "alt": str},
+                                 {k: type(t[k]) for k in t})
+
     def test_react_refuses_what_line_has_no_enum_for(self):
         target = self.message("ustub-notes", 0)
         for bad in ("THUMBSUP", "ALL", ""):
@@ -2783,6 +2831,7 @@ class EventTest(unittest.TestCase):
                         {"cmd": "unsend", "chat": "c", "messageId": "1"},
                         {"cmd": "reactions", "chat": "c", "messageId": "1"},
                         {"cmd": "stickers"},
+                        {"cmd": "sticons"},
                         {"cmd": "sendSticker", "chat": "c", "packageId": "1",
                          "stickerId": "4"},
                         {"cmd": "poke", "chat": "c"},
@@ -2817,7 +2866,10 @@ class StickerTest(unittest.TestCase):
             self.assertEqual(PACKAGE_TYPES, {k: type(p[k]) for k in p})
             self.assertTrue(p["stickers"])
             for t in p["stickers"]:
-                self.assertEqual(STICKER_TYPES, {k: type(t[k]) for k in t})
+                shape = {k: type(t[k]) for k in t}
+                sound = shape.pop("soundUrl", None)
+                self.assertIn(sound, (None, str))
+                self.assertEqual(STICKER_TYPES, shape)
                 self.assertTrue(t["url"].startswith(self.CDN + "/"))
 
     def test_refresh_is_accepted_and_answers_the_same_list(self):
@@ -2857,6 +2909,21 @@ class StickerTest(unittest.TestCase):
         row = next(c for c in self.s.state()["chats"]
                    if c["mid"] == "ustub-notes")
         self.assertEqual("[貼圖]", row["lastText"])
+
+    def test_a_sticker_of_a_pack_with_sounds_carries_its_own(self):
+        pkg = next(p for p in self.packages()
+                   if "soundUrl" in p["stickers"][0])
+        for tid in (pkg["stickers"][1]["id"], "88888"):
+            res = self.s.call(cmd="sendSticker", chat="ustub-notes",
+                              packageId=pkg["id"], stickerId=tid)
+            self.assertTrue(res["ok"], res)
+            sent = self.s.state()["events"][-1]["message"]
+            self.assertEqual("%s/%s/android/sticker_sound.m4a" % (self.CDN, tid),
+                             sent["stickerSoundUrl"])
+        self.assertTrue(self.s.call(cmd="unsend", chat="ustub-notes",
+                                    messageId=sent["id"])["ok"])
+        gone = self.s.call(cmd="history", chat="ustub-notes", count=1)["data"]
+        self.assertNotIn("stickerSoundUrl", gone[-1])
 
     def test_malformed_ids_are_refused_before_anything_is_sent(self):
         before = len(self.s.state()["events"])

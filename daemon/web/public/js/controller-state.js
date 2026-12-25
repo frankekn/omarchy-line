@@ -247,6 +247,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         model.files?.clear();
         ctx.closeChat();
         model.stickerPacks = null;
+        model.sticonPacks = null;
+        model.sticonsError = "";
         ctx.clearAccountCache(previousAccount);
         ctx.clearMediaCache();
         clearAccountSends(model, previousAccount);
@@ -268,6 +270,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
     } else if (loggedOut) {
       const forgotten = ctx.clearLastAccount(previousAccount);
       ctx.forgetStickers?.(forgotten);
+      ctx.forgetSticons?.(forgotten);
       if (previousAccount) ctx.clearAccountCache(previousAccount);
       else ctx.clearAllLocalCache();
       ctx.clearMediaCache();
@@ -282,6 +285,8 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       ctx.renderSuggestions?.();
       ctx.closeChat();
       model.stickerPacks = null;
+      model.sticonPacks = null;
+      model.sticonsError = "";
     }
     if (!bootstrap && (loggedIn || loggedOut || accountSwitch)) {
       ctx.flushSendQueue();
@@ -490,6 +495,7 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
       model.account,
       model.readerCount,
     );
+    if (event.messageId) ctx.updateReactionPicker?.(String(event.messageId));
     const receipt = event.kind === "message" && event.message?.id &&
         event.message.from !== model.account && !event.message.unsent &&
         ctx.canAutoRead() && !isRestricted(model.state) &&

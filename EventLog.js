@@ -298,6 +298,8 @@ function reactionEmoji(type) {
   if (t === "AMAZING") return "😲"
   if (t === "SAD") return "😢"
   if (t === "OMG") return "😱"
+  // LINE 表情貼：圖還沒到或抓不到時用這個，跟 TUI 同一個。
+  if (t.indexOf("sticon:") === 0) return "✨"
   return t.length > 0 ? t : "？"
 }
 

@@ -301,6 +301,11 @@ interface Sticon {
 const STICON_PRODUCT_ID = /^[0-9A-Za-z]{1,64}$/;
 const STICON_ID = /^[0-9A-Za-z]{1,32}$/;
 
+/** The still android PNG; an animated emoji has one too. */
+function sticonImageUrl(productId: string, sticonId: string): string {
+  return `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/android/${sticonId}.png`;
+}
+
 /**
  * REPLACE.sticon.resources as sorted, non-overlapping spans with their image
  * URL -- the static android PNG, the same one linejs builds in
@@ -339,8 +344,7 @@ function parseSticonMeta(meta: unknown, text: string): Sticon[] {
     found.push({
       start,
       end,
-      url:
-        `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/android/${sticonId}.png`,
+      url: sticonImageUrl(productId, sticonId),
     });
   }
   found.sort((a, b) => a.start - b.start);
@@ -381,17 +385,58 @@ function reactionName(raw: unknown): string {
   return REACTION_NAMES.includes(name) ? name : "";
 }
 
-/** A message's `reactions` array -> reactor mid -> reaction name. */
+/** A LINE emoji as a reaction type: `sticon:<productId>:<emojiId>`. */
+function sticonReaction(
+  type: string,
+): { productId: string; emojiId: string } | null {
+  const [kind, productId = "", emojiId = "", ...rest] = type.split(":");
+  return kind === "sticon" && !rest.length &&
+      STICON_PRODUCT_ID.test(productId) && STICON_ID.test(emojiId)
+    ? { productId, emojiId }
+    : null;
+}
+
+/** The picture of a LINE emoji reaction; the six names have none. */
+function reactionUrl(type: string): string | undefined {
+  const emoji = sticonReaction(type);
+  return emoji ? sticonImageUrl(emoji.productId, emoji.emojiId) : undefined;
+}
+
+/**
+ * LINE's ReactionType -> our reaction type, or "". The schema once lacked
+ * `paidReactionType`, so older archives hold it under its Thrift field ids.
+ */
+function reactionTypeOf(raw: unknown): string {
+  const r = (raw ?? {}) as Json;
+  const paid = (r.paidReactionType ?? r["2"]) as Json | null | undefined;
+  if (paid && typeof paid === "object") {
+    const productId = paid.productId ?? paid["1"];
+    const emojiId = paid.emojiId ?? paid["2"];
+    const type = `sticon:${productId ?? ""}:${emojiId ?? ""}`;
+    if (sticonReaction(type)) return type;
+  }
+  return reactionName(r.predefinedReactionType);
+}
+
+/**
+ * The reverse, for the archive. Our type does not carry the pack's version or
+ * resource type, and nothing reads them back.
+ */
+function rawReactionType(type: string): Json {
+  const paidReactionType = sticonReaction(type);
+  return paidReactionType
+    ? { paidReactionType }
+    : { predefinedReactionType: type };
+}
+
+/** A message's `reactions` array -> reactor mid -> reaction type. */
 function reactionsFromRaw(list: unknown): Map<string, string> {
   const out = new Map<string, string>();
   if (!Array.isArray(list)) return out;
   for (const entry of list) {
     const r = (entry ?? {}) as Json;
     const mid = String(r.fromUserMid ?? "");
-    const type = reactionName(
-      ((r.reactionType ?? {}) as Json)
-        .predefinedReactionType,
-    );
+    const type = reactionTypeOf(r.reactionType);
     // UNDO is how an op says "taken back"; it is never a row in the bar.
     if (!mid || !type || type === "UNDO" || type === "ALL") continue;
     out.set(mid, type);
@@ -422,8 +467,9 @@ function applyReaction(
   type: string,
 ): Map<string, string> {
   if (!mid) return byUser;
-  if (!type || type === "UNDO" || type === "ALL") byUser.delete(mid);
-  else byUser.set(mid, type);
+  // Deleted first: a changed choice counts as the newest one.
+  if (byUser.get(mid) !== type) byUser.delete(mid);
+  if (type && type !== "UNDO" && type !== "ALL") byUser.set(mid, type);
   return byUser;
 }
 
@@ -436,25 +482,31 @@ function applyQueuedReactions(
   return byUser;
 }
 
-/** One row per type, in the enum's order so the bar never reshuffles. */
+/**
+ * One row per type, so that the bar never reshuffles: the six in the enum's
+ * order, then LINE emoji by count, and by who came first when that is equal.
+ */
 function summariseReactions(
   byUser: Map<string, string> | undefined,
   selfMid: string,
 ): PluginReaction[] {
-  const out: PluginReaction[] = [];
-  if (!byUser?.size) return out;
-  for (const type of REACTION_NAMES) {
-    if (type === "ALL" || type === "UNDO") continue;
-    let count = 0;
-    let mine = false;
-    for (const [mid, chosen] of byUser) {
-      if (chosen !== type) continue;
-      count++;
-      if (mid && mid === selfMid) mine = true;
+  if (!byUser?.size) return [];
+  const rows = new Map<string, PluginReaction>();
+  for (const [mid, type] of byUser) {
+    let row = rows.get(type);
+    if (!row) {
+      const url = reactionUrl(type);
+      row = { type, count: 0, mine: false, ...(url ? { url } : {}) };
+      rows.set(type, row);
     }
-    if (count) out.push({ type, count, mine });
+    row.count++;
+    if (mid && mid === selfMid) row.mine = true;
   }
-  return out;
+  return [...rows.values()].sort((a, b) =>
+    a.url || b.url
+      ? Number(Boolean(a.url)) - Number(Boolean(b.url)) || b.count - a.count
+      : REACTION_NAMES.indexOf(a.type) - REACTION_NAMES.indexOf(b.type)
+  );
 }
 
 /** What one raw talk Operation means, for the three the panel can draw. */
@@ -557,10 +609,7 @@ function talkOpEvent(op: RawOperationFields, selfMid: string): TalkOp | null {
         chat,
         messageId: p1,
         by: p3 || selfMid,
-        reaction: reactionName(
-          ((data.curr ?? {}) as Json)
-            .predefinedReactionType,
-        ),
+        reaction: reactionTypeOf(data.curr),
       };
     }
     // 64/65: chat, message id. Ours and theirs carry the same two.
@@ -742,8 +791,10 @@ function readByAt(
 /** The fields a revalidated history row is compared on. */
 function historyShape(m: PluginMessage): string {
   return `${m.id}|${m.text}|${m.unsent === true}|${m.edited === true}|${
-    m.reactions?.length ?? 0
-  }|${m.readBy?.count ?? -1}|${JSON.stringify(m.sticons ?? [])}`;
+    JSON.stringify(m.reactions ?? [])
+  }|${m.readBy?.count ?? -1}|${JSON.stringify(m.sticons ?? [])}|${
+    m.stickerSoundUrl ?? ""
+  }`;
 }
 
 /**
@@ -809,6 +860,7 @@ export {
   previewableMessage,
   RANGE_MAX_DEPTH,
   rangeEndId,
+  rawReactionType,
   REACTION_NAMES,
   REACTION_PICKABLE,
   reactionName,
@@ -816,6 +868,10 @@ export {
   readByAt,
   readIndexOf,
   readRangeToMap,
+  STICON_ID,
+  STICON_PRODUCT_ID,
+  sticonImageUrl,
+  sticonReaction,
   summariseReactions,
   talkMetadataChange,
   talkOpEvent,

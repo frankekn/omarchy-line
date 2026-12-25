@@ -160,6 +160,7 @@ import {
   stickerListRefusal,
   stickerPackages,
 } from "./stickers.ts";
+import { sticonPack, sticonPackages } from "./sticons.ts";
 import {
   loginOperation,
   logout,
@@ -621,6 +622,8 @@ async function handle(
     stickerPackages,
     stickerListRefusal,
     sendSticker,
+    sticonPackages,
+    sticonPack,
     reactionPickable: REACTION_PICKABLE,
     reactionsByMessage,
     warmNames,

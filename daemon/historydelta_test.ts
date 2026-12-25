@@ -32,6 +32,22 @@ Deno.test("a different page length with the same rows carries nothing", () => {
   assertEquals(historyDelta(served, [row("1"), row("2")]), []);
 });
 
+Deno.test("a sticker that gained its sound is carried", () => {
+  const sound = { stickerSoundUrl: "https://example.org/sticker_sound.m4a" };
+  const served = [row("1"), row("2", sound)];
+  assertEquals(
+    historyDelta(served, [row("1", sound), row("2", sound)]).map((m) => m.id),
+    ["1"],
+  );
+});
+
+Deno.test("a reaction swapped for another is carried", () => {
+  const reacted = (type: string) =>
+    row("1", { reactions: [{ type, count: 1, mine: false }] });
+  assertEquals(historyDelta([reacted("NICE")], [reacted("NICE")]), []);
+  assertEquals(historyDelta([reacted("NICE")], [reacted("LOVE")]).length, 1);
+});
+
 Deno.test("a LINE emoji swapped behind the same text is carried", () => {
   const emoji = (id: string) => ({
     start: 0,

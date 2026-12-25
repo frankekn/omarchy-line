@@ -532,7 +532,13 @@ Deno.test("only the page's own files are served", async () => {
   try {
     const page = await web.handle(get("/"));
     assertEquals(page.status, 200);
-    assert(page.headers.get("content-security-policy")?.includes("'self'"));
+    const policy = page.headers.get("content-security-policy")!.split("; ");
+    assert(policy.includes("default-src 'self'"));
+    // Of all other hosts, only LINE's sticker CDN may play a sound.
+    assertEquals(
+      policy.filter((rule) => rule.startsWith("media-src")),
+      ["media-src 'self' blob: https://stickershop.line-scdn.net"],
+    );
     await page.body?.cancel();
     const js = await web.handle(get("/js/app.js"));
     assertEquals(
@@ -1996,6 +2002,7 @@ Deno.test("the bridge forwards only the commands the page sends", async () => {
       "send",
       "sendSticker",
       "stickers",
+      "sticons",
       "deleteCategory",
       "moveCategory",
       "renameCategory",

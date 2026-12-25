@@ -427,7 +427,7 @@ export async function messageActions(h) {
   assert.equal(await focusedFace(), "Love");
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("ArrowLeft");
-  assert.equal(await focusedFace(), "Shocked");
+  assert.equal(await focusedFace(), "More reactions");
   await page.keyboard.press("ArrowDown");
   assert.equal(await menu.locator(":focus").textContent(), "Reply");
   await page.keyboard.press("ArrowUp");
