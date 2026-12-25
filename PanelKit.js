@@ -155,8 +155,8 @@ function chatRows(all, query, up, categories) {
 // 一個分類一段，段落照 categories 的順序，段內維持傳進來的順序（未讀在前、隱藏殿後）；
 // 沒分類的照原順序接在後面，再來是自動的「官方帳號」段（沒分類、官方帳號的列，
 // row.official；段內順序同沒分類那段）。已經分類的官方聊天室留在它的分類裡。
-// 畫得出至少一個分類標題或「官方帳號」標題時，沒分類那一段也要有標題（「未分類」），
-// 不然它們看起來就像前一段的成員；兩種標題都沒有就維持今天的樣子，不加標題。
+// 沒分類那一段前面有分類或釘選時也要有標題，不然它們看起來就像前一段的成員；
+// 它排第一段的時候（只有官方帳號另成一段，或什麼標題都沒有）不加標題。
 // 釘選的自成一段排最前面，有沒有分類、是不是官方帳號都一樣；隱藏的除外，它只在搜尋裡出現。
 // 分段靠 ListView 的 section，而 section.property 讀的是模型的欄位（同 withDay），
 // 所以段內每一列都複製一份、蓋上 section。名單之外的 category（推播 patch 比
@@ -197,7 +197,7 @@ function groupByCategory(rows, categories) {
   var out = pinned
   for (var k = 0; k < buckets.length; k++) out = out.concat(buckets[k])
   for (var m = 0; m < loose.length; m++)
-    out.push(Object.assign({}, loose[m], { section: LOOSE_SECTION }))
+    out.push(drawn ? Object.assign({}, loose[m], { section: LOOSE_SECTION }) : loose[m])
   for (var n = 0; n < official.length; n++)
     out.push(Object.assign({}, official[n], { section: OFFICIAL_SECTION }))
   return out
@@ -695,6 +695,12 @@ function listNoticeText(draftWriteError, chatList, twoPane, notice, linkText, tr
   return linkText
 }
 
+// 這句提示是在報進度或報成功，不是出錯。synced 是呼叫端組好的「已同步 hh:mm」。
+function calmNotice(notice, synced, tr) {
+  return notice.length > 0 && [synced, tr("syncing"), tr("send.sending"), tr("daemon.starting"),
+                               tr("remote.switching")].indexOf(notice) >= 0
+}
+
 // login.reason 同樣是選填。舊 daemon 只有 error，那就照舊把原字串放出來 ——
 // 那是英文的函式庫訊息，但比一句沒有內容的「登入失敗」有用。
 function loginErrorDetail(loginInfo, tr) {
@@ -756,6 +762,24 @@ function deleteChatItems(c, tr) {
           { action: "confirmDeleteChat", label: tr("menu.confirmDeleteChat", name) }]
 }
 
+// 齒輪選單。會變的設定把現值寫在列上，按一下換下一段；登出另有確認頁。
+function settingsMenuItems(now, tr) {
+  var items = [
+    { action: "textLarger", label: tr("set.textLarger", now.textScale) },
+    { action: "textSmaller", label: tr("set.textSmaller", now.textScale) },
+    { action: "placement", label: tr("set.placement", now.placement) },
+    { action: "scroll", label: tr("set.scroll", now.scroll) },
+    { action: "history", label: tr("set.history", now.history) },
+    { action: "remote", label: tr("set.remote") + (now.remote ? " ●" : "") }]
+  if (now.loggedIn) items.push({ action: "logout", label: tr("logout"), submenu: true })
+  return items
+}
+
+function logoutConfirmItems(tr) {
+  return [{ action: "cancel", label: tr("menu.cancel") },
+          { action: "confirmLogout", label: tr("menu.confirmLogout") }]
+}
+
 // 收回與本機刪除的確認頁；page 就是選單上按下去的那個動作。
 function messageConfirmItems(page, tr) {
   return [{ action: "cancel", label: tr("menu.cancel") },
@@ -802,18 +826,14 @@ function categoryMenuItems(name, categories, shown, tr) {
 
 // 兩欄時清單那半邊有多寬。上限照字級縮放 —— TUI 的左欄是固定 34 個字寬，字放大
 // 時清單也要跟著寬，不然一列塞不下一個聊天室名字。但視窗被 Hyprland 切窄的時候
-// （實測 718px）那個上限會把對話擠成一條，所以再夾一層「最多占可用寬度三成五」。
+// （實測 718px）那個上限會把對話擠成一條，所以再夾一層「最多占可用寬度三成五」；
+// 三成五不到 280 的窄視窗放寬到四成二，不然名字只剩幾個字。
 // 扣掉的 space24+1 是分隔線兩側各 12px 的邊距加分隔線本身，也就是兩欄真正分得到
 // 的寬。
-function listPaneWidth(parentWidth, fontScale, space300, space24) {
+function listPaneWidth(parentWidth, fontScale, space300, space24, space280) {
+  var usable = Math.max(0, parentWidth - space24 - 1)
   return Math.round(Math.min(space300 * fontScale,
-    Math.max(0, parentWidth - space24 - 1) * 0.35))
-}
-
-// 搜尋框和右邊那排操作按鈕要不要拆成上下兩列。門檻是按鈕寬度再加 160 ——
-// 只比按鈕寬度的話，搜尋框會被壓成一條連 placeholder 都放不下的縫。
-function toolsStacked(paneWidth, toolsWidth, space160) {
-  return paneWidth < toolsWidth + space160
+    Math.max(usable * 0.35, Math.min(space280, usable * 0.42))))
 }
 
 // ---------------------------------------------------------------- 貼圖

@@ -146,14 +146,13 @@ Item {
       compare(list.contentHeight, 7 * harness.rowHeight + 6 * harness.gap + 4 * harness.headerHeight)
     }
 
-    function test_official_alone_draws_uncategorised_and_official() {
-      // No category at all: 官方帳號 is drawn, so 未分類 is too, above it.
+    function test_official_alone_draws_only_its_own_header() {
+      // No category at all: the other chats come first and need no header.
       harness.names = []
       harness.chats = harness.baseChats.concat([harness.officialChats[0]])
       waitForRendering(list)
-      compare(sections(), [PanelKit.LOOSE_SECTION, PanelKit.LOOSE_SECTION, PanelKit.LOOSE_SECTION,
-                           PanelKit.LOOSE_SECTION, PanelKit.LOOSE_SECTION, PanelKit.OFFICIAL_SECTION].join("|"))
-      compare(list.contentHeight, 6 * harness.rowHeight + 5 * harness.gap + 2 * harness.headerHeight)
+      compare(sections(), "|||||" + PanelKit.OFFICIAL_SECTION)
+      compare(list.contentHeight, 6 * harness.rowHeight + 5 * harness.gap + harness.headerHeight)
     }
   }
 }

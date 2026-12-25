@@ -19,6 +19,10 @@ again, click its row in the list or click into its reply box. Clicking the
 reply box sends one read receipt for the messages that arrived in the
 meantime.
 
+In the list, a filled row is the chat open in the right pane, and an outlined
+row is the one Enter opens. Pointing at a row does not change what Enter
+opens. Going back to the list keeps its scroll position.
+
 Scrolling to the top loads older messages. An **Unread** divider marks the
 first unread message when you open a chat.
 
@@ -97,8 +101,8 @@ In the chat list:
 | ↑ ↓ | Select a chat. |
 | Enter | Open the selected chat. |
 | Esc | Clear the search. With an empty search, leave the text box. Press Esc again to close the panel. |
-| `L` | Outside the text box: select **Log out**. Press Enter or Space to log out. |
-| `r` | Outside the text box: sync now, the same as **Sync**. |
+| `L` | Outside the text box: ask to log out. Press ↓ and Enter to confirm, or Esc to cancel. |
+| `r` | Outside the text box: sync now, the same as the sync button. |
 
 In a chat, with the reply box focused:
 
@@ -118,6 +122,9 @@ In a chat, outside the reply box:
 | Esc | Go back to the list. |
 | `r` | Sync now. |
 | ↑ ↓, `j` `k` | Scroll the messages. |
+
+In a right-click menu or the settings menu, ↑ ↓ select a row, Enter or Space
+chooses it, and Esc closes the menu.
 
 The @ menu opens when you type `@` in a group. Keep typing to filter the
 members by display name. The filter ignores case. Press ↑ or ↓ to pick a
@@ -256,7 +263,8 @@ listed under an **Official accounts** header, after **Uncategorized**. One you
 put in a category stays in that category. The header cannot be renamed, moved
 or deleted, and it appears and disappears by itself as the daemon learns which
 accounts are official. A pinned chat is under **Pinned** instead.
-**Uncategorized** shows whenever another header is drawn.
+The other chats need a header only when a category or **Pinned** comes before
+them. It reads **Chats** until you create a category.
 
 Right-click a section header to **Rename**, **Move up**, **Move down**, or
 **Delete category**. Deleting a category does not delete its chats. They
@@ -273,8 +281,10 @@ them. LINE does not know about them.
 ## Settings
 
 The panel saves each setting in Omarchy's `shell.json`, so settings survive a
-restart. You can change a setting with the buttons next to the search box or
-with `omarchy bar set`.
+restart. You can change most settings in the menu behind the gear button next
+to the search box, or any of them with `omarchy bar set`. The menu also holds
+the remote host and **Log out**, which asks before it logs out. The button
+beside the gear syncs now.
 
 ### Language
 
@@ -294,7 +304,7 @@ Traditional Chinese (see [Notifications](#notifications)).
 
 ### Text size
 
-The `A−` and `A+` buttons change `textScale` by 10, from 80 to 160 percent.
+**Larger text** and **Smaller text** change `textScale` by 10, from 80 to 160 percent.
 The default is 100.
 
 ```bash
@@ -303,7 +313,7 @@ omarchy bar set io.github.frankekn.line textScale 130
 
 ### Scroll speed
 
-The `Scroll 1×` button shows the mouse wheel speed (`scrollSpeed`, in
+**Scroll speed** shows the mouse wheel speed (`scrollSpeed`, in
 percent). Each click moves to the next step: 0.5×, 0.75×, 1×, 1.5×, 2×, 3×,
 and back to 0.5×. The speed applies to the chat list, the messages, and the
 sticker menu. The default is 1×, about 60 pixels for one notch of a normal
@@ -313,7 +323,7 @@ mouse wheel.
 omarchy bar set io.github.frankekn.line scrollSpeed 150
 ```
 
-You can set any value from 50 to 300, not only the steps. The button then
+You can set any value from 50 to 300, not only the steps. The menu then
 shows your value, and the next click moves to the next step above it.
 
 Qt's `Flickable` has no setting for the distance of one wheel notch, so the
@@ -327,7 +337,7 @@ change with this setting.
 
 ### Messages per page
 
-The `Read 60` button shows how many messages the panel asks the daemon for at
+**Messages per page** shows how many messages the panel asks the daemon for at
 a time (`historyPage`). The first page of a chat and every older page use
 this number. Each click moves to the next step: 30, 60, 100, 150, and back to
 30. The default is 60.
@@ -336,7 +346,7 @@ this number. Each click moves to the next step: 30, 60, 100, 150, and back to
 omarchy bar set io.github.frankekn.line historyPage 100
 ```
 
-You can set any value from 20 to 200. The button finds the next step above
+You can set any value from 20 to 200. The next click finds the step above
 your value, so a hand-set 37 moves to 60. The daemon also accepts at most 200.
 It limits a `count` from the socket to 1 through 200, and it uses 30 when
 `count` is not a number.
@@ -356,13 +366,12 @@ starts over.
 
 ### Panel position
 
-`placement` has four values. Its button is beside the search box, or below it
-when the list is narrow. It shows the current value; each click moves to the
-next. The button skips `Web page`, which you set in the plugin settings or
-with the command below. The table shows the setting value and the button label in the English
-panel.
+`placement` has four values. **Panel position** in the gear menu shows the
+current value; each click moves to the next. It skips `Web page`, which you
+set in the plugin settings or with the command below. The table shows the
+setting value and the menu label in the English panel.
 
-| Setting value | Button label | Layout | Use it for |
+| Setting value | Menu label | Layout | Use it for |
 |---|---|---|---|
 | `Below the bar` (default) | Below the bar | Opens under the bar icon in one column. The list and the chat replace each other. | A quick look at unread messages. |
 | `Center of screen` | Centered | Opens in the middle of the screen with the list on the left and the chat on the right. | Answering a few messages. |

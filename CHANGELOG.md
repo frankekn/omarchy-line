@@ -87,6 +87,16 @@ Chen, so this project starts at 2.x.
   on the left, like the LINE app. The time and read count sit beside the
   bubble, and a group shows a sender's picture and name once per run of
   messages.
+- The panel's settings moved from the row of text above the chat list into a
+  gear menu, and logging out asks first. Menus work with the arrow keys and
+  Enter.
+- The panel's chat list has bold names, the time at the top right and an unread
+  badge. The open chat, the row under the pointer and the row Enter opens look
+  different, and pointing at a row no longer changes what Enter opens. The
+  list is wider in a narrow window and keeps its scroll position when you
+  leave a chat.
+- With no chat open, the panel shows one line of help instead of an unusable
+  reply box. Progress and success messages are no longer in the warning color.
 - The panel's reply box is empty and one line tall until you type. The keys it
   used to list are in [docs/usage.md](docs/usage.md).
 - Deleting a chat, deleting a message locally and unsending a message from the

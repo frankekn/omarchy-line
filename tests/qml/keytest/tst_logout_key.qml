@@ -34,7 +34,7 @@ Item {
     // Same shape as the handler under test in Panel.qml.
     onTextKey: function(t) {
       if (t === "L") {
-        if (harness.loggedIn && harness.view === "list") logoutLabel.forceActiveFocus()
+        if (harness.loggedIn && harness.view === "list") { menu.current = 0; menu.forceActiveFocus() }
         return
       }
       if (t !== "/") return
@@ -55,16 +55,27 @@ Item {
       }
     }
 
-    // Mimics logoutLabel after this follow-up: no activeFocusOnTab, its own
-    // Return / Enter / Space / Escape handlers.
-    Text {
-      id: logoutLabel
-      y: 100
-      text: "登出"
-      Keys.onReturnPressed: harness.logoutHits++
-      Keys.onEnterPressed: harness.logoutHits++
-      Keys.onSpacePressed: harness.logoutHits++
+    // The logout confirmation: the rows and key handler of Panel.qml's
+    // menuColumn. Escape stands in for the Popup's closePolicy.
+    Item {
+      id: menu
+      property int current: -1
+      readonly property var items: ["cancel", "confirmLogout"]
+      function run(action) {
+        if (action === "confirmLogout") harness.logoutHits++
+        keyCatcher.forceActiveFocus()
+      }
       Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Down) menu.current = (menu.current + 1) % items.length
+        else if (event.key === Qt.Key_Up)
+          menu.current = menu.current <= 0 ? items.length - 1 : menu.current - 1
+        else if (menu.current >= 0 && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                                       || event.key === Qt.Key_Space))
+          menu.run(items[menu.current])
+        else return
+        event.accepted = true
+      }
     }
   }
 
@@ -79,28 +90,30 @@ Item {
       keyCatcher.forceActiveFocus()
     }
 
-    function test_a_L_focuses_logout_without_logging_out() {
+    function test_a_L_opens_the_confirmation_without_logging_out() {
       compare(keyCatcher.activeFocus, true, "keyCatcher holds focus to begin with")
       keyClick("L")
-      compare(logoutLabel.activeFocus, true, "L moved focus onto 登出")
+      compare(menu.activeFocus, true, "L moved focus into the menu")
       compare(harness.logoutHits, 0, "the first press must NOT log out")
     }
 
-    function test_b_return_on_the_focused_label_logs_out() {
+    function test_b_return_alone_cancels() {
       keyClick("L")
       keyClick(Qt.Key_Return)
-      compare(harness.logoutHits, 1, "Return logs out once the label has focus")
+      compare(harness.logoutHits, 0, "the first row is Cancel")
+      compare(keyCatcher.activeFocus, true, "and it closes the menu")
     }
 
-    function test_c_space_on_the_focused_label_logs_out() {
-      keyClick("L")
-      keyClick(Qt.Key_Space)
-      compare(harness.logoutHits, 1, "Space logs out once the label has focus")
+    function test_c_down_then_return_or_space_logs_out() {
+      keyClick("L"); keyClick(Qt.Key_Down); keyClick(Qt.Key_Return)
+      compare(harness.logoutHits, 1, "Return logs out from the second row")
+      keyClick("L"); keyClick(Qt.Key_Up); keyClick(Qt.Key_Space)
+      compare(harness.logoutHits, 2, "Up wraps to it, and Space works too")
     }
 
     function test_d_escape_hands_focus_back_instead_of_closing_the_panel() {
       keyClick("L")
-      compare(logoutLabel.activeFocus, true)
+      compare(menu.activeFocus, true)
       keyClick(Qt.Key_Escape)
       compare(keyCatcher.activeFocus, true, "Esc gave focus back to keyCatcher")
       compare(harness.closeHits, 0, "Esc did NOT fall through and close the panel")
@@ -109,17 +122,17 @@ Item {
 
     function test_e_lowercase_l_stays_a_movement_key() {
       keyClick("l")
-      compare(logoutLabel.activeFocus, false,
+      compare(menu.activeFocus, false,
               "lowercase l is consumed as Right by PanelKeyCatcher:65, never reaches onTextKey")
     }
 
     function test_f_L_is_inert_when_logged_out_or_outside_the_list() {
       harness.loggedIn = false
       keyClick("L")
-      compare(logoutLabel.activeFocus, false, "nothing to focus when logged out")
+      compare(menu.activeFocus, false, "nothing to focus when logged out")
       harness.loggedIn = true; harness.view = "chat"
       keyClick("L")
-      compare(logoutLabel.activeFocus, false, "nothing to focus in the chat view")
+      compare(menu.activeFocus, false, "nothing to focus in the chat view")
     }
 
     // The full sequence the brief asks to be proven, from where the user
@@ -131,13 +144,12 @@ Item {
       compare(keyCatcher.activeFocus, true, "Esc on the empty box left the input for keyCatcher")
       compare(harness.closeHits, 0, "that first Esc did NOT close the panel")
       keyClick("L")
-      compare(logoutLabel.activeFocus, true, "L now reaches onTextKey and focuses 登出")
+      compare(menu.activeFocus, true, "L now reaches onTextKey and opens the confirmation")
       compare(harness.logoutHits, 0, "still no logout on the first press")
+      keyClick(Qt.Key_Down)
       keyClick(Qt.Key_Return)
-      compare(harness.logoutHits, 1, "Return logs out")
-      keyClick(Qt.Key_Escape)
-      compare(keyCatcher.activeFocus, true, "Esc from the label goes back to keyCatcher")
-      compare(harness.closeHits, 0, "and still does not close the panel")
+      compare(harness.logoutHits, 1, "Down and Return log out")
+      compare(harness.closeHits, 0, "and the panel is still open")
     }
 
     // The hop that follow-up 2 adds, and the second Esc that still closes.
@@ -164,7 +176,7 @@ Item {
     function test_i_editor_still_swallows_L_while_it_holds_focus() {
       searchFieldStub.forceActiveFocus()
       keyClick("L")
-      compare(logoutLabel.activeFocus, false, "the editor consumes the character")
+      compare(menu.activeFocus, false, "the editor consumes the character")
       compare(searchFieldStub.text, "L", "it is typed into the search box")
     }
 
