@@ -248,22 +248,30 @@ async function missedEvents(h) {
   let dropped = false;
   const tap = await tapSocket(page, {
     server(frame) {
-      // The socket is up, but this recall never reaches the page.
-      if (dropped && (frame.event || frame.web === "events")) return false;
+      // The socket is up, but this recall never reaches the page. The state
+      // that follows a moment later names it too.
+      if (dropped && (frame.event || frame.web)) return false;
       return true;
     },
   });
   await h.signIn(page);
   await page.getByRole("button", { name: /STUB 相片群組/ }).click();
   await openPage(page);
-  await tile(page, 260).waitFor();
+  // Older than the open conversation, which reads its own messages again.
+  assert.equal(await loaded(page, 218), 0);
+  await tile(page, 218).waitFor();
   dropped = true;
-  await h.request({ id: 3, cmd: "unsend", chat: CHAT, messageId: ID(260) });
+  await h.request({ id: 3, cmd: "unsend", chat: CHAT, messageId: ID(218) });
   const recall = () =>
     tap.received.findLast((frame) => frame.event?.kind === "unsend");
-  await until(() => recall()?.event.messageId === ID(260), "the recall");
-  dropped = false;
-  assert.equal(await tile(page, 260).count(), 1);
+  await until(() => recall()?.event.messageId === ID(218), "the recall");
+  await until(
+    () =>
+      tap.received.indexOf(recall()) <
+        tap.received.findLastIndex((frame) => frame.web === "state"),
+    "the state after it",
+  );
+  assert.equal(await tile(page, 218).count(), 1);
   const cursor = recall();
   tap.socket.send(JSON.stringify({
     web: "events",
@@ -275,8 +283,8 @@ async function missedEvents(h) {
       events: [],
     },
   }));
-  await until(async () => await tile(page, 260).count() === 0, "a fresh list");
-  assert.ok(await tile(page, 258).count());
+  await until(async () => await tile(page, 218).count() === 0, "a fresh list");
+  assert.ok(await tile(page, 216).count());
   h.step("a-gap-in-the-events-reads-the-list-again");
   await context.close();
 }
