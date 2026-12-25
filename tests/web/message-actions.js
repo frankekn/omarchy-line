@@ -380,12 +380,14 @@ export async function messageActions(h) {
   assert.equal(received.at(-1).contentType, "IMAGE");
   assert.equal(received.at(-1).requestId, picture.requestId);
   loseForward = true;
-  // Hold back the dialog's `close`, which a busy browser delivers late.
+  // Hold back the dialog's own `close`, which a busy browser delivers late.
+  // The one of the first forward may still be on its way too.
   await page.evaluate(() =>
     globalThis.addEventListener("close", (event) => {
+      if (!event.isTrusted) return;
       if (!event.target.matches?.(".forward-dialog")) return;
       event.stopImmediatePropagation();
-    }, { capture: true, once: true })
+    }, { capture: true })
   );
   await forwardPicture();
   await toast.filter({
