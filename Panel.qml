@@ -4503,10 +4503,14 @@ Panel {
     root.notice = ""
     root.loading = false
     root.loadingOlder = false
-    // 焦點還給 keyCatcher，否則回到清單後方向鍵不會動。
-    // 順便把清單捲回選取項附近 —— 停在上次離開的位置會讓人以為清單少了東西。
-    listFlick.positionViewAtBeginning()
-    root.selectedIndex = 0
+    // 選取停在剛離開的那一間，清單留在原處；那一列不在畫面上才捲過去。
+    var leaving = root.activeChat ? String(root.activeChat.mid) : ""
+    for (var i = 0; i < root.listModel.length; i++) {
+      if (String(root.listModel[i].mid) !== leaving) continue
+      root.selectedIndex = i
+      listFlick.positionViewAtIndex(i, ListView.Contain)
+      break
+    }
     Qt.callLater(function() { searchField.forceActiveFocus() })
     // twoPane 時右邊那半一直看得見，清掉就變成一片空白 —— Esc 只是把焦點交回清單。
     if (root.twoPane) return
@@ -4527,6 +4531,7 @@ Panel {
       // 時鐘關著時是停的，先對一次，「幾分鐘前」才不會停在上次關起來的那一刻。
       root.nowMs = Date.now()
       listFlick.positionViewAtBeginning()
+      root.selectedIndex = 0
       searchField.text = ""
       if (root.activeChat && root.restoreDraft) root.restoreDraft(root.activeChat.mid)
       else {
@@ -4598,11 +4603,21 @@ Panel {
 
   function listPaneWidth(parentWidth, fontScale) {
     return PanelKit.listPaneWidth(parentWidth, fontScale,
-                                  Style.space(300), Style.space(24))
+                                  Style.space(300), Style.space(24), Style.space(280))
   }
 
-  function toolsStacked(paneWidth, toolsWidth) {
-    return PanelKit.toolsStacked(paneWidth, toolsWidth, Style.space(160))
+  // 進行中和成功的提示不是警告，用淡色；其餘（失敗、草稿沒存到）才用醒目色。
+  readonly property string syncedNotice:
+    root.syncedAt > 0 ? tr("synced", root.clockText(root.syncedAt)) : ""
+  readonly property color noticeColor:
+    root.draftWriteError.length === 0 && PanelKit.calmNotice(root.notice, root.syncedNotice, tr)
+      ? root.dim : root.urgent
+
+  // 「已同步」看過就好，不必一直佔著那一行。
+  Timer {
+    interval: 4000
+    running: root.notice.length > 0 && root.notice === root.syncedNotice
+    onTriggered: root.notice = ""
   }
 
   // 訊息可能含換行；elide 只處理單行，多行會把列高撐爆疊到別的列上。
@@ -4791,6 +4806,15 @@ Panel {
   // 輸入頁（new／rename）沒有列，是一個輸入框。
   function menuItems() {
     if (msgMenu.page === "new" || msgMenu.page === "rename") return []
+    if (msgMenu.page === "settings") return PanelKit.settingsMenuItems({
+      placement: root.placementLabel(root.placement),
+      textScale: Math.round(root.fontScale * 100),
+      scroll: root.scrollLabel(root.scrollPercent),
+      history: root.historyLabel(root.historyPage),
+      remote: !!root.activeRemoteUrl,
+      loggedIn: root.loggedIn
+    }, tr)
+    if (msgMenu.page === "logout") return PanelKit.logoutConfirmItems(tr)
     if (msgMenu.category.length > 0) return root.categoryMenuItems(msgMenu.category)
     if (msgMenu.page === "deleteChat") return PanelKit.deleteChatItems(msgMenu.chat, tr)
     if (msgMenu.chat) return msgMenu.page === "pick" ? root.categoryPickItems(msgMenu.chat)
@@ -4806,10 +4830,18 @@ Panel {
     if (action === "category") { root.showMenuPage("pick"); return }
     if (action === "newCategory") { root.showMenuPage("new"); return }
     if (action === "renameCategory") { root.showMenuPage("rename"); return }
-    if (action === "deleteChat" || action === "unsend" || action === "deleteMessage") {
+    if (action === "deleteChat" || action === "unsend" || action === "deleteMessage"
+        || action === "logout") {
       root.showMenuPage(action)
       return
     }
+    // 這幾個常常要連按幾下，選單留著，列上的讀數會跟著變。
+    if (action === "textSmaller") { root.setTextScale(-10); return }
+    if (action === "textLarger") { root.setTextScale(10); return }
+    if (action === "scroll") { root.stepScrollSpeed(); return }
+    if (action === "history") { root.stepHistoryPage(); return }
+    // 選單關掉時會把焦點還回去，輸入框要排在那之後才拿得到。
+    if (action === "remote") { msgMenu.close(); Qt.callLater(root.toggleRemoteEditor); return }
     if (action === "body") root.copyText(msgMenu.body)
     else if (action === "link") root.copyText(msgMenu.link)
     else if (action === "open") root.openLink(msgMenu.link)
@@ -4825,6 +4857,8 @@ Panel {
     else if (action === "moveCategoryUp") root.moveCategory(msgMenu.category, -1)
     else if (action === "moveCategoryDown") root.moveCategory(msgMenu.category, 1)
     else if (action === "deleteCategory") root.deleteCategory(msgMenu.category)
+    else if (action === "placement") root.togglePlacement()
+    else if (action === "confirmLogout") root.requestLogout()
     msgMenu.close()
   }
 
@@ -4832,6 +4866,8 @@ Panel {
   // 不然貼著下緣開的選單換到比較長的那一頁會掉出卡片。
   function showMenuPage(page) {
     msgMenu.page = page
+    // 用鍵盤走到這裡的，從第一列接著走；確認頁的第一列是「取消」。
+    msgMenu.current = msgMenu.current >= 0 ? 0 : -1
     var h = page === "new" || page === "rename"
       ? Style.spacing.popupRowHeight + Style.space(8)
       : root.menuItems().length * Style.spacing.popupRowHeight
@@ -4948,6 +4984,21 @@ Panel {
     var p = item.mapToItem(keyCatcher, x, y)
     var h = root.menuItems().length * Style.spacing.popupRowHeight
     msgMenu.x = Math.max(0, Math.min(p.x, keyCatcher.width - msgMenu.width))
+    msgMenu.y = Math.max(0, Math.min(p.y, keyCatcher.height - h))
+    msgMenu.open()
+  }
+
+  // 齒輪選單，同一個 Popup。page 是 "settings"，或 L 鍵直接開的 "logout" 確認頁。
+  function openSettingsMenu(page) {
+    msgMenu.chat = null
+    msgMenu.msg = null
+    msgMenu.body = ""
+    msgMenu.link = ""
+    msgMenu.category = ""
+    msgMenu.page = page
+    var p = toolsRow.mapToItem(keyCatcher, toolsRow.width, toolsRow.height)
+    var h = root.menuItems().length * Style.spacing.popupRowHeight
+    msgMenu.x = Math.max(0, Math.min(p.x - msgMenu.width, keyCatcher.width - msgMenu.width))
     msgMenu.y = Math.max(0, Math.min(p.y, keyCatcher.height - h))
     msgMenu.open()
   }
@@ -5460,7 +5511,6 @@ Panel {
         : (root.twoPane || root.view === "chat" ? Style.space(560)
            : listHero.implicitHeight + linkNoticeSlot.height + linkNoticeSlot.anchors.topMargin
              + searchField.implicitHeight
-             + (listPane.stackedTools ? scaleRow.height + Style.space(10) : 0)
              + Style.space(18) + listFlick.contentHeight),
       root.twoPane ? Style.space(720) : Style.space(600))
 
@@ -5496,7 +5546,7 @@ Panel {
         else if (act === "back") root.backToList()
         else root.close()
       }
-      // / 跳到搜尋，大寫 L 聚焦登出。這個 handler 只在 keyCatcher 有焦點時會收到按鍵 ——
+      // / 跳到搜尋，大寫 L 開登出確認。這個 handler 只在 keyCatcher 有焦點時會收到按鍵 ——
       // 也就是使用者已經用 Esc 離開輸入框之後，所以不會跟 /file 或搜尋打字打架。
       onTextKey: function(t) {
         // 燈箱開著時只認 o（用外部程式開這張），其他鍵不該穿透到下面的清單。
@@ -5504,10 +5554,12 @@ Panel {
         // Tab 被 PanelKeyCatcher 攔去切換面板了（它從不設 blocked），所以內建的
         // tab chain 進不來，登出只能靠自己指一個鍵。小寫 l 是方向鍵，用大寫 L；
         // 要多按一個 Shift 對「砍掉登入狀態」這種動作反而剛好。
-        // 第一下只給焦點（焦點框會亮），真的登出要再按 Enter／空白，避免手滑。
+        // 開的是確認頁，停在「取消」上，要再按 ↓ 和 Enter 才會登出，避免手滑。
         if (t === "L") {
-          if (root.loggedIn && root.view === "list") logoutLabel.forceActiveFocus()
-          else if (loginColumn.logoutKeptVisible) loginColumn.focusLogoutRetry()
+          if (root.loggedIn && root.view === "list") {
+            root.openSettingsMenu("logout")
+            msgMenu.current = 0
+          } else if (loginColumn.logoutKeptVisible) loginColumn.focusLogoutRetry()
           return
         }
         // r 立刻同步，清單和對話都算。這裡不照 L 那套「先給焦點再確認」——
@@ -5543,7 +5595,6 @@ Panel {
         anchors.left: parent.left
         // 寬度規則寫在 listPaneWidth()：對話那半邊才是主角，清單不能為了字級把它擠掉。
         width: root.twoPane ? root.listPaneWidth(parent.width, root.fontScale) : parent.width
-        readonly property bool stackedTools: root.toolsStacked(width, scaleRow.naturalWidth)
         visible: !root.needsLogin && (root.twoPane || root.view === "list")
 
         // 標題固定在最上面，不隨清單捲走。
@@ -5555,8 +5606,7 @@ Panel {
           title: "LINE"
           meta: !root.online ? tr("daemon.offline")
             : (root.totalUnread > 0
-               ? tr("summary.unread", root.unreadChats.length, root.totalUnread)
-               : tr("summary.quiet", root.chats.length))
+               ? tr("summary.unread", root.totalUnread) : "")
           // 連線時 meta 已經寫著幾個聊天、幾則未讀，這裡再寫一次只是重複，留空。
           // 離線時 meta 只說得出「離線」，把人救回來的那句指令沒有別的地方可以放。
           // supervisor 還在檢查或啟動時換成「啟動中」—— 這時再叫人按一次，
@@ -5650,7 +5700,7 @@ Panel {
             text: root.listNoticeText()
             // 顏色跟著現在顯示的是哪一種：提示用醒目色（跟對話那邊的 noticeLine 同一套），
             // 連線那句是可點的連結色。提示後面可能接著清單不完整警告，所以比對開頭。
-            color: (root.notice.length > 0 && text.indexOf(root.notice) === 0) ? root.urgent
+            color: (root.notice.length > 0 && text.indexOf(root.notice) === 0) ? root.noticeColor
               : (linkHover.containsMouse ? Commons.Color.accent : root.dim)
             font.family: root.fontFamily
             font.pixelSize: root.fontBody
@@ -5670,240 +5720,74 @@ Panel {
           }
         }
 
-        // 字級調整：放在搜尋框右側，不另外佔一列；清單窄到並排會互相擠的時候
-        // （toolsStacked）才改成搜尋框在上、這一排在下。疊下去之後吃滿清單寬度，
-        // 這一排比清單還寬時就折成兩行 —— 靠右的 Row 塞不下只會從左邊伸出去被切掉
-        // （en 在 base-size 16 時 408px 對 339px 的清單，只剩「croll 2× Read 100…」）。
-        // （不要放 hero 右上角 —— PanelHero 的 meta 徽章在那裡。）
-        Flow {
-          id: scaleRow
-          // 自然寬度自己加：Flow 的 implicitWidth 是給了寬度、折完行之後的寬，
-          // 拿它決定要不要疊會跟自己的 width 綁成一圈。Repeater 本身也是子項，
-          // 寬度 0，跳過。
-          readonly property real naturalWidth: {
-            var w = 0, n = 0
-            for (var i = 0; i < children.length; i++) {
-              var c = children[i]
-              if (!c.visible || c.implicitWidth === 0) continue
-              w += c.implicitWidth
-              n++
-            }
-            return w + spacing * Math.max(0, n - 1)
-          }
-          x: listPane.stackedTools ? 0 : parent.width - width
-          width: listPane.stackedTools ? parent.width : naturalWidth
-          y: listPane.stackedTools ? searchField.y + searchField.height + Style.space(10)
-            : searchField.y + (searchField.height - height) / 2
-          spacing: Style.space(8)
-
-          // 位置切換：貼齊 bar → 置中 → 視窗 → 貼齊 bar。標示的是現在這一種
-          // （理由見 placementLabel）。
-          Text {
-            textFormat: Text.PlainText
-            text: root.placementLabel(root.placement)
-            color: placeHover.containsMouse ? Commons.Color.accent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-
-            Accessible.role: Accessible.Button
-            Accessible.name: tr("acc.placement", root.placementLabel(root.placement))
-            Accessible.description: tr("switch.to", root.placementLabel(
-              root.placementMode(root.nextPlacement(root.placement))))
-            Accessible.onPressAction: root.togglePlacement()
-
-            MouseArea {
-              id: placeHover
-              anchors.fill: parent
-              anchors.margins: -Style.space(4)
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.togglePlacement()
-            }
-          }
+        // 搜尋框右側只留兩顆：常按的同步，和其餘設定都在裡面的齒輪。
+        Row {
+          id: toolsRow
+          anchors.right: parent.right
+          anchors.verticalCenter: searchField.verticalCenter
 
           Repeater {
-            model: [{ label: "A−", delta: -10 }, { label: "A+", delta: 10 }]
+            model: root.loggedIn ? ["sync", "settings"] : ["settings"]
 
-            Text {
-              textFormat: Text.PlainText
-              required property var modelData
-              text: modelData.label
-              color: scaleHover.containsMouse ? Commons.Color.accent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: root.fontBody
+            Item {
+              id: toolButton
+              required property string modelData
+              readonly property bool sync: modelData === "sync"
+              function press() {
+                if (toolButton.sync) root.syncNow()
+                else root.openSettingsMenu("settings")
+              }
+              width: Math.round(Style.space(28) * root.fontScale)
+              height: width
+              activeFocusOnTab: true
+
+              Accessible.role: Accessible.Button
+              Accessible.name: toolButton.sync ? (root.syncing ? tr("syncing") : tr("sync"))
+                                               : tr("settings")
+              Accessible.onPressAction: toolButton.press()
+              Keys.onReturnPressed: toolButton.press()
+              Keys.onEnterPressed: toolButton.press()
+              Keys.onSpacePressed: toolButton.press()
+              // 不接下 Esc 會冒到 keyCatcher 直接關掉整個面板。
+              Keys.onEscapePressed: keyCatcher.forceActiveFocus()
+
+              Rectangle {
+                anchors.fill: parent
+                radius: Style.cornerRadius
+                color: toolHover.containsMouse
+                  ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
+                border.width: toolButton.activeFocus ? 1 : 0
+                border.color: Commons.Color.accent
+              }
+
+              // Nerd Font 的 md-sync、md-cog。
+              Text {
+                id: toolIcon
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: toolButton.sync ? "\u{F04E6}" : "\u{F0493}"
+                color: toolHover.containsMouse || toolButton.activeFocus
+                  ? Commons.Color.accent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Math.round(root.fontBody * 1.3)
+
+                RotationAnimation on rotation {
+                  running: toolButton.sync && root.syncing && Style.duration(1) > 0
+                  from: 0
+                  to: 360
+                  duration: 1000
+                  loops: Animation.Infinite
+                  onStopped: toolIcon.rotation = 0
+                }
+              }
 
               MouseArea {
-                id: scaleHover
+                id: toolHover
                 anchors.fill: parent
-                anchors.margins: -Style.space(4)
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.setTextScale(modelData.delta)
+                onClicked: toolButton.press()
               }
-            }
-          }
-
-          // 捲動速度：按一下換下一段（0.5× → 0.75× → 1× → 1.5× → 2× → 3× → 0.5×）。
-          // 跟位置那顆一樣標「現在是哪一段」，而且一定要有讀數 —— 字級按下去當場
-          // 看得出來，捲動速度不捲一下根本不知道自己在第幾段。
-          Text {
-            textFormat: Text.PlainText
-            text: tr("label.scroll", root.scrollLabel(root.scrollPercent))
-            color: speedHover.containsMouse ? Commons.Color.accent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-
-            Accessible.role: Accessible.Button
-            Accessible.name: tr("acc.scroll", root.scrollLabel(root.scrollPercent))
-            Accessible.description: tr("switch.to", root.scrollLabel(root.nextScroll(root.scrollPercent)))
-            Accessible.onPressAction: root.stepScrollSpeed()
-
-            MouseArea {
-              id: speedHover
-              anchors.fill: parent
-              anchors.margins: -Style.space(4)
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.stepScrollSpeed()
-            }
-          }
-
-          // 讀取筆數：按一下換下一段（30 → 60 → 100 → 150 → 30）。開聊天室的第一頁
-          // 和往上翻的每一頁都是這個數字。
-          Text {
-            textFormat: Text.PlainText
-            text: tr("label.history", root.historyLabel(root.historyPage))
-            color: pageHover.containsMouse ? Commons.Color.accent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-
-            Accessible.role: Accessible.Button
-            Accessible.name: tr("acc.history", root.historyLabel(root.historyPage))
-            Accessible.description: tr("switch.to", root.historyLabel(root.nextHistory(root.historyPage)))
-            Accessible.onPressAction: root.stepHistoryPage()
-
-            MouseArea {
-              id: pageHover
-              anchors.fill: parent
-              anchors.margins: -Style.space(4)
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.stepHistoryPage()
-            }
-          }
-
-          // 手動同步。樣式跟右邊的「登出」同一套（hover 變色、焦點框、Enter／空白），
-          // 但不需要「先給焦點再確認」那一道 —— 同步壞不了任何東西，多按只是多抓一次。
-          Text {
-            id: syncLabel
-            textFormat: Text.PlainText
-            visible: root.loggedIn
-            text: root.syncing ? tr("syncing") : tr("sync")
-            color: (syncHover.containsMouse || syncLabel.activeFocus) ? Commons.Color.accent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-            activeFocusOnTab: true
-
-            Accessible.role: Accessible.Button
-            Accessible.name: tr("acc.sync")
-            Accessible.onPressAction: root.syncNow()
-            Keys.onReturnPressed: root.syncNow()
-            Keys.onEnterPressed: root.syncNow()
-            Keys.onSpacePressed: root.syncNow()
-            // 跟登出那顆同理：不接下 Esc 會冒到 keyCatcher 直接關掉整個面板。
-            Keys.onEscapePressed: keyCatcher.forceActiveFocus()
-
-            Rectangle {
-              z: -1
-              anchors.fill: parent
-              anchors.margins: -Style.space(3)
-              visible: syncLabel.activeFocus
-              radius: Style.space(3)
-              color: "transparent"
-              border.width: 1
-              border.color: Commons.Color.accent
-            }
-
-            MouseArea {
-              id: syncHover
-              anchors.fill: parent
-              anchors.margins: -Style.space(4)
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.syncNow()
-            }
-          }
-
-          Text {
-            id: remoteLabel
-            textFormat: Text.PlainText
-            text: root.activeRemoteUrl ? tr("remote.btnOn") : tr("remote.btn")
-            color: (remoteHover.containsMouse || remoteLabel.activeFocus || root.remoteEditorOpen)
-              ? Commons.Color.accent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-            activeFocusOnTab: true
-
-            Accessible.role: Accessible.Button
-            Accessible.name: tr("acc.remote")
-            Accessible.onPressAction: root.toggleRemoteEditor()
-            Keys.onReturnPressed: root.toggleRemoteEditor()
-            Keys.onEnterPressed: root.toggleRemoteEditor()
-            Keys.onSpacePressed: root.toggleRemoteEditor()
-            Keys.onEscapePressed: keyCatcher.forceActiveFocus()
-
-            MouseArea {
-              id: remoteHover
-              anchors.fill: parent
-              anchors.margins: -Style.space(4)
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.toggleRemoteEditor()
-            }
-          }
-
-          // 登出後 daemon 會把狀態切回 idle，登入欄自己會出現，這裡不用做別的。
-          // 登入那顆是固定寬的 Rectangle 按鈕，塞不進這排小字連結，所以維持 Text，
-          // 另外補上 Enter／空白鍵與 Accessible —— 只有 MouseArea 的話鍵盤和輔助
-          // 工具完全碰不到「登出」。焦點是 keyCatcher 的 L 鍵給的，不是 tab chain。
-          Text {
-            id: logoutLabel
-            textFormat: Text.PlainText
-            visible: root.loggedIn
-            text: tr("logout")
-            color: (logoutHover.containsMouse || logoutLabel.activeFocus) ? Commons.Color.accent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: root.fontBody
-
-            Accessible.role: Accessible.Button
-            Accessible.name: tr("acc.logout")
-            Accessible.onPressAction: root.requestLogout()
-            Keys.onReturnPressed: root.requestLogout()
-            Keys.onEnterPressed: root.requestLogout()
-            Keys.onSpacePressed: root.requestLogout()
-            // 沒接下 Esc 的話它會往上冒到 keyCatcher，變成直接關掉整個面板；
-            // 這裡要的是「不登出了」，所以把焦點交還回去就好。
-            Keys.onEscapePressed: keyCatcher.forceActiveFocus()
-
-            // 焦點框往外長，anchors 撐不動 Text 自己的尺寸，scaleRow 不會位移。
-            Rectangle {
-              z: -1
-              anchors.fill: parent
-              anchors.margins: -Style.space(3)
-              visible: logoutLabel.activeFocus
-              radius: Style.space(3)
-              color: "transparent"
-              border.width: 1
-              border.color: Commons.Color.accent
-            }
-
-            MouseArea {
-              id: logoutHover
-              anchors.fill: parent
-              anchors.margins: -Style.space(4)
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.requestLogout()
             }
           }
         }
@@ -5914,8 +5798,8 @@ Panel {
           anchors.top: linkNoticeSlot.bottom
           anchors.topMargin: Style.space(10)
           anchors.left: parent.left
-          anchors.right: listPane.stackedTools ? parent.right : scaleRow.left
-          anchors.rightMargin: listPane.stackedTools ? 0 : Style.space(10)
+          anchors.right: toolsRow.left
+          anchors.rightMargin: Style.space(6)
           placeholderText: tr("search.placeholder")
           foreground: root.foreground
           accent: Commons.Color.accent
@@ -5943,14 +5827,13 @@ Panel {
         id: listFlick
         anchors.top: searchField.bottom
         anchors.topMargin: Style.space(8)
-          + (listPane.stackedTools ? scaleRow.height + Style.space(10) : 0)
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: root.remoteEditorOpen ? remoteBar.top : parent.bottom
         anchors.bottomMargin: root.remoteEditorOpen ? Style.space(8) : 0
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        spacing: Style.space(8)
+        spacing: Style.space(2)
         model: chatModel
         cacheBuffer: Style.space(600)
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -5959,7 +5842,8 @@ Panel {
         WheelSpeed { panel: root; view: listFlick }
 
         // 分類標題。section 讀的是 chatRows 蓋上去的 section 欄位。分類的列帶分類名稱；
-        // 沒分類的列在有分類標題或「官方帳號」標題時帶 PanelKit.LOOSE_SECTION，畫成「未分類」；
+        // 沒分類的列排在分類或「已釘選」後面時帶 PanelKit.LOOSE_SECTION，畫成「未分類」
+        // （一個分類都沒建過的人不需要知道什麼叫未分類，那時寫「聊天室」）；
         // 沒分類的官方帳號列帶 PanelKit.OFFICIAL_SECTION，畫成「官方帳號」；釘選的列帶
         // PanelKit.PINNED_SECTION，畫成「已釘選」。這三個是自動的段，
         // 不是分類，標題不開選單。完全沒有標題時沒有那個欄位，讀出來是空字串，那一段不畫、高度 0。
@@ -5983,7 +5867,8 @@ Panel {
             anchors.leftMargin: Style.space(4)
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: catHeader.loose ? root.tr("cat.uncategorized")
+            text: catHeader.loose
+                  ? root.tr(root.categoryNames.length > 0 ? "cat.uncategorized" : "cat.chats")
                 : catHeader.official ? root.tr("cat.official")
                 : catHeader.pinned ? root.tr("cat.pinned") : root.oneLine(catHeader.section)
             color: !catHeader.automatic && catHover.containsMouse ? Commons.Color.accent : root.dim
@@ -6012,20 +5897,27 @@ Panel {
               required property string rowKey
               readonly property var modelData: chatModel.byKey[rowKey] || ({})
               required property int index
+              // 三件事三種樣子：右邊開著的那一間是強調色底，滑鼠停著的是淺底，
+              // 鍵盤選到的（Enter 會開的）是外框。滑鼠經過不改鍵盤選取。
+              readonly property bool current: root.twoPane && !!root.activeChat
+                && String(root.activeChat.mid) === String(modelData.mid)
+              readonly property int unread: Number(modelData.unread || 0)
               width: listFlick.width
-              height: Math.round(Style.space(44) * root.fontScale)
+              height: Math.round(Style.space(48) * root.fontScale)
               radius: Style.space(6)
               clip: true
-              color: (rowHover.containsMouse || index === root.selectedIndex)
-                ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
-                : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+              color: current
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.2)
+                : rowHover.containsMouse
+                  ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08) : "transparent"
+              border.width: root.view === "list" && index === root.selectedIndex ? 1 : 0
+              border.color: Commons.Color.accent
 
               MouseArea {
                 id: rowHover
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onEntered: root.selectedIndex = index
                 // 左鍵照舊開聊天室；右鍵開的是隱藏／取消隱藏那一個選單。
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onClicked: function(mouse) {
@@ -6042,51 +5934,39 @@ Panel {
                 anchors.left: parent.left
                 anchors.leftMargin: Style.space(10)
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.round(Style.space(32) * root.fontScale)
+                width: Math.round(Style.space(34) * root.fontScale)
                 height: width
                 picture: modelData.avatarPath || ""
                 label: root.avatarInitial(modelData.name || modelData.mid)
                 seed: modelData.mid || ""
               }
 
-              Column {
+              // 上排：名稱、圖釘和鈴鐺、時間。下排：最後一則、未讀數。
+              Text {
+                id: rowName
+                textFormat: Text.PlainText
                 anchors.left: rowAvatar.right
-                anchors.right: rowMarks.left
-                anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: Style.space(8)
-                anchors.rightMargin: Style.space(8)
-                spacing: Style.space(2)
-
-                Text {
-                  textFormat: Text.PlainText
-                  width: parent.width
-                  text: root.oneLine(modelData.name || modelData.mid)
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: root.fontBody
-                  elide: Text.ElideRight
-                  maximumLineCount: 1
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  width: parent.width
-                  text: root.oneLine(root.rowSubtitle(modelData))
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: root.fontBody
-                  elide: Text.ElideRight
-                  maximumLineCount: 1
-                  visible: text.length > 0
-                }
+                anchors.right: rowMarks.left
+                anchors.rightMargin: Style.space(6)
+                anchors.bottom: parent.verticalCenter
+                anchors.bottomMargin: Style.space(1)
+                text: root.oneLine(modelData.name || modelData.mid)
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: root.fontBody
+                font.bold: true
+                elide: Text.ElideRight
+                maximumLineCount: 1
               }
 
-              // 圖釘和靜音鈴鐺（Nerd Font 的 md-pin、md-bell_off）。
+              // Nerd Font 的 md-pin、md-bell_off。
               Text {
                 id: rowMarks
                 textFormat: Text.PlainText
-                anchors.right: rowBadge.left
+                anchors.right: rowTime.left
                 anchors.rightMargin: text.length > 0 ? Style.space(6) : 0
-                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenter: rowName.verticalCenter
                 text: (modelData.pinned ? "\u{F0403}" : "") + (modelData.muted ? "\u{F009B}" : "")
                 color: root.dim
                 font.family: root.fontFamily
@@ -6097,15 +5977,55 @@ Panel {
               }
 
               Text {
-                id: rowBadge
+                id: rowTime
                 textFormat: Text.PlainText
                 anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
                 anchors.rightMargin: Style.space(10)
-                text: (Number(modelData.unread || 0) > 0 ? modelData.unread + "  " : "") + root.agoText(modelData.lastTime)
-                color: Number(modelData.unread || 0) > 0 && !modelData.muted ? root.urgent : root.dim
+                anchors.verticalCenter: rowName.verticalCenter
+                text: root.agoText(modelData.lastTime)
+                color: root.dim
                 font.family: root.fontFamily
-                font.pixelSize: root.fontBody
+                font.pixelSize: Math.max(1, root.fontBody - 2)
+              }
+
+              Text {
+                id: rowPreview
+                textFormat: Text.PlainText
+                anchors.left: rowName.left
+                anchors.right: rowBadge.visible ? rowBadge.left : parent.right
+                anchors.rightMargin: rowBadge.visible ? Style.space(6) : Style.space(10)
+                anchors.top: parent.verticalCenter
+                anchors.topMargin: Style.space(2)
+                text: root.oneLine(root.rowSubtitle(modelData))
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Math.max(1, root.fontBody - 1)
+                elide: Text.ElideRight
+                maximumLineCount: 1
+              }
+
+              Rectangle {
+                id: rowBadge
+                visible: unread > 0
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(10)
+                anchors.verticalCenter: rowPreview.verticalCenter
+                width: Math.max(height, rowBadgeText.implicitWidth + Style.space(8))
+                height: rowBadgeText.implicitHeight + Style.space(2)
+                radius: height / 2
+                color: modelData.muted
+                  ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18) : root.urgent
+
+                Text {
+                  id: rowBadgeText
+                  textFormat: Text.PlainText
+                  anchors.centerIn: parent
+                  text: unread > 999 ? "999+" : String(unread)
+                  color: modelData.muted ? root.foreground : Commons.Color.background
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(1, root.fontBody - 2)
+                  font.bold: true
+                }
               }
             }
       }
@@ -6229,9 +6149,8 @@ Panel {
           anchors.left: parent.left
           anchors.right: parent.right
           text: root.activeChat
-            ? (root.twoPane ? "" : "‹  ") + (root.activeChat.name || root.activeChat.mid)
-            : tr("chat.pick")
-          color: root.activeChat ? root.foreground : root.dim
+            ? (root.twoPane ? "" : "‹  ") + (root.activeChat.name || root.activeChat.mid) : ""
+          color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: root.fontTitle
           elide: Text.ElideRight
@@ -6256,7 +6175,7 @@ Panel {
           anchors.right: parent.right
           visible: root.draftWriteError.length > 0 || root.notice.length > 0
           text: root.draftWriteError.length > 0 ? root.draftWriteError : root.notice
-          color: root.urgent
+          color: root.noticeColor
           font.family: root.fontFamily
           font.pixelSize: root.fontBody
           elide: Text.ElideRight
@@ -6454,19 +6373,47 @@ Panel {
           anchors.top: msgList.top
           anchors.left: msgList.left
           anchors.right: msgList.right
-          visible: root.messages.length === 0
+          visible: !!root.activeChat && root.messages.length === 0
           // 少數聊天室有未讀卻讀不到歷史；別讓它停在「載入中」騙人。
-          text: !root.activeChat ? tr("chat.pickLeft")
-            : (root.draftWriteError.length > 0 ? root.draftWriteError
-            : (root.notice.length > 0 ? root.notice
-            : (root.loading ? tr("loading") : tr("chat.noHistory"))))
+          // 出錯的原因在下面的 noticeLine，這裡不重複。
+          text: root.loading ? tr("loading") : tr("chat.noHistory")
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: root.fontBody
         }
 
+        // 還沒選聊天室：只有這一句，不畫按了沒反應的輸入列。
+        Column {
+          anchors.centerIn: parent
+          width: parent.width
+          spacing: Style.space(10)
+          visible: !root.activeChat
+
+          Text {
+            textFormat: Text.PlainText
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "\u{F0B79}"
+            color: root.dim
+            opacity: 0.5
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.display * 2
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: tr("chat.pick")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: root.fontBody
+          }
+        }
+
         Text {
           id: attachButton
+          visible: !!root.activeChat
           textFormat: Text.PlainText
           anchors.bottom: parent.bottom
           anchors.left: parent.left
@@ -6492,6 +6439,7 @@ Panel {
         // 而收起來的路是點在選單外面（上面那層 stickerScrim）。
         Text {
           id: stickerButton
+          visible: !!root.activeChat
           textFormat: Text.PlainText
           anchors.bottom: parent.bottom
           anchors.left: attachButton.right
@@ -6520,6 +6468,7 @@ Panel {
         // 否則捲動時背景會跟著內容一起跑掉。
         Item {
           id: replyBox
+          visible: !!root.activeChat
           anchors.bottom: parent.bottom
           anchors.left: stickerButton.right
           anchors.leftMargin: Style.space(8)
@@ -6911,8 +6860,11 @@ Panel {
         property string category: ""
         // 同一個 Popup 的第二層：""（這組選單本身）、"pick"（替清單那一列挑分類）、
         // "new"（新分類的名字）、"rename"（分類的新名字）；這兩頁是一個輸入框，沒有列。
-        // "deleteChat"、"unsend"、"deleteMessage" 是動手之前的確認頁。
+        // "deleteChat"、"unsend"、"deleteMessage"、"logout" 是動手之前的確認頁。
+        // "settings" 是齒輪那一組。
         property string page: ""
+        // 鍵盤選到第幾列；-1 是還沒用過方向鍵。
+        property int current: -1
         readonly property bool inputPage: msgMenu.page === "new" || msgMenu.page === "rename"
         // 表情列每一格的左右留白與格與格之間的距離，量寬度時要一起算進去。
         readonly property real emojiPad: Style.space(8)
@@ -6929,10 +6881,12 @@ Panel {
         // 聊天那一組沒有表情列，就不必為六個 emoji 留寬度 —— 留了的話，
         // 一個四個字的選單會攤成一條又寬又空的橫條。
         width: Math.round(Math.max(menuMetrics.implicitWidth,
-                                   (msgMenu.chat || msgMenu.category.length > 0)
-                                     ? 0 : msgMenu.emojiRowWidth,
+                                   (msgMenu.chat || msgMenu.category.length > 0
+                                    || msgMenu.page.length > 0) ? 0 : msgMenu.emojiRowWidth,
                                    msgMenu.inputPage ? Style.space(200) : 0)
                           + Style.spacing.controlPaddingX * 2)
+        onAboutToShow: msgMenu.current = -1
+        onOpened: menuColumn.forceActiveFocus()
         // 關掉之後焦點不還回去的話，鍵盤會卡在沒有主人的狀態。
         onOpenedChanged: if (!opened && root.opened) root.dropBodyFocus()
 
@@ -6944,6 +6898,21 @@ Panel {
 
         contentItem: Column {
           id: menuColumn
+          focus: true
+          // 輸入頁沒有列，按鍵全部留給輸入框；Esc 由 closePolicy 處理。
+          Keys.onPressed: function(event) {
+            var items = root.menuItems()
+            if (items.length === 0) return
+            if (event.key === Qt.Key_Down) msgMenu.current = (msgMenu.current + 1) % items.length
+            else if (event.key === Qt.Key_Up)
+              msgMenu.current = msgMenu.current <= 0 ? items.length - 1 : msgMenu.current - 1
+            else if (msgMenu.current >= 0 && msgMenu.current < items.length
+                     && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                         || event.key === Qt.Key_Space))
+              root.runMenuAction(items[msgMenu.current].action, items[msgMenu.current])
+            else return
+            event.accepted = true
+          }
 
           // 六個表情排在選單最上面，不做第二層。反應是這裡最常按的一項，
           // 藏進子選單等於每次都要多按一下、還要多瞄一次位置。
@@ -6999,9 +6968,10 @@ Panel {
 
             Rectangle {
               required property var modelData
+              required property int index
               width: msgMenu.availableWidth
               height: Style.spacing.popupRowHeight
-              color: menuRowHover.containsMouse
+              color: menuRowHover.containsMouse || index === msgMenu.current
                 ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
 
               Text {

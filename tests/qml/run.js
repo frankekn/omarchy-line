@@ -67,7 +67,7 @@ const PanelKit = new Function(
     " isMessageSendCmd, hasPendingBubble, nearOlderEdge, anchoredContentY," +
     " partialListNoticeText, linkNoticeText, listNoticeText," +
     " loginErrorDetail, avatarColor, avatarInitial, chatMenuItems," +
-    " listPaneWidth, toolsStacked, stickerStill, stickerCells," +
+    " listPaneWidth, settingsMenuItems, logoutConfirmItems, calmNotice, stickerStill, stickerCells," +
     " stickerTabIndex, stickerPack, stickerPackName, stickerTabClamp," +
     " stickerTabScroll, stickerTabInView, storedRecent, stickerRequest," +
     " recentPush, stickerGridHeight, stickerStatusText, nextPlacement," +
@@ -373,7 +373,6 @@ const B = {
   // U53: the two list-pane layout rules are root functions, so the numbers can
   // be checked here instead of by squinting at a screenshot.
   listPaneWidth: body("  function listPaneWidth(parentWidth, fontScale) {"),
-  toolsStacked: body("  function toolsStacked(paneWidth, toolsWidth) {"),
   // U51: what a face looks like when there is no picture, and which message in
   // a run wears one, are pure functions; so is the notification hand-off, which
   // is the only thing that decides whether a click on a notification lands.
@@ -2630,10 +2629,17 @@ ok(
   e.root.replyTarget.id === "quoted" && e.root.mentionPicks[0].mid === "u2",
   "two-pane list focus keeps the retained chat's complete composer state",
 );
-ok(
-  e.listFlick.contentY === 0 && e.root.selectedIndex === 0,
-  "list scroll/selection still reset",
-);
+{
+  const back = makeEnv({ twoPane: true });
+  back.root.listModel = [{ mid: "C0" }, { mid: "C9" }, { mid: back.root.activeChat.mid }];
+  const shown = [];
+  back.listFlick.positionViewAtIndex = (i) => shown.push(i);
+  back.back();
+  ok(
+    back.root.selectedIndex === 2 && shown.join() === "2" && back.listFlick.contentY === 99,
+    "the list stays where it was, with the chat just left selected",
+  );
+}
 
 e = makeEnv({ twoPane: false });
 e.root.messages = [{ id: "m1" }];
@@ -3548,8 +3554,11 @@ const runKeyHandler = (key, root, kept) => {
       blocks(loginPane, "function focusLogoutRetry() {")[0]
     ).bind(null, focusable("logoutRetryLabel")),
   };
-  new Function("t", "root", "logoutLabel", "loginColumn", "keyCatcher", keyHandlerSrc)(
-    key, root, focusable("logoutLabel"), loginColumn, focusable("keyCatcher"));
+  root.openSettingsMenu = (page) => focusCalls.push("menu:" + page);
+  const msgMenu = { current: -1 };
+  new Function("t", "root", "msgMenu", "loginColumn", "keyCatcher", keyHandlerSrc)(
+    key, root, msgMenu, loginColumn, focusable("keyCatcher"));
+  if (msgMenu.current >= 0) focusCalls.push("row:" + msgMenu.current);
   return focusCalls.slice();
 };
 ok(
@@ -3559,8 +3568,9 @@ ok(
 );
 ok(
   JSON.stringify(runKeyHandler("L", { loggedIn: true, view: "list", lightbox: null },
-    { visible: false })) === '["logoutLabel"]',
-  "Shift+L on the list still focuses 登出",
+    { visible: false })) === '["menu:logout","row:0"]' &&
+    PanelKit.logoutConfirmItems(Tzh)[0].action === "cancel",
+  "Shift+L on the list opens the logout confirmation with 取消 selected",
 );
 ok(
   runKeyHandler("L", { loggedIn: false, view: "list", lightbox: null },
@@ -5192,28 +5202,30 @@ ok(e.root.syncing === false, "the button is not left spinning");
 
 group("(m6) the button, the key and the link line are actually wired to it");
 // These are declarations, not functions, so they are asserted against source.
-const scaleRowBlock = src.slice(
-  src.indexOf("          Text {\n            id: syncLabel"),
-  src.indexOf("            id: logoutLabel"),
+const toolsBlock = src.slice(
+  src.indexOf("        Row {\n          id: toolsRow"),
+  src.indexOf("        // 搜尋在標題下方"),
 );
 ok(
-  /text: root\.syncing \? tr\("syncing"\) : tr\("sync"\)/.test(scaleRowBlock),
-  "the label shows the in-flight state",
-);
-ok(scaleRowBlock.includes("onClicked: root.syncNow()"), "clicking it syncs");
-ok(
-  /Keys\.onReturnPressed: root\.syncNow\(\)/.test(scaleRowBlock) &&
-    /Keys\.onSpacePressed: root\.syncNow\(\)/.test(scaleRowBlock),
-  "Enter and Space press it too",
+  /if \(toolButton\.sync\) root\.syncNow\(\)\s*else root\.openSettingsMenu\("settings"\)/
+    .test(toolsBlock) && toolsBlock.includes("onClicked: toolButton.press()"),
+  "one button syncs, the other opens the settings menu",
 );
 ok(
-  scaleRowBlock.includes("Accessible.role: Accessible.Button") &&
-    scaleRowBlock.includes("Accessible.onPressAction: root.syncNow()"),
-  "and it is a Button to assistive tech, not an unlabelled Text",
+  /running: toolButton\.sync && root\.syncing/.test(toolsBlock) &&
+    /root\.syncing \? tr\("syncing"\) : tr\("sync"\)/.test(toolsBlock),
+  "the sync button shows the in-flight state, to assistive tech too",
 );
 ok(
-  scaleRowBlock.includes("visible: root.loggedIn"),
-  "hidden when there is no session",
+  /Keys\.onReturnPressed: toolButton\.press\(\)/.test(toolsBlock) &&
+    /Keys\.onSpacePressed: toolButton\.press\(\)/.test(toolsBlock) &&
+    toolsBlock.includes("Accessible.role: Accessible.Button") &&
+    toolsBlock.includes("Accessible.onPressAction: toolButton.press()"),
+  "Enter, Space and assistive tech press them as well",
+);
+ok(
+  toolsBlock.includes('model: root.loggedIn ? ["sync", "settings"] : ["settings"]'),
+  "there is no sync button without a session",
 );
 
 const keyBlock = src.slice(
@@ -5231,7 +5243,7 @@ ok(
 
 const linkBlock = src.slice(
   src.indexOf("        Item {\n          id: linkNoticeSlot"),
-  src.indexOf("        // 字級調整"),
+  src.indexOf("        Row {\n          id: toolsRow"),
 );
 ok(
   linkBlock.includes("onClicked: root.sockConnected ? root.syncNow() : root.kickDaemon(true)") &&
@@ -5322,9 +5334,14 @@ ok(
 // The colour is derived from the rendered text rather than recomputing the
 // rule, so the two can never disagree about which mode the line is in.
 ok(
-  /color: \(root\.notice\.length > 0 && text\.indexOf\(root\.notice\) === 0\) \? root\.urgent/
+  /color: \(root\.notice\.length > 0 && text\.indexOf\(root\.notice\) === 0\) \? root\.noticeColor/
     .test(linkBlock),
-  "and the urgent colour follows whichever string actually won",
+  "and the notice colour follows whichever string actually won",
+);
+ok(
+  PanelKit.calmNotice("同步中…", "", Tzh) && PanelKit.calmNotice("已同步 14:32", "已同步 14:32", Tzh) &&
+    !PanelKit.calmNotice("傳送失敗", "已同步 14:32", Tzh) && !PanelKit.calmNotice("", "", Tzh),
+  "progress and success are not drawn as warnings; a failure is",
 );
 
 group(
@@ -9333,47 +9350,36 @@ const listPaneWidth = new Function(
   B.listPaneWidth,
 )
   .bind(null, LAYOUT_STYLE, PanelKit);
-const toolsStacked = new Function(
-  "Style",
-  "PanelKit",
-  "paneWidth",
-  "toolsWidth",
-  B.toolsStacked,
-)
-  .bind(null, LAYOUT_STYLE, PanelKit);
 
-group(
-  "(s1) the tools row drops below the search box only when both cannot fit",
-);
-// paneWidth, toolsWidth, stacked?, why
-[
-  [
-    243,
-    118,
-    true,
-    "the 718px tiled pane leaves the search box a slot, not a field",
-  ],
-  [277, 118, true, "one pixel under the threshold still stacks"],
-  [
-    278,
-    118,
-    false,
-    "exactly at the threshold fits -- the search box gets its 160",
-  ],
-  [300, 118, false, "the default pane keeps both on one row"],
-  [420, 280, true, "a big font widens the tools, so even a wide pane stacks"],
-  [480, 280, false, "…until the pane is wide enough for the wider row too"],
-  [0, 118, true, "a pane with no width yet stacks rather than overlapping"],
-].forEach(function (row) {
+group("(s1) the settings menu shows each value and confirms a logout");
+{
+  const now = { placement: "視窗", textScale: 110, scroll: "1.5×", history: "60", remote: true, loggedIn: true };
+  const items = PanelKit.settingsMenuItems(now, Tzh);
   ok(
-    toolsStacked(row[0], row[1]) === row[2],
-    "toolsStacked(" + row[0] + ", " + row[1] + ") === " + row[2] + " -- " +
-      row[3],
+    items.map((i) => i.action).join() ===
+        "textLarger,textSmaller,placement,scroll,history,remote,logout" &&
+      items[0].label === "放大字級（110%）" && items[2].label === "面板位置：視窗" &&
+      items[3].label === "捲動速度：1.5×" && items[4].label === "每次讀取：60 則" &&
+      items[5].label === "遠端主機 ●",
+    "every setting is listed with its value: " + items.map((i) => i.label).join("|"),
   );
-});
+  ok(
+    PanelKit.settingsMenuItems({ ...now, loggedIn: false }, Tzh).every((i) => i.action !== "logout"),
+    "there is no logout without a session",
+  );
+  const env = makeEnv({});
+  env.runMenuAction("logout", {});
+  ok(
+    env.msgMenu.page === "logout" && env.sent.length === 0 &&
+      env.menuItems().map((i) => i.action).join() === "cancel,confirmLogout",
+    "logout asks first",
+  );
+  env.runMenuAction("confirmLogout", {});
+  ok(env.sent.filter((r) => r.cmd === "logout").length === 1, "and is sent once confirmed");
+}
 
 group(
-  "(s2) the list pane grows with the font but never past 35% of the usable width",
+  "(s2) the list pane grows with the font but leaves the conversation most of the width",
 );
 // parentWidth, fontScale, width, why
 [
@@ -9387,17 +9393,17 @@ group(
   [
     718,
     1.0,
-    243,
-    "the 718px tiled window hands the conversation the other 65%",
+    280,
+    "the 718px tiled window gives the list 280, enough to tell groups apart",
   ],
   [
     718,
     1.6,
-    243,
-    "and a bigger font cannot claw that back -- this is what f4115da fixed",
+    280,
+    "and a bigger font cannot take more -- this is what f4115da fixed",
   ],
   [940, 1.0, 300, "the panel's own 940 is wide enough for the cap"],
-  [200, 1.0, 61, "a pane narrower than the cap just takes its share"],
+  [200, 1.0, 74, "a pane narrower than the cap just takes its share"],
   [0, 1.0, 0, "and a parent with no width yet is 0, never negative"],
 ].forEach(function (row) {
   const got = listPaneWidth(row[0], row[1]);
@@ -9408,8 +9414,8 @@ group(
   );
 });
 ok(
-  718 - 25 - listPaneWidth(718, 1.6) >= (718 - 25) * 0.6,
-  "even at the largest font the tiled window keeps 60% for the conversation",
+  718 - 25 - listPaneWidth(718, 1.6) >= (718 - 25) * 0.58,
+  "even at the largest font the tiled window keeps 58% for the conversation",
 );
 let widthMono = true, widthPrev = -1;
 for (let w = 0; w <= 2000; w += 13) {
@@ -9434,11 +9440,6 @@ ok(
   "the width binding calls listPaneWidth -- the rule is not copied inline as well",
 );
 ok(
-  /readonly property bool stackedTools: root\.toolsStacked\(width, scaleRow\.naturalWidth\)/
-    .test(listPaneBlock),
-  "and stackedTools calls toolsStacked",
-);
-ok(
   !/Style\.space\(300\)/.test(listPaneBlock) &&
     (src.match(/Style\.space\(300\)/g) || []).length === 1,
   "the old inline expression is gone from the binding -- listPaneWidth is the only " +
@@ -9458,31 +9459,6 @@ ok(
     /tr\("daemon\.startBtn"\)/.test(listPaneBlock) &&
     /visible: !root\.sockConnected/.test(listPaneBlock),
   "and the offline hero carries an actual clickable start button",
-);
-const toolsRowBlock = listPaneBlock.slice(
-  listPaneBlock.indexOf("        Flow {\n          id: scaleRow"),
-  listPaneBlock.indexOf("          id: searchField"),
-);
-ok(toolsRowBlock.length > 0, "the scaleRow block was found");
-ok(
-  /y: listPane\.stackedTools \?/.test(toolsRowBlock),
-  "the tools row is placed by y, which the stacking switch can move",
-);
-ok(
-  !/anchors\.verticalCenter: searchField\.verticalCenter/.test(toolsRowBlock),
-  "and the old anchor is gone -- an anchor plus a y on the same item is a silent draw",
-);
-ok(
-  /anchors\.right: listPane\.stackedTools \? parent\.right : scaleRow\.left/
-    .test(listPaneBlock),
-  "the search box takes the whole row back when the tools move under it",
-);
-ok(
-  (src.match(
-    /listPane\.stackedTools \? scaleRow\.height \+ Style\.space\(10\) : 0/g,
-  ) || []).length === 2,
-  "both the panel height and the list's top margin reserve the second row -- " +
-    "reserving it in only one of them puts the tools on top of the first chat",
 );
 ok(
   !src.includes("// Reserve most of the available width for the conversation"),
@@ -11740,7 +11716,7 @@ ok(
   "the name and the preview move over for it instead of sitting underneath it",
 );
 ok(
-  /width: Math\.round\(Style\.space\(32\) \* root\.fontScale\)/.test(listRows),
+  /width: Math\.round\(Style\.space\(34\) \* root\.fontScale\)/.test(listRows),
   "sized in Style units and the text scale, like the row it sits in",
 );
 ok(
@@ -13879,41 +13855,6 @@ ok(
   "and it goes through the same clamp, so the button can never name a speed the panel " +
     "is not actually using",
 );
-const speedBlock = src.slice(
-  src.indexOf("          // 捲動速度：按一下換下一段"),
-  src.indexOf("          // 讀取筆數：按一下換下一段"),
-);
-ok(
-  speedBlock.length > 0,
-  "the scroll-speed control was found in the tools row",
-);
-ok(
-  /text: tr\("label\.scroll", root\.scrollLabel\(root\.scrollPercent\)\)/.test(speedBlock),
-  "it carries the readout -- unlike A-/A+ nothing on screen changes when the speed does, " +
-    "so a stepper without a number could not be read back",
-);
-ok(
-  speedBlock.includes("onClicked: root.stepScrollSpeed()") &&
-    speedBlock.includes("Accessible.role: Accessible.Button") &&
-    speedBlock.includes("Accessible.onPressAction: root.stepScrollSpeed()"),
-  "clicking it steps, and it is a Button to assistive tech rather than an unlabelled Text",
-);
-ok(
-  /Accessible\.description: tr\("switch\.to", root\.scrollLabel\(root\.nextScroll\(root\.scrollPercent\)\)\)/
-    .test(speedBlock),
-  "which is also told where the next press lands",
-);
-const toolsRow64 = src.slice(
-  src.indexOf("        Flow {\n          id: scaleRow"),
-  src.indexOf("        // 搜尋在標題下方"),
-);
-ok(
-  toolsRow64.indexOf("root.stepScrollSpeed()") > 0 &&
-    toolsRow64.indexOf("root.togglePlacement()") > 0 &&
-    toolsRow64.indexOf("root.setTextScale(") > 0,
-  "and it lives in the existing settings row next to placement and text size, " +
-    "not in a second settings surface with a store of its own",
-);
 
 // ------------------------------------------- (x) U66: 隱藏聊天 (hide chat)
 
@@ -14056,7 +13997,9 @@ ok(
     mids(got).join() === "cpin2,cpin1,cnew,cquiet,cread" &&
       got.map((c) => c.section).join("|") ===
         [PanelKit.PINNED_SECTION, PanelKit.PINNED_SECTION, PanelKit.LOOSE_SECTION,
-          PanelKit.LOOSE_SECTION, PanelKit.LOOSE_SECTION].join("|"),
+          PanelKit.LOOSE_SECTION, PanelKit.LOOSE_SECTION].join("|") &&
+      chatRows([rows[1], { mid: "uoff", name: "店", official: true }], "", true, [])
+        .map((c) => c.section || "").join("|") === "|" + PanelKit.OFFICIAL_SECTION,
     "pinned chats lead in recency order; a muted unread chat does not move up: " + mids(got),
   );
   ok(
@@ -14413,8 +14356,8 @@ ok(
   mids(offOnly).join() === "uofpin,ufree,cwork,uofb,uofa,uofcat,uofstale" &&
     offOnly.map((c) => c.section).join("|") ===
       [PanelKit.PINNED_SECTION, LOOSE, LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
-  "with no category at all the official section alone is enough to draw 未分類 above " +
-    "it, and a row whose category is not listed counts as uncategorised: " +
+  "with no category at all a pinned section above is enough to give the rest a header, " +
+    "and a row whose category is not listed counts as uncategorised: " +
     mids(offOnly).join(),
 );
 const offAlone = chatRows([OFFROWS[0]], "", true, []);
@@ -14478,7 +14421,7 @@ ok(
   /readonly property bool loose: section === PanelKit\.LOOSE_SECTION/.test(flickBlock64) &&
     /readonly property bool official: section === PanelKit\.OFFICIAL_SECTION/.test(flickBlock64) &&
     /readonly property bool automatic: loose \|\| official \|\| pinned/.test(flickBlock64) &&
-    /text: catHeader\.loose \? root\.tr\("cat\.uncategorized"\)\s*: catHeader\.official \? root\.tr\("cat\.official"\)\s*: catHeader\.pinned \? root\.tr\("cat\.pinned"\) : root\.oneLine\(catHeader\.section\)/
+    /text: catHeader\.loose\s*\? root\.tr\(root\.categoryNames\.length > 0 \? "cat\.uncategorized" : "cat\.chats"\)\s*: catHeader\.official \? root\.tr\("cat\.official"\)\s*: catHeader\.pinned \? root\.tr\("cat\.pinned"\) : root\.oneLine\(catHeader\.section\)/
       .test(flickBlock64) &&
     /enabled: !catHeader\.automatic/.test(flickBlock64) &&
     /color: !catHeader\.automatic && catHover\.containsMouse/.test(flickBlock64),
@@ -14894,37 +14837,6 @@ ok(
   "and it goes through the same clamp, so the button can never name a page size " +
     "the panel is not actually asking for",
 );
-const pageBlock = src.slice(
-  src.indexOf("          // 讀取筆數：按一下換下一段"),
-  src.indexOf("          // 手動同步。"),
-);
-ok(pageBlock.length > 0, "the page-size control was found in the tools row");
-ok(
-  /text: tr\("label\.history", root\.historyLabel\(root\.historyPage\)\)/.test(pageBlock),
-  "it carries the readout -- nothing on screen changes until the next chat opens, " +
-    "so a stepper without a number could not be read back",
-);
-ok(
-  pageBlock.includes("onClicked: root.stepHistoryPage()") &&
-    pageBlock.includes("Accessible.role: Accessible.Button") &&
-    pageBlock.includes("Accessible.onPressAction: root.stepHistoryPage()"),
-  "clicking it steps, and it is a Button to assistive tech rather than an unlabelled Text",
-);
-ok(
-  /Accessible\.description: tr\("switch\.to", root\.historyLabel\(root\.nextHistory\(root\.historyPage\)\)\)/
-    .test(pageBlock),
-  "which is also told where the next press lands",
-);
-const toolsRow69 = src.slice(
-  src.indexOf("        Flow {\n          id: scaleRow"),
-  src.indexOf("        // 搜尋在標題下方"),
-);
-ok(
-  toolsRow69.indexOf("root.stepHistoryPage()") > 0 &&
-    toolsRow69.indexOf("root.stepScrollSpeed()") > 0,
-  "and it lives in the existing settings row beside scroll speed, not in a second " +
-    "settings surface with a store of its own",
-);
 
 group("(y4) the next page is asked for a screen early, not at the very top");
 e = makeEnv({});
@@ -15101,10 +15013,6 @@ e.modelChanged();
 ok(e.msgList.contentY === 575, "a changed avatar height above the viewport cannot move the visible anchor");
 
 group("(y6) a conversation with nothing older left stops asking");
-e = makeEnv({ twoPane: true, activeChat: { mid: "C1" } });
-e.listFlick.originY = -364;
-e.back();
-ok(e.listFlick.contentY === -364, "returning to the list reaches its origin after incremental row moves");
 e = makeEnv({ activeChat: { mid: "C1" } });
 e.root.messages = e.withDay([{ id: "m9", time: NOW48 }]);
 e.msgList.contentY = 0;

@@ -48,6 +48,10 @@ Column {
     : thumb.visible ? thumb.width
     : flexStrip.visible ? flexStrip.width
     : stickerImg.visible ? stickerImg.width : bubble.width
+  readonly property real tailHeight: attachLabel.visible ? attachLabel.height
+    : thumb.visible ? thumb.height
+    : flexStrip.visible ? flexStrip.height
+    : stickerImg.visible ? stickerImg.height : bubble.height
   function sideX(w) {
     return msgDelegate.mine ? msgDelegate.width - msgDelegate.rightInset - w : msgDelegate.leftInset
   }
@@ -138,11 +142,17 @@ Column {
       && (!msgDelegate.sticker || stickerImg.status !== Image.Ready)
     readonly property real padX: Style.space(9)
     readonly property real padY: Style.space(5)
+    // 一定要各自先讀好：文字的 implicitWidth 第一次被讀才會算、算完就發變更，
+    // 在 width 的條件式裡才第一次讀到的話，width 會算到一半又觸發自己。
+    readonly property real quoteNatural: quoteLabel.implicitWidth
+    readonly property real bodyNatural: msgBody.implicitWidth
     visible: hasQuote || hasBody
+    // 本文比短訊息的泡泡寬（見 msgBody.width），多出來的那塊不該接滑鼠。
+    clip: true
     x: msgDelegate.sideX(width)
     width: Math.min(msgDelegate.contentMax, Math.ceil(Math.max(
-      hasQuote ? quoteLabel.implicitWidth + quoteLabel.anchors.leftMargin + quoteRule.width : 0,
-      hasBody ? msgBody.implicitWidth : 0)) + padX * 2)
+      hasQuote ? quoteNatural + quoteLabel.anchors.leftMargin + quoteRule.width : 0,
+      hasBody ? bodyNatural : 0)) + padX * 2)
     height: Math.ceil((hasQuote ? quoteBlock.height : 0) + (hasBody ? msgBody.height : 0)
       + (hasQuote && hasBody ? Style.space(3) : 0)) + padY * 2
 
@@ -177,8 +187,10 @@ Column {
         textFormat: Text.PlainText
         anchors.left: quoteRule.right
         anchors.leftMargin: Style.space(6)
-        anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
+        // 照上限排，理由同 msgBody.width。
+        width: msgDelegate.contentMax - bubble.padX * 2 - quoteRule.width - anchors.leftMargin
+        horizontalAlignment: Text.AlignLeft
         text: msgDelegate.panel.quoteText(msgDelegate.modelData.replyTo)
         color: msgDelegate.panel.dim
         font.family: msgDelegate.panel.fontFamily
@@ -204,7 +216,10 @@ Column {
       id: msgBody
       x: bubble.padX
       y: bubble.padY + (bubble.hasQuote ? quoteBlock.height + Style.space(3) : 0)
-      width: parent.width - bubble.padX * 2
+      // 照上限排，不照泡泡：泡泡的寬是從這裡的 implicitWidth 算的，綁回去就成一圈。
+      // 所以要明講靠左，不然阿拉伯文、希伯來文會貼到泡泡外面那一側。
+      width: msgDelegate.contentMax - bubble.padX * 2
+      horizontalAlignment: TextEdit.AlignLeft
       visible: bubble.hasBody
       readOnly: true
       selectByMouse: true
@@ -422,14 +437,16 @@ Column {
   }
 
   // 時間與已讀，貼在上面那一塊的外側、對齊它的底。高度只佔一個像素（零高的東西
-  // Column 不排），字往上長，才不會每一則都多出一行。
+  // Column 不排），字往上長，才不會每一則都多出一行。字比那一塊還高的時候（一個字的
+  // 泡泡配上已讀、已編輯和時間）補上差額，不然會蓋到上一則。
   Item {
     id: metaAnchor
     visible: !msgDelegate.systemEvent
     width: parent.width
-    height: 1
+    height: Math.max(1, metaLines.implicitHeight - msgDelegate.tailHeight)
 
     Column {
+      id: metaLines
       anchors.bottom: parent.bottom
       x: msgDelegate.mine
         ? msgDelegate.sideX(msgDelegate.tailWidth) - width - Style.space(6)
