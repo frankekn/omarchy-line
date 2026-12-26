@@ -56,16 +56,20 @@ function instrument() {
       return new FakeNode();
     }
   };
-  requestAnimationFrame(() => {
+  requestAnimationFrame(function record() {
+    const composer = document.querySelector("#message-input");
+    // A slow machine can draw a frame before the parser reaches the composer.
+    if (!composer) {
+      requestAnimationFrame(record);
+      return;
+    }
     globalThis.__firstFrame = {
       theme: document.documentElement.dataset.theme || "",
       size: document.documentElement.dataset.textSize || "",
       messageSize: document.documentElement.dataset.messageTextSize || "",
       background: getComputedStyle(document.body).backgroundColor,
       fontSize: getComputedStyle(document.documentElement).fontSize,
-      composerFontSize: getComputedStyle(
-        document.querySelector("#message-input"),
-      ).fontSize,
+      composerFontSize: getComputedStyle(composer).fontSize,
     };
   });
 }
