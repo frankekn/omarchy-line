@@ -7,7 +7,10 @@ export function createSticonsController(ctx) {
   const recents = makeRecentStickers(undefined, "enil.web.sticons.v1:");
   const wireError = wireErrorFormatter(ctx.english ? "en" : "");
 
-  /** Resolves to why the packs may be incomplete, or to nothing. */
+  /**
+   * Resolves to why the packs may be incomplete, or to nothing. A pack that
+   * could not be read is not a reason: it is there, without its emoji.
+   */
   async function loadSticons(refresh = false) {
     const account = model.account;
     const data = await ctx.command("sticons", refresh ? { refresh: true } : {});
@@ -29,9 +32,7 @@ export function createSticonsController(ctx) {
     }
     model.sticonsError = data?.error
       ? wireError(data.code, data.error, data.params)
-      : packs.every((pack) => pack.sticons?.length)
-      ? ""
-      : ctx.t("sticonsUnavailable");
+      : "";
     return model.sticonsError;
   }
   function findSticon(packId, id) {

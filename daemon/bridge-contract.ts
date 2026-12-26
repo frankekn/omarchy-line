@@ -194,7 +194,7 @@ export function createOrdinaryQueue() {
       return job;
     },
     /** Resolves once everything queued so far, bar detached work, is done. */
-    idle: (): Promise<void> => all,
+    idle: (): Promise<void> => all.then(() => reacting ?? undefined),
   };
 }
 
