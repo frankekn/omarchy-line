@@ -56,19 +56,26 @@ function instrument() {
       return new FakeNode();
     }
   };
+  let first;
   requestAnimationFrame(function record() {
-    const composer = document.querySelector("#message-input");
+    if (document.body) {
+      first ??= {
+        theme: document.documentElement.dataset.theme || "",
+        size: document.documentElement.dataset.textSize || "",
+        messageSize: document.documentElement.dataset.messageTextSize || "",
+        background: getComputedStyle(document.body).backgroundColor,
+        fontSize: getComputedStyle(document.documentElement).fontSize,
+      };
+    }
     // A slow machine can draw a frame before the parser reaches the composer.
+    // Only its own size waits, so a flash of the wrong theme is still seen.
+    const composer = document.querySelector("#message-input");
     if (!composer) {
       requestAnimationFrame(record);
       return;
     }
     globalThis.__firstFrame = {
-      theme: document.documentElement.dataset.theme || "",
-      size: document.documentElement.dataset.textSize || "",
-      messageSize: document.documentElement.dataset.messageTextSize || "",
-      background: getComputedStyle(document.body).backgroundColor,
-      fontSize: getComputedStyle(document.documentElement).fontSize,
+      ...first,
       composerFontSize: getComputedStyle(composer).fontSize,
     };
   });
