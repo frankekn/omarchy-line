@@ -432,14 +432,38 @@ async function incomplete(h) {
   await cell("mine").focus();
   reply = { packages: [basic, { ...owned, sticons: [] }] };
   await picker.getByRole("button", { name: "Refresh" }).click();
-  await page.getByText("Some LINE emoji could not be loaded").waitFor();
+  await until(async () => !await status.isVisible(), "whole again");
   assert.equal(await cell("mine").isVisible(), true, "nor does a pack empty");
-  await page.keyboard.press("Escape");
-  reply = { packages: [basic, owned] };
-  await more(id);
-  await until(async () => !await retry.isVisible(), "whole again");
-  assert.equal(await cell("mine").isVisible(), true);
   h.step("a failed refresh keeps the emoji there were and says so");
+
+  // One pack that was never read is no reason to warn about the others.
+  const lost = pack("5f02", "Lost", []);
+  reply = { packages: [basic, owned, lost] };
+  await picker.getByRole("button", { name: "Refresh" }).click();
+  await tab("Lost").waitFor();
+  await until(async () => !await status.isVisible(), "nothing on this tab");
+  await tab("Lost").click();
+  await retry.waitFor();
+  assert.equal(
+    await status.textContent(),
+    "This LINE emoji pack could not be loaded",
+  );
+  await tab("Owned").click();
+  assert.equal(await status.isVisible(), false);
+  assert.equal(await retry.isVisible(), false);
+  await page.keyboard.press("Escape");
+  const before = asked.length;
+  await more(id);
+  await until(() => asked.length === before + 1, "asked again, quietly");
+  await page.waitForTimeout(100);
+  assert.equal(await status.isVisible(), false);
+  await tab("Lost").click();
+  reply = { packages: [basic, owned, pack("5f02", "Lost", ["found"])] };
+  await retry.click();
+  await cell("found").waitFor();
+  assert.equal(await status.isVisible(), false);
+  assert.deepEqual(asked.slice(before), [false, false], "not the whole shop");
+  h.step("a pack that cannot be read says so on its own tab only");
   await context.close();
 }
 

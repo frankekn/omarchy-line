@@ -17,7 +17,11 @@ const row = (n, extra = {}) => ({
   ...extra,
 });
 
-async function openWith(h, rows, { phone = false, locale = "en-US" } = {}) {
+async function openWith(
+  h,
+  rows,
+  { phone = false, locale = "en-US", now } = {},
+) {
   const context = await h.context({
     locale,
     ...(phone
@@ -30,6 +34,7 @@ async function openWith(h, rows, { phone = false, locale = "en-US" } = {}) {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
+  if (now) await page.clock.setFixedTime(now);
   const state = await h.state();
   const tap = await tapSocket(page, {
     client(frame, connection) {
@@ -468,12 +473,20 @@ async function words(h) {
       "Ann將群組名稱改為「Trip $& {actor}」",
     ],
   };
+  // The room's last message has a fixed age. Whether that is yesterday would
+  // depend on the hour, so the page looks at it from the noon after.
+  const { chats } = await h.state();
+  const now = new Date(
+    chats.find((chat) => chat.mid === "rstub-lunch").lastTime,
+  );
+  now.setDate(now.getDate() + 1);
+  now.setHours(12, 0, 0, 0);
   for (const locale of ["en-US", "zh-TW"]) {
     const english = locale === "en-US";
     const { context, page, log, message, openGroup, push } = await openWith(
       h,
       rows,
-      { locale },
+      { locale, now },
     );
     const listed = (name) => page.locator(".chat-row", { hasText: name });
     // A 1:1 row does not repeat its name; one's own words say so.

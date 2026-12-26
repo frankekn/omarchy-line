@@ -105,6 +105,21 @@ Deno.test("only the next reaction waits for a reaction", async () => {
   assertEquals(h.started.slice(-2), ["later", "logout"]);
 });
 
+Deno.test("a full queue also waits for its reactions", async () => {
+  const h = harness();
+  h.add("react", { cmd: "react" });
+  h.add("undo", { cmd: "react" });
+  h.add("send", { cmd: "send" });
+  let idle = false;
+  const waiting = h.queue.idle().then(() => idle = true);
+  await h.settle();
+  await h.finish("send");
+  await h.finish("react");
+  assertEquals(idle, false);
+  await h.finish("undo");
+  await waiting;
+});
+
 Deno.test("a failed reaction does not stall the next one", async () => {
   const queue = createOrdinaryQueue();
   const failed = queue.run({ cmd: "react" }, () => Promise.reject(new Error()));

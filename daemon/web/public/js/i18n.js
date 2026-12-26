@@ -215,6 +215,10 @@ const strings = {
     "有些 LINE 表情貼無法載入",
     "Some LINE emoji could not be loaded",
   ],
+  sticonPackUnavailable: [
+    "這組 LINE 表情貼無法載入",
+    "This LINE emoji pack could not be loaded",
+  ],
   unsend: ["收回", "Unsend"],
   confirmUnsend: ["確定要收回這則訊息？", "Unsend this message?"],
   unsent: ["已收回訊息", "Message unsent"],

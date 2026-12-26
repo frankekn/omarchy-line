@@ -17,6 +17,8 @@ export function createReactionPickerView(ctx) {
   let target = null, opener = null, request = 0;
   // The tab last looked at; kept until the page is reloaded.
   let pages = [], drawn = null, current = -1, lastKey = "";
+  // Why the packs may be incomplete, and whether they are being asked for.
+  let problem = "", waiting = false;
 
   const isCurrent = () =>
     dialog.open && model.account === target?.account &&
@@ -26,7 +28,10 @@ export function createReactionPickerView(ctx) {
   const chosen = () =>
     message()?.reactions?.find((item) => item.mine)?.type || "";
 
-  function setStatus(text, waiting = false) {
+  /** One pack that could not be read is told on its own tab only. */
+  function renderStatus() {
+    const text = waiting ? t("loading") : problem ||
+      (pages[current]?.items.length === 0 ? t("sticonPackUnavailable") : "");
     status.textContent = status.title = text;
     status.classList.toggle("waiting", waiting);
     status.hidden = !text;
@@ -46,10 +51,13 @@ export function createReactionPickerView(ctx) {
     dialog.showModal();
     dialog.focus();
     if (model.sticonPacks?.length) {
+      problem = model.sticonsError;
+      waiting = false;
       render();
-      setStatus(model.sticonsError);
       // What is there can be used while the rest is asked for again.
-      if (model.sticonsError) load({ quiet: true });
+      if (problem || model.sticonPacks.some((pack) => !pack.sticons?.length)) {
+        load({ quiet: true });
+      }
     } else load();
   }
   function closeReactionPicker() {
@@ -75,18 +83,23 @@ export function createReactionPickerView(ctx) {
   /** The emoji on show stay until there are others. */
   async function load({ refresh = false, quiet = false } = {}) {
     const run = ++request;
-    if (!quiet) setStatus(t("loading"), true);
-    let problem = t("offlineAction");
+    if (!quiet) {
+      waiting = true;
+      renderStatus();
+    }
+    let result = t("offlineAction");
     if (ctx.isTransportReady()) {
       try {
-        problem = await ctx.loadSticons(refresh);
+        result = await ctx.loadSticons(refresh);
       } catch (error) {
-        problem = error?.message || t("sticonsUnavailable");
+        result = error?.message || t("sticonsUnavailable");
       }
     }
     if (run !== request || !isCurrent()) return;
     if (model.sticonPacks !== drawn) render();
-    setStatus(problem);
+    problem = result;
+    waiting = false;
+    renderStatus();
   }
 
   function makeTab({ key, name, picture }, index) {
@@ -165,6 +178,7 @@ export function createReactionPickerView(ctx) {
     grid.replaceChildren(...page.items.map(makeCell));
     panel.scrollTop = 0;
     markChosen();
+    renderStatus();
   }
   function makeCell({ pack, sticon }) {
     const cell = el("button", "sticon-cell");
@@ -253,9 +267,12 @@ export function createReactionPickerView(ctx) {
     cells[next].tabIndex = 0;
     cells[next].focus();
   });
-  for (const button of [retry, $("reaction-picker-refresh")]) {
-    button.addEventListener("click", () => load({ refresh: true }));
-  }
+  // Any request reads a missing pack again; the shop need not be asked for it.
+  retry.addEventListener("click", () => load({ refresh: Boolean(problem) }));
+  $("reaction-picker-refresh").addEventListener(
+    "click",
+    () => load({ refresh: true }),
+  );
   $("reaction-picker-close").addEventListener("click", closeReactionPicker);
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) closeReactionPicker();
