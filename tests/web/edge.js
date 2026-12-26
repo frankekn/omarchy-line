@@ -168,6 +168,7 @@ export async function edge(h) {
   suppressServerState = true;
   tap.socket.send(JSON.stringify({
     web: "state",
+    ageMs: 181000,
     state: {
       ...state,
       link: { push: "down", reason: "restricted", code: "BANNED" },

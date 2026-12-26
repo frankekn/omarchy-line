@@ -38,6 +38,7 @@ import { coverageGaps } from "./coverage-gaps.js";
 import { notifications } from "./notifications.js";
 import { logoutKept } from "./logout-kept.js";
 import { debugLogs } from "./debug-logs.js";
+import { updateReload } from "./update-reload.js";
 import { sendFeel } from "./send-feel.js";
 import { openFeel } from "./open-feel.js";
 import { likeLine } from "./like-line.js";
@@ -49,6 +50,7 @@ import { reactionEmoji } from "./reaction-emoji.js";
 import { likeLineSound } from "./like-line-sound.js";
 
 const suites = {
+  "update-reload": updateReload,
   "send-feel": sendFeel,
   "open-feel": openFeel,
   "like-line": likeLine,

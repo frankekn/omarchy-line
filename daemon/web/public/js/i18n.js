@@ -30,6 +30,12 @@ const strings = {
   reconnectingShort: ["重新連線中…", "Reconnecting…"],
   noInternet: ["目前無網路連線", "No internet"],
   backOnline: ["已恢復連線", "Back online"],
+  updateReady: ["有新版本。", "A new version is ready."],
+  updateReadyUnsent: [
+    "有新版本。重新載入會移除未送出的檔案。",
+    "A new version is ready. Reloading removes unsent files.",
+  ],
+  reloadPage: ["重新載入", "Reload"],
   daemonOffline: [
     "無法連到 enil",
     "Can't reach enil",

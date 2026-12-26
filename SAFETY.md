@@ -292,7 +292,7 @@ login.
 | `media/` | Archived images, files, audio, and videos (by default, all incoming images, files, and audio plus videos with a reported size above zero and at most 50 MiB. Videos with missing or invalid sizes remain available for manual download. `ENIL_MEDIA_AUTO_DOWNLOAD=all` or a video limit of `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` removes the size limit. `ENIL_MEDIA_MAX_AGE_DAYS` and `ENIL_MEDIA_MAX_MB` govern retention), thumbnails, `albums/` photos fetched on demand, and `clipboard-*` images waiting to be sent. |
 | `media/albums/` | Album photos/videos downloaded on demand via LINE's Moa service (`channelId: 1375220249`), saved atomically under `media/albums/<chatMid>/<albumId>/<oid>` with mode `0600` and governed by `ENIL_MEDIA_MAX_AGE_DAYS` / `ENIL_MEDIA_MAX_MB`. |
 | `media/avatars/` | Profile pictures. |
-| `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |
+| `media/web-uploads/` | Files uploaded from the web page. The bridge tries to remove each after the daemon answers the send. The page asks to remove an upload it can no longer send; leftovers over 24 hours old are swept at startup and hourly. They can remain longer if the daemon is stopped or deletion fails. |
 | `media/public-images/` | Stickers and FLEX images. |
 | `state.json` | The chat list and the last message preview of each chat. Idle snapshots are replaced atomically every 90 seconds. |
 | `events.json` | The newest 200 live events, including full recent messages. |

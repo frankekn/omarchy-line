@@ -3238,6 +3238,8 @@ Deno.test("connection reloads once when server asset version changes across reco
     },
   });
   const retries: Array<() => void> = [];
+  let unsent = false;
+  const waiting: string[] = [];
   try {
     const conn = createConnection({
       model,
@@ -3252,6 +3254,8 @@ Deno.test("connection reloads once when server asset version changes across reco
       visibility: Object.assign(new EventTarget(), {
         visibilityState: "visible",
       }),
+      hasUnsentFiles: () => unsent,
+      onUpdateReady: () => waiting.push(model.updateVersion),
     });
     conn.start();
     // Initial version is recorded without reloading.
@@ -3282,6 +3286,24 @@ Deno.test("connection reloads once when server asset version changes across reco
       JSON.stringify({ web: "version", version: "bbb222" }),
     );
     assertEquals(reloads, 1);
+    // Unsent files hold a version back until the user asks for it.
+    const announce = (version: string) =>
+      sockets[2].emit("message", JSON.stringify({ web: "version", version }));
+    unsent = true;
+    announce("ccc333");
+    announce("ccc333");
+    assertEquals([reloads, waiting], [1, ["ccc333"]]);
+    // A rollback to this page's version leaves nothing to load.
+    announce("aaa111");
+    conn.reloadForUpdate();
+    assertEquals([reloads, waiting], [1, ["ccc333", ""]]);
+    announce("ccc333");
+    conn.reloadForUpdate();
+    assertEquals(reloads, 2);
+    // Without files to lose, the next announcement reloads by itself.
+    unsent = false;
+    announce("ddd444");
+    assertEquals(reloads, 3);
     conn.stop();
   } finally {
     if (origLocation) {
@@ -9267,7 +9289,8 @@ Deno.test("login view stages floating connection pill with grace period, escalat
     const model: Omit<ReturnType<typeof createModel>, "state"> & {
       state: Record<string, unknown> | null;
     } = createModel();
-    model.state = { updatedAt: Date.now() - 300_000 };
+    model.state = { updatedAt: Date.now() };
+    model.stateAt = Date.now() - 300_000;
     const view = createLoginView({
       model,
       t: (k: string) => k,
@@ -9295,13 +9318,23 @@ Deno.test("login view stages floating connection pill with grace period, escalat
     const pillBtn = elements.get("connection-pill-action")!;
     const notices = elements.get("notices")!;
 
-    // 1. Connecting suppresses pill even with stale updatedAt.
+    // 1. Connecting suppresses pill even with a stale state.
     view.connectionStatus("connecting");
     assertEquals(notices.hidden, true);
     assertEquals(pill.hidden, true);
 
+    // Once connected, the state's age decides, not the daemon's clock.
+    model.connected = true;
+    view.connectionStatus("connected");
+    assertEquals(pill.hidden, false);
+    assertEquals(pillText.textContent, "daemonOffline");
+    model.state = { updatedAt: Date.now() - 300_000 };
+    model.stateAt = Date.now();
+    view.connectionStatus("connected");
+    assertEquals(pill.hidden, true);
+    model.connected = false;
+
     // 2. Transient disconnect (< 2.5s) keeps pill hidden and cancels timers on recovery.
-    model.state = { updatedAt: Date.now() };
     view.connectionStatus("reconnecting");
     assertEquals(pill.hidden, true);
     assertEquals(timers.hasDelay(2500), true);
@@ -9389,11 +9422,7 @@ Deno.test("login view stages floating connection pill with grace period, escalat
     view.renderNotices();
     assertEquals(pillText.textContent, "stale");
 
-    model.state = {
-      updatedAt: Date.now() - 300_000,
-      link: { push: "ok" },
-      refresh: { failures: 2 },
-    };
+    model.stateAt = Date.now() - 300_000;
     view.renderNotices();
     assertEquals(notices.hidden, true);
     assertEquals(pillClasses.has("is-warn"), true);
@@ -9401,12 +9430,12 @@ Deno.test("login view stages floating connection pill with grace period, escalat
 
     // 6. Reconnecting after >180s outage still shows backOnline once state updates.
     model.connected = false;
-    model.state = { updatedAt: Date.now() - 300_000 };
+    model.state = { updatedAt: Date.now() };
     view.connectionStatus("reconnecting");
     assertEquals(timers.fireByDelay(2500), true);
     model.connected = true;
     view.connectionStatus("connected");
-    model.state = { updatedAt: Date.now() };
+    model.stateAt = Date.now();
     view.renderNotices();
     assertEquals(pill.hidden, false);
     assertEquals(pillText.textContent, "backOnline");
@@ -9438,7 +9467,7 @@ Deno.test("login view stages floating connection pill with grace period, escalat
 
     // 8. Clicking Retry during staleDaemon preserves warn/daemonOffline instead of flickering to reconnectingShort.
     model.connected = true;
-    model.state = { updatedAt: Date.now() - 300_000 };
+    model.stateAt = Date.now() - 300_000;
     view.renderNotices();
     assertEquals(pillClasses.has("is-warn"), true);
     assertEquals(pillText.textContent, "daemonOffline");

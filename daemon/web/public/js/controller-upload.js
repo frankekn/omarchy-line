@@ -20,6 +20,8 @@ const UPLOAD_CONCURRENCY = 2;
 // Other tabs and devices share the server's limit, which answers 503.
 const UPLOAD_BUSY_DELAYS_MS = [1000, 2000, 4000];
 const LOCAL_PREVIEW_MAX = 50;
+// The server sweeps unsent uploads after 24 hours.
+const UNSENT_MAX_AGE_MS = 23 * 3600 * 1000;
 
 export function createUploadController(ctx) {
   const model = ctx.model, t = ctx.t;
@@ -123,6 +125,49 @@ export function createUploadController(ctx) {
       }
     }
   }
+  // Uploads the server holds that no sendFile has named yet, by the exact
+  // File that was uploaded. Retry sends these without another transfer.
+  // `held` marks one that a running sendFiles() call is using.
+  const unsent = new Map();
+  const discarding = new Set();
+  function discardUpload(file) {
+    const { path } = unsent.get(file);
+    unsent.delete(file);
+    const request = fetch(
+      `${profileApiBase()}/api/upload?path=${encodeURIComponent(path)}`,
+      { method: "DELETE", keepalive: true, credentials: "same-origin" },
+    ).catch(() => {/* the server's sweep takes it */}).finally(() =>
+      discarding.delete(request)
+    );
+    discarding.add(request);
+  }
+  /** Frees server space for files that no failed row can retry any more. */
+  function pruneUploads() {
+    if (!unsent.size) return;
+    const kept = new Set(model.files.values());
+    for (const [file, entry] of [...unsent]) {
+      if (entry.held) continue;
+      if (!kept.has(file) || Date.now() - entry.at > UNSENT_MAX_AGE_MS) {
+        discardUpload(file);
+      }
+    }
+  }
+  function releaseUpload(item) {
+    const entry = unsent.get(item.file);
+    if (entry) entry.held = false;
+    pruneUploads();
+  }
+  globalThis.addEventListener?.("pagehide", (event) => {
+    // A page kept for Back can still retry. Otherwise its files are lost.
+    if (event.persisted) return;
+    for (const file of [...unsent.keys()]) discardUpload(file);
+  });
+  let preparing = 0;
+  /** Files that only this page holds, so a reload would lose them. */
+  function hasUnsentFiles() {
+    return preparing > 0 || staged !== null || model.uploads.size > 0 ||
+      model.files.size > 0;
+  }
   const activeUploads = new Map();
   function abortUploads({ chat = "" } = {}) {
     let changed = false;
@@ -136,6 +181,7 @@ export function createUploadController(ctx) {
     if (changed && (!chat || model.active === chat)) {
       ctx.renderMessages("preserve");
     }
+    pruneUploads();
   }
   function messageTypeFor(kind) {
     return kind === "image" || kind === "gif"
@@ -199,6 +245,14 @@ export function createUploadController(ctx) {
     const items = [];
     for (const file of files) {
       try {
+        // Already uploaded: do not read it, its picker handle may be gone.
+        const uploaded = unsent.get(file);
+        if (uploaded) {
+          uploaded.held = true;
+          const { head, kind } = uploaded;
+          items.push({ file, head, kind, compressible: false });
+          continue;
+        }
         const head = new Uint8Array(
           await file.slice(0, COMPRESS_HEAD_BYTES).arrayBuffer(),
         );
@@ -268,9 +322,16 @@ export function createUploadController(ctx) {
       ctx.toast(t("offlineAction"));
       return;
     }
+    pruneUploads();
     // A retry keeps the choice made for the first attempt.
     const original = retry?.original ?? ctx.sendOriginalPhotos();
-    const items = await readFiles(files, original);
+    let items;
+    preparing++;
+    try {
+      items = await readFiles(files, original);
+    } finally {
+      preparing--;
+    }
     await sendItems(items, { chat, account, original, retry, replyId });
   }
   /**
@@ -281,7 +342,11 @@ export function createUploadController(ctx) {
     items,
     { chat, account, original, retry = null, replyId = "" },
   ) {
-    if (!items.length || model.account !== account) return;
+    if (!items.length) return;
+    if (model.account !== account) {
+      for (const item of items) releaseUpload(item);
+      return;
+    }
     const baseTime = Date.now();
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -323,6 +388,7 @@ export function createUploadController(ctx) {
         } else {
           keepFailedUpload(items[i], chat, original, i === 0 ? retry : null);
         }
+        releaseUpload(items[i]);
       }
       ctx.toast(t("offlineAction"));
       return;
@@ -364,19 +430,34 @@ export function createUploadController(ctx) {
         const controller = new AbortController();
         activeUploads.set(item.requestId, { chat, account, controller });
         try {
-          const path = await withUploadSlot(() =>
-            uploadWhenFree(ready, (percent) => {
-              if (controller.signal.aborted || model.account !== account) {
-                return;
-              }
-              model.uploadProgress.set(item.requestId, percent);
-              if (model.active === chat) {
-                ctx.updateUploadProgress(item.requestId, percent);
-              }
-              ctx.showUploadStatus(ready.name, percent);
-            }, controller.signal)
-          );
-          activeUploads.delete(item.requestId);
+          let path = unsent.get(ready)?.path;
+          if (!path) {
+            let at = 0;
+            path = await withUploadSlot(async () => {
+              // Let freed space count before asking for more.
+              await Promise.all(discarding);
+              at = Date.now();
+              return await uploadWhenFree(ready, (percent) => {
+                if (controller.signal.aborted || model.account !== account) {
+                  return;
+                }
+                model.uploadProgress.set(item.requestId, percent);
+                if (model.active === chat) {
+                  ctx.updateUploadProgress(item.requestId, percent);
+                }
+                ctx.showUploadStatus(ready.name, percent);
+              }, controller.signal);
+            });
+            // A failed row must keep the bytes that `path` holds.
+            item.file = ready;
+            unsent.set(ready, {
+              path,
+              at,
+              head: item.head,
+              kind: item.kind,
+              held: true,
+            });
+          }
           await previousGate;
           if (controller.signal.aborted || model.account !== account) {
             removeUploadingBubble(item.requestId, chat);
@@ -417,6 +498,9 @@ export function createUploadController(ctx) {
             sizeBytes: ready.size,
           });
           model.files.set(message.requestId, ready);
+          // From here the send owns the upload. If its outcome is unknown,
+          // the path cannot be used again.
+          unsent.delete(ready);
           ctx.sendOptimistic(chat, message);
           if (replyId) {
             ctx.dropReply(chat, replyId);
@@ -444,6 +528,7 @@ export function createUploadController(ctx) {
         keepFailedUpload(item, chat, original, index === 0 ? retry : null);
         ctx.displayError(error);
       } finally {
+        releaseUpload(item);
         releaseGate();
       }
     };
@@ -553,6 +638,7 @@ export function createUploadController(ctx) {
   }
   return {
     sendFiles,
+    hasUnsentFiles,
     abortUploads,
     stageFiles,
     removeStagedFile,

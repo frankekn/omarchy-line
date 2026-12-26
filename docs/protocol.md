@@ -429,8 +429,13 @@ The page does not show those fields, and this still keeps its 180 s offline
 check fed. The next sent frame carries the latest values; any other change is
 sent at once.
 
+Every `state` and `state-delta` frame also has `ageMs`: how long before sending
+the daemon wrote that state, by the server's clock. The page counts on from it
+instead of comparing `updatedAt` with its own clock, which may be wrong. A
+missing `ageMs` counts as 0.
+
 Without that subprotocol, the bridge sends only complete
-`{ "web": "state", "state": … }` snapshots for older open pages.
+`{ "web": "state", "ageMs": N, "state": … }` snapshots for older open pages.
 
 `generation` identifies the shared feed and `version` advances with each
 observed change. A page keeps its own snapshot separately from live chat

@@ -187,6 +187,15 @@ Chen, so this project starts at 2.x.
   when automatic reading is off.
 - Sending a file while replying on the web page ends the reply, so it no
   longer attaches to your next text. An answer you have begun to type keeps it.
+- The web page no longer reconnects repeatedly, marks sends as unconfirmed or
+  reports the daemon offline because the device's clock is ahead.
+- A chat left open in an unfocused or idle browser window no longer holds back
+  that device's Web Push notifications for the chat.
+- The web page no longer reloads after a daemon update while it holds unsent
+  files. It shows a notice with **Reload** instead.
+- Retry in the web page no longer uploads a file again when only the send was
+  interrupted. Uploads that can no longer be sent stop filling the 1 GiB limit
+  when the page closes or uploads another file.
 - The web page no longer keeps the text of a recalled or deleted message in
   replies that quote it.
 - A file that the web page cannot upload stays in the conversation as a failed

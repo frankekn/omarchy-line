@@ -136,8 +136,9 @@ toggle **Hide message preview** independently):
   profiles apply the exact same `notify()` / `notifyCall()` gating policy
   (own-message filtering, hidden/muted chats, calls, and read suppression).
 - Foreground duplicate suppression is handled server-side per device: while a
-  subscribed browser tab is visible and actively viewing a chat over HTTPS
-  WebSocket, the server skips sending Web Push to that device for that chat
+  subscribed browser tab is viewing a chat over HTTPS WebSocket, the server
+  skips sending Web Push to that device for that chat. The tab must be visible,
+  its window focused, and used within the last 30 seconds
   (keeping the Service Worker 100% `userVisibleOnly` compliant for Apple APNs
   while other devices and other chats still notify normally).
 - Enable **Hide message preview** (per profile) to send a generic alert text
@@ -163,8 +164,12 @@ daemon connects to its own socket. These are different from the panel:
   daemon is stopped or a deletion fails. Uploads share a 1 GiB storage limit;
   up to four can run at once. An upload stops after 30 seconds without data
   or one hour in total. A file that cannot be uploaded stays in the
-  conversation as a failed message with **Retry**. After a reload, Retry asks
-  for the file again.
+  conversation as a failed message with **Retry**. If the upload finished but
+  the connection was lost before the send, Retry uses the uploaded copy. The
+  page asks the server to delete that copy when it is no longer needed or the
+  page closes. After a reload, Retry asks for the file again. The page normally
+  reloads itself after a daemon update. While it holds unsent files it shows a
+  notice with **Reload** instead.
 - The clipboard commands are refused. They read the daemon machine's
   clipboard, not the browser's. Paste an image into the page instead; a dialog
   asks before it is sent. When the clipboard also holds formatted text, such as

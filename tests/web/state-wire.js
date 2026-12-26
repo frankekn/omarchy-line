@@ -91,12 +91,11 @@ export async function stateWire(h) {
   await legacy.waitForFunction(() =>
     globalThis.__legacyFrames.some((frame) => frame.web === "state")
   );
-  assert.deepEqual(
-    await legacy.evaluate(() =>
-      globalThis.__legacyFrames.find((frame) => frame.web === "state")
-    ),
-    { web: "state", state: initial },
+  const { ageMs: firstAge, ...firstLegacy } = await legacy.evaluate(() =>
+    globalThis.__legacyFrames.find((frame) => frame.web === "state")
   );
+  assert.ok(firstAge >= 0);
+  assert.deepEqual(firstLegacy, { web: "state", state: initial });
   await page.getByRole("button", { name: /STUB 家庭群組/ }).click();
 
   // An older file patch must not overwrite the newer live chat push.
@@ -124,16 +123,15 @@ export async function stateWire(h) {
       ),
     older.chatsRevision,
   );
-  assert.deepEqual(
-    await legacy.evaluate(
-      (revision) =>
-        globalThis.__legacyFrames.find((frame) =>
-          frame.web === "state" && frame.state.chatsRevision === revision
-        ),
-      older.chatsRevision,
-    ),
-    { web: "state", state: older },
+  const { ageMs: olderAge, ...olderLegacy } = await legacy.evaluate(
+    (revision) =>
+      globalThis.__legacyFrames.find((frame) =>
+        frame.web === "state" && frame.state.chatsRevision === revision
+      ),
+    older.chatsRevision,
   );
+  assert.ok(olderAge >= 0);
+  assert.deepEqual(olderLegacy, { web: "state", state: older });
   assert.equal(
     await page.getByText("Live push", { exact: true }).count() > 0,
     true,

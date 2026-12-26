@@ -1,5 +1,6 @@
 /**
- * Upload staging (`POST /api/upload`), size/quota caps, and cleanup sweep.
+ * Upload staging (`POST` and `DELETE /api/upload`), size/quota caps, and
+ * cleanup sweep.
  *
  * Dependency direction: imports only ./http.ts and ./shared.ts.
  */
@@ -194,6 +195,16 @@ export class Uploads {
     if (!dir || this.#claimed.has(dir)) return false;
     this.#claimed.add(dir);
     return true;
+  }
+
+  /** DELETE /api/upload?path=…: drop an upload that no send has claimed. */
+  async release(url: URL): Promise<Response> {
+    const real = await this.owned(url.searchParams.get("path"));
+    if (!real) return status(404);
+    // Claiming first keeps a sendFile from starting on it meanwhile.
+    if (!this.claim(real)) return status(409);
+    await this.discard(real);
+    return status(204);
   }
 
   /** Remove the upload that `path` belongs to. */

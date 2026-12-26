@@ -117,13 +117,12 @@ export function createLoginView(ctx, opts = {}) {
     clearOutageTimers();
     recoveredTimer = clearTimerRef(recoveredTimer);
   }
-  function isDaemonStale(state) {
-    const updatedAt = Number(state?.updatedAt);
-    return Boolean(updatedAt && Date.now() - updatedAt > 180000);
+  function isDaemonStale() {
+    return model.stateAt > 0 && Date.now() - model.stateAt > 180000;
   }
   function triggerManualRetry() {
     if (manualRetrying) return;
-    if (isDaemonStale(model.state)) disconnectEscalated = true;
+    if (isDaemonStale()) disconnectEscalated = true;
     manualRetrying = true;
     disconnectShown = true;
     renderNotices();
@@ -172,7 +171,7 @@ export function createLoginView(ctx, opts = {}) {
   function renderNotices() {
     const notices = [], state = model.state;
     const staleDaemon = connectionPhase !== "connecting" &&
-      isDaemonStale(state);
+      isDaemonStale();
     const restricted = isRestricted(state);
     const pushDown = !restricted && state?.link?.push === "down";
     const stale = !restricted && Number(state?.refresh?.failures || 0) >= 2;
@@ -274,6 +273,13 @@ export function createLoginView(ctx, opts = {}) {
           actionLabel: t(model.syncing ? "syncing" : "sync"),
           disabled: model.syncing,
           onAction: syncNow,
+        };
+      } else if (model.updateVersion) {
+        pillSpec = {
+          tone: "ok",
+          text: t(ctx.hasUnsentFiles() ? "updateReadyUnsent" : "updateReady"),
+          actionLabel: t("reloadPage"),
+          onAction: () => ctx.reloadForUpdate(),
         };
       } else if (recoveredVisible) {
         pillSpec = {

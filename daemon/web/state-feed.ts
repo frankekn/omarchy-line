@@ -12,7 +12,7 @@ const MIN_DELTA_STATE_BYTES = 20 * 1024;
 export const STATE_DELTA_PROTOCOL = "enil-state-delta-v1";
 /**
  * A write that changes only diagnostics still goes out once this much newer
- * than the last one sent, so the page's 180 s `updatedAt` check (the offline
+ * than the last one sent, so the page's 180 s state age check (the offline
  * notice in view-login.js) keeps seeing a live daemon.
  */
 const HEARTBEAT_MS = 90_000;
@@ -74,6 +74,15 @@ export function diagnosticsOnly(previous: unknown, next: unknown): boolean {
   return shown(before) === shown(after);
 }
 
+/**
+ * How old a state is by this host's clock, which also wrote `updatedAt`. The
+ * page counts on from this, so its own clock need not agree with ours.
+ */
+function stateAge(state: unknown): number {
+  const at = Number(asObject(state)?.updatedAt);
+  return at > 0 && Number.isFinite(at) ? Math.max(0, Date.now() - at) : 0;
+}
+
 /** Produce a patch only when unchanged rows retain their relative order. */
 function stateDelta(
   previous: unknown,
@@ -117,6 +126,7 @@ function stateDelta(
     generation,
     base,
     version,
+    ageMs: stateAge(after),
     state,
     remove,
     put,
@@ -251,11 +261,13 @@ export class StateFeed {
 
   #fullFrame(): string {
     return `{"web":"state","generation":${JSON.stringify(this.#generation)},` +
-      `"version":${this.#version},"state":${this.#text}}`;
+      `"version":${this.#version},"ageMs":${stateAge(this.#state)},` +
+      `"state":${this.#text}}`;
   }
 
   #legacyFrame(): string {
-    return `{"web":"state","state":${this.#text}}`;
+    return `{"web":"state","ageMs":${stateAge(this.#state)},` +
+      `"state":${this.#text}}`;
   }
 
   #sendInitial(): void {

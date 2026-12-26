@@ -167,6 +167,62 @@ Deno.test("an upload can be claimed once, until it is discarded", async () => {
   }
 });
 
+Deno.test("DELETE /api/upload frees only an unclaimed upload", async () => {
+  const { stateDir, web, server, addr } = await served();
+  const origin = `http://127.0.0.1:${server.addr.port}`;
+  try {
+    const cookie = await signedInCookie(web, addr);
+    const remove = async (path: string, headers: Record<string, string>) => {
+      const res = await fetch(
+        `${origin}/api/upload?path=${encodeURIComponent(path)}`,
+        { method: "DELETE", headers },
+      );
+      await res.body?.cancel();
+      return res.status;
+    };
+    const uploaded = await fetch(`${origin}/api/upload?name=a.txt`, {
+      method: "POST",
+      headers: { cookie, origin },
+      body: "x",
+    });
+    const { path } = await uploaded.json();
+    assertEquals(await remove(path, { origin }), 401);
+    assertEquals(
+      await remove(path, { cookie, origin: "http://evil.example" }),
+      403,
+    );
+    const secret = `${stateDir}/storage.json`;
+    await Deno.writeTextFile(secret, "{}");
+    assertEquals(await remove(secret, { cookie, origin }), 404);
+    assertEquals(await Deno.readTextFile(secret), "{}");
+    assertEquals(await Deno.readTextFile(path), "x");
+    assertEquals(await remove(path, { cookie, origin }), 204);
+    assertEquals(await remove(path, { cookie, origin }), 404);
+  } finally {
+    web.close();
+    await server.shutdown();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+
+  const dir = await Deno.makeTempDir({ prefix: "enil-web-release-" });
+  const uploads = await Uploads.open(dir);
+  try {
+    const res = await uploads.receive(
+      new Request("http://box/api/upload", { method: "POST", body: "x" }),
+      new URL("http://box/api/upload?name=test"),
+    );
+    const { path } = await res.json();
+    uploads.claim(path);
+    const url = new URL("http://box/api/upload");
+    url.searchParams.set("path", path);
+    assertEquals((await uploads.release(url)).status, 409);
+    assertEquals(await Deno.readTextFile(path), "x");
+  } finally {
+    uploads.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("only images and mp4 are served inline", () => {
   assertEquals(
     sniffInline(new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
