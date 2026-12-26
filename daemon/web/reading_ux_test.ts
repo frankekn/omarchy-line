@@ -6,6 +6,7 @@ import { createComposerController } from "./public/js/controller-composer.js";
 import { createSendController } from "./public/js/controller-send.js";
 import { createDraftStore } from "./public/js/drafts.js";
 import { createModel } from "./public/js/model.js";
+import { createPresence } from "./public/js/presence.js";
 import { createChatsView } from "./public/js/view-chats.js";
 import { createSearchView } from "./public/js/view-search.js";
 import { createSwitcherView } from "./public/js/view-switcher.js";
@@ -187,6 +188,7 @@ Deno.test("a message that lands behind Settings is read only once Settings close
         return Promise.resolve();
       },
     };
+    Object.assign(ctx, createPresence(ctx));
     const view = createChatsView(ctx);
     Object.assign(ctx, view);
     Object.assign(ctx, createChatController(ctx));

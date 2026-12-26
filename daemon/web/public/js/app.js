@@ -4,6 +4,7 @@ import { makeRegistry } from "./registry.js";
 import { createModel } from "./model.js";
 import { createSyncEngine } from "./sync-engine.js";
 import { createTranslator, isEnglish, wireErrorFormatter } from "./i18n.js";
+import { createPresence } from "./presence.js";
 import { createDraftStore } from "./drafts.js";
 import { createLocalCache } from "./local-cache.js";
 import { createConnection } from "./connection.js";
@@ -81,6 +82,7 @@ for (const node of document.querySelectorAll("[data-i18n-title]")) {
 for (const node of document.querySelectorAll("[data-i18n-aria-label]")) {
   node.setAttribute("aria-label", t(node.dataset.i18nAriaLabel));
 }
+provide("presence", createPresence(ctx));
 provide("view-login", createLoginView(ctx));
 provide(
   "drafts",
@@ -142,6 +144,9 @@ provide(
     onFrame: (frame, recovery) => ctx.onFrame(frame, recovery),
     onStatus: (status) => ctx.connectionStatus(status),
     onNetworkStatus: (online) => ctx.networkStatus(online),
+    onUpdateReady: () => ctx.renderNotices(),
+    hasUnsentFiles: () => ctx.hasUnsentFiles(),
+    presenceLeft: () => ctx.presenceLeft(),
     onRejected: (signal) => ctx.checkRejectedSession(signal),
     onExpired: () => {
       ctx.sessionExpired();

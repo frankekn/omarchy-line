@@ -191,6 +191,11 @@ Deno.test("state feed polls external changes and seeds late pages", async () => 
   await write(initial);
   const feed = new StateFeed(path), first: string[] = [], second: string[] = [];
   const legacy: string[] = [];
+  const legacyFrame = (index: number) => {
+    const { ageMs, ...frame } = JSON.parse(legacy[index]);
+    assert(ageMs >= 0);
+    return frame;
+  };
   const decode = makeStateDecoder();
   try {
     // Simultaneous first subscribers both receive a complete snapshot.
@@ -204,7 +209,7 @@ Deno.test("state feed polls external changes and seeds late pages", async () => 
     assertEquals(full.web, "state");
     assertEquals(decode(full).frame.state, initial);
     await feed.add((x) => legacy.push(x));
-    assertEquals(JSON.parse(legacy[0]), { web: "state", state: initial });
+    assertEquals(legacyFrame(0), { web: "state", state: initial });
 
     // A changed row moves, another disappears, one is added, and a metadata
     // key disappears. The reconstructed value must equal the file exactly.
@@ -225,7 +230,7 @@ Deno.test("state feed polls external changes and seeds late pages", async () => 
     assert(first[1].length < first[0].length / 10);
     assertEquals(decode(delta).frame.state, next);
     assertEquals(first[1], second[1]);
-    assertEquals(JSON.parse(legacy[1]), { web: "state", state: next });
+    assertEquals(legacyFrame(1), { web: "state", state: next });
 
     // A new subscriber always starts at the current full snapshot.
     const late: string[] = [];
@@ -255,7 +260,7 @@ Deno.test("state feed polls external changes and seeds late pages", async () => 
     assertEquals(real.base, delta.version);
     assertEquals(real.put, []);
     assertEquals(decode(real).frame.state, wanted);
-    assertEquals(JSON.parse(legacy[2]), { web: "state", state: wanted });
+    assertEquals(legacyFrame(2), { web: "state", state: wanted });
 
     // A failure count is shown, so it is sent even when only it changed.
     const failing = { ...wanted, refresh: { at: 5, failures: 1 } };

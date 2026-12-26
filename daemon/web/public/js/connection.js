@@ -58,6 +58,9 @@ const FOCUS_HEARTBEAT_MS = 20000;
  *   fires `visibilitychange`: the document
  * @param {EventTarget & {type?: string, effectiveType?: string}} [options.netInfo]
  *   fires `change`: navigator.connection
+ * @param {() => void} [options.onUpdateReady]
+ * @param {() => boolean} [options.hasUnsentFiles]
+ * @param {() => number} [options.presenceLeft]
  * @param {number} [options.connectTimeoutMs]
  * @param {number} [options.maxConnectTimeoutMs]
  * @param {number} [options.probeTimeoutMs]
@@ -76,6 +79,11 @@ export function createConnection(
     onFrame = () => {},
     onStatus = () => {},
     onNetworkStatus = () => {},
+    // A new version is waiting for the user, or no longer is.
+    onUpdateReady = () => {},
+    hasUnsentFiles = () => false,
+    // How long the user still counts as present (presence.js).
+    presenceLeft = () => Infinity,
     onReady = () => {},
     onRejected,
     onExpired = () => {},
@@ -162,10 +170,13 @@ export function createConnection(
     if (!focusSupported || !model.connected) return;
     if (!model.chatOpen || visibility?.visibilityState === "hidden") return;
     if (!model.active) return;
+    const left = presenceLeft();
+    if (left <= 0) return;
+    // Also wake when the user turns idle, to release the chat then.
     focusTimer = schedule(() => {
       focusTimer = null;
       reportFocus(true);
-    }, FOCUS_HEARTBEAT_MS);
+    }, Math.min(FOCUS_HEARTBEAT_MS, left));
   }
   function reportFocus(force = false) {
     if (!focusSupported) return;
@@ -173,7 +184,8 @@ export function createConnection(
       clearFocusTimer();
       return;
     }
-    const chat = model.chatOpen && visibility?.visibilityState !== "hidden"
+    const chat = model.chatOpen && visibility?.visibilityState !== "hidden" &&
+        presenceLeft() > 0
       ? String(model.active || "")
       : "";
     const endpoint = typeof model.pushEndpoint === "string"
@@ -246,6 +258,7 @@ export function createConnection(
     wake(false, true, true);
   }
   function onWindowFocus() {
+    reportFocus();
     wake();
   }
   function onNetworkChange() {
@@ -276,6 +289,36 @@ export function createConnection(
     return syncEngine.isSnapshotReady() && model.connected &&
       model.socket?.readyState === WebSocketClass.OPEN;
   }
+  function onAssetsVersion(version) {
+    if (!model.assetsVersion) model.assetsVersion = version;
+    let waiting = "";
+    if (model.assetsVersion !== version) {
+      let reloaded = "";
+      try {
+        reloaded = sessionStorage.getItem("enil.reloadedVersion") || "";
+      } catch { /* ignore storage errors */ }
+      if (reloaded !== version) {
+        if (!hasUnsentFiles()) {
+          reloadFor(version);
+          return;
+        }
+        waiting = version;
+      }
+    }
+    if (model.updateVersion === waiting) return;
+    model.updateVersion = waiting;
+    onUpdateReady();
+  }
+  function reloadFor(version) {
+    try {
+      sessionStorage.setItem("enil.reloadedVersion", version);
+    } catch { /* ignore storage errors */ }
+    globalThis.location?.reload?.();
+  }
+  /** The user chose to load the waiting version. */
+  function reloadForUpdate() {
+    if (model.updateVersion) reloadFor(model.updateVersion);
+  }
   function resolveConnectedWaiters(connected) {
     for (const finish of [...connectedWaiters]) finish(connected);
   }
@@ -283,9 +326,7 @@ export function createConnection(
     if (lastFrameAt > 0 && currentNow - lastFrameAt > STALE_SOCKET_MS) {
       return true;
     }
-    const updatedAt = Number(model.state?.updatedAt);
-    return Number.isFinite(updatedAt) && updatedAt > 0 &&
-      currentNow - updatedAt > STALE_STATE_MS;
+    return model.stateAt > 0 && currentNow - model.stateAt > STALE_STATE_MS;
   }
   function teardownSocket(
     socket,
@@ -656,28 +697,14 @@ export function createConnection(
       if (frame.web === "version") {
         numberedProbes = frame.probeIds === true;
         const version = typeof frame.version === "string" ? frame.version : "";
-        if (version) {
-          if (!model.assetsVersion) {
-            model.assetsVersion = version;
-          } else if (model.assetsVersion !== version) {
-            let reloaded = "";
-            try {
-              reloaded = sessionStorage.getItem("enil.reloadedVersion") || "";
-            } catch { /* ignore storage errors */ }
-            if (reloaded !== version) {
-              try {
-                sessionStorage.setItem("enil.reloadedVersion", version);
-              } catch { /* ignore storage errors */ }
-              globalThis.location?.reload?.();
-            }
-          }
-        }
+        if (version) onAssetsVersion(version);
         return;
       }
       if (frame.web === "stream") {
         syncEngine.confirmStream(attemptId, frame, model);
         return;
       }
+      const ageMs = Number(frame.ageMs);
       const decoded = decodeState(frame);
       if (decoded.resync) {
         // One immediate, quiet reconnect recovers the missing snapshot. If
@@ -700,6 +727,11 @@ export function createConnection(
       }
       if (!decoded.frame) return;
       frame = decoded.frame;
+      // The server measured the age: `updatedAt` is on the daemon's clock,
+      // which this browser's clock may not match.
+      if (frame.web === "state") {
+        model.stateAt = lastFrameAt - (ageMs > 0 ? ageMs : 0);
+      }
       // A queued event or reply can race the initial snapshot. Deliver it,
       // but wait for state before enabling commands and cancelling the timer.
       const stateTransition = frame.web === "state"
@@ -770,6 +802,7 @@ export function createConnection(
       network?.addEventListener("online", onNetworkChange);
       network?.addEventListener("offline", onNetworkOffline);
       network?.addEventListener("focus", onWindowFocus);
+      network?.addEventListener("blur", clearFocusNow);
       network?.addEventListener("pageshow", onPageShow);
       network?.addEventListener("pagehide", clearFocusNow);
       visibility?.addEventListener("visibilitychange", onVisibilityChange);
@@ -780,6 +813,7 @@ export function createConnection(
       network?.removeEventListener("online", onNetworkChange);
       network?.removeEventListener("offline", onNetworkOffline);
       network?.removeEventListener("focus", onWindowFocus);
+      network?.removeEventListener("blur", clearFocusNow);
       network?.removeEventListener("pageshow", onPageShow);
       network?.removeEventListener("pagehide", clearFocusNow);
       visibility?.removeEventListener("visibilitychange", onVisibilityChange);
@@ -809,6 +843,7 @@ export function createConnection(
     model.signedIn = true;
     lastWakeAt = -Infinity;
     lastFrameAt = 0;
+    model.stateAt = 0;
     wasHidden = visibility?.visibilityState === "hidden";
     pendingFreezeResume = false;
     connectStartedWhileHidden = false;
@@ -858,6 +893,7 @@ export function createConnection(
     waitConnected,
     reportFocus,
     reconnectNow,
+    reloadForUpdate,
     isTransportReady,
   };
 }

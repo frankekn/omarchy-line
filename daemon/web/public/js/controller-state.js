@@ -241,10 +241,10 @@ export function createStateController(ctx, { fetchBootstrap } = {}) {
         model.suggestions?.clear?.();
         ctx.renderSuggestions?.();
         ctx.saveComposer({ allowComposing: true });
+        model.files?.clear();
         ctx.abortUploads?.();
         ctx.resetComposerSync?.();
         model.retryFile = null;
-        model.files?.clear();
         ctx.closeChat();
         model.stickerPacks = null;
         model.sticonPacks = null;

@@ -9,6 +9,12 @@ interface Pending {
   fileName?: string;
 }
 
+interface UploadFixture {
+  model: { connected: boolean; files: Map<unknown, unknown> };
+  controller: { sendFiles(files: File[]): Promise<void> };
+  failed: Pending[];
+}
+
 /** Answers each upload with the next status, once the test releases it. */
 function fakeUploads(statuses: number[], hold = false) {
   const stats = { started: 0, active: 0, peak: 0 };
@@ -210,6 +216,131 @@ Deno.test("a retry keeps the original-photo choice of the first attempt", async 
       { path: "/up/2" },
     ]);
   });
+});
+
+async function withFetch(
+  run: (deleted: string[]) => Promise<void>,
+) {
+  const original = globalThis.fetch;
+  const deleted: string[] = [];
+  globalThis.fetch = (input, init) => {
+    const url = new URL(String(input), "http://box");
+    if (init?.method === "DELETE") {
+      deleted.push(url.searchParams.get("path") ?? "");
+    }
+    return Promise.resolve(new Response(null, { status: 204 }));
+  };
+  try {
+    await run(deleted);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+/** Uploads one file fully, then loses the connection before its send. */
+async function strandUpload(
+  fixture: UploadFixture,
+  held: (() => void)[],
+  name: string,
+) {
+  const { model, controller, failed } = fixture;
+  const sending = controller.sendFiles([text(name)]);
+  await until(() => held.length > 0);
+  model.connected = false;
+  held.pop()?.();
+  await sending;
+  const row = failed.at(-1)!;
+  assertEquals([row.fileName, row.status], [name, "failed"]);
+  const files = model.files as Map<string, File>;
+  return { requestId: row.requestId, file: files.get(row.requestId)! };
+}
+
+Deno.test("Retry sends a finished upload without transferring it again", async () => {
+  const { stats, held, FakeXHR } = fakeUploads([], true);
+  await withFetch((deleted) =>
+    withXhr(FakeXHR, async () => {
+      const fixture = setup();
+      const { model, controller, sent, payloads } = fixture;
+      const { requestId, file } = await strandUpload(fixture, held, "big.txt");
+      const retry = { chat: "c1", requestId };
+      // The picker handle may be revoked by now.
+      file.slice = () => {
+        throw new Error("revoked");
+      };
+      // Still offline: the retry fails but keeps the upload.
+      await controller.sendFiles([file], retry);
+      assertEquals(sent, []);
+      model.connected = true;
+      await controller.sendFiles([file], retry);
+      assertEquals(stats.started, 1);
+      assertEquals(sent.length, 1);
+      assertEquals(payloads.at(-1), { path: "/up/1" });
+      assertEquals(deleted, []);
+
+      // That send used the path up, so another retry needs a new upload.
+      const again = controller.sendFiles([text("big.txt")], {
+        chat: "c1",
+        requestId: sent[0].requestId,
+      });
+      await until(() => held.length > 0);
+      held.pop()?.();
+      await again;
+      assertEquals(stats.started, 2);
+      assertEquals(payloads.at(-1), { path: "/up/2" });
+    })
+  );
+});
+
+Deno.test("a file counts as unsent from the moment it is chosen until its row is gone", async () => {
+  const { held, FakeXHR } = fakeUploads([], true);
+  await withFetch(() =>
+    withXhr(FakeXHR, async () => {
+      const { model, controller, sent } = setup();
+      assertEquals(controller.hasUnsentFiles(), false);
+      const sending = controller.sendFiles([text("a.txt")]);
+      assertEquals(controller.hasUnsentFiles(), true, "still being read");
+      await until(() => held.length > 0);
+      assertEquals(controller.hasUnsentFiles(), true, "uploading");
+      held.pop()?.();
+      await sending;
+      assertEquals(controller.hasUnsentFiles(), true, "no answer yet");
+      (model.files as Map<string, File>).delete(sent[0].requestId);
+      assertEquals(controller.hasUnsentFiles(), false);
+
+      // Dropped or pasted files wait in the dialog until Send or Cancel.
+      await controller.stageFiles([text("b.txt")]);
+      assertEquals(controller.hasUnsentFiles(), true, "not confirmed yet");
+      controller.cancelStagedFiles();
+      assertEquals(controller.hasUnsentFiles(), false);
+    })
+  );
+});
+
+Deno.test("an unsent upload is freed once nothing can retry it", async () => {
+  const { held, FakeXHR } = fakeUploads([], true);
+  await withFetch((deleted) =>
+    withXhr(FakeXHR, async () => {
+      const fixture = setup();
+      const { model, controller } = fixture;
+      const first = await strandUpload(fixture, held, "a.txt");
+      controller.abortUploads();
+      assertEquals(deleted, [], "a row with Retry keeps its upload");
+      (model.files as Map<string, File>).delete(first.requestId);
+      controller.abortUploads();
+      assertEquals(deleted, ["/up/1"]);
+
+      model.connected = true;
+      await strandUpload(fixture, held, "b.txt");
+      const hide = (persisted: boolean) =>
+        globalThis.dispatchEvent(
+          Object.assign(new Event("pagehide"), { persisted }),
+        );
+      hide(true);
+      assertEquals(deleted, ["/up/1"], "a cached page can come back");
+      hide(false);
+      assertEquals(deleted, ["/up/1", "/up/2"]);
+    })
+  );
 });
 
 Deno.test("a busy server is asked again before the upload fails", async () => {

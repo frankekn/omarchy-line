@@ -15,6 +15,8 @@ export function createModel() {
     retryDelay: 1000,
     retryTimer: null,
     state: null,
+    // When the daemon wrote the last received state, on this browser's clock.
+    stateAt: 0,
     chats: [],
     chatList: null,
     chatBoot: "",
@@ -84,6 +86,8 @@ export function createModel() {
     toastTimer: null,
     dragDepth: 0,
     assetsVersion: "",
+    // A newer version that waits because reloading would lose unsent files.
+    updateVersion: "",
     pushEndpoint: "",
   };
   return model;

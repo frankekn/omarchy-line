@@ -350,7 +350,11 @@ Web bridge 會立即送出新的 `heartbeatSeq`。後續快照保留這個計數
 網頁 180 秒的 offline 判斷持續收到心跳。下一個送出的幀會帶最新的值；其他變更都會
 立刻送出。
 
-沒有該子協定時，bridge 只送完整的 `{ "web": "state", "state": … }` 快照，
+每個 `state` 和 `state-delta` 幀都附有 `ageMs`：以伺服器時鐘計算，daemon 寫入這份狀態
+到送出之間經過的時間。網頁從這個值繼續往上計時，不會拿 `updatedAt` 和自己可能不準的
+時鐘比較。缺少 `ageMs` 時視為 0。
+
+沒有該子協定時，bridge 只送完整的 `{ "web": "state", "ageMs": N, "state": … }` 快照，
 供已開啟的舊版網頁使用。
 
 `generation` 識別共用 feed，`version` 隨每次偵測到的變更遞增。網頁將快照與即時

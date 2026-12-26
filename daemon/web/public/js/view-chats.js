@@ -33,13 +33,11 @@ function markIcon(kind) {
   svg.setAttribute("class", `row-mark-icon ${kind}`);
   return svg;
 }
-const ACTIVE_IDLE_MS = 30_000;
 export function createChatsView(ctx) {
   const model = ctx.model, t = ctx.t, english = ctx.english;
   const records = new Map();
   let order = [], initialFocusDone = false, unreadOnly = false;
   let drawnChats = null, drawnActive = "";
-  let lastActivity = Date.now();
   const list = $("chat-list");
   const sidebarTop = document.querySelector(".sidebar-top");
   const mobileSearchToggle = $("mobile-search-toggle");
@@ -589,24 +587,13 @@ export function createChatsView(ctx) {
     const mute = chat.muted ? t("unmute") : t("mute");
     if ($("mute-chat").textContent !== mute) $("mute-chat").textContent = mute;
   }
-  function noteActivity() {
-    const now = Date.now();
-    const wasIdle = now - lastActivity >= ACTIVE_IDLE_MS;
-    lastActivity = now;
-    if (wasIdle) ctx.markCurrentRead();
-  }
   /** Side by side the open chat is always there. A phone shows one pane. */
   function isChatShown() {
     return !!model.active && (globalThis.innerWidth > 700 || model.chatOpen);
   }
   /** Someone is at the window with the chat, though a dialog may cover it. */
   function isChatAttended() {
-    // Require window focus, visibility and recent user activity: an unfocused
-    // or idle desktop browser window (e.g. left open on another machine) is
-    // not being read.
-    return isChatShown() && !document.hidden &&
-      Date.now() - lastActivity < ACTIVE_IDLE_MS &&
-      (typeof document.hasFocus !== "function" || document.hasFocus());
+    return isChatShown() && ctx.presenceLeft() > 0;
   }
   /** The reader is looking at the chat itself. The lightbox is a dialog too. */
   function isViewingChat() {
@@ -781,25 +768,6 @@ export function createChatsView(ctx) {
     if (model.active) deleteChat(model.active);
   });
   $("back").addEventListener("click", () => ctx.stepBack());
-  for (
-    const type of [
-      "pointerdown",
-      "pointermove",
-      "keydown",
-      "wheel",
-      "touchstart",
-    ]
-  ) {
-    document.addEventListener(type, noteActivity, { passive: true });
-  }
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) lastActivity = Date.now();
-    ctx.markCurrentRead();
-  });
-  globalThis.addEventListener("focus", () => {
-    lastActivity = Date.now();
-    ctx.markCurrentRead();
-  });
   // Messages can arrive behind a dialog. Its `close` event does not bubble.
   document.addEventListener("close", (event) => {
     if (event.target instanceof HTMLDialogElement) ctx.markCurrentRead();

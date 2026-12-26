@@ -25,6 +25,7 @@
  *   GET  /api/file         media cache and login QR (files.ts)
  *   GET  /api/open         download/open archived attachment inline or as attachment
  *   POST /api/upload       a file for sendFile (files.ts)
+ *   DELETE /api/upload     drop an uploaded file that was never sent
  * Everything under /api except session and signin needs the cookie, and any
  * POST or WebSocket from another origin is refused. A request whose Host is
  * not ENIL_WEB_ADDR is refused before routing, so a rebound DNS name cannot
@@ -984,6 +985,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       } finally {
         openPending--;
       }
+    }
+    if (req.method === "DELETE" && apiPath === "/api/upload") {
+      return await rt.uploads.release(url);
     }
     if (req.method === "POST" && apiPath === "/api/upload") {
       const response = await rt.uploads.receive(req, url);
