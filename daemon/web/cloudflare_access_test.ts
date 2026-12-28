@@ -66,10 +66,19 @@ const withToken = (jwt: string) =>
   });
 
 function certs(kids = ["k1"]) {
-  const state = { calls: 0, up: true, kids, urls: [] as string[] };
-  const fetchKeys: typeof fetch = (input) => {
+  const state = {
+    calls: 0,
+    up: true,
+    hang: false,
+    kids,
+    urls: [] as string[],
+    redirects: [] as (RequestRedirect | undefined)[],
+  };
+  const fetchKeys: typeof fetch = (input, init) => {
     state.calls++;
     state.urls.push(String(input));
+    state.redirects.push(init?.redirect);
+    if (state.hang) return new Promise(() => {});
     if (!state.up) {
       return Promise.resolve(new Response(null, { status: 502 }));
     }
@@ -121,6 +130,7 @@ Deno.test("only a current user token signed for this application gets in", async
   const good = await token();
   assertEquals(await access.verdict(withToken(good)), "in");
   assertEquals(state.urls, [`${ISSUER}/cdn-cgi/access/certs`]);
+  assertEquals(state.redirects, ["error"]);
 
   const [head, , signature] = good.split(".");
   const refused: Record<string, string> = {
@@ -203,8 +213,16 @@ Deno.test("signing keys are shared, refreshed, rotated and never guessed", async
   state.up = true;
   state.kids = ["k2"];
   now += 5_000;
+  assertEquals(await ask("k1"), "in", "a held key never waits for a refresh");
+  assertEquals(await ask("k3"), "out");
   assertEquals(await ask("k1"), "out", "a retired key stops working");
   assertEquals(state.calls, 6);
+
+  state.hang = true;
+  now += 60 * 60 * 1000;
+  assertEquals(await ask("k2"), "in", "a stalled refresh delays nobody");
+  assertEquals(await ask("k2"), "in");
+  assertEquals(state.calls, 7);
 });
 
 async function withWeb(
@@ -276,6 +294,19 @@ Deno.test("a verified Access user needs no web key, on the public origin only", 
     );
     const own = await web.handle(request(LOCAL, "/api/session", jwt));
     assertEquals(await own.json(), { signedIn: false });
+    const httpsHost = "box.example.ts.net:3441";
+    for (const path of ["/api/session", "/api/ws", "/api/profiles"]) {
+      const res = await web.handle(
+        new Request(`https://${httpsHost}${path}`, {
+          headers: { host: httpsHost, ...jwt },
+        }),
+        undefined,
+        httpsHost,
+      );
+      if (path === "/api/session") {
+        assertEquals(await res.json(), { signedIn: false });
+      } else assertEquals(res.status, 401, path);
+    }
     const forged = await web.handle(
       request(PUBLIC_HOST, "/api/session", {
         "cf-access-jwt-assertion": await token({}, {}, stranger.privateKey),

@@ -656,6 +656,40 @@ await runSuite("boot-rtt", async (h) => {
   endDeniedExpiry();
   h.step("session-401-stops-reconnect");
 
+  const gateway = await h.context({ locale: "en-US" });
+  await signInContext(gateway);
+  await gateway.addInitScript((signInLink) => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      if (
+        input === "/api/session" && sessionStorage.getItem("gateway") !== "in"
+      ) {
+        sessionStorage.setItem("gateway", "in");
+        return original(signInLink, init);
+      }
+      return original(input, init);
+    };
+  }, `/?key=${encodeURIComponent(KEY)}`);
+  const gatewayPage = await gateway.newPage();
+  let gatewayLoads = 0, gatewayAttempts = 0, gatewaySocket;
+  gatewayPage.on("load", () => gatewayLoads++);
+  await gatewayPage.routeWebSocket("**/api/ws", (socket) => {
+    gatewayAttempts++;
+    if (gatewayAttempts === 1) {
+      gatewaySocket = socket;
+      socket.connectToServer();
+    } else void socket.close({ code: 4001, reason: "denied" });
+  });
+  await gatewayPage.goto(h.base);
+  await gatewayPage.locator("#connection.connected").waitFor();
+  assert.equal(gatewayLoads, 2);
+  await gatewayPage.evaluate(() => sessionStorage.setItem("gateway", "out"));
+  await gatewaySocket.close({ code: 4001, reason: "disconnected" });
+  await gatewayPage.getByRole("link", { name: "Sign in again" }).waitFor();
+  assert.equal(gatewayAttempts, 2);
+  await gateway.close();
+  h.step("gateway-redirect-reloads-then-asks-to-sign-in");
+
   const offline = await h.context({ locale: "en-US" });
   await signInContext(offline);
   await offline.addInitScript(() => {

@@ -615,9 +615,16 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
   公開網址開啟 `/cdn-cgi/access/logout`。
 - `ENIL_WEB_ADDR` 請綁 `127.0.0.1`，或只有 `cloudflared` 連得到的位址。能直接連到
   daemon 的人，即使你已在 Cloudflare 撤銷他的登入，仍可使用 Access 憑證直到到期。
-  把 Access 應用的 session duration 設短，可以縮短這段時間。
-- 從 Access 規則移除某人之後，請在 Cloudflare 撤銷該使用者的登入，並重啟 daemon：
-  已開啟的 WebSocket 在斷線之前仍然有效。如果對方曾經拿到 web key，也要換掉。
+  把 session duration 設短，可以縮短這段時間。Access 規則（policy）上的設定會蓋過應用的
+  設定，所以兩個都要設短。
+- Access 登入到期時，網頁會要求重新登入。重新載入就會開啟 Access 的登入頁。
+- 從 Access 規則移除某人之後：
+  1. 在 Cloudflare 撤銷該使用者的登入。
+  2. 停止 daemon。已開啟的 WebSocket 在斷線之前仍然有效。
+  3. 刪除 `<stateDir>/web-push.json`。否則對方的瀏覽器會繼續收到背景通知，裡面可能有
+     訊息內容。
+  4. 如果對方曾經拿到 web key，也要換掉。
+  5. 啟動 daemon。留下來的人要在設定裡重新打開背景通知。
 - 加 DNS 紀錄之前，先建立 Access 應用，並在 `cloudflared` 設定檔設好
   `originRequest.access`（`required`、`teamName`、`audTag`）。DNS 紀錄出現後的頭幾秒，
   請求可能穿過 Cloudflare 邊緣，這時由 `cloudflared` 拒絕。

@@ -267,6 +267,9 @@ async function run(mode) {
     XDG_STATE_HOME: stateRoot,
     ENIL_WEB_ADDR: `127.0.0.1:${port}`,
     ENIL_WEB_KEY: key,
+    ENIL_WEB_PUBLIC_ORIGIN: "https://line.example.com",
+    ENIL_WEB_ACCESS_TEAM: "example-team",
+    ENIL_WEB_ACCESS_AUD: "a".repeat(64),
     DENO_NO_PROMPT: "1",
     DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(temp, "no-system-bus")}`,
   };
@@ -370,6 +373,7 @@ async function run(mode) {
       log,
       /NotCapable|PermissionDenied|Requires .* access|Deno requests/i,
     );
+    assert.ok(log.includes("[web] cloudflare access sign-in: on"));
     console.log(
       `PASS realboot ${mode}: idle, assets, session, socket and upload`,
     );
