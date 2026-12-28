@@ -605,13 +605,17 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
   應用、到期時間，以及憑證是否有使用者信箱。沒有憑證、憑證無效或使用 service token
   時，仍然需要 web key。
 - 只對公開來源的請求有效。
-- 拿不到金鑰時，daemon 回 503，網頁會重試。
+- 拿不到新金鑰時，daemon 回 503，網頁會重試。已經取得的金鑰在下次成功更新前仍然
+  有效。
 - 少了任一個值、格式不對，或沒有可用的 `ENIL_WEB_PUBLIC_ORIGIN` 時，這個功能保持
   關閉，仍然需要 key。daemon 啟動時會記錄 `[web] cloudflare access sign-in: on` 或
   `off`。
 - web key 仍然有效，可當作備用。
 - 「離開網頁」不會結束 Access 登入，所以不用 key 就能再打開網頁。要結束登入，請在
   公開網址開啟 `/cdn-cgi/access/logout`。
+- `ENIL_WEB_ADDR` 請綁 `127.0.0.1`，或只有 `cloudflared` 連得到的位址。能直接連到
+  daemon 的人，即使你已在 Cloudflare 撤銷他的登入，仍可使用 Access 憑證直到到期。
+  把 Access 應用的 session duration 設短，可以縮短這段時間。
 - 從 Access 規則移除某人之後，請在 Cloudflare 撤銷該使用者的登入，並重啟 daemon：
   已開啟的 WebSocket 在斷線之前仍然有效。如果對方曾經拿到 web key，也要換掉。
 - 加 DNS 紀錄之前，先建立 Access 應用，並在 `cloudflared` 設定檔設好

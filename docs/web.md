@@ -863,13 +863,18 @@ your messages. Allow named email addresses, never everyone.
   email. A missing or invalid token, or a service token, still needs the web
   key.
 - This applies only to requests for the public origin.
-- If the keys cannot be fetched, the daemon answers 503 and the page retries.
+- If a new key cannot be fetched, the daemon answers 503 and the page retries.
+  Keys it already has keep working until the next successful fetch.
 - With either value missing or malformed, or no usable
   `ENIL_WEB_PUBLIC_ORIGIN`, this stays off and the key is required. The daemon
   logs `[web] cloudflare access sign-in: on` or `off` at start.
 - The web key still works and stays the fallback.
 - "Leave web page" does not end the Access session, so the page opens again
   without a key. To end it, open `/cdn-cgi/access/logout` on the public origin.
+- Bind `ENIL_WEB_ADDR` to `127.0.0.1`, or to an address only `cloudflared` can
+  reach. Someone who can reach the daemon directly can use an Access token
+  until it expires, even after you revoke their session in Cloudflare. A
+  shorter session duration on the Access application limits that time.
 - After you remove someone from the Access policy, revoke their session in
   Cloudflare and restart the daemon: an open WebSocket stays authorized until
   it disconnects. If they ever had the web key, change it too.

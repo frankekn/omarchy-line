@@ -95,9 +95,9 @@ export class CloudflareAccess {
       !header || !claims || !signature || header.alg !== "RS256" ||
       typeof header.kid !== "string" || !this.#claimsHold(claims)
     ) return "out";
-    if (!await this.#loadKeysFor(header.kid)) return "unknown";
+    const current = await this.#loadKeysFor(header.kid);
     const key = this.#keys.get(header.kid);
-    if (!key) return "out";
+    if (!key) return current ? "out" : "unknown";
     const signed = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
     return await crypto.subtle.verify(ALGORITHM, key, signature, signed)
       ? "in"

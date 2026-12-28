@@ -193,10 +193,18 @@ Deno.test("signing keys are shared, refreshed, rotated and never guessed", async
   assertEquals(await ask("k2"), "in", "a rotated key is picked up");
   assertEquals(state.calls, 4);
 
-  state.kids = ["k2"];
+  state.up = false;
   now += 60 * 60 * 1000;
-  assertEquals(await ask("k1"), "out", "a retired key stops working");
+  assertEquals(await ask("k1"), "in", "an outage keeps the keys it has");
   assertEquals(state.calls, 5);
+  assertEquals(await ask("k3"), "unknown");
+  assertEquals(await Promise.all([ask("k3"), ask("k1")]), ["unknown", "in"]);
+
+  state.up = true;
+  state.kids = ["k2"];
+  now += 5_000;
+  assertEquals(await ask("k1"), "out", "a retired key stops working");
+  assertEquals(state.calls, 6);
 });
 
 async function withWeb(
