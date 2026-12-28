@@ -333,7 +333,18 @@ async function connectAgent(h) {
   for (const value of Object.values(agent)) {
     assert.ok(copied[0].includes(value));
   }
-  assert.doesNotMatch(copied[0], /[{}]|undefined/);
+  assert.doesNotMatch(copied[0], /[{}]|undefined|profile:/);
+  assert.equal(
+    await button.evaluate((node) => {
+      const probe = document.createElement("i");
+      probe.style.color = "var(--text)";
+      node.after(probe);
+      const primary = getComputedStyle(probe).color;
+      probe.remove();
+      return getComputedStyle(node).color === primary;
+    }),
+    true,
+  );
 
   await page.evaluate(() => {
     document.execCommand = () => false;

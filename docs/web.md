@@ -938,9 +938,10 @@ public client for them, and the page can hand out its details:
    the daemon. The ID is not a secret; whoever uses it still has to pass the
    Access sign-in.
 3. In Settings, select **Connect an AI** and paste the copied text to the
-   agent. You then enter only your email address and the code Access sends.
-   If the agent's form requires a client secret, enter `none`: Access ignores
-   the secret of a public client.
+   agent. You then sign in on the page Access shows. On a profile other than
+   the default, the text also tells the agent which profile to use.
+   If the agent's form requires a client secret, enter `none`. In our test, the
+   token endpoint did not reject a public client that sent a placeholder.
 
 Access answers the standard metadata paths of the page with its sign-in page
 when another application covers `/`, so an agent that looks there finds

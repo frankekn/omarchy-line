@@ -454,9 +454,15 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     ? agentAccess(accessConfig, publicOrigin.origin, opts.mcpClientId)
     : null;
   if (!agent && opts.mcpClientId?.trim()) {
+    const unmet = [
+      !publicOrigin && "ENIL_WEB_PUBLIC_ORIGIN",
+      !accessConfig && "ENIL_WEB_ACCESS_TEAM with ENIL_WEB_ACCESS_AUD",
+      !opts.mcp && "/mcp",
+    ].filter((item) => item !== false);
     log(
-      "[web] connect an AI: off (needs Cloudflare Access sign-in and a " +
-        "valid ENIL_WEB_MCP_CLIENT_ID)",
+      `[web] connect an AI: off (missing or invalid: ${
+        unmet.join(", ") || "ENIL_WEB_MCP_CLIENT_ID"
+      })`,
     );
   }
   // "unknown" means Tailscale or Cloudflare did not answer: a retryable 503,

@@ -666,9 +666,10 @@ LINE 已經沒有的內容，刪除後救不回來。它讀到的內容會送到
 
 2. 把回應裡的 `client_id` 填到 `ENIL_WEB_MCP_CLIENT_ID`，然後重新啟動 daemon。這個編號不是
    祕密，使用它的人仍然要通過 Access 登入。
-3. 在「設定」按**連接 AI**，把複製的內容貼給 agent。接著你只要輸入信箱和 Access 寄來的
-   驗證碼。如果 agent 的表單一定要填用戶端密碼，就填 `none`：公開用戶端的密碼會被 Access
-   忽略。
+3. 在「設定」按**連接 AI**，把複製的內容貼給 agent，接著在 Access 顯示的頁面登入。如果目前
+   不是預設 profile，內容也會告訴 agent 要用哪個 profile。
+   如果 agent 的表單一定要填用戶端密碼，就填 `none`。我們測試時，公開用戶端帶上隨便填的
+   密碼，權杖端點沒有拒絕它。
 
 有另一個應用保護 `/` 時，Access 會用登入頁回應網頁的標準 metadata 路徑，去那裡找的 agent
 什麼都找不到。要讓這些路徑有回應，請為這個主機加一條 Transform Rule（**Rewrite URL**），把
