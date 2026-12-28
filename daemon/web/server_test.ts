@@ -30,6 +30,7 @@ import {
   makeSlot,
   THUMB_SKIP_BYTES,
   TRANSCODE_BUSY,
+  vipsTranscodeArgs,
 } from "./transcode.ts";
 import { base64urlEncode } from "./push-crypto.ts";
 import { canonicalHost, createWeb, parseAddr } from "./server.ts";
@@ -2342,11 +2343,17 @@ Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC fo
   }
 });
 
-const hasVips = await new Deno.Command("vips", {
-  args: ["--version"],
-  stdout: "null",
-  stderr: "null",
-}).output().then((out) => out.success, () => false);
+const hasVips = await (async () => {
+  const out = await new Deno.Command("vips", { args: ["--version"] }).output();
+  return out.success;
+})().catch(() => false);
+
+Deno.test("vips fills transparent areas with white", () => {
+  assertEquals(
+    vipsTranscodeArgs("/in.png", "/out.jpg", 2048, 85)[2],
+    "/out.jpg[Q=85,background=255]",
+  );
+});
 
 Deno.test({
   name: "a transparent picture turns white, not black, as a JPEG",
