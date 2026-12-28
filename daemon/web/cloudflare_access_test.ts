@@ -428,6 +428,42 @@ Deno.test("/mcp answers whoever Access signed in, and nobody else", async () => 
   });
 });
 
+Deno.test("/mcp refuses the 33rd request at once and recovers afterwards", async () => {
+  const { fetchKeys } = certs();
+  const headers = {
+    host: PUBLIC_HOST,
+    "content-type": "application/json",
+    "cf-access-jwt-assertion": await token(),
+  };
+  const gate = Promise.withResolvers<void>();
+  const mcp = {
+    protocolVersions: [],
+    handle: async (message: Record<string, unknown>) => {
+      await gate.promise;
+      return { jsonrpc: "2.0", id: message.id, result: {} };
+    },
+  };
+  await withWeb({ accessFetch: fetchKeys, mcp }, async (web) => {
+    const post = async () => {
+      const res = await web.handle(
+        new Request(`http://${PUBLIC_HOST}/mcp`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        }),
+      );
+      await res.body?.cancel();
+      return res.status;
+    };
+    const requests = Array.from({ length: 33 }, post);
+    assertEquals(await Promise.race(requests), 503);
+    gate.resolve();
+    const codes = await Promise.all(requests);
+    assertEquals(codes.filter((code) => code === 200).length, 32);
+    assertEquals(await post(), 200);
+  });
+});
+
 Deno.test("web answers 503, not the key form, while Cloudflare's keys are unavailable", async () => {
   const { state, fetchKeys } = certs();
   state.up = false;

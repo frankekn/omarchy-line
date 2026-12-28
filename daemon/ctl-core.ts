@@ -575,6 +575,7 @@ export async function sendSocketCommand(
       conn.close();
     } catch { /* closed */ }
   }, timeoutMs);
+  let reason = "The daemon closed the socket before replying.";
   try {
     const bytes = new TextEncoder().encode(req);
     await writeAll(conn, bytes);
@@ -591,19 +592,19 @@ export async function sendSocketCommand(
       }
       if (parsed.id === id) return parsed;
     }
-    throw new Error("daemon closed socket before replying");
   } catch (e) {
-    if (!timedOut) throw e;
-    throw new Error(
-      `No reply from the daemon in ${timeoutMs / 1000}s. The command may ` +
-        "still take effect, so check the result before repeating it.",
-    );
+    if (!timedOut) reason = `${e instanceof Error ? e.message : String(e)}.`;
   } finally {
     clearTimeout(timer);
     try {
       conn.close();
     } catch { /* already closed */ }
   }
+  if (timedOut) reason = `No reply from the daemon in ${timeoutMs / 1000}s.`;
+  throw new Error(
+    `${reason} The command may still take effect, so check the result ` +
+      "before repeating it.",
+  );
 }
 
 export async function subscribeSocketEvents(

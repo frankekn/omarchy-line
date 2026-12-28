@@ -459,10 +459,13 @@ export type McpHandler = (
 export function createMcpHandler(deps: McpDeps): McpHandler {
   const sendCmd = deps.sendCommand ?? sendSocketCommand;
   const hostFiles = deps.hostFiles ?? true;
-  const withoutHostPaths = (_key: string, value: unknown) =>
-    typeof value === "string" && `${value}/`.startsWith(`${deps.baseDir}/`)
+  const redact = (text: string) => text.replaceAll(deps.baseDir, "<state>");
+  const withoutHostPaths = (_key: string, value: unknown) => {
+    if (typeof value !== "string") return value;
+    return `${value}/`.startsWith(`${deps.baseDir}/`)
       ? undefined
-      : value;
+      : redact(value);
+  };
   const limiters = new Map<string, ReturnType<typeof createSendRateLimiter>>();
   function limiterFor(profile: string) {
     let limiter = limiters.get(profile);
@@ -716,7 +719,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         isError: true,
         content: [{
           type: "text",
-          text: hostFiles ? text : text.replaceAll(deps.baseDir, "<state>"),
+          text: hostFiles ? text : redact(text),
         }],
       };
     }
@@ -735,10 +738,9 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion:
-            typeof asked === "string" && MCP_PROTOCOL_VERSIONS.includes(asked)
-              ? asked
-              : MCP_PROTOCOL_VERSIONS[0],
+          protocolVersion: MCP_PROTOCOL_VERSIONS.find((version) =>
+            typeof asked === "string" && version <= asked
+          ) ?? MCP_PROTOCOL_VERSIONS[0],
           capabilities: { tools: {} },
           serverInfo: { name: "enil-mcp", version: "0.1.0" },
         },
