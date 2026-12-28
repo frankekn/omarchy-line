@@ -640,8 +640,9 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
 同一個網址的 `/mcp` 是 MCP 伺服器（Streamable HTTP）。它接受和網頁相同的登入，所以
 另一台機器上的 agent 不用經過網頁，就能像你一樣使用 LINE。
 
-**你放行的 agent 能讀你的訊息、直接傳送，也能刪除 daemon 裡的訊息和聊天，不會先問你。**
-LINE 已經沒有的內容，刪除後救不回來。它讀到的內容會送到營運它的公司。任何人傳來的訊息
+**你在網頁上能做的事，你放行的 agent 都能做，不會先問你。** 它能讀你的訊息、圖片和檔案，
+傳送文字、貼圖和檔案，轉傳、按表情、標記已讀、對所有人收回你的訊息，以及刪除 daemon 裡的
+訊息和聊天。LINE 已經沒有的內容，刪除後救不回來。它讀到的內容會送到營運它的公司。任何人傳來的訊息
 也可能夾帶想指揮 agent 的文字。`ENIL_READONLY` 和 `enil-mcp` 的其他限制在這裡不適用。
 
 雲端 agent 用 OAuth 登入，Cloudflare Access 可以提供：
@@ -684,9 +685,15 @@ LINE 已經沒有的內容，刪除後救不回來。它讀到的內容會送到
 要停用 agent，請在 Cloudflare 撤銷 `/mcp` 應用現有的 token。要連新的登入也擋掉，就刪除這個
 應用，或把自己從它的規則移除。
 
-工具和 `enil-mcp` 相同，但沒有 `send_file`、`download_media` 和
-`download_album_photo`。它們使用 daemon 主機上的檔案路徑，會讓別處的 agent 能傳出主機上的
-任何檔案。
+工具和 `enil-mcp` 相同。其中三個工具在 `enil-mcp` 用檔案路徑，在這裡則直接傳檔案內容，所以
+別處的 agent 不能指定 daemon 主機上的檔案：
+
+- `send_file` 要檔名，加上 `text` 或 `data`（base64）其中一個。一個請求最多 8 MB，換算成
+  base64 檔案約 6 MB。AI 模型必須自己寫出 `data`，所以這樣只能傳小檔案。`.csv` 這類文字檔
+  沒有這個問題。
+- `download_media` 和 `download_album_photo` 直接回傳圖片或檔案。超過 1 MB 的圖片會變成最長
+  2048 像素的 JPEG。其他檔案最多 5 MB，更大的請在網頁開啟。`thumbnail` 會回傳圖片或影片的
+  縮圖。agent 能不能把圖片給模型看，由 agent 決定。
 
 ## 純 Client 代理模式（讓 QML Panel / CLI 連遠端 Host Daemon）
 

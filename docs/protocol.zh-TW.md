@@ -273,7 +273,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `forwardMedia` | `chat`, `messageId`, `to`, `requestId?` | 無（把 `chat` 裡的一則 `IMAGE`、`VIDEO` 或 `FILE` 轉傳到聊天室 `to`；拒絕條件與 `download`、`sendFile` 相同） |
 | `sendClipboardImage` | `chat`, `stage`, `requestId?` | 無 |
 | `discardClipboardImage` | `stage` | 無（探測成功、但第二階段請求無法排入 socket 時釋放暫存） |
-| `download` | `chat`, `messageId` | `{ "path": "…" }`（原檔，非縮圖） |
+| `download` | `chat`, `messageId`, `original?` | `{ "path": "…" }`（原檔；`IMAGE` 只快取了縮圖時回傳縮圖，除非 `original` 是 `true`） |
 | `preview` | `chat`, `messageId` | `{ "path": "…" }`（畫面上可見圖片的本機縮圖） |
 | `albumsList` | `chat`, `refresh?`, `cursor?` | `{ "albums": [ … ], "hasMore"?: true, "nextCursor"?: "…" }`（從 MoaService 取得該聊天室的相簿清單，快取 30 秒） |
 | `albumPhotos` | `chat`, `albumId`, `cursor?`, `limit?` | `{ albumId, photos, nextCursor }` |
@@ -319,7 +319,8 @@ URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 Tailscale 擁有者的裝置，或在公開網址上通過驗證的 Cloudflare Access 憑證。
 
 `POST /mcp` 需要同樣的登入，每次接受一則 `application/json` 的 JSON-RPC 訊息，上限
-256 KiB。request 會得到 JSON 回覆；notification 或 response 得到 202。其他方法回 405，因為
+256 KiB。`Content-Length` 超過這個大小的訊息可以帶檔案，上限 8 MiB，最多同時 4 個，再多就回
+503。request 會得到 JSON 回覆；notification 或 response 得到 202。其他方法回 405，因為
 伺服器不開事件串流，也不保存 MCP session。批次訊息和不支援的 `MCP-Protocol-Version` 回
 400。同時超過 32 個請求時回 503。
 

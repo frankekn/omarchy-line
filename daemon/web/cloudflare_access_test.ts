@@ -1,10 +1,11 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
   type AccessVerdict,
   CloudflareAccess,
   parseAccessConfig,
 } from "./cloudflare-access.ts";
 import { base64urlEncode } from "./push-crypto.ts";
+import type { McpFiles } from "./mcp.ts";
 import { createWeb } from "./server.ts";
 
 const TEAM = "example-team";
@@ -236,6 +237,7 @@ async function withWeb(
   run: (
     web: Awaited<ReturnType<typeof createWeb>>,
     logs: string[],
+    stateDir: string,
   ) => Promise<void>,
 ) {
   const stateDir = await Deno.makeTempDir({ prefix: "enil-web-access-" });
@@ -252,7 +254,7 @@ async function withWeb(
     ...extra,
   });
   try {
-    await run(web, logs);
+    await run(web, logs, stateDir);
   } finally {
     web.close();
     await Deno.remove(stateDir, { recursive: true });
@@ -530,6 +532,96 @@ Deno.test("/mcp refuses the 33rd request at once and recovers afterwards", async
     const codes = await Promise.all(requests);
     assertEquals(codes.filter((code) => code === 200).length, 32);
     assertEquals(await post(), 200);
+  });
+});
+
+Deno.test("/mcp takes files up to 8 MB, four at a time, and keeps them inside media", async () => {
+  const { fetchKeys } = certs();
+  const headers = {
+    host: PUBLIC_HOST,
+    "content-type": "application/json",
+    "cf-access-jwt-assertion": await token(),
+  };
+  const gate = Promise.withResolvers<void>();
+  let files: McpFiles | undefined;
+  const mcp = {
+    protocolVersions: [],
+    handle: async (message: Record<string, unknown>, given: McpFiles) => {
+      files = given;
+      await gate.promise;
+      return { jsonrpc: "2.0", id: message.id, result: {} };
+    },
+  };
+  await withWeb({ accessFetch: fetchKeys, mcp }, async (web, _logs, dir) => {
+    const post = async (size: number, declared = true) => {
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "x".repeat(size),
+      });
+      const res = await web.handle(
+        new Request(`http://${PUBLIC_HOST}/mcp`, {
+          method: "POST",
+          headers: declared
+            ? { ...headers, "content-length": String(body.length) }
+            : headers,
+          body,
+        }),
+      );
+      await res.body?.cancel();
+      return res.status;
+    };
+    assertEquals(await post(8 * 1024 * 1024), 413);
+    assertEquals(await post(300_000, false), 413);
+    const large = Array.from({ length: 5 }, () => post(300_000));
+    assertEquals(await Promise.race(large), 503);
+    const small = post(10);
+    gate.resolve();
+    assertEquals(await small, 200);
+    assertEquals((await Promise.all(large)).sort(), [200, 200, 200, 200, 503]);
+    assertEquals(await post(300_000), 200);
+
+    assert(files);
+    const { read, send } = files;
+    let stored = "";
+    const reply = await send(
+      "default",
+      "../名單.csv",
+      new TextEncoder().encode("a,b"),
+      async (path) => {
+        stored = path;
+        assertEquals(await Deno.readTextFile(path), "a,b");
+        return "sent";
+      },
+    );
+    assertEquals(reply, "sent");
+    assert(stored.startsWith(await Deno.realPath(`${dir}/media/web-uploads`)));
+    assert(stored.endsWith("名單.csv"));
+    await assertRejects(() => Deno.stat(stored), Deno.errors.NotFound);
+    await assertRejects(
+      () => send("nobody", "a", new Uint8Array(1), () => Promise.resolve()),
+      Error,
+      'Profile "nobody" is not available',
+    );
+
+    await Deno.writeTextFile(`${dir}/storage.json`, "{}");
+    await Deno.writeTextFile(`${dir}/media/note.txt`, "hi");
+    await Deno.symlink(`${dir}/storage.json`, `${dir}/media/link`);
+    assertEquals(
+      new TextDecoder().decode(
+        (await read("default", `${dir}/media/note.txt`)).bytes,
+      ),
+      "hi",
+    );
+    for (
+      const path of [`${dir}/storage.json`, `${dir}/media/link`, "/etc/passwd"]
+    ) {
+      await assertRejects(
+        () => read("default", path),
+        Error,
+        "could not read the file",
+      );
+    }
   });
 });
 

@@ -12,6 +12,7 @@ import { originAllowed, WebAuth } from "./auth.ts";
 import {
   downloadName,
   heifTranscodeArgs,
+  readMedia,
   serveFile,
   sniffAlphaImage,
   sniffHeif,
@@ -2335,6 +2336,64 @@ Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC fo
     assertEquals(retried.headers.get("content-type"), "image/jpeg");
     await retried.body?.cancel();
     assertEquals(transcodes, 3);
+  } finally {
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
+Deno.test("readMedia shrinks large pictures, converts HEIC and refuses files over 5 MB", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-read-media-" });
+  try {
+    const media = `${stateDir}/media`;
+    await Deno.mkdir(media, { recursive: true });
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0xff, 0xd9]);
+    let transcodes = 0;
+    const transcoder = async (_input: string, output: string) => {
+      transcodes++;
+      await Deno.writeFile(output, jpeg);
+      return true;
+    };
+    const write = async (name: string, head: number[], size: number) => {
+      const bytes = new Uint8Array(size);
+      bytes.set(head);
+      await Deno.writeFile(`${media}/${name}`, bytes);
+      return `${media}/${name}`;
+    };
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const heic = [0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63];
+    const read = async (path: string, transcode = transcoder) => {
+      const { mimeType, bytes } = await readMedia(stateDir, path, transcode);
+      return [mimeType, bytes.length];
+    };
+    assertEquals(await read(await write("small", png, 2_000)), [
+      "image/png",
+      2_000,
+    ]);
+    assertEquals(transcodes, 0);
+    const large = await write("large", png, 6 * 1024 * 1024);
+    assertEquals(await read(large), ["image/jpeg", jpeg.length]);
+    assertEquals(await read(await write("heic", heic, 2_000)), [
+      "image/jpeg",
+      jpeg.length,
+    ]);
+    assertEquals(transcodes, 2);
+    const broken = () => Promise.resolve(false);
+    assertEquals(
+      await read(await write("odd", png, 2 * 1024 * 1024), broken),
+      ["image/png", 2 * 1024 * 1024],
+    );
+    for (const name of ["huge", "clip"]) {
+      const path = await write(
+        name,
+        name === "huge" ? png : [],
+        5 * 1024 * 1024 + 1,
+      );
+      await assertRejects(
+        () => read(path, broken),
+        Error,
+        "larger than 5 MB",
+      );
+    }
   } finally {
     await Deno.remove(stateDir, { recursive: true });
   }

@@ -67,7 +67,7 @@ interface Hooks {
 
 let nextId = 1000;
 
-async function forward(source: Source, hooks: Hooks = {}) {
+async function forward(source: Source, hooks: Hooks = {}, from = CHAT) {
   const previous = client;
   const id = String(nextId++);
   const uploads: Upload[] = [];
@@ -125,7 +125,7 @@ async function forward(source: Source, hooks: Hooks = {}) {
   const generation = sessionGeneration;
   try {
     const reply = await forwardMedia(
-      { chat: CHAT, messageId: id, to: TO, requestId: "req-1" },
+      { chat: from, messageId: id, to: TO, requestId: "req-1" },
       {
         owner,
         generation,
@@ -174,6 +174,15 @@ Deno.test("a forward sends the original once, under its own name and type", asyn
     original: PNG,
   });
   assertEquals(sealed.uploads.map((u) => u.filename), ["sealed.pdf"]);
+});
+
+Deno.test("a forward refuses a message of another chat than the one it names", async () => {
+  const other = "c" + "3".repeat(32);
+  for (const source of [{}, { original: PNG }]) {
+    const { reply, uploads, fetches } = await forward(source, {}, other);
+    assertEquals(reply, { ok: false, error: "訊息不在這個聊天室" });
+    assertEquals([uploads, fetches], [[], 0]);
+  }
 });
 
 Deno.test("a forward never sends a thumbnail in place of the original", async () => {

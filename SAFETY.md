@@ -167,11 +167,12 @@ of them must update this page in the same commit.
   then the only gate.
   Whoever may use the page may also use `/mcp` on the same address, which
   gives an AI agent the same reach. Without asking you, it can read your
-  messages, send text and stickers, forward pictures, videos and files between
-  chats, react, mark chats as read, unsend your messages for everyone, and
-  delete messages and chats from the daemon. What it reads goes to the company
-  that runs it. It cannot download files, or send files from the daemon's
-  machine or its own.
+  messages, pictures and files, send text, stickers and files, forward
+  pictures, videos and files between chats, react, mark chats as read, unsend
+  your messages for everyone, and delete messages and chats from the daemon.
+  What it reads goes to the company that runs it. It sends and receives files
+  as content inside its requests, and cannot name a file on the daemon's
+  machine.
   [docs/web.md](docs/web.md) has the details.
 - **It does not put credentials in the repository.** The LINE session token
   and keys live in `~/.local/state/enil/storage.json` (or under
@@ -411,7 +412,9 @@ How messages are stored:
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`
-  targets (`127.0.0.1`, `localhost`, `[::1]`). They do not limit `/mcp` on the
+  targets (`127.0.0.1`, `localhost`, `[::1]`). `ENIL_ALLOW_CHATS` limits where an
+  agent writes, not what it reads: it can still forward or quote into an allowed
+  chat what it read in any other chat. The guardrails do not limit `/mcp` on the
   web address.
 
 The daemon keeps files in `media/` (including `media/albums/`) permanently by default

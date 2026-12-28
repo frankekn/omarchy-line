@@ -96,9 +96,9 @@ Daemon-wide read-receipt policy (configured on `enil` itself):
 ## MCP Server (`daemon/enil-mcp.ts`)
 
 Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`, `list_albums`, `list_album_photos`, `download_album_photo`, `list_stickers`, `list_categories` (with `ENIL_ALLOW_CHATS` set, member chat ids are filtered to allowed chats).
-Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`, `send_sticker`, `forward_media`, `react`, `unsend_message`, `mark_read`, `delete_message`, `delete_chat`, `set_chat_category`.
+Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY` and `ENIL_ALLOW_CHATS`): `suggest_draft`, `send_message`, `send_file`, `send_sticker`, `forward_media`, `react`, `unsend_message`, `mark_read`, `delete_message`, `delete_chat`, `set_chat_category`.
 
-`unsend_message` takes the message back for everyone in the LINE chat; `delete_message` removes it only from the daemon. Use `mark_read` only when the user asks: the other people in the chat can see it.
+`unsend_message` takes the message back for everyone in the LINE chat; `delete_message` removes it only from the daemon. Use `mark_read` only when the user asks: the other people in the chat can see it. It counts as `force: true`, so only `ENIL_READ_RECEIPT_MODE=off` stops it; the answer then has `suppressed: true`.
 
 ```json
 {
@@ -124,4 +124,4 @@ Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `E
 }
 ```
 
-An agent on another machine can use `https://<host>/mcp` (Streamable HTTP) on the daemon's web address instead. It has the same tools except `send_file`, `download_media` and `download_album_photo`, and the `ENIL_*` limits above do not apply. See [docs/web.md](../web.md#let-an-ai-agent-in).
+An agent on another machine can use `https://<host>/mcp` (Streamable HTTP) on the daemon's web address instead. It has the same tools, and the `ENIL_*` limits above do not apply. File tools carry content instead of host paths there: `send_file` takes `name` with `text` or `data` (base64), and `download_media` and `download_album_photo` return the picture or file itself (`thumbnail: true` for the preview). See [docs/web.md](../web.md#let-an-ai-agent-in).

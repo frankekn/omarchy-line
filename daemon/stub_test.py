@@ -565,6 +565,9 @@ class ContractTest(unittest.TestCase):
             self.assertFalse(refused["ok"])
             self.assertEqual(self.s.call(cmd="download", **ref)["error"],
                              refused["error"])
+        elsewhere = self.s.call(cmd="forwardMedia", to="ustub-notes",
+                                **dict(source, chat="ustub-notes"))
+        self.assertEqual("訊息不在這個聊天室", elsewhere["error"])
         self.assertEqual(before, last()["id"])
         res = self.s.call(cmd="forwardMedia", to="ustub-notes", **source)
         self.assertTrue(res["ok"], res)
