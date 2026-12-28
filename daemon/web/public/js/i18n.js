@@ -527,7 +527,7 @@ const strings = {
 
 用 OAuth 登入（授權碼流程，PKCE S256）：
 用戶端編號（client ID）：{clientId}
-用戶端密碼（client secret）：沒有，請留空
+用戶端密碼（client secret）：不需要；如果欄位必填，填 none
 授權網址：{authorizeUrl}
 權杖網址：{tokenUrl}
 resource：{url}
@@ -539,7 +539,7 @@ resource：{url}
 
 Sign in with OAuth (authorization code flow, PKCE S256):
 Client ID: {clientId}
-Client secret: none, leave it empty
+Client secret: not needed; if the field is required, enter none
 Authorization URL: {authorizeUrl}
 Token URL: {tokenUrl}
 resource: {url}

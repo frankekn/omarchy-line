@@ -939,6 +939,8 @@ public client for them, and the page can hand out its details:
    Access sign-in.
 3. In Settings, select **Connect an AI** and paste the copied text to the
    agent. You then enter only your email address and the code Access sends.
+   If the agent's form requires a client secret, enter `none`: Access ignores
+   the secret of a public client.
 
 Access answers the standard metadata paths of the page with its sign-in page
 when another application covers `/`, so an agent that looks there finds
