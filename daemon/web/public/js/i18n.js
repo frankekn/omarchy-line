@@ -9,6 +9,11 @@ const strings = {
   ],
   connectingRetry: ["立即重試", "Try now"],
   connectingUseKey: ["改用 web key 登入", "Sign in with a web key instead"],
+  gatewayTitle: ["需要登入", "Sign-in needed"],
+  gatewayIntro: [
+    "這個網址的登入還沒完成。如果重新登入後又回到這裡，請聯絡幫你安裝的人。",
+    "The sign-in for this address is not complete. If you come back here after you sign in again, contact the person who set this up.",
+  ],
   signin: ["登入", "Sign in"],
   invalidKey: ["Web key 不正確。", "Incorrect web key."],
   rateLimited: [

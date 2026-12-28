@@ -7,6 +7,7 @@ import { isRestricted } from "./model.js";
 // Nothing on the phone fires when that computer comes back, so a timer must.
 const SESSION_RETRY_MIN_MS = 2000;
 const SESSION_RETRY_MAX_MS = 30000;
+const GATEWAY_RELOAD_KEY = "enil.gatewayReload";
 
 export function createLoginView(ctx, opts = {}) {
   const model = ctx.model, t = ctx.t;
@@ -527,8 +528,6 @@ export function createLoginView(ctx, opts = {}) {
   // Set once the user picks the key form while waiting; later failed retries
   // keep that form up instead of yanking them back to the waiting screen.
   let keyFormChosen = false;
-  let mayReload =
-    performance.getEntriesByType("navigation")[0]?.type !== "reload";
   function retrySessionIfNeeded() {
     if (
       !sessionRetryArmed || sessionController || model.signedIn ||
@@ -563,9 +562,46 @@ export function createLoginView(ctx, opts = {}) {
     document[op]?.("visibilitychange", retrySessionIfNeeded);
     navigator.connection?.[op]?.("change", retrySessionIfNeeded);
   }
-  function showConnecting(on) {
-    const screen = $("connecting-screen");
-    if (screen) screen.hidden = !on;
+  function showWaiting(shown) {
+    for (const id of ["connecting-screen", "gateway-screen"]) {
+      const screen = $(id);
+      if (screen) screen.hidden = id !== shown;
+    }
+  }
+  function waitForSession(id) {
+    setSessionRetryListeners(true);
+    scheduleSessionRetry();
+    // A shell cached before the waiting screen existed has no such node:
+    // fall back to the key form with the old error instead of a blank page.
+    if ($(id) && (id === "gateway-screen" || !keyFormChosen)) {
+      $("signin-screen").hidden = true;
+      showWaiting(id);
+    } else {
+      showWaiting("");
+      if (!keyFormChosen) {
+        $("signin-error").textContent = t("signinFailed");
+        $("signin-error").hidden = false;
+      }
+      $("signin-screen").hidden = false;
+    }
+    ctx.renderTitle();
+  }
+  // The gateway can let the page load and still redirect the session check, so
+  // a reload that leaves no record in this tab could repeat without end.
+  function reloadForGateway() {
+    try {
+      if (sessionStorage.getItem(GATEWAY_RELOAD_KEY)) return false;
+      sessionStorage.setItem(GATEWAY_RELOAD_KEY, "1");
+    } catch {
+      return false;
+    }
+    location.reload();
+    return true;
+  }
+  function forgetGatewayReload() {
+    try {
+      sessionStorage.removeItem(GATEWAY_RELOAD_KEY);
+    } catch { /* ignore storage errors */ }
   }
   function showApp(useBootstrap = false) {
     sessionController?.abort();
@@ -578,7 +614,7 @@ export function createLoginView(ctx, opts = {}) {
       $("signin-screen")?.contains?.(active)
     ) active.blur();
     $("signin-screen").hidden = true;
-    showConnecting(false);
+    showWaiting("");
     $("app").hidden = false;
     ctx.renderTitle();
     // Hydrate cached chats only once /api/session or /api/signin confirms the
@@ -592,7 +628,6 @@ export function createLoginView(ctx, opts = {}) {
     const controller = new AbortController();
     sessionController = controller;
     const timer = setTimeout(() => controller.abort(), 8000);
-    let unreachable = false;
     try {
       const response = await fetch("/api/session", {
         cache: "no-store",
@@ -602,13 +637,11 @@ export function createLoginView(ctx, opts = {}) {
       if (model.signedIn || sessionController !== controller) return;
       // The daemon never redirects this route: a gateway in front of it, such
       // as Cloudflare Access, wants its own sign-in, which needs a page load.
-      // If a reload did not get there, another one would loop.
       if (response.type === "opaqueredirect") {
-        if (!mayReload) throw new Error("gateway sign-in not reached");
-        mayReload = false;
-        location.reload();
+        if (!reloadForGateway()) waitForSession("gateway-screen");
         return;
       }
+      forgetGatewayReload();
       if (response.status !== 401) {
         if (!response.ok) throw new Error("session unavailable");
         const { signedIn } = await response.json();
@@ -625,35 +658,17 @@ export function createLoginView(ctx, opts = {}) {
       ctx.clearMediaCache();
     } catch {
       if (model.signedIn || sessionController !== controller) return;
-      unreachable = true;
+      // No answer is not a sign-out: keep the cache and the key form out of the
+      // way, and wait for the computer. Only a 401 or signedIn:false asks for
+      // the key.
+      waitForSession("connecting-screen");
+      return;
     } finally {
       clearTimeout(timer);
       if (sessionController === controller) sessionController = null;
     }
     if (model.signedIn) return;
-    // No answer is not a sign-out: keep the cache and the key form out of the
-    // way, and wait for the computer. Only a 401 or signedIn:false asks for
-    // the key.
-    if (unreachable) {
-      setSessionRetryListeners(true);
-      scheduleSessionRetry();
-      // A shell cached before the waiting screen existed has no such node:
-      // fall back to the key form with the old error instead of a blank page.
-      if ($("connecting-screen") && !keyFormChosen) {
-        $("signin-screen").hidden = true;
-        showConnecting(true);
-      } else {
-        showConnecting(false);
-        if (!keyFormChosen) {
-          $("signin-error").textContent = t("signinFailed");
-          $("signin-error").hidden = false;
-        }
-        $("signin-screen").hidden = false;
-      }
-      ctx.renderTitle();
-      return;
-    }
-    showConnecting(false);
+    showWaiting("");
     if (linkLocked && $("signin-error").hidden) {
       $("signin-error").textContent = t("linkRateLimited");
       $("signin-error").hidden = false;
@@ -686,14 +701,14 @@ export function createLoginView(ctx, opts = {}) {
   }
   $("connecting-use-key")?.addEventListener("click", () => {
     keyFormChosen = true;
-    showConnecting(false);
+    showWaiting("");
     $("signin-error").hidden = true;
     $("signin-screen").hidden = false;
     ctx.renderTitle();
     $("web-key").focus();
   });
+  $("gateway-retry")?.addEventListener("click", () => location.reload());
   $("connecting-retry")?.addEventListener("click", () => {
-    mayReload = true;
     sessionRetryDelay = SESSION_RETRY_MIN_MS;
     clearSessionRetryTimer();
     void beginSession();
