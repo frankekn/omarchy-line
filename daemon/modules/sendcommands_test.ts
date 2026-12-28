@@ -49,7 +49,13 @@ function fakeDeps(
     resolveName: (mid) => Promise.resolve(mid),
     avatar: () => undefined,
     asMessageId: (raw) => (/^\d+$/.test(raw) ? BigInt(raw) : null),
-    cursors: new Map(),
+    messageCursor: (chat, id) =>
+      Promise.resolve({
+        chat,
+        messageId: BigInt(id),
+        deliveredTime: 1n,
+        from: "u" + "0".repeat(32),
+      }),
     fileTargetRefusal: () => null,
     sendFilePath: () => Promise.resolve({ ok: true }),
     forwardMedia: () => Promise.resolve({ ok: true }),
@@ -393,26 +399,68 @@ Deno.test("send handler validates reply target, react type, unsend owner, and me
     await handleSendCommand({ cmd: "members", chat: "u123" }, fakeDeps()),
     { ok: false, error: "這不是群組，沒有成員名單" },
   );
-  const cursors = new Map([
-    [
-      "99",
-      {
-        chat: "c1",
-        messageId: 99n,
-        deliveredTime: 1n,
-        from: "u-other",
-        deleted: false,
-      },
-    ],
-  ]);
   assertEquals(
     await handleSendCommand(
-      { cmd: "unsend", messageId: "99" },
-      fakeDeps({ cursors }),
+      { cmd: "unsend", chat: "c1", messageId: "99" },
+      fakeDeps({
+        messageCursor: () =>
+          Promise.resolve({
+            chat: "c1",
+            messageId: 99n,
+            deliveredTime: 1n,
+            from: "u-other",
+          }),
+      }),
     ),
     { ok: false, error: "只能收回自己傳的訊息" },
   );
 });
+
+for (const cmd of ["react", "unsend"]) {
+  Deno.test(`${cmd} asks LINE only for a message of the chat it names`, async () => {
+    const mine = {
+      chat: "c1",
+      messageId: 10n,
+      deliveredTime: 1n,
+      from: "u" + "0".repeat(32),
+    };
+    const run = async (
+      chat: string,
+      cursor: Awaited<ReturnType<SendCommandDeps["messageCursor"]>>,
+      current = true,
+    ) => {
+      let asked = 0;
+      const ask = () => {
+        asked++;
+        return Promise.resolve();
+      };
+      const deps = fakeDeps({
+        sessionIsCurrent: () => current,
+        messageCursor: () => Promise.resolve(cursor),
+      });
+      deps.owner.base.talk.react = ask;
+      deps.owner.base.talk.unsendMessage = ask;
+      const reply = await handleSendCommand(
+        { cmd, chat, messageId: "10", type: "NICE" },
+        deps,
+      );
+      return { reply, asked };
+    };
+    const refused = (error: string) => ({
+      reply: { ok: false, error },
+      asked: 0,
+    });
+    assertEquals(await run("c1", mine), { reply: { ok: true }, asked: 1 });
+    assertEquals(await run("c2", mine), refused("訊息不在這個聊天室"));
+    assertEquals(await run("", mine), refused("訊息不在這個聊天室"));
+    assertEquals(await run("c1", undefined), refused("訊息不在快取裡"));
+    assertEquals(
+      await run("c1", { ...mine, deleted: true }),
+      refused("訊息不在快取裡"),
+    );
+    assertEquals(await run("c1", mine, false), refused("尚未登入"));
+  });
+}
 
 Deno.test("a send keeps its request token off the wire and binds LINE's message id", async () => {
   const wire: unknown[] = [];

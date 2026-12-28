@@ -2777,6 +2777,14 @@ class EventTest(unittest.TestCase):
         self.assertEqual("只能收回自己傳的訊息", res["error"])
         self.assertEqual([], self.events())
 
+    def test_react_and_unsend_refuse_a_message_of_another_chat(self):
+        mine = self.message("ustub-notes", 0)
+        for args in ({"cmd": "react", "type": "NICE"}, {"cmd": "unsend"}):
+            res = self.s.call(chat="cstub-family", messageId=mine["id"], **args)
+            self.assertFalse(res["ok"])
+            self.assertEqual("訊息不在這個聊天室", res["error"])
+        self.assertEqual([], self.events())
+
     def test_unsend_strips_the_bubble_and_says_so(self):
         mine = self.message("ustub-notes", 0)
         self.assertTrue(self.s.call(cmd="unsend", chat="ustub-notes",

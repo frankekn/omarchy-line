@@ -88,15 +88,17 @@ enil-ctl --profile stella phone-notifications on|off
 - `ENIL_READONLY=1`: block all mutating actions (`send`, `reply`, `send-file`, `delete-message`, `delete-chat`, `set-category`, `phone-notifications on/off`, `drafts set/suggest/approve`, `login`, profile edits).
 - `ENIL_AGENT_DRAFT_ONLY=1`: refuse direct `send` / `reply` / `send-file` / `delete-message` / `delete-chat` / `set-category` / `phone-notifications on/off` / `drafts approve` while still allowing `suggest_draft` / `drafts suggest`.
 - `ENIL_ALLOW_CHATS=<mid1,mid2>`: restrict writes and draft actions to listed chat mids (fail-closed on unlisted chats); `phone-notifications on/off` is refused because it is account-wide; `categories` output only lists allowed chat mids.
-- `ENIL_AGENT_RATE_LIMIT=<N>`: maximum outbound sends per 60-second rolling window (`0` disables client-side throttling).
+- `ENIL_AGENT_RATE_LIMIT=<N>`: maximum outbound sends per 60-second rolling window (`0` disables client-side throttling). MCP reactions and unsends count too.
 
 Daemon-wide read-receipt policy (configured on `enil` itself):
 - `ENIL_READ_RECEIPT_MODE=default|manual|off`: controls whether automatic `history(markRead)` / `markRead` calls send read receipts to LINE (`manual` requires explicit `force: true`; `off` suppresses all read receipts).
 
 ## MCP Server (`daemon/enil-mcp.ts`)
 
-Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`, `list_albums`, `list_album_photos`, `download_album_photo`, `list_categories` (with `ENIL_ALLOW_CHATS` set, member chat ids are filtered to allowed chats).
-Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`, `delete_message`, `delete_chat`, `set_chat_category`.
+Read tools: `list_profiles`, `list_chats`, `read_history`, `search_messages`, `get_events`, `list_drafts`, `get_recalled`, `download_media`, `list_albums`, `list_album_photos`, `download_album_photo`, `list_stickers`, `list_categories` (with `ENIL_ALLOW_CHATS` set, member chat ids are filtered to allowed chats).
+Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`): `suggest_draft`, `send_message`, `send_file`, `send_sticker`, `forward_media`, `react`, `unsend_message`, `mark_read`, `delete_message`, `delete_chat`, `set_chat_category`.
+
+`unsend_message` takes the message back for everyone in the LINE chat; `delete_message` removes it only from the daemon. Use `mark_read` only when the user asks: the other people in the chat can see it.
 
 ```json
 {

@@ -578,7 +578,8 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 `react` 的 `type` 是 LINE 的六個預設表情
 `NICE`／`LOVE`／`FUN`／`AMAZING`／`SAD`／`OMG`、寫成 `sticon:<productId>:<emojiId>` 的
 LINE 表情貼，或把自己的收回來的 `UNDO`；
-其他一律回 `{ok:false, error:"不支援的表情"}`。一個人在同一則訊息上只會有一個表情，
+其他一律回 `{ok:false, error:"不支援的表情"}`。訊息必須在 `chat` 裡：別的聊天室的回
+「訊息不在這個聊天室」，快取和那個聊天室的封存都沒有的回「訊息不在快取裡」。一個人在同一則訊息上只會有一個表情，
 再送一次就是換掉，不是疊加。帳號沒有的表情貼會被 daemon 或 LINE 拒絕，代碼是
 `STICON_PACK_NOT_OWNED`；`STICON_REFUSED` 表示 LINE 不接受這個表情貼，
 `STICONS_LOAD_FAILED` 表示讀不到帳號擁有的清單。失敗的表情 daemon 不會自己重送。
@@ -719,8 +720,8 @@ daemon 不檢查圖片是否存在。
 不再問。從沒讀到過內容的那一組，這時只重讀那一組；仍然讀不到就以 `STICON_PACK_UNREADABLE` 拒絕。
 
 `unsend` 只收得回**自己傳的**訊息，別人的回
-`{ok:false, error:"只能收回自己傳的訊息"}`；daemon 是從自己的游標表看送出者的，
-不必為了拒絕先去問 LINE。沒在快取裡的回「訊息不在快取裡」。收回成功之後 LINE 會把
+`{ok:false, error:"只能收回自己傳的訊息"}`；daemon 是從自己的游標表或封存看送出者的，
+不必為了拒絕先去問 LINE。訊息必須在 `chat` 裡，拒絕方式和 `react` 相同。收回成功之後 LINE 會把
 `DESTROY_MESSAGE` 推回來，面板收到的是 `unsend` 事件，daemon 不會自己補一筆。
 
 `send` 的 `mentions` 是選用的，`[{ start, end, mid }]` 或 `[{ start, end, all: true }]`：

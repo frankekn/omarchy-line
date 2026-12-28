@@ -310,6 +310,7 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
         "list_album_photos",
         "download_album_photo",
         "list_categories",
+        "list_stickers",
       ],
     );
 
@@ -513,6 +514,7 @@ Deno.test("MCP handler enforces draftOnly, allowChats, and rateLimitPerMin guard
         "list_album_photos",
         "download_album_photo",
         "list_categories",
+        "list_stickers",
         "suggest_draft",
       ],
     );
@@ -747,6 +749,176 @@ Deno.test("MCP handler enforces draftOnly, allowChats, and rateLimitPerMin guard
   } finally {
     await Deno.remove(base, { recursive: true });
   }
+});
+
+Deno.test("MCP message actions send the page's commands within the limits", async () => {
+  const base = await Deno.makeTempDir({ prefix: "enil-mcp-actions-" });
+  try {
+    const open = {
+      lockedProfile: null,
+      readOnly: false,
+      draftOnly: false,
+      allowChats: null as string[] | null,
+      rateLimitPerMin: 0,
+    };
+    const calls: Record<string, unknown>[] = [];
+    const run = async (
+      policy: Partial<typeof open>,
+      name: string,
+      args: Record<string, unknown>,
+    ) => {
+      const reply = await createMcpHandler({
+        baseDir: base,
+        policy: { ...open, ...policy },
+        hostFiles: false,
+        sendCommand: (_sock, payload) => {
+          calls.push(payload);
+          return Promise.resolve({ ok: true });
+        },
+      })({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      });
+      return (reply?.result as { isError?: boolean }).isError === true;
+    };
+    const actions: [
+      string,
+      Record<string, string>,
+      Record<string, unknown>,
+    ][] = [
+      [
+        "send_sticker",
+        { chat: "u1", packageId: "11537", stickerId: "52002734", replyTo: "9" },
+        {
+          cmd: "sendSticker",
+          chat: "u1",
+          packageId: "11537",
+          stickerId: "52002734",
+          replyTo: "9",
+        },
+      ],
+      [
+        "forward_media",
+        { chat: "u2", messageId: "10", to: "u1" },
+        { cmd: "forwardMedia", chat: "u2", messageId: "10", to: "u1" },
+      ],
+      [
+        "react",
+        { chat: "u1", messageId: "10", type: "LOVE" },
+        { cmd: "react", chat: "u1", messageId: "10", type: "LOVE" },
+      ],
+      [
+        "unsend_message",
+        { chat: "u1", messageId: "10" },
+        { cmd: "unsend", chat: "u1", messageId: "10" },
+      ],
+      [
+        "mark_read",
+        { chat: "u1", messageId: "10" },
+        { cmd: "markRead", chat: "u1", upTo: "10", force: true },
+      ],
+    ];
+    const shown = (policy: typeof open) =>
+      mcpTools(policy, false).map((tool) => tool.name);
+    for (const [name, args, payload] of actions) {
+      calls.length = 0;
+      assertEquals(await run({ allowChats: ["u1"] }, name, args), false, name);
+      assertEquals(calls, [payload]);
+      calls.length = 0;
+      for (
+        const policy of [
+          { readOnly: true },
+          { draftOnly: true },
+          { allowChats: ["u2"] },
+        ]
+      ) assertEquals(await run(policy, name, args), true, name);
+      assertEquals(calls, []);
+      assertEquals(shown(open).includes(name), true, name);
+      assertEquals(shown({ ...open, readOnly: true }).includes(name), false);
+      assertEquals(shown({ ...open, draftOnly: true }).includes(name), false);
+    }
+    for (const [name, args] of actions.slice(0, 4)) {
+      await Deno.remove(`${base}/agent-rate-limit.json`).catch(() => {});
+      assertEquals(await run({ rateLimitPerMin: 1 }, name, args), false, name);
+      assertEquals(await run({ rateLimitPerMin: 1 }, name, args), true, name);
+    }
+  } finally {
+    await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("list_stickers answers with the packs, then with the stickers of one", async () => {
+  const ask = async (
+    packageId: string | undefined,
+    answer: Record<string, unknown>,
+  ) => {
+    const reply = await createMcpHandler({
+      baseDir: "/nonexistent",
+      policy: policyFromEnv(fakeEnv({ ENIL_READONLY: "1" })),
+      sendCommand: () => Promise.resolve(answer),
+    })({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "list_stickers", arguments: { packageId } },
+    });
+    const { isError, content } = reply?.result as {
+      isError?: boolean;
+      content: { text: string }[];
+    };
+    return isError ? content[0].text : JSON.parse(content[0].text);
+  };
+  const sticker = (id: string) => ({
+    id,
+    url: `https://stickers.example/${id}.png`,
+    animated: false,
+  });
+  const packs = {
+    id: "ctl-1",
+    ok: true,
+    data: {
+      packages: [
+        {
+          id: "1",
+          name: "Moon",
+          version: 3,
+          iconUrl: "https://stickers.example/tab.png",
+          stickers: [sticker("11"), sticker("12")],
+        },
+        { id: "2", name: "Unread", version: 1, stickers: [] },
+      ],
+    },
+  };
+  assertEquals(await ask(undefined, packs), {
+    ok: true,
+    data: {
+      packages: [
+        { id: "1", name: "Moon", count: 2 },
+        { id: "2", name: "Unread", count: 0 },
+      ],
+    },
+  });
+  assertEquals(await ask("1", packs), {
+    ok: true,
+    data: {
+      id: "1",
+      name: "Moon",
+      stickers: [
+        { id: "11", url: "https://stickers.example/11.png" },
+        { id: "12", url: "https://stickers.example/12.png" },
+      ],
+    },
+  });
+  assertEquals(
+    await ask("3", packs),
+    'This account has no sticker pack "3"',
+  );
+  assertEquals(
+    JSON.parse(await ask(undefined, { ok: false, error: "尚未登入" })),
+    { ok: false, error: "尚未登入" },
+  );
 });
 
 Deno.test("policyFromEnv parses explicit booleans and fails closed on typos", () => {

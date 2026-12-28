@@ -24,7 +24,7 @@ import {
   publishedHistory,
   wrap,
 } from "./history.ts";
-import { handleMediaCommand } from "./mediacommands.ts";
+import { handleMediaCommand, messageCursor } from "./mediacommands.ts";
 import {
   PANEL_BACKGROUND_COMMANDS,
   PANEL_LOOKUP_COMMANDS,
@@ -631,7 +631,7 @@ async function handle(
     avatar: (mid) =>
       restriction ? avatarKept(mid) : avatarNow(mid, owner, generation),
     asMessageId,
-    cursors,
+    messageCursor: (chat, id) => messageCursor(chat, id, owner, generation),
     fileTargetRefusal,
     sendFilePath,
     forwardMedia: (args) => forwardMedia(args, { owner, generation, wrap }),

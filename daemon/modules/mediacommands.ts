@@ -140,18 +140,18 @@ async function fetchManualMedia(
 }
 
 /**
- * The photos and videos page lists archived messages that no history page has
- * loaded since the daemon started. Their cursor comes from the archive, and is
- * kept so that a later recall or deletion reaches it like any other.
+ * The photos and videos page and agents name archived messages that no history
+ * page has loaded since the daemon started. Their cursor comes from the
+ * archive, and is kept so that a later recall or deletion reaches it like any
+ * other.
  */
-async function mediaCursor(
-  req: Json,
+export async function messageCursor(
+  chat: string,
   id: string,
   owner: Client,
   generation: number,
 ): Promise<MessageCursor | undefined> {
   const known = cursors.get(id);
-  const chat = String(req.chat ?? "");
   if (known || !MESSAGE_ID_RE.test(id) || !isChatMid(chat)) return known;
   const record = await messageStore.get(String(me.mid ?? ""), chat, id);
   if (!sessionIsCurrent(owner, generation)) return undefined;
@@ -214,7 +214,12 @@ export async function handleMediaCommand(
 
   if (cmd === "download") {
     const id = String(req.messageId ?? "");
-    const cursor = await mediaCursor(req, id, owner, generation);
+    const cursor = await messageCursor(
+      String(req.chat ?? ""),
+      id,
+      owner,
+      generation,
+    );
     if (!cursor || cursor.deleted) {
       return { ok: false, error: "訊息不在快取裡" };
     }
@@ -264,7 +269,12 @@ export async function handleMediaCommand(
 
   if (cmd === "preview") {
     const id = String(req.messageId ?? "");
-    const cursor = await mediaCursor(req, id, owner, generation);
+    const cursor = await messageCursor(
+      String(req.chat ?? ""),
+      id,
+      owner,
+      generation,
+    );
     if (!cursor || cursor.deleted) {
       return { ok: false, error: "訊息不在快取裡" };
     }

@@ -59,6 +59,8 @@ Chen, so this project starts at 2.x.
   [docs/web.md](docs/web.md#let-an-ai-agent-in).
 - **Connect an AI** in the web settings copies the address and sign-in details
   of `/mcp`, ready to paste to an agent. `ENIL_WEB_MCP_CLIENT_ID` turns it on.
+- `enil-mcp` and `/mcp` can react to a message, unsend your own, mark a chat as
+  read, send stickers, and forward pictures, videos and files.
 - A fourth panel position, `Web page`: the bar keeps the icon and unread count,
   and a click opens the LINE web page in its own window. Right-click still
   opens the panel. `webUrl` sets the address; blank uses the remote host.
