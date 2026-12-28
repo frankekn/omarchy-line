@@ -876,8 +876,13 @@ your messages. Allow named email addresses, never everyone.
   until it expires, even after you revoke their session in Cloudflare. A
   shorter session duration limits that time. A duration set on the Access
   policy overrides the application's, so shorten both.
-- When the Access session ends, the page asks you to sign in again. Reloading
-  it opens the Access sign-in.
+- When the Access session ends, a page that is already open keeps its
+  connection. After that connection drops, the page asks you to sign in again.
+  Select **Sign in again**, or reload the page, to open the Access sign-in.
+  Cloudflare skips that sign-in while your team-wide Cloudflare session is still
+  valid.
+- Protect the whole hostname with Access, not only `/api`. Otherwise a reload
+  never reaches the Access sign-in, and the page stays on "Sign-in needed".
 - After you remove someone from the Access policy:
   1. Revoke their session in Cloudflare.
   2. Stop the daemon. An open WebSocket stays authorized until it disconnects.

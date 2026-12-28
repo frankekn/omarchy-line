@@ -29,9 +29,10 @@
  *   POST /api/upload       a file for sendFile (files.ts)
  *   DELETE /api/upload     drop an uploaded file that was never sent
  * Everything under /api except session and signin needs the cookie or one of
- * the keyless sign-ins above, and any POST or WebSocket from another origin is refused. A request whose Host is
- * not ENIL_WEB_ADDR is refused before routing, so a rebound DNS name cannot
- * reach the page. Sign-ins marked as cross-site are refused before counting;
+ * the keyless sign-ins above, and any POST or WebSocket from another origin is
+ * refused. A request whose Host is neither ENIL_WEB_ADDR nor the public origin
+ * below is refused before routing, so a rebound DNS name cannot reach the
+ * page. Sign-ins marked as cross-site are refused before counting;
  * link and form attempts have separate caps when browsers omit that marking.
  *
  * ENIL_WEB_PUBLIC_ORIGIN (https://host[:port]) names one more origin, for a

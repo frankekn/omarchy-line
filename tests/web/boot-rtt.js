@@ -690,6 +690,32 @@ await runSuite("boot-rtt", async (h) => {
   await gateway.close();
   h.step("gateway-redirect-reloads-then-asks-to-sign-in");
 
+  const stuck = await h.context({ locale: "en-US" });
+  await stuck.addInitScript((signInLink) => {
+    const original = globalThis.fetch;
+    globalThis.sessionChecks = 0;
+    globalThis.fetch = (input, init) => {
+      if (input !== "/api/session") return original(input, init);
+      globalThis.sessionChecks++;
+      return original(signInLink, init);
+    };
+  }, `/?key=${encodeURIComponent(KEY)}`);
+  const stuckPage = await stuck.newPage();
+  let stuckLoads = 0;
+  stuckPage.on("load", () => stuckLoads++);
+  await stuckPage.goto(h.base);
+  const stuckRetry = stuckPage.locator("#gateway-retry");
+  await stuckRetry.waitFor();
+  assert.equal(await stuckPage.locator("#connecting-screen").isHidden(), true);
+  await stuckPage.waitForFunction(() => globalThis.sessionChecks > 1);
+  assert.equal(stuckLoads, 2, "an automatic retry does not reload");
+  await stuckRetry.click();
+  await until(() => stuckLoads === 3, "manual retry reloads once");
+  await stuckRetry.waitFor();
+  assert.equal(stuckLoads, 3);
+  await stuck.close();
+  h.step("lasting-gateway-redirect-does-not-loop");
+
   const offline = await h.context({ locale: "en-US" });
   await signInContext(offline);
   await offline.addInitScript(() => {
