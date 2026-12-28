@@ -598,6 +598,24 @@ Deno.test("/mcp takes files up to 8 MB, four at a time, and keeps them inside me
     assert(stored.startsWith(await Deno.realPath(`${dir}/media/web-uploads`)));
     assert(stored.endsWith("名單.csv"));
     await assertRejects(() => Deno.stat(stored), Deno.errors.NotFound);
+    for (
+      const [error, kept] of [
+        [new Deno.errors.ConnectionRefused("offline"), false],
+        [new Error("no reply"), true],
+      ] as const
+    ) {
+      await assertRejects(
+        () =>
+          send("default", "a.txt", new Uint8Array(1), (path) => {
+            stored = path;
+            return Promise.reject(error);
+          }),
+        Error,
+        error.message,
+      );
+      const left = await Deno.stat(stored).then(() => true, () => false);
+      assertEquals(left, kept, error.message);
+    }
     await assertRejects(
       () => send("nobody", "a", new Uint8Array(1), () => Promise.resolve()),
       Error,

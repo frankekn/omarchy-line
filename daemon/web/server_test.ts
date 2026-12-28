@@ -25,6 +25,7 @@ import {
 import { PDF_OPEN_CSP } from "./http.ts";
 import { queryHistory, StateFeed } from "./bridge.ts";
 import {
+  defaultHeifTranscode,
   ensureCachedJpeg,
   makeSlot,
   THUMB_SKIP_BYTES,
@@ -2339,6 +2340,32 @@ Deno.test("/api/file transcodes HEIC inline with cache while keeping raw HEIC fo
   } finally {
     await Deno.remove(stateDir, { recursive: true });
   }
+});
+
+const hasVips = await new Deno.Command("vips", {
+  args: ["--version"],
+  stdout: "null",
+  stderr: "null",
+}).output().then((out) => out.success, () => false);
+
+Deno.test({
+  name: "a transparent picture turns white, not black, as a JPEG",
+  ignore: !hasVips,
+  async fn() {
+    const dir = await Deno.makeTempDir({ prefix: "enil-alpha-" });
+    const vips = async (...args: string[]) => {
+      const out = await new Deno.Command("vips", { args }).output();
+      assert(out.success, new TextDecoder().decode(out.stderr));
+      return new TextDecoder().decode(out.stdout);
+    };
+    try {
+      await vips("black", `${dir}/clear.png`, "64", "64", "--bands", "4");
+      assert(await defaultHeifTranscode(`${dir}/clear.png`, `${dir}/out.jpg`));
+      assertEquals(Number(await vips("avg", `${dir}/out.jpg`)), 255);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
 });
 
 Deno.test("readMedia shrinks large pictures, converts HEIC and refuses files over 5 MB", async () => {

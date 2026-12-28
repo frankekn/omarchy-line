@@ -206,6 +206,10 @@ Deno.test("remote MCP carries file content in its messages", async () => {
       mimeType: "application/octet-stream",
       bytes: new TextEncoder().encode("第一行"),
     },
+    "/state/media/pdf": {
+      mimeType: "application/pdf",
+      bytes: new TextEncoder().encode("%PDF-1.4"),
+    },
     "/state/media/zip": {
       mimeType: "application/octet-stream",
       bytes: new Uint8Array([80, 75, 0, 1]),
@@ -319,6 +323,15 @@ Deno.test("remote MCP carries file content in its messages", async () => {
         blob: "UEsAAQ==",
       },
     }],
+  );
+  path = "/state/media/pdf";
+  assertEquals(
+    (await call("download_media", { messageId: "10" })).content[1].resource,
+    {
+      uri: "line:message/10",
+      mimeType: "application/pdf",
+      blob: "JVBERi0xLjQ=",
+    },
   );
   ok = false;
   assertEquals(

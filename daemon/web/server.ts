@@ -656,9 +656,16 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       }
       const { path } = await stored.json() as { path: string };
       uploads.claim(path);
-      const reply = await send(path);
-      await uploads.discard(path);
-      return reply;
+      try {
+        const reply = await send(path);
+        await uploads.discard(path);
+        return reply;
+      } catch (error) {
+        const neverSent = error instanceof Deno.errors.NotFound ||
+          error instanceof Deno.errors.ConnectionRefused;
+        if (neverSent) await uploads.discard(path);
+        throw error;
+      }
     },
   };
 
