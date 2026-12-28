@@ -1,4 +1,4 @@
-import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   assertCanDraft,
   assertCanSend,
@@ -14,7 +14,12 @@ import {
   shouldRefundSendQuota,
   writeAll,
 } from "./ctl-core.ts";
-import { createMcpHandler, type McpHandler, mcpTools } from "./enil-mcp.ts";
+import {
+  createMcpHandler,
+  MCP_PROTOCOL_VERSIONS,
+  type McpHandler,
+  mcpTools,
+} from "./enil-mcp.ts";
 
 function fakeEnv(entries: Record<string, string>) {
   return { get: (k: string) => entries[k] };
@@ -202,6 +207,7 @@ Deno.test("a command the daemon took but did not answer warns against repeating 
     const silent = listener.accept();
     const late = await send(50);
     assertEquals(late.message.startsWith("No reply from the daemon"), true);
+    assert(late.cause instanceof Error);
     (await silent).close();
     const dropped = listener.accept().then(async (conn) => {
       await conn.read(new Uint8Array(1024));
@@ -216,7 +222,12 @@ Deno.test("a command the daemon took but did not answer warns against repeating 
   }
 });
 
-Deno.test("MCP initialize answers the client's protocol version, or the newest one", async () => {
+Deno.test("MCP initialize answers the newest version up to the client's, never 2025-03-26, whose batches /mcp refuses", async () => {
+  assertEquals(
+    MCP_PROTOCOL_VERSIONS,
+    [...MCP_PROTOCOL_VERSIONS].sort().reverse(),
+  );
+  assertEquals(MCP_PROTOCOL_VERSIONS.includes("2025-03-26"), false);
   const handle = createMcpHandler({
     baseDir: "/nonexistent",
     policy: {
