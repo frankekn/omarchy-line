@@ -617,7 +617,9 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
   daemon 的人，即使你已在 Cloudflare 撤銷他的登入，仍可使用 Access 憑證直到到期。
   把 session duration 設短，可以縮短這段時間。Access 規則（policy）上的設定會蓋過應用的
   設定，所以兩個都要設短。
-- Access 登入到期時，網頁會要求重新登入。重新載入就會開啟 Access 的登入頁。
+- Access 登入到期時，已開啟的網頁會保持連線。斷線之後，網頁才會要求重新登入。重新
+  載入就會開啟 Access 的登入頁；如果你在 Cloudflare 的整體登入仍有效，會直接放行。
+- Access 要保護整個主機名稱，不要只保護 `/api`，否則重新載入時到不了 Access 的登入頁。
 - 從 Access 規則移除某人之後：
   1. 在 Cloudflare 撤銷該使用者的登入。
   2. 停止 daemon。已開啟的 WebSocket 在斷線之前仍然有效。

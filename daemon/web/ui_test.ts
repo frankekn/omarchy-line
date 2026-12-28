@@ -5269,6 +5269,13 @@ Deno.test("beginSession waits on a connecting screen, shows the key form only on
     assertEquals(reloads, 1);
     assertEquals(elements.get("signin-screen")!.hidden, true);
     assertEquals(await view.checkRejectedSession(), true);
+    await view.beginSession();
+    assertEquals(reloads, 1, "a second redirect does not loop");
+    assertEquals(elements.get("connecting-screen")!.hidden, false);
+    (elements.get("connecting-retry") as unknown as EventTarget)
+      .dispatchEvent(new Event("click"));
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(reloads, 2);
     sessionMode = "401";
     globalThis.dispatchEvent(new Event("online"));
     await new Promise((r) => setTimeout(r, 0));

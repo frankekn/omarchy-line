@@ -690,6 +690,28 @@ await runSuite("boot-rtt", async (h) => {
   await gateway.close();
   h.step("gateway-redirect-reloads-then-asks-to-sign-in");
 
+  const stuck = await h.context({ locale: "en-US" });
+  await stuck.addInitScript((signInLink) => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (input, init) =>
+      original(input === "/api/session" ? signInLink : input, init);
+  }, `/?key=${encodeURIComponent(KEY)}`);
+  const stuckPage = await stuck.newPage();
+  let stuckLoads = 0;
+  stuckPage.on("load", () => stuckLoads++);
+  await stuckPage.goto(h.base);
+  const stuckRetry = stuckPage.locator("#connecting-retry");
+  await stuckRetry.waitFor();
+  // Longer than the first automatic retry, which must not reload either.
+  await stuckPage.waitForTimeout(3000);
+  assert.equal(stuckLoads, 2);
+  await stuckRetry.click();
+  await until(() => stuckLoads === 3, "manual retry reloads once");
+  await stuckRetry.waitFor();
+  assert.equal(stuckLoads, 3);
+  await stuck.close();
+  h.step("lasting-gateway-redirect-does-not-loop");
+
   const offline = await h.context({ locale: "en-US" });
   await signInContext(offline);
   await offline.addInitScript(() => {

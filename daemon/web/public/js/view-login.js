@@ -527,6 +527,8 @@ export function createLoginView(ctx, opts = {}) {
   // Set once the user picks the key form while waiting; later failed retries
   // keep that form up instead of yanking them back to the waiting screen.
   let keyFormChosen = false;
+  let mayReload =
+    performance.getEntriesByType("navigation")[0]?.type !== "reload";
   function retrySessionIfNeeded() {
     if (
       !sessionRetryArmed || sessionController || model.signedIn ||
@@ -600,7 +602,10 @@ export function createLoginView(ctx, opts = {}) {
       if (model.signedIn || sessionController !== controller) return;
       // The daemon never redirects this route: a gateway in front of it, such
       // as Cloudflare Access, wants its own sign-in, which needs a page load.
+      // If a reload did not get there, another one would loop.
       if (response.type === "opaqueredirect") {
+        if (!mayReload) throw new Error("gateway sign-in not reached");
+        mayReload = false;
         location.reload();
         return;
       }
@@ -688,6 +693,7 @@ export function createLoginView(ctx, opts = {}) {
     $("web-key").focus();
   });
   $("connecting-retry")?.addEventListener("click", () => {
+    mayReload = true;
     sessionRetryDelay = SESSION_RETRY_MIN_MS;
     clearSessionRetryTimer();
     void beginSession();
