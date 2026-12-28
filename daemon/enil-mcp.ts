@@ -31,7 +31,17 @@ import {
   writeAll,
 } from "./ctl-core.ts";
 
-const PROTOCOL_VERSION = "2024-11-05";
+export const MCP_PROTOCOL_VERSIONS: readonly string[] = [
+  "2025-11-25",
+  "2025-06-18",
+  "2024-11-05",
+];
+
+const HOST_FILE_TOOLS: ReadonlySet<string> = new Set([
+  "download_media",
+  "download_album_photo",
+  "send_file",
+]);
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -52,6 +62,12 @@ export interface McpDeps {
   defaultEnvProfile?: string;
   sendCommand?: typeof sendSocketCommand;
   now?: () => number;
+  /**
+   * False for a client on another machine: `send_file` would let it send any
+   * file the daemon can read, and the download tools answer with a path it
+   * cannot open. Paths under `baseDir` are left out of every reply.
+   */
+  hostFiles?: boolean;
 }
 
 function profileProp(locked: boolean): Record<string, unknown> {
@@ -65,7 +81,10 @@ function profileProp(locked: boolean): Record<string, unknown> {
   };
 }
 
-export function mcpTools(policy: ControlPolicy): McpTool[] {
+export function mcpTools(
+  policy: ControlPolicy,
+  hostFiles = true,
+): McpTool[] {
   const locked = policy.lockedProfile !== null;
   const tools: McpTool[] = [];
   if (!locked) {
@@ -428,7 +447,9 @@ export function mcpTools(policy: ControlPolicy): McpTool[] {
       );
     }
   }
-  return tools;
+  return hostFiles
+    ? tools
+    : tools.filter((tool) => !HOST_FILE_TOOLS.has(tool.name));
 }
 
 export type McpHandler = (
@@ -437,6 +458,11 @@ export type McpHandler = (
 
 export function createMcpHandler(deps: McpDeps): McpHandler {
   const sendCmd = deps.sendCommand ?? sendSocketCommand;
+  const hostFiles = deps.hostFiles ?? true;
+  const withoutHostPaths = (_key: string, value: unknown) =>
+    typeof value === "string" && `${value}/`.startsWith(`${deps.baseDir}/`)
+      ? undefined
+      : value;
   const limiters = new Map<string, ReturnType<typeof createSendRateLimiter>>();
   function limiterFor(profile: string) {
     let limiter = limiters.get(profile);
@@ -457,6 +483,9 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
       ? args.profile
       : undefined;
     try {
+      if (!hostFiles && HOST_FILE_TOOLS.has(name)) {
+        throw new Error(`Unknown tool: ${name}`);
+      }
       let result: unknown;
       if (name === "list_profiles") {
         if (deps.policy.lockedProfile) {
@@ -672,14 +701,22 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
       );
       return {
         ...(failed ? { isError: true } : {}),
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        content: [{
+          type: "text",
+          text: JSON.stringify(
+            result,
+            hostFiles ? undefined : withoutHostPaths,
+            2,
+          ),
+        }],
       };
     } catch (e) {
+      const text = e instanceof Error ? e.message : String(e);
       return {
         isError: true,
         content: [{
           type: "text",
-          text: e instanceof Error ? e.message : String(e),
+          text: hostFiles ? text : text.replaceAll(deps.baseDir, "<state>"),
         }],
       };
     }
@@ -693,11 +730,15 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
     // Notifications carry no id and expect no reply.
     if (id === undefined && method.startsWith("notifications/")) return null;
     if (method === "initialize") {
+      const asked = req.params?.protocolVersion;
       return {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: PROTOCOL_VERSION,
+          protocolVersion:
+            typeof asked === "string" && MCP_PROTOCOL_VERSIONS.includes(asked)
+              ? asked
+              : MCP_PROTOCOL_VERSIONS[0],
           capabilities: { tools: {} },
           serverInfo: { name: "enil-mcp", version: "0.1.0" },
         },
@@ -710,7 +751,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
       return {
         jsonrpc: "2.0",
         id,
-        result: { tools: mcpTools(deps.policy) },
+        result: { tools: mcpTools(deps.policy, hostFiles) },
       };
     }
     if (method === "tools/call") {

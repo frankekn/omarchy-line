@@ -17,7 +17,7 @@ LINE 帳號裡多出裝置。
 | `ENIL_WEB_TAILSCALE_LOGIN` | 哪個 Tailscale 帳號的裝置可以免 key 使用網頁。不設定：擁有這台機器的帳號。完整 `LoginName`（例如 `owner@example.com` 或 `owner@github`）：該帳號。`off`：不開放，所有裝置都要輸入 key。 |
 | `ENIL_WEB_PUBLIC_ORIGIN` | 穿透通道對外提供網頁的 `https://host[:port]`。見[走自己的穿透通道](#走自己的穿透通道)。不設定：只接受 `ENIL_WEB_ADDR`。 |
 | `ENIL_WEB_ACCESS_TEAM` | Cloudflare Access 的 team 名稱：`example.cloudflareaccess.com` 就填 `example`。見[用 Cloudflare Access 登入](#用-cloudflare-access-登入)。不設定：公開網址上的每個瀏覽器都要輸入 key。 |
-| `ENIL_WEB_ACCESS_AUD` | 網頁前面那個 Access 應用的 64 位 Application Audience（AUD）tag。要和 `ENIL_WEB_ACCESS_TEAM` 一起設定。 |
+| `ENIL_WEB_ACCESS_AUD` | 網頁前面那個 Access 應用的 64 位 Application Audience（AUD）tag。多個值用逗號分開，例如要加上[agent](#讓-ai-agent-進來)時。要和 `ENIL_WEB_ACCESS_TEAM` 一起設定。 |
 
 設定有效的 `ENIL_WEB_KEY` 時，daemon 啟動會記錄
 `[web] sign in: http://100.64.0.1:3440/`，不會顯示 key。daemon 自行產生新 key 時，
@@ -633,6 +633,33 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
   `originRequest.access`（`required`、`teamName`、`audTag`）。DNS 紀錄出現後的頭幾秒，
   請求可能穿過 Cloudflare 邊緣，這時由 `cloudflared` 拒絕。
 - 重建 Access 應用會產生新的 AUD tag，兩個地方都要更新。
+
+### 讓 AI agent 進來
+
+同一個網址的 `/mcp` 是 MCP 伺服器（Streamable HTTP）。它接受和網頁相同的登入，所以
+另一台機器上的 agent 不用經過網頁，就能像你一樣使用 LINE。
+
+**你放行的 agent 能讀你的訊息、直接傳送，也能刪除 daemon 裡的訊息和聊天，不會先問你。**
+LINE 已經沒有的內容，刪除後救不回來。它讀到的內容會送到營運它的公司。任何人傳來的訊息
+也可能夾帶想指揮 agent 的文字。`ENIL_READONLY` 和 `enil-mcp` 的其他限制在這裡不適用。
+
+雲端 agent 用 OAuth 登入，Cloudflare Access 可以提供：
+
+1. 為 `<你的主機>/mcp` 另外建一個 Access 應用，規則和網頁相同。在裡面打開
+   **Managed OAuth**，並允許該 agent 的 redirect URL。
+2. 把它的 AUD tag 用逗號加到 `ENIL_WEB_ACCESS_AUD`，也加到 `cloudflared` 設定的
+   `audTag`，然後重新啟動兩者。
+3. 把 `https://<你的主機>/mcp` 交給 agent。它會開啟 Access 登入頁，你用規則允許的信箱登入。
+
+不要在網頁自己的應用打開 Managed OAuth。否則 Access 會對網頁的背景請求回 401，而不是導向
+登入頁；登入到期時，網頁就會顯示 web key 表單，並清掉快取的聊天。
+
+要停用 agent，請在 Cloudflare 撤銷 `/mcp` 應用現有的 token。要連新的登入也擋掉，就刪除這個
+應用，或把自己從它的規則移除。
+
+工具和 `enil-mcp` 相同，但沒有 `send_file`、`download_media` 和
+`download_album_photo`。它們使用 daemon 主機上的檔案路徑，會讓別處的 agent 能傳出主機上的
+任何檔案。
 
 ## 純 Client 代理模式（讓 QML Panel / CLI 連遠端 Host Daemon）
 

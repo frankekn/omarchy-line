@@ -43,6 +43,7 @@ import {
   STORAGE_PATH,
   WATCHDOG_MS,
 } from "./modules/env.ts";
+import { createMcpHandler, MCP_PROTOCOL_VERSIONS } from "./enil-mcp.ts";
 import { resolveRemoteStartup, runRemoteProxy } from "./proxy.ts";
 import {
   DEFAULT_PROFILE,
@@ -282,6 +283,20 @@ async function main() {
       notices: { since: noticesSince, subscribe: subscribeNotices },
       profiles: profileManager ?? undefined,
       localBus: createLocalBridgeBus(),
+      mcp: {
+        protocolVersions: MCP_PROTOCOL_VERSIONS,
+        handle: createMcpHandler({
+          baseDir: BASE_STATE_DIR,
+          policy: {
+            lockedProfile: null,
+            readOnly: false,
+            draftOnly: false,
+            allowChats: null,
+            rateLimitPerMin: 0,
+          },
+          hostFiles: false,
+        }),
+      },
       readStateMemory: () => latestStateSnapshot,
       onLog: (level, scope, msg, data) =>
         debugLog.emit(level, scope, msg, data),

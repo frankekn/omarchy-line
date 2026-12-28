@@ -12,7 +12,7 @@ const ALGORITHM = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 
 export interface AccessConfig {
   issuer: string;
-  aud: string;
+  auds: readonly string[];
 }
 
 export type AccessVerdict = "in" | "out" | "unknown";
@@ -22,9 +22,11 @@ export function parseAccessConfig(
   aud: string | undefined,
 ): AccessConfig | null {
   const name = (team ?? "").trim().toLowerCase();
-  const tag = (aud ?? "").trim().toLowerCase();
-  if (!TEAM_RE.test(name) || !AUD_RE.test(tag)) return null;
-  return { issuer: `https://${name}.cloudflareaccess.com`, aud: tag };
+  const auds = (aud ?? "").split(",").map((tag) => tag.trim().toLowerCase());
+  if (!TEAM_RE.test(name) || !auds.every((tag) => AUD_RE.test(tag))) {
+    return null;
+  }
+  return { issuer: `https://${name}.cloudflareaccess.com`, auds };
 }
 
 function decodeJson(part: string): Record<string, unknown> | null {
@@ -106,7 +108,8 @@ export class CloudflareAccess {
   #claimsHold(claims: Record<string, unknown>): boolean {
     const now = this.#now() / 1000;
     return claims.iss === this.#config.issuer &&
-      Array.isArray(claims.aud) && claims.aud.includes(this.#config.aud) &&
+      Array.isArray(claims.aud) &&
+      claims.aud.some((aud) => this.#config.auds.includes(aud)) &&
       typeof claims.exp === "number" && claims.exp > now - CLOCK_SKEW_S &&
       typeof claims.nbf === "number" && claims.nbf <= now + CLOCK_SKEW_S &&
       typeof claims.email === "string" && claims.email !== "";

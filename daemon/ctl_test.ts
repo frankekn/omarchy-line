@@ -10,6 +10,7 @@ import {
   policyFromEnv,
   rateLimitStatePath,
   resolveProfile,
+  sendSocketCommand,
   shouldRefundSendQuota,
   writeAll,
 } from "./ctl-core.ts";
@@ -126,6 +127,112 @@ Deno.test("listChatsLocal filters hidden, unread, query, and limit without socke
     assertEquals(all.chats.find((c) => c.mid === "u1")?.official, undefined);
   } finally {
     await Deno.remove(base, { recursive: true });
+  }
+});
+
+Deno.test("MCP without host files hides and refuses the tools that use a host path", async () => {
+  const policy = {
+    lockedProfile: null,
+    readOnly: false,
+    draftOnly: false,
+    allowChats: null,
+    rateLimitPerMin: 0,
+  };
+  const calls: unknown[] = [];
+  const handle = createMcpHandler({
+    baseDir: "/nonexistent",
+    policy,
+    hostFiles: false,
+    sendCommand: (_sock, payload) => {
+      calls.push(payload);
+      return Promise.resolve({
+        ok: true,
+        id: "m1",
+        avatarPath: "/nonexistent/media/a.jpg",
+      });
+    },
+  });
+  const pathTools = ["download_media", "download_album_photo", "send_file"];
+  const list = await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const names = (list?.result as { tools: { name: string }[] }).tools
+    .map((tool) => tool.name);
+  assertEquals(
+    names,
+    mcpTools(policy).map((tool) => tool.name)
+      .filter((name) => !pathTools.includes(name)),
+  );
+  const call = (name: string) =>
+    handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name,
+        arguments: { chat: "u1", path: "/etc/passwd", text: "hi" },
+      },
+    });
+  for (const name of pathTools) {
+    const reply = await call(name);
+    assertEquals((reply?.result as { isError?: boolean }).isError, true, name);
+  }
+  assertEquals(calls, []);
+  const text = (reply: Record<string, unknown> | null) =>
+    (reply?.result as { content: { text: string }[] }).content[0].text;
+  assertEquals(JSON.parse(text(await call("send_message"))), {
+    ok: true,
+    id: "m1",
+  });
+  assertEquals(calls, [{ cmd: "send", chat: "u1", text: "hi" }]);
+  const missing = text(await call("list_chats"));
+  assertEquals(missing.includes("/nonexistent"), false, missing);
+});
+
+Deno.test("a command the daemon does not answer in time warns against repeating it", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-ctl-timeout-" });
+  const listener = Deno.listen({ transport: "unix", path: `${dir}/sock` });
+  const accepted = listener.accept();
+  try {
+    await assertRejects(
+      () => sendSocketCommand(`${dir}/sock`, { cmd: "send" }, 50),
+      Error,
+      "may still take effect",
+    );
+  } finally {
+    (await accepted).close();
+    listener.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("MCP initialize answers the client's protocol version, or the newest one", async () => {
+  const handle = createMcpHandler({
+    baseDir: "/nonexistent",
+    policy: {
+      lockedProfile: null,
+      readOnly: false,
+      draftOnly: false,
+      allowChats: null,
+      rateLimitPerMin: 0,
+    },
+  });
+  for (
+    const [asked, answered] of [
+      ["2024-11-05", "2024-11-05"],
+      ["2025-06-18", "2025-06-18"],
+      ["1999-01-01", "2025-11-25"],
+      [undefined, "2025-11-25"],
+    ]
+  ) {
+    const reply = await handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: asked },
+    });
+    assertEquals(
+      (reply?.result as { protocolVersion: string }).protocolVersion,
+      answered,
+    );
   }
 });
 

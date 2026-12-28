@@ -100,6 +100,9 @@
   的一方看得到你的訊息、web key 和登入 cookie；通道也必須拒絕一般 HTTP，因為
   daemon 分不出它和 https。再設定 `ENIL_WEB_ACCESS_TEAM` 和 `ENIL_WEB_ACCESS_AUD`，
   你的 Cloudflare Access 規則放行的人就不用 web key，這時那條規則是唯一的門。
+  能用網頁的人也能用同一個網址的 `/mcp`，讓 AI agent 有同樣的權限：它不用問你，就能
+  讀你的訊息、傳送，以及刪除 daemon 裡的訊息和聊天；讀到的內容會送到營運它的公司。它不能
+  傳送或取得檔案。
   細節見
   [docs/web.zh-TW.md](docs/web.zh-TW.md)。
 - **不把憑證放進 repo。** LINE session token 與金鑰存在
@@ -282,7 +285,7 @@ IndexedDB 交易成功後移除標記，清除本機快取成功後也會移除�
 - Agent 介面（`enil-ctl`、`enil-mcp`）提供 fail-closed 護欄：
   `ENIL_LOCK_PROFILE`、`ENIL_READONLY=1`、`ENIL_AGENT_DRAFT_ONLY=1`、
   `ENIL_ALLOW_CHATS`、`ENIL_AGENT_RATE_LIMIT`，以及僅限本機迴路的 `--webhook`
-  位址（`127.0.0.1`、`localhost`、`[::1]`）。
+  位址（`127.0.0.1`、`localhost`、`[::1]`）。這些護欄不限制網頁位址上的 `/mcp`。
 
 `media/`（包含 `media/albums/`）預設永久保留已歸檔的媒體（`ENIL_MEDIA_MAX_AGE_DAYS=0`、
 `ENIL_MEDIA_MAX_MB=0`），已存在磁碟上的檔案即使超過 LINE 伺服器的 7 天保留期

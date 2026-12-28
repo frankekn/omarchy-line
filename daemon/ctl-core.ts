@@ -568,7 +568,9 @@ export async function sendSocketCommand(
   const conn = await Deno.connect({ transport: "unix", path: sockPath });
   const id = `ctl-${crypto.randomUUID()}`;
   const req = JSON.stringify({ id, ...payload }) + "\n";
+  let timedOut = false;
   const timer = setTimeout(() => {
+    timedOut = true;
     try {
       conn.close();
     } catch { /* closed */ }
@@ -590,6 +592,12 @@ export async function sendSocketCommand(
       if (parsed.id === id) return parsed;
     }
     throw new Error("daemon closed socket before replying");
+  } catch (e) {
+    if (!timedOut) throw e;
+    throw new Error(
+      `No reply from the daemon in ${timeoutMs / 1000}s. The command may ` +
+        "still take effect, so check the result before repeating it.",
+    );
   } finally {
     clearTimeout(timer);
     try {

@@ -164,6 +164,10 @@ of them must update this page in the same commit.
   `ENIL_WEB_ACCESS_TEAM` and `ENIL_WEB_ACCESS_AUD` as well lets everyone your
   Cloudflare Access policy allows in without the web key, so that policy is
   then the only gate.
+  Whoever may use the page may also use `/mcp` on the same address, which
+  gives an AI agent the same reach: it can read your messages, send, and
+  delete messages and chats from the daemon without asking you, and what it
+  reads goes to the company that runs it. It cannot send or fetch files.
   [docs/web.md](docs/web.md) has the details.
 - **It does not put credentials in the repository.** The LINE session token
   and keys live in `~/.local/state/enil/storage.json` (or under
@@ -403,7 +407,8 @@ How messages are stored:
 - Agent interfaces (`enil-ctl`, `enil-mcp`) support fail-closed guardrails:
   `ENIL_LOCK_PROFILE`, `ENIL_READONLY=1`, `ENIL_AGENT_DRAFT_ONLY=1`,
   `ENIL_ALLOW_CHATS`, `ENIL_AGENT_RATE_LIMIT`, and loopback-only `--webhook`
-  targets (`127.0.0.1`, `localhost`, `[::1]`).
+  targets (`127.0.0.1`, `localhost`, `[::1]`). They do not limit `/mcp` on the
+  web address.
 
 The daemon keeps files in `media/` (including `media/albums/`) permanently by default
 (`ENIL_MEDIA_MAX_AGE_DAYS=0`, `ENIL_MEDIA_MAX_MB=0`), and files already saved on
