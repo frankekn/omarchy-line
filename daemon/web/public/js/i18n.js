@@ -532,8 +532,8 @@ const strings = {
 權杖網址：{tokenUrl}
 resource：{url}
 
-請把登入頁給我，我會輸入信箱和驗證碼。不要向我要密碼。
-連接好後，列出我最近的 LINE 聊天。`,
+請把登入頁給我，我會自己登入。不要向我要密碼。
+連接好後，用 list_profiles 確認 LINE 已登入。`,
     `Please connect to my LINE. This is the MCP server (Streamable HTTP):
 {url}
 
@@ -544,8 +544,12 @@ Authorization URL: {authorizeUrl}
 Token URL: {tokenUrl}
 resource: {url}
 
-Give me the sign-in page. I will enter my email and the emailed code. Do not ask me for a password.
-When you are connected, list my recent LINE chats.`,
+Give me the sign-in page. I will sign in myself. Do not ask me for a password.
+When you are connected, use list_profiles to check that LINE is signed in.`,
+  ],
+  agentConnectProfile: [
+    '每次呼叫 LINE 工具都要帶 profile: "{profile}"。沒帶的話，會操作到另一個 LINE 帳號。',
+    'Pass profile: "{profile}" in every LINE tool call. Without it, the call uses a different LINE account.',
   ],
   account: ["帳號", "Account"],
   webSignoutNote: [

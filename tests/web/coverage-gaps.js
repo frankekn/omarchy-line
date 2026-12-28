@@ -287,6 +287,17 @@ async function multiProfileUi(h) {
   );
   assert.equal(await page.locator("#remove-profile").isHidden(), true);
 
+  await context.route("**/api/agent", (route) =>
+    route.fulfill({
+      json: {
+        agent: {
+          url: "https://line.example.com/mcp",
+          clientId: "client-1",
+          authorizeUrl: "https://example-team.example/authorization",
+          tokenUrl: "https://example-team.example/token",
+        },
+      },
+    }));
   const workState = await h.state();
   await context.route("**/p/work/api/**", (route) => {
     const rewritten = route.request().url().replace("/p/work/api/", "/api/");
@@ -324,6 +335,17 @@ async function multiProfileUi(h) {
       el.classList.contains("danger-text")
     ),
     true,
+  );
+  await page.evaluate(() => {
+    document.addEventListener("copy", (event) => {
+      globalThis.copiedText = event.target.value;
+    });
+  });
+  await page.locator("#agent-connect-copy").click();
+  await page.waitForFunction(() => globalThis.copiedText);
+  assert.match(
+    await page.evaluate(() => globalThis.copiedText),
+    /profile: "work"/,
   );
 
   await Promise.all([

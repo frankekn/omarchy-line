@@ -576,6 +576,7 @@ export async function sendSocketCommand(
     } catch { /* closed */ }
   }, timeoutMs);
   let reason = "The daemon closed the socket before replying.";
+  let cause: unknown;
   try {
     const bytes = new TextEncoder().encode(req);
     await writeAll(conn, bytes);
@@ -593,7 +594,9 @@ export async function sendSocketCommand(
       if (parsed.id === id) return parsed;
     }
   } catch (e) {
-    if (!timedOut) reason = `${e instanceof Error ? e.message : String(e)}.`;
+    cause = e;
+    const message = e instanceof Error ? e.message : String(e);
+    if (!timedOut) reason = `${message.replace(/\.$/, "")}.`;
   } finally {
     clearTimeout(timer);
     try {
@@ -604,6 +607,7 @@ export async function sendSocketCommand(
   throw new Error(
     `${reason} The command may still take effect, so check the result ` +
       "before repeating it.",
+    { cause },
   );
 }
 

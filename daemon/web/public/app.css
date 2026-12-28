@@ -4023,6 +4023,9 @@ button.mention {
   font-size: calc(14rem / 14);
   background: var(--panel2);
 }
+.settings-action .text-button {
+  color: var(--text);
+}
 @media (hover:hover) and (pointer:fine) {
   .push-actions .text-button:hover:not(:disabled),
   .settings-action .text-button:hover:not(:disabled),

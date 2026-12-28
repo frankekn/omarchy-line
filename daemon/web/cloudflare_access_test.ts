@@ -437,6 +437,8 @@ Deno.test("the page learns how an agent signs in only when /mcp has a client", a
   };
   const ask = (headers: Record<string, string>) =>
     request(PUBLIC_HOST, "/api/agent", headers);
+  const connectOff = (cause: string) =>
+    `[web] connect an AI: off (missing or invalid: ${cause})`;
   const on = { accessFetch: fetchKeys, mcp, mcpClientId: " client-1 " };
   await withWeb(on, async (web, logs) => {
     const res = await web.handle(ask(jwt));
@@ -457,24 +459,41 @@ Deno.test("the page learns how an agent signs in only when /mcp has a client", a
     assertEquals(logs.some((line) => line.includes("connect an AI")), false);
   });
   for (
-    const [off, warns] of [
-      [{ mcpClientId: undefined }, false],
-      [{ mcpClientId: "two words" }, true],
-      [{ mcp: undefined }, true],
+    const [off, cause] of [
+      [{ mcpClientId: undefined }, null],
+      [{ mcpClientId: "two words" }, "ENIL_WEB_MCP_CLIENT_ID"],
+      [{ mcp: undefined }, "/mcp"],
     ] as const
   ) {
     await withWeb({ ...on, ...off }, async (web, logs) => {
       const res = await web.handle(ask(jwt));
       assertEquals(await res.json(), { agent: null });
       assertEquals(
-        logs.some((line) => line.includes("connect an AI: off")),
-        warns,
+        logs.filter((line) => line.includes("connect an AI")),
+        cause ? [connectOff(cause)] : [],
       );
     });
   }
   await withWeb({ ...on, accessTeam: undefined }, async (web, logs) => {
     assertEquals((await web.handle(ask(jwt))).status, 401);
-    assert(logs.some((line) => line.includes("connect an AI: off")));
+    assert(
+      logs.includes(
+        connectOff("ENIL_WEB_ACCESS_TEAM with ENIL_WEB_ACCESS_AUD"),
+      ),
+    );
+  });
+  await withWeb({
+    ...on,
+    publicOrigin: undefined,
+    mcp: undefined,
+    mcpClientId: "two words",
+  }, (_web, logs) => {
+    assert(
+      logs.includes(
+        connectOff("ENIL_WEB_PUBLIC_ORIGIN, /mcp, ENIL_WEB_MCP_CLIENT_ID"),
+      ),
+    );
+    return Promise.resolve();
   });
 });
 

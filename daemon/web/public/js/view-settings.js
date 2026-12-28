@@ -450,8 +450,13 @@ export function createSettingsView(ctx) {
       const res = await fetch("/api/agent");
       if (!res.ok) throw new Error(`agent:${res.status}`);
       const { agent } = await res.json();
+      const profile = currentProfile();
+      const text = profile === "default"
+        ? t("agentConnectText")
+        : `${t("agentConnectText")}\n${t("agentConnectProfile")}`;
+      const details = { ...agent, profile };
       agentText = agent
-        ? t("agentConnectText").replace(/\{(\w+)\}/g, (_, key) => agent[key])
+        ? text.replace(/\{(\w+)\}/g, (_, key) => details[key])
         : "";
       agentRow.hidden = !agent;
     } catch (error) {

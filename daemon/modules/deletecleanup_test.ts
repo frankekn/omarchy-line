@@ -130,6 +130,7 @@ async function withWorld(
     await Deno.writeTextFile(`${w.paths.media}/albums/${CHAT}/p`, "photo");
     await fn(w, dir);
   } finally {
+    await w.localDeletes.save();
     await w.store.flush();
     w.index.close();
     await Deno.remove(dir, { recursive: true });
