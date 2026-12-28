@@ -106,7 +106,11 @@ function verifier(fetchKeys: typeof fetch, now?: () => number) {
 Deno.test("parseAccessConfig needs a bare team name and a full AUD tag", () => {
   assertEquals(parseAccessConfig(` ${TEAM.toUpperCase()} `, AUD), {
     issuer: ISSUER,
-    aud: AUD,
+    auds: [AUD],
+  });
+  assertEquals(parseAccessConfig(TEAM, `${AUD}, ${"B".repeat(64)}`), {
+    issuer: ISSUER,
+    auds: [AUD, "b".repeat(64)],
   });
   for (
     const [team, aud] of [
@@ -119,6 +123,8 @@ Deno.test("parseAccessConfig needs a bare team name and a full AUD tag", () => {
       ["-team", AUD],
       [TEAM, "abc"],
       [TEAM, "g".repeat(64)],
+      [TEAM, `${AUD},`],
+      [TEAM, `${AUD},abc`],
     ]
   ) assertEquals(parseAccessConfig(team, aud), null, `${team} ${aud}`);
 });
@@ -321,6 +327,104 @@ Deno.test("a verified Access user needs no web key, on the public origin only", 
       }),
     );
     assertEquals(signin.status, 204, "the web key still works");
+  });
+});
+
+Deno.test("a token for any listed application signs in, and one for another does not", async () => {
+  const { fetchKeys } = certs();
+  const other = "b".repeat(64);
+  await withWeb(
+    { accessFetch: fetchKeys, accessAud: `${AUD},${other}` },
+    async (web) => {
+      for (
+        const [aud, signedIn] of [[AUD, true], [other, true], [
+          "c".repeat(64),
+          false,
+        ]] as const
+      ) {
+        const res = await web.handle(
+          request(PUBLIC_HOST, "/api/session", {
+            "cf-access-jwt-assertion": await token({ aud: [aud] }),
+          }),
+        );
+        assertEquals(await res.json(), { signedIn }, aud);
+      }
+    },
+  );
+});
+
+Deno.test("/mcp answers whoever Access signed in, and nobody else", async () => {
+  const { state, fetchKeys } = certs();
+  const jwt = { "cf-access-jwt-assertion": await token() };
+  const seen: unknown[] = [];
+  const mcp = {
+    protocolVersions: ["2025-11-25"],
+    handle: (message: Record<string, unknown>) => {
+      seen.push(message.method);
+      return Promise.resolve({ jsonrpc: "2.0", id: message.id, result: {} });
+    },
+  };
+  const post = (
+    headers: Record<string, string>,
+    body: unknown = { jsonrpc: "2.0", id: 1, method: "ping" },
+  ) =>
+    new Request(`http://${PUBLIC_HOST}/mcp`, {
+      method: "POST",
+      headers: {
+        host: PUBLIC_HOST,
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  await withWeb({ accessFetch: fetchKeys, mcp }, async (web) => {
+    const code = async (req: Request) => {
+      const res = await web.handle(req);
+      await res.body?.cancel();
+      return res.status;
+    };
+    const ok = await web.handle(
+      post({ ...jwt, "mcp-protocol-version": "2025-11-25" }),
+    );
+    assertEquals(ok.status, 200);
+    assert(ok.headers.get("content-type")?.startsWith("application/json"));
+    assertEquals(await ok.json(), { jsonrpc: "2.0", id: 1, result: {} });
+    assertEquals(await code(post({ ...jwt, origin: PUBLIC_ORIGIN })), 200);
+    assertEquals(seen.length, 2);
+
+    assertEquals(await code(post({})), 401);
+    const evil = { ...jwt, origin: "https://evil.example" };
+    assertEquals(await code(post(evil)), 403);
+    assertEquals(
+      await code(post({ ...jwt, "content-type": "text/plain" })),
+      415,
+    );
+    assertEquals(
+      await code(post({ ...jwt, "mcp-protocol-version": "1999-01-01" })),
+      400,
+    );
+    assertEquals(await code(post(jwt, "{")), 400);
+    assertEquals(await code(post(jwt, [])), 400);
+    assertEquals(await code(post(jwt, { id: 1, method: "ping" })), 400);
+    assertEquals(await code(post(jwt, `"${"x".repeat(262_144)}"`)), 413);
+    assertEquals(
+      await code(post(jwt, { jsonrpc: "2.0", method: "tools/call" })),
+      202,
+    );
+    assertEquals(
+      await code(post(jwt, { jsonrpc: "2.0", id: 1, result: {} })),
+      202,
+    );
+    assertEquals(await code(request(PUBLIC_HOST, "/mcp", jwt)), 405);
+    assertEquals(await code(request(PUBLIC_HOST, "/mcp", jwt, "DELETE")), 405);
+    assertEquals(seen.length, 2, "no refused request reached the handler");
+  });
+  await withWeb({ accessFetch: fetchKeys }, async (web) => {
+    assertEquals((await web.handle(post(jwt))).status, 404);
+  });
+  state.up = false;
+  await withWeb({ accessFetch: fetchKeys, mcp }, async (web) => {
+    assertEquals((await web.handle(post(jwt))).status, 503);
   });
 });
 

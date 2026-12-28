@@ -129,6 +129,84 @@ Deno.test("listChatsLocal filters hidden, unread, query, and limit without socke
   }
 });
 
+Deno.test("MCP without host files hides and refuses the tools that use a host path", async () => {
+  const policy = {
+    lockedProfile: null,
+    readOnly: false,
+    draftOnly: false,
+    allowChats: null,
+    rateLimitPerMin: 0,
+  };
+  const calls: unknown[] = [];
+  const handle = createMcpHandler({
+    baseDir: "/nonexistent",
+    policy,
+    hostFiles: false,
+    sendCommand: (_sock, payload) => {
+      calls.push(payload);
+      return Promise.resolve({ ok: true });
+    },
+  });
+  const pathTools = ["download_media", "download_album_photo", "send_file"];
+  const list = await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const names = (list?.result as { tools: { name: string }[] }).tools
+    .map((tool) => tool.name);
+  assertEquals(
+    names,
+    mcpTools(policy).map((tool) => tool.name)
+      .filter((name) => !pathTools.includes(name)),
+  );
+  const call = (name: string) =>
+    handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name,
+        arguments: { chat: "u1", path: "/etc/passwd", text: "hi" },
+      },
+    });
+  for (const name of pathTools) {
+    const reply = await call(name);
+    assertEquals((reply?.result as { isError?: boolean }).isError, true, name);
+  }
+  assertEquals(calls, []);
+  await call("send_message");
+  assertEquals(calls, [{ cmd: "send", chat: "u1", text: "hi" }]);
+});
+
+Deno.test("MCP initialize answers the client's protocol version, or the newest one", async () => {
+  const handle = createMcpHandler({
+    baseDir: "/nonexistent",
+    policy: {
+      lockedProfile: null,
+      readOnly: false,
+      draftOnly: false,
+      allowChats: null,
+      rateLimitPerMin: 0,
+    },
+  });
+  for (
+    const [asked, answered] of [
+      ["2024-11-05", "2024-11-05"],
+      ["2025-06-18", "2025-06-18"],
+      ["1999-01-01", "2025-11-25"],
+      [undefined, "2025-11-25"],
+    ]
+  ) {
+    const reply = await handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: asked },
+    });
+    assertEquals(
+      (reply?.result as { protocolVersion: string }).protocolVersion,
+      answered,
+    );
+  }
+});
+
 Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=false on read_history", async () => {
   const base = await Deno.makeTempDir({ prefix: "enil-mcp-test-" });
   try {

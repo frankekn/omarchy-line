@@ -121,3 +121,5 @@ Write/collaboration tools (gated by `ENIL_READONLY`, `ENIL_AGENT_DRAFT_ONLY`, `E
   }
 }
 ```
+
+An agent on another machine can use `https://<host>/mcp` (Streamable HTTP) on the daemon's web address instead. It has the same tools except `send_file`, `download_media` and `download_album_photo`, and the `ENIL_*` limits above do not apply. See [docs/web.md](../web.md#let-an-ai-agent-in).

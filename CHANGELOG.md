@@ -52,6 +52,11 @@ Chen, so this project starts at 2.x.
   Cloudflare Access application already signed in use the page on
   `ENIL_WEB_PUBLIC_ORIGIN` without the web key. The daemon verifies the signed
   token itself. Unset, the key is still required.
+- `/mcp` on the web address is an MCP server for AI agents on other machines,
+  behind the same sign-in as the page. A second Cloudflare Access application
+  with Managed OAuth lets a hosted agent sign in; `ENIL_WEB_ACCESS_AUD` takes
+  several AUD tags for it. See
+  [docs/web.md](docs/web.md#let-an-ai-agent-in).
 - A fourth panel position, `Web page`: the bar keeps the icon and unread count,
   and a click opens the LINE web page in its own window. Right-click still
   opens the panel. `webUrl` sets the address; blank uses the remote host.

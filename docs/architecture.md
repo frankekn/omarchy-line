@@ -38,7 +38,7 @@ network loss. The exact file formats and socket commands are in
   `bridge.ts`, `state-feed.ts`, `event-replay.ts`, `files.ts`, `media-sniff.ts`,
   `transcode.ts`, `uploads.ts`,
   `push.ts`, `push-store.ts`, `push-watchers.ts`, `auth.ts`, `tailscale.ts`,
-  `cloudflare-access.ts`,
+  `cloudflare-access.ts`, `mcp.ts`,
   `tls.ts`, `notices.ts`, `http.ts`, `shared.ts`, plus `public/js/*` including
   `message-node.js` and `view-messages.js`).
 - **The TUI**, `enil-tui`, under `tui/src/`, connects to the same local Unix

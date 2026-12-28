@@ -19,7 +19,7 @@ The page is off by default. It starts when `ENIL_WEB_ADDR` is set.
 | `ENIL_WEB_HTTPS` | Controls the automatic companion Tailscale HTTPS listener (default enabled on tailnet IPs, listening on `port + 1`). Set to `0` to disable, or a port number (e.g. `8443`) to override the port. |
 | `ENIL_WEB_PUBLIC_ORIGIN` | The `https://host[:port]` a tunnel serves the page under. See [Behind your own tunnel](#behind-your-own-tunnel). Unset: only `ENIL_WEB_ADDR` is accepted. |
 | `ENIL_WEB_ACCESS_TEAM` | Your Cloudflare Access team name: `example` for `example.cloudflareaccess.com`. See [Sign in with Cloudflare Access](#sign-in-with-cloudflare-access). Unset: every browser on the public origin needs the key. |
-| `ENIL_WEB_ACCESS_AUD` | The 64-digit Application Audience (AUD) tag of the Access application in front of the page. Needed with `ENIL_WEB_ACCESS_TEAM`. |
+| `ENIL_WEB_ACCESS_AUD` | The 64-digit Application Audience (AUD) tag of the Access application in front of the page. Separate several with commas, for example to add [agents](#let-an-ai-agent-in). Needed with `ENIL_WEB_ACCESS_TEAM`. |
 
 With a valid `ENIL_WEB_KEY`, the daemon logs
 `[web] sign in: http://100.64.0.1:3440/` at start, without showing the key.
@@ -897,6 +897,38 @@ your messages. Allow named email addresses, never everyone.
   the record appears; `cloudflared` then refuses them.
 - Recreating the Access application gives it a new AUD tag. Update both
   places.
+
+### Let an AI agent in
+
+`/mcp` on the same address is an MCP server (Streamable HTTP). It accepts the
+same sign-in as the page, so an agent on another machine can use LINE as you
+do, without the page.
+
+**An agent you let in can read your messages and send, without asking you.**
+What it reads goes to the company that runs it. A message from anyone can also
+contain text that tries to give the agent orders. `ENIL_READONLY` and the
+other `enil-mcp` limits do not apply here.
+
+A hosted agent signs in with OAuth, which Cloudflare Access can provide:
+
+1. Add a second Access application for `<your host>/mcp`, with the same policy
+   as the page. Turn on **Managed OAuth** in it, and allow the agent's redirect
+   URL.
+2. Add its AUD tag to `ENIL_WEB_ACCESS_AUD`, after a comma, and to `audTag` in
+   the `cloudflared` configuration. Restart both.
+3. Give the agent `https://<your host>/mcp`. It opens the Access sign-in, and
+   you sign in with an email address the policy allows.
+
+Do not turn on Managed OAuth in the page's own application. Access then answers
+the page's background requests with 401 instead of its sign-in, so an expired
+session shows the web key form and clears the page's cached chats.
+
+To stop an agent, revoke your session in Cloudflare or delete the `/mcp`
+application.
+
+The tools are those of `enil-mcp`, without `send_file`, `download_media` and
+`download_album_photo`. These use file paths on the daemon's machine, which
+would let an agent elsewhere send any file on it.
 
 ## Remote proxy mode (pure client for QML Panel / CLI)
 

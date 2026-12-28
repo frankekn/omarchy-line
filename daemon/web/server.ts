@@ -85,6 +85,7 @@ import { CloudflareAccess, parseAccessConfig } from "./cloudflare-access.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
 import { BIND_RETRY_MS, startTailscaleHttps } from "./https.ts";
+import { type McpEndpoint, mcpRefusal, mcpReply } from "./mcp.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
 import { WebPushManager } from "./push.ts";
 import { tailnetIp, TAILSCALE_LOGIN_OFF, TailscaleAuth } from "./tailscale.ts";
@@ -96,6 +97,8 @@ const MAX_BRIDGES = 32;
 const MAX_HISTORY_PENDING = 8;
 const MAX_OPEN_PENDING = 8;
 const MAX_LOGS_PENDING = 16;
+const MAX_MCP_PENDING = 8;
+const MAX_MCP_BODY = 262_144;
 const MAX_SIGNIN_BODY = 8192;
 const MAX_LOG_INGEST_BODY = 32_768;
 const MAX_SIGNIN_PENDING = 16;
@@ -143,7 +146,8 @@ export interface WebOptions {
   publicOrigin?: string;
   /**
    * ENIL_WEB_ACCESS_TEAM and ENIL_WEB_ACCESS_AUD: the Cloudflare Access team
-   * and application whose signed-in users need no web key on `publicOrigin`.
+   * and the comma-separated applications whose signed-in users need no web key
+   * on `publicOrigin`.
    */
   accessTeam?: string;
   accessAud?: string;
@@ -168,6 +172,11 @@ export interface WebOptions {
   pushFetch?: typeof fetch;
   /** Optional in-process daemon bus bypassing per-tab Unix sockets. */
   localBus?: LocalBridgeBus;
+  /**
+   * MCP over HTTP at /mcp, for whoever may use the page. Without it /mcp is
+   * 404. daemon.ts supplies it because web/ may not import enil-mcp.ts.
+   */
+  mcp?: McpEndpoint;
   /** Optional structured log sink supplied by daemon.ts. */
   onLog?: (
     level: "debug" | "info" | "warn" | "error",
@@ -481,6 +490,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   let historyPending = 0;
   let openPending = 0;
   let logsPending = 0;
+  let mcpPending = 0;
   const MAX_PROFILE_LOG_PENDING = 8;
   let profileLogPending = 0;
   const bridgeDeps: BridgeDeps = {
@@ -703,11 +713,31 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     }
 
     const profileRoute = PROFILE_API_RE.exec(path);
-    if (!path.startsWith("/api/") && !profileRoute) return status(404);
+    const mcp = path === "/mcp" ? opts.mcp : undefined;
+    if (!path.startsWith("/api/") && !profileRoute && !mcp) return status(404);
     const allowed = await access(req, viaPublic, remoteAddress);
     if (allowed === "unknown") return status(503);
     if (allowed === "out") return status(401);
     if (closed) return status(503);
+    if (mcp) {
+      const refused = mcpRefusal(req, mcp);
+      if (refused) return refused;
+      if (mcpPending >= MAX_MCP_PENDING) return status(503);
+      mcpPending++;
+      try {
+        const body = await signinBody(
+          req,
+          opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
+          signinReaders,
+          MAX_MCP_BODY,
+        );
+        if (closed) return status(503);
+        if (body.error) return status(body.error);
+        return await mcpReply(body.value, mcp);
+      } finally {
+        mcpPending--;
+      }
+    }
     if (req.method === "POST" && path === "/api/signout") {
       const body = await signinBody(
         req,

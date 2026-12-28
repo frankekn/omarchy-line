@@ -246,6 +246,28 @@ async function checkSocket(page) {
   assert.equal(result.reply.error, "尚未登入");
 }
 
+async function checkMcp(page) {
+  const [profiles, chats] = await page.evaluate(() =>
+    Promise.all(["list_profiles", "list_chats"].map(async (name, id) => {
+      const response = await fetch("/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name },
+        }),
+      });
+      const { result } = await response.json();
+      return { failed: result.isError, value: result.content[0].text };
+    }))
+  );
+  assert.equal(profiles.failed, undefined, profiles.value);
+  assert.equal(JSON.parse(profiles.value).data.profiles[0].name, "default");
+  assert.equal(chats.failed, undefined, chats.value);
+}
+
 async function run(mode) {
   const port = portForTest(), base = `http://127.0.0.1:${port}`;
   const temp = await Deno.makeTempDir({
@@ -344,6 +366,7 @@ async function run(mode) {
       { signedIn: true },
     );
     await checkSocket(page);
+    await checkMcp(page);
     const upload = await page.evaluate(async () => {
       const response = await fetch("/api/upload?name=realboot.txt", {
         method: "POST",
@@ -375,7 +398,7 @@ async function run(mode) {
     );
     assert.ok(log.includes("[web] cloudflare access sign-in: on"));
     console.log(
-      `PASS realboot ${mode}: idle, assets, session, socket and upload`,
+      `PASS realboot ${mode}: idle, assets, session, socket, MCP and upload`,
     );
     failed = false;
   } catch (error) {

@@ -31,7 +31,7 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
   `assets.ts`、`https.ts`、`bridge.ts`、`state-feed.ts`、`event-replay.ts`、
   `files.ts`、`media-sniff.ts`、
   `transcode.ts`、`uploads.ts`、`push.ts`、`push-store.ts`、`push-watchers.ts`、
-  `auth.ts`、`tailscale.ts`、`cloudflare-access.ts`、`tls.ts`、`notices.ts`、`http.ts`、`shared.ts`，
+  `auth.ts`、`tailscale.ts`、`cloudflare-access.ts`、`mcp.ts`、`tls.ts`、`notices.ts`、`http.ts`、`shared.ts`，
   以及包含 `message-node.js` 與 `view-messages.js` 的 `public/js/*`）。
 - **TUI**（`enil-tui`，位於 `tui/src/`）透過同一個 unix socket 與 `state.json`
   契約運作（`lib.rs` 匯出 `client` 與 `model`，搭配 `main.rs`、
