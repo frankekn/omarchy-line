@@ -482,11 +482,17 @@ Deno.test("the page learns how an agent signs in only when /mcp has a client", a
       ),
     );
   });
-  await withWeb({ ...on, publicOrigin: undefined, mcp: undefined }, (
-    _web,
-    logs,
-  ) => {
-    assert(logs.includes(connectOff("ENIL_WEB_PUBLIC_ORIGIN, /mcp")));
+  await withWeb({
+    ...on,
+    publicOrigin: undefined,
+    mcp: undefined,
+    mcpClientId: "two words",
+  }, (_web, logs) => {
+    assert(
+      logs.includes(
+        connectOff("ENIL_WEB_PUBLIC_ORIGIN, /mcp, ENIL_WEB_MCP_CLIENT_ID"),
+      ),
+    );
     return Promise.resolve();
   });
 });

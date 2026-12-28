@@ -30,6 +30,11 @@ export function parseAccessConfig(
   return { issuer: `https://${name}.cloudflareaccess.com`, auds };
 }
 
+export function parseClientId(raw: string | undefined): string | null {
+  const id = (raw ?? "").trim();
+  return CLIENT_ID_RE.test(id) ? id : null;
+}
+
 export interface AgentAccess {
   url: string;
   clientId: string;
@@ -40,14 +45,12 @@ export interface AgentAccess {
 export function agentAccess(
   config: AccessConfig,
   origin: string,
-  clientId: string | undefined,
-): AgentAccess | null {
-  const id = (clientId ?? "").trim();
-  if (!CLIENT_ID_RE.test(id)) return null;
+  clientId: string,
+): AgentAccess {
   const oauth = `${config.issuer}/cdn-cgi/access/oauth`;
   return {
     url: `${origin}/mcp`,
-    clientId: id,
+    clientId,
     authorizeUrl: `${oauth}/authorization`,
     tokenUrl: `${oauth}/token`,
   };

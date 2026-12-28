@@ -940,8 +940,10 @@ public client for them, and the page can hand out its details:
 3. In Settings, select **Connect an AI** and paste the copied text to the
    agent. You then sign in on the page Access shows. On a profile other than
    the default, the text also tells the agent which profile to use.
-   If the agent's form requires a client secret, enter `none`. In our test, the
-   token endpoint did not reject a public client that sent a placeholder.
+   If the agent's form requires a client secret, enter `none`. In a test
+   with a made-up code, the token endpoint answered `invalid_grant` with and
+   without a placeholder secret, not `invalid_client`. A full sign-in with a
+   placeholder was not tested.
 
 Access answers the standard metadata paths of the page with its sign-in page
 when another application covers `/`, so an agent that looks there finds

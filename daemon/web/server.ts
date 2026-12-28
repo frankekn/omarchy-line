@@ -86,6 +86,7 @@ import {
   agentAccess,
   CloudflareAccess,
   parseAccessConfig,
+  parseClientId,
 } from "./cloudflare-access.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
@@ -450,19 +451,20 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         "ENIL_WEB_ACCESS_TEAM and the 64-digit ENIL_WEB_ACCESS_AUD)",
     );
   }
-  const agent = cloudflare && accessConfig && publicOrigin && opts.mcp
-    ? agentAccess(accessConfig, publicOrigin.origin, opts.mcpClientId)
-    : null;
+  const clientId = parseClientId(opts.mcpClientId);
+  const agent =
+    cloudflare && accessConfig && publicOrigin && opts.mcp && clientId
+      ? agentAccess(accessConfig, publicOrigin.origin, clientId)
+      : null;
   if (!agent && opts.mcpClientId?.trim()) {
     const unmet = [
       !publicOrigin && "ENIL_WEB_PUBLIC_ORIGIN",
       !accessConfig && "ENIL_WEB_ACCESS_TEAM with ENIL_WEB_ACCESS_AUD",
       !opts.mcp && "/mcp",
+      !clientId && "ENIL_WEB_MCP_CLIENT_ID",
     ].filter((item) => item !== false);
     log(
-      `[web] connect an AI: off (missing or invalid: ${
-        unmet.join(", ") || "ENIL_WEB_MCP_CLIENT_ID"
-      })`,
+      `[web] connect an AI: off (missing or invalid: ${unmet.join(", ")})`,
     );
   }
   // "unknown" means Tailscale or Cloudflare did not answer: a retryable 503,
