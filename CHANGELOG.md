@@ -61,6 +61,8 @@ Chen, so this project starts at 2.x.
   of `/mcp`, ready to paste to an agent. `ENIL_WEB_MCP_CLIENT_ID` turns it on.
 - `enil-mcp` and `/mcp` can react to a message, unsend your own, mark a chat as
   read, send stickers, and forward pictures, videos and files.
+- `/mcp` can send files and return pictures and files. Their content travels in
+  the messages, so an agent never names a path on the daemon's machine.
 - A fourth panel position, `Web page`: the bar keeps the icon and unread count,
   and a click opens the LINE web page in its own window. Right-click still
   opens the panel. `webUrl` sets the address; blank uses the remote host.

@@ -248,10 +248,11 @@ async function checkSocket(page) {
 
 async function checkMcp(page, stateDir) {
   const [profiles, chats, sendFile] = await page.evaluate(() =>
-    Promise.all(["list_profiles", "list_chats", "send_file"].map(async (
-      name,
-      id,
-    ) => {
+    Promise.all([
+      ["list_profiles"],
+      ["list_chats"],
+      ["send_file", { chat: "c1", name: "a.txt", text: "hi" }],
+    ].map(async ([name, args], id) => {
       const response = await fetch("/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -259,7 +260,7 @@ async function checkMcp(page, stateDir) {
           jsonrpc: "2.0",
           id,
           method: "tools/call",
-          params: { name },
+          params: { name, arguments: args },
         }),
       });
       const { result } = await response.json();
@@ -270,10 +271,13 @@ async function checkMcp(page, stateDir) {
   assert.equal(JSON.parse(profiles.value).data.profiles[0].name, "default");
   assert.equal(chats.failed, undefined, chats.value);
   assert.ok(!`${profiles.value}${chats.value}`.includes(stateDir));
-  assert.deepEqual(sendFile, {
-    failed: true,
-    value: "Unknown tool: send_file",
-  });
+  assert.equal(sendFile.failed, true);
+  assert.equal(JSON.parse(sendFile.value).code, "NOT_LOGGED_IN");
+  assert.deepEqual(
+    await Array.fromAsync(Deno.readDir(join(stateDir, "media", "web-uploads"))),
+    [],
+    "a refused send leaves no upload behind",
+  );
 }
 
 async function run(mode) {

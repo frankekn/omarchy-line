@@ -135,7 +135,7 @@ Deno.test("listChatsLocal filters hidden, unread, query, and limit without socke
   }
 });
 
-Deno.test("MCP without host files hides and refuses the tools that use a host path", async () => {
+Deno.test("MCP without host files never takes or returns a host path", async () => {
   const policy = {
     lockedProfile: null,
     readOnly: false,
@@ -158,15 +158,17 @@ Deno.test("MCP without host files hides and refuses the tools that use a host pa
       });
     },
   });
-  const pathTools = ["download_media", "download_album_photo", "send_file"];
   const list = await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-  const names = (list?.result as { tools: { name: string }[] }).tools
-    .map((tool) => tool.name);
+  const tools = (list?.result as {
+    tools: { name: string; inputSchema: { properties: object } }[];
+  }).tools;
   assertEquals(
-    names,
-    mcpTools(policy).map((tool) => tool.name)
-      .filter((name) => !pathTools.includes(name)),
+    tools.map((tool) => tool.name),
+    mcpTools(policy).map((tool) => tool.name),
   );
+  for (const tool of tools) {
+    assertEquals("path" in tool.inputSchema.properties, false, tool.name);
+  }
   const call = (name: string) =>
     handle({
       jsonrpc: "2.0",
@@ -177,10 +179,8 @@ Deno.test("MCP without host files hides and refuses the tools that use a host pa
         arguments: { chat: "u1", path: "/etc/passwd", text: "hi" },
       },
     });
-  for (const name of pathTools) {
-    const reply = await call(name);
-    assertEquals((reply?.result as { isError?: boolean }).isError, true, name);
-  }
+  const refused = await call("send_file");
+  assertEquals((refused?.result as { isError?: boolean }).isError, true);
   assertEquals(calls, []);
   const text = (reply: Record<string, unknown> | null) =>
     (reply?.result as { content: { text: string }[] }).content[0].text;
@@ -192,6 +192,139 @@ Deno.test("MCP without host files hides and refuses the tools that use a host pa
   assertEquals(calls, [{ cmd: "send", chat: "u1", text: "hi" }]);
   const missing = text(await call("list_chats"));
   assertEquals(missing.includes("/nonexistent"), false, missing);
+});
+
+Deno.test("remote MCP carries file content in its messages", async () => {
+  const sent: { profile: string; name: string; text: string }[] = [];
+  const calls: Record<string, unknown>[] = [];
+  const stored: Record<string, { mimeType: string; bytes: Uint8Array }> = {
+    "/state/media/p.jpg": {
+      mimeType: "image/jpeg",
+      bytes: new Uint8Array([255, 216, 0]),
+    },
+    "/state/media/note": {
+      mimeType: "application/octet-stream",
+      bytes: new TextEncoder().encode("第一行"),
+    },
+    "/state/media/zip": {
+      mimeType: "application/octet-stream",
+      bytes: new Uint8Array([80, 75, 0, 1]),
+    },
+  };
+  let path = "/state/media/p.jpg";
+  let ok = true;
+  const handle = createMcpHandler({
+    baseDir: "/state",
+    policy: {
+      lockedProfile: null,
+      readOnly: false,
+      draftOnly: false,
+      allowChats: null,
+      rateLimitPerMin: 0,
+    },
+    hostFiles: false,
+    sendCommand: (_sock, payload) => {
+      calls.push(payload);
+      return Promise.resolve(
+        ok ? { ok, data: { path } } : { ok, error: "expired" },
+      );
+    },
+  });
+  const files = {
+    read: (_profile: string, path: string) => Promise.resolve(stored[path]),
+    send: <T>(
+      profile: string,
+      name: string,
+      bytes: Uint8Array<ArrayBuffer>,
+      send: (path: string) => Promise<T>,
+    ) => {
+      sent.push({ profile, name, text: new TextDecoder().decode(bytes) });
+      return send("/state/media/web-uploads/x");
+    },
+  };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    calls.length = 0;
+    sent.length = 0;
+    const reply = await handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: { chat: "u1", ...args } },
+    }, files);
+    return reply?.result as {
+      isError?: boolean;
+      content: Record<string, unknown>[];
+    };
+  };
+
+  for (
+    const [args, text] of [
+      [{ text: "a,b" }, "a,b"],
+      [{ data: "aGk=" }, "hi"],
+      [{ text: "" }, ""],
+    ] as const
+  ) {
+    const reply = await call("send_file", { name: "a.csv", ...args });
+    assertEquals(reply.isError, undefined);
+    assertEquals(sent, [{ profile: "default", name: "a.csv", text }]);
+    assertEquals(calls, [
+      { cmd: "sendFile", chat: "u1", path: "/state/media/web-uploads/x" },
+    ]);
+    assertEquals(JSON.stringify(reply).includes("/state"), false);
+  }
+  for (
+    const args of [
+      {},
+      { text: "a", data: "aGk=" },
+      { data: "not base64!" },
+      { path: "/etc/passwd" },
+    ]
+  ) {
+    const reply = await call("send_file", { name: "a.csv", ...args });
+    assertEquals(reply.isError, true, JSON.stringify(args));
+    assertEquals([sent, calls], [[], []]);
+  }
+
+  const image = await call("download_media", { messageId: "7" });
+  assertEquals(calls, [
+    { cmd: "download", chat: "u1", messageId: "7", original: true },
+  ]);
+  assertEquals(image.content.slice(1), [
+    { type: "image", data: "/9gA", mimeType: "image/jpeg" },
+  ]);
+  assertEquals(JSON.stringify(image).includes("/state"), false);
+  await call("download_media", { messageId: "7", thumbnail: true });
+  assertEquals(calls, [{ cmd: "preview", chat: "u1", messageId: "7" }]);
+  path = "/state/media/note";
+  assertEquals(
+    (await call("download_media", { messageId: "8" })).content.slice(1),
+    [{
+      type: "resource",
+      resource: {
+        uri: "line:message/8",
+        mimeType: "text/plain",
+        text: "第一行",
+      },
+    }],
+  );
+  path = "/state/media/zip";
+  assertEquals(
+    (await call("download_album_photo", { albumId: "a", oid: "o1" })).content
+      .slice(1),
+    [{
+      type: "resource",
+      resource: {
+        uri: "line:album-photo/o1",
+        mimeType: "application/octet-stream",
+        blob: "UEsAAQ==",
+      },
+    }],
+  );
+  ok = false;
+  assertEquals(
+    (await call("download_media", { messageId: "9" })).content.length,
+    1,
+  );
 });
 
 Deno.test("a command the daemon took but did not answer warns against repeating it", async () => {

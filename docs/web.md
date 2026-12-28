@@ -905,9 +905,11 @@ your messages. Allow named email addresses, never everyone.
 same sign-in as the page, so an agent on another machine can use LINE as you
 do, without the page.
 
-**An agent you let in can read your messages, send, and delete messages and
-chats from the daemon, without asking you.** What it deletes cannot be
-recovered if LINE no longer has it. What it reads goes to the company that
+**An agent you let in can do what you can do on the page, without asking you.**
+It can read your messages, pictures and files, send text, stickers and files,
+forward, react, mark chats as read, unsend your messages for everyone, and
+delete messages and chats from the daemon. What it deletes cannot be recovered
+if LINE no longer has it. What it reads goes to the company that
 runs it. A message from anyone can also contain text that tries to give the
 agent orders. `ENIL_READONLY` and the other `enil-mcp` limits do not apply
 here.
@@ -961,9 +963,19 @@ To stop an agent, revoke the existing tokens of the `/mcp` application in
 Cloudflare. Delete the application, or remove yourself from its policy, to stop
 new sign-ins as well.
 
-The tools are those of `enil-mcp`, without `send_file`, `download_media` and
-`download_album_photo`. These use file paths on the daemon's machine, which
-would let an agent elsewhere send any file on it.
+The tools are those of `enil-mcp`. The three that use a file path there carry
+the content of the file here, so an agent elsewhere cannot name a file on the
+daemon's machine:
+
+- `send_file` takes a file name and either `text` or `data` (base64). A request
+  can be up to 8 MB, which is a file of about 6 MB in base64. An AI model has
+  to write `data` out itself, so it can only send small files this way. Text
+  files such as `.csv` do not have this problem.
+- `download_media` and `download_album_photo` return the picture or the file.
+  A picture over 1 MB comes as a JPEG of up to 2048 pixels. Other files can be
+  up to 5 MB; open larger ones on the page. `thumbnail` returns the preview of
+  a picture or video. Whether an agent can show a picture to its model depends
+  on the agent.
 
 ## Remote proxy mode (pure client for QML Panel / CLI)
 

@@ -7,15 +7,16 @@
  *
  * Dependency direction: imports from below -- session (client, generation),
  * caches (limiter), avatars (readCapped), env (publicFetch), text
- * (errorText). socket.ts calls stickerPackages/sendSticker/
+ * (errorText), restriction. socket.ts calls stickerPackages/sendSticker/
  * stickerListRefusal; login.ts resets the cache on logout through
  * resetStickerCache.
  */
 import { limiter } from "./caches.ts";
 import { readCapped } from "./avatars.ts";
 import { publicFetch } from "./env.ts";
+import { restriction } from "./restriction.ts";
 import { client, sessionGeneration, sessionIsCurrent } from "./session.ts";
-import { errorText } from "./text.ts";
+import { errorText, RESTRICTED_TEXT } from "./text.ts";
 import { ShopService } from "./shopsvc.ts";
 import type { Client } from "@evex/linejs";
 import type { Json } from "./types.ts";
@@ -567,6 +568,7 @@ function stickerPackages(refresh: boolean): Promise<PluginStickerPackage[]> {
   if (!refresh && stickersFresh(stickerPacks.at, Date.now())) {
     return Promise.resolve(stickerPacks.packages);
   }
+  if (restriction) return Promise.reject(new Error(RESTRICTED_TEXT));
   const generation = sessionGeneration;
   if (!stickerLoad || stickerLoadGeneration !== generation) {
     const load = loadStickerPackages()

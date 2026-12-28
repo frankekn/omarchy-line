@@ -150,5 +150,37 @@ if (import.meta.main) {
   disk.resolve(null);
   assertEquals(await pending, { error: "尚未登入" });
   assertEquals(history, 0);
+
+  await Deno.writeTextFile(`${MEDIA_DIR}/70-preview`, "small");
+  cursors.set("70", {
+    chat: "test",
+    messageId: 70n,
+    deliveredTime: 1n,
+    contentType: "IMAGE",
+  });
+  rememberRaw(
+    "70",
+    { id: "70", contentType: "IMAGE" } as unknown as TalkMessage["raw"],
+  );
+  const download = async (original?: boolean) => {
+    const reply = await handleMediaCommand(
+      { cmd: "download", messageId: "70", chat: "test", original },
+      {
+        owner,
+        generation: sessionGeneration,
+        wrap: (raw) =>
+          Promise.resolve(
+            {
+              raw,
+              getData: () => Promise.resolve(new Blob(["full size"])),
+            } as unknown as TalkMessage,
+          ),
+      },
+    );
+    assert(reply?.ok, String(reply?.error));
+    return await Deno.readTextFile((reply.data as { path: string }).path);
+  };
+  assertEquals(await download(), "small");
+  assertEquals(await download(true), "full size");
   await writeState();
 }

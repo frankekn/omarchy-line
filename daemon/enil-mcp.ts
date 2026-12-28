@@ -37,12 +37,6 @@ export const MCP_PROTOCOL_VERSIONS: readonly string[] = [
   "2024-11-05",
 ];
 
-const HOST_FILE_TOOLS: ReadonlySet<string> = new Set([
-  "download_media",
-  "download_album_photo",
-  "send_file",
-]);
-
 interface JsonRpcRequest {
   jsonrpc?: string;
   id?: string | number | null;
@@ -94,6 +88,69 @@ function narrowStickers(
   };
 }
 
+type McpContent =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string }
+  | {
+    type: "resource";
+    resource:
+      & { uri: string; mimeType: string }
+      & ({ text: string } | { blob: string });
+  };
+
+export interface McpFiles {
+  read(
+    profile: string,
+    path: string,
+  ): Promise<{ mimeType: string; bytes: Uint8Array }>;
+  send<T>(
+    profile: string,
+    name: string,
+    bytes: Uint8Array<ArrayBuffer>,
+    send: (path: string) => Promise<T>,
+  ): Promise<T>;
+}
+
+function plainText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function mediaContent(
+  uri: string,
+  { mimeType, bytes }: { mimeType: string; bytes: Uint8Array },
+): McpContent {
+  if (mimeType.startsWith("image/")) {
+    return { type: "image", data: bytes.toBase64(), mimeType };
+  }
+  const text = plainText(bytes);
+  return {
+    type: "resource",
+    resource: text === null
+      ? { uri, mimeType, blob: bytes.toBase64() }
+      : { uri, mimeType: "text/plain", text },
+  };
+}
+
+function fileBytes(
+  args: Record<string, unknown>,
+): Uint8Array<ArrayBuffer> {
+  const { text, data } = args;
+  if ((typeof text === "string") === (typeof data === "string")) {
+    throw new Error("send_file needs either `text` or `data`");
+  }
+  if (typeof text === "string") return new TextEncoder().encode(text);
+  try {
+    return Uint8Array.fromBase64(String(data));
+  } catch {
+    throw new Error("`data` is not base64");
+  }
+}
+
 export interface McpDeps {
   baseDir: string;
   policy: ControlPolicy;
@@ -101,9 +158,11 @@ export interface McpDeps {
   sendCommand?: typeof sendSocketCommand;
   now?: () => number;
   /**
-   * False for a client on another machine: `send_file` would let it send any
-   * file the daemon can read, and the download tools answer with a path it
-   * cannot open. Paths under `baseDir` are left out of every reply.
+   * False for a client on another machine: a path in `send_file` would let it
+   * send any file the daemon can read, and it cannot open a path the download
+   * tools answer with. Files then travel inside the messages, through the
+   * `McpFiles` of each request. Paths under `baseDir` are left out of every
+   * reply.
    */
   hostFiles?: boolean;
 }
@@ -290,8 +349,9 @@ export function mcpTools(
     },
     {
       name: "download_media",
-      description:
-        "Download and decrypt a media attachment (image/video/file/audio) to local cache and return its file path.",
+      description: hostFiles
+        ? "Download and decrypt a media attachment (image/video/file/audio) to local cache and return its file path."
+        : "Get a picture or file from a message and return its content. A large picture comes as a smaller JPEG; any other file can be up to 5 MB.",
       inputSchema: {
         type: "object",
         required: ["chat", "messageId"],
@@ -299,6 +359,13 @@ export function mcpTools(
           ...profileProp(locked),
           chat: { type: "string", description: "Chat mid." },
           messageId: { type: "string", description: "Message id." },
+          ...(hostFiles ? {} : {
+            thumbnail: {
+              type: "boolean",
+              description:
+                "Return the small preview instead, for example when the original has expired.",
+            },
+          }),
         },
       },
     },
@@ -347,8 +414,9 @@ export function mcpTools(
     },
     {
       name: "download_album_photo",
-      description:
-        "Download an album photo or video to local cache and return its file path.",
+      description: hostFiles
+        ? "Download an album photo or video to local cache and return its file path."
+        : "Get an album photo or video and return its content. A large picture comes as a smaller JPEG; a video can be up to 5 MB.",
       inputSchema: {
         type: "object",
         required: ["chat", "albumId", "oid"],
@@ -438,17 +506,37 @@ export function mcpTools(
         },
         {
           name: "send_file",
-          description: "Send a local file/image/video to a LINE chat.",
+          description: hostFiles
+            ? "Send a local file/image/video to a LINE chat."
+            : "Send a file, picture or video to a LINE chat. Give its content in `text` or in `data`, not both. The whole request can be up to 8 MB.",
           inputSchema: {
             type: "object",
-            required: ["chat", "path"],
+            required: hostFiles ? ["chat", "path"] : ["chat", "name"],
             properties: {
               ...profileProp(locked),
               chat: { type: "string", description: "Target chat mid." },
-              path: {
-                type: "string",
-                description: "Absolute local path of the file to send.",
-              },
+              ...(hostFiles
+                ? {
+                  path: {
+                    type: "string",
+                    description: "Absolute local path of the file to send.",
+                  },
+                }
+                : {
+                  name: {
+                    type: "string",
+                    description: "File name with its extension.",
+                  },
+                  text: {
+                    type: "string",
+                    description:
+                      "Content of a text file, such as .txt or .csv.",
+                  },
+                  data: {
+                    type: "string",
+                    description: "Content of any other file, in base64.",
+                  },
+                }),
             },
           },
         },
@@ -536,7 +624,7 @@ export function mcpTools(
         {
           name: "mark_read",
           description:
-            "Mark a chat as read up to a message. The other people in the chat can see this. read_history never does it.",
+            "Mark a chat as read up to a message. The other people in the chat can see this. read_history never does it. `suppressed` in the answer means the daemon is set to send no read receipts, and LINE was not told.",
           inputSchema: {
             type: "object",
             required: ["chat", "messageId"],
@@ -598,13 +686,12 @@ export function mcpTools(
       );
     }
   }
-  return hostFiles
-    ? tools
-    : tools.filter((tool) => !HOST_FILE_TOOLS.has(tool.name));
+  return tools;
 }
 
 export type McpHandler = (
   req: JsonRpcRequest,
+  files?: McpFiles,
 ) => Promise<Record<string, unknown> | null>;
 
 export function createMcpHandler(deps: McpDeps): McpHandler {
@@ -632,15 +719,24 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
   async function callTool(
     name: string,
     args: Record<string, unknown>,
-  ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
+    files?: McpFiles,
+  ): Promise<{ content: McpContent[]; isError?: boolean }> {
     const requestedProfile = typeof args.profile === "string"
       ? args.profile
       : undefined;
     try {
-      if (!hostFiles && HOST_FILE_TOOLS.has(name)) {
-        throw new Error(`Unknown tool: ${name}`);
-      }
       let result: unknown;
+      let media: McpContent | undefined;
+      const attachMedia = async (
+        profile: string,
+        uri: string,
+        reply: Record<string, unknown>,
+      ) => {
+        if (hostFiles || reply.ok !== true) return;
+        if (!files) throw new Error("This server cannot return files");
+        const { path } = reply.data as { path: string };
+        media = mediaContent(uri, await files.read(profile, path));
+      };
       if (name === "list_profiles") {
         if (deps.policy.lockedProfile) {
           throw new Error(
@@ -730,11 +826,19 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           if (typeof args.limit === "number") payload.limit = args.limit;
           result = await sendCmd(sock, payload);
         } else if (name === "download_media") {
-          result = await sendCmd(sock, {
-            cmd: "download",
-            chat: String(args.chat ?? ""),
-            messageId: String(args.messageId ?? ""),
-          }, MEDIA_COMMAND_TIMEOUT_MS);
+          const messageId = String(args.messageId ?? "");
+          const target = { chat: String(args.chat ?? ""), messageId };
+          const reply = await sendCmd(
+            sock,
+            hostFiles
+              ? { cmd: "download", ...target }
+              : args.thumbnail === true
+              ? { cmd: "preview", ...target }
+              : { cmd: "download", ...target, original: true },
+            MEDIA_COMMAND_TIMEOUT_MS,
+          );
+          await attachMedia(profile, `line:message/${messageId}`, reply);
+          result = reply;
         } else if (name === "list_albums") {
           const payload: Record<string, unknown> = {
             cmd: "albumsList",
@@ -757,13 +861,16 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           if (typeof args.limit === "number") payload.limit = args.limit;
           result = await sendCmd(sock, payload);
         } else if (name === "download_album_photo") {
-          result = await sendCmd(sock, {
+          const oid = String(args.oid ?? "");
+          const reply = await sendCmd(sock, {
             cmd: "albumPhoto",
             chat: String(args.chat ?? ""),
             albumId: String(args.albumId ?? ""),
-            oid: String(args.oid ?? ""),
+            oid,
             sid: args.sid === "v" ? "v" : "a",
           }, MEDIA_COMMAND_TIMEOUT_MS);
+          await attachMedia(profile, `line:album-photo/${oid}`, reply);
+          result = reply;
         } else if (name === "suggest_draft") {
           const chat = String(args.chat ?? "");
           assertCanDraft(deps.policy, "suggest_draft", chat);
@@ -804,16 +911,28 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         } else if (name === "send_file") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "send_file", chat);
-          result = await limiterFor(profile).withQuota(
-            "send_file",
-            () =>
-              sendCmd(sock, {
-                cmd: "sendFile",
-                chat,
-                path: String(args.path ?? ""),
-              }, MEDIA_COMMAND_TIMEOUT_MS),
-            shouldRefundSendQuota,
-          );
+          const sendPath = (path: string) =>
+            limiterFor(profile).withQuota(
+              "send_file",
+              () =>
+                sendCmd(
+                  sock,
+                  { cmd: "sendFile", chat, path },
+                  MEDIA_COMMAND_TIMEOUT_MS,
+                ),
+              shouldRefundSendQuota,
+            );
+          if (hostFiles) {
+            result = await sendPath(String(args.path ?? ""));
+          } else {
+            if (!files) throw new Error("This server cannot accept files");
+            result = await files.send(
+              profile,
+              String(args.name ?? ""),
+              fileBytes(args),
+              sendPath,
+            );
+          }
         } else if (name === "list_stickers") {
           result = narrowStickers(
             await sendCmd(sock, { cmd: "stickers" }, MEDIA_COMMAND_TIMEOUT_MS),
@@ -934,7 +1053,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
             hostFiles ? undefined : withoutHostPaths,
             2,
           ),
-        }],
+        }, ...(media ? [media] : [])],
       };
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
@@ -950,6 +1069,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
 
   return async function handle(
     req: JsonRpcRequest,
+    files?: McpFiles,
   ): Promise<Record<string, unknown> | null> {
     const method = req.method ?? "";
     const id = req.id;
@@ -990,7 +1110,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
       return {
         jsonrpc: "2.0",
         id,
-        result: await callTool(toolName, toolArgs),
+        result: await callTool(toolName, toolArgs, files),
       };
     }
     return {

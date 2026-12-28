@@ -231,7 +231,8 @@ export async function handleMediaCommand(
     }
     const localPath = (await cachedMediaPath(id, false)) ??
       (cursor.contentType === "IMAGE" &&
-          (!deps.originalOnly || await previewIsOriginal(id, cursor.chat))
+          (!(deps.originalOnly || req.original === true) ||
+            await previewIsOriginal(id, cursor.chat))
         ? await cachedMediaPath(id, true)
         : null);
     let cached: { path: string } | { error: Error };

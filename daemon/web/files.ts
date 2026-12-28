@@ -37,6 +37,9 @@ import {
 } from "./transcode.ts";
 import { uploadName, Uploads } from "./uploads.ts";
 
+const INLINE_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+const INLINE_IMAGE_SHRINK_BYTES = 1024 * 1024;
+
 export {
   heifTranscodeArgs,
   type HeifTranscoder,
@@ -505,4 +508,51 @@ export async function serveFile(
     !isQr && !download,
     activeConnections,
   );
+}
+
+export async function readMedia(
+  stateDir: string,
+  path: string,
+  transcode: HeifTranscoder = defaultHeifTranscode,
+): Promise<{ mimeType: string; bytes: Uint8Array }> {
+  const url = new URL("http://localhost/api/file?open=1");
+  url.searchParams.set("path", path);
+  const res = await serveFile(stateDir, url, transcode);
+  const size = Number(res.headers.get("content-length"));
+  const mimeType = res.headers.get("content-type") ?? "";
+  const busy = "The daemon is busy converting pictures. Try again.";
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(
+      res.status === 503 ? busy : "The daemon could not read the file",
+    );
+  }
+  if (mimeType.startsWith("image/") && size > INLINE_IMAGE_SHRINK_BYTES) {
+    const [real, realMediaDir] = await Promise.all([
+      Deno.realPath(path),
+      Deno.realPath(`${stateDir}/media`),
+    ]);
+    const jpeg = await ensureCachedJpeg(
+      real,
+      realMediaDir,
+      (await Deno.stat(real)).mtime?.getTime() ?? 0,
+      ".web.jpg",
+      "heif",
+      transcode,
+      withHeifSlot,
+    );
+    if (typeof jpeg === "string") {
+      await res.body?.cancel();
+      return { mimeType: "image/jpeg", bytes: await Deno.readFile(jpeg) };
+    }
+    if (jpeg === TRANSCODE_BUSY) {
+      await res.body?.cancel();
+      throw new Error(busy);
+    }
+  }
+  if (size > INLINE_MEDIA_MAX_BYTES) {
+    await res.body?.cancel();
+    throw new Error("The file is larger than 5 MB. Open it on the web page.");
+  }
+  return { mimeType, bytes: await res.bytes() };
 }

@@ -88,10 +88,15 @@ import {
   parseAccessConfig,
   parseClientId,
 } from "./cloudflare-access.ts";
-import { serveFile, Uploads } from "./files.ts";
+import { readMedia, serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
 import { BIND_RETRY_MS, startTailscaleHttps } from "./https.ts";
-import { type McpEndpoint, mcpRefusal, mcpReply } from "./mcp.ts";
+import {
+  type McpEndpoint,
+  type McpFiles,
+  mcpRefusal,
+  mcpReply,
+} from "./mcp.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
 import { WebPushManager } from "./push.ts";
 import { tailnetIp, TAILSCALE_LOGIN_OFF, TailscaleAuth } from "./tailscale.ts";
@@ -105,6 +110,9 @@ const MAX_OPEN_PENDING = 8;
 const MAX_LOGS_PENDING = 16;
 const MAX_MCP_PENDING = 32;
 const MAX_MCP_BODY = 262_144;
+const MAX_MCP_FILE_PENDING = 4;
+const MAX_MCP_FILE_BODY = 8 * 1024 * 1024;
+const MCP_FILE_BODY_TIMEOUT_MS = 60_000;
 const MAX_SIGNIN_BODY = 8192;
 const MAX_LOG_INGEST_BODY = 32_768;
 const MAX_SIGNIN_PENDING = 16;
@@ -514,6 +522,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   let openPending = 0;
   let logsPending = 0;
   let mcpPending = 0;
+  let mcpFilePending = 0;
   const MAX_PROFILE_LOG_PENDING = 8;
   let profileLogPending = 0;
   const bridgeDeps: BridgeDeps = {
@@ -620,6 +629,37 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     } catch {
       return null;
     }
+  };
+
+  const mcpRuntime = async (profile: string): Promise<ProfileRuntime> => {
+    const rt = await runtimeFor(profile);
+    if (!rt) throw new Error(`Profile "${profile}" is not available`);
+    return rt;
+  };
+  const mcpFiles: McpFiles = {
+    async read(profile, path) {
+      return await readMedia((await mcpRuntime(profile)).stateDir, path);
+    },
+    async send(profile, name, bytes, send) {
+      const { uploads } = await mcpRuntime(profile);
+      const url = new URL("http://localhost/api/upload");
+      url.searchParams.set("name", name);
+      const stored = await uploads.receive(
+        new Request(url, { method: "POST", body: bytes }),
+        url,
+      );
+      if (!stored.ok) {
+        throw new Error(
+          `The daemon did not store the file (${stored.status}): ${await stored
+            .text()}`,
+        );
+      }
+      const { path } = await stored.json() as { path: string };
+      uploads.claim(path);
+      const reply = await send(path);
+      await uploads.discard(path);
+      return reply;
+    },
   };
 
   async function handle(
@@ -745,20 +785,29 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (mcp) {
       const refused = mcpRefusal(req, mcp);
       if (refused) return refused;
-      if (mcpPending >= MAX_MCP_PENDING) return status(503);
+      const carriesFile =
+        Number(req.headers.get("content-length")) > MAX_MCP_BODY;
+      if (
+        mcpPending >= MAX_MCP_PENDING ||
+        (carriesFile && mcpFilePending >= MAX_MCP_FILE_PENDING)
+      ) return status(503);
       mcpPending++;
+      if (carriesFile) mcpFilePending++;
       try {
         const body = await signinBody(
           req,
-          opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
+          carriesFile
+            ? MCP_FILE_BODY_TIMEOUT_MS
+            : opts.signinTimeoutMs ?? SIGNIN_BODY_TIMEOUT_MS,
           signinReaders,
-          MAX_MCP_BODY,
+          carriesFile ? MAX_MCP_FILE_BODY : MAX_MCP_BODY,
         );
         if (closed) return status(503);
         if (body.error) return status(body.error);
-        return await mcpReply(body.value, mcp);
+        return await mcpReply(body.value, mcp, mcpFiles);
       } finally {
         mcpPending--;
+        if (carriesFile) mcpFilePending--;
       }
     }
     if (req.method === "POST" && path === "/api/signout") {

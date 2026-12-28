@@ -101,9 +101,9 @@
   daemon 分不出它和 https。再設定 `ENIL_WEB_ACCESS_TEAM` 和 `ENIL_WEB_ACCESS_AUD`，
   你的 Cloudflare Access 規則放行的人就不用 web key，這時那條規則是唯一的門。
   能用網頁的人也能用同一個網址的 `/mcp`，讓 AI agent 有同樣的權限。它不用問你，就能
-  讀你的訊息、傳送文字和貼圖、在聊天室之間轉傳圖片、影片和檔案、按表情、標記已讀、
-  對所有人收回你的訊息，以及刪除 daemon 裡的訊息和聊天。讀到的內容會送到營運它的公司。它不能
-  傳送 daemon 主機上或它自己的檔案，也不能下載檔案。
+  讀你的訊息、圖片和檔案、傳送文字、貼圖和檔案、在聊天室之間轉傳圖片、影片和檔案、按表情、
+  標記已讀、對所有人收回你的訊息，以及刪除 daemon 裡的訊息和聊天。讀到的內容會送到營運它的
+  公司。檔案的內容直接放在它的請求和回覆裡，它不能指定 daemon 主機上的檔案。
   細節見
   [docs/web.zh-TW.md](docs/web.zh-TW.md)。
 - **不把憑證放進 repo。** LINE session token 與金鑰存在
@@ -286,7 +286,9 @@ IndexedDB 交易成功後移除標記，清除本機快取成功後也會移除�
 - Agent 介面（`enil-ctl`、`enil-mcp`）提供 fail-closed 護欄：
   `ENIL_LOCK_PROFILE`、`ENIL_READONLY=1`、`ENIL_AGENT_DRAFT_ONLY=1`、
   `ENIL_ALLOW_CHATS`、`ENIL_AGENT_RATE_LIMIT`，以及僅限本機迴路的 `--webhook`
-  位址（`127.0.0.1`、`localhost`、`[::1]`）。這些護欄不限制網頁位址上的 `/mcp`。
+  位址（`127.0.0.1`、`localhost`、`[::1]`）。`ENIL_ALLOW_CHATS` 限制 agent 能寫到哪裡，不限制
+  它能讀什麼：它仍然可以把在其他聊天室讀到的內容轉傳或引用到允許的聊天室。這些護欄不限制
+  網頁位址上的 `/mcp`。
 
 `media/`（包含 `media/albums/`）預設永久保留已歸檔的媒體（`ENIL_MEDIA_MAX_AGE_DAYS=0`、
 `ENIL_MEDIA_MAX_MB=0`），已存在磁碟上的檔案即使超過 LINE 伺服器的 7 天保留期

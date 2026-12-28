@@ -1,10 +1,24 @@
 import { json, status } from "./http.ts";
 import { isRecord } from "./shared.ts";
 
+export interface McpFiles {
+  read(
+    profile: string,
+    path: string,
+  ): Promise<{ mimeType: string; bytes: Uint8Array }>;
+  send<T>(
+    profile: string,
+    name: string,
+    bytes: Uint8Array<ArrayBuffer>,
+    send: (path: string) => Promise<T>,
+  ): Promise<T>;
+}
+
 export interface McpEndpoint {
   protocolVersions: readonly string[];
   handle(
     message: Record<string, unknown>,
+    files: McpFiles,
   ): Promise<Record<string, unknown> | null>;
 }
 
@@ -28,6 +42,7 @@ export function mcpRefusal(req: Request, mcp: McpEndpoint): Response | null {
 export async function mcpReply(
   message: unknown,
   mcp: McpEndpoint,
+  files: McpFiles,
 ): Promise<Response> {
   if (message === undefined) return rpcError(-32700, "Parse error");
   if (!isRecord(message) || message.jsonrpc !== "2.0") {
@@ -36,6 +51,6 @@ export async function mcpReply(
   if (message.id === undefined || typeof message.method !== "string") {
     return status(202);
   }
-  const reply = await mcp.handle(message);
+  const reply = await mcp.handle(message, files);
   return reply ? json(reply) : status(202);
 }
