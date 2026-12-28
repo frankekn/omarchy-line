@@ -99,6 +99,7 @@ import {
 } from "./mcp.ts";
 import { type NoticeFeed, noticesResponse } from "./notices.ts";
 import { WebPushManager } from "./push.ts";
+import { makeSlot } from "./transcode.ts";
 import { tailnetIp, TAILSCALE_LOGIN_OFF, TailscaleAuth } from "./tailscale.ts";
 import { parseHttpsSetting, type TailscaleRunner } from "./tls.ts";
 
@@ -523,6 +524,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
   let logsPending = 0;
   let mcpPending = 0;
   let mcpFilePending = 0;
+  const withMcpReadSlot = makeSlot(MAX_MCP_FILE_PENDING);
   const MAX_PROFILE_LOG_PENDING = 8;
   let profileLogPending = 0;
   const bridgeDeps: BridgeDeps = {
@@ -656,9 +658,16 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       }
       const { path } = await stored.json() as { path: string };
       uploads.claim(path);
-      const reply = await send(path);
-      await uploads.discard(path);
-      return reply;
+      try {
+        const reply = await send(path);
+        await uploads.discard(path);
+        return reply;
+      } catch (error) {
+        const neverSent = error instanceof Deno.errors.NotFound ||
+          error instanceof Deno.errors.ConnectionRefused;
+        if (neverSent) await uploads.discard(path);
+        throw error;
+      }
     },
   };
 
@@ -793,6 +802,19 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       ) return status(503);
       mcpPending++;
       if (carriesFile) mcpFilePending++;
+      const replied = Promise.withResolvers<void>();
+      const files: McpFiles = {
+        send: mcpFiles.send,
+        async read(profile, path) {
+          await new Promise<void>((enter, refuse) => {
+            withMcpReadSlot(() => {
+              enter();
+              return replied.promise;
+            }).catch(refuse);
+          });
+          return await mcpFiles.read(profile, path);
+        },
+      };
       try {
         const body = await signinBody(
           req,
@@ -804,8 +826,9 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
         );
         if (closed) return status(503);
         if (body.error) return status(body.error);
-        return await mcpReply(body.value, mcp, mcpFiles);
+        return await mcpReply(body.value, mcp, files);
       } finally {
+        replied.resolve();
         mcpPending--;
         if (carriesFile) mcpFilePending--;
       }

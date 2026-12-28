@@ -689,8 +689,8 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
 別處的 agent 不能指定 daemon 主機上的檔案：
 
 - `send_file` 要檔名，加上 `text` 或 `data`（base64）其中一個。一個請求最多 8 MB，換算成
-  base64 檔案約 6 MB。AI 模型必須自己寫出 `data`，所以這樣只能傳小檔案。`.csv` 這類文字檔
-  沒有這個問題。
+  base64 檔案約 6 MB。超過 256 KiB 的請求要帶 `Content-Length` 標頭，沒帶會得到 413。
+  AI 模型必須自己寫出 `data`，所以這樣只能傳小檔案。`.csv` 這類文字檔沒有這個問題。
 - `download_media` 和 `download_album_photo` 直接回傳圖片或檔案。超過 1 MB 的圖片會變成最長
   2048 像素的 JPEG。其他檔案最多 5 MB，更大的請在網頁開啟。`thumbnail` 會回傳圖片或影片的
   縮圖。agent 能不能把圖片給模型看，由 agent 決定。

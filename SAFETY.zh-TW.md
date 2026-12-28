@@ -120,7 +120,7 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
 | 網路 | 任何主機 | FLEX 訊息和連結預覽可以指向任何 HTTPS 主機上的圖片，事先不知道會是哪些主機。 |
 | 讀檔 | 任何路徑 | 你可以傳送任何你選的檔案，縮圖程式直接在原位置讀它。 |
 | 寫檔 | 只有 state 目錄 | daemon 寫的所有東西，包括暫存檔，都在 `~/.local/state/enil/` 裡。 |
-| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`vips`、`omarchy-shell`、`notify-send`、`tailscale`（macOS 上含 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`）、`deno`、`enil`，以及由 `enil-build.sh`／`enil-run.sh` 解析出的目前 daemon 執行檔路徑（`ENIL_RUN_SELF`） | 偵測睡醒、剪貼簿圖片、影片縮圖、把 HEIC 照片轉成 JPEG、通知、Tailscale 擁有者驗證與 HTTPS 憑證申請／續期、原始碼模式前端打包，以及在 `enil` 或 `deno` 不在 `PATH` 時仍能啟動多帳號子 daemon。 |
+| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`vips`、`omarchy-shell`、`notify-send`、`tailscale`（macOS 上含 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`）、`deno`、`enil`，以及由 `enil-build.sh`／`enil-run.sh` 解析出的目前 daemon 執行檔路徑（`ENIL_RUN_SELF`） | 偵測睡醒、剪貼簿圖片、影片縮圖、把 HEIC 照片和 agent 要看的超過 1 MB 圖片轉成 JPEG、通知、Tailscale 擁有者驗證與 HTTPS 憑證申請／續期、原始碼模式前端打包，以及在 `enil` 或 `deno` 不在 `PATH` 時仍能啟動多帳號子 daemon。 |
 | 環境變數 | `HOME`、`PATH`、`XDG_STATE_HOME`、`ENIL_*` 變數、`Q_DEBUG` 和 `NODE_DEBUG` | daemon 的設定、子程序搜尋路徑，加上兩個相依套件啟動時會讀的名稱。 |
 | 系統資訊 | 無 | |
 
@@ -209,7 +209,7 @@ access token 原子發布完整的新 session。提交前登入失敗，原本�
 | `media/` | 已歸檔的圖片、檔案、語音與影片原檔（預設自動下載所有收到的圖片、檔案、語音，以及標示大小大於零且不超過 50 MiB 的影片。大小未知或無效的影片仍可手動下載。`ENIL_MEDIA_AUTO_DOWNLOAD=all` 或 `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB=0` 可取消大小限制。`ENIL_MEDIA_MAX_AGE_DAYS` 和 `ENIL_MEDIA_MAX_MB` 控制保留期限與容量）、縮圖、依使用者需求擷取的 `albums/` 相簿檔案，以及等著送出的 `clipboard-*` 圖片。 |
 | `media/albums/` | 使用者檢視相簿或相簿預覽時透過 LINE Moa（`channelId: 1375220249`）即時下載的相簿照片／影片，以權限 `0600` 原子儲存在 `media/albums/<chatMid>/<albumId>/<oid>`，並受 `ENIL_MEDIA_MAX_AGE_DAYS`／`ENIL_MEDIA_MAX_MB` 保留策略控管（遇限流／封鎖訊號同規立即停止）。 |
 | `media/avatars/` | 大頭貼。 |
-| `media/web-uploads/` | 從網頁版上傳的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；網頁不會再送出的上傳檔，也會由網頁要求刪除。殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |
+| `media/web-uploads/` | 從網頁版上傳，或經由 `/mcp` 傳來的檔案。daemon 回覆傳送結果後，bridge 會嘗試刪除；網頁不會再送出的上傳檔，也會由網頁要求刪除。殘留檔案超過 24 小時後，會在啟動時或之後每小時清掃。daemon 停止或刪除失敗時可能留得更久。 |
 | `media/public-images/` | 貼圖與 FLEX 圖片。 |
 | `state.json` | 聊天列表，以及每個聊天室最後一則訊息的預覽。閒置時每 90 秒原子替換一次快照。 |
 | `events.json` | 最新 200 筆即時事件，包含最近訊息的完整內容。 |

@@ -127,7 +127,9 @@ function mediaContent(
   if (mimeType.startsWith("image/")) {
     return { type: "image", data: bytes.toBase64(), mimeType };
   }
-  const text = plainText(bytes);
+  const text = /^(text\/|application\/octet-stream)/.test(mimeType)
+    ? plainText(bytes)
+    : null;
   return {
     type: "resource",
     resource: text === null

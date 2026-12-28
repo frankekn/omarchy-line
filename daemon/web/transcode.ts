@@ -68,7 +68,7 @@ export function vipsTranscodeArgs(
   return [
     "thumbnail",
     input,
-    `${output}[Q=${quality}]`,
+    `${output}[Q=${quality},background=255]`,
     String(maxDim),
     "--height",
     String(maxDim),
