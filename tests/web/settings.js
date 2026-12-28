@@ -85,6 +85,7 @@ export async function settings(h) {
   await sidebarResize(h);
   await keyboardAndSound(h);
   await independentSizes(h);
+  await connectAgent(h);
   await contrast(h);
   await narrow(h);
 }
@@ -281,6 +282,75 @@ async function keyboardAndSound(h) {
   await settle();
   assert.equal(await tones(), 2, "the sound is off");
   h.step("sound plays only for new messages in other visible chats");
+  await context.close();
+}
+
+async function connectAgent(h) {
+  const context = await h.context({
+    locale: "en-US",
+    viewport: { width: 390, height: 844 },
+  });
+  const page = await context.newPage();
+  let agent = null;
+  await page.route("**/api/agent", (route) =>
+    route.fulfill({
+      json: { agent },
+    }));
+  await h.signIn(page);
+  await page.evaluate(() => {
+    globalThis.copiedText = [];
+    document.addEventListener("copy", (event) => {
+      const area = event.target;
+      globalThis.copiedText.push(
+        area.value.slice(area.selectionStart, area.selectionEnd),
+      );
+    });
+  });
+  const settings = page.locator("#settings");
+  const button = settings.getByRole("button", { name: "Connect an AI" });
+  const open = async () => {
+    const answered = page.waitForResponse("**/api/agent");
+    await page.locator("#settings-open").click();
+    await answered;
+  };
+  await open();
+  await settings.locator("#text-sizes input").first().waitFor();
+  assert.equal(await button.isVisible(), false);
+  await page.keyboard.press("Escape");
+
+  agent = {
+    url: "https://line.example.com/mcp",
+    clientId: "client-1",
+    authorizeUrl: "https://example-team.example/authorization",
+    tokenUrl: "https://example-team.example/token",
+  };
+  await open();
+  await button.click();
+  await page.locator("#toast:not([hidden])").filter({ hasText: "Copied" })
+    .waitFor();
+  const copied = await page.evaluate(() => globalThis.copiedText);
+  assert.equal(copied.length, 1);
+  for (const value of Object.values(agent)) {
+    assert.ok(copied[0].includes(value));
+  }
+  assert.doesNotMatch(copied[0], /[{}]|undefined/);
+
+  await page.evaluate(() => {
+    document.execCommand = () => false;
+  });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const manual = page.locator("dialog.copy-dialog[open]");
+  await manual.waitFor();
+  assert.equal(await manual.locator("textarea").inputValue(), copied[0]);
+  await page.keyboard.press("Escape");
+  await manual.waitFor({ state: "hidden" });
+  assert.equal(await settings.evaluate((node) => node.open), true);
+  assert.equal(
+    await button.evaluate((node) => document.activeElement === node),
+    true,
+  );
+  h.step("connect an AI copies its sign-in details from inside the dialog");
   await context.close();
 }
 

@@ -20,6 +20,7 @@ The page is off by default. It starts when `ENIL_WEB_ADDR` is set.
 | `ENIL_WEB_PUBLIC_ORIGIN` | The `https://host[:port]` a tunnel serves the page under. See [Behind your own tunnel](#behind-your-own-tunnel). Unset: only `ENIL_WEB_ADDR` is accepted. |
 | `ENIL_WEB_ACCESS_TEAM` | Your Cloudflare Access team name: `example` for `example.cloudflareaccess.com`. See [Sign in with Cloudflare Access](#sign-in-with-cloudflare-access). Unset: every browser on the public origin needs the key. |
 | `ENIL_WEB_ACCESS_AUD` | The 64-digit Application Audience (AUD) tag of the Access application in front of the page. Separate several with commas, for example to add [agents](#let-an-ai-agent-in). Needed with `ENIL_WEB_ACCESS_TEAM`. |
+| `ENIL_WEB_MCP_CLIENT_ID` | The OAuth client ID agents use to sign in to `/mcp`. Shows **Connect an AI** in Settings. See [Let an AI agent in](#let-an-ai-agent-in). Unset: the button is hidden. |
 
 With a valid `ENIL_WEB_KEY`, the daemon logs
 `[web] sign in: http://100.64.0.1:3440/` at start, without showing the key.
@@ -920,6 +921,34 @@ A hosted agent signs in with OAuth, which Cloudflare Access can provide:
    the `cloudflared` configuration. Restart both.
 3. Give the agent `https://<your host>/mcp`. It opens the Access sign-in, and
    you sign in with an email address the policy allows.
+
+Some agents ask for a client ID instead of registering themselves. Register one
+public client for them, and the page can hand out its details:
+
+1. Allow each agent's redirect URL in the `/mcp` application, then register
+   the client with the same URLs. Use the team name and URLs of your setup:
+
+   ```bash
+   curl https://example.cloudflareaccess.com/cdn-cgi/access/oauth/registration \
+     -H 'content-type: application/json' \
+     -d '{"client_name":"LINE agents","redirect_uris":["https://agent.example.com/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}'
+   ```
+
+2. Put the `client_id` from the answer in `ENIL_WEB_MCP_CLIENT_ID` and restart
+   the daemon. The ID is not a secret; whoever uses it still has to pass the
+   Access sign-in.
+3. In Settings, select **Connect an AI** and paste the copied text to the
+   agent. You then enter only your email address and the code Access sends.
+   If the agent's form requires a client secret, enter `none`: Access ignores
+   the secret of a public client.
+
+Access answers the standard metadata paths of the page with its sign-in page
+when another application covers `/`, so an agent that looks there finds
+nothing. To answer them, add a Transform Rule (**Rewrite URL**) for this host
+that rewrites `/.well-known/oauth-protected-resource` and
+`/.well-known/oauth-protected-resource/mcp` to
+`/.well-known/cloudflare-access-protected-resource/mcp`. That document holds
+only the address and the sign-in server.
 
 Do not turn on Managed OAuth in the page's own application. Access then answers
 the page's background requests with 401 instead of its sign-in, so an expired

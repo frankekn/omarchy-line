@@ -20,7 +20,8 @@ export function copyBySelection(text) {
   area.tabIndex = -1;
   area.setAttribute("aria-hidden", "true");
   const focused = document.activeElement;
-  document.body.append(area);
+  const modal = [...document.querySelectorAll("dialog:modal")].at(-1);
+  (modal ?? document.body).append(area);
   let copied = false;
   try {
     area.focus({ preventScroll: true });

@@ -24,6 +24,7 @@
  *                          page's read clears (notices.ts)
  *   GET  /api/push/key     VAPID public key for browser Web Push (push.ts)
  *   POST /api/push/*       Web Push status / subscribe / unsubscribe / test
+ *   GET  /api/agent        what an AI agent needs to sign in to /mcp, or null
  *   GET  /api/file         media cache and login QR (files.ts)
  *   GET  /api/open         download/open archived attachment inline or as attachment
  *   POST /api/upload       a file for sendFile (files.ts)
@@ -81,7 +82,11 @@ import {
   queryLogsConfig,
   StateFeed,
 } from "./bridge.ts";
-import { CloudflareAccess, parseAccessConfig } from "./cloudflare-access.ts";
+import {
+  agentAccess,
+  CloudflareAccess,
+  parseAccessConfig,
+} from "./cloudflare-access.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
 import { BIND_RETRY_MS, startTailscaleHttps } from "./https.ts";
@@ -151,6 +156,7 @@ export interface WebOptions {
    */
   accessTeam?: string;
   accessAud?: string;
+  mcpClientId?: string;
   /** Custom fetch for the Access signing keys in tests. */
   accessFetch?: typeof fetch;
   /** Where the page's files are; tests point it elsewhere. */
@@ -442,6 +448,15 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     log(
       "[web] cloudflare access sign-in: off (needs ENIL_WEB_PUBLIC_ORIGIN, " +
         "ENIL_WEB_ACCESS_TEAM and the 64-digit ENIL_WEB_ACCESS_AUD)",
+    );
+  }
+  const agent = cloudflare && accessConfig && publicOrigin && opts.mcp
+    ? agentAccess(accessConfig, publicOrigin.origin, opts.mcpClientId)
+    : null;
+  if (!agent && opts.mcpClientId?.trim()) {
+    log(
+      "[web] connect an AI: off (needs Cloudflare Access sign-in and a " +
+        "valid ENIL_WEB_MCP_CLIENT_ID)",
     );
   }
   // "unknown" means Tailscale or Cloudflare did not answer: a retryable 503,
@@ -758,6 +773,10 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       });
       if (pushId) headers.append("Set-Cookie", clearPushSubCookie(secure));
       return new Response(null, { status: 204, headers });
+    }
+    if (get && path === "/api/agent") {
+      if (!sameOriginFetch(req, pageOrigin)) return status(403);
+      return json({ agent });
     }
     if (get && path === "/api/profiles") {
       if (!sameOriginFetch(req, pageOrigin)) return status(403);

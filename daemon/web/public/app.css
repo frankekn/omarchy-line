@@ -4014,7 +4014,8 @@ button.mention {
   flex-wrap: wrap;
   gap: 8px;
 }
-.push-actions .text-button {
+.push-actions .text-button,
+.settings-action .text-button {
   min-height: 44px;
   padding: 0 16px;
   border: 1px solid transparent;
@@ -4024,6 +4025,7 @@ button.mention {
 }
 @media (hover:hover) and (pointer:fine) {
   .push-actions .text-button:hover:not(:disabled),
+  .settings-action .text-button:hover:not(:disabled),
   .debug-log-actions .text-button:hover:not(:disabled),
   .log-viewer-actions .text-button:hover:not(:disabled) {
     background: var(--hover);

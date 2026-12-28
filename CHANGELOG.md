@@ -57,6 +57,8 @@ Chen, so this project starts at 2.x.
   with Managed OAuth lets a hosted agent sign in; `ENIL_WEB_ACCESS_AUD` takes
   several AUD tags for it. See
   [docs/web.md](docs/web.md#let-an-ai-agent-in).
+- **Connect an AI** in the web settings copies the address and sign-in details
+  of `/mcp`, ready to paste to an agent. `ENIL_WEB_MCP_CLIENT_ID` turns it on.
 - A fourth panel position, `Web page`: the bar keeps the icon and unread count,
   and a click opens the LINE web page in its own window. Right-click still
   opens the panel. `webUrl` sets the address; blank uses the remote host.

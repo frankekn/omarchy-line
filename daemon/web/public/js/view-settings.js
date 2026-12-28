@@ -443,6 +443,26 @@ export function createSettingsView(ctx) {
     }
   });
 
+  const agentRow = $("agent-connect");
+  let agentText = "";
+  async function refreshAgentAccess() {
+    try {
+      const res = await fetch("/api/agent");
+      if (!res.ok) throw new Error(`agent:${res.status}`);
+      const { agent } = await res.json();
+      agentText = agent
+        ? t("agentConnectText").replace(/\{(\w+)\}/g, (_, key) => agent[key])
+        : "";
+      agentRow.hidden = !agent;
+    } catch (error) {
+      console.error("[agent] sign-in details failed:", error);
+      ctx.logError?.("agent", "sign-in details failed", error);
+    }
+  }
+  $("agent-connect-copy").addEventListener("click", () => {
+    void ctx.copyText(agentText);
+  });
+
   function closeSettings() {
     if (!dialog.open) return;
     dialog.close();
@@ -455,6 +475,7 @@ export function createSettingsView(ctx) {
       sizes.querySelector("input:checked")?.focus();
       ctx.loadProfiles();
       void refreshPushState();
+      void refreshAgentAccess();
       void ctx.refreshDebugLogConfig?.();
     });
   }
@@ -471,7 +492,7 @@ export function createSettingsView(ctx) {
   globalThis.addEventListener("keydown", (event) => {
     if (
       !dialog.open || $("log-viewer")?.open || event.key !== "Escape" ||
-      event.isComposing
+      document.querySelector(".copy-dialog[open]") || event.isComposing
     ) return;
     event.preventDefault();
     event.stopPropagation();
