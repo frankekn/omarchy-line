@@ -426,9 +426,9 @@ config, your state, and your daemon are not touched. A capture larger than
 ## CI
 
 `.github/workflows/ci.yml` runs for pushes to `main` and for every pull request.
-Checklane runs each job on a fresh machine. Keep the workflow free of secrets
-and limit repository access to read-only. A new PR revision cancels the
-superseded run. Each push to `main` runs independently.
+GitHub-hosted runners run each job on a fresh machine. Keep the workflow free
+of secrets and limit repository access to read-only. A new PR revision cancels
+the superseded run. Each push to `main` runs independently.
 
 `guardrails` checks each shell script separately, validates the manifest,
 then runs the architecture, documentation, type, lint and formatting checks.

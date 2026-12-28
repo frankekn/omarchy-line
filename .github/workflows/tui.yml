@@ -11,9 +11,7 @@ permissions:
 
 jobs:
   cargo:
-    # Checklane hosted runner. 4 vCPU: clippy and tests keep every core busy,
-    # so it costs about the same as 2 vCPU and finishes sooner.
-    runs-on: checklane-4vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:

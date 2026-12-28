@@ -357,7 +357,7 @@ dispatcher。另外還需要 `omarchy-shell`、`quickshell`、`grim`、`hyprctl`
 ## CI
 
 `.github/workflows/ci.yml` 的對象是推到 `main` 的 commit，以及每一個 pull request。
-每個 job 都在 Checklane 的全新機器執行。對 repo 只開放唯讀權限，workflow 不放 secret。
+每個 job 都在 GitHub 代管 runner 的全新機器執行。對 repo 只開放唯讀權限，workflow 不放 secret。
 PR 更新會取消舊版的執行。每次推送到 `main` 都會獨立執行。
 
 `guardrails` 逐檔檢查 Shell 語法、驗證 manifest，再執行架構、文件、型別、lint 與格式檢查。

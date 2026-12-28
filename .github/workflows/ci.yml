@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   guardrails:
-    runs-on: checklane-2vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +55,7 @@ jobs:
 
   daemon:
     needs: guardrails
-    runs-on: checklane-2vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,7 +73,7 @@ jobs:
 
   panel:
     needs: guardrails
-    runs-on: checklane-2vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Refresh the image digest and the signed package snapshot together.
     container: docker.io/library/archlinux:base@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
@@ -101,7 +101,7 @@ jobs:
 
   chromium:
     needs: guardrails
-    runs-on: checklane-2vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,7 +134,7 @@ jobs:
 
   webkit:
     needs: guardrails
-    runs-on: checklane-2vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,7 +169,7 @@ jobs:
   checks:
     if: ${{ always() }}
     needs: [guardrails, daemon, panel, chromium, webkit, tui]
-    runs-on: checklane-2vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: {}
     steps:
