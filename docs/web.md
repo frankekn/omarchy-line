@@ -967,10 +967,11 @@ The tools are those of `enil-mcp`. The three that use a file path there carry
 the content of the file here, so an agent elsewhere cannot name a file on the
 daemon's machine:
 
-- `send_file` takes a file name and either `text` or `data` (base64). A request
-  can be up to 8 MB, which is a file of about 6 MB in base64. An AI model has
-  to write `data` out itself, so it can only send small files this way. Text
-  files such as `.csv` do not have this problem.
+- `send_file` takes a file name and either `text` or `data` (base64). A
+  request can be up to 8 MB, which is a file of about 6 MB in base64. A
+  request over 256 KiB needs a `Content-Length` header; without one it gets
+  413. An AI model has to write `data` out itself, so it can only send small
+  files this way. Text files such as `.csv` do not have this problem.
 - `download_media` and `download_album_photo` return the picture or the file.
   A picture over 1 MB comes as a JPEG of up to 2048 pixels. Other files can be
   up to 5 MB; open larger ones on the page. `thumbnail` returns the preview of

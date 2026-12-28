@@ -384,7 +384,8 @@ Tailscale owner, or a verified Cloudflare Access token on the public origin.
 `POST /mcp` needs the same sign-in and takes one JSON-RPC message as
 `application/json`, up to 256 KiB. With a larger `Content-Length`, a message can
 be up to 8 MiB, so that it can carry a file, and at most 4 of these run at the
-same time; more get 503. A request gets a JSON reply; a notification
+same time; more get 503. At most 4 replies that return a file are built at the
+same time; more wait. A request gets a JSON reply; a notification
 or a response gets 202. Other methods get 405, because the server opens no
 event stream and keeps no MCP session. Batches and an unsupported
 `MCP-Protocol-Version` get 400. More than 32 requests at the same time get 503.

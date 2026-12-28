@@ -643,6 +643,49 @@ Deno.test("/mcp takes files up to 8 MB, four at a time, and keeps them inside me
   });
 });
 
+Deno.test("/mcp builds four file replies at a time and lets the rest wait", async () => {
+  const { fetchKeys } = certs();
+  const headers = {
+    host: PUBLIC_HOST,
+    "content-type": "application/json",
+    "cf-access-jwt-assertion": await token(),
+  };
+  const gate = Promise.withResolvers<void>();
+  let dir = "", read = 0;
+  const mcp = {
+    protocolVersions: [],
+    handle: async (message: Record<string, unknown>, files: McpFiles) => {
+      await files.read("default", `${dir}/media/note.txt`);
+      read++;
+      await gate.promise;
+      return { jsonrpc: "2.0", id: message.id, result: {} };
+    },
+  };
+  await withWeb({ accessFetch: fetchKeys, mcp }, async (web, _logs, state) => {
+    dir = state;
+    await Deno.writeTextFile(`${dir}/media/note.txt`, "hi");
+    const replies = Array.from({ length: 6 }, async () => {
+      const res = await web.handle(
+        new Request(`http://${PUBLIC_HOST}/mcp`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        }),
+      );
+      await res.body?.cancel();
+      return res.status;
+    });
+    for (let i = 0; i < 200 && read < 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assertEquals(read, 4);
+    gate.resolve();
+    assertEquals(await Promise.all(replies), [200, 200, 200, 200, 200, 200]);
+    assertEquals(read, 6);
+  });
+});
+
 Deno.test("web answers 503, not the key form, while Cloudflare's keys are unavailable", async () => {
   const { state, fetchKeys } = certs();
   state.up = false;

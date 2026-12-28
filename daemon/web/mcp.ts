@@ -16,10 +16,10 @@ export interface McpFiles {
 
 export interface McpEndpoint {
   protocolVersions: readonly string[];
-  handle(
+  handle: (
     message: Record<string, unknown>,
     files: McpFiles,
-  ): Promise<Record<string, unknown> | null>;
+  ) => Promise<Record<string, unknown> | null>;
 }
 
 const rpcError = (code: number, message: string): Response =>
