@@ -377,8 +377,9 @@ also returns 421 when the request URL's scheme is not the listener's. It normali
 addresses, before comparing them. It returns 403 for sign-ins with
 `Sec-Fetch-Site` set to `cross-site` or `same-site`, before counting a wrong
 key. POST and WebSocket requests with an `Origin` must also match the page
-origin. Signing in needs the web key; protected API routes need a valid cookie
-even without these headers.
+origin. Signing in needs the web key. Even without these headers, protected API
+routes need a valid cookie or a [keyless sign-in](web.md): a device of the
+Tailscale owner, or a verified Cloudflare Access token on the public origin.
 
 When the `version` frame advertises `probeIds: true`, the bridge echoes a
 positive safe integer `probe` from a `ping` in its `pong`. Use the compact

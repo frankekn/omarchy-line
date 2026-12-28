@@ -314,8 +314,9 @@ web server 會檢查請求的 `Host` 是否符合 `ENIL_WEB_ADDR`（有設定時
 `ENIL_WEB_PUBLIC_ORIGIN`），不符時回 421。請求 URL 的 scheme 與監聽埠不同時也回 421。比較前會將
 URL 主機格式正規化，包括 IPv4-mapped IPv6 位址。登入請求帶有
 `Sec-Fetch-Site: cross-site` 或 `same-site` 時會回 403，不計入錯誤 key 次數。
-帶有 `Origin` 的 POST 和 WebSocket 請求也必須與網頁同源。登入需要 web key；即使
-沒有這些標頭，受保護的 API 路由仍需要有效 cookie。
+帶有 `Origin` 的 POST 和 WebSocket 請求也必須與網頁同源。登入需要 web key。即使
+沒有這些標頭，受保護的 API 路由仍需要有效 cookie，或使用[免 key 登入](web.zh-TW.md)：
+Tailscale 擁有者的裝置，或在公開網址上通過驗證的 Cloudflare Access 憑證。
 
 `version` 幀標示 `probeIds: true` 時，bridge 會在 `pong` 原樣帶回 `ping` 的 `probe` 編號，
 編號須為 JavaScript 可精確表示的正整數。使用 `{"web":"ping","probe":23}` 或 `{"web":"ping"}`

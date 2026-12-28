@@ -594,9 +594,16 @@ export function createLoginView(ctx, opts = {}) {
     try {
       const response = await fetch("/api/session", {
         cache: "no-store",
+        redirect: "manual",
         signal: controller.signal,
       });
       if (model.signedIn || sessionController !== controller) return;
+      // The daemon never redirects this route: a gateway in front of it, such
+      // as Cloudflare Access, wants its own sign-in, which needs a page load.
+      if (response.type === "opaqueredirect") {
+        location.reload();
+        return;
+      }
       if (response.status !== 401) {
         if (!response.ok) throw new Error("session unavailable");
         const { signedIn } = await response.json();
@@ -650,8 +657,14 @@ export function createLoginView(ctx, opts = {}) {
     ctx.renderTitle();
   }
   async function checkRejectedSession(signal) {
-    const response = await fetch("/api/session", { cache: "no-store", signal });
-    if (response.status === 401) return true;
+    const response = await fetch("/api/session", {
+      cache: "no-store",
+      redirect: "manual",
+      signal,
+    });
+    if (response.status === 401 || response.type === "opaqueredirect") {
+      return true;
+    }
     if (!response.ok) return false;
     return (await response.json())?.signedIn === false;
   }

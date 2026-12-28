@@ -95,9 +95,8 @@ export class CloudflareAccess {
       !header || !claims || !signature || header.alg !== "RS256" ||
       typeof header.kid !== "string" || !this.#claimsHold(claims)
     ) return "out";
-    const current = await this.#loadKeysFor(header.kid);
-    const key = this.#keys.get(header.kid);
-    if (!key) return current ? "out" : "unknown";
+    const key = await this.#keyFor(header.kid);
+    if (key === "unknown" || key === "out") return key;
     const signed = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
     return await crypto.subtle.verify(ALGORITHM, key, signature, signed)
       ? "in"
@@ -113,13 +112,23 @@ export class CloudflareAccess {
       typeof claims.email === "string" && claims.email !== "";
   }
 
-  #loadKeysFor(kid: string): Promise<boolean> | boolean {
-    if (this.#pending) return this.#pending;
-    const now = this.#now();
-    const maxAge = this.#keys.has(kid) ? KEYS_MAX_AGE_MS : UNKNOWN_KID_RETRY_MS;
-    if (now - this.#fetchedAt < maxAge) return true;
-    if (now - this.#failedAt < FAILED_FETCH_RETRY_MS) return false;
-    this.#pending = this.#fetchKeys().finally(() => this.#pending = null);
+  async #keyFor(kid: string): Promise<CryptoKey | "out" | "unknown"> {
+    const age = this.#now() - this.#fetchedAt;
+    const held = this.#keys.get(kid);
+    if (held) {
+      if (age >= KEYS_MAX_AGE_MS) void this.#refresh();
+      return held;
+    }
+    if (age < UNKNOWN_KID_RETRY_MS) return "out";
+    if (!await this.#refresh()) return "unknown";
+    return this.#keys.get(kid) ?? "out";
+  }
+
+  #refresh(): Promise<boolean> {
+    if (this.#now() - this.#failedAt < FAILED_FETCH_RETRY_MS) {
+      return Promise.resolve(false);
+    }
+    this.#pending ??= this.#fetchKeys().finally(() => this.#pending = null);
     return this.#pending;
   }
 

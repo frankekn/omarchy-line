@@ -874,10 +874,18 @@ your messages. Allow named email addresses, never everyone.
 - Bind `ENIL_WEB_ADDR` to `127.0.0.1`, or to an address only `cloudflared` can
   reach. Someone who can reach the daemon directly can use an Access token
   until it expires, even after you revoke their session in Cloudflare. A
-  shorter session duration on the Access application limits that time.
-- After you remove someone from the Access policy, revoke their session in
-  Cloudflare and restart the daemon: an open WebSocket stays authorized until
-  it disconnects. If they ever had the web key, change it too.
+  shorter session duration limits that time. A duration set on the Access
+  policy overrides the application's, so shorten both.
+- When the Access session ends, the page asks you to sign in again. Reloading
+  it opens the Access sign-in.
+- After you remove someone from the Access policy:
+  1. Revoke their session in Cloudflare.
+  2. Stop the daemon. An open WebSocket stays authorized until it disconnects.
+  3. Delete `<stateDir>/web-push.json`. Their browser otherwise keeps getting
+     background notifications, which can contain message text.
+  4. If they ever had the web key, change it.
+  5. Start the daemon. Everyone who stays turns background notifications on
+     again in Settings.
 - Create the Access application and set `originRequest.access` (`required`,
   `teamName`, `audTag`) in the `cloudflared` configuration before you add the
   DNS record. Requests can pass Cloudflare's edge in the first seconds after

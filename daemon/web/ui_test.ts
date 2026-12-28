@@ -5197,15 +5197,24 @@ Deno.test("beginSession waits on a connecting screen, shows the key form only on
   });
   Object.defineProperty(globalThis, "location", {
     configurable: true,
-    value: { href: "https://box.tail.ts.net/" },
+    value: { href: "https://box.tail.ts.net/", reload: () => reloads++ },
   });
 
-  let sessionMode: "reject" | "401" | "hang" = "reject";
+  let reloads = 0;
+  let sessionMode: "reject" | "redirect" | "401" | "hang" = "reject";
   let releaseHang!: () => void;
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/session") {
       if (sessionMode === "reject") return Promise.reject(new TypeError("net"));
+      if (sessionMode === "redirect") {
+        assertEquals(init?.redirect, "manual");
+        return Promise.resolve(
+          Object.defineProperty(new Response(null), "type", {
+            value: "opaqueredirect",
+          }),
+        );
+      }
       if (sessionMode === "401") {
         return Promise.resolve(new Response(null, { status: 401 }));
       }
@@ -5254,6 +5263,12 @@ Deno.test("beginSession waits on a connecting screen, shows the key form only on
     assertEquals(elements.get("connecting-screen")!.hidden, false);
     assertEquals(elements.get("signin-screen")!.hidden, true);
     assertEquals(elements.get("signin-error")!.hidden, true);
+    sessionMode = "redirect";
+    globalThis.dispatchEvent(new Event("online"));
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(reloads, 1);
+    assertEquals(elements.get("signin-screen")!.hidden, true);
+    assertEquals(await view.checkRejectedSession(), true);
     sessionMode = "401";
     globalThis.dispatchEvent(new Event("online"));
     await new Promise((r) => setTimeout(r, 0));

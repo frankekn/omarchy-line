@@ -6,13 +6,15 @@
  * Off unless ENIL_WEB_ADDR names an address (host:port). Bind it to the
  * machine's Tailscale IP, never 0.0.0.0: the address is the only network
  * boundary. The web key (auth.ts) or a device of the Tailscale account that
- * owns this machine (tailscale.ts) identifies the browser; forwarded identity
- * headers are never trusted.
+ * owns this machine (tailscale.ts) identifies the browser; on the public origin
+ * a Cloudflare Access token can too (cloudflare-access.ts), by its signature.
+ * Other forwarded identity headers are never trusted.
  *
  * Routes:
  *   GET  /                 the page (public/index.html); /?key=… signs in
  *   GET  /app.css, /js/<name>.js
- *   GET  /api/session      {"signedIn": bool}; 503 while Tailscale is unsure
+ *   GET  /api/session      {"signedIn": bool}; 503 while Tailscale or
+ *                          Cloudflare Access is unsure
  *   GET  /api/bootstrap    {"state": <state.json>} pre-WS state snapshot
  *   GET  /api/history      read-only pre-WS message page (?chat=...&count=...)
  *   POST /api/signin       {"key": "…"} → 204 + cookie, 401, 429
@@ -26,8 +28,8 @@
  *   GET  /api/open         download/open archived attachment inline or as attachment
  *   POST /api/upload       a file for sendFile (files.ts)
  *   DELETE /api/upload     drop an uploaded file that was never sent
- * Everything under /api except session and signin needs the cookie, and any
- * POST or WebSocket from another origin is refused. A request whose Host is
+ * Everything under /api except session and signin needs the cookie or one of
+ * the keyless sign-ins above, and any POST or WebSocket from another origin is refused. A request whose Host is
  * not ENIL_WEB_ADDR is refused before routing, so a rebound DNS name cannot
  * reach the page. Sign-ins marked as cross-site are refused before counting;
  * link and form attempts have separate caps when browsers omit that marking.
