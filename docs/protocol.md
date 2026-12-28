@@ -741,7 +741,9 @@ still go out as a plain message, silently eating the quote the user picked.
 `react`'s `type` is one of LINE's six defaults
 `NICE`/`LOVE`/`FUN`/`AMAZING`/`SAD`/`OMG`, a LINE emoji as
 `sticon:<productId>:<emojiId>`, or `UNDO` to take yours back.
-Anything else answers `{ok:false, error:"不支援的表情"}`. One person holds one
+Anything else answers `{ok:false, error:"不支援的表情"}`. The message must be in
+`chat`: one of another chat answers "訊息不在這個聊天室", and one the daemon
+neither has in cache nor finds in that chat's archive "訊息不在快取裡". One person holds one
 reaction per message. Resending swaps it instead of stacking. A pack the
 account does not have is refused with `STICON_PACK_NOT_OWNED`, by the daemon or
 by LINE. `STICON_REFUSED` means LINE did not accept the emoji, and
@@ -919,8 +921,9 @@ when that fails.
 
 `unsend` only takes back **your own** messages. Other people's answer
 `{ok:false, error:"只能收回自己傳的訊息"}`. The sender check runs off the
-daemon's own cursor table, with no LINE round trip for a refusal. A message not
-in cache answers "訊息不在快取裡". After a successful unsend LINE pushes
+daemon's own cursor table, or the archive, with no LINE round trip for a
+refusal. The message must be in `chat`, with the same two refusals as `react`.
+After a successful unsend LINE pushes
 `DESTROY_MESSAGE` back and the panel gets an `unsend` event. The daemon
 doesn't fake one.
 

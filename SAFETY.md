@@ -19,13 +19,14 @@ of them must update this page in the same commit.
   or an unsend reaches LINE only when you do it in the panel, on the
   [web page](docs/web.md), or through an explicit CLI/MCP action without
   `ENIL_READONLY=1` / `ENIL_AGENT_DRAFT_ONLY=1`. When you confirm forwarding a
-  picture, video or file on the web page, the daemon downloads the original
-  from LINE if it has no copy, then sends it, even if you close the page
-  meanwhile. A logout or an account restriction before the upload starts
-  cancels it. Read receipts go to LINE
-  only for the chat you are viewing, or for one you mark as read from the web
-  page's chat list. They can be switched to `manual` or
-  `off` across all clients via `ENIL_READ_RECEIPT_MODE`. In the
+  picture, video or file on the web page, or an agent forwards one, the daemon
+  downloads the original from LINE if it has no copy, then sends it, even if
+  you close the page meanwhile. A logout or an account restriction before the
+  upload starts cancels it. Read receipts go to LINE only for the chat you
+  are viewing, for one you mark as read from the web page's chat list, or for
+  one an agent marks as read with the MCP tool `mark_read`. They can be
+  switched to `manual` or `off` across all clients via
+  `ENIL_READ_RECEIPT_MODE`. In the
   `Center of screen` and `App window` placements, a chat stays in the right
   pane after you press Esc to go back to the list, but it gets no read
   receipts until you view it again. Clicking the reply box resumes the chat.
@@ -165,9 +166,12 @@ of them must update this page in the same commit.
   Cloudflare Access policy allows in without the web key, so that policy is
   then the only gate.
   Whoever may use the page may also use `/mcp` on the same address, which
-  gives an AI agent the same reach: it can read your messages, send, and
-  delete messages and chats from the daemon without asking you, and what it
-  reads goes to the company that runs it. It cannot send or fetch files.
+  gives an AI agent the same reach. Without asking you, it can read your
+  messages, send text and stickers, forward pictures, videos and files between
+  chats, react, mark chats as read, unsend your messages for everyone, and
+  delete messages and chats from the daemon. What it reads goes to the company
+  that runs it. It cannot download files, or send files from the daemon's
+  machine or its own.
   [docs/web.md](docs/web.md) has the details.
 - **It does not put credentials in the repository.** The LINE session token
   and keys live in `~/.local/state/enil/storage.json` (or under

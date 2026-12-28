@@ -5,10 +5,10 @@
  * Environment guardrails:
  *   ENIL_PROFILE=<name>       default profile when `profile` argument is omitted
  *   ENIL_LOCK_PROFILE=<name>  hard-lock this MCP server to one profile
- *   ENIL_READONLY=1           hide and refuse send_message / send_file / suggest_draft
- *   ENIL_AGENT_DRAFT_ONLY=1   hide and refuse send_message / send_file while keeping suggest_draft
+ *   ENIL_READONLY=1           hide and refuse every tool that writes
+ *   ENIL_AGENT_DRAFT_ONLY=1   hide and refuse every tool that writes, except suggest_draft
  *   ENIL_ALLOW_CHATS=<mids>   comma-separated chat mid allowlist for writes & drafts
- *   ENIL_AGENT_RATE_LIMIT=<N> max outbound sends per minute (0 = unlimited)
+ *   ENIL_AGENT_RATE_LIMIT=<N> max messages, reactions and unsends per minute (0 = unlimited)
  */
 import { TextLineStream } from "@std/streams/text-line-stream";
 import {
@@ -54,6 +54,44 @@ interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+}
+
+interface StickerPack {
+  id: string;
+  name: string;
+  stickers: { id: string; url: string }[];
+}
+
+function narrowStickers(
+  res: Record<string, unknown>,
+  packageId: string,
+): Record<string, unknown> {
+  if (res.ok !== true) return res;
+  const { packages } = res.data as { packages: StickerPack[] };
+  if (!packageId) {
+    return {
+      ok: true,
+      data: {
+        packages: packages.map(({ id, name, stickers }) => ({
+          id,
+          name,
+          count: stickers.length,
+        })),
+      },
+    };
+  }
+  const pack = packages.find(({ id }) => id === packageId);
+  if (!pack) {
+    throw new Error(`This account has no sticker pack "${packageId}"`);
+  }
+  return {
+    ok: true,
+    data: {
+      id: pack.id,
+      name: pack.name,
+      stickers: pack.stickers.map(({ id, url }) => ({ id, url })),
+    },
+  };
 }
 
 export interface McpDeps {
@@ -337,6 +375,21 @@ export function mcpTools(
       },
     },
   );
+  tools.push({
+    name: "list_stickers",
+    description:
+      "List the sticker packs this account owns, or the stickers of one pack with their picture URLs, for send_sticker.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...profileProp(locked),
+        packageId: {
+          type: "string",
+          description: "Pack id. Omit to list the packs.",
+        },
+      },
+    },
+  });
   if (!policy.readOnly) {
     tools.push({
       name: "suggest_draft",
@@ -395,6 +448,104 @@ export function mcpTools(
               path: {
                 type: "string",
                 description: "Absolute local path of the file to send.",
+              },
+            },
+          },
+        },
+        {
+          name: "send_sticker",
+          description: "Send a sticker to a LINE chat.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "packageId", "stickerId"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              packageId: {
+                type: "string",
+                description: "Pack id from list_stickers.",
+              },
+              stickerId: {
+                type: "string",
+                description: "Sticker id from list_stickers.",
+              },
+              replyTo: {
+                type: "string",
+                description: "Optional message id to quote/reply to.",
+              },
+            },
+          },
+        },
+        {
+          name: "forward_media",
+          description:
+            "Forward a picture, video or file message to another LINE chat. For text, use send_message. If the call times out, the forward may still arrive: check read_history before you repeat it.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "messageId", "to"],
+            properties: {
+              ...profileProp(locked),
+              chat: {
+                type: "string",
+                description: "Chat mid the message is in.",
+              },
+              messageId: { type: "string", description: "Message id." },
+              to: { type: "string", description: "Target chat mid." },
+            },
+          },
+        },
+        {
+          name: "react",
+          description:
+            "React to a message in LINE. Replaces your earlier reaction to it.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "messageId", "type"],
+            properties: {
+              ...profileProp(locked),
+              chat: {
+                type: "string",
+                description: "Chat mid the message is in.",
+              },
+              messageId: { type: "string", description: "Message id." },
+              type: {
+                type: "string",
+                description:
+                  "NICE, LOVE, FUN, AMAZING, SAD or OMG; a LINE emoji as sticon:<productId>:<emojiId>, as read_history shows it; or UNDO to take yours back.",
+              },
+            },
+          },
+        },
+        {
+          name: "unsend_message",
+          description:
+            "Unsend one of your own messages in LINE. It disappears for everyone in the chat and cannot be restored. To remove it only from the daemon, use delete_message.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "messageId"],
+            properties: {
+              ...profileProp(locked),
+              chat: {
+                type: "string",
+                description: "Chat mid the message is in.",
+              },
+              messageId: { type: "string", description: "Message id." },
+            },
+          },
+        },
+        {
+          name: "mark_read",
+          description:
+            "Mark a chat as read up to a message. The other people in the chat can see this. read_history never does it.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "messageId"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              messageId: {
+                type: "string",
+                description: "Id of the newest message you have read.",
               },
             },
           },
@@ -663,6 +814,78 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
               }, MEDIA_COMMAND_TIMEOUT_MS),
             shouldRefundSendQuota,
           );
+        } else if (name === "list_stickers") {
+          result = narrowStickers(
+            await sendCmd(sock, { cmd: "stickers" }, MEDIA_COMMAND_TIMEOUT_MS),
+            typeof args.packageId === "string" ? args.packageId : "",
+          );
+        } else if (name === "send_sticker") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "send_sticker", chat);
+          const payload: Record<string, unknown> = {
+            cmd: "sendSticker",
+            chat,
+            packageId: String(args.packageId ?? ""),
+            stickerId: String(args.stickerId ?? ""),
+          };
+          if (typeof args.replyTo === "string" && args.replyTo !== "") {
+            payload.replyTo = args.replyTo;
+          }
+          result = await limiterFor(profile).withQuota(
+            "send_sticker",
+            () => sendCmd(sock, payload, MEDIA_COMMAND_TIMEOUT_MS),
+            shouldRefundSendQuota,
+          );
+        } else if (name === "forward_media") {
+          const to = String(args.to ?? "");
+          assertCanSend(deps.policy, "forward_media", to);
+          result = await limiterFor(profile).withQuota(
+            "forward_media",
+            () =>
+              sendCmd(sock, {
+                cmd: "forwardMedia",
+                chat: String(args.chat ?? ""),
+                messageId: String(args.messageId ?? ""),
+                to,
+              }, MEDIA_COMMAND_TIMEOUT_MS),
+            shouldRefundSendQuota,
+          );
+        } else if (name === "react") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "react", chat);
+          result = await limiterFor(profile).withQuota(
+            "react",
+            () =>
+              sendCmd(sock, {
+                cmd: "react",
+                chat,
+                messageId: String(args.messageId ?? ""),
+                type: String(args.type ?? ""),
+              }),
+            shouldRefundSendQuota,
+          );
+        } else if (name === "unsend_message") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "unsend_message", chat);
+          result = await limiterFor(profile).withQuota(
+            "unsend_message",
+            () =>
+              sendCmd(sock, {
+                cmd: "unsend",
+                chat,
+                messageId: String(args.messageId ?? ""),
+              }),
+            shouldRefundSendQuota,
+          );
+        } else if (name === "mark_read") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "mark_read", chat);
+          result = await sendCmd(sock, {
+            cmd: "markRead",
+            chat,
+            upTo: String(args.messageId ?? ""),
+            force: true,
+          });
         } else if (name === "delete_message") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "delete_message", chat);

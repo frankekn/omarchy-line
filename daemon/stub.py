@@ -2481,8 +2481,10 @@ def handle(req):
         chat_of, target = find_message(message_id)
         if target is None:
             return {"ok": False, "error": "訊息不在快取裡"}
+        if chat_of != mid:
+            return {"ok": False, "error": "訊息不在這個聊天室"}
         rows = apply_reaction(message_id, ME, rtype)
-        push_event("reaction", chat_of or mid, messageId=message_id,
+        push_event("reaction", mid, messageId=message_id,
                    reactions=rows)
         write_state()
         return {"ok": True}
@@ -2495,6 +2497,8 @@ def handle(req):
         chat_of, target = find_message(message_id)
         if target is None:
             return {"ok": False, "error": "訊息不在快取裡"}
+        if chat_of != (req.get("chat") or ""):
+            return {"ok": False, "error": "訊息不在這個聊天室"}
         # The daemon reads the sender off its cursor and refuses without
         # asking LINE; the stub has the message itself.
         if target["from"] != ME:

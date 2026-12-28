@@ -74,7 +74,7 @@ export interface SendCommandDeps {
   resolveName(mid: string): Promise<string>;
   avatar(mid: string): string | undefined;
   asMessageId(raw: string): number | bigint | null;
-  cursors: Map<string, MessageCursor>;
+  messageCursor(chat: string, id: string): Promise<MessageCursor | undefined>;
   fileTargetRefusal(to: string): Json | null;
   sendFilePath(
     to: string,
@@ -166,6 +166,23 @@ function publishSend(
     }
     if (refresh) deps.refreshChat(chat);
   });
+}
+
+async function messageInChat(
+  req: Json,
+  deps: SendCommandDeps,
+): Promise<{ cursor: MessageCursor } | { ok: false; error: string }> {
+  const chat = String(req.chat ?? "");
+  const cursor = await deps.messageCursor(chat, String(req.messageId ?? ""));
+  if (!deps.sessionIsCurrent(deps.owner, deps.generation)) {
+    return { ok: false, error: "尚未登入" };
+  }
+  if (!cursor || cursor.deleted) {
+    return { ok: false, error: "訊息不在快取裡" };
+  }
+  return cursor.chat === chat
+    ? { cursor }
+    : { ok: false, error: "訊息不在這個聊天室" };
 }
 
 /** Returns null for commands outside the send/interact family. */
@@ -265,6 +282,8 @@ async function runSendCommand(
     }
     const id = deps.asMessageId(messageId);
     if (id === null) return { ok: false, error: "訊息 id 不對" };
+    const found = await messageInChat(req, deps);
+    if ("error" in found) return found;
     type Reaction = Parameters<typeof owner.base.talk.react>[0]["reaction"];
     let reaction = type as Reaction;
     if (emoji) {
@@ -329,10 +348,9 @@ async function runSendCommand(
 
   if (cmd === "unsend") {
     const messageId = String(req.messageId ?? "");
-    const cursor = deps.cursors.get(messageId);
-    if (!cursor || cursor.deleted) {
-      return { ok: false, error: "訊息不在快取裡" };
-    }
+    const found = await messageInChat(req, deps);
+    if ("error" in found) return found;
+    const { cursor } = found;
     if (!deps.isMe(String(cursor.from ?? ""))) {
       return { ok: false, error: "只能收回自己傳的訊息" };
     }

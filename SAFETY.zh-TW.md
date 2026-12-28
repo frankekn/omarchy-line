@@ -15,10 +15,10 @@
   轉移流程，因為那個流程可能讓你的手機被登出。你的手機一直是主要裝置。
 - **不自己送東西。** 訊息、檔案、貼圖、表情回應或收回，只有你在面板、
   [網頁版](docs/web.zh-TW.md)，或在未設 `ENIL_READONLY=1`／`ENIL_AGENT_DRAFT_ONLY=1`
-  時透過明確的 CLI／MCP 指令操作，才會送到 LINE。你在網頁版確認轉傳圖片、影片或檔案後，daemon
+  時透過明確的 CLI／MCP 指令操作，才會送到 LINE。你在網頁版確認轉傳圖片、影片或檔案，或 agent 轉傳後，daemon
   若沒有原檔會先向 LINE 下載再送出，中途關閉網頁也會繼續；上傳開始前登出或帳號受限制則會取消。
   已讀預設只送給你正在看的那個聊天室，
-  或你在網頁版聊天列表標記已讀的聊天室，
+  你在網頁版聊天列表標記已讀的聊天室，或 agent 用 MCP 工具 `mark_read` 標記已讀的聊天室，
   也可透過 `ENIL_READ_RECEIPT_MODE` 在所有 Client 統一切為 `manual` 或 `off`。在 `Center of screen` 和
   `App window` 位置，按 Esc 回到清單後，聊天室還會留在右欄，但在你再次看它之前，
   它不會送出已讀。點進回覆框可回到對話。往上翻閱歷史或開啟圖片檢視器時，面板會
@@ -100,9 +100,10 @@
   的一方看得到你的訊息、web key 和登入 cookie；通道也必須拒絕一般 HTTP，因為
   daemon 分不出它和 https。再設定 `ENIL_WEB_ACCESS_TEAM` 和 `ENIL_WEB_ACCESS_AUD`，
   你的 Cloudflare Access 規則放行的人就不用 web key，這時那條規則是唯一的門。
-  能用網頁的人也能用同一個網址的 `/mcp`，讓 AI agent 有同樣的權限：它不用問你，就能
-  讀你的訊息、傳送，以及刪除 daemon 裡的訊息和聊天；讀到的內容會送到營運它的公司。它不能
-  傳送或取得檔案。
+  能用網頁的人也能用同一個網址的 `/mcp`，讓 AI agent 有同樣的權限。它不用問你，就能
+  讀你的訊息、傳送文字和貼圖、在聊天室之間轉傳圖片、影片和檔案、按表情、標記已讀、
+  對所有人收回你的訊息，以及刪除 daemon 裡的訊息和聊天。讀到的內容會送到營運它的公司。它不能
+  傳送 daemon 主機上或它自己的檔案，也不能下載檔案。
   細節見
   [docs/web.zh-TW.md](docs/web.zh-TW.md)。
 - **不把憑證放進 repo。** LINE session token 與金鑰存在
