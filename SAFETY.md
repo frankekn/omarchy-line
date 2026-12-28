@@ -160,7 +160,10 @@ of them must update this page in the same commit.
   finds that address, keyless Tailscale sign-in is off, and wrong keys from
   strangers can lock sign-in for a while. Whoever ends TLS for that tunnel
   can read your messages, the web key and the sign-in cookie, and the tunnel
-  must refuse plain HTTP, which the daemon cannot tell from https.
+  must refuse plain HTTP, which the daemon cannot tell from https. Setting
+  `ENIL_WEB_ACCESS_TEAM` and `ENIL_WEB_ACCESS_AUD` as well lets everyone your
+  Cloudflare Access policy allows in without the web key, so that policy is
+  then the only gate.
   [docs/web.md](docs/web.md) has the details.
 - **It does not put credentials in the repository.** The LINE session token
   and keys live in `~/.local/state/enil/storage.json` (or under
@@ -197,6 +200,9 @@ read receipt and cannot lift an account restriction.
   queues; simultaneous lookups for the same group and session share one fetch.
   Cache misses use a separate lane of at most two lookups with up to 16 queued,
   without taking a media slot. Session checks and restriction handling still apply.
+- With Cloudflare Access sign-in on, the daemon fetches your team's public
+  signing keys from `<team>.cloudflareaccess.com`, at most hourly unless a
+  token names an unknown key or a fetch fails. It sends no account data.
 - A FLEX message can name images on any public HTTPS host, and the daemon
   downloads them so the panel can show them. That host sees your IP address
   and roughly when the image was fetched. The request is a plain `GET` with

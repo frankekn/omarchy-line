@@ -31,7 +31,7 @@ omarchy-line 分成兩半，各自是獨立的 process。這一頁說明兩半�
   `assets.ts`、`https.ts`、`bridge.ts`、`state-feed.ts`、`event-replay.ts`、
   `files.ts`、`media-sniff.ts`、
   `transcode.ts`、`uploads.ts`、`push.ts`、`push-store.ts`、`push-watchers.ts`、
-  `auth.ts`、`tailscale.ts`、`tls.ts`、`notices.ts`、`http.ts`、`shared.ts`，
+  `auth.ts`、`tailscale.ts`、`cloudflare-access.ts`、`tls.ts`、`notices.ts`、`http.ts`、`shared.ts`，
   以及包含 `message-node.js` 與 `view-messages.js` 的 `public/js/*`）。
 - **TUI**（`enil-tui`，位於 `tui/src/`）透過同一個 unix socket 與 `state.json`
   契約運作（`lib.rs` 匯出 `client` 與 `model`，搭配 `main.rs`、
@@ -237,7 +237,8 @@ systemd：inactive 或 failed 的 unit 用 `start`，不用 `restart`。同一�
   `ENIL_REQUEST_TIMEOUT_MS`、`ENIL_LINE_IPV4`、`ENIL_MEDIA_MAX_AGE_DAYS`、`ENIL_MEDIA_MAX_MB`、
   `ENIL_MEDIA_AUTO_DOWNLOAD`、`ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`、
   `ENIL_READ_RECEIPT_MODE`、`ENIL_WEB_ADDR`、`ENIL_WEB_KEY`、
-  `ENIL_WEB_TAILSCALE_LOGIN` 和 `ENIL_WEB_PUBLIC_ORIGIN`。另外還有 `Q_DEBUG`
+  `ENIL_WEB_TAILSCALE_LOGIN`、`ENIL_WEB_PUBLIC_ORIGIN`、`ENIL_WEB_ACCESS_TEAM` 和
+  `ENIL_WEB_ACCESS_AUD`。另外還有 `Q_DEBUG`
   和 `NODE_DEBUG`：兩個 npm 相依套件
   透過 Node 的 `process.env` 讀它們，沒列出的名稱會直接丟錯誤，而少了 `Q_DEBUG`
   daemon 根本啟動不了。

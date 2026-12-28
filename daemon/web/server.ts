@@ -78,6 +78,7 @@ import {
   queryLogsConfig,
   StateFeed,
 } from "./bridge.ts";
+import { CloudflareAccess, parseAccessConfig } from "./cloudflare-access.ts";
 import { serveFile, Uploads } from "./files.ts";
 import { json, securityHeaders, status } from "./http.ts";
 import { BIND_RETRY_MS, startTailscaleHttps } from "./https.ts";
@@ -137,6 +138,14 @@ export interface WebOptions {
    * not.
    */
   publicOrigin?: string;
+  /**
+   * ENIL_WEB_ACCESS_TEAM and ENIL_WEB_ACCESS_AUD: the Cloudflare Access team
+   * and application whose signed-in users need no web key on `publicOrigin`.
+   */
+  accessTeam?: string;
+  accessAud?: string;
+  /** Custom fetch for the Access signing keys in tests. */
+  accessFetch?: typeof fetch;
   /** Where the page's files are; tests point it elsewhere. */
   publicDir?: URL;
   log?: (line: string) => void;
@@ -411,13 +420,28 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     parseAddr(opts.addr)?.hostname,
     log,
   );
-  // "unknown" means Tailscale did not answer: a retryable 503, never the 401
-  // that makes the page show the key form and drop its cached chats.
+  const accessConfig = parseAccessConfig(opts.accessTeam, opts.accessAud);
+  const cloudflare = accessConfig && publicOrigin
+    ? new CloudflareAccess(accessConfig, log, opts.accessFetch)
+    : null;
+  if (cloudflare) {
+    log("[web] cloudflare access sign-in: on");
+  } else if (opts.accessTeam?.trim() || opts.accessAud?.trim()) {
+    log(
+      "[web] cloudflare access sign-in: off (needs ENIL_WEB_PUBLIC_ORIGIN, " +
+        "ENIL_WEB_ACCESS_TEAM and the 64-digit ENIL_WEB_ACCESS_AUD)",
+    );
+  }
+  // "unknown" means Tailscale or Cloudflare did not answer: a retryable 503,
+  // never the 401 that makes the page show the key form and drop its cached
+  // chats.
   const access = async (
     req: Request,
+    viaPublic: boolean,
     remoteAddress?: string,
   ): Promise<"in" | "out" | "unknown"> => {
     if (auth.signedIn(req)) return "in";
+    if (viaPublic && cloudflare) return cloudflare.verdict(req);
     const verdict = await tailscale.verdict(req, remoteAddress);
     return verdict === "owner" ? "in" : verdict === "other" ? "out" : "unknown";
   };
@@ -644,7 +668,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       if (ASSET_RE.test(path)) return serveAsset(assets, path, req);
     }
     if (get && path === "/api/session") {
-      const result = await access(req, remoteAddress);
+      const result = await access(req, viaPublic, remoteAddress);
       if (closed || result === "unknown") return status(503);
       return json({ signedIn: result === "in" });
     }
@@ -677,7 +701,7 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
 
     const profileRoute = PROFILE_API_RE.exec(path);
     if (!path.startsWith("/api/") && !profileRoute) return status(404);
-    const allowed = await access(req, remoteAddress);
+    const allowed = await access(req, viaPublic, remoteAddress);
     if (allowed === "unknown") return status(503);
     if (allowed === "out") return status(401);
     if (closed) return status(503);
@@ -1285,6 +1309,8 @@ if (import.meta.main) {
     key: Deno.env.get("ENIL_WEB_KEY"),
     tailscaleLogin: Deno.env.get("ENIL_WEB_TAILSCALE_LOGIN"),
     publicOrigin: Deno.env.get("ENIL_WEB_PUBLIC_ORIGIN"),
+    accessTeam: Deno.env.get("ENIL_WEB_ACCESS_TEAM"),
+    accessAud: Deno.env.get("ENIL_WEB_ACCESS_AUD"),
     https: httpsCfg.enabled,
     httpsPort: httpsCfg.port,
     stateDir,

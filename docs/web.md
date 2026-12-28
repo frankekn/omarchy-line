@@ -18,6 +18,8 @@ The page is off by default. It starts when `ENIL_WEB_ADDR` is set.
 | `ENIL_WEB_TAILSCALE_LOGIN` | Which Tailscale account's devices can use the page without a key. Unset: the account that owns this machine. An exact `LoginName`, such as `owner@example.com` or `owner@github`: that account. `off`: nobody; every device needs the key. |
 | `ENIL_WEB_HTTPS` | Controls the automatic companion Tailscale HTTPS listener (default enabled on tailnet IPs, listening on `port + 1`). Set to `0` to disable, or a port number (e.g. `8443`) to override the port. |
 | `ENIL_WEB_PUBLIC_ORIGIN` | The `https://host[:port]` a tunnel serves the page under. See [Behind your own tunnel](#behind-your-own-tunnel). Unset: only `ENIL_WEB_ADDR` is accepted. |
+| `ENIL_WEB_ACCESS_TEAM` | Your Cloudflare Access team name: `example` for `example.cloudflareaccess.com`. See [Sign in with Cloudflare Access](#sign-in-with-cloudflare-access). Unset: every browser on the public origin needs the key. |
+| `ENIL_WEB_ACCESS_AUD` | The 64-digit Application Audience (AUD) tag of the Access application in front of the page. Needed with `ENIL_WEB_ACCESS_TEAM`. |
 
 With a valid `ENIL_WEB_KEY`, the daemon logs
 `[web] sign in: http://100.64.0.1:3440/` at start, without showing the key.
@@ -824,7 +826,8 @@ ENIL_WEB_PUBLIC_ORIGIN=https://line.example.com
 - Cookies set through the public name carry `Secure`.
 - Keyless Tailscale sign-in is off while this is set, whatever
   `ENIL_WEB_TAILSCALE_LOGIN` says. Behind a tunnel the source address is the
-  tunnel's, not the browser's, so every browser needs the web key. So does
+  tunnel's, not the browser's, so every browser needs the web key, unless
+  [Cloudflare Access](#sign-in-with-cloudflare-access) signs it in. So does
   a remote panel (`ENIL_REMOTE_KEY`), and so do the phone app's own requests,
   which get 401 without it.
 
@@ -833,10 +836,54 @@ uploads, the web key and the sign-in cookie. Use a tunnel you trust, and type
 the key into the sign-in page instead of opening a `?key=` link, which can
 stay in the provider's logs.
 
-On a public address the web key is the only gate, so use a long random one.
+Without Cloudflare Access sign-in, on a public address the web key is the
+only gate, so use a long random one.
 Ten wrong keys in ten minutes block sign-in for everyone, the correct key
 included, so anyone who finds the address can lock you out for a while. Put
 the tunnel provider's own access control in front if that matters to you.
+
+### Sign in with Cloudflare Access
+
+When the tunnel is a Cloudflare Tunnel with a Cloudflare Access application in
+front, the daemon can accept the people Access lets in without asking for the
+web key as well. Set both values beside `ENIL_WEB_PUBLIC_ORIGIN`:
+
+```sh
+ENIL_WEB_ACCESS_TEAM=example
+ENIL_WEB_ACCESS_AUD=<the application's AUD tag>
+```
+
+**Access is then the only gate.** Everyone its policy allows can read and send
+your messages. Allow named email addresses, never everyone.
+
+- The daemon verifies the signature of the `Cf-Access-Jwt-Assertion` header
+  against the team's public keys, which it fetches from
+  `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`. It also checks
+  the team, the application, the expiry and that the token names a user's
+  email. A missing or invalid token, or a service token, still needs the web
+  key.
+- This applies only to requests for the public origin.
+- If a new key cannot be fetched, the daemon answers 503 and the page retries.
+  Keys it already has keep working until the next successful fetch.
+- With either value missing or malformed, or no usable
+  `ENIL_WEB_PUBLIC_ORIGIN`, this stays off and the key is required. The daemon
+  logs `[web] cloudflare access sign-in: on` or `off` at start.
+- The web key still works and stays the fallback.
+- "Leave web page" does not end the Access session, so the page opens again
+  without a key. To end it, open `/cdn-cgi/access/logout` on the public origin.
+- Bind `ENIL_WEB_ADDR` to `127.0.0.1`, or to an address only `cloudflared` can
+  reach. Someone who can reach the daemon directly can use an Access token
+  until it expires, even after you revoke their session in Cloudflare. A
+  shorter session duration on the Access application limits that time.
+- After you remove someone from the Access policy, revoke their session in
+  Cloudflare and restart the daemon: an open WebSocket stays authorized until
+  it disconnects. If they ever had the web key, change it too.
+- Create the Access application and set `originRequest.access` (`required`,
+  `teamName`, `audTag`) in the `cloudflared` configuration before you add the
+  DNS record. Requests can pass Cloudflare's edge in the first seconds after
+  the record appears; `cloudflared` then refuses them.
+- Recreating the Access application gives it a new AUD tag. Update both
+  places.
 
 ## Remote proxy mode (pure client for QML Panel / CLI)
 
