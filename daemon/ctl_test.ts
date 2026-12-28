@@ -149,6 +149,7 @@ Deno.test("MCP without host files hides and refuses the tools that use a host pa
         ok: true,
         id: "m1",
         avatarPath: "/nonexistent/media/a.jpg",
+        note: "open '/nonexistent/drafts.json'",
       });
     },
   });
@@ -181,24 +182,35 @@ Deno.test("MCP without host files hides and refuses the tools that use a host pa
   assertEquals(JSON.parse(text(await call("send_message"))), {
     ok: true,
     id: "m1",
+    note: "open '<state>/drafts.json'",
   });
   assertEquals(calls, [{ cmd: "send", chat: "u1", text: "hi" }]);
   const missing = text(await call("list_chats"));
   assertEquals(missing.includes("/nonexistent"), false, missing);
 });
 
-Deno.test("a command the daemon does not answer in time warns against repeating it", async () => {
+Deno.test("a command the daemon took but did not answer warns against repeating it", async () => {
   const dir = await Deno.makeTempDir({ prefix: "enil-ctl-timeout-" });
   const listener = Deno.listen({ transport: "unix", path: `${dir}/sock` });
-  const accepted = listener.accept();
-  try {
-    await assertRejects(
-      () => sendSocketCommand(`${dir}/sock`, { cmd: "send" }, 50),
+  const send = (timeoutMs: number) =>
+    assertRejects(
+      () => sendSocketCommand(`${dir}/sock`, { cmd: "send" }, timeoutMs),
       Error,
       "may still take effect",
     );
+  try {
+    const silent = listener.accept();
+    const late = await send(50);
+    assertEquals(late.message.startsWith("No reply from the daemon"), true);
+    (await silent).close();
+    const dropped = listener.accept().then(async (conn) => {
+      await conn.read(new Uint8Array(1024));
+      conn.close();
+    });
+    const closed = await send(5_000);
+    assertEquals(closed.message.startsWith("The daemon closed"), true);
+    await dropped;
   } finally {
-    (await accepted).close();
     listener.close();
     await Deno.remove(dir, { recursive: true });
   }
@@ -218,7 +230,9 @@ Deno.test("MCP initialize answers the client's protocol version, or the newest o
   for (
     const [asked, answered] of [
       ["2024-11-05", "2024-11-05"],
+      ["2025-03-26", "2024-11-05"],
       ["2025-06-18", "2025-06-18"],
+      ["2099-01-01", "2025-11-25"],
       ["1999-01-01", "2025-11-25"],
       [undefined, "2025-11-25"],
     ]
