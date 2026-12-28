@@ -516,6 +516,37 @@ const strings = {
   searchJumping: ["正在找這則訊息…", "Finding the message…"],
   // Account actions at the bottom of the settings dialog.
   profiles: ["多帳號", "Profiles"],
+  agentConnect: ["連接 AI", "Connect an AI"],
+  agentConnectNote: [
+    "把複製的內容貼給你的 AI。登入後，它能讀取、傳送和刪除你的訊息。",
+    "Paste the copied text to your AI. After you sign in, it can read, send and delete your messages.",
+  ],
+  agentConnectText: [
+    `請連接我的 LINE。這是 MCP 伺服器（Streamable HTTP）：
+{url}
+
+用 OAuth 登入（授權碼流程，PKCE S256）：
+用戶端編號（client ID）：{clientId}
+用戶端密碼（client secret）：沒有，請留空
+授權網址：{authorizeUrl}
+權杖網址：{tokenUrl}
+resource：{url}
+
+請把登入頁給我，我會輸入信箱和驗證碼。不要向我要密碼。
+連接好後，列出我最近的 LINE 聊天。`,
+    `Please connect to my LINE. This is the MCP server (Streamable HTTP):
+{url}
+
+Sign in with OAuth (authorization code flow, PKCE S256):
+Client ID: {clientId}
+Client secret: none, leave it empty
+Authorization URL: {authorizeUrl}
+Token URL: {tokenUrl}
+resource: {url}
+
+Give me the sign-in page. I will enter my email and the emailed code. Do not ask me for a password.
+When you are connected, list my recent LINE chats.`,
+  ],
   account: ["帳號", "Account"],
   webSignoutNote: [
     "只登出這個瀏覽器，LINE 保持登入。",

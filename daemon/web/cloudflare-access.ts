@@ -8,6 +8,7 @@ const FETCH_TIMEOUT_MS = 5_000;
 const CLOCK_SKEW_S = 60;
 const TEAM_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const AUD_RE = /^[0-9a-f]{64}$/;
+const CLIENT_ID_RE = /^[\w-]{1,128}$/;
 const ALGORITHM = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 
 export interface AccessConfig {
@@ -27,6 +28,29 @@ export function parseAccessConfig(
     return null;
   }
   return { issuer: `https://${name}.cloudflareaccess.com`, auds };
+}
+
+export interface AgentAccess {
+  url: string;
+  clientId: string;
+  authorizeUrl: string;
+  tokenUrl: string;
+}
+
+export function agentAccess(
+  config: AccessConfig,
+  origin: string,
+  clientId: string | undefined,
+): AgentAccess | null {
+  const id = (clientId ?? "").trim();
+  if (!CLIENT_ID_RE.test(id)) return null;
+  const oauth = `${config.issuer}/cdn-cgi/access/oauth`;
+  return {
+    url: `${origin}/mcp`,
+    clientId: id,
+    authorizeUrl: `${oauth}/authorization`,
+    tokenUrl: `${oauth}/token`,
+  };
 }
 
 function decodeJson(part: string): Record<string, unknown> | null {

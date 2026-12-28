@@ -18,6 +18,7 @@ LINE 帳號裡多出裝置。
 | `ENIL_WEB_PUBLIC_ORIGIN` | 穿透通道對外提供網頁的 `https://host[:port]`。見[走自己的穿透通道](#走自己的穿透通道)。不設定：只接受 `ENIL_WEB_ADDR`。 |
 | `ENIL_WEB_ACCESS_TEAM` | Cloudflare Access 的 team 名稱：`example.cloudflareaccess.com` 就填 `example`。見[用 Cloudflare Access 登入](#用-cloudflare-access-登入)。不設定：公開網址上的每個瀏覽器都要輸入 key。 |
 | `ENIL_WEB_ACCESS_AUD` | 網頁前面那個 Access 應用的 64 位 Application Audience（AUD）tag。多個值用逗號分開，例如要加上[agent](#讓-ai-agent-進來)時。要和 `ENIL_WEB_ACCESS_TEAM` 一起設定。 |
+| `ENIL_WEB_MCP_CLIENT_ID` | agent 登入 `/mcp` 用的 OAuth 用戶端編號。設定後，「設定」裡會出現**連接 AI**。見[讓 AI agent 進來](#讓-ai-agent-進來)。不設定：不顯示按鈕。 |
 
 設定有效的 `ENIL_WEB_KEY` 時，daemon 啟動會記錄
 `[web] sign in: http://100.64.0.1:3440/`，不會顯示 key。daemon 自行產生新 key 時，
@@ -650,6 +651,29 @@ LINE 已經沒有的內容，刪除後救不回來。它讀到的內容會送到
 2. 把它的 AUD tag 用逗號加到 `ENIL_WEB_ACCESS_AUD`，也加到 `cloudflared` 設定的
    `audTag`，然後重新啟動兩者。
 3. 把 `https://<你的主機>/mcp` 交給 agent。它會開啟 Access 登入頁，你用規則允許的信箱登入。
+
+有些 agent 不會自己註冊，而是要你填用戶端編號。先替它們註冊一個公開用戶端，網頁就能提供
+登入資訊：
+
+1. 在 `/mcp` 應用允許每個 agent 的 redirect URL，再用相同的網址註冊用戶端。team 名稱和
+   網址請換成你自己的：
+
+   ```bash
+   curl https://example.cloudflareaccess.com/cdn-cgi/access/oauth/registration \
+     -H 'content-type: application/json' \
+     -d '{"client_name":"LINE agents","redirect_uris":["https://agent.example.com/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}'
+   ```
+
+2. 把回應裡的 `client_id` 填到 `ENIL_WEB_MCP_CLIENT_ID`，然後重新啟動 daemon。這個編號不是
+   祕密，使用它的人仍然要通過 Access 登入。
+3. 在「設定」按**連接 AI**，把複製的內容貼給 agent。接著你只要輸入信箱和 Access 寄來的
+   驗證碼。
+
+有另一個應用保護 `/` 時，Access 會用登入頁回應網頁的標準 metadata 路徑，去那裡找的 agent
+什麼都找不到。要讓這些路徑有回應，請為這個主機加一條 Transform Rule（**Rewrite URL**），把
+`/.well-known/oauth-protected-resource` 和 `/.well-known/oauth-protected-resource/mcp`
+改寫成 `/.well-known/cloudflare-access-protected-resource/mcp`。那份文件只有網址和登入
+伺服器。
 
 不要在網頁自己的應用打開 Managed OAuth。否則 Access 會對網頁的背景請求回 401，而不是導向
 登入頁；登入到期時，網頁就會顯示 web key 表單，並清掉快取的聊天。

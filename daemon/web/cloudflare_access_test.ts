@@ -428,6 +428,56 @@ Deno.test("/mcp answers whoever Access signed in, and nobody else", async () => 
   });
 });
 
+Deno.test("the page learns how an agent signs in only when /mcp has a client", async () => {
+  const { fetchKeys } = certs();
+  const jwt = { "cf-access-jwt-assertion": await token() };
+  const mcp = {
+    protocolVersions: ["2025-11-25"],
+    handle: () => Promise.resolve(null),
+  };
+  const ask = (headers: Record<string, string>) =>
+    request(PUBLIC_HOST, "/api/agent", headers);
+  const on = { accessFetch: fetchKeys, mcp, mcpClientId: " client-1 " };
+  await withWeb(on, async (web, logs) => {
+    const res = await web.handle(ask(jwt));
+    assertEquals(await res.json(), {
+      agent: {
+        url: `${PUBLIC_ORIGIN}/mcp`,
+        clientId: "client-1",
+        authorizeUrl: `${ISSUER}/cdn-cgi/access/oauth/authorization`,
+        tokenUrl: `${ISSUER}/cdn-cgi/access/oauth/token`,
+      },
+    });
+    assertEquals((await web.handle(ask({}))).status, 401);
+    assertEquals(
+      (await web.handle(ask({ ...jwt, "sec-fetch-site": "cross-site" })))
+        .status,
+      403,
+    );
+    assertEquals(logs.some((line) => line.includes("connect an AI")), false);
+  });
+  for (
+    const [off, warns] of [
+      [{ mcpClientId: undefined }, false],
+      [{ mcpClientId: "two words" }, true],
+      [{ mcp: undefined }, true],
+    ] as const
+  ) {
+    await withWeb({ ...on, ...off }, async (web, logs) => {
+      const res = await web.handle(ask(jwt));
+      assertEquals(await res.json(), { agent: null });
+      assertEquals(
+        logs.some((line) => line.includes("connect an AI: off")),
+        warns,
+      );
+    });
+  }
+  await withWeb({ ...on, accessTeam: undefined }, async (web, logs) => {
+    assertEquals((await web.handle(ask(jwt))).status, 401);
+    assert(logs.some((line) => line.includes("connect an AI: off")));
+  });
+});
+
 Deno.test("/mcp refuses the 33rd request at once and recovers afterwards", async () => {
   const { fetchKeys } = certs();
   const headers = {

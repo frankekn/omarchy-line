@@ -300,6 +300,7 @@ async function run(mode) {
     ENIL_WEB_PUBLIC_ORIGIN: "https://line.example.com",
     ENIL_WEB_ACCESS_TEAM: "example-team",
     ENIL_WEB_ACCESS_AUD: "a".repeat(64),
+    ENIL_WEB_MCP_CLIENT_ID: "example-client",
     DENO_NO_PROMPT: "1",
     DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(temp, "no-system-bus")}`,
   };
@@ -372,6 +373,12 @@ async function run(mode) {
         await (await fetch("/api/session")).json()
       ),
       { signedIn: true },
+    );
+    assert.equal(
+      await page.evaluate(async () =>
+        (await (await fetch("/api/agent")).json()).agent.clientId
+      ),
+      "example-client",
     );
     await checkSocket(page);
     await checkMcp(page, stateDir);

@@ -277,6 +277,7 @@ async function main() {
       publicOrigin: Deno.env.get("ENIL_WEB_PUBLIC_ORIGIN"),
       accessTeam: Deno.env.get("ENIL_WEB_ACCESS_TEAM"),
       accessAud: Deno.env.get("ENIL_WEB_ACCESS_AUD"),
+      mcpClientId: Deno.env.get("ENIL_WEB_MCP_CLIENT_ID"),
       https: httpsCfg.enabled,
       httpsPort: httpsCfg.port,
       stateDir: STATE_DIR,
