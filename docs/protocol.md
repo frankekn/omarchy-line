@@ -385,7 +385,7 @@ Tailscale owner, or a verified Cloudflare Access token on the public origin.
 `application/json`, up to 256 KiB. A request gets a JSON reply; a notification
 or a response gets 202. Other methods get 405, because the server opens no
 event stream and keeps no MCP session. Batches and an unsupported
-`MCP-Protocol-Version` get 400. A ninth request at the same time gets 503.
+`MCP-Protocol-Version` get 400. More than 32 requests at the same time get 503.
 
 When the `version` frame advertises `probeIds: true`, the bridge echoes a
 positive safe integer `probe` from a `ping` in its `pong`. Use the compact

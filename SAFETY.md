@@ -165,9 +165,9 @@ of them must update this page in the same commit.
   Cloudflare Access policy allows in without the web key, so that policy is
   then the only gate.
   Whoever may use the page may also use `/mcp` on the same address, which
-  gives an AI agent the same reach: it can read your messages and send without
-  asking you, and what it reads goes to the company that runs it. It cannot
-  send or fetch files.
+  gives an AI agent the same reach: it can read your messages, send, and
+  delete messages and chats from the daemon without asking you, and what it
+  reads goes to the company that runs it. It cannot send or fetch files.
   [docs/web.md](docs/web.md) has the details.
 - **It does not put credentials in the repository.** The LINE session token
   and keys live in `~/.local/state/enil/storage.json` (or under

@@ -904,10 +904,12 @@ your messages. Allow named email addresses, never everyone.
 same sign-in as the page, so an agent on another machine can use LINE as you
 do, without the page.
 
-**An agent you let in can read your messages and send, without asking you.**
-What it reads goes to the company that runs it. A message from anyone can also
-contain text that tries to give the agent orders. `ENIL_READONLY` and the
-other `enil-mcp` limits do not apply here.
+**An agent you let in can read your messages, send, and delete messages and
+chats from the daemon, without asking you.** What it deletes cannot be
+recovered if LINE no longer has it. What it reads goes to the company that
+runs it. A message from anyone can also contain text that tries to give the
+agent orders. `ENIL_READONLY` and the other `enil-mcp` limits do not apply
+here.
 
 A hosted agent signs in with OAuth, which Cloudflare Access can provide:
 
@@ -923,8 +925,9 @@ Do not turn on Managed OAuth in the page's own application. Access then answers
 the page's background requests with 401 instead of its sign-in, so an expired
 session shows the web key form and clears the page's cached chats.
 
-To stop an agent, revoke your session in Cloudflare or delete the `/mcp`
-application.
+To stop an agent, revoke the existing tokens of the `/mcp` application in
+Cloudflare. Delete the application, or remove yourself from its policy, to stop
+new sign-ins as well.
 
 The tools are those of `enil-mcp`, without `send_file`, `download_media` and
 `download_album_photo`. These use file paths on the daemon's machine, which

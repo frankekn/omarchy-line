@@ -100,8 +100,9 @@
   的一方看得到你的訊息、web key 和登入 cookie；通道也必須拒絕一般 HTTP，因為
   daemon 分不出它和 https。再設定 `ENIL_WEB_ACCESS_TEAM` 和 `ENIL_WEB_ACCESS_AUD`，
   你的 Cloudflare Access 規則放行的人就不用 web key，這時那條規則是唯一的門。
-  能用網頁的人也能用同一個網址的 `/mcp`，讓 AI agent 有同樣的權限：它能讀你的訊息，也能
-  不問你就傳送，讀到的內容會送到營運它的公司。它不能傳送或取得檔案。
+  能用網頁的人也能用同一個網址的 `/mcp`，讓 AI agent 有同樣的權限：它不用問你，就能
+  讀你的訊息、傳送，以及刪除 daemon 裡的訊息和聊天；讀到的內容會送到營運它的公司。它不能
+  傳送或取得檔案。
   細節見
   [docs/web.zh-TW.md](docs/web.zh-TW.md)。
 - **不把憑證放進 repo。** LINE session token 與金鑰存在

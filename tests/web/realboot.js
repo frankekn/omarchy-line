@@ -246,9 +246,12 @@ async function checkSocket(page) {
   assert.equal(result.reply.error, "尚未登入");
 }
 
-async function checkMcp(page) {
-  const [profiles, chats] = await page.evaluate(() =>
-    Promise.all(["list_profiles", "list_chats"].map(async (name, id) => {
+async function checkMcp(page, stateDir) {
+  const [profiles, chats, sendFile] = await page.evaluate(() =>
+    Promise.all(["list_profiles", "list_chats", "send_file"].map(async (
+      name,
+      id,
+    ) => {
       const response = await fetch("/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -266,6 +269,11 @@ async function checkMcp(page) {
   assert.equal(profiles.failed, undefined, profiles.value);
   assert.equal(JSON.parse(profiles.value).data.profiles[0].name, "default");
   assert.equal(chats.failed, undefined, chats.value);
+  assert.ok(!`${profiles.value}${chats.value}`.includes(stateDir));
+  assert.deepEqual(sendFile, {
+    failed: true,
+    value: "Unknown tool: send_file",
+  });
 }
 
 async function run(mode) {
@@ -366,7 +374,7 @@ async function run(mode) {
       { signedIn: true },
     );
     await checkSocket(page);
-    await checkMcp(page);
+    await checkMcp(page, stateDir);
     const upload = await page.evaluate(async () => {
       const response = await fetch("/api/upload?name=realboot.txt", {
         method: "POST",

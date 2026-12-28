@@ -639,9 +639,9 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
 同一個網址的 `/mcp` 是 MCP 伺服器（Streamable HTTP）。它接受和網頁相同的登入，所以
 另一台機器上的 agent 不用經過網頁，就能像你一樣使用 LINE。
 
-**你放行的 agent 能讀你的訊息，也能直接傳送，不會先問你。** 它讀到的內容會送到營運它的
-公司。任何人傳來的訊息也可能夾帶想指揮 agent 的文字。`ENIL_READONLY` 和 `enil-mcp` 的
-其他限制在這裡不適用。
+**你放行的 agent 能讀你的訊息、直接傳送，也能刪除 daemon 裡的訊息和聊天，不會先問你。**
+LINE 已經沒有的內容，刪除後救不回來。它讀到的內容會送到營運它的公司。任何人傳來的訊息
+也可能夾帶想指揮 agent 的文字。`ENIL_READONLY` 和 `enil-mcp` 的其他限制在這裡不適用。
 
 雲端 agent 用 OAuth 登入，Cloudflare Access 可以提供：
 
@@ -654,7 +654,8 @@ ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
 不要在網頁自己的應用打開 Managed OAuth。否則 Access 會對網頁的背景請求回 401，而不是導向
 登入頁；登入到期時，網頁就會顯示 web key 表單，並清掉快取的聊天。
 
-要停用 agent，請在 Cloudflare 撤銷你的登入，或刪除 `/mcp` 應用。
+要停用 agent，請在 Cloudflare 撤銷 `/mcp` 應用現有的 token。要連新的登入也擋掉，就刪除這個
+應用，或把自己從它的規則移除。
 
 工具和 `enil-mcp` 相同，但沒有 `send_file`、`download_media` 和
 `download_album_photo`。它們使用 daemon 主機上的檔案路徑，會讓別處的 agent 能傳出主機上的

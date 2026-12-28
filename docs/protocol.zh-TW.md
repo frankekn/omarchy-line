@@ -321,7 +321,7 @@ Tailscale 擁有者的裝置，或在公開網址上通過驗證的 Cloudflare A
 `POST /mcp` 需要同樣的登入，每次接受一則 `application/json` 的 JSON-RPC 訊息，上限
 256 KiB。request 會得到 JSON 回覆；notification 或 response 得到 202。其他方法回 405，因為
 伺服器不開事件串流，也不保存 MCP session。批次訊息和不支援的 `MCP-Protocol-Version` 回
-400。同時的第九個請求回 503。
+400。同時超過 32 個請求時回 503。
 
 `version` 幀標示 `probeIds: true` 時，bridge 會在 `pong` 原樣帶回 `ping` 的 `probe` 編號，
 編號須為 JavaScript 可精確表示的正整數。使用 `{"web":"ping","probe":23}` 或 `{"web":"ping"}`
