@@ -1,0 +1,330 @@
+import { assert, assertEquals } from "@std/assert";
+import {
+  type AccessVerdict,
+  CloudflareAccess,
+  parseAccessConfig,
+} from "./cloudflare-access.ts";
+import { base64urlEncode } from "./push-crypto.ts";
+import { createWeb } from "./server.ts";
+
+const TEAM = "example-team";
+const AUD = "a".repeat(64);
+const ISSUER = `https://${TEAM}.cloudflareaccess.com`;
+const KEY = "test-key-0123456789abcdef";
+const LOCAL = "127.0.0.1:3440";
+const PUBLIC_HOST = "line.example.com";
+const PUBLIC_ORIGIN = `https://${PUBLIC_HOST}`;
+const ALGORITHM = {
+  name: "RSASSA-PKCS1-v1_5",
+  hash: "SHA-256",
+  modulusLength: 2048,
+  publicExponent: new Uint8Array([1, 0, 1]),
+};
+
+const signer = await crypto.subtle.generateKey(ALGORITHM, true, [
+  "sign",
+  "verify",
+]);
+const stranger = await crypto.subtle.generateKey(ALGORITHM, true, [
+  "sign",
+  "verify",
+]);
+const publicJwk = await crypto.subtle.exportKey("jwk", signer.publicKey);
+
+const encode = (value: unknown) =>
+  base64urlEncode(new TextEncoder().encode(JSON.stringify(value)));
+
+async function token(
+  claims: Record<string, unknown> = {},
+  header: Record<string, unknown> = {},
+  key = signer.privateKey,
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const signed = `${encode({ alg: "RS256", kid: "k1", ...header })}.${
+    encode({
+      iss: ISSUER,
+      aud: [AUD],
+      email: "owner@example.com",
+      sub: "user-1",
+      iat: now,
+      nbf: now,
+      exp: now + 3600,
+      ...claims,
+    })
+  }`;
+  const signature = await crypto.subtle.sign(
+    ALGORITHM.name,
+    key,
+    new TextEncoder().encode(signed),
+  );
+  return `${signed}.${base64urlEncode(new Uint8Array(signature))}`;
+}
+
+const withToken = (jwt: string) =>
+  new Request(`http://${PUBLIC_HOST}/api/session`, {
+    headers: { "cf-access-jwt-assertion": jwt },
+  });
+
+function certs(kids = ["k1"]) {
+  const state = { calls: 0, up: true, kids, urls: [] as string[] };
+  const fetchKeys: typeof fetch = (input) => {
+    state.calls++;
+    state.urls.push(String(input));
+    if (!state.up) {
+      return Promise.resolve(new Response(null, { status: 502 }));
+    }
+    const keys = state.kids.map((kid) => ({ ...publicJwk, kid }));
+    return Promise.resolve(Response.json({ keys }));
+  };
+  return { state, fetchKeys };
+}
+
+function verifier(fetchKeys: typeof fetch, now?: () => number) {
+  const config = parseAccessConfig(TEAM, AUD);
+  assert(config);
+  const logs: string[] = [];
+  return {
+    access: new CloudflareAccess(
+      config,
+      (line) => logs.push(line),
+      fetchKeys,
+      now,
+    ),
+    logs,
+  };
+}
+
+Deno.test("parseAccessConfig needs a bare team name and a full AUD tag", () => {
+  assertEquals(parseAccessConfig(` ${TEAM.toUpperCase()} `, AUD), {
+    issuer: ISSUER,
+    aud: AUD,
+  });
+  for (
+    const [team, aud] of [
+      [undefined, AUD],
+      [TEAM, undefined],
+      ["", AUD],
+      [TEAM, ""],
+      [`${TEAM}.cloudflareaccess.com`, AUD],
+      ["evil.example/", AUD],
+      ["-team", AUD],
+      [TEAM, "abc"],
+      [TEAM, "g".repeat(64)],
+    ]
+  ) assertEquals(parseAccessConfig(team, aud), null, `${team} ${aud}`);
+});
+
+Deno.test("only a current user token signed for this application gets in", async () => {
+  const { state, fetchKeys } = certs();
+  const { access } = verifier(fetchKeys);
+  const now = Math.floor(Date.now() / 1000);
+  const good = await token();
+  assertEquals(await access.verdict(withToken(good)), "in");
+  assertEquals(state.urls, [`${ISSUER}/cdn-cgi/access/certs`]);
+
+  const [head, , signature] = good.split(".");
+  const refused: Record<string, string> = {
+    "not a token": "x.y.z",
+    "two parts": "a.b",
+    "another key": await token({}, {}, stranger.privateKey),
+    "swapped claims": `${head}.${
+      encode({
+        iss: ISSUER,
+        aud: [AUD],
+        email: "other@example.com",
+        nbf: now,
+        exp: now + 3600,
+      })
+    }.${signature}`,
+    "alg none": await token({}, { alg: "none" }),
+    "alg HS256": await token({}, { alg: "HS256" }),
+    "no kid": await token({}, { kid: undefined }),
+    "another application": await token({ aud: ["b".repeat(64)] }),
+    "aud as text": await token({ aud: AUD }),
+    "another team": await token({ iss: "https://evil.cloudflareaccess.com" }),
+    "expired": await token({ exp: now - 120 }),
+    "no expiry": await token({ exp: undefined }),
+    "not yet valid": await token({ nbf: now + 120 }),
+    "service token": await token({ email: undefined, common_name: "x.access" }),
+    "empty email": await token({ email: "" }),
+  };
+  for (const [name, jwt] of Object.entries(refused)) {
+    assertEquals(await access.verdict(withToken(jwt)), "out", name);
+  }
+  assertEquals(
+    await access.verdict(
+      new Request(`http://${PUBLIC_HOST}/`, {
+        headers: {
+          cookie: `CF_Authorization=${good}`,
+          "cf-access-authenticated-user-email": "owner@example.com",
+        },
+      }),
+    ),
+    "out",
+    "only the signed header counts",
+  );
+});
+
+Deno.test("signing keys are shared, refreshed, rotated and never guessed", async () => {
+  const start = Date.now();
+  let now = start;
+  const { state, fetchKeys } = certs();
+  const { access, logs } = verifier(fetchKeys, () => now);
+  const ask = async (kid = "k1"): Promise<AccessVerdict> =>
+    await access.verdict(
+      withToken(await token({ exp: start / 1000 + 86400 }, { kid })),
+    );
+
+  state.up = false;
+  assertEquals(await Promise.all([ask(), ask()]), ["unknown", "unknown"]);
+  assertEquals(state.calls, 1, "one lookup for concurrent requests");
+  now += 5_000;
+  assertEquals(await ask(), "unknown");
+  assertEquals(state.calls, 2);
+  assertEquals(logs.length, 1, "an outage is logged once");
+
+  state.up = true;
+  now += 5_000;
+  assertEquals(await ask(), "in");
+  assertEquals(await ask("k2"), "out", "an unknown key does not refetch yet");
+  assertEquals(state.calls, 3);
+  state.kids = ["k1", "k2"];
+  now += 30_000;
+  assertEquals(await ask("k2"), "in", "a rotated key is picked up");
+  assertEquals(state.calls, 4);
+
+  state.kids = ["k2"];
+  now += 60 * 60 * 1000;
+  assertEquals(await ask("k1"), "out", "a retired key stops working");
+  assertEquals(state.calls, 5);
+});
+
+async function withWeb(
+  extra: Partial<Parameters<typeof createWeb>[0]>,
+  run: (
+    web: Awaited<ReturnType<typeof createWeb>>,
+    logs: string[],
+  ) => Promise<void>,
+) {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-web-access-" });
+  const logs: string[] = [];
+  const web = await createWeb({
+    addr: LOCAL,
+    key: KEY,
+    stateDir,
+    https: false,
+    publicOrigin: PUBLIC_ORIGIN,
+    accessTeam: TEAM,
+    accessAud: AUD,
+    log: (line) => logs.push(line),
+    ...extra,
+  });
+  try {
+    await run(web, logs);
+  } finally {
+    web.close();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+}
+
+function request(
+  host: string,
+  path: string,
+  headers: Record<string, string>,
+  method = "GET",
+): Request {
+  return new Request(`http://${host}${path}`, {
+    method,
+    headers: { host, ...headers },
+  });
+}
+
+Deno.test("a verified Access user needs no web key, on the public origin only", async () => {
+  const { fetchKeys } = certs();
+  const jwt = { "cf-access-jwt-assertion": await token() };
+  await withWeb({ accessFetch: fetchKeys }, async (web, logs) => {
+    assert(logs.includes("[web] cloudflare access sign-in: on"));
+    const session = await web.handle(
+      request(PUBLIC_HOST, "/api/session", jwt),
+    );
+    assertEquals(await session.json(), { signedIn: true });
+    assertEquals(session.headers.has("set-cookie"), false);
+    const ws = (headers: Record<string, string>) =>
+      web.handle(request(PUBLIC_HOST, "/api/ws", headers));
+    assertEquals((await ws({ ...jwt, origin: PUBLIC_ORIGIN })).status, 400);
+    assertEquals(
+      (await ws({ ...jwt, origin: "https://evil.example" })).status,
+      403,
+    );
+    assertEquals((await ws({ origin: PUBLIC_ORIGIN })).status, 401);
+    assertEquals(
+      (await web.handle(
+        request(PUBLIC_HOST, "/api/signout", {
+          ...jwt,
+          origin: "https://evil.example",
+        }, "POST"),
+      )).status,
+      403,
+    );
+    const own = await web.handle(request(LOCAL, "/api/session", jwt));
+    assertEquals(await own.json(), { signedIn: false });
+    const forged = await web.handle(
+      request(PUBLIC_HOST, "/api/session", {
+        "cf-access-jwt-assertion": await token({}, {}, stranger.privateKey),
+      }),
+    );
+    assertEquals(await forged.json(), { signedIn: false });
+    const signin = await web.handle(
+      new Request(`http://${PUBLIC_HOST}/api/signin`, {
+        method: "POST",
+        headers: { host: PUBLIC_HOST, origin: PUBLIC_ORIGIN },
+        body: JSON.stringify({ key: KEY }),
+      }),
+    );
+    assertEquals(signin.status, 204, "the web key still works");
+  });
+});
+
+Deno.test("web answers 503, not the key form, while Cloudflare's keys are unavailable", async () => {
+  const { state, fetchKeys } = certs();
+  state.up = false;
+  const jwt = { "cf-access-jwt-assertion": await token() };
+  await withWeb({ accessFetch: fetchKeys }, async (web) => {
+    for (const path of ["/api/session", "/api/ws"]) {
+      const res = await web.handle(request(PUBLIC_HOST, path, jwt));
+      assertEquals(res.status, 503, path);
+    }
+  });
+});
+
+Deno.test("incomplete Access settings leave the web key required", async () => {
+  const jwt = { "cf-access-jwt-assertion": await token() };
+  const never: typeof fetch = () => {
+    throw new Error("must not fetch keys");
+  };
+  for (
+    const extra of [
+      { accessTeam: undefined },
+      { accessAud: undefined },
+      { accessAud: "short" },
+    ]
+  ) {
+    await withWeb({ ...extra, accessFetch: never }, async (web, logs) => {
+      assert(
+        logs.some((line) => line.includes("cloudflare access sign-in: off")),
+      );
+      const res = await web.handle(request(PUBLIC_HOST, "/api/session", jwt));
+      assertEquals(await res.json(), { signedIn: false });
+    });
+  }
+  await withWeb(
+    { publicOrigin: undefined, accessFetch: never },
+    async (web, logs) => {
+      assert(
+        logs.some((line) => line.includes("cloudflare access sign-in: off")),
+      );
+      const res = await web.handle(request(LOCAL, "/api/session", jwt));
+      assertEquals(await res.json(), { signedIn: false });
+    },
+  );
+});

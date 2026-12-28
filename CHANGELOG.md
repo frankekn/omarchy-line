@@ -48,6 +48,10 @@ Chen, so this project starts at 2.x.
   The page sends `Strict-Transport-Security` when that origin has no port,
   and a proxied request that names `ENIL_WEB_ADDR` itself (a tunnel that
   rewrote `Host`) gets 421. Unset, nothing changes.
+- `ENIL_WEB_ACCESS_TEAM` and `ENIL_WEB_ACCESS_AUD` let people whom a
+  Cloudflare Access application already signed in use the page on
+  `ENIL_WEB_PUBLIC_ORIGIN` without the web key. The daemon verifies the signed
+  token itself. Unset, the key is still required.
 - A fourth panel position, `Web page`: the bar keeps the icon and unread count,
   and a click opens the LINE web page in its own window. Right-click still
   opens the panel. `webUrl` sets the address; blank uses the remote host.

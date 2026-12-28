@@ -16,6 +16,8 @@ LINE 帳號裡多出裝置。
 | `ENIL_WEB_KEY` | 登入用的 key：16 個以上的 `A-Z a-z 0-9 - . _ ~`。沒設定或格式不對時，每次啟動都會產生新的 key。 |
 | `ENIL_WEB_TAILSCALE_LOGIN` | 哪個 Tailscale 帳號的裝置可以免 key 使用網頁。不設定：擁有這台機器的帳號。完整 `LoginName`（例如 `owner@example.com` 或 `owner@github`）：該帳號。`off`：不開放，所有裝置都要輸入 key。 |
 | `ENIL_WEB_PUBLIC_ORIGIN` | 穿透通道對外提供網頁的 `https://host[:port]`。見[走自己的穿透通道](#走自己的穿透通道)。不設定：只接受 `ENIL_WEB_ADDR`。 |
+| `ENIL_WEB_ACCESS_TEAM` | Cloudflare Access 的 team 名稱：`example.cloudflareaccess.com` 就填 `example`。見[用 Cloudflare Access 登入](#用-cloudflare-access-登入)。不設定：公開網址上的每個瀏覽器都要輸入 key。 |
+| `ENIL_WEB_ACCESS_AUD` | 網頁前面那個 Access 應用的 64 位 Application Audience（AUD）tag。要和 `ENIL_WEB_ACCESS_TEAM` 一起設定。 |
 
 設定有效的 `ENIL_WEB_KEY` 時，daemon 啟動會記錄
 `[web] sign in: http://100.64.0.1:3440/`，不會顯示 key。daemon 自行產生新 key 時，
@@ -573,16 +575,49 @@ ENIL_WEB_PUBLIC_ORIGIN=https://line.example.com
   `Origin` 不是這個公開來源的 POST 和 WebSocket 仍然回 403。
 - 透過公開網域設定的 cookie 帶有 `Secure`。
 - 設定期間 Tailscale 免 key 登入一律關閉，不論 `ENIL_WEB_TAILSCALE_LOGIN` 的值。
-  在通道後面，來源位址是通道的，不是瀏覽器的，所以每個瀏覽器都要輸入 web key。
+  在通道後面，來源位址是通道的，不是瀏覽器的，所以每個瀏覽器都要輸入 web key，
+  除非由 [Cloudflare Access](#用-cloudflare-access-登入) 登入。
   遠端面板（`ENIL_REMOTE_KEY`）也一樣；手機 App 自己發的請求沒有 key 會回 401。
 
 替通道終止 TLS 的一方看得到所有經過的內容：訊息、上傳的檔案、web key 和登入
 cookie。請使用你信任的通道，並在登入頁面輸入 key，不要開 `?key=` 連結，連結可能
 留在服務商的紀錄裡。
 
-在公開網址上，web key 是唯一的門，請用夠長的隨機 key。十分鐘內輸錯十次會讓所有人
+沒有用 Cloudflare Access 登入時，web key 是公開網址上唯一的門，請用夠長的隨機 key。十分鐘內輸錯十次會讓所有人
 都無法登入，正確 key 也一樣，所以知道網址的人可以讓你暫時登不進去。在意這一點的話，
 請在前面加上通道服務自己的存取控制。
+
+### 用 Cloudflare Access 登入
+
+如果通道是 Cloudflare Tunnel，前面又有 Cloudflare Access 應用，daemon 可以直接接受
+Access 放行的人，不再另外要求 web key。在 `ENIL_WEB_PUBLIC_ORIGIN` 旁邊設定這兩個值：
+
+```sh
+ENIL_WEB_ACCESS_TEAM=example
+ENIL_WEB_ACCESS_AUD=<該應用的 AUD tag>
+```
+
+**這時 Access 是唯一的門。** 它的規則放行的每個人都能讀取和傳送你的訊息。請只放行
+指定的信箱，絕對不要放行所有人。
+
+- daemon 會用 team 的公開金鑰驗證 `Cf-Access-Jwt-Assertion` 標頭的簽章，金鑰從
+  `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` 取得；也會檢查 team、
+  應用、到期時間，以及憑證是否有使用者信箱。沒有憑證、憑證無效或使用 service token
+  時，仍然需要 web key。
+- 只對公開來源的請求有效。
+- 拿不到金鑰時，daemon 回 503，網頁會重試。
+- 少了任一個值、格式不對，或沒有可用的 `ENIL_WEB_PUBLIC_ORIGIN` 時，這個功能保持
+  關閉，仍然需要 key。daemon 啟動時會記錄 `[web] cloudflare access sign-in: on` 或
+  `off`。
+- web key 仍然有效，可當作備用。
+- 「離開網頁」不會結束 Access 登入，所以不用 key 就能再打開網頁。要結束登入，請在
+  公開網址開啟 `/cdn-cgi/access/logout`。
+- 從 Access 規則移除某人之後，請在 Cloudflare 撤銷該使用者的登入，並重啟 daemon：
+  已開啟的 WebSocket 在斷線之前仍然有效。如果對方曾經拿到 web key，也要換掉。
+- 加 DNS 紀錄之前，先建立 Access 應用，並在 `cloudflared` 設定檔設好
+  `originRequest.access`（`required`、`teamName`、`audTag`）。DNS 紀錄出現後的頭幾秒，
+  請求可能穿過 Cloudflare 邊緣，這時由 `cloudflared` 拒絕。
+- 重建 Access 應用會產生新的 AUD tag，兩個地方都要更新。
 
 ## 純 Client 代理模式（讓 QML Panel / CLI 連遠端 Host Daemon）
 

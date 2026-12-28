@@ -38,6 +38,7 @@ network loss. The exact file formats and socket commands are in
   `bridge.ts`, `state-feed.ts`, `event-replay.ts`, `files.ts`, `media-sniff.ts`,
   `transcode.ts`, `uploads.ts`,
   `push.ts`, `push-store.ts`, `push-watchers.ts`, `auth.ts`, `tailscale.ts`,
+  `cloudflare-access.ts`,
   `tls.ts`, `notices.ts`, `http.ts`, `shared.ts`, plus `public/js/*` including
   `message-node.js` and `view-messages.js`).
 - **The TUI**, `enil-tui`, under `tui/src/`, connects to the same local Unix
@@ -313,8 +314,9 @@ still use `-A`.
   `ENIL_MEDIA_MAX_AGE_DAYS`,
   `ENIL_MEDIA_MAX_MB`, `ENIL_MEDIA_AUTO_DOWNLOAD`,
   `ENIL_MEDIA_AUTO_DOWNLOAD_VIDEO_MAX_MB`, `ENIL_READ_RECEIPT_MODE`,
-  `ENIL_WEB_ADDR`, `ENIL_WEB_KEY`, `ENIL_WEB_TAILSCALE_LOGIN`, and
-  `ENIL_WEB_PUBLIC_ORIGIN`. It also names
+  `ENIL_WEB_ADDR`, `ENIL_WEB_KEY`, `ENIL_WEB_TAILSCALE_LOGIN`,
+  `ENIL_WEB_PUBLIC_ORIGIN`, `ENIL_WEB_ACCESS_TEAM`, and
+  `ENIL_WEB_ACCESS_AUD`. It also names
   `Q_DEBUG` and `NODE_DEBUG`. Two npm dependencies read them through Node's
   `process.env`, which throws for an unlisted name, and the daemon does not
   boot without `Q_DEBUG`.

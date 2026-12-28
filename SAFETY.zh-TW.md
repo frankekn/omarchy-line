@@ -98,7 +98,8 @@
   用公開的 https 網址提供網頁：這時 web key 是任何知道網址的人面前唯一的門，
   Tailscale 免 key 登入會關閉，陌生人輸錯 key 也能讓登入暫時鎖住。替通道終止 TLS
   的一方看得到你的訊息、web key 和登入 cookie；通道也必須拒絕一般 HTTP，因為
-  daemon 分不出它和 https。
+  daemon 分不出它和 https。再設定 `ENIL_WEB_ACCESS_TEAM` 和 `ENIL_WEB_ACCESS_AUD`，
+  你的 Cloudflare Access 規則放行的人就不用 web key，這時那條規則是唯一的門。
   細節見
   [docs/web.zh-TW.md](docs/web.zh-TW.md)。
 - **不把憑證放進 repo。** LINE session token 與金鑰存在
@@ -131,6 +132,9 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
 - 群組成員名單使用各 client 共用的記憶體快取。快取命中時直接回覆；同一群組與 session
   的同時查詢共用一次網路請求。快取未命中時，使用獨立的佇列，最多同時查詢兩筆、
   排隊 16 筆，不占用媒體名額。Session 檢查與帳號限制處理仍然有效。
+- 開啟 Cloudflare Access 登入時，daemon 會從 `<team>.cloudflareaccess.com` 取得你的
+  team 的公開簽章金鑰，最多每小時一次，除非憑證指向未知的金鑰或取得失敗。不會送出
+  帳號資料。
 - FLEX 訊息可以指向任何公開 HTTPS 主機上的圖片，daemon 會把它們下載下來給面板顯示。
   那台主機看得到你的 IP 位址，也大致知道圖片是什麼時候被抓的。這個請求是單純的
   `GET`，不帶 cookie，也不帶 LINE token。daemon 拒絕 `http:` 網址，也拒絕解析到私有
