@@ -38,6 +38,9 @@ export function createChatsView(ctx) {
   const records = new Map();
   let order = [], initialFocusDone = false, unreadOnly = false;
   let drawnChats = null, drawnActive = "";
+  // Official chats drawn above their own group because they had unread messages.
+  // The open one keeps its place when it is read.
+  let raised = new Set();
   const list = $("chat-list");
   const sidebarTop = document.querySelector(".sidebar-top");
   const mobileSearchToggle = $("mobile-search-toggle");
@@ -394,8 +397,13 @@ export function createChatsView(ctx) {
         unreadOnly,
         model.active,
         categoryNames(model.state),
+        raised.has(model.active) ? model.active : "",
       ),
       rows = flattenGroups(groups);
+    raised = new Set(
+      groups.rest.filter((chat) => chat.official === true && !chat.hidden)
+        .map((chat) => String(chat.mid)),
+    );
     if (!rows.some((chat) => String(chat.mid) === model.selectedChat)) {
       model.selectedChat = String(rows[0]?.mid || "");
     }

@@ -36,7 +36,13 @@ Item {
   ]
   // 空的 has no row, so it must get no header at all.
   property var names: ["工作", "空的", "家人"]
-  readonly property var rows: PanelKit.chatRows(chats, "", true, names)
+  // Wired like Panel.qml: the open official chat keeps its place once read.
+  property string active: ""
+  property string raised: ""
+  onChatsChanged: harness.updateRaised()
+  onActiveChanged: harness.updateRaised()
+  function updateRaised() { harness.raised = PanelKit.nextRaised(harness.chats, harness.active, harness.raised) }
+  readonly property var rows: PanelKit.chatRows(chats, "", true, names, raised)
 
   property int headerHeight: 26
   property int rowHeight: 44
@@ -85,6 +91,8 @@ Item {
     function init() {
       harness.names = ["工作", "空的", "家人"]
       harness.chats = harness.baseChats
+      harness.active = ""
+      harness.raised = ""
       list.height = 600
       waitForRendering(list)
     }
@@ -144,6 +152,26 @@ Item {
                            PanelKit.LOOSE_SECTION, PanelKit.OFFICIAL_SECTION].join("|"))
       // 7 rows, 6 gaps, four headers: 工作, 家人, 未分類, 官方帳號.
       compare(list.contentHeight, 7 * harness.rowHeight + 6 * harness.gap + 4 * harness.headerHeight)
+    }
+
+    function test_open_official_chat_keeps_its_place_when_read() {
+      function shown() { return harness.rows.map(function(c) { return c.mid }).join() }
+      var other = { mid: "uoff1", name: "F", unread: 0, official: true }
+      harness.names = []
+      harness.chats = [other, { mid: "ufree", name: "B", unread: 0 },
+                       { mid: "unew", name: "N", unread: 2, official: true }]
+      waitForRendering(list)
+      compare(shown(), "unew,ufree,uoff1")
+      harness.active = "unew"
+      harness.chats = [other, { mid: "ufree", name: "B", unread: 0 },
+                       { mid: "unew", name: "N", unread: 0, official: true }]
+      waitForRendering(list)
+      compare(shown(), "ufree,unew,uoff1")
+      compare(sections(), "||" + PanelKit.OFFICIAL_SECTION)
+      harness.active = "ufree"
+      waitForRendering(list)
+      compare(shown(), "ufree,uoff1,unew")
+      compare(sections(), ["", PanelKit.OFFICIAL_SECTION, PanelKit.OFFICIAL_SECTION].join("|"))
     }
 
     function test_official_alone_draws_only_its_own_header() {

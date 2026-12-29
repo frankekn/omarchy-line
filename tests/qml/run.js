@@ -72,7 +72,7 @@ const PanelKit = new Function(
     " stickerTabScroll, stickerTabInView, storedRecent, stickerRequest," +
     " recentPush, stickerGridHeight, stickerStatusText, nextPlacement," +
     " chatById, accountsWithAmbiguous, fileUrl, localPath, queueSetting," +
-    " pendingSetting, groupByCategory, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
+    " pendingSetting, groupByCategory, nextRaised, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
     " OFFICIAL_SECTION, PINNED_SECTION, deleteChatItems, messageConfirmItems, sendUncertain," +
     " categoryPickItems, categoryMenuItems };",
 )();
@@ -438,7 +438,8 @@ const B = {
   clipboardBusy: body("  function clipboardBusy() {"),
   // U66: 隱藏聊天. All pure but clampSelection(), which reads the model it is
   // clamping against off root.
-  chatRows: body("  function chatRows(all, query, up, categories) {"),
+  chatRows: body("  function chatRows(all, query, up, categories, raised) {"),
+  updateRaisedChat: body("  function updateRaisedChat() {"),
   rowSubtitle: body("  function rowSubtitle(c) {"),
   clampSelection: body("  function clampSelection() {"),
   chatMenuItems: body("  function chatMenuItems(c) {"),
@@ -14286,9 +14287,9 @@ ok(
 // ------------------------------------------- (x) U66: 隱藏聊天 (hide chat)
 
 group("(x1) the list hides a chat until the search box has something in it");
-const chatRows = (all, query, up, categories) =>
-  new Function("PanelKit", "all", "query", "up", "categories", B.chatRows)(
-    PanelKit, all, query, up, categories);
+const chatRows = (all, query, up, categories, raised) =>
+  new Function("PanelKit", "all", "query", "up", "categories", "raised", B.chatRows)(
+    PanelKit, all, query, up, categories, raised);
 const rowSubtitle = (c) =>
   new Function("PanelKit", "c", "tr", "trErr", B.rowSubtitle)(PanelKit, c, Tzh, Ezh);
 const chatMenuItems = (c) =>
@@ -14735,7 +14736,7 @@ const OFFICIAL = PanelKit.OFFICIAL_SECTION;
 const OFFROWS = [
   { mid: "uofa", name: "官方甲", unread: 0, official: true },
   { mid: "ufree", name: "路人", unread: 0 },
-  { mid: "uofb", name: "官方乙", unread: 2, official: true },
+  { mid: "uofb", name: "官方乙", unread: 2, official: true, muted: true },
   { mid: "uofcat", name: "官方分類", unread: 0, official: true, category: "工作" },
   { mid: "uofpin", name: "置頂官方", unread: 0, official: true, pinned: true },
   { mid: "uofhid", name: "隱藏官方", unread: 5, official: true, hidden: true },
@@ -14744,9 +14745,9 @@ const OFFROWS = [
 ];
 const offRows = chatRows(OFFROWS, "", true, ["工作"]);
 ok(
-  mids(offRows).join() === "uofpin,uofcat,cwork,ufree,uofb,uofa,uofstale",
-  "已釘選 first, then categories, 未分類, 官方帳號 (same inner order as the uncategorised " +
-    "rows: unread first); hidden stays out: " + mids(offRows).join(),
+  mids(offRows).join() === "uofpin,uofcat,cwork,ufree,uofa,uofb,uofstale",
+  "已釘選 first, then categories, 未分類, 官方帳號 (a muted unread one stays there); " +
+    "hidden stays out: " + mids(offRows).join(),
 );
 ok(
   offRows.map((c) => c.section || "").join("|") ===
@@ -14771,7 +14772,7 @@ ok(
 );
 ok(
   OFFROWS.every((c) => c.section === undefined) && offRows[2] !== OFFROWS[7] &&
-    offRows[4] !== OFFROWS[2] && offRows[4].unread === 2 && offRows[4].official === true,
+    offRows[5] !== OFFROWS[2] && offRows[5].unread === 2 && offRows[5].official === true,
   "the key is stamped on a copy: state.chats is never written to",
 );
 ok(
@@ -14780,12 +14781,68 @@ ok(
 );
 const offOnly = chatRows(OFFROWS, "", true, []);
 ok(
-  mids(offOnly).join() === "uofpin,ufree,cwork,uofb,uofa,uofcat,uofstale" &&
+  mids(offOnly).join() === "uofpin,ufree,cwork,uofa,uofb,uofcat,uofstale" &&
     offOnly.map((c) => c.section).join("|") ===
       [PanelKit.PINNED_SECTION, LOOSE, LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
   "with no category at all a pinned section above is enough to give the rest a header, " +
     "and a row whose category is not listed counts as uncategorised: " +
     mids(offOnly).join(),
+);
+const offWaiting = [
+  { mid: "uofread", name: "官方讀過", unread: 0, official: true },
+  { mid: "ufree", name: "路人", unread: 0 },
+  { mid: "uofnew", name: "官方未讀", unread: 1, official: true },
+  { mid: "uwait", name: "朋友未讀", unread: 1 },
+];
+const offWaitingRows = chatRows(offWaiting, "", true, []);
+ok(
+  mids(offWaitingRows).join() === "uofnew,uwait,ufree,uofread" &&
+    offWaitingRows.map((c) => c.section || "").join("|") === "|||" + OFFICIAL,
+  "an unread official chat that is not muted is listed with the other unread chats, " +
+    "not at the end of the list: " + mids(offWaitingRows).join(),
+);
+ok(
+  chatRows(offWaiting, "", true, ["工作"])[0].section === undefined &&
+    chatRows([OFFROWS[7]].concat(offWaiting), "", true, ["工作"])[1].section === LOOSE,
+  "it is under 未分類 when that header is drawn",
+);
+{
+  // Two panes keep the list on screen: the open chat must not drop to the end when read.
+  const root = { chats: offWaiting, activeChat: null, raisedChat: "" };
+  const update = () => new Function("PanelKit", "root", B.updateRaisedChat)(PanelKit, root);
+  const listed = () => {
+    update();
+    return mids(chatRows(root.chats, "", true, [], root.raisedChat)).join();
+  };
+  const patch = (mid, fields) => {
+    root.chats = root.chats.map((c) => c.mid === mid ? Object.assign({}, c, fields) : c);
+  };
+  root.activeChat = offWaiting[2];
+  update();
+  patch("uofnew", { unread: 0 });
+  ok(listed() === "uwait,ufree,uofnew,uofread",
+    "the open official chat stays above 官方帳號 after it is read: " + listed());
+  root.activeChat = null;
+  ok(listed() === "uwait,ufree,uofnew,uofread", "going back to the list does not move it");
+  patch("uofnew", { muted: true });
+  ok(listed() === "uwait,ufree,uofread,uofnew", "muting it sends it to 官方帳號 at once");
+  patch("uofnew", { muted: false });
+  root.activeChat = offWaiting[1];
+  ok(listed() === "uwait,ufree,uofread,uofnew", "opening another chat sends it to 官方帳號");
+  root.activeChat = offWaiting[0];
+  ok(listed() === "uwait,ufree,uofread,uofnew" && root.raisedChat === "",
+    "opening an official chat with nothing unread does not move it up");
+  patch("uofread", { unread: 1 });
+  update();
+  patch("uofread", { unread: 0 });
+  ok(listed() === "uwait,uofread,ufree,uofnew",
+    "a message that arrives while it is open keeps it up after it is read: " + listed());
+}
+ok(
+  /root\.categoryNames, root\.raisedChat\)/.test(src) &&
+    /onChatsChanged: root\.updateRaisedChat\(\)/.test(src) &&
+    /onActiveChatChanged: root\.updateRaisedChat\(\)/.test(src),
+  "the list follows the raised chat, and a chat or state change updates it",
 );
 const offAlone = chatRows([OFFROWS[0]], "", true, []);
 ok(
@@ -14803,7 +14860,7 @@ ok(
 );
 const offHits = chatRows(OFFROWS, "官方", true, ["工作"]);
 ok(
-  mids(offHits).join() === "uofpin,uofcat,uofb,uofa,uofstale,uofhid" &&
+  mids(offHits).join() === "uofpin,uofcat,uofa,uofb,uofstale,uofhid" &&
     offHits.map((c) => c.section).join("|") ===
       [PanelKit.PINNED_SECTION, "工作", OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|") &&
     offHits[5].hidden === true,
@@ -14856,7 +14913,7 @@ ok(
     "neither is a category, so neither opens the menu or highlights on hover",
 );
 ok(
-  /readonly property var listModel: root\.chatRows\(root\.chats, root\.search, root\.online, root\.categoryNames\)/
+  /readonly property var listModel: root\.chatRows\(root\.chats, root\.search, root\.online, root\.categoryNames, root\.raisedChat\)/
     .test(src),
   "listModel is the one binding, now over the category names too",
 );

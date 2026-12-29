@@ -192,21 +192,46 @@ async function desktop(h) {
   );
   h.step("a categorized official chat stays in its category");
 
-  // Inside the section: unread first, then the list's order.
+  // Unread: listed with the other unread chats, where it can be seen.
   const [first, second] = only(alice, notes);
   counts.set(second, 2);
+  counts.set("rstub-lunch", 0);
   await refresh();
+  // The state lists chats by recent activity.
+  const others = (await h.state()).chats.filter((chat) => chat.mid !== first);
+  const waiting = others.filter((chat) => chat.unread > 0);
+  const quiet = others.filter((chat) => !(chat.unread > 0));
+  assert.ok(waiting.length > 1 && quiet.length > 0);
   await layoutIs(
-    ["# 未分類", ...without(alice, notes), "# 官方帳號", second, first],
-    "unread official chat first",
+    [
+      "# 未分類",
+      ...[...waiting, ...quiet].map((chat) => chat.mid),
+      "# 官方帳號",
+      first,
+    ],
+    "unread official chat among the unread ones",
   );
+  // Opening it marks it read. The row stays in the upper part while the chat
+  // is open and goes back to 官方帳號 after another one is opened.
+  await row(second).click();
+  await page.locator(`.chat-row.active[data-chat-id="${second}"]`).waitFor();
+  counts.set(second, 0);
+  await refresh();
+  await row(second).locator(".badge").waitFor({ state: "detached" });
+  const opened = await layout();
+  assert.ok(
+    opened.indexOf(second) < opened.indexOf("# 官方帳號"),
+    `the open chat keeps its place: ${opened.join(" ")}`,
+  );
+  await row(first).click();
+  await page.locator(`.chat-row.active[data-chat-id="${first}"]`).waitFor();
   counts.clear();
   await refresh();
   await layoutIs(
     ["# 未分類", ...without(alice, notes), "# 官方帳號", first, second],
     "back to the list's order",
   );
-  h.step("official chats are ordered like the uncategorized ones");
+  h.step("an unread official chat is listed with the other unread chats");
 
   // Hidden chats leave the list, even a hidden official one, and come back
   // last in a search: with the uncategorized rows, ahead of 官方帳號.

@@ -167,6 +167,7 @@ durable 草稿；可重試的暫態失敗（`network`／未分類，或還沒建
 （getContactV3 的 `userType` 是 BOT、getContactsV2 的 `capableBuddy`），不會為此另外發
 請求，並跟名字一起存在 `names.json`。daemon 執行中它可能出現或消失，每次變動都會遞增
 `chatsRevision`。client 會把沒有分類的官方帳號放進排在最後的自動分區 `官方帳號`。
+面板和網頁版會把有未讀、沒靜音的官方帳號跟其他未讀的聊天室排在一起，讀過才放回去。
 
 ## `wanted`：從通知點進來的聊天室
 

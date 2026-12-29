@@ -134,7 +134,7 @@ function scrolledY(originY, span, contentY, distance) {
 // 「未讀在前」一直是面板自己分的（每一堆內部維持原順序）。隱藏列只有搜尋有字時
 // 才進結果。categories 是 state.categories（daemon 排好的名字），再把整串照分類
 // 分段、沒分類的官方帳號另成一段，見 groupByCategory。
-function chatRows(all, query, up, categories) {
+function chatRows(all, query, up, categories, raised) {
   if (!up) return []
   var q = String(query || "").trim().toLowerCase()
   // lastText / lastFrom 是選填欄位，舊 state.json 沒有；用 || "" 避免 "undefined" 誤中。
@@ -154,12 +154,13 @@ function chatRows(all, query, up, categories) {
     else if (!c.muted && Number(c.unread || 0) > 0) unread.push(c)
     else rest.push(c)
   }
-  return groupByCategory(pinned.concat(unread, rest, q.length === 0 ? [] : hid), categories)
+  return groupByCategory(pinned.concat(unread, rest, q.length === 0 ? [] : hid), categories, raised)
 }
 
 // 一個分類一段，段落照 categories 的順序，段內維持傳進來的順序（未讀在前、隱藏殿後）；
 // 沒分類的照原順序接在後面，再來是自動的「官方帳號」段（沒分類、官方帳號的列，
-// row.official；段內順序同沒分類那段）。已經分類的官方聊天室留在它的分類裡。
+// row.official）。這一段在清單最底下，所以有未讀、沒靜音的官方帳號跟其他未讀的聊天室
+// 排在一起，讀過才回到這一段；raised 是還開著的那一間（見 nextRaised），讀過也先不動。已經分類的官方聊天室留在它的分類裡。
 // 沒分類那一段前面有分類或釘選時也要有標題，不然它們看起來就像前一段的成員；
 // 它排第一段的時候（只有官方帳號另成一段，或什麼標題都沒有）不加標題。
 // 釘選的自成一段排最前面，有沒有分類、是不是官方帳號都一樣；隱藏的除外，它只在搜尋裡出現。
@@ -174,7 +175,21 @@ var LOOSE_SECTION = "\u0001"
 var OFFICIAL_SECTION = "\u0002"
 var PINNED_SECTION = "\u0003"
 
-function groupByCategory(rows, categories) {
+// 有未讀、沒靜音也沒隱藏的官方帳號，清單會把它排到「官方帳號」那一段外面。
+function isWaitingOfficial(c) {
+  return !!c && !!c.official && !c.hidden && !c.muted && Number(c.unread || 0) > 0
+}
+
+// 打開（或開著時）有未讀的官方帳號，讀掉之後那一列要留在上面，不然兩欄版面會看著它
+// 掉到清單最底下。回傳現在該留住的 mid：開著 active 而它正在等人讀就換成它，開了別間
+// 就放掉。active 是空的（回到清單）時維持原樣，剛離開的那一列才不會跳走。
+function nextRaised(chats, active, raised) {
+  var mid = String(active || "")
+  if (!mid || mid === raised) return raised
+  return isWaitingOfficial(chatById(chats, mid)) ? mid : ""
+}
+
+function groupByCategory(rows, categories, raised) {
   var names = Array.isArray(categories) ? categories : []
   var buckets = []
   for (var i = 0; i < names.length; i++) buckets.push([])
@@ -192,7 +207,8 @@ function groupByCategory(rows, categories) {
     if (at >= 0) {
       buckets[at].push(Object.assign({}, rows[j], { section: names[at] }))
       drawn = true
-    } else if (rows[j].official) {
+    } else if (rows[j].official && !isWaitingOfficial(rows[j]) &&
+               (rows[j].hidden || rows[j].muted || !raised || String(rows[j].mid) !== raised)) {
       official.push(rows[j])
     } else {
       loose.push(rows[j])

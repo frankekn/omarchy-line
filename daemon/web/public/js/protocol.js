@@ -111,7 +111,10 @@ export function categoryNames(state) {
 
 // Pinned chats lead, in recency order; then one group per category, in the
 // daemon's order; then chats with unread messages that are not muted; then
-// the rest; then the official accounts, ordered like the uncategorized chats.
+// the rest; then the official accounts. An official account with unread
+// messages that is not muted is listed with the other unread chats, since its
+// own group is at the end of the list. `raisedMid` stays there after it is
+// read, unless it is muted.
 // Hidden chats appear only in a search, after the uncategorized ones. A pinned
 // chat stays in the pinned group, a categorized chat stays in its category,
 // and a chat whose category is not listed counts as uncategorized.
@@ -121,11 +124,12 @@ export function groupChats(
   unreadOnly = false,
   keepMid = "",
   categories = [],
+  raisedMid = "",
 ) {
   const search = String(query || "").trim().toLowerCase();
   const keep = String(keepMid || "");
-  const pinned = [], hidden = [];
-  const plain = { unread: [], rest: [] }, official = { unread: [], rest: [] };
+  const raised = String(raisedMid || "");
+  const pinned = [], hidden = [], unread = [], rest = [], official = [];
   const sections = categories.map((name) => ({ name, chats: [] }));
   const byName = new Map(sections.map((section) => [section.name, section]));
   for (const chat of chats) {
@@ -143,19 +147,18 @@ export function groupChats(
     if (chat.hidden) hidden.push(chat);
     else if (chat.pinned) pinned.push(chat);
     else if (section) section.chats.push(chat);
-    else {
-      const group = chat.official === true ? official : plain;
-      (!chat.muted && Number(chat.unread || 0) > 0 ? group.unread : group.rest)
-        .push(chat);
-    }
+    else if (!chat.muted && Number(chat.unread || 0) > 0) unread.push(chat);
+    else if (
+      chat.official === true &&
+      (chat.muted || !raised || String(chat.mid) !== raised)
+    ) official.push(chat);
+    else rest.push(chat);
   }
   return {
     pinned,
     sections,
-    rest: search
-      ? plain.unread.concat(plain.rest, hidden)
-      : plain.unread.concat(plain.rest),
-    official: official.unread.concat(official.rest),
+    rest: search ? unread.concat(rest, hidden) : unread.concat(rest),
+    official,
   };
 }
 
