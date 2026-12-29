@@ -1342,6 +1342,7 @@ export function createMessagesView(ctx) {
   }
   jumpLatest.addEventListener("click", () => {
     const returningToBottom = !wasAtBottom;
+    ctx.cancelJump?.();
     resumePaging(false);
     suspendPaging(200);
     list.focus({ preventScroll: true });

@@ -2614,6 +2614,39 @@ export async function messageWindow(h) {
   assert.equal(requests.length, beforeDeletedQuote);
   h.step("a quote whose original was deleted is not searched for");
 
+  // The original is far above; each page is held so the reader can act first.
+  for (const leave of ["jump-latest", "send"]) {
+    await fixture({ quote: true });
+    await page.evaluate(() => {
+      const model = globalThis.__windowModel;
+      model.messages = model.messages.slice(100);
+      model.noOlder = false;
+      globalThis.__windowCtx.renderMessages("bottom");
+    });
+    await atBottom();
+    const beforeLeaving = requests.length;
+    holdPage = true;
+    await page.locator('article[data-message-id="10000499"] .quote').evaluate((
+      node,
+    ) => node.click());
+    await until(() => requests.length === beforeLeaving + 1, "held quote page");
+    if (leave === "send") {
+      await page.locator("#message-input").fill("back to the latest");
+      await page.locator("#send").evaluate((node) => node.click());
+    } else {
+      // Hidden while the reader is still at the bottom, so call it directly.
+      await page.locator("#jump-latest").evaluate((node) => node.click());
+    }
+    heldPage();
+    await page.waitForFunction(() => !globalThis.__windowModel.loadingOlder);
+    // The search looks again every 50 ms; an uncancelled one pages on by now.
+    await page.waitForTimeout(500);
+    assert.equal(requests.length, beforeLeaving + 1);
+    assert.equal(await page.locator(".quote-target").count(), 0);
+    await atBottom();
+    h.step(`going back to the latest ends a quote search: ${leave}`);
+  }
+
   if (h.browserName === "webkit") {
     // Playwright does not implement wheel input in mobile WebKit. A separate
     // desktop WebKit context exercises actual wheel input at the same width.

@@ -3165,9 +3165,10 @@ Panel {
                                           entry.liveEvents, false, root.myMid, root.readerCount)
       var historyRows = EventLog.keepPreviewPaths(root.messages,
           EventLog.guardRemovals(reconciled, root.historyRemovals))
-      // 人在往上讀的時候，翻出來的舊頁接著留；停在最底的照舊只留這一頁。
+      // 人在往上讀、或正在往前找引言原文的時候，翻出來的舊頁接著留；停在最底的照舊
+      // 只留這一頁。
       var pageTop = historyRows.length > 0 ? historyRows[0] : null
-      var joinedRows = msgList.awayFromLatest
+      var joinedRows = msgList.awayFromLatest || root.originJump
           ? EventLog.keepOlderRows(root.messages, historyRows) : historyRows
       var keptOlder = joinedRows.length > historyRows.length
       var missedEvents = root.olderUnverified !== null
@@ -4305,6 +4306,8 @@ Panel {
   // This identity survives alongside bubbles restored from another Panel.
   // The socket request later attaches its own stable request token.
   function pendingBubble(fields) {
+    // 送出就是回到最新，還在找的那則別再把人拉走。
+    root.cancelOriginJump()
     var bubble = {
       id: "pending-" + root.panelInstanceId + "-" + String(root.nextId)
           + "-" + Math.floor(Math.random() * 4294967296).toString(36),

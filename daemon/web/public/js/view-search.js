@@ -205,6 +205,10 @@ export function createSearchView(ctx) {
       check();
     });
   }
+  /** The reader went back to the latest messages: do not pull them away. */
+  function cancelJump() {
+    jumpGeneration++;
+  }
   async function jumpToMessage(chat, id) {
     const run = ++jumpGeneration, account = model.account;
     const current = () =>
@@ -304,5 +308,5 @@ export function createSearchView(ctx) {
     event.preventDefault();
     openMessageSearch($("search").value);
   });
-  return { jumpToMessage };
+  return { jumpToMessage, cancelJump };
 }

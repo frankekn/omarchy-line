@@ -11485,6 +11485,37 @@ group("(t8b) a quote whose original is not loaded pages back to it");
   page(x, 20, 21);
   ok(x.msgList.landed.join() === "0", "and its reply finishes the jump");
 
+  // A background reload while the reader is still at the bottom.
+  x = start(50, 51);
+  x.root.loadedAt = 1;
+  x.scrollToMessage("20");
+  page(x, 40, 41);
+  const inFlight = x.sent.at(-1);
+  x.root.loadHistory("C1", false);
+  page(x, 50, 51, 52);
+  ok(
+    x.root.messages.map((m) => m.id).join() === "40,41,50,51,52" &&
+      x.sent.at(-1).before === "40",
+    "a reload keeps the pages already found and goes on from there: " +
+      JSON.stringify(x.sent.map((r) => r.before)),
+  );
+  x.onReply(JSON.stringify({ id: inFlight.id, ok: true, data: NUM(30) }));
+  page(x, 20, 21);
+  ok(
+    x.msgList.landed.join() === "0" && x.root.notice === "" &&
+      x.sent.filter((r) => r.before === "50").length === 1,
+    "it still finds the original, and no page it kept is asked for twice",
+  );
+
+  x = start(50, 51);
+  x.scrollToMessage("20");
+  x.appendPending("hi", [], null);
+  page(x, 20, 21);
+  ok(
+    x.root.originJump === null && x.msgList.landed.length === 0 && x.sent.length === 1,
+    "sending a message goes back to the latest and ends the search",
+  );
+
   x = start(50, 51);
   x.scrollToMessage("20");
   x.openChat({ mid: "C2" });

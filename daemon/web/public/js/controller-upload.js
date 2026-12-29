@@ -379,6 +379,7 @@ export function createUploadController(ctx) {
       }
     }
     if (model.account === account && model.active === chat) {
+      ctx.cancelJump?.();
       ctx.renderMessages("bottom");
     }
     if (!await ensureConnected(account)) {
