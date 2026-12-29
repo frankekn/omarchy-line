@@ -132,6 +132,7 @@ let resolveLoginSettled: (() => void) | null = null;
 let resumeCancelGeneration = 0;
 let logoutRequested = false;
 let activeLogout: Promise<Json> | null = null;
+let logoutLiftsRestriction = false;
 /** How many automatic resume retries have been scheduled since the last boot. */
 let resumeRetries = 0;
 
@@ -816,8 +817,8 @@ function scheduleResumeRetry(): void {
  * failure -- the local token is gone, which is what the user asked for -- but
  * a token the disk would not let go of is: the next start would resume it.
  */
-async function logout(): Promise<Json> {
-  return await trackLogout(logoutNow());
+async function logout(keepRestriction = false): Promise<Json> {
+  return await trackLogout(logoutNow(keepRestriction));
 }
 
 /**
@@ -878,7 +879,7 @@ async function afterLogouts(after: () => Promise<void>): Promise<void> {
   if (failure) throw failure.error;
 }
 
-async function logoutNow(): Promise<Json> {
+async function logoutNow(keepRestriction: boolean): Promise<Json> {
   debugLog.emit("info", "login", "logout requested");
   // A user logout supersedes an automatic resume, including the early window
   // where it is still reading the session store and login.status remains
@@ -887,6 +888,7 @@ async function logoutNow(): Promise<Json> {
   // in-progress contract.
   if (loginInFlight) {
     if (loginOperation === "logout") {
+      if (!keepRestriction) logoutLiftsRestriction = true;
       const active = activeLogout;
       if (active) return await active;
       await loginSettled;
@@ -903,6 +905,7 @@ async function logoutNow(): Promise<Json> {
   // turn after the cancelled resume released it. Join that idempotent cleanup
   // instead of reporting a spurious login-in-progress error.
   if (loginInFlight && loginOperation === "logout") {
+    if (!keepRestriction) logoutLiftsRestriction = true;
     const active = activeLogout;
     if (active) return await active;
     await loginSettled;
@@ -913,6 +916,7 @@ async function logoutNow(): Promise<Json> {
   if (loginInFlight) return { ok: false, error: "登入中，請稍候" };
   loginInFlight = true;
   loginOperation = "logout";
+  logoutLiftsRestriction = !keepRestriction;
   loginSettled = new Promise((resolve) => {
     resolveLoginSettled = resolve;
   });
@@ -924,7 +928,7 @@ async function logoutNow(): Promise<Json> {
       // lifted earlier, a halted client's pusher would get its connect step
       // back while logoutZ is still out. A token left on disk keeps the halt,
       // or the next start would resume it into the restricted account.
-      if (result.ok === true) liftRestriction();
+      if (result.ok === true && logoutLiftsRestriction) liftRestriction();
       return result;
     } finally {
       logoutRequested = false;

@@ -338,6 +338,10 @@ async function handle(
   const logReply = handleLogCommand(req, debugLog);
   if (logReply) return await logReply;
 
+  if (req.keepRestriction === true && restriction) {
+    return { ok: false, error: RESTRICTED_TEXT };
+  }
+
   if (cmd === "login") {
     // A stop refuses every login: the process exits within 2 s, and "a login
     // is under way" would have the user wait for one that never comes. First,
@@ -373,7 +377,7 @@ async function handle(
     ) {
       return { ok: false, error: "登入中，請稍候" };
     }
-    return await logout();
+    return await logout(req.keepRestriction === true);
   }
 
   // Before the guard, so there is exactly one gate for sync rather than a live

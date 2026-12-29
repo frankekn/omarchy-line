@@ -327,7 +327,7 @@ for client localization):
 | `deleteChat` | `chat` | none (local-only: wipes local JSONL/`index.db`/drafts/cached media & removes from list until a new message arrives). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_FILES_LEFT`: the chat is deleted and the `deleteChat` event was sent, but some local files remain; a leftover message file is retried at the next start |
 | `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_MEDIA_LEFT`: the message is deleted and the `deleteMessage` event was sent, but some of its cached media remains and is left to the media cache limits |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`, name-sorted |
-| `sendFile` | `chat`, `path`, `requestId?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
+| `sendFile` | `chat`, `path`, `requestId?`, `original?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }` (refusal when nothing sendable is on the clipboard) |
 | `forwardMedia` | `chat`, `messageId`, `to`, `requestId?` | none (sends an `IMAGE`, `VIDEO` or `FILE` of `chat` on to the chat `to`; same refusals as `download` and `sendFile`) |
 | `sendClipboardImage` | `chat`, `stage`, `requestId?` | none |
@@ -355,9 +355,9 @@ for client localization):
 | `phoneNotifications` | none | `{ "silencedWhileConnected": bool }`, read from LINE. `true` means LINE sends no notifications to the phone while a secondary device is connected. Socket only; the web bridge refuses it |
 | `setPhoneNotifications` | `silencedWhileConnected` (boolean) | `{ "silencedWhileConnected": bool }`, read again from LINE after the change. Nothing is written when the value already matches. It fails when LINE did not keep the change. When the change was sent but its result could not be read, the error says so: read the value again before another change. Socket only; the web bridge refuses it |
 | `ping` | none | none (local event-loop health; no LINE request) |
-| `login` | none | none |
-| `logout` | none | none |
-| `sync` | none | `{ chats, link, at }` |
+| `login` | `keepRestriction?` | none |
+| `logout` | `keepRestriction?` | none |
+| `sync` | `keepRestriction?` | `{ chats, link, at }` |
 | `events` | `sinceSeq?` (default 0), `limit?` (1–1000, default 200), `chat?`, `kinds?` (event kind names) | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`: ring entries after `sinceSeq` |
 | `subscribe` | same as `events`, plus `includeChats?` | same as `events`. The connection then stays open and receives [push frames](#push-frames) filtered by `chat`/`kinds`; chat-row frames arrive only with `includeChats: true` |
 | `logsQuery` | `level?`, `source?` (`"all"` \| `"daemon"` \| `"web"`), `scope?`, `query?`, `sinceSeq?`, `sinceTs?`, `limit?` (1–500, default 200) | `{ config, headSeq, truncated, entries }`: redacted local debug log records (available before LINE sign-in) |
@@ -697,7 +697,10 @@ finished **after** this request arrived, waiting out a round already in
 flight. `chats` is the fetched chat count, `link` is the push state **at the
 moment the sync began** (`"up"`/`"down"`; a rebuild first sets it to down),
 `at` is the completion's ms timestamp. A failed fetch answers
-`{ok:false, error:"同步失敗：…"}` with a human-readable reason.
+`{ok:false, error:"同步失敗：…"}` with a human-readable reason. A manual sync
+ends the pause after a LINE restriction, and so does a login or logout. With
+`keepRestriction: true`, which the MCP tools send, all three are refused during
+that pause instead.
 
 After a successful `sync`, the web page reloads the active chat, if there is
 one, using its visibility to decide `markRead`. A replacement history request
@@ -846,7 +849,8 @@ Every sticker of a pack with sounds also has `soundUrl`, its m4a on the same
 CDN. That file is not checked either.
 
 The daemon caches an hour. `{"cmd":"stickers","refresh":true}` refetches
-(only one round runs at a time, so two open panels don't double the requests).
+(only one round runs at a time, so two open panels don't double the requests),
+unless the list is less than 30 seconds old.
 The list comes from the sticker shop's `getOwnedProductSummaries`, but **that
 API doesn't return sticker ids**, so each pack's stickers come from the
 public `productInfo.meta` (no login needed). A pack whose fetch fails gets an
@@ -908,9 +912,10 @@ hundreds of KB.
 ```
 
 LINE's own two packs come first, then up to 100 the account owns, kept for an
-hour and until logout. When the shop cannot be read, the reply has the packs it
-last listed, or only LINE's two, and says why in `error` (with `code` and
-`params` like a refusal). The next request then asks the shop again. A pack
+hour and until logout. `refresh` refetches a list at least 30 seconds old. When
+the shop cannot be read, the reply has the packs it last listed, or only LINE's
+two, and says why in `error` (with `code` and `params` like a refusal). The next
+request then asks the shop again. A pack
 whose `meta.json` cannot be read keeps its last list. Without one `sticons` is
 empty, `animated` says nothing, and the next request reads it again. The daemon
 does not check that the pictures exist.

@@ -268,7 +268,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `deleteChat` | `chat` | 無（僅本機：清除本機 JSONL／`index.db`／草稿／媒體快取並自清單移除，直到收到新訊息）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_FILES_LEFT`：聊天室已刪除，也送出了 `deleteChat` 事件，但有些本機檔案還在；留下的訊息檔會在下次啟動時再刪 |
 | `deleteMessage` | `chat`, `messageId` | 無（僅本機：從本機 JSONL／`index.db`／媒體快取移除，不會在 LINE 收回）。`DELETE_NOT_SAVED`：什麼都沒刪。`DELETE_MEDIA_LEFT`：訊息已刪除，也送出了 `deleteMessage` 事件，但有些媒體快取檔還在，之後依媒體快取上限清理 |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`，照名字排序 |
-| `sendFile` | `chat`, `path`, `requestId?` | 無（檔案太大或聊天室不支援時回拒絕訊息，見 [usage.zh-TW.md](usage.zh-TW.md#傳檔案與圖片)） |
+| `sendFile` | `chat`, `path`, `requestId?`, `original?` | 無（檔案太大或聊天室不支援時回拒絕訊息，見 [usage.zh-TW.md](usage.zh-TW.md#傳檔案與圖片)） |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }`（沒有可送圖片時回中文拒絕） |
 | `forwardMedia` | `chat`, `messageId`, `to`, `requestId?` | 無（把 `chat` 裡的一則 `IMAGE`、`VIDEO` 或 `FILE` 轉傳到聊天室 `to`；拒絕條件與 `download`、`sendFile` 相同） |
 | `sendClipboardImage` | `chat`, `stage`, `requestId?` | 無 |
@@ -296,9 +296,9 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `phoneNotifications` | 無 | `{ "silencedWhileConnected": bool }`，從 LINE 讀取。`true` 代表次要裝置連線時，LINE 不通知手機。只能從 socket 使用，web bridge 會拒絕 |
 | `setPhoneNotifications` | `silencedWhileConnected`（布林值） | `{ "silencedWhileConnected": bool }`，更改後重新向 LINE 讀取的值。值已經相同時不寫入。LINE 沒有保留更改時會失敗。更改已送出但讀不到結果時，錯誤會說明這一點：先重新讀取，再決定要不要再改。只能從 socket 使用，web bridge 會拒絕 |
 | `ping` | 無 | 無（只查本機事件迴圈是否回應，不向 LINE 發請求） |
-| `login` | 無 | 無 |
-| `logout` | 無 | 無 |
-| `sync` | 無 | `{ chats, link, at }` |
+| `login` | `keepRestriction?` | 無 |
+| `logout` | `keepRestriction?` | 無 |
+| `sync` | `keepRestriction?` | `{ chats, link, at }` |
 | `events` | `sinceSeq?`（預設 0）, `limit?`（1–1000，預設 200）, `chat?`, `kinds?`（事件 kind 名稱） | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`：`sinceSeq` 之後的事件 |
 | `subscribe` | 同 `events`，再加 `includeChats?` | 同 `events`。之後這條連線不關，收到依 `chat`／`kinds` 過濾的[推播幀](#推播幀)；聊天室列的推播只在 `includeChats: true` 時才送 |
 | `logsQuery` | `level?`, `source?`（`"all"` \| `"daemon"` \| `"web"`）, `scope?`, `query?`, `sinceSeq?`, `sinceTs?`, `limit?`（1–500，預設 200） | `{ config, headSeq, truncated, entries }`：去識別化的本機除錯日誌（LINE 登入前即可呼叫） |
@@ -539,7 +539,9 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 請求之後**才跑完的那一輪，剛好有一輪在飛就先等它結束。`chats` 是抓回來的
 聊天室數量、`link` 是**同步開始當下**的 push 狀態（`"up"`／`"down"`；重建一開始就會把
 狀態設成 down）、`at` 是完成時間的毫秒時間戳。抓失敗時
-回 `{ok:false, error:"同步失敗：…"}`，後半是給人看的原因。
+回 `{ok:false, error:"同步失敗：…"}`，後半是給人看的原因。手動同步會解除 LINE 限制帳號後的
+暫停，登入和登出也會。帶 `keepRestriction: true` 時（MCP 工具會帶），這三個指令在暫停期間
+都會被拒絕，不解除暫停。
 
 `sync` 成功後，網頁會重新載入目前作用中的聊天室（如果有），並依是否可見決定
 `markRead`。新 history 請求取代進行中的請求時會保留緩衝事件，並忽略舊請求的遲到
@@ -659,7 +661,7 @@ daemon 不檢查 `iconUrl` 的檔案是否存在；讀不到時，請改用該�
 有聲貼圖包的每張貼圖另有 `soundUrl`，是同一個 CDN 上的 m4a，daemon 同樣不檢查它是否存在。
 
 daemon 快取一小時，`{"cmd":"stickers","refresh":true}` 會重抓（同一刻只會有一輪在跑，
-兩個面板同時開不會變成兩倍的請求）。清單來自 LINE 貼圖小舖的
+兩個面板同時開不會變成兩倍的請求），但不到 30 秒前抓的清單會直接沿用。清單來自 LINE 貼圖小舖的
 `getOwnedProductSummaries`，但**那支 API 不回貼圖 id**，所以每個貼圖包的貼圖是再去抓
 公開的 `productInfo.meta`（不需要登入）。抓不到的那個貼圖包 `stickers` 會是**空陣列**。
 帳號確實有這個貼圖包，只是這次讀不到，讓它從清單裡消失只會更難解釋。`animated` 是
@@ -710,7 +712,7 @@ linejs 的 `getStickerURL()` 只有看到 `A` 才給 `sticker_animation.png`，�
 ] }
 ```
 
-最前面是 LINE 自己的兩組，接著是帳號擁有的，最多 100 組，保留一小時，登出時清除。讀不到小舖時，
+最前面是 LINE 自己的兩組，接著是帳號擁有的，最多 100 組，保留一小時，登出時清除。`refresh` 只重抓 30 秒以上的清單。讀不到小舖時，
 回覆是上次列出的那幾組，沒有的話只有 LINE 自己的兩組，並在 `error` 說明原因（和拒絕一樣附上
 `code` 與 `params`）；下一次請求會再問一次小舖。讀不到 `meta.json` 的那一組沿用上次的內容；
 從來沒讀到過時 `sticons` 是空陣列，`animated` 不代表任何事，下一次請求會再讀一次。
