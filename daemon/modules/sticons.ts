@@ -193,7 +193,8 @@ export async function sticonPackages(
 ): Promise<{ packages: PluginSticonPackage[]; error?: string }> {
   const now = keptNow();
   if (
-    refresh || !now.owned || now.failure || !stickersFresh(now.at, Date.now())
+    !now.owned || now.failure ||
+    !stickersFresh(now.at, Date.now(), refresh)
   ) await askShop(now);
   const packs = withLinePacks(now.owned ?? []);
   await Promise.all(packs.map((pack) => readList(now, pack)));
