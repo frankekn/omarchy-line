@@ -601,6 +601,7 @@ Deno.test("/mcp takes files up to 8 MB, four at a time, and keeps them inside me
     for (
       const [error, kept] of [
         [new Deno.errors.ConnectionRefused("offline"), false],
+        [new Deno.errors.NotFound("no socket"), false],
         [new Error("no reply"), true],
       ] as const
     ) {
@@ -683,6 +684,81 @@ Deno.test("/mcp builds four file replies at a time and lets the rest wait", asyn
     gate.resolve();
     assertEquals(await Promise.all(replies), [200, 200, 200, 200, 200, 200]);
     assertEquals(read, 6);
+  });
+});
+
+Deno.test("/mcp frees a file place when the reader leaves or the tool fails, and one request needs only one", async () => {
+  const { fetchKeys } = certs();
+  const headers = {
+    host: PUBLIC_HOST,
+    "content-type": "application/json",
+    "cf-access-jwt-assertion": await token(),
+  };
+  let dir = "";
+  const gate = Promise.withResolvers<void>();
+  const log: string[] = [];
+  const mcp = {
+    protocolVersions: [],
+    handle: async (message: Record<string, unknown>, files: McpFiles) => {
+      const method = String(message.method);
+      const note = `${dir}/media/note.txt`;
+      try {
+        await Promise.all([
+          files.read("default", note),
+          files.read("default", note),
+        ]);
+        await files.read("default", note);
+      } catch (error) {
+        log.push(`${method} ${(error as Error).name}`);
+        throw error;
+      }
+      log.push(`${method} read`);
+      if (method === "hold") await gate.promise;
+      if (method === "fail") throw new Error("tool failed");
+      return { jsonrpc: "2.0", id: message.id, result: {} };
+    },
+  };
+  await withWeb({ accessFetch: fetchKeys, mcp }, async (web, _logs, state) => {
+    dir = state;
+    await Deno.writeTextFile(`${dir}/media/note.txt`, "hi");
+    const post = async (method: string, signal?: AbortSignal) => {
+      const res = await web.handle(
+        new Request(`http://${PUBLIC_HOST}/mcp`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+          signal,
+        }),
+      );
+      await res.body?.cancel();
+      return res.status;
+    };
+    const logged = async (count: number) => {
+      while (log.length < count) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return log.splice(0);
+    };
+    const four = (method: string) =>
+      Array.from({ length: 4 }, () => post(method).catch(() => 500));
+
+    await Promise.all(four("fail"));
+    assertEquals(await logged(4), Array(4).fill("fail read"));
+
+    const held = four("hold");
+    assertEquals(await logged(4), Array(4).fill("hold read"));
+    const gone = new AbortController();
+    const left = post("left", gone.signal).catch(() => 500);
+    const next = post("next");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assertEquals(log, []);
+    gone.abort();
+    await left;
+    assertEquals(await logged(1), ["left AbortError"]);
+    gate.resolve();
+    assertEquals(await Promise.all(held), [200, 200, 200, 200]);
+    assertEquals(await next, 200);
+    assertEquals(log, ["next read"]);
   });
 });
 

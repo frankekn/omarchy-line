@@ -514,10 +514,23 @@ export async function readMedia(
   stateDir: string,
   path: string,
   transcode: HeifTranscoder = defaultHeifTranscode,
+  signal?: AbortSignal,
 ): Promise<{ mimeType: string; bytes: Uint8Array }> {
   const url = new URL("http://localhost/api/file?open=1");
   url.searchParams.set("path", path);
-  const res = await serveFile(stateDir, url, transcode);
+  const res = await serveFile(
+    stateDir,
+    url,
+    transcode,
+    undefined,
+    new Request(url, { signal }),
+  );
+  const stopIfGone = async () => {
+    if (!signal?.aborted) return;
+    await res.body?.cancel();
+    signal.throwIfAborted();
+  };
+  await stopIfGone();
   const size = Number(res.headers.get("content-length"));
   const mimeType = res.headers.get("content-type") ?? "";
   const busy = "The daemon is busy converting pictures. Try again.";
@@ -540,7 +553,9 @@ export async function readMedia(
       "heif",
       transcode,
       withHeifSlot,
+      signal,
     );
+    await stopIfGone();
     if (typeof jpeg === "string") {
       await res.body?.cancel();
       return { mimeType: "image/jpeg", bytes: await Deno.readFile(jpeg) };

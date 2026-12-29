@@ -120,7 +120,7 @@ Deno 用 `daemon/enil-flags.sh` 裡一份固定的權限清單執行 daemon，�
 | 網路 | 任何主機 | FLEX 訊息和連結預覽可以指向任何 HTTPS 主機上的圖片，事先不知道會是哪些主機。 |
 | 讀檔 | 任何路徑 | 你可以傳送任何你選的檔案，縮圖程式直接在原位置讀它。 |
 | 寫檔 | 只有 state 目錄 | daemon 寫的所有東西，包括暫存檔，都在 `~/.local/state/enil/` 裡。 |
-| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`vips`、`omarchy-shell`、`notify-send`、`tailscale`（macOS 上含 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`）、`deno`、`enil`，以及由 `enil-build.sh`／`enil-run.sh` 解析出的目前 daemon 執行檔路徑（`ENIL_RUN_SELF`） | 偵測睡醒、剪貼簿圖片、影片縮圖、把 HEIC 照片和 agent 要看的超過 1 MB 圖片轉成 JPEG、通知、Tailscale 擁有者驗證與 HTTPS 憑證申請／續期、原始碼模式前端打包，以及在 `enil` 或 `deno` 不在 `PATH` 時仍能啟動多帳號子 daemon。 |
+| 執行程式 | `dbus-monitor`、`wl-paste`、`ffmpegthumbnailer`、`ffmpeg`、`vips`、`omarchy-shell`、`notify-send`、`tailscale`（macOS 上含 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`）、`deno`、`enil`，以及由 `enil-build.sh`／`enil-run.sh` 解析出的目前 daemon 執行檔路徑（`ENIL_RUN_SELF`） | 偵測睡醒、剪貼簿圖片、影片縮圖、把 HEIC 照片、網頁要顯示縮圖的超過 150 KB 圖片，以及 agent 要看的超過 1 MB 圖片轉成 JPEG、通知、Tailscale 擁有者驗證與 HTTPS 憑證申請／續期、原始碼模式前端打包，以及在 `enil` 或 `deno` 不在 `PATH` 時仍能啟動多帳號子 daemon。 |
 | 環境變數 | `HOME`、`PATH`、`XDG_STATE_HOME`、`ENIL_*` 變數、`Q_DEBUG` 和 `NODE_DEBUG` | daemon 的設定、子程序搜尋路徑，加上兩個相依套件啟動時會讀的名稱。 |
 | 系統資訊 | 無 | |
 

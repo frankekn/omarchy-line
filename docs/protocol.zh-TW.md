@@ -259,7 +259,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `history` | `chat`, `count`（1–200，超界夾住、非數字當 30）, `before?`（往前翻頁的訊息 id）, `refresh?`, `markRead?`, `recent?` | 訊息陣列，舊的在前 |
 | `search` | `q`（1–100 個字）, `chat?`（一個聊天室 id）, `limit?`（1–100，預設 30）, `before?`（毫秒時間，只回比它舊的） | `{results, partial, more, scanned}`；見[搜尋](#搜尋) |
 | `chatMedia` | `chat`, `before?`（上一頁的 `nextCursor`）, `limit?`（1–100，預設 60） | `{ items, nextCursor }`；見[照片和影片](#照片和影片) |
-| `markRead` | `chat`, `upTo`（已讀到最新訊息 id 的十進位字串） | `{ "marked": bool }`。若已讀位置已涵蓋 `upTo`、該列已是 0 未讀且沒有尚未計入的訊息，或 LINE 拒絕標記，就會是 `false` |
+| `markRead` | `chat`, `upTo`（已讀到最新訊息 id 的十進位字串）, `force?` | `{ "marked": bool }`。若已讀位置已涵蓋 `upTo`、該列已是 0 未讀且沒有尚未計入的訊息，或 LINE 拒絕標記，就會是 `false`。`force: true` 表示這是人或 agent 明確要求的；daemon 沒有這則訊息，或訊息屬於別的聊天室時會拒絕 |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | 無 |
 | `reply` | `chat`, `text`, `replyTo`（要回覆的訊息 id）, `mentions?`, `requestId?` | 無 |
 | `react` | `chat`, `messageId`, `type` | 無 |
