@@ -193,6 +193,9 @@ Chen, so this project starts at 2.x.
 
 - Clicking a quote in the panel or on the web page now finds the original when
   it is older than the loaded messages, instead of asking you to scroll up.
+- An official account with unread messages is listed with the other unread
+  chats in the panel and the web page. It used to stay in the `官方帳號` section
+  at the end of the list, so a notification could arrive with no visible change.
 - In Chrome, the web page's chat list no longer jumps to the top, or shows
   blank rows, when the chat row that has the focus gets a new message.
 - The panel keeps your place in older messages when it reloads a chat, for

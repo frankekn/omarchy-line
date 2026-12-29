@@ -159,7 +159,8 @@ function chatRows(all, query, up, categories) {
 
 // 一個分類一段，段落照 categories 的順序，段內維持傳進來的順序（未讀在前、隱藏殿後）；
 // 沒分類的照原順序接在後面，再來是自動的「官方帳號」段（沒分類、官方帳號的列，
-// row.official；段內順序同沒分類那段）。已經分類的官方聊天室留在它的分類裡。
+// row.official）。這一段在清單最底下，所以有未讀、沒靜音的官方帳號跟其他未讀的聊天室
+// 排在一起，讀過才回到這一段。已經分類的官方聊天室留在它的分類裡。
 // 沒分類那一段前面有分類或釘選時也要有標題，不然它們看起來就像前一段的成員；
 // 它排第一段的時候（只有官方帳號另成一段，或什麼標題都沒有）不加標題。
 // 釘選的自成一段排最前面，有沒有分類、是不是官方帳號都一樣；隱藏的除外，它只在搜尋裡出現。
@@ -192,7 +193,8 @@ function groupByCategory(rows, categories) {
     if (at >= 0) {
       buckets[at].push(Object.assign({}, rows[j], { section: names[at] }))
       drawn = true
-    } else if (rows[j].official) {
+    } else if (rows[j].official &&
+               (rows[j].hidden || rows[j].muted || !(Number(rows[j].unread || 0) > 0))) {
       official.push(rows[j])
     } else {
       loose.push(rows[j])

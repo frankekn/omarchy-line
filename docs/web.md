@@ -488,6 +488,9 @@ muted chats.
   next to a muted-bell mark, and the chat does not move to the unread group.
   It plays no new message sound, does not count in the tab title, and "Next
   unread" skips it. The daemon also sends no desktop notification for it.
+- An official account with unread messages that is not pinned, muted or in a
+  category is listed with the other unread chats. It goes back under **Official
+  accounts** once you have read it and opened another chat.
 - Screen readers hear "Pinned" or "Muted" as part of the chat row name.
 
 The panel (QML plugin) shows and changes the same settings. See

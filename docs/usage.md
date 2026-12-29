@@ -279,8 +279,10 @@ works as before, across all sections.
 
 Official accounts (LINE's shops, banks, bots) get a section of their own
 automatically. A chat with an official account that is in no category is
-listed under an **Official accounts** header, after **Uncategorized**. One you
-put in a category stays in that category. The header cannot be renamed, moved
+listed under an **Official accounts** header, after **Uncategorized**. While it
+has unread messages and is not muted, it is listed with the other unread chats
+instead, so you do not have to look for it at the end of the list. One you put
+in a category stays in that category. The header cannot be renamed, moved
 or deleted, and it appears and disappears by itself as the daemon learns which
 accounts are official. A pinned chat is under **Pinned** instead.
 The other chats need a header only when a category or **Pinned** comes before

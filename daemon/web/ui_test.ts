@@ -3736,7 +3736,7 @@ Deno.test("visibleChats unreadOnly filter keeps unread chats in priority order a
 Deno.test("groupChats puts uncategorized official chats in their own group after the rest", () => {
   const chats = [
     { mid: "u1", name: "Shop", official: true, unread: 0 },
-    { mid: "u2", name: "Bank", official: true, unread: 3 },
+    { mid: "u2", name: "Bank", official: true, muted: true, unread: 3 },
     { mid: "u3", name: "Pinned Shop", official: true, pinned: true },
     { mid: "u4", name: "Sorted Shop", official: true, category: "Fun" },
     { mid: "u5", name: "Hidden Shop", official: true, hidden: true },
@@ -3749,11 +3749,10 @@ Deno.test("groupChats puts uncategorized official chats in their own group after
   assertEquals(groups.sections.map((s: { name: string }) => s.name), ["Fun"]);
   assertEquals(mids(groups.sections[0].chats), ["u4"]);
   assertEquals(mids(groups.rest), ["u6", "u7"]);
-  // Unread first, like the uncategorized rows.
-  assertEquals(mids(groups.official), ["u2", "u1"]);
+  assertEquals(mids(groups.official), ["u1", "u2"]);
   assertEquals(
     mids(visibleChats(chats, "", false, "", ["Fun"])),
-    ["u3", "u4", "u6", "u7", "u2", "u1"],
+    ["u3", "u4", "u6", "u7", "u1", "u2"],
   );
   // A search finds the hidden one last among the rest, ahead of the section.
   assertEquals(
@@ -3764,6 +3763,29 @@ Deno.test("groupChats puts uncategorized official chats in their own group after
   const plain = chats.filter((chat) => chat.official !== true);
   assertEquals(groupChats(plain, "").official, []);
   assertEquals(mids(visibleChats(plain, "")), ["u6", "u7"]);
+});
+
+Deno.test("groupChats lists an unread official chat with the other unread chats", () => {
+  const chats = [
+    { mid: "u1", name: "Read Shop", official: true },
+    { mid: "u2", name: "Friend" },
+    { mid: "u3", name: "Bank", official: true, unread: 3 },
+    { mid: "u4", name: "Waiting", unread: 1 },
+    { mid: "u5", name: "Muted Shop", official: true, muted: true, unread: 5 },
+    { mid: "u6", name: "Hidden Shop", official: true, hidden: true, unread: 2 },
+  ];
+  const mids = (rows: { mid: string }[]) => rows.map((chat) => chat.mid);
+  const groups = groupChats(chats, "");
+  assertEquals(mids(groups.rest), ["u3", "u4", "u2"]);
+  assertEquals(mids(groups.official), ["u1", "u5"]);
+  // Once read it goes back, unless it is the open chat that was listed there.
+  const read = chats.map((chat) =>
+    chat.mid === "u3" ? { ...chat, unread: 0 } : chat
+  );
+  assertEquals(mids(groupChats(read, "").official), ["u1", "u3", "u5"]);
+  const open = groupChats(read, "", false, "u3", [], "u3");
+  assertEquals(mids(open.rest), ["u4", "u2", "u3"]);
+  assertEquals(mids(open.official), ["u1", "u5"]);
 });
 
 Deno.test("shouldAutoFocusComposer skips narrow or coarse-pointer viewports", () => {

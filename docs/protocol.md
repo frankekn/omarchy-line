@@ -209,7 +209,9 @@ contact lookups it already makes for names (getContactV3 `userType` BOT,
 getContactsV2 `capableBuddy`), so it makes no request of its own for it, and
 keeps it in `names.json` with the name. It can appear or go away while the
 daemon runs; each change bumps `chatsRevision`. Clients put uncategorized
-official accounts in an automatic `官方帳號` section after the other chats.
+official accounts in an automatic `官方帳號` section after the other chats. The
+panel and the web page list one with unread messages, unless it is muted, with
+the other unread chats until it is read.
 
 ## `wanted`: the chat opened from a notification
 

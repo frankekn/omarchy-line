@@ -14735,7 +14735,7 @@ const OFFICIAL = PanelKit.OFFICIAL_SECTION;
 const OFFROWS = [
   { mid: "uofa", name: "官方甲", unread: 0, official: true },
   { mid: "ufree", name: "路人", unread: 0 },
-  { mid: "uofb", name: "官方乙", unread: 2, official: true },
+  { mid: "uofb", name: "官方乙", unread: 2, official: true, muted: true },
   { mid: "uofcat", name: "官方分類", unread: 0, official: true, category: "工作" },
   { mid: "uofpin", name: "置頂官方", unread: 0, official: true, pinned: true },
   { mid: "uofhid", name: "隱藏官方", unread: 5, official: true, hidden: true },
@@ -14744,9 +14744,9 @@ const OFFROWS = [
 ];
 const offRows = chatRows(OFFROWS, "", true, ["工作"]);
 ok(
-  mids(offRows).join() === "uofpin,uofcat,cwork,ufree,uofb,uofa,uofstale",
-  "已釘選 first, then categories, 未分類, 官方帳號 (same inner order as the uncategorised " +
-    "rows: unread first); hidden stays out: " + mids(offRows).join(),
+  mids(offRows).join() === "uofpin,uofcat,cwork,ufree,uofa,uofb,uofstale",
+  "已釘選 first, then categories, 未分類, 官方帳號 (a muted unread one stays there); " +
+    "hidden stays out: " + mids(offRows).join(),
 );
 ok(
   offRows.map((c) => c.section || "").join("|") ===
@@ -14771,7 +14771,7 @@ ok(
 );
 ok(
   OFFROWS.every((c) => c.section === undefined) && offRows[2] !== OFFROWS[7] &&
-    offRows[4] !== OFFROWS[2] && offRows[4].unread === 2 && offRows[4].official === true,
+    offRows[5] !== OFFROWS[2] && offRows[5].unread === 2 && offRows[5].official === true,
   "the key is stamped on a copy: state.chats is never written to",
 );
 ok(
@@ -14780,12 +14780,30 @@ ok(
 );
 const offOnly = chatRows(OFFROWS, "", true, []);
 ok(
-  mids(offOnly).join() === "uofpin,ufree,cwork,uofb,uofa,uofcat,uofstale" &&
+  mids(offOnly).join() === "uofpin,ufree,cwork,uofa,uofb,uofcat,uofstale" &&
     offOnly.map((c) => c.section).join("|") ===
       [PanelKit.PINNED_SECTION, LOOSE, LOOSE, OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|"),
   "with no category at all a pinned section above is enough to give the rest a header, " +
     "and a row whose category is not listed counts as uncategorised: " +
     mids(offOnly).join(),
+);
+const offWaiting = [
+  { mid: "uofread", name: "官方讀過", unread: 0, official: true },
+  { mid: "ufree", name: "路人", unread: 0 },
+  { mid: "uofnew", name: "官方未讀", unread: 1, official: true },
+  { mid: "uwait", name: "朋友未讀", unread: 1 },
+];
+const offWaitingRows = chatRows(offWaiting, "", true, []);
+ok(
+  mids(offWaitingRows).join() === "uofnew,uwait,ufree,uofread" &&
+    offWaitingRows.map((c) => c.section || "").join("|") === "|||" + OFFICIAL,
+  "an unread official chat that is not muted is listed with the other unread chats, " +
+    "not at the end of the list: " + mids(offWaitingRows).join(),
+);
+ok(
+  chatRows(offWaiting, "", true, ["工作"])[0].section === undefined &&
+    chatRows([OFFROWS[7]].concat(offWaiting), "", true, ["工作"])[1].section === LOOSE,
+  "it is under 未分類 when that header is drawn",
 );
 const offAlone = chatRows([OFFROWS[0]], "", true, []);
 ok(
@@ -14803,7 +14821,7 @@ ok(
 );
 const offHits = chatRows(OFFROWS, "官方", true, ["工作"]);
 ok(
-  mids(offHits).join() === "uofpin,uofcat,uofb,uofa,uofstale,uofhid" &&
+  mids(offHits).join() === "uofpin,uofcat,uofa,uofb,uofstale,uofhid" &&
     offHits.map((c) => c.section).join("|") ===
       [PanelKit.PINNED_SECTION, "工作", OFFICIAL, OFFICIAL, OFFICIAL, OFFICIAL].join("|") &&
     offHits[5].hidden === true,
