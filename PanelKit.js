@@ -122,7 +122,12 @@ function wheelTargetY(originY, span, contentY, angleDeltaY, pixelDeltaY, basePx,
   if (span <= 0) return null                        // 內容比視窗短，沒東西可捲
   var d = wheelDistance(angleDeltaY, pixelDeltaY, basePx, speed)
   if (d === 0) return null                          // 橫向滾輪／零位移：別發空的 contentYChanged
-  return Math.max(originY, Math.min(originY + span, contentY - d))
+  return scrolledY(originY, span, contentY, d)
+}
+
+// 從 contentY 往上（正）或往下（負）走 distance，停在內容的兩端。
+function scrolledY(originY, span, contentY, distance) {
+  return Math.max(originY, Math.min(originY + Math.max(0, span), contentY - distance))
 }
 
 // 清單排序：未讀在前、其餘照時間，最後才是隱藏的那幾間 —— state.chats 只照時間排，

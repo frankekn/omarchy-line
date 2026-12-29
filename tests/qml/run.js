@@ -179,6 +179,10 @@ const B = {
     "  function clearDraft(chat, expectedVersion, expectedGeneration, expectedGenerationOwner) {",
   ),
   loadOlder: body("  function loadOlder() {"),
+  recheckOlder: body("  function recheckOlder() {"),
+  applyOlderRecheck: body("  function applyOlderRecheck(page) {"),
+  replaceAroundReader: body("  function replaceAroundReader(list) {"),
+  holdReader: nested("          function holdReader(row) {", "          }"),
   openMedia: body("  function openMedia(id, intent) {"),
   markOpen: body("  function markOpen(id, intent) {"),
   dropInFlight: body("  function dropInFlight() {"),
@@ -607,6 +611,7 @@ function makeEnv(opts) {
     // U70. The generation of the history on screen. loadHistory bumps it and
     // request() stamps every frame with it, so here it is just a number.
     historyGen: 0,
+    olderUnverified: null,
     historyRemovals: {},
     deferredReadChat: "",
     get receiptReady() { return q(fCanReadNow); },
@@ -741,6 +746,15 @@ function makeEnv(opts) {
       return api.nearOlderEdge(cy, oy, ch, h);
     },
     // The trigger calls it by name off root, and its guards are the point.
+    recheckOlder() {
+      api.recheckOlder();
+    },
+    applyOlderRecheck(page) {
+      api.applyOlderRecheck(page);
+    },
+    replaceAroundReader(list) {
+      api.replaceAroundReader(list);
+    },
     loadOlder() {
       api.loadOlder();
     },
@@ -1718,6 +1732,14 @@ function makeEnv(opts) {
   const fClearAllDrafts = mk("clearAllDrafts");
   const fOpenChat = mk("openChat", ["chat"]);
   const fLoadOlder = mk("loadOlder");
+  const fRecheckOlder = mk("recheckOlder");
+  const fApplyOlderRecheck = mk("applyOlderRecheck", ["page"]);
+  const fReplaceAroundReader = mk("replaceAroundReader", ["list"]);
+  const fHoldReader = new Function(
+    ...ARGS,
+    "row",
+    "with (msgList) {" + B.holdReader + "}",
+  );
   const fOpenMedia = mk("openMedia", ["id", "intent"]);
   const fMarkOpen = mk("markOpen", ["id", "intent"]);
   const fDropInFlight = mk("dropInFlight");
@@ -2073,6 +2095,10 @@ function makeEnv(opts) {
     clearAllDrafts: () => q(fClearAllDrafts),
     openChat: (c) => q((...a) => fOpenChat(...a, c)),
     loadOlder: () => q(fLoadOlder),
+    recheckOlder: () => q(fRecheckOlder),
+    applyOlderRecheck: (page) => q((...a) => fApplyOlderRecheck(...a, page)),
+    replaceAroundReader: (list) => q((...a) => fReplaceAroundReader(...a, list)),
+    holdReader: (row) => q((...a) => fHoldReader(...a, row)),
     openMedia: (id, intent) => q((...a) => fOpenMedia(...a, id, intent)),
     markOpen: (id, intent) => q((...a) => fMarkOpen(...a, id, intent)),
     dropInFlight: () => q(fDropInFlight),
@@ -2787,6 +2813,114 @@ group("history replies cannot roll back live events or a newer visit");
   older.onReply(JSON.stringify({id: 1, ok: true, data: initial}));
   ok(older.root.messages.map(m => m.id).join() === "1,3" && older.root.messages[0].unsent,
     "older page excludes a deletion and redacts a recall received in flight");
+}
+
+group("a refetch keeps the older pages under someone reading them");
+{
+  const row = (id, text) => ({ id: String(id), time: id, text: text || "t" + id, from: "peer" });
+  const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => row(a + i));
+  const ids = (x) => x.root.messages.map((m) => m.id).join();
+  const reading = (o) => {
+    const x = makeEnv({ activeChat: { mid: "A" }, twoPane: true, view: "chat" });
+    x.root.loadedAt = 1;
+    x.root.messages = range(1, 9);
+    x.msgList.awayFromLatest = true;
+    return Object.assign(x, o);
+  };
+  const reply = (x, data) =>
+    x.onReply(JSON.stringify({ id: x.sent.at(-1).id, ok: true, data }));
+
+  let x = reading();
+  x.root.loadHistory("A", false);
+  reply(x, [row(7), row(8, "edited"), row(9), row(10)]);
+  ok(ids(x) === "1,2,3,4,5,6,7,8,9,10" && x.root.messages[7].text === "edited",
+    "the fresh page replaces its own range and the pages above stay: " + ids(x));
+  ok(x.sent.length === 1 && x.root.olderUnverified === null,
+    "nothing was missed, so nothing is asked again");
+
+  x = reading();
+  x.root.loadHistory("A", false);
+  reply(x, [row(7), row(9)]);
+  ok(ids(x) === "1,2,3,4,5,6,7,9", "a row deleted inside the page does not come back: " + ids(x));
+
+  x = reading();
+  x.root.loadHistory("A", false);
+  reply(x, [row(20), row(21)]);
+  ok(ids(x) === "20,21", "a page that does not join leaves no hole between the two");
+
+  x = reading();
+  x.msgList.awayFromLatest = false;
+  x.root.loadHistory("A", false);
+  reply(x, [row(8), row(9)]);
+  ok(ids(x) === "8,9", "at the bottom only the page is kept, as before");
+
+  // The daemon restarted: a recall may have been missed for the kept pages.
+  const missed = () => {
+    const y = reading();
+    y.root.historyReloadAfterGeneration = 1;
+    y.root.historyReloadChat = "A";
+    y.root.loadHistory("A", false);
+    reply(y, [row(7), row(8), row(9)]);
+    return y;
+  };
+  x = missed();
+  ok(x.sent.at(-1).cmd === "history" && x.sent.at(-1).before === "7" &&
+    x.sent.at(-1)._recheck === undefined && x.root.loadingOlder,
+    "after a gap the kept pages are read again, and paging waits for it");
+  ok(x.root.historyCache.A.messages.map((m) => m.id).join() === "7,8,9",
+    "rows not checked yet stay out of the cache");
+  reply(x, [row(4), { ...row(5), unsent: true, text: "recalled" }, row(7)]);
+  ok(ids(x) === "1,2,3,4,5,7,8,9" && x.root.messages[4].text === "recalled",
+    "the answer brings the recall and the deletion: " + ids(x));
+  ok(x.sent.at(-1).before === "4" && x.root.loadingOlder, "and the next page up is asked for");
+  reply(x, [row(1), row(2), row(3)]);
+  ok(ids(x) === "1,2,3,4,5,7,8,9" && !x.root.loadingOlder && x.root.olderUnverified === null &&
+    x.root.historyCache.A.messages.length === 8,
+    "until every kept row is checked");
+
+  x = missed();
+  x.onReply(JSON.stringify({ id: x.sent.at(-1).id, ok: false, error: "no" }));
+  ok(ids(x) === "7,8,9" && !x.root.loadingOlder && x.root.olderUnverified === null,
+    "a page that cannot be checked is dropped rather than shown stale");
+
+  x = missed();
+  x.root.loadHistory("A", false);
+  reply(x, [row(7), row(8), row(9)]);
+  ok(x.sent.at(-1).before === "7", "a reload that interrupts the check starts it again");
+
+  x = missed();
+  x.openChat({ mid: "B" });
+  ok(x.root.olderUnverified === null, "another chat starts clean");
+}
+{
+  const x = makeEnv({});
+  x.root.messages = ["1", "2", "3", "4"].map((id) => ({ id }));
+  Object.assign(x.msgList, { contentY: 500, contentHeight: 2000, height: 400,
+    indexAt: () => 1, itemAtIndex: (i) => ({ y: 480 + i * 40 }) });
+  x.replaceAroundReader(["1", "3", "4"].map((id) => ({ id })));
+  ok(x.root.prependAnchorIndex === 1 && x.root.prependAnchorOffset === 60,
+    "when the first visible row is gone, the next one still there holds the place");
+}
+
+group("a row that changes height does not move what is being read");
+{
+  const at = (rowY, belowY, o) => {
+    const x = makeEnv({});
+    const below = { y: belowY };
+    Object.assign(x.msgList, { contentY: 500, contentHeight: 2000, height: 400,
+      awayFromLatest: true, holding: false, settlePrepend: null,
+      itemAtIndex: (i) => i === 4 ? below : null,
+      forceLayout() { below.y += 214; } }, o);
+    x.root.keepContentY = -1;
+    x.root.prependAnchorIndex = -1;
+    x.holdReader({ index: 3, y: rowY });
+    return x.msgList.contentY;
+  };
+  ok(at(450, 520) === 714, "a picture entering at the top grows upward");
+  ok(at(520, 600) === 714, "so does one in the upper half");
+  ok(at(700, 760) === 500, "one in the lower half grows downward, under the reader");
+  ok(at(450, 520, { awayFromLatest: false }) === 500, "at the bottom the stick-to-bottom rule decides");
+  ok(at(450, 520, { settlePrepend() {} }) === 500, "and a prepend keeps its own anchor");
 }
 
 // ------------------------------------------------ (d) U14: stale history reply
@@ -13802,7 +13936,7 @@ ok(
     "out from under the pointer",
 );
 ok(
-  src.includes("WheelSpeed { panel: root; view: msgList }") &&
+  src.includes("WheelSpeed { id: msgWheel; panel: root; view: msgList }") &&
     src.includes("WheelSpeed { panel: root; view: listFlick }") &&
     /WheelSpeed \{[^}]*view: stickerGrid/.test(stickerPickerBlock),
   "the conversation, the chat list and the sticker grid all use it",
@@ -18084,7 +18218,7 @@ ok(
   "cursor-only edits advance the composer generation and schedule persistence",
 );
 ok(
-  /visible: msgDelegate\.modelData\.hasMedia[\s\S]*?thumb\.status === Image\.Error/.test(
+  /visible: msgDelegate\.modelData\.hasMedia === true && thumb\.status !== Image\.Ready/.test(
     msgRows,
   ),
   "a second thumbnail decode failure leaves a visible fallback label",

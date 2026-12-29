@@ -26,6 +26,10 @@ Column {
   // 縮圖、點擊、燈箱三處要問的是同一句話，問一次就好。
   readonly property bool mediaOk: panel.mediaUsable(modelData)
   readonly property string thumbPath: panel.thumbPath(modelData)
+  // 會有縮圖的那幾種。訊息不帶圖片尺寸，圖出來之前先照上限留一塊方的。
+  readonly property bool pictured: mediaOk && modelData.hasMedia === true
+    && (modelData.contentType === "IMAGE"
+        || (modelData.contentType === "VIDEO" && modelData.previewable === true))
   readonly property bool mediaLoading:
     !!panel.previewRequests[String(modelData.id || "")]
   readonly property bool sticker: !recalled
@@ -69,7 +73,15 @@ Column {
 
   HoverHandler { id: rowHover }
 
-  Component.onCompleted: panel.fetchPreview(modelData)
+  // 排好之後高度才又變了。剛生出來的那一次不算。
+  signal resized()
+  property bool placed: false
+  onHeightChanged: if (placed) resized()
+
+  Component.onCompleted: {
+    placed = true
+    panel.fetchPreview(modelData)
+  }
   onModelDataChanged: panel.fetchPreview(modelData)
 
   // 未讀分隔線。日期分隔線是 section 畫的，這一條不是 —— 它只出現一次，
@@ -412,19 +424,32 @@ Column {
     id: attachLabel
     textFormat: Text.PlainText
     x: msgDelegate.sideX(width)
-    width: Math.min(Math.ceil(implicitWidth), msgDelegate.contentMax)
-    visible: msgDelegate.modelData.hasMedia === true
-      && (!msgDelegate.thumbPath || thumb.status === Image.Error)
+    width: msgDelegate.pictured ? thumb.width
+      : Math.min(Math.ceil(implicitWidth), msgDelegate.contentMax)
+    height: msgDelegate.pictured ? Math.max(implicitHeight, Style.space(220)) : implicitHeight
+    horizontalAlignment: msgDelegate.pictured ? Text.AlignHCenter : Text.AlignLeft
+    verticalAlignment: msgDelegate.pictured ? Text.AlignVCenter : Text.AlignTop
+    // 縮圖還在解碼、解不開的時候也在；只有畫得出圖才讓開。
+    visible: msgDelegate.modelData.hasMedia === true && thumb.status !== Image.Ready
     // 過期的圖片沒有縮圖可看，但那不是「載入失敗」—— 那句話正是
     // U39 要拿掉的謊。過不了 mediaUsable 就一律走 📎 那條，
     // 名字後面自己會帶（已過期）。
-    text: msgDelegate.mediaLoading ? msgDelegate.panel.tr("loading")
+    text: thumb.status === Image.Loading ? ""
+      : msgDelegate.mediaLoading ? msgDelegate.panel.tr("loading")
       : msgDelegate.modelData.contentType === "IMAGE" && msgDelegate.mediaOk
         ? msgDelegate.panel.tr("image.retry") : "📎 " + msgDelegate.panel.mediaLabel(msgDelegate.modelData)
     color: msgDelegate.panel.dim
     font.family: msgDelegate.panel.fontFamily
     font.pixelSize: msgDelegate.panel.fontBody
     wrapMode: Text.Wrap
+
+    Rectangle {
+      anchors.fill: parent
+      z: -1
+      visible: msgDelegate.pictured
+      radius: Math.max(Style.cornerRadius, Style.space(8))
+      color: Qt.alpha(msgDelegate.panel.foreground, 0.06)
+    }
 
     MouseArea {
       id: attachClick

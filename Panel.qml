@@ -263,6 +263,19 @@ Panel {
     if (y !== null) view.contentY = y
   }
 
+  // 使用者關掉桌面動畫時，滾輪也直接到位。舊版 shell 沒有這個設定，當作開著。
+  readonly property bool smoothScroll:
+    typeof Style.duration !== "function" || Style.duration(1) > 0
+
+  // 滾輪動畫的一小步，同一套上下限。已經到頂或到底、動不了就回 false。
+  function scrollBy(view, distance) {
+    var y = PanelKit.scrolledY(view.originY, view.contentHeight - view.height,
+                               view.contentY, distance)
+    if (y === view.contentY) return false
+    view.contentY = y
+    return true
+  }
+
   // 一次跟 daemon 要幾則（設定裡的 historyPage）。開聊天室的第一頁和往上翻的每一頁
   // 共用同一個數字 —— 兩邊各自一套的話，調大只有一半有感，而且開場跟翻頁的節奏對不起來。
   // 預設從 30 提到 60：30 則大概就是一個畫面多一點，於是每往上翻一次就撞一次網路
@@ -406,6 +419,9 @@ Panel {
   // 記下當下的世代，回來對不上就整趟丟掉（見 onReply 的 outdated）。事件補進來的
   // 新訊息只接在尾巴、messages[0] 沒動，所以那條路不算換代。
   property int historyGen: 0
+  // 中間漏過事件時，重抓那一頁以上留著的舊訊息可能早就被收回了。這是還沒重新問過的
+  // 分界（比它舊的都還沒問），null 代表全部問過。
+  property var olderUnverified: null
   // Tombstones for this visit also guard against overlapping history events.
   property var historyRemovals: ({})
   // 手動同步：送出到回來這段要看得見在動（按鈕自己會變成「同步中…」），
@@ -2745,6 +2761,7 @@ Panel {
               requestId: requestId,
               bubble: requestBubble,
               displayedComposer: displayedComposer,
+              recheck: !!(extra && extra._recheck),
               invalidate: (cmd === "image" || cmd === "preview")
                 && extra && extra.invalidate === true,
               // A new loadHistory supersedes both page types, even within one visit.
@@ -2980,7 +2997,11 @@ Panel {
       // 提早清掉的話同一間聊天室會有兩趟 older 同時在飛，撞壞去重跟錨點。
       // 失敗照舊不 latch noMoreOlder：翻頁是捲動驅動的，latch 會讓這間在重開之前
       // 再也翻不上去。
-      if (cmd === "older") { root.loadingOlder = false; return }
+      if (cmd === "older") {
+        root.loadingOlder = false
+        if (entry.recheck) root.applyOlderRecheck([])
+        return
+      }
       // Ctrl+V 貼到的是文字。剪貼簿在 daemon 那一邊，所以「改貼字」只能等到這裡；
       // 認的是那一句話本身，其餘每一句拒絕都是真的錯，照樣留在橫幅上。
       // 位置在 stale 底下：換了聊天室之後才回來的那份不該把字貼進另一間的框裡。
@@ -3101,6 +3122,7 @@ Panel {
       var older = EventLog.replayPage(Array.isArray(res.data) ? res.data : [],
                                       entry.liveEvents, true, root.myMid, root.readerCount)
       older = EventLog.guardRemovals(older, root.historyRemovals)
+      if (entry.recheck) { root.applyOlderRecheck(older); return }
       // 空的一頁就是「沒有更舊的了」。錨點（messages[0]）沒有動，再問一次只會拿回
       // 同一個答案，所以記下來別再問 —— 預抓的門檻有一個畫面高那麼寬，不記的話
       // 翻到底之後每捲一下就打一次 daemon。
@@ -3131,13 +3153,23 @@ Panel {
                                           entry.liveEvents, false, root.myMid, root.readerCount)
       var historyRows = EventLog.keepPreviewPaths(root.messages,
           EventLog.guardRemovals(reconciled, root.historyRemovals))
-      var retainedRows = root.mergeFailedMessages(askedFor, historyRows)
+      // 人在往上讀的時候，翻出來的舊頁接著留；停在最底的照舊只留這一頁。
+      var pageTop = historyRows.length > 0 ? historyRows[0] : null
+      var joinedRows = msgList.awayFromLatest
+          ? EventLog.keepOlderRows(root.messages, historyRows) : historyRows
+      var keptOlder = joinedRows.length > historyRows.length
+      var missedEvents = root.olderUnverified !== null
+          || (root.historyReloadChat === askedFor && root.historyReloadAfterGeneration > 0)
+      root.olderUnverified = keptOlder && missedEvents ? pageTop : null
+      var retainedRows = root.mergeFailedMessages(askedFor, joinedRows)
       var fetched = root.withDay(root.preserveAmbiguousBubbles(askedFor, retainedRows))
       // 等的這段時間裡已經自己往上捲的人，不要再把他拉去未讀那一則。
       var settled = root.messages.length === 0 || !msgList.awayFromLatest
       // 快取已經貼上去；內容相同就略過同步與捲動定位。
-      if (!EventLog.sameRows(root.messages, fetched))
-        root.setMessages(fetched, root.messages.length === 0 ? true : undefined)
+      if (!EventLog.sameRows(root.messages, fetched)) {
+        if (keptOlder) root.replaceAroundReader(fetched)
+        else root.setMessages(fetched, root.messages.length === 0 ? true : undefined)
+      }
       root.reconcileAmbiguous(askedFor, root.messages, Number(entry.gen || 0))
       var deferredReload = root.historyReloadChat === askedFor
           ? root.historyReloadAfterGeneration : 0
@@ -3158,6 +3190,7 @@ Panel {
         if (unreadAt >= 0 && settled) root.landOnUnread(unreadAt)
       }
       if (root.activeChat) root.rememberHistory(root.activeChat.mid, root.messages)
+      if (root.olderUnverified) root.recheckOlder()
       if (deferredReload > Number(entry.gen || 0)
           || Number(root.historyRefreshRemovedByChat[askedFor] || 0) > Number(entry.gen || 0)) {
         root.reconciliationEpoch++
@@ -3881,14 +3914,29 @@ Panel {
       var first = msgList.itemAtIndex(Math.max(0, visibleIndex))
       root.prependAnchorOffset = first ? first.y - msgList.contentY : -root.keepContentY
       if (visibleIndex > 0) {
-        var anchorId = String(root.messages[visibleIndex].id)
-        for (var i = 0; i < list.length; i++)
-          if (String(list[i].id) === anchorId) { root.prependAnchorIndex = i; break }
+        // 眼前第一則可能正好不在新的清單裡（被刪掉了），往下找一則還在的來對。
+        var places = {}
+        for (var i = 0; i < list.length; i++) places["id:" + list[i].id] = i
+        for (var at = visibleIndex; at < root.messages.length; at++) {
+          var row = msgList.itemAtIndex(at)
+          if (!row) break
+          var place = places["id:" + root.messages[at].id]
+          if (place === undefined) continue
+          root.prependAnchorIndex = place
+          root.prependAnchorOffset = row.y - msgList.contentY
+          break
+        }
       }
     }
     root.messages = list
     // 相同內容可能不發變更訊號，下一輪仍要收回換頁旗子。
     Qt.callLater(root.clearSwap)
+  }
+
+  // 換掉清單，眼前那一則留在原地。借的是前置舊頁那套錨點。
+  function replaceAroundReader(list) {
+    root.prependAnchorIndex = 0
+    root.setMessages(list, false)
   }
 
   function clearSwap() {
@@ -4388,7 +4436,10 @@ Panel {
       next[k] = root.historyCache[k]
     }
     // 樂觀氣泡只是本地暫時狀態，存進快取的話切回來會看到一顆永遠送不出去的訊息。
-    next[mid] = { at: Date.now(), messages: list.filter(function(m) { return !m.pending }) }
+    // 還沒重新問過的舊頁也不存：裡面可能有已經收回的訊息。
+    next[mid] = { at: Date.now(), messages: list.filter(function(m) {
+      return !m.pending && !(root.olderUnverified && EventLog.olderThan(m, root.olderUnverified))
+    }) }
     var keys = Object.keys(next)
     if (keys.length > 20) {
       keys.sort(function(a, b) { return (Number(next[a].at) || 0) - (Number(next[b].at) || 0) })
@@ -4417,6 +4468,31 @@ Panel {
     if (!request("older", { chat: root.activeChat.mid, count: root.historyPage,
                             before: before }))
       root.loadingOlder = false
+  }
+
+  // 漏過事件之後，把留著的舊頁從新到舊一頁一頁重新問一次。daemon 從自己的檔案答，
+  // 這些頁本來就是從那裡翻出來的。問的期間 loadingOlder 擋住往前翻頁。
+  // 送不出去（斷線）就先記著，線接上重抓的那一次會再問。
+  function recheckOlder() {
+    if (!root.activeChat || !root.olderUnverified) return
+    root.loadingOlder = true
+    if (!request("older", { chat: root.activeChat.mid, count: 200,
+                            before: String(root.olderUnverified.id), _recheck: true }))
+      root.loadingOlder = false
+  }
+
+  // 問不到就當作沒有：留著可能已經收回的訊息，比少幾頁舊的糟。
+  function applyOlderRecheck(page) {
+    var before = root.olderUnverified
+    if (!before) return
+    var checked = EventLog.recheckOlderRows(root.messages,
+        EventLog.keepPreviewPaths(root.messages, page), before)
+    if (checked.rest) root.olderUnverified = page[0]
+    else root.olderUnverified = null
+    var rows = root.withDay(checked.rows)
+    if (!EventLog.sameRows(root.messages, rows)) root.replaceAroundReader(rows)
+    if (checked.rest) root.recheckOlder()
+    else if (root.activeChat) root.rememberHistory(root.activeChat.mid, root.messages)
   }
 
   // 預抓的門檻：離頂端還有一個畫面高就先去要下一頁，不要等真的貼到頂。等貼到頂的話
@@ -4458,6 +4534,7 @@ Panel {
       root.historyRemovals = ({})
     }
     root.deferredReadChat = ""
+    root.olderUnverified = null
     root.activeChat = chat
     // 有快取就先貼上去 —— messages 非空時那個「載入中…」佔位就不顯示了，
     // 底下照樣重抓一次，回來整份替換。
@@ -6435,10 +6512,11 @@ Panel {
           // 縮圖、貼圖載完會把泡泡撐高。判斷用的是「變高之前」的高度：使用者捲動時
           // ListView 也會先改 contentHeight 再發 contentYChanged，拿當下的值去比
           // 會把正在往上捲的人硬拉回底部（量過）。
+          // 滾輪正往上滑的那幾幀還在底部的寬容度裡，那是人要離開，不能拉回去。
           property real seenContentHeight: 0
           onContentHeightChanged: {
-            var wasAtBottom =
-              contentY >= originY + msgList.seenContentHeight - height - Style.space(24)
+            var wasAtBottom = !msgWheel.climbing
+              && contentY >= originY + msgList.seenContentHeight - height - Style.space(24)
             msgList.seenContentHeight = contentHeight
             if (wasAtBottom && root.keepContentY < 0 && root.prependAnchorIndex < 0)
               msgList.toBottom()
@@ -6447,6 +6525,7 @@ Panel {
           // 貼到最後一則要貼兩次：ListView 是先發訊號、之後才把新的高度排進版面，
           // 當場那一次會差最後一則的高度（量過：新訊息差 13px、縮圖長出來差 85px）。
           function toBottom() {
+            msgWheel.stop()
             landIndex = -1
             positionViewAtEnd()
             Qt.callLater(msgList.settle)
@@ -6456,9 +6535,25 @@ Panel {
           // 前一次換清單留下來的「貼到底」會在後面把位置蓋掉。
           property int landIndex: -1
           function landAt(index) {
+            msgWheel.stop()
             landIndex = index
             positionViewAtIndex(index, ListView.Beginning)
             Qt.callLater(msgList.settle)
+          }
+
+          // 某一列的高度變了（縮圖、貼圖載好，表情多了一排）。ListView 會把底下的整批
+          // 往下推，人正在讀的那幾行就跟著跳；上半部的那一列變高時改成往上長。
+          property bool holding: false
+          function holdReader(row) {
+            if (holding || !awayFromLatest || root.keepContentY >= 0
+                || root.prependAnchorIndex >= 0 || settlePrepend) return
+            var below = itemAtIndex(row.index + 1)
+            if (!below || (row.y >= contentY && below.y > contentY + height / 2)) return
+            var was = below.y
+            holding = true
+            forceLayout()
+            holding = false
+            if (below.y !== was) contentY = Math.max(originY, contentY + below.y - was)
           }
 
           function settle() {
@@ -6496,7 +6591,7 @@ Panel {
 
           // 滾輪一格走多遠由設定決定。掛在上面那一層之後：它只接 NoButton，
           // 按下去照樣落到下面那顆去收焦點。
-          WheelSpeed { panel: root; view: msgList }
+          WheelSpeed { id: msgWheel; panel: root; view: msgList }
 
           // 日期分隔線。section 讀的是 withDay() 蓋上去的 day 欄位（當天凌晨的
           // 毫秒，存成字串）—— section 只給得到字串，數字大到一定程度轉回來
@@ -6520,6 +6615,7 @@ Panel {
             panel: root
             rowModel: messageModel
             width: msgList.width
+            onResized: msgList.holdReader(this)
           }
         }
 

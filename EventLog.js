@@ -452,6 +452,39 @@ function keepPreviewPaths(shown, rows) {
   return withPreviewPaths(rows, paths)
 }
 
+// 這一則是不是比那一則舊。daemon 照 LINE 的數字 id 分頁，所以先比 id；不是數字的
+//（樂觀泡泡、測試資料）才比時間。
+function olderThan(a, b) {
+  var x = String((a || {}).id || "")
+  var y = String((b || {}).id || "")
+  if (/^[0-9]+$/.test(x) && /^[0-9]+$/.test(y))
+    return x.length !== y.length ? x.length < y.length : x < y
+  return Number((a || {}).time || 0) < Number((b || {}).time || 0)
+}
+
+// 重抓只拿得到最新的一頁。人正在讀更舊的地方時，已經翻出來的那幾頁接在前面留著。
+// 新舊兩份至少要有一則重疊才接：接不上代表中間有洞，寧可整份換掉。
+function keepOlderRows(shown, page) {
+  var rows = Array.isArray(page) ? page : []
+  if (rows.length === 0 || !Array.isArray(shown)) return rows
+  var fetched = {}
+  for (var i = 0; i < rows.length; i++) fetched["id:" + rows[i].id] = true
+  if (!shown.some(function(m) { return fetched["id:" + m.id] === true })) return rows
+  return shown.filter(function(m) {
+    return !m.pending && m.failed !== true && !fetched["id:" + m.id] && olderThan(m, rows[0])
+  }).concat(rows)
+}
+
+// 留著的舊頁重新問過一次：before 之前、這一頁蓋得到的範圍以這一頁為準（少掉的就是
+// 被刪了，收回的已經換成佔位）。rest 是還沒問到、更舊的那幾則有沒有剩。
+function recheckOlderRows(shown, page, before) {
+  var rows = (Array.isArray(page) ? page : []).filter(function(m) { return olderThan(m, before) })
+  var tail = shown.filter(function(m) { return !olderThan(m, before) })
+  if (rows.length === 0) return { rows: tail, rest: false }
+  var above = shown.filter(function(m) { return olderThan(m, rows[0]) })
+  return { rows: above.concat(rows, tail), rest: above.length > 0 }
+}
+
 // 兩份清單畫出來會不會一樣。整列比（鍵排序過的 JSON）而不是挑欄位：泡泡讀的欄位
 // 很多（表情、已讀、引言、大頭貼……），挑漏一個就會把真的改動當成沒變。
 function sameRows(a, b) {

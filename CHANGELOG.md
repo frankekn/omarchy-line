@@ -191,6 +191,15 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- The panel keeps your place in older messages when it reloads a chat, for
+  example after a manual sync, a reopened panel or a restarted daemon. It used
+  to drop every page but the newest. After a gap in events it reads the kept
+  pages again, so a message recalled in the meantime does not stay visible.
+- Pictures in the panel have their space reserved while they load, and a row
+  that changes height no longer moves the messages you are reading.
+- A mouse wheel notch in the panel glides instead of jumping. Touchpads still
+  follow the finger directly, and turning desktop animations off turns this
+  off too.
 - Reactions with a LINE emoji were left out of every client.
 - Animated stickers with a sound appeared as still pictures.
 - The web page's list of who reacted updates while it is open, and a video that
