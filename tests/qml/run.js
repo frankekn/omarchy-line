@@ -178,7 +178,8 @@ const B = {
   clearDraft: body(
     "  function clearDraft(chat, expectedVersion, expectedGeneration, expectedGenerationOwner) {",
   ),
-  loadOlder: body("  function loadOlder() {"),
+  loadOlder: body("  function loadOlder(count) {"),
+  oldestServerId: body("  function oldestServerId() {"),
   recheckOlder: body("  function recheckOlder() {"),
   applyOlderRecheck: body("  function applyOlderRecheck(page) {"),
   replaceAroundReader: body("  function replaceAroundReader(list) {"),
@@ -366,6 +367,9 @@ const B = {
   startReply: body("  function startReply(m) {"),
   quoteText: body("  function quoteText(r) {"),
   scrollToMessage: body("  function scrollToMessage(id) {"),
+  showMessage: body("  function showMessage(id) {"),
+  cancelOriginJump: body("  function cancelOriginJump() {"),
+  advanceOriginJump: body("  function advanceOriginJump() {"),
   isSendCmd: body("  function isSendCmd(cmd) {"),
   isMessageSendCmd: body("  function isMessageSendCmd(cmd) {"),
   appendPending: body("  function appendPending(body, mentions, replyTo) {"),
@@ -755,8 +759,21 @@ function makeEnv(opts) {
     replaceAroundReader(list) {
       api.replaceAroundReader(list);
     },
-    loadOlder() {
-      api.loadOlder();
+    loadOlder(count) {
+      api.loadOlder(count);
+    },
+    oldestServerId() {
+      return api.oldestServerId();
+    },
+    originJump: null,
+    showMessage(id) {
+      return api.showMessage(id);
+    },
+    cancelOriginJump() {
+      api.cancelOriginJump();
+    },
+    advanceOriginJump() {
+      api.advanceOriginJump();
     },
     historyCache: {},
     failedMessagesByChat: {},
@@ -1485,8 +1502,9 @@ function makeEnv(opts) {
       positioned.push(i);
     },
     landed: [],
-    landAt(i) {
+    landAt(i, mode) {
       this.landed.push(i);
+      this.landMode = mode;
     },
   };
   // Only the two enum members the code names.
@@ -1731,7 +1749,8 @@ function makeEnv(opts) {
   ]);
   const fClearAllDrafts = mk("clearAllDrafts");
   const fOpenChat = mk("openChat", ["chat"]);
-  const fLoadOlder = mk("loadOlder");
+  const fLoadOlder = mk("loadOlder", ["count"]);
+  const fOldestServerId = mk("oldestServerId");
   const fRecheckOlder = mk("recheckOlder");
   const fApplyOlderRecheck = mk("applyOlderRecheck", ["page"]);
   const fReplaceAroundReader = mk("replaceAroundReader", ["list"]);
@@ -1912,6 +1931,9 @@ function makeEnv(opts) {
   const fStartReply = mk("startReply", ["m"]);
   const fQuoteText = mk("quoteText", ["r"]);
   const fScrollTo = mk("scrollToMessage", ["id"]);
+  const fShowMessage = mk("showMessage", ["id"]);
+  const fCancelOriginJump = mk("cancelOriginJump");
+  const fAdvanceOriginJump = mk("advanceOriginJump");
   const fIsSendCmd = mk("isSendCmd", ["cmd"]);
   const fIsMessageSendCmd = mk("isMessageSendCmd", ["cmd"]);
   const fAppendPending = mk("appendPending", ["body", "mentions", "replyTo"]);
@@ -2094,7 +2116,8 @@ function makeEnv(opts) {
       ),
     clearAllDrafts: () => q(fClearAllDrafts),
     openChat: (c) => q((...a) => fOpenChat(...a, c)),
-    loadOlder: () => q(fLoadOlder),
+    loadOlder: (count) => q((...a) => fLoadOlder(...a, count)),
+    oldestServerId: () => q(fOldestServerId),
     recheckOlder: () => q(fRecheckOlder),
     applyOlderRecheck: (page) => q((...a) => fApplyOlderRecheck(...a, page)),
     replaceAroundReader: (list) => q((...a) => fReplaceAroundReader(...a, list)),
@@ -2240,6 +2263,9 @@ function makeEnv(opts) {
     startReply: (m) => q((...a) => fStartReply(...a, m)),
     quoteText: (r) => q((...a) => fQuoteText(...a, r)),
     scrollToMessage: (id) => q((...a) => fScrollTo(...a, id)),
+    showMessage: (id) => q((...a) => fShowMessage(...a, id)),
+    cancelOriginJump: () => q(fCancelOriginJump),
+    advanceOriginJump: () => q(fAdvanceOriginJump),
     isSendCmd: (c) => q((...a) => fIsSendCmd(...a, c)),
     isMessageSendCmd: (c) => q((...a) => fIsMessageSendCmd(...a, c)),
     appendPending: (b, m, r) => q((...a) => fAppendPending(...a, b, m, r)),
@@ -11378,13 +11404,103 @@ ok(e.quoteText(null) === "", "no target, no strip");
 e = makeEnv({ activeChat: { mid: "C1" } });
 e.root.messages = e.withDay([MSG("m1", "THEM", "a"), MSG("m2", "THEM", "b")]);
 ok(
-  e.scrollToMessage("m2") === true && e.positioned.join() === "1",
-  "clicking a quote centres the original: " + e.positioned.join(),
+  e.scrollToMessage("m2") === true && e.msgList.landed.join() === "1" &&
+    e.msgList.landMode === 1 && e.sent.length === 0,
+  "clicking a quote centres the original: " + e.msgList.landed.join(),
 );
-ok(
-  e.scrollToMessage("old") === false && e.root.notice.length > 0,
-  "and one that is further back than this page says so out loud, instead of doing nothing",
-);
+
+group("(t8b) a quote whose original is not loaded pages back to it");
+{
+  const NUM = (...ids) => ids.map((id) => MSG(String(id), "THEM", "x" + id));
+  const start = (...ids) => {
+    const x = makeEnv({ activeChat: { mid: "C1" } });
+    x.root.messages = x.withDay(NUM(...ids));
+    return x;
+  };
+  // The harness records callLater; run what a reply queued, as Qt would.
+  const reply = (x, res) => {
+    x.onReply(JSON.stringify({ id: x.sent.at(-1).id, ...res }));
+    for (const f of x.deferred.splice(0)) f();
+  };
+  const page = (x, ...ids) => reply(x, { ok: true, data: NUM(...ids) });
+  const seeking = "正在找原訊息…", missing = "找不到原訊息，可能已刪除或太舊";
+
+  let x = start(50, 51);
+  x.scrollToMessage("20");
+  ok(
+    x.sent.length === 1 && x.sent[0].before === "50" && x.sent[0].count === 200 &&
+      x.root.notice === seeking,
+    "it asks for the page above and says it is looking: " + JSON.stringify(x.sent),
+  );
+  page(x, 30, 31);
+  ok(
+    x.sent.length === 2 && x.sent[1].before === "30" && x.root.notice === seeking &&
+      x.msgList.landed.length === 0,
+    "not there yet, so the next page goes out",
+  );
+  x.msgList.settlePrepend = () => {};
+  page(x, 19, 20, 21);
+  ok(
+    x.msgList.landed.join() === "1" && x.root.originJump === null &&
+      x.root.notice === "" && x.msgList.settlePrepend === null && x.sent.length === 2,
+    "and the view lands on it once it is loaded: " + x.msgList.landed.join(),
+  );
+
+  x = start(50, 51);
+  x.scrollToMessage("20");
+  page(x, 10, 11);
+  ok(
+    x.sent.length === 1 && x.root.originJump === null && x.root.notice === missing,
+    "paging past its place means it was deleted: no further requests",
+  );
+
+  x = start(50, 51);
+  x.scrollToMessage("20");
+  page(x);
+  ok(
+    x.sent.length === 1 && x.root.originJump === null && x.root.notice === missing,
+    "so does the start of the chat",
+  );
+
+  x = start(5000);
+  x.scrollToMessage("20");
+  for (let i = 1; i <= 15 && x.root.originJump; i++) page(x, 5000 - i);
+  ok(
+    x.sent.length === 10 && x.root.notice === missing,
+    "the search stops after ten pages: " + x.sent.length,
+  );
+
+  x = start(50, 51);
+  x.scrollToMessage("20");
+  reply(x, { ok: false, error: "boom" });
+  ok(
+    x.sent.length === 1 && x.root.originJump === null && x.root.notice === "boom",
+    "a refusal stops the search and is shown, never retried",
+  );
+
+  x = start(50, 51);
+  x.loadOlder();
+  x.scrollToMessage("20");
+  ok(x.sent.length === 1, "a page already on its way is waited for, not doubled");
+  page(x, 20, 21);
+  ok(x.msgList.landed.join() === "0", "and its reply finishes the jump");
+
+  x = start(50, 51);
+  x.scrollToMessage("20");
+  x.openChat({ mid: "C2" });
+  ok(
+    x.root.originJump === null && x.root.notice !== seeking,
+    "opening another chat drops the search",
+  );
+
+  x = start(50, 51);
+  x.sock.connected = false;
+  x.scrollToMessage("20");
+  ok(
+    x.root.originJump === null && x.root.notice.length > 0 && x.root.notice !== seeking,
+    "without a connection the search does not hang",
+  );
+}
 
 group("(t9) 反應: six emoji, one per person, click again to take it back");
 e = makeEnv({ activeChat: { mid: "C1" } });
@@ -13415,6 +13531,7 @@ group("public images use daemon paths and recover after disconnect");
 {
   const frames = [];
   const root = {
+    cancelOriginJump() {},
     imagePaths: {},
     imageRequests: {},
     imageRetryQueue: {},
@@ -16174,6 +16291,7 @@ ok(
   "erasing an exhausted composer removes its stale recovery copy",
 );
 const disconnectedDraftRoot = {
+  cancelOriginJump() {},
   activeChat: { mid: "C1" },
   myMid: "ME",
   restoringDraft: false,

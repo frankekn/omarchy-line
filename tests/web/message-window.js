@@ -2570,11 +2570,49 @@ export async function messageWindow(h) {
     await page.locator('article[data-message-id="10000000"]').count(),
     0,
   );
+  const beforeTrimmedQuote = requests.length;
   await page.locator('article[data-message-id="10000499"] .quote').evaluate((
     node,
   ) => node.click());
-  await page.getByText(/The original isn't in this page/).waitFor();
-  h.step("a quote to trimmed history keeps the existing missing-origin notice");
+  const trimmedOrigin = page.locator('article[data-message-id="10000000"]');
+  await trimmedOrigin.waitFor();
+  await page.waitForFunction(() => {
+    const target = document.querySelector('article[data-message-id="10000000"]')
+      .getBoundingClientRect();
+    const area = document.getElementById("messages").getBoundingClientRect();
+    return target.top >= area.top && target.bottom <= area.bottom;
+  });
+  assert.ok(
+    await trimmedOrigin.evaluate((row) =>
+      row.classList.contains("quote-target")
+    ),
+  );
+  assert.deepEqual(
+    requests.slice(beforeTrimmedQuote).map((frame) => frame.before),
+    ["10000001"],
+  );
+  h.step("a quote to trimmed history pages back to its original");
+
+  await fixture({ quote: true });
+  await page.evaluate(() => {
+    const model = globalThis.__windowModel;
+    model.messages = model.messages
+      .filter((row) => !["10000000", "10000002"].includes(row.id))
+      .map((row) =>
+        row.id === "10000499"
+          ? { ...row, replyTo: { id: "10000002", text: "deleted" } }
+          : row
+      );
+    model.noOlder = false;
+    globalThis.__windowCtx.renderMessages("bottom");
+  });
+  const beforeDeletedQuote = requests.length;
+  await page.locator('article[data-message-id="10000499"] .quote').evaluate((
+    node,
+  ) => node.click());
+  await page.getByText(/The message could not be found/).waitFor();
+  assert.equal(requests.length, beforeDeletedQuote);
+  h.step("a quote whose original was deleted is not searched for");
 
   if (h.browserName === "webkit") {
     // Playwright does not implement wheel input in mobile WebKit. A separate

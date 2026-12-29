@@ -195,10 +195,6 @@ const strings = {
   messageActions: ["訊息動作", "Message actions"],
   reply: ["回覆", "Reply"],
   jumpToOrigin: ["跳到原訊息", "Jump to original message"],
-  missingOrigin: [
-    "原訊息不在這一頁裡，往上捲可以載入更舊的",
-    "The original isn't in this page — scroll up to load older",
-  ],
   cancelReply: ["取消回覆", "Cancel reply"],
   reaction: ["表情", "React"],
   reactionNICE: ["讚", "Like"],

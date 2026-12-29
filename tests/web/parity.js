@@ -354,14 +354,17 @@ export async function parity(h) {
   await page.locator('article[data-message-id="parity7"] .quote').evaluate(
     (node) => node.click(),
   );
-  await page.getByText(/The original isn't in this page/).waitFor();
-  assert.equal(
-    tap.sent.filter((frame) => frame.cmd === "history").length,
-    historyBefore,
+  // The original is looked for in older pages. This chat has none, so the
+  // search ends after one request.
+  await page.getByText(/The message could not be found/).waitFor();
+  assert.deepEqual(
+    tap.sent.filter((frame) => frame.cmd === "history").slice(historyBefore)
+      .map((frame) => frame.before),
+    ["parity1"],
   );
   // Also verify real pointer actionability. Revealing the button may page.
   await page.locator('article[data-message-id="parity7"] .quote').click();
-  await page.getByText(/The original isn't in this page/).waitFor();
+  await page.getByText(/The message could not be found/).waitFor();
   h.step("quote-navigation");
 
   await page.locator('article[data-message-id="parity4"] img.media-image')

@@ -273,7 +273,8 @@ message previews. To unhide a chat, search for it, open the **Hidden** result
 and choose **Unhide**. A divider marks the first unread message when it can be
 identified in the loaded history. A quoted reply shows the original sender
 when available and up to two lines of text. Tap the quote to jump to the
-original if it is in the loaded messages. Recalling or deleting the original
+original. If it is not loaded yet, the page loads older messages until it
+finds it, up to 20 pages. Recalling or deleting the original
 also removes its sender and text from the quote.
 In the image viewer, use the arrows to switch images and the wheel,
 double-click, pinch or zoom buttons to change the zoom.

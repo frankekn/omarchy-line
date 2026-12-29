@@ -76,8 +76,9 @@ var STRINGS = {
                          en: "[image failed to load — tap to retry]" },
   "reply":             { zh: "回覆", en: "Reply" },
   "reply.quote":       { zh: "回覆 %1", en: "Reply %1" },
-  "reply.missOrigin":  { zh: "原訊息不在這一頁裡，往上捲可以載入更舊的",
-                         en: "The original isn't in this page — scroll up to load older" },
+  "reply.seeking":     { zh: "正在找原訊息…", en: "Finding the original…" },
+  "reply.missOrigin":  { zh: "找不到原訊息，可能已刪除或太舊",
+                         en: "Original not found: deleted or too old" },
 
   // 右鍵選單 / 複製 / 連結
   "ctx.copy":          { zh: "複製訊息", en: "Copy message" },
