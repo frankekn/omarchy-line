@@ -700,11 +700,11 @@ textarea::placeholder {
   contain: layout paint;
   padding: 0 8px;
 }
+/* No content-visibility here: Chrome can leave a skipped row blank after the
+   list moves by itself, until something else draws. */
 .chat-row {
   width: 100%;
   display: flex;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 68px;
   align-items: center;
   gap: 12px;
   text-align: left;
@@ -3383,7 +3383,6 @@ button.mention {
     padding: 0 0 max(12px, env(safe-area-inset-bottom, 0px));
   }
   .chat-row {
-    content-visibility: visible;
     padding: 12px 16px;
     border-radius: 0;
   }

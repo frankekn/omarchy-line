@@ -62,6 +62,7 @@ export async function chrome(h) {
   await desktop(h);
   await phone(h);
   await phoneGestures(h);
+  await focusedRowMoves(h);
   await crossBreakpoint(h);
   await narrow(h);
   await modalsAxe(h);
@@ -504,6 +505,103 @@ async function phoneGestures(h) {
   } finally {
     await context.close();
   }
+}
+
+/** A new message moves the row that has the focus to the top. The list must
+    stay where the reader scrolled it. */
+async function focusedRowMoves(h) {
+  const context = await h.context({
+    locale: "zh-TW",
+    viewport: { width: 1200, height: 800 },
+  });
+  const page = await context.newPage();
+  let latest = Date.now() + 100_000;
+  let state = null;
+  const tap = await tapSocket(page, {
+    server(frame) {
+      if (frame.web === "state" && Array.isArray(frame.state?.chats)) {
+        frame.state.chats.unshift(...Array.from({ length: 60 }, (_, i) => ({
+          mid: `c-moves-${i}`,
+          name: `Moving fixture ${i}`,
+          lastTime: latest - i * 1000,
+          unread: 0,
+        })));
+        state = frame.state;
+      }
+      return true;
+    },
+  });
+  await h.signIn(page);
+  await page.getByRole("button", { name: /Moving fixture 59/ }).waitFor();
+  const list = page.locator("#chat-list");
+  const look = () =>
+    list.evaluate((node) => {
+      const area = node.getBoundingClientRect();
+      const inView = [...node.querySelectorAll(".chat-row")].filter((row) => {
+        const box = row.getBoundingClientRect();
+        return box.bottom > area.top + 1 && box.top < area.bottom - 1;
+      });
+      return {
+        top: node.scrollTop,
+        first: node.querySelector(".chat-row").dataset.chatId,
+        focused: document.activeElement?.dataset.chatId,
+        ring: document.activeElement?.matches(":focus-visible"),
+        blank: inView.filter((row) =>
+          !row.lastChild.checkVisibility({ contentVisibilityAuto: true })
+        ).length,
+      };
+    });
+  // Ahead of the stub, so its own list cannot undo these messages.
+  let revision = (state.chatsRevision || 0) + 1000;
+  async function newMessage(mid) {
+    const chat = state.chats.find((row) => row.mid === mid);
+    latest += 1000;
+    tap.socket.send(JSON.stringify({
+      // Unread chats come first in the list.
+      chat: { ...chat, lastTime: latest, lastText: "new message", unread: 1 },
+      chatsRevision: ++revision,
+      boot: state.bootId,
+    }));
+    await until(async () => (await look()).first === mid, `${mid} moved up`);
+    // Long enough for the browser to scroll and draw again by itself.
+    await page.waitForTimeout(400);
+  }
+
+  // Closing the menu of a row leaves the focus on it.
+  await page.locator('.chat-row[data-chat-id="c-moves-50"]').click({
+    button: "right",
+  });
+  await page.locator("#chat-row-menu").waitFor();
+  await page.keyboard.press("Escape");
+  await list.evaluate((node) => node.scrollTop = 2000);
+  await page.waitForTimeout(200);
+  const before = await look();
+  assert.equal(before.focused, "c-moves-50");
+  await newMessage("c-moves-50");
+  const after = await look();
+  assert.ok(
+    Math.abs(after.top - before.top) <= 100,
+    `the list jumped from ${before.top} to ${after.top}`,
+  );
+  assert.equal(after.blank, 0, "every row in view is drawn");
+  assert.equal(after.focused, "c-moves-50", "the row keeps the focus");
+
+  // The same with the keyboard, which also draws a ring.
+  await page.locator('.chat-row[data-chat-id="c-moves-30"]').focus();
+  await page.keyboard.press("ArrowDown");
+  const byKey = await look();
+  assert.equal(byKey.focused, "c-moves-31");
+  assert.equal(byKey.ring, true);
+  await list.evaluate((node) => node.scrollTop = 1000);
+  await page.waitForTimeout(200);
+  await newMessage("c-moves-31");
+  const moved = await look();
+  assert.ok(Math.abs(moved.top - 1000) <= 100, `jumped to ${moved.top}`);
+  assert.equal(moved.blank, 0);
+  assert.equal(moved.focused, "c-moves-31");
+  assert.equal(moved.ring, true, "the keyboard ring stays");
+  await context.close();
+  h.step("a new message in the focused chat does not move the list");
 }
 
 async function phone(h) {
