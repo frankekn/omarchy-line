@@ -318,7 +318,7 @@ for client localization):
 | `history` | `chat`, `count` (1–200, clamped, non-numbers count as 30), `before?` (message id to page back from), `refresh?`, `markRead?`, `recent?` | message array, oldest first |
 | `search` | `q` (1–100 characters), `chat?` (one chat id), `limit?` (1–100, default 30), `before?` (ms time; only older hits) | `{results, partial, more, scanned}`; see [Search](#search) |
 | `chatMedia` | `chat`, `before?` (the previous page's `nextCursor`), `limit?` (1–100, default 60) | `{ items, nextCursor }`; see [Photos and videos](#photos-and-videos) |
-| `markRead` | `chat`, `upTo` (newest message id read, as a decimal string) | `{ "marked": bool }`. It is `false` when nothing went to LINE: our own read cursor already covers `upTo`, the row already shows 0 unread with nothing uncounted, or LINE refused the check |
+| `markRead` | `chat`, `upTo` (newest message id read, as a decimal string), `force?` | `{ "marked": bool }`. It is `false` when nothing went to LINE: our own read cursor already covers `upTo`, the row already shows 0 unread with nothing uncounted, or LINE refused the check. `force: true` marks a person's or an agent's explicit request. It is refused when the daemon does not know the message or the message is in another chat |
 | `send` | `chat`, `text`, `mentions?`, `requestId?` | none |
 | `reply` | `chat`, `text`, `replyTo` (message id), `mentions?`, `requestId?` | none |
 | `react` | `chat`, `messageId`, `type` | none |

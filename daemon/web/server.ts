@@ -638,10 +638,15 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
     if (!rt) throw new Error(`Profile "${profile}" is not available`);
     return rt;
   };
-  const mcpFiles: McpFiles = {
-    async read(profile, path) {
-      return await readMedia((await mcpRuntime(profile)).stateDir, path);
-    },
+  const readMcpFile = async (
+    profile: string,
+    path: string,
+    signal: AbortSignal,
+  ) => {
+    const { stateDir } = await mcpRuntime(profile);
+    return await readMedia(stateDir, path, undefined, signal);
+  };
+  const mcpFiles: Pick<McpFiles, "send"> = {
     async send(profile, name, bytes, send) {
       const { uploads } = await mcpRuntime(profile);
       const url = new URL("http://localhost/api/upload");
@@ -803,16 +808,18 @@ export async function createWeb(opts: WebOptions): Promise<WebHandler> {
       mcpPending++;
       if (carriesFile) mcpFilePending++;
       const replied = Promise.withResolvers<void>();
+      let slot: Promise<void> | undefined;
       const files: McpFiles = {
         send: mcpFiles.send,
         async read(profile, path) {
-          await new Promise<void>((enter, refuse) => {
+          slot ??= new Promise<void>((enter, refuse) => {
             withMcpReadSlot(() => {
               enter();
               return replied.promise;
-            }).catch(refuse);
+            }, req.signal).catch(refuse);
           });
-          return await mcpFiles.read(profile, path);
+          await slot;
+          return await readMcpFile(profile, path, req.signal);
         },
       };
       try {

@@ -635,7 +635,8 @@ export function mcpTools(
               chat: { type: "string", description: "Target chat mid." },
               messageId: {
                 type: "string",
-                description: "Id of the newest message you have read.",
+                description:
+                  "Id of the newest message you have read in this chat.",
               },
             },
           },
@@ -699,12 +700,21 @@ export type McpHandler = (
 export function createMcpHandler(deps: McpDeps): McpHandler {
   const sendCmd = deps.sendCommand ?? sendSocketCommand;
   const hostFiles = deps.hostFiles ?? true;
-  const redact = (text: string) => text.replaceAll(deps.baseDir, "<state>");
-  const withoutHostPaths = (_key: string, value: unknown) => {
+  const hiddenDirs = async () => {
+    if (hostFiles) return [];
+    const real = await Deno.realPath(deps.baseDir).catch((error) => {
+      if (error instanceof Deno.errors.NotFound) return deps.baseDir;
+      throw error;
+    });
+    return [deps.baseDir, real].sort((a, b) => b.length - a.length);
+  };
+  const redact = (dirs: string[], text: string) =>
+    dirs.reduce((out, dir) => out.replaceAll(dir, "<state>"), text);
+  const withoutPaths = (dirs: string[]) => (_key: string, value: unknown) => {
     if (typeof value !== "string") return value;
-    return `${value}/`.startsWith(`${deps.baseDir}/`)
+    return dirs.some((dir) => `${value}/`.startsWith(`${dir}/`))
       ? undefined
-      : redact(value);
+      : redact(dirs, value);
   };
   const limiters = new Map<string, ReturnType<typeof createSendRateLimiter>>();
   function limiterFor(profile: string) {
@@ -1052,7 +1062,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           type: "text",
           text: JSON.stringify(
             result,
-            hostFiles ? undefined : withoutHostPaths,
+            withoutPaths(await hiddenDirs()),
             2,
           ),
         }, ...(media ? [media] : [])],
@@ -1063,7 +1073,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         isError: true,
         content: [{
           type: "text",
-          text: hostFiles ? text : redact(text),
+          text: redact(await hiddenDirs(), text),
         }],
       };
     }

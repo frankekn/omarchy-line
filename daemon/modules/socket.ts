@@ -522,6 +522,21 @@ async function handle(
     ) {
       return { ok: true, data: { marked: false, suppressed: true } };
     }
+    if (req.force === true) {
+      const cursor = await messageCursor(
+        args.chat,
+        args.upTo,
+        owner,
+        generation,
+      );
+      if (!session.isCurrent()) return { ok: false, error: "尚未登入" };
+      if (cursor?.chat !== args.chat) {
+        return {
+          ok: false,
+          error: cursor ? "訊息不在這個聊天室" : "訊息不在快取裡",
+        };
+      }
+    }
     const marked = await markChatRead(owner, generation, args.chat, args.upTo);
     if (marked === null) return { ok: false, error: "尚未登入" };
     return { ok: true, data: { marked } };

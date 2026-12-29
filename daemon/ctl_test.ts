@@ -194,6 +194,56 @@ Deno.test("MCP without host files never takes or returns a host path", async () 
   assertEquals(missing.includes("/nonexistent"), false, missing);
 });
 
+Deno.test("remote MCP hides the state directory behind a symlink too", async () => {
+  const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: "enil-" }));
+  const real = `${dir}/on-another-disk`;
+  try {
+    await Deno.mkdir(real, { recursive: true });
+    await Deno.symlink(real, `${dir}/link`);
+    for (const baseDir of [`${dir}/link`, real]) {
+      const run = async (
+        sendCommand: () => Promise<Record<string, unknown>>,
+      ) => {
+        const reply = await createMcpHandler({
+          baseDir,
+          policy: policyFromEnv(fakeEnv({})),
+          hostFiles: false,
+          sendCommand,
+        })({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "send_message",
+            arguments: { chat: "u1", text: "hi" },
+          },
+        });
+        return (reply?.result as { content: { text: string }[] }).content[0]
+          .text;
+      };
+      assertEquals(
+        JSON.parse(
+          await run(() =>
+            Promise.resolve({
+              ok: false,
+              error: `找不到檔案: ${real}/media/a.csv`,
+              avatarPath: `${real}/media/a.jpg`,
+              stage: `${baseDir}/media/b.jpg`,
+            })
+          ),
+        ),
+        { ok: false, error: "找不到檔案: <state>/media/a.csv" },
+      );
+      assertEquals(
+        await run(() => Promise.reject(new Error(`open '${real}/enil.sock'`))),
+        "open '<state>/enil.sock'",
+      );
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("remote MCP carries file content in its messages", async () => {
   const sent: { profile: string; name: string; text: string }[] = [];
   const calls: Record<string, unknown>[] = [];

@@ -36,7 +36,10 @@ function jpegTranscodeArgs(
     "-i",
     input,
     "-filter_complex",
-    `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease`,
+    `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease,` +
+    "format=rgba,split[back][top];" +
+    "[back]lutrgb=r=255:g=255:b=255:a=255[white];" +
+    "[white][top]overlay=format=auto,format=yuv420p",
     "-frames:v",
     "1",
     "-q:v",

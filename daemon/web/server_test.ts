@@ -2375,6 +2375,97 @@ Deno.test({
   },
 });
 
+const hasFfmpeg = await (async () => {
+  const out = await new Deno.Command("ffmpeg", { args: ["-version"] }).output();
+  return out.success;
+})().catch(() => false);
+
+Deno.test({
+  name: "ffmpeg fills transparent areas with white and keeps the colors",
+  ignore: !hasFfmpeg,
+  async fn() {
+    const dir = await Deno.makeTempDir({ prefix: "enil-alpha-" });
+    const ffmpeg = async (...args: string[]) => {
+      const out = await new Deno.Command("ffmpeg", {
+        args: ["-v", "error", "-y", ...args],
+      }).output();
+      assert(out.success, new TextDecoder().decode(out.stderr));
+      return out.stdout;
+    };
+    const picture = async (color: string) => {
+      const source = `color=c=${color}:s=63x41,format=rgba`;
+      const path = `${dir}/in.png`;
+      await ffmpeg("-f", "lavfi", "-i", source, "-frames:v", "1", path);
+      const pixels = [];
+      for (const args of [heifTranscodeArgs, thumbTranscodeArgs]) {
+        await ffmpeg(...args(path, `${dir}/out.jpg`));
+        const raw = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"];
+        const rgb = await ffmpeg("-i", `${dir}/out.jpg`, ...raw);
+        assertEquals(rgb.length, 63 * 41 * 3);
+        pixels.push(rgb);
+      }
+      return pixels;
+    };
+    try {
+      for (const rgb of await picture("black@0")) {
+        assert(rgb.every((value) => value >= 250), String(Math.min(...rgb)));
+      }
+      for (const rgb of await picture("red")) {
+        for (let i = 0; i < rgb.length; i += 3) {
+          assert(rgb[i] > 245 && rgb[i + 1] < 10 && rgb[i + 2] < 10);
+        }
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("readMedia stops waiting when the reader has gone", async () => {
+  const stateDir = await Deno.makeTempDir({ prefix: "enil-read-gone-" });
+  const release = Promise.withResolvers<void>();
+  try {
+    await Deno.mkdir(`${stateDir}/media`);
+    const reads: string[] = [];
+    const slow = async (input: string) => {
+      reads.push(input.slice(-1));
+      await release.promise;
+      return false;
+    };
+    const png = new Uint8Array(2 * 1024 * 1024);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const heic = new Uint8Array(2_000);
+    heic.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]);
+    const gone = new AbortController();
+    const results = [];
+    for (
+      const [name, bytes] of [["1", png], ["2", heic], ["3", png]] as const
+    ) {
+      const path = `${stateDir}/media/${name}`;
+      await Deno.writeFile(path, bytes);
+      results.push(
+        assertRejects(
+          () => readMedia(stateDir, path, slow, gone.signal),
+          DOMException,
+          "aborted",
+        ),
+      );
+      while (reads.length < Math.min(results.length, 2)) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gone.abort();
+    await Promise.all(results);
+    release.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assertEquals(reads, ["1", "2"]);
+  } finally {
+    release.resolve();
+    await Deno.remove(stateDir, { recursive: true });
+  }
+});
+
 Deno.test("readMedia shrinks large pictures, converts HEIC and refuses files over 5 MB", async () => {
   const stateDir = await Deno.makeTempDir({ prefix: "enil-read-media-" });
   try {
