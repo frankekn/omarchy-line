@@ -70,6 +70,7 @@ export function createSendController(ctx) {
     ], account);
     if (model.account === account && model.active === chat) {
       model.messages = mergeMessage(model.messages, message, model.account);
+      if (mode === "bottom") ctx.cancelJump?.();
       renderMessages(mode);
     }
   }

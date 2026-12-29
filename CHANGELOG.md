@@ -191,6 +191,8 @@ Chen, so this project starts at 2.x.
 
 ### Fixed
 
+- Clicking a quote in the panel or on the web page now finds the original when
+  it is older than the loaded messages, instead of asking you to scroll up.
 - The panel keeps your place in older messages when it reloads a chat, for
   example after a manual sync, a reopened panel or a restarted daemon. It used
   to drop every page but the newest. After a gap in events it reads the kept

@@ -89,7 +89,7 @@ export function makeMessageNodeBuilder(deps) {
     openPerson,
     openMessageMenu,
     loadedMessage,
-    scrollToMessage,
+    openOrigin,
     displayError,
     addMedia,
     retrySend,
@@ -441,7 +441,7 @@ export function makeMessageNodeBuilder(deps) {
       paintQuote(button, quote);
       button.type = "button";
       button.title = t("jumpToOrigin");
-      button.addEventListener("click", () => scrollToMessage(quote.id));
+      button.addEventListener("click", () => openOrigin(quote.id));
       bubble.append(button);
     }
     const body = messageBody(message);

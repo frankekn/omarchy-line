@@ -88,7 +88,11 @@ export function createMessagesView(ctx) {
       ),
     openMessageMenu,
     loadedMessage: (id) => records.get(`message:${id}:0`)?.message,
-    scrollToMessage,
+    // An original above the loaded rows is paged in first.
+    openOrigin: (id) =>
+      records.has(`message:${id}:0`)
+        ? scrollToMessage(id)
+        : ctx.jumpToMessage(model.active, String(id)),
     displayError,
     addMedia,
     retrySend,
@@ -141,7 +145,7 @@ export function createMessagesView(ctx) {
       (row) => row.dataset.messageId === String(id || ""),
     );
     if (!id || !target) {
-      ctx.toast(t("missingOrigin"));
+      ctx.toast(t("searchMissing"));
       return;
     }
     interruptFollowing();
@@ -1338,6 +1342,7 @@ export function createMessagesView(ctx) {
   }
   jumpLatest.addEventListener("click", () => {
     const returningToBottom = !wasAtBottom;
+    ctx.cancelJump?.();
     resumePaging(false);
     suspendPaging(200);
     list.focus({ preventScroll: true });
@@ -1544,7 +1549,11 @@ export function createMessagesView(ctx) {
     }, { passive: true });
   }
   list.addEventListener("scrollend", () => {
-    if (programmaticScroll && programmaticMoved) endProgrammaticScroll();
+    // Rows just paged in above a quoted message get their real height a frame
+    // later. Let its remaining alignment frames run first.
+    if (programmaticScroll && programmaticMoved && !quoteFrame) {
+      endProgrammaticScroll();
+    }
     finishTouchScroll();
   });
   let lastPointer = "", lastPointerId = 0, selectedBefore = false;

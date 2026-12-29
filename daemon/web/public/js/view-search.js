@@ -205,6 +205,10 @@ export function createSearchView(ctx) {
       check();
     });
   }
+  /** The reader went back to the latest messages: do not pull them away. */
+  function cancelJump() {
+    jumpGeneration++;
+  }
   async function jumpToMessage(chat, id) {
     const run = ++jumpGeneration, account = model.account;
     const current = () =>
@@ -215,6 +219,14 @@ export function createSearchView(ctx) {
     if (model.active !== chat || !model.chatOpen) ctx.openChat(chat);
     $("messages").focus({ preventScroll: true });
     const has = () => model.messages.some((m) => String(m.id) === id);
+    // Once the loaded rows reach past its place, a missing message is gone.
+    const passed = () => {
+      const oldest = String(
+        model.messages.find((m) => !m.pending && m.id)?.id || "",
+      );
+      return /^\d+$/.test(oldest) && /^\d+$/.test(id) &&
+        BigInt(oldest) < BigInt(id);
+    };
     for (let page = 0; page <= JUMP_PAGES; page++) {
       if (!await settled(() => !model.loading && !model.loadingOlder)) break;
       if (!current()) return;
@@ -222,7 +234,7 @@ export function createSearchView(ctx) {
         ctx.scrollToMessage(id);
         return;
       }
-      if (model.noOlder) break;
+      if (model.noOlder || passed()) break;
       if (page === 1) ctx.toast(t("searchJumping"), true);
       // The failure already has its own message.
       if (await ctx.loadOlder() === false) return;
@@ -296,5 +308,5 @@ export function createSearchView(ctx) {
     event.preventDefault();
     openMessageSearch($("search").value);
   });
-  return { jumpToMessage };
+  return { jumpToMessage, cancelJump };
 }

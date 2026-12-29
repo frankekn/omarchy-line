@@ -202,7 +202,8 @@ anything. An extra press costs one extra refresh.
   removes the message from this computer only and does not unsend it.
 - Click a reaction under a message to add the same reaction. Click your own
   reaction to remove it.
-- Click the quote above a reply to jump to the original message.
+- Click the quote above a reply to jump to the original message. If it is not
+  loaded yet, the panel loads older messages until it finds it, up to 2,000.
 - Click empty space to clear the selection and return focus to the reply
   box.
 

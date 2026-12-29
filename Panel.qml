@@ -422,6 +422,8 @@ Panel {
   // 中間漏過事件時，重抓那一頁以上留著的舊訊息可能早就被收回了。這是還沒重新問過的
   // 分界（比它舊的都還沒問），null 代表全部問過。
   property var olderUnverified: null
+  // 正在往前翻、要找出來跳過去的那則引言原文：{ chat, id, pages }。null 是沒在找。
+  property var originJump: null
   // Tombstones for this visit also guard against overlapping history events.
   property var historyRemovals: ({})
   // 手動同步：送出到回來這段要看得見在動（按鈕自己會變成「同步中…」），
@@ -1187,6 +1189,7 @@ Panel {
     root.stickerError = ""
     root.view = "list"
     root.notice = ""
+    root.originJump = null
     root.loading = false
     root.loadingOlder = false
     replyField.text = ""
@@ -2623,6 +2626,7 @@ Panel {
     // 就把自己擋掉；loadingOlder 留著，這間聊天室從此翻不上去 —— 兩個都要
     // 離開再進來才會好。今天沒出事只是因為關面板還會順路走 backToList()，
     // 那是巧合：斷線和登出這兩條路都不經過它。
+    root.cancelOriginJump()
     root.loading = false
     root.loadingOlder = false
   }
@@ -3000,6 +3004,11 @@ Panel {
       if (cmd === "older") {
         root.loadingOlder = false
         if (entry.recheck) root.applyOlderRecheck([])
+        // 平常翻頁失敗不出聲；但這一頁是人點了引言在等的，要說原因。
+        if (root.originJump) {
+          root.originJump = null
+          root.notice = res.error ? trErr(String(res.error)) : tr("err.generic")
+        }
         return
       }
       // Ctrl+V 貼到的是文字。剪貼簿在 daemon 那一邊，所以「改貼字」只能等到這裡；
@@ -3095,6 +3104,7 @@ Panel {
       }
       if (cmd === "history") {
         root.loading = false
+        root.originJump = null
         var failedGeneration = Number(entry.gen || 0)
         var newerSharedRefresh = Number(
             root.historyRefreshRemovedByChat[askedFor] || 0)
@@ -3119,6 +3129,8 @@ Panel {
       // 對不上就整趟丟掉：messages、prependAnchorIndex、noMoreOlder 一個都不能動。
       if (stale) return
       root.loadingOlder = false
+      // callLater：底下有好幾個出口，每一個都要接著找。
+      if (root.originJump) Qt.callLater(root.advanceOriginJump)
       var older = EventLog.replayPage(Array.isArray(res.data) ? res.data : [],
                                       entry.liveEvents, true, root.myMid, root.readerCount)
       older = EventLog.guardRemovals(older, root.historyRemovals)
@@ -3153,9 +3165,10 @@ Panel {
                                           entry.liveEvents, false, root.myMid, root.readerCount)
       var historyRows = EventLog.keepPreviewPaths(root.messages,
           EventLog.guardRemovals(reconciled, root.historyRemovals))
-      // 人在往上讀的時候，翻出來的舊頁接著留；停在最底的照舊只留這一頁。
+      // 人在往上讀、或正在往前找引言原文的時候，翻出來的舊頁接著留；停在最底的照舊
+      // 只留這一頁。
       var pageTop = historyRows.length > 0 ? historyRows[0] : null
-      var joinedRows = msgList.awayFromLatest
+      var joinedRows = msgList.awayFromLatest || root.originJump
           ? EventLog.keepOlderRows(root.messages, historyRows) : historyRows
       var keptOlder = joinedRows.length > historyRows.length
       var missedEvents = root.olderUnverified !== null
@@ -3179,6 +3192,7 @@ Panel {
       }
       root.loadedAt = Date.now()
       root.loading = false
+      if (root.originJump) Qt.callLater(root.advanceOriginJump)
       root.previewRefreshNeeded = false
       if (root.deferredReadChat === askedFor) Qt.callLater(root.flushDeferredRead)
       // 開聊天室那一刻記下的未讀數，要等這一份回來才知道是哪一則。只認第一份：
@@ -3882,6 +3896,8 @@ Panel {
   function followOwnMedia(chat) {
     if (!root.activeChat || (root.view !== "chat" && !root.twoPane)
         || String(chat || "") !== String(root.activeChat.mid || "")) return
+    // 人已經說要回最新的，還在找的那則就別再把他拉走。
+    root.cancelOriginJump()
     // positionViewAtEnd can pass through the paging threshold on its way down.
     root.keepContentY = Math.max(0, msgList.contentY - msgList.originY)
     msgList.toBottom()
@@ -4160,6 +4176,7 @@ Panel {
     root.historyRemovals = ({})
     root.deferredReadChat = ""
     root.lightbox = null
+    root.cancelOriginJump()
     root.replyTarget = null
     root.mentionPicks = []
     if (root.setStickerOpen) root.setStickerOpen(false)
@@ -4223,17 +4240,63 @@ Panel {
     return EventLog.quoteText(r, tr)
   }
 
-  // 引言點下去跳回原訊息。翻不到那麼舊的時候要說一聲 —— 按了沒反應是最難查的
-  // 那種失敗。
+  // 引言點下去跳回原訊息。還沒載入就一頁一頁往前翻到它為止；真的找不到要說一聲 ——
+  // 按了沒反應是最難查的那種失敗。
   function scrollToMessage(id) {
+    root.cancelOriginJump()
+    if (root.showMessage(id)) return true
+    if (!root.activeChat || String(id || "").length === 0) return false
+    root.originJump = { chat: String(root.activeChat.mid || ""), id: String(id), pages: 0 }
+    root.advanceOriginJump()
+    return false
+  }
+
+  function showMessage(id) {
     var target = String(id || "")
     for (var i = 0; i < root.messages.length; i++) {
       if (String(root.messages[i].id || "") !== target) continue
-      msgList.positionViewAtIndex(i, ListView.Center)
+      // 前置舊頁之後還排著一次「把人放回原地」，不拿掉會把這次的位置蓋回去。
+      msgList.settlePrepend = null
+      // 定位途中會經過頂端，先擋住往前翻頁。
+      root.keepContentY = Math.max(0, msgList.contentY - msgList.originY)
+      msgList.landAt(i, ListView.Center)
+      root.atBottom = !msgList.awayFromLatest
+      Qt.callLater(root.clearSwap)
       return true
     }
-    root.notice = tr("reply.missOrigin")
     return false
+  }
+
+  function cancelOriginJump() {
+    if (!root.originJump) return
+    root.originJump = null
+    if (root.notice === tr("reply.seeking")) root.notice = ""
+  }
+
+  // 每一頁歷史回來都走一次：找到就跳，沒找到就再要一頁。已經翻過它該在的位置、
+  // 沒有更舊的、或翻滿 10 頁（一頁 200 則）就停，不會一直向 LINE 要下去。
+  function advanceOriginJump() {
+    var jump = root.originJump
+    if (!jump) return
+    if (!root.activeChat || String(root.activeChat.mid || "") !== jump.chat) {
+      root.cancelOriginJump()
+      return
+    }
+    if (root.showMessage(jump.id)) { root.cancelOriginJump(); return }
+    root.notice = tr("reply.seeking")
+    // 還有一頁在路上，等它回來再說。
+    if (root.loading || root.loadingOlder) return
+    var oldest = root.oldestServerId()
+    if (root.noMoreOlder || jump.pages >= 10 || oldest.length === 0
+        || EventLog.olderThan({ id: oldest }, { id: jump.id })) {
+      root.originJump = null
+      root.notice = tr("reply.missOrigin")
+      return
+    }
+    root.originJump = { chat: jump.chat, id: jump.id, pages: jump.pages + 1 }
+    root.loadOlder(200)
+    // 送不出去：request() 已經說了原因。
+    if (!root.loadingOlder) root.originJump = null
   }
 
   // ------------------------------------------------------------ 樂觀送出
@@ -4243,6 +4306,8 @@ Panel {
   // This identity survives alongside bubbles restored from another Panel.
   // The socket request later attaches its own stable request token.
   function pendingBubble(fields) {
+    // 送出就是回到最新，還在找的那則別再把人拉走。
+    root.cancelOriginJump()
     var bubble = {
       id: "pending-" + root.panelInstanceId + "-" + String(root.nextId)
           + "-" + Math.floor(Math.random() * 4294967296).toString(36),
@@ -4450,24 +4515,29 @@ Panel {
 
   // 快捲到頂就往前翻一頁（門檻見 nearOlderEdge）。錨點那則會被重複回傳，前置時要去重。
   // 一次只有一趟在飛：loadingOlder 擋掉第二次，否則兩份重疊會撞壞去重跟錨點。
-  function loadOlder() {
+  // count 不給就是設定裡的一頁。
+  function loadOlder(count) {
     if (root.loadingOlder || root.loading || root.noMoreOlder) return
     if (!root.activeChat || root.messages.length === 0) return
-    var before = ""
-    for (var i = 0; i < root.messages.length; i++) {
-      if (root.messages[i].pending || root.messages[i].failed === true) continue
-      before = String(root.messages[i].id || "")
-      if (before.length > 0) break
-    }
+    var before = root.oldestServerId()
     // A chat containing only local recovery rows has no server cursor yet.
     if (before.length === 0) return
     root.loadingOlder = true
     // 同 loadHistory：送不出去就收回旗子。daemon 重啟的那幾秒往上捲一下，
     // 旗子留著就是這間聊天室從此翻不上去，而畫面上只有一句「daemon 沒在跑」，
     // 看不出翻頁已經壞了。
-    if (!request("older", { chat: root.activeChat.mid, count: root.historyPage,
+    if (!request("older", { chat: root.activeChat.mid, count: count || root.historyPage,
                             before: before }))
       root.loadingOlder = false
+  }
+
+  function oldestServerId() {
+    for (var i = 0; i < root.messages.length; i++) {
+      if (root.messages[i].pending || root.messages[i].failed === true) continue
+      var id = String(root.messages[i].id || "")
+      if (id.length > 0) return id
+    }
+    return ""
   }
 
   // 漏過事件之後，把留著的舊頁從新到舊一頁一頁重新問一次。daemon 從自己的檔案答，
@@ -4550,6 +4620,7 @@ Panel {
     root.unreadMarkId = ""
     // 前一個聊天的 older 可能還在路上，回來時已被當成過期丟掉；
     // 旗標不跟著清就會一直卡住，新聊天按不動 loadOlder()。
+    root.cancelOriginJump()
     root.loadingOlder = false
     root.view = "chat"
     root.loadHistory(chat.mid)
@@ -4620,6 +4691,7 @@ Panel {
     root.deferredReadChat = ""
     root.view = "list"
     root.notice = ""
+    root.originJump = null
     root.loading = false
     root.loadingOlder = false
     // 選取停在剛離開的那一間，清單留在原處；那一列不在畫面上才捲過去。
@@ -6531,13 +6603,15 @@ Panel {
             Qt.callLater(msgList.settle)
           }
 
-          // 把某一則放到最上面，也要兩次。跟 toBottom 共用同一個 settle：各排各的話，
+          // 把某一則放到最上面（或 mode 指定的位置），也要兩次。跟 toBottom 共用同一個 settle：各排各的話，
           // 前一次換清單留下來的「貼到底」會在後面把位置蓋掉。
           property int landIndex: -1
-          function landAt(index) {
+          property int landMode: ListView.Beginning
+          function landAt(index, mode) {
             msgWheel.stop()
             landIndex = index
-            positionViewAtIndex(index, ListView.Beginning)
+            landMode = mode === undefined ? ListView.Beginning : mode
+            positionViewAtIndex(index, landMode)
             Qt.callLater(msgList.settle)
           }
 
@@ -6559,7 +6633,7 @@ Panel {
           function settle() {
             var index = landIndex
             landIndex = -1
-            if (index >= 0 && index < count) positionViewAtIndex(index, ListView.Beginning)
+            if (index >= 0 && index < count) positionViewAtIndex(index, landMode)
             else positionViewAtEnd()
           }
 
