@@ -327,7 +327,7 @@ for client localization):
 | `deleteChat` | `chat` | none (local-only: wipes local JSONL/`index.db`/drafts/cached media & removes from list until a new message arrives). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_FILES_LEFT`: the chat is deleted and the `deleteChat` event was sent, but some local files remain; a leftover message file is retried at the next start |
 | `deleteMessage` | `chat`, `messageId` | none (local-only: removes message from local JSONL/`index.db`/media cache without unsending on LINE). `DELETE_NOT_SAVED`: nothing was deleted. `DELETE_MEDIA_LEFT`: the message is deleted and the `deleteMessage` event was sent, but some of its cached media remains and is left to the media cache limits |
 | `members` | `chat` | `[{ "mid": "u…", "name": "…" }]`, name-sorted |
-| `sendFile` | `chat`, `path`, `requestId?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
+| `sendFile` | `chat`, `path`, `requestId?`, `original?` | none (oversized files and unsupported chats get a written refusal, see [usage.md](usage.md#send-files-and-images)) |
 | `probeClipboardImage` | `chat` | `{ "stage": "clipboard-….png" }` (refusal when nothing sendable is on the clipboard) |
 | `forwardMedia` | `chat`, `messageId`, `to`, `requestId?` | none (sends an `IMAGE`, `VIDEO` or `FILE` of `chat` on to the chat `to`; same refusals as `download` and `sendFile`) |
 | `sendClipboardImage` | `chat`, `stage`, `requestId?` | none |
