@@ -98,7 +98,7 @@ interface StopLoginModule {
   tryResume(): Promise<string>;
   startLogin(): Promise<boolean>;
   logout(): Promise<Reply>;
-  logoutCmd(): Promise<Reply | null>;
+  logoutCmd(req?: { keepRestriction?: boolean }): Promise<Reply | null>;
   loginCmd(): Promise<Reply>;
   logoutsSettled(): Promise<void>;
   afterLogouts(after: () => Promise<void>): Promise<void>;
@@ -515,7 +515,7 @@ export async function loginCmd() {
 ${socket.slice(loginStart, branchStart)}
   return null;
 }
-export async function logoutCmd() {
+export async function logoutCmd(req = {}) {
   const cmd = "logout";
 ${socket.slice(branchStart, branchEnd)}
   return null;
@@ -766,26 +766,32 @@ Deno.test("a resume refused for a restriction while a logout waits is held, and 
   }
 });
 
-Deno.test("a resume refused for a restriction while a logout waits is held, and a logout that removes the token lifts it", async () => {
-  const dir = await Deno.makeTempDir();
-  try {
-    const m = await load();
-    await Deno.writeTextFile(`${dir}/storage.json`, "{}");
-    m.setStoragePath(`${dir}/storage.json`);
-    m.failAuth.on = true;
-    m.failKind.value = "restricted";
-    const held = m.hold("auth");
-    const resume = m.tryResume();
-    await held.reached;
-    const out = m.logoutCmd();
-    held.release();
-    assertEquals(await resume, "none");
-    assertEquals(await out, { ok: true });
-    // Held first, so the refused account cannot resume; then the logout,
-    // which took the token off disk, lifts it like any other logout.
-    assertEquals(m.restrictionLog, ["hold", "cleanup", "lift"]);
-  } finally {
-    await Deno.remove(dir, { recursive: true });
+Deno.test("a resume refused for a restriction while a logout waits is held, and only a person's logout that removes the token lifts it", async () => {
+  for (const keepRestriction of [false, true]) {
+    const dir = await Deno.makeTempDir();
+    try {
+      const m = await load();
+      await Deno.writeTextFile(`${dir}/storage.json`, "{}");
+      m.setStoragePath(`${dir}/storage.json`);
+      m.failAuth.on = true;
+      m.failKind.value = "restricted";
+      const held = m.hold("auth");
+      const resume = m.tryResume();
+      await held.reached;
+      const out = m.logoutCmd({ keepRestriction });
+      held.release();
+      assertEquals(await resume, "none");
+      assertEquals(await out, { ok: true });
+      // Held first, so the refused account cannot resume; then the logout,
+      // which took the token off disk, lifts it like any other logout.
+      assertEquals(m.restrictionLog, [
+        "hold",
+        "cleanup",
+        ...(keepRestriction ? [] : ["lift"]),
+      ]);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
   }
 });
 

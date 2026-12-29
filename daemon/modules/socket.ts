@@ -377,7 +377,7 @@ async function handle(
     ) {
       return { ok: false, error: "登入中，請稍候" };
     }
-    return await logout();
+    return await logout(req.keepRestriction === true);
   }
 
   // Before the guard, so there is exactly one gate for sync rather than a live

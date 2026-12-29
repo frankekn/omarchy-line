@@ -173,7 +173,8 @@ of them must update this page in the same commit.
   files, mention people, forward pictures, videos and files between chats,
   react, mark chats as read, unsend your messages for everyone, and delete
   messages and chats from the daemon. It can also pin, mute, hide and sort
-  chats, edit and send drafts, sync, and log LINE in or out. A login still
+  chats, edit and send drafts, sync, add and remove profiles, and log LINE in
+  or out. A login still
   needs you to scan the QR code.
   What it reads goes to the company that runs it. It sends and receives files
   as content inside its requests, and cannot name a file on the daemon's

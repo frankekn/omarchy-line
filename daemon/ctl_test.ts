@@ -15,6 +15,7 @@ import {
   writeAll,
 } from "./ctl-core.ts";
 import {
+  CHAT_ACTIONS,
   createMcpHandler,
   MCP_PROTOCOL_VERSIONS,
   type McpHandler,
@@ -318,7 +319,7 @@ Deno.test("remote MCP carries file content in its messages", async () => {
   for (
     const [args, text] of [
       [{ text: "a,b" }, "a,b"],
-      [{ data: "aGk=" }, "hi"],
+      [{ data: "aGk=", original: true }, "hi"],
       [{ text: "" }, ""],
     ] as const
   ) {
@@ -326,7 +327,12 @@ Deno.test("remote MCP carries file content in its messages", async () => {
     assertEquals(reply.isError, undefined);
     assertEquals(sent, [{ profile: "default", name: "a.csv", text }]);
     assertEquals(calls, [
-      { cmd: "sendFile", chat: "u1", path: "/state/media/web-uploads/x" },
+      {
+        cmd: "sendFile",
+        chat: "u1",
+        path: "/state/media/web-uploads/x",
+        ...("original" in args ? { original: true } : {}),
+      },
     ]);
     assertEquals(JSON.stringify(reply).includes("/state"), false);
   }
@@ -1096,6 +1102,11 @@ Deno.test("MCP account-wide actions are refused under any write limit", async ()
         index: 0,
       }],
       ["sync", {}, { cmd: "sync", keepRestriction: true }],
+      ["add_profile", { name: "work" }, { cmd: "profilesAdd", name: "work" }],
+      ["remove_profile", { name: "work" }, {
+        cmd: "profilesRemove",
+        name: "work",
+      }],
       ["log_in", {}, { cmd: "login", keepRestriction: true }],
       ["log_out", {}, { cmd: "logout", keepRestriction: true }],
     ];
@@ -1133,6 +1144,12 @@ Deno.test("MCP account-wide actions are refused under any write limit", async ()
     ) assertEquals(await failed(policy, name, args), true, name);
     assertEquals(calls.length, 1);
   }
+  for (const name of ["add_profile", "remove_profile"]) {
+    assertEquals(
+      await failed({ lockedProfile: "work" }, name, { name: "other" }),
+      true,
+    );
+  }
   assertEquals(
     await failed({}, "update_chat", { chat: "u1", action: "logout" }),
     true,
@@ -1147,8 +1164,12 @@ Deno.test("every page command has an MCP tool", async () => {
     .match(/const ALLOWED_CMDS = new Set\(\[([\s\S]*?)\]\)/)![1]
     .replace(/\/\/.*/g, "");
   const mcp = await read("./enil-mcp.ts");
+  const sent = new Set([
+    ...CHAT_ACTIONS,
+    ...[...mcp.matchAll(/cmd: "(\w+)"/g)].map((m) => m[1]),
+  ]);
   const missing = [...allowed.matchAll(/"(\w+)"/g)].map((m) => m[1])
-    .filter((cmd) => !mcp.includes(`"${cmd}"`));
+    .filter((cmd) => !sent.has(cmd));
   assertEquals(missing, ["draftClear"]);
 });
 
@@ -1277,6 +1298,31 @@ Deno.test("list_stickers answers with the packs, then with the stickers of one",
     JSON.parse(await ask(undefined, { ok: false, error: "尚未登入" })),
     { ok: false, error: "尚未登入" },
   );
+});
+
+Deno.test("list_emoji passes on why the packs can be incomplete", async () => {
+  const ask = async (packageId?: string) => {
+    const reply = await createMcpHandler({
+      baseDir: "/nonexistent",
+      policy: policyFromEnv(fakeEnv({})),
+      sendCommand: () =>
+        Promise.resolve({
+          ok: true,
+          data: { packages: [], error: "LINE 表情貼清單讀不到" },
+        }),
+    })({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "list_emoji", arguments: { packageId } },
+    });
+    return (reply?.result as { content: { text: string }[] }).content[0].text;
+  };
+  assertEquals(JSON.parse(await ask()), {
+    ok: true,
+    data: { packages: [], error: "LINE 表情貼清單讀不到" },
+  });
+  assertEquals(await ask("9"), "LINE 表情貼清單讀不到");
 });
 
 Deno.test("policyFromEnv parses explicit booleans and fails closed on typos", () => {
