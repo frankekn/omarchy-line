@@ -52,7 +52,14 @@ interface McpTool {
 
 const MID_RE = /^u[0-9a-f]{32}$/;
 
-const CHAT_ACTIONS = ["pin", "unpin", "mute", "unmute", "hide", "unhide"];
+export const CHAT_ACTIONS = [
+  "pin",
+  "unpin",
+  "mute",
+  "unmute",
+  "hide",
+  "unhide",
+];
 
 interface PackItem {
   id: string;
@@ -70,7 +77,10 @@ function narrowPacks<K extends "stickers" | "sticons">(
   key: K,
 ): Record<string, unknown> {
   if (res.ok !== true) return res;
-  const { packages } = res.data as { packages: Pack<K>[] };
+  const { packages, error } = res.data as {
+    packages: Pack<K>[];
+    error?: string;
+  };
   if (!packageId) {
     return {
       ok: true,
@@ -80,11 +90,13 @@ function narrowPacks<K extends "stickers" | "sticons">(
           name: pack.name,
           count: pack[key].length,
         })),
+        error,
       },
     };
   }
   const pack = packages.find(({ id }) => id === packageId);
   if (!pack) {
+    if (error) throw new Error(error);
     const kind = key === "stickers" ? "sticker" : "emoji";
     throw new Error(`This account has no ${kind} pack "${packageId}"`);
   }
@@ -550,7 +562,8 @@ export function mcpTools(
     },
   }, {
     name: "list_reactions",
-    description: "List who reacted to a message, and with what.",
+    description:
+      "List who reacted to a message, and with what. Load the message with read_history first, or the list can be empty.",
     inputSchema: {
       type: "object",
       required: ["chat", "messageId"],
@@ -615,7 +628,7 @@ export function mcpTools(
                     label: {
                       type: "string",
                       description:
-                        "The part of `text` that is the mention, such as @Amy.",
+                        "The part of `text` that is the mention, such as @Amy. The first match after the previous mention is used.",
                     },
                     mid: {
                       type: "string",
@@ -665,6 +678,11 @@ export function mcpTools(
                     description: "Content of any other file, in base64.",
                   },
                 }),
+              original: {
+                type: "boolean",
+                description:
+                  "True to send a picture in its original quality, not reduced.",
+              },
             },
           },
         },
@@ -876,7 +894,7 @@ export function mcpTools(
         {
           name: "set_draft",
           description:
-            "Replace the text in a chat's reply box on every device, without sending it. This overwrites what the user has typed there: check list_drafts first. To propose a reply, use suggest_draft.",
+            "Replace the shared draft in a chat's reply box, without sending it. This can overwrite what the user typed on another device: check list_drafts first. A page where the user is typing keeps the user's text. To propose a reply, use suggest_draft.",
           inputSchema: {
             type: "object",
             required: ["chat", "text"],
@@ -932,7 +950,9 @@ export function mcpTools(
         {
           name: "log_in",
           description:
-            "Start a LINE login. The user then scans the QR code on the web page or panel with their phone. list_profiles shows the login status. Refused while LINE restricts the account.",
+            `Start a LINE login. The user then scans the QR code on the web page or panel with their phone.${
+              locked ? "" : " list_profiles shows the login status."
+            } Refused while LINE restricts the account.`,
           inputSchema: {
             type: "object",
             properties: { ...profileProp(locked) },
@@ -948,6 +968,31 @@ export function mcpTools(
           },
         },
       );
+      if (!locked) {
+        tools.push({
+          name: "add_profile",
+          description:
+            "Add a profile for one more LINE account. Then use log_in with it.",
+          inputSchema: {
+            type: "object",
+            required: ["name"],
+            properties: {
+              name: { type: "string", description: "New profile name." },
+            },
+          },
+        }, {
+          name: "remove_profile",
+          description:
+            "Remove a profile. Use it only when the user asks. Its data stays on disk; the default profile cannot be removed.",
+          inputSchema: {
+            type: "object",
+            required: ["name"],
+            properties: {
+              name: { type: "string", description: "Profile name." },
+            },
+          },
+        });
+      }
     }
   }
   return tools;
@@ -1020,6 +1065,17 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           cmd: "profilesList",
         });
         result = filterProfilesReply(deps.policy, res);
+      } else if (name === "add_profile" || name === "remove_profile") {
+        assertCanSend(deps.policy, name, "");
+        if (deps.policy.lockedProfile) {
+          throw new Error(
+            `Profile access locked to "${deps.policy.lockedProfile}" (refused "${name}")`,
+          );
+        }
+        result = await sendCmd(defaultSockPath(deps.baseDir), {
+          cmd: name === "add_profile" ? "profilesAdd" : "profilesRemove",
+          name: String(args.name ?? ""),
+        });
       } else {
         const profile = resolveProfile(
           requestedProfile,
@@ -1187,7 +1243,12 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
               () =>
                 sendCmd(
                   sock,
-                  { cmd: "sendFile", chat, path },
+                  {
+                    cmd: "sendFile",
+                    chat,
+                    path,
+                    ...(args.original === true ? { original: true } : {}),
+                  },
                   MEDIA_COMMAND_TIMEOUT_MS,
                 ),
               shouldRefundSendQuota,

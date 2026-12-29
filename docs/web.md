@@ -909,8 +909,8 @@ do, without the page.
 It can read your messages, pictures, files and group member lists, send text,
 stickers and files, mention people, forward, react, mark chats as read, unsend
 your messages for everyone, and delete messages and chats from the daemon. It
-can also pin, mute, hide and sort chats, edit and send drafts, sync, and log
-LINE in or out. A login still needs you to scan the QR code. Only you can end
+can also pin, mute, hide and sort chats, edit and send drafts, sync, add
+and remove profiles, and log LINE in or out. A login still needs you to scan the QR code. Only you can end
 the pause after LINE restricts the account. What it deletes cannot be recovered
 if LINE no longer has it. What it reads goes to the company that
 runs it. A message from anyone can also contain text that tries to give the

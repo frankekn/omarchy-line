@@ -426,7 +426,7 @@ Deno.test("the command router lets logout reach an authenticating resume", async
   );
   assert(branch.includes('loginOperation !== "resume"'));
   assert(branch.includes('loginOperation !== "logout"'));
-  assert(branch.includes("return await logout();"));
+  assert(branch.includes("return await logout("));
   assert(
     branch.indexOf('loginOperation !== "resume"') <
       branch.indexOf('["starting", "qr", "pin"]'),
