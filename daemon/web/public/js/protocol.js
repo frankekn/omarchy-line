@@ -113,7 +113,8 @@ export function categoryNames(state) {
 // daemon's order; then chats with unread messages that are not muted; then
 // the rest; then the official accounts. An official account with unread
 // messages that is not muted is listed with the other unread chats, since its
-// own group is at the end of the list. `raisedMid` stays there after it is read.
+// own group is at the end of the list. `raisedMid` stays there after it is
+// read, unless it is muted.
 // Hidden chats appear only in a search, after the uncategorized ones. A pinned
 // chat stays in the pinned group, a categorized chat stays in its category,
 // and a chat whose category is not listed counts as uncategorized.
@@ -148,7 +149,8 @@ export function groupChats(
     else if (section) section.chats.push(chat);
     else if (!chat.muted && Number(chat.unread || 0) > 0) unread.push(chat);
     else if (
-      chat.official === true && (!raised || String(chat.mid) !== raised)
+      chat.official === true &&
+      (chat.muted || !raised || String(chat.mid) !== raised)
     ) official.push(chat);
     else rest.push(chat);
   }

@@ -559,7 +559,16 @@ Panel {
   // 清單順序：未讀在前，其餘照時間。清單可捲，不另外設上限
   //（state.chats 本身就是最近 50 個）。鍵盤選取與滑鼠點的是同一份。
   property string search: ""
-  readonly property var listModel: root.chatRows(root.chats, root.search, root.online, root.categoryNames)
+  readonly property var listModel: root.chatRows(root.chats, root.search, root.online, root.categoryNames, root.raisedChat)
+
+  // 開著的官方帳號讀掉之後還留在上面的那一間，見 PanelKit.nextRaised。
+  property string raisedChat: ""
+  onChatsChanged: root.updateRaisedChat()
+  onActiveChatChanged: root.updateRaisedChat()
+  function updateRaisedChat() {
+    root.raisedChat = PanelKit.nextRaised(
+      root.chats, root.activeChat ? root.activeChat.mid : "", root.raisedChat)
+  }
 
   RowModel {
     id: chatModel
@@ -582,8 +591,8 @@ Panel {
   //
   // 有分類的話（state.categories）一個分類一段排在前面、沒分類的接在最後，段內照
   // 上面的順序；標題是 listFlick 的 section，不佔列號，選取與 hover 仍照列走。
-  function chatRows(all, query, up, categories) {
-    return PanelKit.chatRows(all, query, up, categories)
+  function chatRows(all, query, up, categories, raised) {
+    return PanelKit.chatRows(all, query, up, categories, raised)
   }
 
   function rowSubtitle(c) {

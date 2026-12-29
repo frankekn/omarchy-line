@@ -72,7 +72,7 @@ const PanelKit = new Function(
     " stickerTabScroll, stickerTabInView, storedRecent, stickerRequest," +
     " recentPush, stickerGridHeight, stickerStatusText, nextPlacement," +
     " chatById, accountsWithAmbiguous, fileUrl, localPath, queueSetting," +
-    " pendingSetting, groupByCategory, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
+    " pendingSetting, groupByCategory, nextRaised, shownCategories, categoryMoveTarget, LOOSE_SECTION," +
     " OFFICIAL_SECTION, PINNED_SECTION, deleteChatItems, messageConfirmItems, sendUncertain," +
     " categoryPickItems, categoryMenuItems };",
 )();
@@ -438,7 +438,8 @@ const B = {
   clipboardBusy: body("  function clipboardBusy() {"),
   // U66: 隱藏聊天. All pure but clampSelection(), which reads the model it is
   // clamping against off root.
-  chatRows: body("  function chatRows(all, query, up, categories) {"),
+  chatRows: body("  function chatRows(all, query, up, categories, raised) {"),
+  updateRaisedChat: body("  function updateRaisedChat() {"),
   rowSubtitle: body("  function rowSubtitle(c) {"),
   clampSelection: body("  function clampSelection() {"),
   chatMenuItems: body("  function chatMenuItems(c) {"),
@@ -14286,9 +14287,9 @@ ok(
 // ------------------------------------------- (x) U66: 隱藏聊天 (hide chat)
 
 group("(x1) the list hides a chat until the search box has something in it");
-const chatRows = (all, query, up, categories) =>
-  new Function("PanelKit", "all", "query", "up", "categories", B.chatRows)(
-    PanelKit, all, query, up, categories);
+const chatRows = (all, query, up, categories, raised) =>
+  new Function("PanelKit", "all", "query", "up", "categories", "raised", B.chatRows)(
+    PanelKit, all, query, up, categories, raised);
 const rowSubtitle = (c) =>
   new Function("PanelKit", "c", "tr", "trErr", B.rowSubtitle)(PanelKit, c, Tzh, Ezh);
 const chatMenuItems = (c) =>
@@ -14805,6 +14806,44 @@ ok(
     chatRows([OFFROWS[7]].concat(offWaiting), "", true, ["工作"])[1].section === LOOSE,
   "it is under 未分類 when that header is drawn",
 );
+{
+  // Two panes keep the list on screen: the open chat must not drop to the end when read.
+  const root = { chats: offWaiting, activeChat: null, raisedChat: "" };
+  const update = () => new Function("PanelKit", "root", B.updateRaisedChat)(PanelKit, root);
+  const listed = () => {
+    update();
+    return mids(chatRows(root.chats, "", true, [], root.raisedChat)).join();
+  };
+  const patch = (mid, fields) => {
+    root.chats = root.chats.map((c) => c.mid === mid ? Object.assign({}, c, fields) : c);
+  };
+  root.activeChat = offWaiting[2];
+  update();
+  patch("uofnew", { unread: 0 });
+  ok(listed() === "uwait,ufree,uofnew,uofread",
+    "the open official chat stays above 官方帳號 after it is read: " + listed());
+  root.activeChat = null;
+  ok(listed() === "uwait,ufree,uofnew,uofread", "going back to the list does not move it");
+  patch("uofnew", { muted: true });
+  ok(listed() === "uwait,ufree,uofread,uofnew", "muting it sends it to 官方帳號 at once");
+  patch("uofnew", { muted: false });
+  root.activeChat = offWaiting[1];
+  ok(listed() === "uwait,ufree,uofread,uofnew", "opening another chat sends it to 官方帳號");
+  root.activeChat = offWaiting[0];
+  ok(listed() === "uwait,ufree,uofread,uofnew" && root.raisedChat === "",
+    "opening an official chat with nothing unread does not move it up");
+  patch("uofread", { unread: 1 });
+  update();
+  patch("uofread", { unread: 0 });
+  ok(listed() === "uwait,uofread,ufree,uofnew",
+    "a message that arrives while it is open keeps it up after it is read: " + listed());
+}
+ok(
+  /root\.categoryNames, root\.raisedChat\)/.test(src) &&
+    /onChatsChanged: root\.updateRaisedChat\(\)/.test(src) &&
+    /onActiveChatChanged: root\.updateRaisedChat\(\)/.test(src),
+  "the list follows the raised chat, and a chat or state change updates it",
+);
 const offAlone = chatRows([OFFROWS[0]], "", true, []);
 ok(
   offAlone.length === 1 && offAlone[0].section === OFFICIAL,
@@ -14874,7 +14913,7 @@ ok(
     "neither is a category, so neither opens the menu or highlights on hover",
 );
 ok(
-  /readonly property var listModel: root\.chatRows\(root\.chats, root\.search, root\.online, root\.categoryNames\)/
+  /readonly property var listModel: root\.chatRows\(root\.chats, root\.search, root\.online, root\.categoryNames, root\.raisedChat\)/
     .test(src),
   "listModel is the one binding, now over the category names too",
 );

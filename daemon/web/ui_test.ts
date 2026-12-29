@@ -3786,6 +3786,14 @@ Deno.test("groupChats lists an unread official chat with the other unread chats"
   const open = groupChats(read, "", false, "u3", [], "u3");
   assertEquals(mids(open.rest), ["u4", "u2", "u3"]);
   assertEquals(mids(open.official), ["u1", "u5"]);
+  // Muting the open chat sends it back at once.
+  const muted = read.map((chat) =>
+    chat.mid === "u3" ? { ...chat, muted: true } : chat
+  );
+  assertEquals(
+    mids(groupChats(muted, "", false, "u3", [], "u3").official),
+    ["u1", "u3", "u5"],
+  );
 });
 
 Deno.test("shouldAutoFocusComposer skips narrow or coarse-pointer viewports", () => {
