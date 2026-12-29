@@ -298,7 +298,7 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `ping` | 無 | 無（只查本機事件迴圈是否回應，不向 LINE 發請求） |
 | `login` | 無 | 無 |
 | `logout` | 無 | 無 |
-| `sync` | 無 | `{ chats, link, at }` |
+| `sync` | `keepRestriction?` | `{ chats, link, at }` |
 | `events` | `sinceSeq?`（預設 0）, `limit?`（1–1000，預設 200）, `chat?`, `kinds?`（事件 kind 名稱） | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`：`sinceSeq` 之後的事件 |
 | `subscribe` | 同 `events`，再加 `includeChats?` | 同 `events`。之後這條連線不關，收到依 `chat`／`kinds` 過濾的[推播幀](#推播幀)；聊天室列的推播只在 `includeChats: true` 時才送 |
 | `logsQuery` | `level?`, `source?`（`"all"` \| `"daemon"` \| `"web"`）, `scope?`, `query?`, `sinceSeq?`, `sinceTs?`, `limit?`（1–500，預設 200） | `{ config, headSeq, truncated, entries }`：去識別化的本機除錯日誌（LINE 登入前即可呼叫） |
@@ -539,7 +539,8 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 請求之後**才跑完的那一輪，剛好有一輪在飛就先等它結束。`chats` 是抓回來的
 聊天室數量、`link` 是**同步開始當下**的 push 狀態（`"up"`／`"down"`；重建一開始就會把
 狀態設成 down）、`at` 是完成時間的毫秒時間戳。抓失敗時
-回 `{ok:false, error:"同步失敗：…"}`，後半是給人看的原因。
+回 `{ok:false, error:"同步失敗：…"}`，後半是給人看的原因。手動同步會解除 LINE 限制帳號後的
+暫停；帶 `keepRestriction: true` 時（MCP 工具 `sync` 會帶），暫停期間會拒絕，不解除。
 
 `sync` 成功後，網頁會重新載入目前作用中的聊天室（如果有），並依是否可見決定
 `markRead`。新 history 請求取代進行中的請求時會保留緩衝事件，並忽略舊請求的遲到

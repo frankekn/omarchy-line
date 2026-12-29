@@ -68,7 +68,8 @@ of them must update this page in the same commit.
   during profile setup keeps the saved credentials behind the same pause and
   skips automatic logout. The panel shows `LINE restricted this account
   (<code>); connection paused` with a **Retry** button. Automatic traffic starts
-  again only when you run a manual sync, as that button does, or log in. A restart
+  again only when you run a manual sync, as that button does, or log in. The
+  MCP tool `sync` is refused during the pause and does not lift it. A restart
   does not lift it: the daemon keeps the pause in `restriction.json`, and at
   the next start it does not log in on its own. The login screen then shows
   `LINE restricted this account — log in later`, and a login that succeeds or
@@ -167,9 +168,12 @@ of them must update this page in the same commit.
   then the only gate.
   Whoever may use the page may also use `/mcp` on the same address, which
   gives an AI agent the same reach. Without asking you, it can read your
-  messages, pictures and files, send text, stickers and files, forward
-  pictures, videos and files between chats, react, mark chats as read, unsend
-  your messages for everyone, and delete messages and chats from the daemon.
+  messages, pictures, files and group member lists, send text, stickers and
+  files, mention people, forward pictures, videos and files between chats,
+  react, mark chats as read, unsend your messages for everyone, and delete
+  messages and chats from the daemon. It can also pin, mute, hide and sort
+  chats, edit and send drafts, sync, and log LINE in or out. A login still
+  needs you to scan the QR code.
   What it reads goes to the company that runs it. It sends and receives files
   as content inside its requests, and cannot name a file on the daemon's
   machine.

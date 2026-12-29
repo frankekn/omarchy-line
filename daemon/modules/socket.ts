@@ -379,7 +379,12 @@ async function handle(
   // Before the guard, so there is exactly one gate for sync rather than a live
   // one here and a dead copy inside syncNow(): the copy is what sync_test.ts
   // drives, and a gate no production path can reach is a gate nobody trusts.
-  if (cmd === "sync") return await syncNow();
+  if (cmd === "sync") {
+    if (req.keepRestriction === true && restriction) {
+      return { ok: false, error: RESTRICTED_TEXT };
+    }
+    return await syncNow();
+  }
 
   // Before the guard: hiding is a preference in a file of ours, not a call to
   // LINE, so a session that is still coming up (or gone) is no reason to
