@@ -7,6 +7,7 @@ import {
 import { base64urlEncode } from "./push-crypto.ts";
 import type { McpFiles } from "./mcp.ts";
 import { createWeb } from "./server.ts";
+import { withHeifSlot } from "./transcode.ts";
 
 const TEAM = "example-team";
 const AUD = "a".repeat(64);
@@ -102,6 +103,16 @@ function verifier(fetchKeys: typeof fetch, now?: () => number) {
     ),
     logs,
   };
+}
+
+async function inTenSeconds(run: Promise<void>) {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(() => late.reject(new Error("timed out")), 10_000);
+  try {
+    await Promise.race([run, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 Deno.test("parseAccessConfig needs a bare team name and a full AUD tag", () => {
@@ -662,29 +673,33 @@ Deno.test("/mcp builds four file replies at a time and lets the rest wait", asyn
       return { jsonrpc: "2.0", id: message.id, result: {} };
     },
   };
-  await withWeb({ accessFetch: fetchKeys, mcp }, async (web, _logs, state) => {
-    dir = state;
-    await Deno.writeTextFile(`${dir}/media/note.txt`, "hi");
-    const replies = Array.from({ length: 6 }, async () => {
-      const res = await web.handle(
-        new Request(`http://${PUBLIC_HOST}/mcp`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
-        }),
-      );
-      await res.body?.cancel();
-      return res.status;
-    });
-    for (let i = 0; i < 200 && read < 4; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assertEquals(read, 4);
-    gate.resolve();
-    assertEquals(await Promise.all(replies), [200, 200, 200, 200, 200, 200]);
-    assertEquals(read, 6);
-  });
+  const run = withWeb(
+    { accessFetch: fetchKeys, mcp },
+    async (web, _logs, state) => {
+      dir = state;
+      await Deno.writeTextFile(`${dir}/media/note.txt`, "hi");
+      const replies = Array.from({ length: 6 }, async () => {
+        const res = await web.handle(
+          new Request(`http://${PUBLIC_HOST}/mcp`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+          }),
+        );
+        await res.body?.cancel();
+        return res.status;
+      });
+      for (let i = 0; i < 200 && read < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assertEquals(read, 4);
+      gate.resolve();
+      assertEquals(await Promise.all(replies), [200, 200, 200, 200, 200, 200]);
+      assertEquals(read, 6);
+    },
+  );
+  await inTenSeconds(run);
 });
 
 Deno.test("/mcp frees a file place when the reader leaves or the tool fails, and one request needs only one", async () => {
@@ -718,48 +733,109 @@ Deno.test("/mcp frees a file place when the reader leaves or the tool fails, and
       return { jsonrpc: "2.0", id: message.id, result: {} };
     },
   };
-  await withWeb({ accessFetch: fetchKeys, mcp }, async (web, _logs, state) => {
-    dir = state;
-    await Deno.writeTextFile(`${dir}/media/note.txt`, "hi");
-    const post = async (method: string, signal?: AbortSignal) => {
-      const res = await web.handle(
+  const run = withWeb(
+    { accessFetch: fetchKeys, mcp },
+    async (web, _logs, state) => {
+      dir = state;
+      await Deno.writeTextFile(`${dir}/media/note.txt`, "hi");
+      const post = async (method: string, signal?: AbortSignal) => {
+        const res = await web.handle(
+          new Request(`http://${PUBLIC_HOST}/mcp`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+            signal,
+          }),
+        );
+        await res.body?.cancel();
+        return res.status;
+      };
+      const logged = async (count: number) => {
+        while (log.length < count) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        return log.splice(0);
+      };
+      const four = (method: string) =>
+        Array.from({ length: 4 }, () => post(method).catch(() => 500));
+
+      await Promise.all(four("fail"));
+      assertEquals(await logged(4), Array(4).fill("fail read"));
+
+      const held = four("hold");
+      assertEquals(await logged(4), Array(4).fill("hold read"));
+      const gone = new AbortController();
+      const left = post("left", gone.signal).catch(() => 500);
+      const next = post("next");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assertEquals(log, []);
+      gone.abort();
+      await left;
+      assertEquals(await logged(1), ["left AbortError"]);
+      gate.resolve();
+      assertEquals(await Promise.all(held), [200, 200, 200, 200]);
+      assertEquals(await next, 200);
+      assertEquals(log, ["next read"]);
+    },
+  );
+  await inTenSeconds(run);
+});
+
+Deno.test("/mcp stops waiting for a picture conversion when the reader leaves", async () => {
+  const { fetchKeys } = certs();
+  const headers = {
+    host: PUBLIC_HOST,
+    "content-type": "application/json",
+    "cf-access-jwt-assertion": await token(),
+  };
+  const release = Promise.withResolvers<void>();
+  const busy = [1, 2].map(() => withHeifSlot(() => release.promise));
+  const failed = Promise.withResolvers<string>();
+  const reading = Promise.withResolvers<void>();
+  let dir = "";
+  const mcp = {
+    protocolVersions: [],
+    handle: async (message: Record<string, unknown>, files: McpFiles) => {
+      try {
+        reading.resolve();
+        await files.read("default", `${dir}/media/large.png`);
+      } catch (error) {
+        failed.resolve((error as Error).name);
+        throw error;
+      }
+      failed.resolve("read");
+      return { jsonrpc: "2.0", id: message.id, result: {} };
+    },
+  };
+  const run = withWeb(
+    { accessFetch: fetchKeys, mcp },
+    async (web, _logs, state) => {
+      dir = state;
+      const png = new Uint8Array(2 * 1024 * 1024);
+      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      await Deno.writeFile(`${dir}/media/large.png`, png);
+      const gone = new AbortController();
+      const reply = web.handle(
         new Request(`http://${PUBLIC_HOST}/mcp`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
-          signal,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+          signal: gone.signal,
         }),
-      );
-      await res.body?.cancel();
-      return res.status;
-    };
-    const logged = async (count: number) => {
-      while (log.length < count) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      return log.splice(0);
-    };
-    const four = (method: string) =>
-      Array.from({ length: 4 }, () => post(method).catch(() => 500));
-
-    await Promise.all(four("fail"));
-    assertEquals(await logged(4), Array(4).fill("fail read"));
-
-    const held = four("hold");
-    assertEquals(await logged(4), Array(4).fill("hold read"));
-    const gone = new AbortController();
-    const left = post("left", gone.signal).catch(() => 500);
-    const next = post("next");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assertEquals(log, []);
-    gone.abort();
-    await left;
-    assertEquals(await logged(1), ["left AbortError"]);
-    gate.resolve();
-    assertEquals(await Promise.all(held), [200, 200, 200, 200]);
-    assertEquals(await next, 200);
-    assertEquals(log, ["next read"]);
-  });
+      ).then((res) => res.body?.cancel(), () => {});
+      await reading.promise;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      gone.abort();
+      assertEquals(await failed.promise, "AbortError");
+      await reply;
+    },
+  );
+  try {
+    await inTenSeconds(run);
+  } finally {
+    release.resolve();
+    await Promise.all(busy);
+  }
 });
 
 Deno.test("web answers 503, not the key form, while Cloudflare's keys are unavailable", async () => {

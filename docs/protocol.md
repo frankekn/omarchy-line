@@ -849,7 +849,8 @@ Every sticker of a pack with sounds also has `soundUrl`, its m4a on the same
 CDN. That file is not checked either.
 
 The daemon caches an hour. `{"cmd":"stickers","refresh":true}` refetches
-(only one round runs at a time, so two open panels don't double the requests).
+(only one round runs at a time, so two open panels don't double the requests),
+unless the list is less than 30 seconds old.
 The list comes from the sticker shop's `getOwnedProductSummaries`, but **that
 API doesn't return sticker ids**, so each pack's stickers come from the
 public `productInfo.meta` (no login needed). A pack whose fetch fails gets an
@@ -911,9 +912,10 @@ hundreds of KB.
 ```
 
 LINE's own two packs come first, then up to 100 the account owns, kept for an
-hour and until logout. When the shop cannot be read, the reply has the packs it
-last listed, or only LINE's two, and says why in `error` (with `code` and
-`params` like a refusal). The next request then asks the shop again. A pack
+hour and until logout. `refresh` refetches a list at least 30 seconds old. When
+the shop cannot be read, the reply has the packs it last listed, or only LINE's
+two, and says why in `error` (with `code` and `params` like a refusal). The next
+request then asks the shop again. A pack
 whose `meta.json` cannot be read keeps its last list. Without one `sticons` is
 empty, `animated` says nothing, and the next request reads it again. The daemon
 does not check that the pictures exist.

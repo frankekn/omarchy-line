@@ -513,7 +513,7 @@ export function mcpTools(
         refresh: {
           type: "boolean",
           description:
-            "True to ask LINE again, such as after the user got a new pack.",
+            "True to ask LINE again, such as after the user got a new pack. A list less than 30 seconds old is returned as it is.",
         },
       },
     },
@@ -532,7 +532,7 @@ export function mcpTools(
         refresh: {
           type: "boolean",
           description:
-            "True to ask LINE again, such as after the user got a new pack.",
+            "True to ask LINE again, such as after the user got a new pack. A list less than 30 seconds old is returned as it is.",
         },
       },
     },
@@ -691,7 +691,7 @@ export function mcpTools(
               original: {
                 type: "boolean",
                 description:
-                  "True to keep the full resolution of a HEIC photo when it is converted to JPEG. Other files are always sent unchanged.",
+                  "True to keep the full resolution of a HEIC photo when it is converted to JPEG, unless that JPEG is too large to send. Other files are always sent unchanged.",
               },
             },
           },
@@ -982,7 +982,7 @@ export function mcpTools(
         tools.push({
           name: "add_profile",
           description:
-            "Add a profile for one more LINE account. Then use log_in with it; if it does not answer yet, try again after a second. A name that was removed before comes back with its old data.",
+            "Add a profile for one more LINE account. Then use log_in with it; if it does not answer yet, try again after a second. A name that was removed before comes back with its old data, unless that was purged.",
           inputSchema: {
             type: "object",
             required: ["name"],
@@ -1049,6 +1049,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
     args: Record<string, unknown>,
     files?: McpFiles,
   ): Promise<{ content: McpContent[]; isError?: boolean }> {
+    const dirs = await hiddenDirs();
     const requestedProfile = typeof args.profile === "string"
       ? args.profile
       : undefined;
@@ -1509,7 +1510,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           type: "text",
           text: JSON.stringify(
             result,
-            withoutPaths(await hiddenDirs()),
+            withoutPaths(dirs),
             2,
           ),
         }, ...(media ? [media] : [])],
@@ -1520,7 +1521,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         isError: true,
         content: [{
           type: "text",
-          text: redact(await hiddenDirs(), text),
+          text: redact(dirs, text),
         }],
       };
     }

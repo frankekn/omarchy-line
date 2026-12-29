@@ -1232,6 +1232,34 @@ Deno.test("send_message turns mention labels into the ranges LINE takes", async 
   assertEquals(calls.length, 1);
 });
 
+Deno.test("remote MCP sends nothing when it cannot resolve the state directory", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "enil-" });
+  try {
+    await Deno.symlink(`${dir}/loop`, `${dir}/loop`);
+    let sent = 0;
+    const handle = createMcpHandler({
+      baseDir: `${dir}/loop`,
+      policy: policyFromEnv(fakeEnv({})),
+      hostFiles: false,
+      sendCommand: () => {
+        sent++;
+        return Promise.resolve({ ok: true });
+      },
+    });
+    await assertRejects(() =>
+      handle({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "send_message", arguments: { chat: "u1", text: "hi" } },
+      })
+    );
+    assertEquals(sent, 0);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("list_stickers answers with the packs, then with the stickers of one", async () => {
   const ask = async (
     packageId: string | undefined,
@@ -1312,20 +1340,23 @@ Deno.test("list_stickers answers with the packs, then with the stickers of one",
 });
 
 Deno.test("list_emoji passes on why the packs can be incomplete", async () => {
-  const ask = async (packageId?: string) => {
+  const sent: unknown[] = [];
+  const ask = async (packageId?: string, refresh?: unknown) => {
     const reply = await createMcpHandler({
       baseDir: "/nonexistent",
       policy: policyFromEnv(fakeEnv({})),
-      sendCommand: () =>
-        Promise.resolve({
+      sendCommand: (_sock, payload) => {
+        sent.push(payload);
+        return Promise.resolve({
           ok: true,
           data: { packages: [], error: "LINE 表情貼清單讀不到" },
-        }),
+        });
+      },
     })({
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "list_emoji", arguments: { packageId } },
+      params: { name: "list_emoji", arguments: { packageId, refresh } },
     });
     return (reply?.result as { content: { text: string }[] }).content[0].text;
   };
@@ -1334,6 +1365,14 @@ Deno.test("list_emoji passes on why the packs can be incomplete", async () => {
     data: { packages: [], error: "LINE 表情貼清單讀不到" },
   });
   assertEquals(await ask("9"), "LINE 表情貼清單讀不到");
+  await ask(undefined, true);
+  await ask(undefined, "true");
+  assertEquals(sent, [
+    { cmd: "sticons" },
+    { cmd: "sticons" },
+    { cmd: "sticons", refresh: true },
+    { cmd: "sticons" },
+  ]);
 });
 
 Deno.test("policyFromEnv parses explicit booleans and fails closed on typos", () => {

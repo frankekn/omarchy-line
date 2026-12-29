@@ -145,6 +145,10 @@ Deno.test("LINE's two packs come first, newer when the shop says so", async () =
       assertEquals(await sticonPack("abc"), NOT_OWNED);
       await sticonPackages(false);
       assertEquals(seen.shops.length, 1, "one hour from the cache");
+      seen.later(29_000);
+      await sticonPackages(true);
+      assertEquals(seen.shops.length, 1, "a refresh too soon after the last");
+      seen.later(1_000);
       await sticonPackages(true);
       assertEquals(seen.shops.length, 2);
       assertEquals(seen.lists.length, 3, "a version is read once");
@@ -156,6 +160,7 @@ Deno.test("a failed refresh keeps the owned packs, says so, and is asked again",
   let shop = () => page();
   await withShop(() => shop(), async (seen) => {
     await sticonPackages(false);
+    seen.later(30_000);
     shop = shopDown;
     const stale = await sticonPackages(true);
     assertEquals(ids(stale.packages), [BASIC, FACES, OWNED]);
@@ -232,6 +237,7 @@ Deno.test("a pack whose list cannot be read is never called still", async () => 
     // Its last good list stays when a newer one cannot be read.
     seen.unreadable.add(OWNED);
     version = 3;
+    seen.later(30_000);
     const kept = (await sticonPackages(true)).packages[2];
     assertEquals([kept.sticons.length, kept.animated], [1, true]);
     assertEquals(await sticonPack(OWNED), { version: 3, animated: true });

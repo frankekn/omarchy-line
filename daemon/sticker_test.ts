@@ -103,7 +103,7 @@ interface StickerModule {
   stickerImageUrl(id: string, animated: boolean): string;
   stickerTabUrl(id: string): string;
   stickerListRefusal(error: unknown): Record<string, unknown>;
-  stickersFresh(at: number, now: number): boolean;
+  stickersFresh(at: number, now: number, refresh?: boolean): boolean;
 }
 let M: StickerModule | undefined;
 async function mod(): Promise<StickerModule> {
@@ -345,6 +345,8 @@ Deno.test("the list is an hour old before it is refetched", async () => {
   assertEquals(m.stickersFresh(now, now), true);
   assertEquals(m.stickersFresh(now - m.STICKERS_TTL_MS + 1, now), true);
   assertEquals(m.stickersFresh(now - m.STICKERS_TTL_MS, now), false);
+  assertEquals(m.stickersFresh(now - 29_999, now, true), true);
+  assertEquals(m.stickersFresh(now - 30_000, now, true), false);
   // A cache nobody has filled: `at` is 0, which is older than any TTL, so the
   // cold start needs no case of its own.
   assertEquals(m.stickersFresh(0, now), false);

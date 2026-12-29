@@ -50,6 +50,7 @@ const STICKER_CDN = "https://stickershop.line-scdn.net/stickershop/v1";
 // collected since 2011.
 const STICKER_PACKAGE_LIMIT = 100;
 const STICKERS_TTL_MS = 60 * 60_000;
+const STICKERS_REFRESH_MIN_MS = 30_000;
 // STKVER when neither the shop summary nor the product JSON says: the old free
 // packages carry no version anywhere (package 1's productInfo.meta has the
 // field missing entirely), and LINE resolves the picture from STKPKGID+STKID.
@@ -165,8 +166,8 @@ function parseProductInfo(
  * Whether the cached package list still counts. `at` starts at 0, which is
  * older than any TTL, so a cold cache needs no case of its own.
  */
-function stickersFresh(at: number, now: number): boolean {
-  return now - at < STICKERS_TTL_MS;
+function stickersFresh(at: number, now: number, refresh = false): boolean {
+  return now - at < (refresh ? STICKERS_REFRESH_MIN_MS : STICKERS_TTL_MS);
 }
 
 /**
@@ -565,7 +566,7 @@ async function loadStickerPackages(): Promise<PluginStickerPackage[]> {
  * button was asking for.
  */
 function stickerPackages(refresh: boolean): Promise<PluginStickerPackage[]> {
-  if (!refresh && stickersFresh(stickerPacks.at, Date.now())) {
+  if (stickersFresh(stickerPacks.at, Date.now(), refresh)) {
     return Promise.resolve(stickerPacks.packages);
   }
   if (restriction) return Promise.reject(new Error(RESTRICTED_TEXT));

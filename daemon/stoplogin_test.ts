@@ -735,6 +735,28 @@ Deno.test("a user's logout lifts a halt, and only after its teardown", async () 
   assertEquals(m.getRestriction(), null);
 });
 
+Deno.test("a person's logout that joins an agent's lifts the halt, and an agent's that joins a person's does not keep it", async () => {
+  for (
+    const [first, second, lifted] of [
+      [true, false, true],
+      [false, true, true],
+      [true, true, false],
+    ]
+  ) {
+    const m = await load();
+    assertEquals(await m.tryResume(), "ok");
+    const held = m.hold("logoutZ");
+    const one = m.logoutCmd({ keepRestriction: first });
+    await held.reached;
+    m.setRestriction({ code: "BANNED", since: 1 });
+    m.restrictionLog.length = 0;
+    const two = m.logoutCmd({ keepRestriction: second });
+    held.release();
+    assertEquals(await Promise.all([one, two]), [{ ok: true }, { ok: true }]);
+    assertEquals(m.restrictionLog, lifted ? ["lift"] : []);
+  }
+});
+
 Deno.test("a resume refused for a restriction while a logout waits is held, and a logout that keeps the token keeps it", async () => {
   const dir = await Deno.makeTempDir();
   const error = console.error;
