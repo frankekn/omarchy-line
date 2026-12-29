@@ -490,11 +490,11 @@ export function createChatsView(ctx) {
       }
       if (chat) updateChat(record, chat, today, timeLabel, query, highlight);
     }
-    placeKeyedNodes(list, keys, records, changes);
+    placeKeyedNodes(list, keys, records, changes, focused);
     order = keys;
     drawnChats = model.chats;
     drawnActive = model.active;
-    // A row hidden or deleted from its own menu had the focus.
+    // The focused row moved, or was hidden or deleted from its own menu.
     if (focused && document.activeElement !== focused) {
       (focused.isConnected ? focused : list).focus({ preventScroll: true });
     }

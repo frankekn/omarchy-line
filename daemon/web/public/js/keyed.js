@@ -54,7 +54,16 @@ export function planKeyChanges(before, after) {
 }
 
 // Removed nodes are disposed by the caller; records hold the current nodes.
-export function placeKeyedNodes(parent, keys, records, changes) {
+// Chrome scrolls a focused node into view when moveBefore() moves it, and the
+// rows it lands on can stay blank until something else draws. A caller that
+// passes `focused` gets it moved without that, and has to focus it again.
+export function placeKeyedNodes(
+  parent,
+  keys,
+  records,
+  changes,
+  focused = null,
+) {
   if (
     !changes.removed.length && !changes.moved.length && changes.added.length &&
     changes.added.every((key, index) =>
@@ -73,7 +82,9 @@ export function placeKeyedNodes(parent, keys, records, changes) {
       (node.parentNode !== parent || node.nextSibling !== next)
     ) {
       if (
-        node.parentNode === parent && typeof parent.moveBefore === "function"
+        node.parentNode === parent &&
+        typeof parent.moveBefore === "function" &&
+        !(focused && node.contains(focused))
       ) {
         parent.moveBefore(node, next);
       } else parent.insertBefore(node, next);

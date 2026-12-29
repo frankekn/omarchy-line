@@ -193,6 +193,8 @@ Chen, so this project starts at 2.x.
 
 - Clicking a quote in the panel or on the web page now finds the original when
   it is older than the loaded messages, instead of asking you to scroll up.
+- In Chrome, the web page's chat list no longer jumps to the top, or shows
+  blank rows, when the chat row that has the focus gets a new message.
 - The panel keeps your place in older messages when it reloads a chat, for
   example after a manual sync, a reopened panel or a restarted daemon. It used
   to drop every page but the newest. After a gap in events it reads the kept
