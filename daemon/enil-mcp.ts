@@ -50,42 +50,79 @@ interface McpTool {
   inputSchema: Record<string, unknown>;
 }
 
-interface StickerPack {
+const MID_RE = /^u[0-9a-f]{32}$/;
+
+const CHAT_ACTIONS = ["pin", "unpin", "mute", "unmute", "hide", "unhide"];
+
+interface PackItem {
   id: string;
-  name: string;
-  stickers: { id: string; url: string }[];
+  url: string;
+  alt?: string;
 }
 
-function narrowStickers(
+type Pack<K extends string> =
+  & { id: string; name: string }
+  & Record<K, PackItem[]>;
+
+function narrowPacks<K extends "stickers" | "sticons">(
   res: Record<string, unknown>,
   packageId: string,
+  key: K,
 ): Record<string, unknown> {
   if (res.ok !== true) return res;
-  const { packages } = res.data as { packages: StickerPack[] };
+  const { packages } = res.data as { packages: Pack<K>[] };
   if (!packageId) {
     return {
       ok: true,
       data: {
-        packages: packages.map(({ id, name, stickers }) => ({
-          id,
-          name,
-          count: stickers.length,
+        packages: packages.map((pack) => ({
+          id: pack.id,
+          name: pack.name,
+          count: pack[key].length,
         })),
       },
     };
   }
   const pack = packages.find(({ id }) => id === packageId);
   if (!pack) {
-    throw new Error(`This account has no sticker pack "${packageId}"`);
+    const kind = key === "stickers" ? "sticker" : "emoji";
+    throw new Error(`This account has no ${kind} pack "${packageId}"`);
   }
   return {
     ok: true,
     data: {
       id: pack.id,
       name: pack.name,
-      stickers: pack.stickers.map(({ id, url }) => ({ id, url })),
+      [key]: pack[key].map(({ id, url, alt }) => ({ id, url, alt })),
     },
   };
+}
+
+function mentionRanges(raw: unknown, text: string): Record<string, unknown>[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error("`mentions` must be a list");
+  let from = 0;
+  return raw.map((item: Record<string, unknown> | null) => {
+    const label = String(item?.label ?? "");
+    const mid = String(item?.mid ?? "");
+    const all = item?.all === true;
+    if (!label || all === (mid !== "")) {
+      throw new Error(
+        "Each mention needs a `label`, and either `mid` or `all`",
+      );
+    }
+    if (mid && !MID_RE.test(mid)) {
+      throw new Error(`"${mid}" is not a member mid; see list_members`);
+    }
+    const start = text.indexOf(label, from);
+    if (start < 0) {
+      throw new Error(
+        `"${label}" is not in the text, or not in the order of \`mentions\``,
+      );
+    }
+    from = start + label.length;
+    return { start, end: from, ...(all ? { all } : { mid }) };
+  });
 }
 
 type McpContent =
@@ -204,6 +241,10 @@ export function mcpTools(
         properties: {
           ...profileProp(locked),
           unread: { type: "boolean", description: "Only return unread chats." },
+          hidden: {
+            type: "boolean",
+            description: "Return the hidden chats instead of the others.",
+          },
           query: {
             type: "string",
             description:
@@ -459,6 +500,66 @@ export function mcpTools(
         },
       },
     },
+  }, {
+    name: "list_emoji",
+    description:
+      "List the LINE emoji packs you can react with, or the emoji of one pack. In `react`, an emoji's type is sticon:<pack id>:<emoji id>.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...profileProp(locked),
+        packageId: {
+          type: "string",
+          description: "Pack id. Omit to list the packs.",
+        },
+      },
+    },
+  }, {
+    name: "list_media",
+    description:
+      "List a chat's pictures and videos, newest first. Get one with download_media.",
+    inputSchema: {
+      type: "object",
+      required: ["chat"],
+      properties: {
+        ...profileProp(locked),
+        chat: { type: "string", description: "Chat mid." },
+        before: {
+          type: "string",
+          description: "The previous page's nextCursor.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "Items per page (default 60).",
+        },
+      },
+    },
+  }, {
+    name: "list_members",
+    description:
+      "List the other members of a group, with their mids and names. Rooms may have no list.",
+    inputSchema: {
+      type: "object",
+      required: ["chat"],
+      properties: {
+        ...profileProp(locked),
+        chat: { type: "string", description: "Group mid." },
+      },
+    },
+  }, {
+    name: "list_reactions",
+    description: "List who reacted to a message, and with what.",
+    inputSchema: {
+      type: "object",
+      required: ["chat", "messageId"],
+      properties: {
+        ...profileProp(locked),
+        chat: { type: "string", description: "Chat mid the message is in." },
+        messageId: { type: "string", description: "Message id." },
+      },
+    },
   });
   if (!policy.readOnly) {
     tools.push({
@@ -502,6 +603,31 @@ export function mcpTools(
               replyTo: {
                 type: "string",
                 description: "Optional message id to quote/reply to.",
+              },
+              mentions: {
+                type: "array",
+                description:
+                  "People to mention, in the order they appear in the text.",
+                items: {
+                  type: "object",
+                  required: ["label"],
+                  properties: {
+                    label: {
+                      type: "string",
+                      description:
+                        "The part of `text` that is the mention, such as @Amy.",
+                    },
+                    mid: {
+                      type: "string",
+                      description: "Member mid from list_members.",
+                    },
+                    all: {
+                      type: "boolean",
+                      description:
+                        "True to mention everyone. Then leave out `mid`.",
+                    },
+                  },
+                },
               },
             },
           },
@@ -686,6 +812,141 @@ export function mcpTools(
             },
           },
         },
+        {
+          name: "rename_category",
+          description:
+            "Rename a local chat category. Local daemon preference only.",
+          inputSchema: {
+            type: "object",
+            required: ["name", "to"],
+            properties: {
+              ...profileProp(locked),
+              name: { type: "string", description: "Current name." },
+              to: {
+                type: "string",
+                description: "New name (1-20 characters).",
+              },
+            },
+          },
+        },
+        {
+          name: "delete_category",
+          description:
+            "Delete a local chat category. Its chats stay, without a category.",
+          inputSchema: {
+            type: "object",
+            required: ["name"],
+            properties: {
+              ...profileProp(locked),
+              name: { type: "string", description: "Category name." },
+            },
+          },
+        },
+        {
+          name: "move_category",
+          description:
+            "Move a local chat category to another place in the list.",
+          inputSchema: {
+            type: "object",
+            required: ["name", "index"],
+            properties: {
+              ...profileProp(locked),
+              name: { type: "string", description: "Category name." },
+              index: {
+                type: "integer",
+                description: "New position, from 0.",
+              },
+            },
+          },
+        },
+        {
+          name: "update_chat",
+          description:
+            "Pin, mute or hide a chat, or undo it. Local daemon preference only; not synced with LINE. list_chats with `hidden` shows the hidden chats.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "action"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              action: { type: "string", enum: CHAT_ACTIONS },
+            },
+          },
+        },
+        {
+          name: "set_draft",
+          description:
+            "Replace the text in a chat's reply box on every device, without sending it. This overwrites what the user has typed there: check list_drafts first. To propose a reply, use suggest_draft.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "text"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Target chat mid." },
+              text: {
+                type: "string",
+                description: "Draft text. Empty clears the draft.",
+              },
+              replyTo: {
+                type: "string",
+                description: "Optional message id to quote/reply to.",
+              },
+            },
+          },
+        },
+        {
+          name: "approve_draft",
+          description: "Send a suggested draft from list_drafts to its chat.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "draftId"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Chat mid of the draft." },
+              draftId: { type: "string", description: "Suggested draft id." },
+            },
+          },
+        },
+        {
+          name: "dismiss_draft",
+          description: "Remove a suggested draft without sending it.",
+          inputSchema: {
+            type: "object",
+            required: ["chat", "draftId"],
+            properties: {
+              ...profileProp(locked),
+              chat: { type: "string", description: "Chat mid of the draft." },
+              draftId: { type: "string", description: "Suggested draft id." },
+            },
+          },
+        },
+        {
+          name: "sync",
+          description:
+            "Fetch the chat list from LINE again. New messages arrive without it. Refused while LINE restricts the account: only the user can end that pause.",
+          inputSchema: {
+            type: "object",
+            properties: { ...profileProp(locked) },
+          },
+        },
+        {
+          name: "log_in",
+          description:
+            "Start a LINE login. The user then scans the QR code on the web page or panel with their phone. list_profiles shows the login status. Refused while LINE restricts the account.",
+          inputSchema: {
+            type: "object",
+            properties: { ...profileProp(locked) },
+          },
+        },
+        {
+          name: "log_out",
+          description:
+            "Log this daemon out of LINE. Use it only when the user asks: nobody can use LINE here until the user scans a new QR code. Refused while LINE restricts the account.",
+          inputSchema: {
+            type: "object",
+            properties: { ...profileProp(locked) },
+          },
+        },
       );
     }
   }
@@ -769,6 +1030,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
         if (name === "list_chats") {
           result = await listChatsLocal(deps.baseDir, profile, {
             unreadOnly: args.unread === true,
+            hidden: args.hidden === true,
             query: typeof args.query === "string" ? args.query : "",
             limit:
               typeof args.limit === "number" && Number.isInteger(args.limit)
@@ -903,18 +1165,14 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "send_message", chat);
           const replyTo = typeof args.replyTo === "string" ? args.replyTo : "";
-          const payload = replyTo
-            ? {
-              cmd: "reply",
-              chat,
-              replyTo,
-              text: String(args.text ?? ""),
-            }
-            : {
-              cmd: "send",
-              chat,
-              text: String(args.text ?? ""),
-            };
+          const text = String(args.text ?? "");
+          const mentions = mentionRanges(args.mentions, text);
+          const payload = {
+            ...(replyTo
+              ? { cmd: "reply", chat, replyTo, text }
+              : { cmd: "send", chat, text }),
+            ...(mentions.length ? { mentions } : {}),
+          };
           result = await limiterFor(profile).withQuota(
             "send_message",
             () => sendCmd(sock, payload),
@@ -946,10 +1204,35 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
             );
           }
         } else if (name === "list_stickers") {
-          result = narrowStickers(
+          result = narrowPacks(
             await sendCmd(sock, { cmd: "stickers" }, MEDIA_COMMAND_TIMEOUT_MS),
             typeof args.packageId === "string" ? args.packageId : "",
+            "stickers",
           );
+        } else if (name === "list_emoji") {
+          result = narrowPacks(
+            await sendCmd(sock, { cmd: "sticons" }, MEDIA_COMMAND_TIMEOUT_MS),
+            typeof args.packageId === "string" ? args.packageId : "",
+            "sticons",
+          );
+        } else if (name === "list_media") {
+          result = await sendCmd(sock, {
+            cmd: "chatMedia",
+            chat: String(args.chat ?? ""),
+            before: args.before,
+            limit: args.limit,
+          });
+        } else if (name === "list_members") {
+          result = await sendCmd(sock, {
+            cmd: "members",
+            chat: String(args.chat ?? ""),
+          });
+        } else if (name === "list_reactions") {
+          result = await sendCmd(sock, {
+            cmd: "reactions",
+            chat: String(args.chat ?? ""),
+            messageId: String(args.messageId ?? ""),
+          });
         } else if (name === "send_sticker") {
           const chat = String(args.chat ?? "");
           assertCanSend(deps.policy, "send_sticker", chat);
@@ -1048,6 +1331,87 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
             payload.category = args.category;
           }
           result = await sendCmd(sock, payload);
+        } else if (name === "rename_category") {
+          assertCanSend(deps.policy, "rename_category", "");
+          result = await sendCmd(sock, {
+            cmd: "renameCategory",
+            name: String(args.name ?? ""),
+            to: String(args.to ?? ""),
+          });
+        } else if (name === "delete_category") {
+          assertCanSend(deps.policy, "delete_category", "");
+          result = await sendCmd(sock, {
+            cmd: "deleteCategory",
+            name: String(args.name ?? ""),
+          });
+        } else if (name === "move_category") {
+          assertCanSend(deps.policy, "move_category", "");
+          result = await sendCmd(sock, {
+            cmd: "moveCategory",
+            name: String(args.name ?? ""),
+            index: args.index,
+          });
+        } else if (name === "update_chat") {
+          const chat = String(args.chat ?? "");
+          const action = String(args.action ?? "");
+          assertCanSend(deps.policy, "update_chat", chat);
+          if (!CHAT_ACTIONS.includes(action)) {
+            throw new Error(`\`action\` must be ${CHAT_ACTIONS.join(", ")}`);
+          }
+          result = await sendCmd(sock, { cmd: action, chat });
+        } else if (name === "set_draft") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "set_draft", chat);
+          if (typeof args.text !== "string") {
+            throw new Error("set_draft needs `text`");
+          }
+          const payload: Record<string, unknown> = {
+            cmd: "draftSet",
+            chat,
+            text: args.text,
+            source: "agent",
+          };
+          if (typeof args.replyTo === "string" && args.replyTo !== "") {
+            payload.replyTo = args.replyTo;
+          }
+          result = await sendCmd(sock, payload);
+        } else if (name === "approve_draft") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "approve_draft", chat);
+          result = await limiterFor(profile).withQuota(
+            "approve_draft",
+            () =>
+              sendCmd(sock, {
+                cmd: "draftApprove",
+                chat,
+                draftId: String(args.draftId ?? ""),
+              }),
+            shouldRefundSendQuota,
+          );
+        } else if (name === "dismiss_draft") {
+          const chat = String(args.chat ?? "");
+          assertCanSend(deps.policy, "dismiss_draft", chat);
+          result = await sendCmd(sock, {
+            cmd: "draftDismiss",
+            chat,
+            draftId: String(args.draftId ?? ""),
+          });
+        } else if (name === "sync") {
+          assertCanSend(deps.policy, "sync", "");
+          result = await sendCmd(
+            sock,
+            { cmd: "sync", keepRestriction: true },
+            MEDIA_COMMAND_TIMEOUT_MS,
+          );
+        } else if (name === "log_in") {
+          assertCanSend(deps.policy, "log_in", "");
+          result = await sendCmd(sock, { cmd: "login", keepRestriction: true });
+        } else if (name === "log_out") {
+          assertCanSend(deps.policy, "log_out", "");
+          result = await sendCmd(sock, {
+            cmd: "logout",
+            keepRestriction: true,
+          });
         } else {
           throw new Error(`Unknown tool: ${name}`);
         }

@@ -906,9 +906,12 @@ same sign-in as the page, so an agent on another machine can use LINE as you
 do, without the page.
 
 **An agent you let in can do what you can do on the page, without asking you.**
-It can read your messages, pictures and files, send text, stickers and files,
-forward, react, mark chats as read, unsend your messages for everyone, and
-delete messages and chats from the daemon. What it deletes cannot be recovered
+It can read your messages, pictures, files and group member lists, send text,
+stickers and files, mention people, forward, react, mark chats as read, unsend
+your messages for everyone, and delete messages and chats from the daemon. It
+can also pin, mute, hide and sort chats, edit and send drafts, sync, and log
+LINE in or out. A login still needs you to scan the QR code. Only you can end
+the pause after LINE restricts the account. What it deletes cannot be recovered
 if LINE no longer has it. What it reads goes to the company that
 runs it. A message from anyone can also contain text that tries to give the
 agent orders. `ENIL_READONLY` and the other `enil-mcp` limits do not apply

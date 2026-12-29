@@ -20,6 +20,7 @@ import {
   type McpHandler,
   mcpTools,
 } from "./enil-mcp.ts";
+import { buildMentionMeta } from "./modules/protocol.ts";
 
 function fakeEnv(entries: Record<string, string>) {
   return { get: (k: string) => entries[k] };
@@ -117,6 +118,9 @@ Deno.test("listChatsLocal filters hidden, unread, query, and limit without socke
     const all = await listChatsLocal(base, "stella");
     assertEquals(all.total, 3);
     assertEquals(all.chats.map((c) => c.mid), ["u1", "u2", "c1"]);
+
+    const hidden = await listChatsLocal(base, "stella", { hidden: true });
+    assertEquals(hidden.chats.map((c) => c.mid), ["u3"]);
 
     const unread = await listChatsLocal(base, "stella", { unreadOnly: true });
     assertEquals(unread.chats.map((c) => c.mid), ["u1", "c1"]);
@@ -507,6 +511,10 @@ Deno.test("MCP handler enforces locked profile, readonly mode, and markRead=fals
         "download_album_photo",
         "list_categories",
         "list_stickers",
+        "list_emoji",
+        "list_media",
+        "list_members",
+        "list_reactions",
       ],
     );
 
@@ -711,6 +719,10 @@ Deno.test("MCP handler enforces draftOnly, allowChats, and rateLimitPerMin guard
         "download_album_photo",
         "list_categories",
         "list_stickers",
+        "list_emoji",
+        "list_media",
+        "list_members",
+        "list_reactions",
         "suggest_draft",
       ],
     );
@@ -985,6 +997,11 @@ Deno.test("MCP message actions send the page's commands within the limits", asyn
       Record<string, unknown>,
     ][] = [
       [
+        "approve_draft",
+        { chat: "u1", draftId: "d1" },
+        { cmd: "draftApprove", chat: "u1", draftId: "d1" },
+      ],
+      [
         "send_sticker",
         { chat: "u1", packageId: "11537", stickerId: "52002734", replyTo: "9" },
         {
@@ -1015,6 +1032,21 @@ Deno.test("MCP message actions send the page's commands within the limits", asyn
         { chat: "u1", messageId: "10" },
         { cmd: "markRead", chat: "u1", upTo: "10", force: true },
       ],
+      [
+        "update_chat",
+        { chat: "u1", action: "unhide" },
+        { cmd: "unhide", chat: "u1" },
+      ],
+      [
+        "set_draft",
+        { chat: "u1", text: "" },
+        { cmd: "draftSet", chat: "u1", text: "", source: "agent" },
+      ],
+      [
+        "dismiss_draft",
+        { chat: "u1", draftId: "d1" },
+        { cmd: "draftDismiss", chat: "u1", draftId: "d1" },
+      ],
     ];
     const shown = (policy: typeof open) =>
       mcpTools(policy, false).map((tool) => tool.name);
@@ -1035,7 +1067,7 @@ Deno.test("MCP message actions send the page's commands within the limits", asyn
       assertEquals(shown({ ...open, readOnly: true }).includes(name), false);
       assertEquals(shown({ ...open, draftOnly: true }).includes(name), false);
     }
-    for (const [name, args] of actions.slice(0, 4)) {
+    for (const [name, args] of actions.slice(0, 5)) {
       await Deno.remove(`${base}/agent-rate-limit.json`).catch(() => {});
       assertEquals(await run({ rateLimitPerMin: 1 }, name, args), false, name);
       assertEquals(await run({ rateLimitPerMin: 1 }, name, args), true, name);
@@ -1043,6 +1075,136 @@ Deno.test("MCP message actions send the page's commands within the limits", asyn
   } finally {
     await Deno.remove(base, { recursive: true });
   }
+});
+
+Deno.test("MCP account-wide actions are refused under any write limit", async () => {
+  const open = policyFromEnv(fakeEnv({}));
+  const actions: [string, Record<string, unknown>, Record<string, unknown>][] =
+    [
+      ["rename_category", { name: "工作", to: "客戶" }, {
+        cmd: "renameCategory",
+        name: "工作",
+        to: "客戶",
+      }],
+      ["delete_category", { name: "工作" }, {
+        cmd: "deleteCategory",
+        name: "工作",
+      }],
+      ["move_category", { name: "工作", index: 0 }, {
+        cmd: "moveCategory",
+        name: "工作",
+        index: 0,
+      }],
+      ["sync", {}, { cmd: "sync", keepRestriction: true }],
+      ["log_in", {}, { cmd: "login", keepRestriction: true }],
+      ["log_out", {}, { cmd: "logout", keepRestriction: true }],
+    ];
+  const calls: Record<string, unknown>[] = [];
+  const failed = async (
+    policy: Partial<typeof open>,
+    name: string,
+    args: Record<string, unknown>,
+  ) => {
+    const reply = await createMcpHandler({
+      baseDir: "/nonexistent",
+      policy: { ...open, ...policy },
+      sendCommand: (_sock, payload) => {
+        calls.push(payload);
+        return Promise.resolve({ ok: true });
+      },
+    })({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    return (reply?.result as { isError?: boolean }).isError === true;
+  };
+  for (const [name, args, payload] of actions) {
+    calls.length = 0;
+    assertEquals(await failed({}, name, args), false, name);
+    assertEquals(calls, [payload]);
+    for (
+      const policy of [
+        { readOnly: true },
+        { draftOnly: true },
+        { allowChats: ["u1"] },
+      ]
+    ) assertEquals(await failed(policy, name, args), true, name);
+    assertEquals(calls.length, 1);
+  }
+  assertEquals(
+    await failed({}, "update_chat", { chat: "u1", action: "logout" }),
+    true,
+  );
+  assertEquals(calls.length, 1);
+});
+
+Deno.test("every page command has an MCP tool", async () => {
+  const read = (path: string) =>
+    Deno.readTextFile(new URL(path, import.meta.url));
+  const allowed = (await read("./web/bridge.ts"))
+    .match(/const ALLOWED_CMDS = new Set\(\[([\s\S]*?)\]\)/)![1]
+    .replace(/\/\/.*/g, "");
+  const mcp = await read("./enil-mcp.ts");
+  const missing = [...allowed.matchAll(/"(\w+)"/g)].map((m) => m[1])
+    .filter((cmd) => !mcp.includes(`"${cmd}"`));
+  assertEquals(missing, ["draftClear"]);
+});
+
+Deno.test("send_message turns mention labels into the ranges LINE takes", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const send = async (args: Record<string, unknown>) => {
+    const reply = await createMcpHandler({
+      baseDir: "/nonexistent",
+      policy: policyFromEnv(fakeEnv({})),
+      sendCommand: (_sock, payload) => {
+        calls.push(payload);
+        return Promise.resolve({ ok: true });
+      },
+    })({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "send_message", arguments: { chat: "c1", ...args } },
+    });
+    return (reply?.result as { isError?: boolean }).isError === true;
+  };
+  const a = "u" + "a".repeat(32), b = "u" + "b".repeat(32);
+  const text = "🙂 @王 @王 @All";
+  const mentions = [
+    { label: "@王", mid: a },
+    { label: "@王", mid: b },
+    { label: "@All", all: true },
+  ];
+  assertEquals(await send({ text, mentions, replyTo: "9" }), false);
+  assertEquals(calls, [{
+    cmd: "reply",
+    chat: "c1",
+    replyTo: "9",
+    text,
+    mentions: [
+      { start: 3, end: 5, mid: a },
+      { start: 6, end: 8, mid: b },
+      { start: 9, end: 13, all: true },
+    ],
+  }]);
+  assertEquals(
+    JSON.parse(buildMentionMeta(calls[0].mentions, text)!.MENTION).MENTIONEES
+      .length,
+    3,
+  );
+  for (
+    const bad of [
+      "@王",
+      [{ label: "@李", mid: a }],
+      [{ label: "@王" }],
+      [{ label: "@王", mid: "王" }],
+      [{ label: "@王", mid: a, all: true }],
+      [null],
+    ]
+  ) assertEquals(await send({ text, mentions: bad }), true);
+  assertEquals(calls.length, 1);
 });
 
 Deno.test("list_stickers answers with the packs, then with the stickers of one", async () => {

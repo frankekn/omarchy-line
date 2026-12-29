@@ -33,6 +33,7 @@ export interface ControlPolicy {
 
 export interface ChatListOptions {
   unreadOnly?: boolean;
+  hidden?: boolean;
   query?: string;
   /** Maximum rows to return; 0 means unlimited. Defaults to 50. */
   limit?: number;
@@ -745,7 +746,9 @@ export async function listChatsLocal(
   };
   const all = Array.isArray(raw.chats) ? raw.chats as ChatSummaryRow[] : [];
   const q = (opts.query ?? "").trim().toLowerCase();
-  let filtered = all.filter((row) => !row.hidden);
+  let filtered = all.filter((row) =>
+    Boolean(row.hidden) === (opts.hidden === true)
+  );
   if (opts.unreadOnly) {
     filtered = filtered.filter((row) => Number(row.unread ?? 0) > 0);
   }
