@@ -932,7 +932,7 @@ export function mcpTools(
         {
           name: "log_in",
           description:
-            "Start a LINE login. The user then scans the QR code on the web page or panel with their phone. list_profiles shows the login status.",
+            "Start a LINE login. The user then scans the QR code on the web page or panel with their phone. list_profiles shows the login status. Refused while LINE restricts the account.",
           inputSchema: {
             type: "object",
             properties: { ...profileProp(locked) },
@@ -941,7 +941,7 @@ export function mcpTools(
         {
           name: "log_out",
           description:
-            "Log this daemon out of LINE. Use it only when the user asks: nobody can use LINE here until the user scans a new QR code.",
+            "Log this daemon out of LINE. Use it only when the user asks: nobody can use LINE here until the user scans a new QR code. Refused while LINE restricts the account.",
           inputSchema: {
             type: "object",
             properties: { ...profileProp(locked) },
@@ -1405,10 +1405,13 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           );
         } else if (name === "log_in") {
           assertCanSend(deps.policy, "log_in", "");
-          result = await sendCmd(sock, { cmd: "login" });
+          result = await sendCmd(sock, { cmd: "login", keepRestriction: true });
         } else if (name === "log_out") {
           assertCanSend(deps.policy, "log_out", "");
-          result = await sendCmd(sock, { cmd: "logout" });
+          result = await sendCmd(sock, {
+            cmd: "logout",
+            keepRestriction: true,
+          });
         } else {
           throw new Error(`Unknown tool: ${name}`);
         }

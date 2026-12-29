@@ -338,6 +338,10 @@ async function handle(
   const logReply = handleLogCommand(req, debugLog);
   if (logReply) return await logReply;
 
+  if (req.keepRestriction === true && restriction) {
+    return { ok: false, error: RESTRICTED_TEXT };
+  }
+
   if (cmd === "login") {
     // A stop refuses every login: the process exits within 2 s, and "a login
     // is under way" would have the user wait for one that never comes. First,
@@ -379,12 +383,7 @@ async function handle(
   // Before the guard, so there is exactly one gate for sync rather than a live
   // one here and a dead copy inside syncNow(): the copy is what sync_test.ts
   // drives, and a gate no production path can reach is a gate nobody trusts.
-  if (cmd === "sync") {
-    if (req.keepRestriction === true && restriction) {
-      return { ok: false, error: RESTRICTED_TEXT };
-    }
-    return await syncNow();
-  }
+  if (cmd === "sync") return await syncNow();
 
   // Before the guard: hiding is a preference in a file of ours, not a call to
   // LINE, so a session that is still coming up (or gone) is no reason to

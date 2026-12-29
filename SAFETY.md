@@ -69,7 +69,8 @@ of them must update this page in the same commit.
   skips automatic logout. The panel shows `LINE restricted this account
   (<code>); connection paused` with a **Retry** button. Automatic traffic starts
   again only when you run a manual sync, as that button does, or log in. The
-  MCP tool `sync` is refused during the pause and does not lift it. A restart
+  MCP tools `sync`, `log_in` and `log_out` are refused during the pause, so an
+  agent cannot lift it. A restart
   does not lift it: the daemon keeps the pause in `restriction.json`, and at
   the next start it does not log in on its own. The login screen then shows
   `LINE restricted this account — log in later`, and a login that succeeds or

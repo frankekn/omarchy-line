@@ -1096,8 +1096,8 @@ Deno.test("MCP account-wide actions are refused under any write limit", async ()
         index: 0,
       }],
       ["sync", {}, { cmd: "sync", keepRestriction: true }],
-      ["log_in", {}, { cmd: "login" }],
-      ["log_out", {}, { cmd: "logout" }],
+      ["log_in", {}, { cmd: "login", keepRestriction: true }],
+      ["log_out", {}, { cmd: "logout", keepRestriction: true }],
     ];
   const calls: Record<string, unknown>[] = [];
   const failed = async (

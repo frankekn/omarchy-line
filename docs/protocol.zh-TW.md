@@ -296,8 +296,8 @@ socket 指令（請求一行 JSON，回應一行 `{ok, data?, error?, code?, par
 | `phoneNotifications` | 無 | `{ "silencedWhileConnected": bool }`，從 LINE 讀取。`true` 代表次要裝置連線時，LINE 不通知手機。只能從 socket 使用，web bridge 會拒絕 |
 | `setPhoneNotifications` | `silencedWhileConnected`（布林值） | `{ "silencedWhileConnected": bool }`，更改後重新向 LINE 讀取的值。值已經相同時不寫入。LINE 沒有保留更改時會失敗。更改已送出但讀不到結果時，錯誤會說明這一點：先重新讀取，再決定要不要再改。只能從 socket 使用，web bridge 會拒絕 |
 | `ping` | 無 | 無（只查本機事件迴圈是否回應，不向 LINE 發請求） |
-| `login` | 無 | 無 |
-| `logout` | 無 | 無 |
+| `login` | `keepRestriction?` | 無 |
+| `logout` | `keepRestriction?` | 無 |
 | `sync` | `keepRestriction?` | `{ chats, link, at }` |
 | `events` | `sinceSeq?`（預設 0）, `limit?`（1–1000，預設 200）, `chat?`, `kinds?`（事件 kind 名稱） | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`：`sinceSeq` 之後的事件 |
 | `subscribe` | 同 `events`，再加 `includeChats?` | 同 `events`。之後這條連線不關，收到依 `chat`／`kinds` 過濾的[推播幀](#推播幀)；聊天室列的推播只在 `includeChats: true` 時才送 |
@@ -540,7 +540,8 @@ LINE 拒絕的傳送，或還沒送到 LINE 就失敗的傳送，失敗之後不
 聊天室數量、`link` 是**同步開始當下**的 push 狀態（`"up"`／`"down"`；重建一開始就會把
 狀態設成 down）、`at` 是完成時間的毫秒時間戳。抓失敗時
 回 `{ok:false, error:"同步失敗：…"}`，後半是給人看的原因。手動同步會解除 LINE 限制帳號後的
-暫停；帶 `keepRestriction: true` 時（MCP 工具 `sync` 會帶），暫停期間會拒絕，不解除。
+暫停，登入和登出也會。帶 `keepRestriction: true` 時（MCP 工具會帶），這三個指令在暫停期間
+都會被拒絕，不解除暫停。
 
 `sync` 成功後，網頁會重新載入目前作用中的聊天室（如果有），並依是否可見決定
 `markRead`。新 history 請求取代進行中的請求時會保留緩衝事件，並忽略舊請求的遲到

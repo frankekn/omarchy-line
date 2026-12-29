@@ -355,8 +355,8 @@ for client localization):
 | `phoneNotifications` | none | `{ "silencedWhileConnected": bool }`, read from LINE. `true` means LINE sends no notifications to the phone while a secondary device is connected. Socket only; the web bridge refuses it |
 | `setPhoneNotifications` | `silencedWhileConnected` (boolean) | `{ "silencedWhileConnected": bool }`, read again from LINE after the change. Nothing is written when the value already matches. It fails when LINE did not keep the change. When the change was sent but its result could not be read, the error says so: read the value again before another change. Socket only; the web bridge refuses it |
 | `ping` | none | none (local event-loop health; no LINE request) |
-| `login` | none | none |
-| `logout` | none | none |
+| `login` | `keepRestriction?` | none |
+| `logout` | `keepRestriction?` | none |
 | `sync` | `keepRestriction?` | `{ chats, link, at }` |
 | `events` | `sinceSeq?` (default 0), `limit?` (1–1000, default 200), `chat?`, `kinds?` (event kind names) | `{ streamId, lastSeq, oldestSeq, truncated, events, bootId }`: ring entries after `sinceSeq` |
 | `subscribe` | same as `events`, plus `includeChats?` | same as `events`. The connection then stays open and receives [push frames](#push-frames) filtered by `chat`/`kinds`; chat-row frames arrive only with `includeChats: true` |
@@ -698,8 +698,9 @@ flight. `chats` is the fetched chat count, `link` is the push state **at the
 moment the sync began** (`"up"`/`"down"`; a rebuild first sets it to down),
 `at` is the completion's ms timestamp. A failed fetch answers
 `{ok:false, error:"同步失敗：…"}` with a human-readable reason. A manual sync
-ends the pause after a LINE restriction. With `keepRestriction: true`, which
-the MCP tool `sync` sends, it is refused during that pause instead.
+ends the pause after a LINE restriction, and so does a login or logout. With
+`keepRestriction: true`, which the MCP tools send, all three are refused during
+that pause instead.
 
 After a successful `sync`, the web page reloads the active chat, if there is
 one, using its visibility to decide `markRead`. A replacement history request
