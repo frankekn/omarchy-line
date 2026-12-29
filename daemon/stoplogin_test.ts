@@ -783,7 +783,7 @@ Deno.test("a resume refused for a restriction while a logout waits is held, and 
       assertEquals(await resume, "none");
       assertEquals(await out, { ok: true });
       // Held first, so the refused account cannot resume; then the logout,
-      // which took the token off disk, lifts it like any other logout.
+      // which took the token off disk, lifts it, unless an agent sent it.
       assertEquals(m.restrictionLog, [
         "hold",
         "cleanup",

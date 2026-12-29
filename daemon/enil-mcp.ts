@@ -510,6 +510,11 @@ export function mcpTools(
           type: "string",
           description: "Pack id. Omit to list the packs.",
         },
+        refresh: {
+          type: "boolean",
+          description:
+            "True to ask LINE again, such as after the user got a new pack.",
+        },
       },
     },
   }, {
@@ -523,6 +528,11 @@ export function mcpTools(
         packageId: {
           type: "string",
           description: "Pack id. Omit to list the packs.",
+        },
+        refresh: {
+          type: "boolean",
+          description:
+            "True to ask LINE again, such as after the user got a new pack.",
         },
       },
     },
@@ -681,7 +691,7 @@ export function mcpTools(
               original: {
                 type: "boolean",
                 description:
-                  "True to send a picture in its original quality, not reduced.",
+                  "True to keep the full resolution of a HEIC photo when it is converted to JPEG. Other files are always sent unchanged.",
               },
             },
           },
@@ -972,7 +982,7 @@ export function mcpTools(
         tools.push({
           name: "add_profile",
           description:
-            "Add a profile for one more LINE account. Then use log_in with it.",
+            "Add a profile for one more LINE account. Then use log_in with it; if it does not answer yet, try again after a second. A name that was removed before comes back with its old data.",
           inputSchema: {
             type: "object",
             required: ["name"],
@@ -1072,10 +1082,13 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
             `Profile access locked to "${deps.policy.lockedProfile}" (refused "${name}")`,
           );
         }
-        result = await sendCmd(defaultSockPath(deps.baseDir), {
-          cmd: name === "add_profile" ? "profilesAdd" : "profilesRemove",
-          name: String(args.name ?? ""),
-        });
+        const target = { name: String(args.name ?? "") };
+        result = await sendCmd(
+          defaultSockPath(deps.baseDir),
+          name === "add_profile"
+            ? { cmd: "profilesAdd", ...target }
+            : { cmd: "profilesRemove", ...target },
+        );
       } else {
         const profile = resolveProfile(
           requestedProfile,
@@ -1083,6 +1096,7 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           deps.defaultEnvProfile,
         );
         const { sock } = profilePaths(deps.baseDir, profile);
+        const refresh = args.refresh === true ? { refresh: true } : {};
         if (name === "list_chats") {
           result = await listChatsLocal(deps.baseDir, profile, {
             unreadOnly: args.unread === true,
@@ -1266,13 +1280,21 @@ export function createMcpHandler(deps: McpDeps): McpHandler {
           }
         } else if (name === "list_stickers") {
           result = narrowPacks(
-            await sendCmd(sock, { cmd: "stickers" }, MEDIA_COMMAND_TIMEOUT_MS),
+            await sendCmd(
+              sock,
+              { cmd: "stickers", ...refresh },
+              MEDIA_COMMAND_TIMEOUT_MS,
+            ),
             typeof args.packageId === "string" ? args.packageId : "",
             "stickers",
           );
         } else if (name === "list_emoji") {
           result = narrowPacks(
-            await sendCmd(sock, { cmd: "sticons" }, MEDIA_COMMAND_TIMEOUT_MS),
+            await sendCmd(
+              sock,
+              { cmd: "sticons", ...refresh },
+              MEDIA_COMMAND_TIMEOUT_MS,
+            ),
             typeof args.packageId === "string" ? args.packageId : "",
             "sticons",
           );

@@ -1168,7 +1168,11 @@ Deno.test("every page command has an MCP tool", async () => {
     ...CHAT_ACTIONS,
     ...[...mcp.matchAll(/cmd: "(\w+)"/g)].map((m) => m[1]),
   ]);
-  const missing = [...allowed.matchAll(/"(\w+)"/g)].map((m) => m[1])
+  const missing = [
+    ...[...allowed.matchAll(/"(\w+)"/g)].map((m) => m[1]),
+    "profilesAdd",
+    "profilesRemove",
+  ]
     .filter((cmd) => !sent.has(cmd));
   assertEquals(missing, ["draftClear"]);
 });
@@ -1232,16 +1236,23 @@ Deno.test("list_stickers answers with the packs, then with the stickers of one",
   const ask = async (
     packageId: string | undefined,
     answer: Record<string, unknown>,
+    refresh?: boolean,
   ) => {
     const reply = await createMcpHandler({
       baseDir: "/nonexistent",
       policy: policyFromEnv(fakeEnv({ ENIL_READONLY: "1" })),
-      sendCommand: () => Promise.resolve(answer),
+      sendCommand: (_sock, payload) => {
+        assertEquals(payload, {
+          cmd: "stickers",
+          ...(refresh ? { refresh } : {}),
+        });
+        return Promise.resolve(answer);
+      },
     })({
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "list_stickers", arguments: { packageId } },
+      params: { name: "list_stickers", arguments: { packageId, refresh } },
     });
     const { isError, content } = reply?.result as {
       isError?: boolean;
@@ -1279,7 +1290,7 @@ Deno.test("list_stickers answers with the packs, then with the stickers of one",
       ],
     },
   });
-  assertEquals(await ask("1", packs), {
+  assertEquals(await ask("1", packs, true), {
     ok: true,
     data: {
       id: "1",
